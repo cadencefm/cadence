@@ -149,7 +149,7 @@ impl App {
         if !self.deck_focused() {
             return false;
         }
-        let Detail::Effect(id) = self.detail else {
+        let Detail::Effect(id) = self.detail() else {
             return false;
         };
         self.effect(id)
@@ -159,7 +159,7 @@ impl App {
     /// Resolve the most relevant `Filter` effect device: focused Effect deck →
     /// first Filter on `selected_rack` → first Filter anywhere across all racks.
     pub(crate) fn active_filter_device(&self) -> Option<Id> {
-        if let Detail::Effect(id) = self.detail {
+        if let Detail::Effect(id) = self.detail() {
             if self
                 .effect(id)
                 .is_some_and(|(_, d)| matches!(d.kind, EffectKind::Filter(_)))
@@ -565,7 +565,7 @@ impl App {
 
         let label = format!("Fork groove '{}' → node '{}'", preset.name, base_name);
         let out = self.commit(edits, label)?;
-        self.selected_node = Some(base_id);
+        self.workspace.select_node(Some(base_id));
         self.status = format!(
             "Forked '{}' → editable node '{base_name}' (2 edits · Cmd/Ctrl+Z undoes)",
             preset.name

@@ -135,7 +135,7 @@ impl App {
             return self.begin_wrap(site);
         }
         if let Some(pid) = self
-            .selected_placement
+            .selected_placement()
             .filter(|&pid| self.placement(pid).is_some_and(|(l, _)| l.id == id))
         {
             return self.begin_wrap(ChainSite::Placement(pid));
@@ -401,12 +401,15 @@ impl App {
         let audible_start = start.max(0) as u32;
         let audible_last = (end_step - 1).max(0) as u32;
         if moved_start {
-            self.arrange_ui.step = audible_start;
+            self.workspace.arrange_mut().step = audible_start;
         } else {
-            self.arrange_ui.step = self.arrange_ui.step.clamp(audible_start, audible_last);
+            self.workspace.arrange_mut().step = self
+                .workspace
+                .arrange()
+                .step
+                .clamp(audible_start, audible_last);
         }
-        self.selected_lane = Some(lane);
-        self.selected_placement = Some(id);
+        self.workspace.focus_block(lane, id, None);
         Ok(out)
     }
 
@@ -451,7 +454,7 @@ impl App {
 
     /// Duplicate the focused Arrange placement immediately after its end bar on the same lane.
     pub(crate) fn duplicate_selected_placement(&mut self) -> Result<Outcome> {
-        let Some(id) = self.selected_placement else {
+        let Some(id) = self.selected_placement() else {
             self.status = "No placement under cursor · press C to place material".into();
             return Ok(Outcome::default());
         };
@@ -535,10 +538,10 @@ impl App {
         };
         edits.push(self.put_placement_in(home, lane_id, duplicated)?);
         let out = self.commit(edits, label)?;
-        self.arrange_ui.step = start_step;
-        self.selected_lane = Some(lane_id);
+        self.workspace.arrange_mut().step = start_step;
+        self.workspace.select_lane(Some(lane_id));
         self.select_at_cursor();
-        self.selected_placement = Some(new_id);
+        self.workspace.select_placement(Some(new_id));
         Ok(out)
     }
 
@@ -564,7 +567,7 @@ impl App {
                     vec![self.put_placement(lane_id, updated)?],
                     format!("Placement → {node_name}"),
                 )?;
-                self.selected_node = Some(with);
+                self.workspace.select_node(Some(with));
                 self.sync_view();
                 Ok(out)
             }
@@ -596,7 +599,7 @@ impl App {
             ],
             format!("Varied '{base_name}' for this placement"),
         )?;
-        self.selected_node = Some(var_id);
+        self.workspace.select_node(Some(var_id));
         self.sync_view();
         Ok(out)
     }
@@ -631,7 +634,7 @@ impl App {
             ],
             label,
         )?;
-        self.selected_node = Some(fork);
+        self.workspace.select_node(Some(fork));
         self.sync_view();
         Ok(out)
     }

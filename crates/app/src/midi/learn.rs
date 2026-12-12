@@ -29,7 +29,8 @@ impl App {
         }
         if self.macros_focused() {
             let slot = self
-                .view_state
+                .workspace
+                .view()
                 .macro_cursor
                 .min(cadence_core::macros::MAX_PROJECT_MACROS - 1);
             let name = self.doc.project().macro_control(slot as u8).map_or_else(
@@ -58,7 +59,7 @@ impl App {
             return None;
         }
         if self.deck_focused() {
-            if let Detail::Rack(RackRef::Rack(rack_id)) = self.detail {
+            if let Detail::Rack(RackRef::Rack(rack_id)) = self.detail() {
                 let ui = self.rack_ui_for(rack_id);
                 if ui.tab == RackTab::Patchbay {
                     if let (Some(zone), Some(cable)) =
@@ -104,7 +105,7 @@ impl App {
                 }
             }
         }
-        if self.graph_focused() && self.view_state.graph_mode == GraphMode::Composition {
+        if self.graph_focused() && self.workspace.graph().mode() == GraphMode::Composition {
             if let Some(crate::view::CompositionTarget::Node(node_id)) =
                 self.selected_composition_target()
             {
@@ -119,7 +120,7 @@ impl App {
         }
         if self.mixer_canvas_focused() {
             let rack = self.selected_rack();
-            match self.view_state.mixer_slot {
+            match self.workspace.view().mixer_slot {
                 MixerSlot::Pan => {
                     return Some((
                         MidiTarget::Param {
@@ -165,7 +166,7 @@ impl App {
                 .focused_sample_target()
                 .or_else(|| self.resolve_sample_deck_target())
             {
-                let param = if self.sample_ui.toolbar_field
+                let param = if self.workspace.sample().toolbar_field
                     == crate::state::SampleToolbarField::LoopXfade
                 {
                     cadence_core::rack::ModuleParam::LoopXfade
@@ -183,12 +184,17 @@ impl App {
         }
         if self.bank_focused() && !self.bank_target_is_material() {
             let lane_index = self
-                .view_state
+                .workspace
+                .view()
                 .bank_lane_idx
                 .min(self.doc.project().lanes.len().saturating_sub(1));
             if let Some(lane) = self.doc.project().lanes.get(lane_index) {
                 if !lane.launch.is_empty() {
-                    let slot_index = self.view_state.bank_launch_idx.min(lane.launch.len() - 1);
+                    let slot_index = self
+                        .workspace
+                        .view()
+                        .bank_launch_idx
+                        .min(lane.launch.len() - 1);
                     let node_name = self
                         .node(lane.launch[slot_index].node)
                         .map_or_else(|| "Node".to_string(), |n| n.display_name());
@@ -310,7 +316,6 @@ impl App {
         let before = self.config.midi_mappings.len();
         self.config.midi_mappings.retain(|m| m.target != target);
         if self.config.midi_mappings.len() < before {
-            self.settings_ui.config_dirty = true;
             self.maybe_persist_config();
             self.status = format!("Unlearned MIDI mapping for {}", target.default_label());
             out.midi_feedback.push(MidiFeedback::Display {
@@ -375,7 +380,7 @@ impl App {
         let mapping = MidiMapping::new(id, source, mode, target);
         let label = mapping.label.clone();
         self.config.midi_mappings.push(mapping);
-        self.settings_ui.config_dirty = true;
+        self.overlays.settings.mark_changed();
         self.capture.midi.pickup_latched.remove(&id);
         self.maybe_persist_config();
         self.status = format!("Learned {} → {label}", source.display_label());

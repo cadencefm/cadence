@@ -203,7 +203,7 @@ impl App {
         let mut out = Outcome::default();
         let (punch_in_abs_step, punch_in_song_step, punch_out_abs_step, quantized) = match mode {
             RecordingMode::Free => {
-                let song_step = self.arrange_ui.step;
+                let song_step = self.workspace.arrange().step;
                 (self.session.perf.next_step, song_step, None, false)
             }
             RecordingMode::Quantized | RecordingMode::CountIn => {
@@ -221,7 +221,7 @@ impl App {
                     let count_in_steps: u64 = if mode == RecordingMode::CountIn {
                         let base_song = self
                             .song_position_opt(base_punch_in)
-                            .unwrap_or(u64::from(self.arrange_ui.step));
+                            .unwrap_or(u64::from(self.workspace.arrange().step));
                         let bar_idx = bar_map.bar_at_step(base_song).bar;
                         u64::from(bar_map.bar_span(bar_idx).length_steps)
                     } else {
@@ -230,7 +230,7 @@ impl App {
                     let punch_in = base_punch_in + count_in_steps;
                     let punch_in_song = self
                         .song_position_opt(punch_in)
-                        .unwrap_or(u64::from(self.arrange_ui.step))
+                        .unwrap_or(u64::from(self.workspace.arrange().step))
                         as u32;
                     let punch_out = if let Some(bars) = opts.bars {
                         let start_bar = bar_map.bar_at_step(u64::from(punch_in_song)).bar;
@@ -250,7 +250,7 @@ impl App {
                     let target_song_step = if let Some((ls, _)) = loop_region {
                         ls
                     } else {
-                        bar_map.snap_bar_down(u64::from(self.arrange_ui.step)) as u32
+                        bar_map.snap_bar_down(u64::from(self.workspace.arrange().step)) as u32
                     };
                     let target_bar = bar_map.bar_at_step(u64::from(target_song_step)).bar;
                     let lead_in_steps = if mode == RecordingMode::CountIn {

@@ -1,0 +1,574 @@
+use super::*;
+
+/// Overlay commands dispatched through [`App::apply_pointer_op`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum OverlayOp {
+    OpenGoMenu,
+    SongProperties,
+    FileHub,
+    Palette,
+    Help,
+    DismissOverlay,
+    BrowserAction(crate::BrowserAction),
+    SelectOverlayRow {
+        row: usize,
+        activate: bool,
+    },
+    SelectOverlayFieldRow {
+        field_index: usize,
+    },
+    ResetOverlayRow {
+        row: usize,
+    },
+    SelectOverlayTab(usize),
+    ActivateOverlayButton {
+        index: usize,
+    },
+    FocusOverlaySearch,
+    OpenRadial {
+        target: RadialTarget,
+        anchor_x: f32,
+        anchor_y: f32,
+    },
+    HoverRadialPetal {
+        index: usize,
+    },
+    ClearRadialHover,
+    ActivateRadialPetal {
+        index: usize,
+    },
+    OpenRadialPetalBind {
+        index: usize,
+    },
+    ResetRadialPetal {
+        index: usize,
+    },
+    PopRadial,
+    CloseRadial,
+}
+
+impl OverlayOp {
+    pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
+        match self {
+            Self::OpenGoMenu => {
+                app.open_leader_radial(crate::RadialLeader::Go);
+                Ok(Outcome::default())
+            }
+            Self::SongProperties => {
+                app.open_song_properties_view(crate::SongPropRow::Tempo, false);
+                Ok(Outcome::default())
+            }
+            Self::FileHub => {
+                app.open_file_hub(crate::FileHubTab::Quick);
+                Ok(Outcome::default())
+            }
+            Self::Palette => {
+                app.open_palette_view("");
+                Ok(Outcome::default())
+            }
+            Self::Help => {
+                app.open_help_view(None, 0);
+                Ok(Outcome::default())
+            }
+            Self::DismissOverlay => app.dismiss_active_overlay(),
+            Self::BrowserAction(action) => app.activate_browser_action(action),
+            Self::SelectOverlayRow { row, activate } => {
+                Self::select_overlay_row(app, row, activate)
+            }
+            Self::SelectOverlayFieldRow { field_index } => {
+                if let Some(sheet) = app.overlays.properties_mut() {
+                    sheet.select_field(app.doc.project(), field_index);
+                }
+                Ok(Outcome::default())
+            }
+            Self::ResetOverlayRow { row } => Self::reset_overlay_row(app, row),
+            Self::SelectOverlayTab(tab) => Self::select_overlay_tab(app, tab),
+            Self::ActivateOverlayButton { index } => Self::activate_overlay_button(app, index),
+            Self::FocusOverlaySearch => Self::focus_overlay_search(app),
+            Self::OpenRadial {
+                target,
+                anchor_x,
+                anchor_y,
+            } => {
+                app.open_radial(
+                    target,
+                    RadialOrigin::Pointer {
+                        x: anchor_x,
+                        y: anchor_y,
+                    },
+                );
+                Ok(Outcome::default())
+            }
+            Self::HoverRadialPetal { index } => {
+                app.radial_hover_petal(index);
+                Ok(Outcome::default())
+            }
+            Self::ClearRadialHover => {
+                app.radial_clear_hover();
+                Ok(Outcome::default())
+            }
+            Self::ActivateRadialPetal { index } => app.activate_radial_petal(index),
+            Self::OpenRadialPetalBind { index } => app.radial_open_petal_bind(index),
+            Self::ResetRadialPetal { index } => app.radial_reset_petal_param(index),
+            Self::PopRadial => {
+                app.radial_pop_or_close();
+                Ok(Outcome::default())
+            }
+            Self::CloseRadial => {
+                app.close_radial();
+                Ok(Outcome::default())
+            }
+        }
+    }
+    fn select_overlay_row(app: &mut App, row: usize, activate: bool) -> Result<Outcome> {
+        let Some(top) = app.overlays.top() else {
+            return Ok(Outcome::default());
+        };
+        match top {
+            ActiveOverlay::Picker(_) => {
+                if !app
+                    .overlays
+                    .picker_mut()
+                    .is_some_and(|picker| picker.select_row(row))
+                {
+                    return Ok(Outcome::default());
+                }
+                if activate {
+                    app.choose_picked(None)
+                } else {
+                    Ok(Outcome::default())
+                }
+            }
+            ActiveOverlay::Palette(_) => {
+                if !app
+                    .overlays
+                    .palette_mut()
+                    .is_some_and(|state| state.list.select_row(row, state.len()))
+                {
+                    return Ok(Outcome::default());
+                }
+                if activate {
+                    app.activate_palette_selection()
+                } else {
+                    Ok(Outcome::default())
+                }
+            }
+            ActiveOverlay::Browser(_) => {
+                if row >= app.assets.library.filtered_count() {
+                    return Ok(Outcome::default());
+                }
+                app.assets.library.cursor = row;
+                app.refresh_browser_selection(false)?;
+                if activate {
+                    app.accept_browser_selection()
+                } else {
+                    Ok(app.stop_preview_audition_silent())
+                }
+            }
+            ActiveOverlay::PresetBrowser(_) => {
+                if !app
+                    .overlays
+                    .preset_browser_mut()
+                    .is_some_and(|browser| browser.list.select_row(row, browser.visible_count()))
+                {
+                    return Ok(Outcome::default());
+                }
+                if activate {
+                    app.commit_preset_browser()
+                } else {
+                    app.apply_preset_browser_preview()
+                }
+            }
+            ActiveOverlay::GrooveBrowser(_) => {
+                if !app
+                    .overlays
+                    .groove_browser_mut()
+                    .is_some_and(|browser| browser.list.select_row(row, browser.visible_count()))
+                {
+                    return Ok(Outcome::default());
+                }
+                if activate {
+                    app.commit_groove_browser()
+                } else {
+                    app.apply_groove_browser_preview()
+                }
+            }
+            ActiveOverlay::Settings => {
+                let Some(target) = app.overlays.settings.select(&app.config, row) else {
+                    return Ok(Outcome::default());
+                };
+                if activate {
+                    app.activate_settings_row(target)
+                } else {
+                    Ok(Outcome::default())
+                }
+            }
+            ActiveOverlay::SongProperties(_) => {
+                let Some(&property) = SongPropRow::ALL.get(row) else {
+                    return Ok(Outcome::default());
+                };
+                if let Some(sp) = app.overlays.song_props_mut() {
+                    sp.cursor = row;
+                }
+                if activate {
+                    app.activate_song_property(property)
+                } else {
+                    Ok(Outcome::default())
+                }
+            }
+            ActiveOverlay::FileHub(current) => {
+                if row >= current.row_count() {
+                    return Ok(Outcome::default());
+                }
+                if let Some(mut hub) = app.overlays.take_file_hub() {
+                    if hub.cursor != row {
+                        hub.editing_field = None;
+                    }
+                    hub.input.finish_search();
+                    hub.cursor = row;
+                    if hub.tab.is_list_tab() {
+                        app.warm_file_hub_preview(&mut hub);
+                    }
+                    app.open_sheet_overlay(ActiveOverlay::FileHub(hub));
+                }
+                if activate {
+                    app.handle_file_hub(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+                } else {
+                    Ok(Outcome::default())
+                }
+            }
+            ActiveOverlay::Card { kind, .. } => {
+                if row < app.card_line_count(*kind) {
+                    app.overlays.scroll_card_to(row);
+                }
+                Ok(Outcome::default())
+            }
+            ActiveOverlay::ArrangementInspect => {
+                let count = app
+                    .arrangement_inspection()
+                    .map_or(0, |view| view.sources.len());
+                if row < count {
+                    app.workspace.arrange_mut().source_cursor = row;
+                    if activate {
+                        return app.handle_arrangement_inspection(KeyEvent::new(
+                            KeyCode::Enter,
+                            KeyModifiers::NONE,
+                        ));
+                    }
+                }
+                Ok(Outcome::default())
+            }
+            ActiveOverlay::Properties(_) => {
+                let selected = app
+                    .overlays
+                    .properties_mut()
+                    .is_some_and(|sheet| sheet.select_candidate(app.doc.project(), row));
+                if selected && activate {
+                    app.handle_property_sheet(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+                } else {
+                    Ok(Outcome::default())
+                }
+            }
+            ActiveOverlay::Radial(_) => {
+                app.radial_hover_petal(row);
+                if activate {
+                    app.activate_radial_petal(row)
+                } else {
+                    Ok(Outcome::default())
+                }
+            }
+            ActiveOverlay::Confirm(_) => {
+                if activate {
+                    Self::activate_overlay_button(app, row)
+                } else {
+                    Ok(Outcome::default())
+                }
+            }
+            ActiveOverlay::ValueInput(_) | ActiveOverlay::Search { .. } => Ok(Outcome::default()),
+        }
+    }
+
+    fn reset_overlay_row(app: &mut App, row: usize) -> Result<Outcome> {
+        let Some(top) = app.overlays.top() else {
+            return Ok(Outcome::default());
+        };
+        match top {
+            ActiveOverlay::Settings => {
+                let Some(target) = app.overlays.settings.select(&app.config, row) else {
+                    return Ok(Outcome::default());
+                };
+                if matches!(target, crate::SettingsRowTarget::Core(_)) {
+                    app.reset_focused_setting()
+                } else {
+                    Ok(Outcome::default())
+                }
+            }
+            ActiveOverlay::SongProperties(_) => {
+                if row >= SongPropRow::ALL.len() {
+                    return Ok(Outcome::default());
+                }
+                if let Some(sp) = app.overlays.song_props_mut() {
+                    sp.cursor = row;
+                }
+                app.reset_song_property()
+            }
+            _ => Ok(Outcome::default()),
+        }
+    }
+
+    fn focus_overlay_search(app: &mut App) -> Result<Outcome> {
+        let Some(top) = app.overlays.top() else {
+            return Ok(Outcome::default());
+        };
+        match top {
+            ActiveOverlay::Browser(_) => {
+                if let Some(b) = app.overlays.browser_mut() {
+                    b.input.begin_search(&app.assets.library.query);
+                }
+            }
+            ActiveOverlay::PresetBrowser(_) => {
+                if let Some(pb) = app.overlays.preset_browser_mut() {
+                    pb.list.begin_search();
+                }
+            }
+            ActiveOverlay::GrooveBrowser(_) => {
+                if let Some(gb) = app.overlays.groove_browser_mut() {
+                    gb.list.begin_search();
+                }
+            }
+            ActiveOverlay::Picker(_) => {
+                if let Some(picker) = app.overlays.picker_mut() {
+                    picker.begin_search();
+                }
+            }
+            ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            } => {
+                app.overlays.begin_help_search();
+            }
+            ActiveOverlay::FileHub(_) => {
+                if let Some(hub) = app.overlays.file_hub_mut() {
+                    if hub.tab.is_list_tab() {
+                        hub.input.begin_search(&hub.query);
+                    }
+                }
+            }
+            ActiveOverlay::Properties(_) => {
+                if let Some(sheet) = app.overlays.properties_mut() {
+                    sheet.focus_search();
+                }
+            }
+            _ => {}
+        }
+        Ok(Outcome::default())
+    }
+
+    fn activate_overlay_button(app: &mut App, index: usize) -> Result<Outcome> {
+        match app.overlays.top() {
+            Some(ActiveOverlay::Confirm(action)) => {
+                let act = action.clone();
+                match index {
+                    0 => app.handle_confirm_overlay(
+                        act,
+                        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                    ),
+                    1 => app.dismiss_active_overlay(),
+                    2 if app
+                        .confirm_button_labels()
+                        .is_some_and(|(_, save)| save.is_some()) =>
+                    {
+                        app.handle_confirm_overlay(
+                            act,
+                            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+                        )
+                    }
+                    _ => Ok(Outcome::default()),
+                }
+            }
+            Some(ActiveOverlay::Properties(sheet)) if index < 2 => {
+                if index == 0 {
+                    let modifiers = if sheet.is_chooser() {
+                        KeyModifiers::NONE
+                    } else {
+                        KeyModifiers::CONTROL
+                    };
+                    app.handle_property_sheet(KeyEvent::new(KeyCode::Enter, modifiers))
+                } else {
+                    app.dismiss_active_overlay()
+                }
+            }
+            Some(ActiveOverlay::ValueInput(_)) if index < 2 => {
+                if index == 0 {
+                    app.handle_value_input(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+                } else {
+                    app.dismiss_active_overlay()
+                }
+            }
+            Some(ActiveOverlay::FileHub(_)) if index == 0 => {
+                if let Some(hub) = app.overlays.take_file_hub() {
+                    let out = app.request_file_hub_dialog(&hub);
+                    app.open_sheet_overlay(ActiveOverlay::FileHub(hub));
+                    return Ok(out);
+                }
+                Ok(Outcome::default())
+            }
+            _ => Ok(Outcome::default()),
+        }
+    }
+
+    fn select_overlay_tab(app: &mut App, tab: usize) -> Result<Outcome> {
+        match app.overlays.top() {
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            }) => {
+                if tab < HelpTab::ALL.len() {
+                    app.overlays.select_help_tab(tab);
+                }
+                Ok(Outcome::default())
+            }
+            Some(ActiveOverlay::FileHub(_)) => {
+                if let Some(&target_tab) = FileHubTab::ALL.get(tab) {
+                    if let Some(mut hub) = app.overlays.take_file_hub() {
+                        app.switch_file_hub_tab(&mut hub, target_tab);
+                        app.open_sheet_overlay(ActiveOverlay::FileHub(hub));
+                    }
+                }
+                Ok(Outcome::default())
+            }
+            Some(ActiveOverlay::PresetBrowser(_)) => {
+                if tab >= preset_browser::PRESET_CATEGORIES.len() {
+                    return Ok(Outcome::default());
+                }
+                if let Some(pb) = app.overlays.preset_browser_mut() {
+                    pb.category_idx = tab;
+                    pb.list.cursor = 0;
+                    pb.clamp_cursor();
+                }
+                app.apply_preset_browser_preview()
+            }
+            _ => Ok(Outcome::default()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn demo() -> App {
+        App::new_in_memory(Project::demo(), "pointer-overlays.json".into()).unwrap()
+    }
+
+    fn reject_row(app: &mut App, row: usize) {
+        let revision = app.revision();
+        let mode = app.mode_name();
+        for activate in [false, true] {
+            let outcome = app
+                .apply_pointer_op(OverlayOp::SelectOverlayRow { row, activate })
+                .unwrap();
+            assert!(!outcome.changed && !outcome.quit);
+            assert!(outcome.export.is_none() && outcome.file_dialog.is_none());
+            assert_eq!(app.revision(), revision);
+            assert_eq!(app.mode_name(), mode);
+        }
+    }
+
+    #[test]
+    fn a_filtered_palette_and_module_picker_reject_rows_past_the_end() {
+        let mut app = demo();
+        app.open_palette_view("mix");
+        let palette = app.palette_view().unwrap();
+        assert!(!palette.items.is_empty());
+        reject_row(&mut app, palette.items.len());
+        assert_eq!(app.palette_view().unwrap().cursor, palette.cursor);
+        app.apply_pointer_op(OverlayOp::DismissOverlay).unwrap();
+
+        let rack = app.project().voice_racks().next().unwrap().id;
+        app.open_rack_add_module_picker(rack).unwrap();
+        let picker = app.picker_view().unwrap();
+        assert!(picker.items.len() > 1);
+        reject_row(&mut app, picker.items.len());
+        assert_eq!(app.picker_view().unwrap().cursor, picker.cursor);
+    }
+
+    #[test]
+    fn stale_file_hub_rows_cannot_select_the_render_command() {
+        let mut app = demo();
+        app.open_file_hub(FileHubTab::Export);
+        let hub = app.overlays.file_hub().unwrap();
+        let before = hub.cursor;
+        let count = hub.row_count();
+        assert!(before + 1 < count);
+        reject_row(&mut app, count);
+        assert_eq!(app.overlays.file_hub().unwrap().cursor, before);
+        app.apply_pointer_op(OverlayOp::SelectOverlayRow {
+            row: 1,
+            activate: false,
+        })
+        .unwrap();
+        assert_eq!(app.overlays.file_hub().unwrap().cursor, 1);
+    }
+
+    #[test]
+    fn stale_preview_rows_and_categories_leave_the_preview_open_and_unchanged() {
+        let mut app = demo();
+        let rack = app.project().voice_racks().next().unwrap().id;
+        app.open_rack(RackRef::Rack(rack)).unwrap();
+        app.open_preset_browser_view().unwrap();
+        let presets = app.preset_browser_view().unwrap();
+        reject_row(&mut app, presets.items.len());
+        app.apply_pointer_op(OverlayOp::SelectOverlayTab(presets.categories.len()))
+            .unwrap();
+        let after = app.preset_browser_view().unwrap();
+        assert_eq!(after.active_category, presets.active_category);
+        assert_eq!(after.live_preview_name, presets.live_preview_name);
+        assert_eq!(after.cursor, presets.cursor);
+        app.apply_pointer_op(OverlayOp::DismissOverlay).unwrap();
+
+        app.apply(Action::AddEffect {
+            rack: RackRef::Rack(rack),
+            kind: "filter".into(),
+        })
+        .unwrap();
+        let filter = app.rack(rack).unwrap().chain.last().unwrap().id;
+        app.open_groove_browser_view(filter).unwrap();
+        let grooves = app.groove_browser_view().unwrap();
+        reject_row(&mut app, grooves.items.len());
+        let after = app.groove_browser_view().unwrap();
+        assert_eq!(after.cursor, grooves.cursor);
+        assert_eq!(after.live_preview_name, grooves.live_preview_name);
+        app.apply_pointer_op(OverlayOp::DismissOverlay).unwrap();
+
+        app.browse_samples().unwrap();
+        let count = app.assets.library.filtered_count();
+        let cursor = app.assets.library.cursor;
+        reject_row(&mut app, count);
+        assert!(app.is_sample_browser());
+        assert_eq!(app.assets.library.cursor, cursor);
+        assert!(!app.browser_accept_pending());
+    }
+
+    #[test]
+    fn invalid_reset_and_confirmation_hits_do_not_change_the_active_overlay() {
+        let mut app = demo();
+        app.open_song_properties_view(SongPropRow::Tempo, false);
+        let before = app.overlays.song_props().unwrap().cursor;
+        reject_row(&mut app, SongPropRow::ALL.len());
+        app.apply_pointer_op(OverlayOp::ResetOverlayRow {
+            row: SongPropRow::ALL.len(),
+        })
+        .unwrap();
+        assert_eq!(app.overlays.song_props().unwrap().cursor, before);
+        app.apply_pointer_op(OverlayOp::DismissOverlay).unwrap();
+        app.overlays.open_confirm(ConfirmAction::Quit);
+        for index in [2, usize::MAX] {
+            let result = app
+                .apply_pointer_op(OverlayOp::ActivateOverlayButton { index })
+                .unwrap();
+            assert!(!result.quit && result.file_dialog.is_none());
+            assert!(app.in_confirm_mode());
+        }
+    }
+}

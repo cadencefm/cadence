@@ -13,7 +13,6 @@ use cadence_core::midi_map::{MidiFeedback, MidiPadMode, MidiProfile, MidiValueMo
 impl App {
     pub(crate) fn set_midi_in_port_choice(&mut self, next: Option<String>) -> Outcome {
         self.config.midi_in_port = next.clone();
-        self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
         self.status = match &next {
             Some(p) => format!("Connecting MIDI input → {p}"),
@@ -30,7 +29,6 @@ impl App {
 
     pub(crate) fn set_midi_out_port_choice(&mut self, next: Option<String>) -> Outcome {
         self.config.midi_out_port = next.clone();
-        self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
         self.status = match &next {
             Some(p) => format!("Connecting MIDI output → {p}"),
@@ -47,7 +45,6 @@ impl App {
 
     pub(crate) fn set_midi_pad_mode_choice(&mut self, mode: MidiPadMode) -> Outcome {
         self.config.midi_pad_mode = mode;
-        self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
         self.status = format!("MIDI Pads → {}", mode.label());
         let mut out = Outcome::default();
@@ -62,7 +59,6 @@ impl App {
 
     pub(crate) fn set_midi_pickup_choice(&mut self, enabled: bool) -> Outcome {
         self.config.midi_pickup = enabled;
-        self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
         self.reset_midi_pickup();
         self.status = format!("MIDI Soft Pickup → {}", if enabled { "On" } else { "Off" });
@@ -83,7 +79,6 @@ impl App {
         }
         let prof = MidiProfile::by_id(id);
         self.config.midi_profile = prof.id.clone();
-        self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
         self.reset_midi_pickup();
         let total = MidiDeckRow::COUNT + self.effective_midi_mappings().len();
@@ -121,7 +116,6 @@ impl App {
     pub(crate) fn clear_user_midi_mappings(&mut self) -> Outcome {
         let count = self.config.midi_mappings.len();
         self.config.midi_mappings.clear();
-        self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
         let total = MidiDeckRow::COUNT + self.effective_midi_mappings().len();
         self.capture.midi.cursor = self.capture.midi.cursor.min(total.saturating_sub(1));
@@ -157,7 +151,6 @@ impl App {
                             um.mode = MidiValueMode::Absolute;
                             um.invert = false;
                         }
-                        self.settings_ui.config_dirty = true;
                         self.maybe_persist_config();
                         self.status = "Reset mapping mode → Abs (normal)".into();
                     }
@@ -214,7 +207,6 @@ impl App {
                 mapping.id = self.next_midi_mapping_id();
                 self.config.midi_mappings.push(mapping);
             }
-            self.settings_ui.config_dirty = true;
             self.maybe_persist_config();
             self.status = format!("Mapping invert → {}", if inv { "On" } else { "Off" });
         }
@@ -233,7 +225,6 @@ impl App {
                 let id = mapping.id;
                 let label = mapping.label.clone();
                 self.config.midi_mappings.retain(|m| m.id != id);
-                self.settings_ui.config_dirty = true;
                 self.maybe_persist_config();
                 let next_total = MidiDeckRow::COUNT + self.effective_midi_mappings().len();
                 self.capture.midi.cursor =

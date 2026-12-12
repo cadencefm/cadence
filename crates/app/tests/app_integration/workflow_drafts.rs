@@ -708,7 +708,10 @@ fn mixer_fader_exact_entry_parses_bare_numbers_as_db_and_percent() {
 
     let mut app = App::new_in_memory(Project::demo(), "fader-db.json".into()).unwrap();
     app.press_keys(["4"]).unwrap();
-    app.set_selected_rack(RackRef::Master);
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        RackRef::Master,
+    ))
+    .unwrap();
 
     let enter_fader = |app: &mut App, raw: &str| {
         app.press_keys([
@@ -747,7 +750,10 @@ fn mixer_shortcut_follows_active_lane_rack_and_cursor_syncs_section_blocks() {
     assert_eq!(app.selected_rack(), RackRef::Rack(2));
 
     // Pressing `4` while already in Mixer preserves the current rack (including Master).
-    app.set_selected_rack(RackRef::Master);
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        RackRef::Master,
+    ))
+    .unwrap();
     app.press_keys(["4"]).unwrap();
     assert_eq!(app.selected_rack(), RackRef::Master);
 
@@ -765,16 +771,21 @@ fn mixer_shortcut_follows_active_lane_rack_and_cursor_syncs_section_blocks() {
         at_step: Some(64),
     })
     .unwrap();
-    app.set_selected_lane(None);
-    app.set_selected_node(None);
-    app.set_selected_rack(RackRef::Master);
+    app.set_arrange_cursor(Some(3), 64);
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        RackRef::Master,
+    ))
+    .unwrap();
     app.set_arrange_cursor(Some(2), 64);
     let bass_lane = app.project().lane(2).unwrap();
     assert_eq!(app.selected_lane(), Some(bass_lane.id));
     assert_eq!(app.selected_node(), Some(5)); // Bass notes
     assert_eq!(app.selected_rack(), RackRef::Rack(bass_lane.rack));
     // And `4` from a `§` section block also focuses the section block's rack.
-    app.set_selected_rack(RackRef::Master);
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        RackRef::Master,
+    ))
+    .unwrap();
     app.press_keys(["4"]).unwrap();
     assert_eq!(app.selected_rack(), RackRef::Rack(2));
 }
@@ -787,7 +798,10 @@ fn mixer_add_picker_reports_exact_choice_count_and_clears_status_on_workflow_lau
     app.press_keys(["4"]).unwrap();
 
     // Voice Rack (`Saw`, rack 1) has 4 choices (`1–4`).
-    app.set_selected_rack(RackRef::Rack(1));
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        RackRef::Rack(1),
+    ))
+    .unwrap();
     app.press_keys(["c"]).unwrap();
     assert!(
         app.status().contains("1–4"),
@@ -797,7 +811,10 @@ fn mixer_add_picker_reports_exact_choice_count_and_clears_status_on_workflow_lau
     app.press_keys(["Esc"]).unwrap();
 
     // Master has no Send option -> 3 choices (`1–3`).
-    app.set_selected_rack(RackRef::Master);
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        RackRef::Master,
+    ))
+    .unwrap();
     app.press_keys(["c"]).unwrap();
     assert!(
         app.status().contains("1–3") && !app.status().contains("1–4"),

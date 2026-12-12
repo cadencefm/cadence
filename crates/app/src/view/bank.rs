@@ -155,7 +155,8 @@ impl App {
 
         let bank_lanes = self.play_bank_lanes();
         let selected_lane_idx = self
-            .view_state
+            .workspace
+            .view()
             .bank_lane_idx
             .min(project.lanes.len().saturating_sub(1));
         let mut lanes = Vec::with_capacity(project.lanes.len());
@@ -180,13 +181,15 @@ impl App {
             let total_launches = all_launch.len();
             let launch_window_start = if total_launches <= BANK_VISIBLE_LAUNCH_SLOTS {
                 0
-            } else if !self.view_state.bank_part_follow_selection {
-                self.view_state
+            } else if !self.workspace.view().bank_part_follow_selection {
+                self.workspace
+                    .view()
                     .bank_part_scroll
                     .min(total_launches - BANK_VISIBLE_LAUNCH_SLOTS)
             } else if index == selected_lane_idx {
                 let sel = self
-                    .view_state
+                    .workspace
+                    .view()
                     .bank_launch_idx
                     .min(total_launches.saturating_sub(1));
                 sel.saturating_sub(BANK_VISIBLE_LAUNCH_SLOTS / 2)
@@ -292,7 +295,7 @@ impl App {
                     period: self.node_period(n.id),
                     pointer_count,
                     pointer_badge: (pointer_count >= 2).then(|| format!("×{pointer_count}")),
-                    selected: Some(n.id) == self.selected_node,
+                    selected: Some(n.id) == self.selected_node(),
                     unused: pointer_count == 0,
                 }
             })
@@ -307,18 +310,18 @@ impl App {
 
         BankDeckView {
             jam_active: self.is_jam(),
-            zoomed: self.workspace.layout.zoomed(),
+            zoomed: self.layout().zoomed(),
             staging_count: self.staging().map(<[_]>::len),
             selected_lane_idx,
-            selected_launch_idx: self.view_state.bank_launch_idx,
-            section_scroll: self.view_state.bank_section_scroll,
-            section_follow_active: self.view_state.bank_section_follow_active,
-            part_scroll: self.view_state.bank_part_scroll,
-            part_follow_selection: self.view_state.bank_part_follow_selection,
-            material_scroll: self.view_state.bank_material_scroll,
-            material_follow_selection: self.view_state.bank_material_follow_selection,
-            lane_scroll: self.view_state.bank_lane_scroll,
-            lane_follow_selection: self.view_state.bank_lane_follow_selection,
+            selected_launch_idx: self.workspace.view().bank_launch_idx,
+            section_scroll: self.workspace.view().bank_section_scroll,
+            section_follow_active: self.workspace.view().bank_section_follow_active,
+            part_scroll: self.workspace.view().bank_part_scroll,
+            part_follow_selection: self.workspace.view().bank_part_follow_selection,
+            material_scroll: self.workspace.view().bank_material_scroll,
+            material_follow_selection: self.workspace.view().bank_material_follow_selection,
+            lane_scroll: self.workspace.view().bank_lane_scroll,
+            lane_follow_selection: self.workspace.view().bank_lane_follow_selection,
             search_query: self.search_line().map(str::to_owned),
             section_bank,
             section_bank_count,

@@ -26,7 +26,7 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | ChromeHit::FileHubOpen
             | ChromeHit::PaletteOpen
             | ChromeHit::HelpOpen
-            | ChromeHit::PresetPill(_)
+            | ChromeHit::AudioDevices
             | ChromeHit::AddTile
             | ChromeHit::MacroBadge
             | ChromeHit::RecordBadge(_)
@@ -358,6 +358,28 @@ fn view_for_tile<T>(
         .find(|d| d.focused)
         .and_then(|d| extract(&d.view))
         .or_else(|| frame.decks.iter().find_map(|d| extract(&d.view)))
+}
+
+/// Resolve both Orbit affordances against the ring in the hit tile. An
+/// identical placement ID may be visible at a different visit in a sibling.
+pub(super) fn orbit_occurrence_at(
+    frame: &FrameView,
+    tile: Option<TileId>,
+    hit: OrbitHit,
+) -> Option<cadence_app::layout::MaterialOccurrence> {
+    let placement = match hit {
+        OrbitHit::PhaseHandle { placement_id, .. } | OrbitHit::PartPill { placement_id, .. } => {
+            placement_id
+        }
+    };
+    view_for_tile(frame, tile, |view| match view {
+        DeckView::Orbit(orbit) => Some(orbit.as_ref()),
+        _ => None,
+    })?
+    .rings
+    .iter()
+    .find(|ring| ring.placement_id == placement)
+    .map(|ring| ring.occurrence())
 }
 
 pub(super) fn pattern_slot_zoom_scroll(frame: &FrameView, tile: Option<TileId>) -> (f32, isize) {
@@ -1246,17 +1268,8 @@ pub(super) fn build_hovered_context(
             Some(HoveredEntity::GraphCompNode { col, row })
         }
         HitTarget::Take(TakeHit::BarCard(bar_index)) => Some(HoveredEntity::TakeBar { bar_index }),
-        HitTarget::Orbit(OrbitHit::PartPill {
-            lane_id,
-            placement_id,
-            start_step,
-        }) => Some(HoveredEntity::ArrangePlacement {
-            lane_id,
-            placement_id,
-            start_step,
-        }),
-        HitTarget::Orbit(OrbitHit::PhaseHandle { placement_id, .. }) => {
-            Some(HoveredEntity::OrbitPhase { placement_id })
+        HitTarget::Orbit(hit) => {
+            orbit_occurrence_at(frame, tile, hit).map(HoveredEntity::OrbitPlacement)
         }
         _ => None,
     });
@@ -1268,5 +1281,52 @@ pub(super) fn build_hovered_context(
         entity,
         param,
         radial_target,
+    }
+}
+
+#[cfg(test)]
+mod orbit_tests {
+    use super::*;
+    use cadence_app::pointer::ScoreOp;
+    use cadence_core::material::Project;
+    use cadence_core::runtime::AudioSnapshot;
+
+    #[test]
+    fn phase_handle_and_part_pill_resolve_the_same_projected_occurrence() {
+        let project = Project::demo();
+        let instance_id = project.instances[0].id;
+        let mut app = App::new_in_memory(project, "orbit.json".into()).unwrap();
+        app.apply_pointer_op(ScoreOp::OpenArrangeSection { instance_id })
+            .unwrap();
+        let frame = app.frame_view(&AudioSnapshot::default(), "");
+        let (tile, ring) = frame
+            .decks
+            .iter()
+            .find_map(|deck| match &deck.view {
+                DeckView::Orbit(orbit) => orbit.rings.first().map(|ring| (deck.id, ring)),
+                _ => None,
+            })
+            .unwrap();
+        let expected = ring.occurrence();
+        assert_eq!(expected.visit, Some(instance_id));
+        for hit in [
+            OrbitHit::PhaseHandle {
+                placement_id: ring.placement_id,
+                cycle_steps: ring.cycle_steps,
+                center_x_bits: 0,
+                center_y_bits: 0,
+            },
+            OrbitHit::PartPill {
+                lane_id: ring.lane_id,
+                placement_id: ring.placement_id,
+                start_step: ring.start_step,
+            },
+        ] {
+            assert_eq!(orbit_occurrence_at(&frame, Some(tile), hit), Some(expected));
+            assert_eq!(
+                orbit_occurrence_at(&frame, Some(TileId(u32::MAX)), hit),
+                None
+            );
+        }
     }
 }

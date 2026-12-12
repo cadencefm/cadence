@@ -13,7 +13,14 @@ use cadence_app::view::{OutputDeckView, UiModeKind, METER_SCALE_MARKS};
 
 pub(crate) use crate::widgets::studio::METER_ZERO_DB_NORM;
 
-pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, theme: &Theme) {
+pub fn draw_output(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &OutputDeckView,
+    focused: bool,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
     let frame_accent = if view.clipped {
         theme.meter.clip
     } else if view.hot {
@@ -35,8 +42,8 @@ pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, them
             title: view.title,
             right_badge,
             accent: frame_accent,
-            focused: false,
-            mode: UiModeKind::Normal,
+            focused,
+            mode,
         },
         theme,
     );
@@ -386,7 +393,14 @@ mod tests {
             observed: true,
         };
         let mut dl = DisplayList::new(1040.0, 116.0, 1.0);
-        draw_output(&mut dl, Rect::new(0.0, 0.0, 1040.0, 116.0), &view, &theme);
+        draw_output(
+            &mut dl,
+            Rect::new(0.0, 0.0, 1040.0, 116.0),
+            &view,
+            false,
+            UiModeKind::Normal,
+            &theme,
+        );
         assert_eq!(dl.current_clip(), dl.viewport);
 
         let marks: Vec<_> = ["-48", "-24", "-12", "0", "+6"]

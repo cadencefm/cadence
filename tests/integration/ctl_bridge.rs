@@ -1693,7 +1693,7 @@ fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
     assert_eq!(resp2["playing"], false);
 
     // 2. Ctrl+Wheel over Arrange timeline zooms Arrange horizontally.
-    let h_zoom_before = app.arrange_ui().zoom;
+    let h_zoom_before = app.score_viewport().zoom;
     let (h_resp, h_mutated) = run_ptr(
         &mut app,
         &mut ctx,
@@ -1719,14 +1719,14 @@ fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
     assert!(h_mutated);
     assert_eq!(h_resp["pointer"]["redraw"], true);
     assert!(
-        app.arrange_ui().zoom > h_zoom_before,
+        app.score_viewport().zoom > h_zoom_before,
         "Ctrl+Wheel must zoom Arrange horizontally ({} -> {})",
         h_zoom_before,
-        app.arrange_ui().zoom
+        app.score_viewport().zoom
     );
 
     // 3. Alt/Option+Wheel over Arrange timeline zooms Arrange vertically.
-    let v_zoom_before = app.arrange_ui().v_zoom;
+    let v_zoom_before = app.score_viewport().v_zoom;
     let (v_resp, v_mutated) = run_ptr(
         &mut app,
         &mut ctx,
@@ -1752,10 +1752,10 @@ fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
     assert!(v_mutated);
     assert_eq!(v_resp["pointer"]["redraw"], true);
     assert!(
-        app.arrange_ui().v_zoom > v_zoom_before,
+        app.score_viewport().v_zoom > v_zoom_before,
         "Alt+Wheel must zoom Arrange vertically ({} -> {})",
         v_zoom_before,
-        app.arrange_ui().v_zoom
+        app.score_viewport().v_zoom
     );
 
     // 4. Right-click over Arrange timeline populates radial_target metadata.

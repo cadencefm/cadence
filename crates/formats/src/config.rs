@@ -9,6 +9,40 @@ use std::path::{Path, PathBuf};
 /// Maximum persisted `config.json` byte size (256 KiB).
 pub const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 
+/// Resolve the standard config path, honoring `CADENCE_CONFIG_PATH` for tests and custom setups.
+pub fn default_path() -> PathBuf {
+    if let Ok(override_path) = std::env::var("CADENCE_CONFIG_PATH") {
+        if !override_path.trim().is_empty() {
+            return PathBuf::from(override_path);
+        }
+    }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        if !xdg.trim().is_empty() {
+            return PathBuf::from(xdg).join("cadence/config.json");
+        }
+    }
+    if let Some(home) = cadence_core::store::home_dir() {
+        #[cfg(target_os = "macos")]
+        {
+            return home.join("Library/Application Support/cadence/config.json");
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            return home.join(".config/cadence/config.json");
+        }
+    }
+    PathBuf::from("cadence.config.json")
+}
+
+/// Parent directory of [`default_path()`] (e.g. `~/.config/cadence` or
+/// `~/Library/Application Support/cadence`), used for user `presets/` discovery.
+pub fn default_config_dir() -> Option<PathBuf> {
+    let path = default_path();
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+}
+
 /// Parse and validate a [`UserConfig`] from JSON bytes.
 pub fn parse_user_config_json(bytes: &[u8]) -> Result<UserConfig> {
     let dto: UserConfigDto = serde_json::from_slice(bytes).context("Parsing UserConfig JSON")?;
@@ -60,13 +94,13 @@ pub fn load_user_config_from_diagnostic(path: &Path) -> UserConfigLoad {
     }
 }
 
-/// Load user config from `UserConfig::default_path()`, returning defaults plus diagnostics
+/// Load user config from `default_path()`, returning defaults plus diagnostics
 /// whenever an existing `config.json` fails to load so hosts never silently overwrite it.
 pub fn load_user_config_default_diagnostic() -> UserConfigLoad {
-    load_user_config_from_diagnostic(&UserConfig::default_path())
+    load_user_config_from_diagnostic(&default_path())
 }
 
-/// Load user config from `UserConfig::default_path()`, falling back cleanly to defaults if absent.
+/// Load user config from `default_path()`, falling back cleanly to defaults if absent.
 pub fn load_user_config_default() -> UserConfig {
     load_user_config_default_diagnostic().config
 }
@@ -81,9 +115,9 @@ pub fn save_user_config_to(path: &Path, config: &UserConfig) -> Result<()> {
     Ok(())
 }
 
-/// Validate and atomically save `config` to `UserConfig::default_path()`.
+/// Validate and atomically save `config` to `default_path()`.
 pub fn save_user_config_default(config: &UserConfig) -> Result<PathBuf> {
-    let path = UserConfig::default_path();
+    let path = default_path();
     save_user_config_to(&path, config)?;
     Ok(path)
 }

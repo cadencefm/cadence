@@ -193,7 +193,7 @@ impl App {
         let score = self.session.perf.compile_with_grooves(
             self.doc.project(),
             self.doc.flags(),
-            Some(self.preview_patch.clone()),
+            Some(self.session.preview_patch()),
             self.assets.filter_grooves.compiled_bank(),
         )?;
         self.session.set_audio_score(score);
@@ -579,7 +579,7 @@ impl App {
         let song_step = if self.session.perf.playing {
             self.song_step_heard()
         } else {
-            u64::from(self.arrange_ui.step)
+            u64::from(self.workspace.arrange().step)
         };
         let freeze_needed = if flatten {
             0
@@ -739,7 +739,7 @@ impl App {
         let query_time = if self.session.perf.playing {
             self.song_step_heard()
         } else {
-            self.arrange_ui.step as u64
+            self.workspace.arrange().step as u64
         };
         self.driven_value_at(target, query_time as f64)
     }
@@ -1133,7 +1133,7 @@ impl App {
         self.record_landed(landed);
         if !self.session.perf.playing {
             if let Some(start_step) = landed_section_start {
-                self.arrange_ui.step = start_step;
+                self.workspace.arrange_mut().step = start_step;
                 self.select_at_cursor();
                 self.session.transport.step = at;
                 self.session.perf.next_step = at;
@@ -1308,7 +1308,7 @@ impl App {
             vec![Edit::AddLaunchable { lane, entry }],
             format!("Added {node_name} to {lane_name} launch slots"),
         )?;
-        self.selected_lane = Some(lane);
+        self.workspace.select_lane(Some(lane));
         Ok(out)
     }
 
@@ -1387,9 +1387,7 @@ impl App {
             }
         }
         self.session.takes.cursor_bar = 0;
-        self.session.takes.mark_start = None;
-        self.session.takes.mark_end = None;
-        self.session.takes.visual_anchor = None;
+        self.session.takes.clear_marks();
         self.session.takes.saved = false;
         if had_active && self.session.perf.playing {
             self.session.takes.armed = false;
@@ -1508,9 +1506,7 @@ impl App {
         self.session.takes.set_last(Some(take));
         self.session.takes.last_sealed_path = Some(resolved.clone());
         self.session.takes.cursor_bar = 0;
-        self.session.takes.mark_start = None;
-        self.session.takes.mark_end = None;
-        self.session.takes.visual_anchor = None;
+        self.session.takes.clear_marks();
         self.session.takes.saved = true;
         self.go_to_deck(crate::layout::Deck::song(crate::layout::DeckKind::Take));
         self.status = format!(
@@ -1958,7 +1954,7 @@ mod tests {
         assert_eq!(frame.chrome.live_values, 1);
 
         // Direct Macro dial drag (`SetMacroValue`) or Radial sculpt scrub moves by live value, and `0` releases.
-        app.apply_pointer_op(crate::PointerOp::SetMacroValue {
+        app.apply_pointer_op(crate::pointer::DragOp::SetMacroValue {
             index: 0,
             value: 0.31,
         })

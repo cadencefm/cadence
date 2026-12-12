@@ -38,8 +38,12 @@ fn select_graph_target(app: &mut App, target: GraphTarget) {
     for (c, col) in g.columns.iter().enumerate() {
         for (r, node) in col.nodes.iter().enumerate() {
             if node.target == target {
-                app.view_state_mut().graph_col = c;
-                app.view_state_mut().graph_row = r;
+                app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectGraphNode {
+                    col: c,
+                    row: r,
+                    open: false,
+                })
+                .unwrap();
                 return;
             }
         }
@@ -349,10 +353,10 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
         .expect("Filter env Source control");
     app.set_control_cursor(src_row);
 
-    // Cycle through every candidate via PointerOp::NudgeControlRow — never errors and skips Values(Degrees).
+    // Cycle through every candidate via cadence_app::pointer::DragOp::NudgeControlRow — never errors and skips Values(Degrees).
     let mut seen = Vec::new();
     for _ in 0..8 {
-        app.apply_pointer_op(cadence_app::PointerOp::NudgeControlRow {
+        app.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
             row: src_row,
             delta: 1,
         })
@@ -607,8 +611,12 @@ fn select_composition_node(app: &mut App, name: &str) {
     let view = composition_view(app);
     for (col, column) in view.columns.iter().enumerate() {
         if let Some(row) = column.nodes.iter().position(|n| n.name == name) {
-            app.view_state_mut().composition_col = col;
-            app.view_state_mut().composition_row = row;
+            app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectCompositionNode {
+                col,
+                row,
+                open: false,
+            })
+            .unwrap();
             return;
         }
     }
@@ -727,10 +735,7 @@ fn composition_song() -> App {
 fn the_composition_graph_lays_music_out_from_sources_through_stages_to_lanes() {
     use cadence_app::view::CompositionEdgeKind;
     let mut app = composition_song();
-    assert_eq!(
-        app.view_state().graph_mode,
-        cadence_app::GraphMode::Composition
-    );
+    assert_eq!(app.graph_mode(), cadence_app::GraphMode::Composition);
     let view = composition_view(&mut app);
     let titles: Vec<_> = view.columns.iter().map(|c| c.title.as_str()).collect();
     assert_eq!(titles, ["SOURCES", "STAGE 1", "STAGE 2", "LANES", "RACKS"]);
@@ -893,15 +898,19 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
         .iter()
         .position(|c| c.title == "LANES")
         .unwrap();
-    app.view_state_mut().composition_col = lane_col;
-    app.view_state_mut().composition_row = 1;
+    app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectCompositionNode {
+        col: lane_col,
+        row: 1,
+        open: false,
+    })
+    .unwrap();
     app.press_keys(["Enter"]).unwrap();
     let bass_lane = app.project().lanes[1].id;
     let bass_rack = app.project().lanes[1].rack;
     assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(bass_rack)));
     assert_eq!(app.selected_lane(), Some(bass_lane));
     app.press_keys(["g", "e", "2", "v", "w"]).unwrap();
-    assert_eq!(app.view_state().graph_mode, cadence_app::GraphMode::Signal);
+    assert_eq!(app.graph_mode(), cadence_app::GraphMode::Signal);
 }
 
 #[test]

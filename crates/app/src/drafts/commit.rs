@@ -232,11 +232,11 @@ impl App {
             edits.push(self.chain_site_edit(site, main_id)?);
             let out = self.commit(edits, label)?;
             if matches!(site, ChainSite::Placement(_) | ChainSite::Launch { .. }) {
-                self.selected_node = Some(main_id);
+                self.workspace.select_node(Some(main_id));
             }
             self.sync_view();
             self.focus_chain_row(main_id);
-            if self.graph_focused() && self.view_state.graph_mode == GraphMode::Composition {
+            if self.graph_focused() && self.workspace.graph().mode() == GraphMode::Composition {
                 self.focus_composition_target(crate::view::CompositionTarget::Node(main_id));
             }
             return Ok(out);
@@ -335,14 +335,14 @@ impl App {
         if self.graph_focused() {
             if let Some(target) = self.focused_graph_entity() {
                 let mut ctx = WorkflowContext {
-                    node: self.selected_node,
-                    rack: Some(self.selected_rack),
-                    lane: self.selected_lane,
+                    node: self.selected_node(),
+                    rack: Some(self.selected_rack()),
+                    lane: self.selected_lane(),
                     effect: None,
                     macro_slot: None,
                     mod_target: None,
                     send_target: None,
-                    arrange_step: self.arrange_ui.step,
+                    arrange_step: self.workspace.arrange().step,
                 };
                 match target {
                     crate::view::GraphTarget::Node(id) => {
@@ -385,24 +385,24 @@ impl App {
                 return ctx;
             }
         }
-        let node = self.selected_node;
-        let lane = self.selected_lane;
-        let mut rack = Some(self.selected_rack);
+        let node = self.selected_node();
+        let lane = self.selected_lane();
+        let mut rack = Some(self.selected_rack());
         let mut effect = None;
         let mut mod_target = None;
         let mut send_target = None;
         if self.mixer_canvas_focused() {
-            rack = Some(self.selected_rack);
-            match self.view_state.mixer_slot {
+            rack = Some(self.selected_rack());
+            match self.workspace.view().mixer_slot {
                 MixerSlot::Fader => {
                     mod_target = self.automatable_mod_target(ParamRef::Out {
-                        rack: self.selected_rack,
+                        rack: self.selected_rack(),
                         param: OutParam::Gain,
                     });
                 }
                 MixerSlot::Pan => {
                     mod_target = self.automatable_mod_target(ParamRef::Out {
-                        rack: self.selected_rack,
+                        rack: self.selected_rack(),
                         param: OutParam::Pan,
                     });
                 }
@@ -421,7 +421,7 @@ impl App {
                 MixerSlot::Output | MixerSlot::Duck(_) => {}
             }
         } else if self.deck_focused() {
-            match self.detail {
+            match self.detail() {
                 Detail::Rack(rack_ref) => {
                     rack = Some(rack_ref);
                     if let RackRef::Rack(rack_id) = rack_ref {
@@ -471,7 +471,7 @@ impl App {
         }
         let macro_slot = self
             .macros_focused()
-            .then_some(self.view_state.macro_cursor as u8);
+            .then_some(self.workspace.view().macro_cursor as u8);
         WorkflowContext {
             node,
             rack,
@@ -480,7 +480,7 @@ impl App {
             macro_slot,
             mod_target,
             send_target,
-            arrange_step: self.arrange_ui.step,
+            arrange_step: self.workspace.arrange().step,
         }
     }
 
@@ -523,7 +523,7 @@ impl App {
     pub(super) fn choose_creation(&mut self, choice: char) {
         let origin = self.overlays.take_top_origin();
         let material = if choice == 'a' {
-            Some(Draft::derive(self.selected_node))
+            Some(Draft::derive(self.selected_node()))
         } else {
             Draft::new_node_for_key(choice, self.doc.project())
         };
@@ -1018,7 +1018,7 @@ impl App {
         } else if let Some(rack_ref) = selected.rack {
             self.open_rack(rack_ref)?;
         } else if let Some(start_step) = selected.section_start {
-            self.arrange_ui.step = start_step;
+            self.workspace.arrange_mut().step = start_step;
             self.show_workspace(Workspace::Arrange);
             self.select_at_cursor();
         }
@@ -1106,7 +1106,7 @@ mod tests {
     #[test]
     fn visit_stage_and_new_inline_inputs_get_distinct_ids_in_one_transaction() {
         use crate::drafts::DraftSubmission;
-        use crate::{Action, DeckKind, MaterialEditScope, NodeBody, PointerOp, TransformOp};
+        use crate::{Action, DeckKind, MaterialEditScope, NodeBody, TransformOp};
 
         let original = Project::demo();
         let visit = original.instances[0].id;
@@ -1114,7 +1114,7 @@ mod tests {
         let mut app = App::new_in_memory(original.clone(), "inline.json".into()).unwrap();
         app.apply(Action::SelectNode { node: source }).unwrap();
         let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-        app.apply_pointer_op(PointerOp::SetMaterialEditScope {
+        app.apply_pointer_op(crate::pointer::MaterialOp::SetMaterialEditScope {
             tile,
             scope: MaterialEditScope::ThisVisit(visit),
         })
@@ -1280,7 +1280,7 @@ mod tests {
         assert!(inline_notes.name.is_none());
 
         // 2. Section + EditSection commit and preserve all 4 ConductorSlots (key, harmony, tempo, feel).
-        app.arrange_ui.step = next_free_step;
+        app.workspace.arrange_mut().step = next_free_step;
         let sections_before = app.doc.project().sections.len();
         app.begin_workflow(WorkflowKind::Section).unwrap();
         // Step through Name -> Start -> Duration -> SectionKey -> SectionHarmony -> SectionTempo -> SectionFeel.

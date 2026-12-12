@@ -41,7 +41,6 @@ fn node_accent(node: &CompositionNode, theme: &Theme) -> Color {
     }
 }
 
-#[cfg(test)]
 pub(crate) fn draw_composition(
     dl: &mut DisplayList,
     area: Rect,
@@ -50,59 +49,9 @@ pub(crate) fn draw_composition(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    draw_composition_with_zoom(dl, area, view, 1.0, 1.0, focused, mode, theme);
-}
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub fn draw_composition_with_zoom(
-    dl: &mut DisplayList,
-    area: Rect,
-    view: &CompositionDeckView,
-    zoom_h: f32,
-    zoom_v: f32,
-    focused: bool,
-    mode: UiModeKind,
-    theme: &Theme,
-) {
-    draw_composition_with_zoom_and_scroll(
-        dl, area, view, zoom_h, zoom_v, None, None, focused, mode, theme,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn draw_composition_with_zoom_and_scroll(
-    dl: &mut DisplayList,
-    area: Rect,
-    view: &CompositionDeckView,
-    zoom_h: f32,
-    zoom_v: f32,
-    col_scroll: Option<usize>,
-    row_scroll: Option<usize>,
-    focused: bool,
-    mode: UiModeKind,
-    theme: &Theme,
-) {
-    let zh = if zoom_h.is_finite() {
-        zoom_h.clamp(0.5, 2.5)
-    } else {
-        1.0
-    };
-    let zv = if zoom_v.is_finite() {
-        zoom_v.clamp(0.5, 2.5)
-    } else {
-        1.0
-    };
-    let zoom_badge = if (zh - 1.0).abs() > 0.02 || (zv - 1.0).abs() > 0.02 {
-        format!(
-            "{} · H {:.0}% V {:.0}%",
-            view.selected_summary,
-            zh * 100.0,
-            zv * 100.0
-        )
-    } else {
-        view.selected_summary.clone()
-    };
+    let viewport = view.viewport;
+    let (zh, zv) = (viewport.horizontal, viewport.vertical);
+    let zoom_badge = super::graph::zoom_badge(&view.selected_summary, zh, zv);
     let inner = draw_deck_frame(
         dl,
         area,
@@ -202,7 +151,7 @@ pub fn draw_composition_with_zoom_and_scroll(
         let graph = CableGraph::new(&columns, &edges, Some(view.selected_col), view.selected_row)
             .with_canvas_hit(Some(HitTarget::Graph(GraphHit::Canvas)))
             .with_zoom(zh, zv)
-            .with_scroll(col_scroll, row_scroll);
+            .with_scroll(viewport.column, viewport.row);
         draw_cable_graph(dl, canvas, &graph, theme);
     });
 }
@@ -216,6 +165,7 @@ mod tests {
     fn composition_graph_draws_inline_pills_bypassed_stages_and_dashed_wires() {
         let theme = Theme::cadence_dark();
         let view = CompositionDeckView {
+            viewport: Default::default(),
             columns: vec![
                 CompositionColumn {
                     title: "SOURCES".into(),

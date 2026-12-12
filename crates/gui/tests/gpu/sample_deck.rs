@@ -108,7 +108,10 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
         let slice2_frame = (44_100 * 2) / 4;
 
         app.open_sample_deck_view().unwrap();
-        app.sample_ui_mut().cursor_frame = slice2_frame;
+        app.apply_pointer_op(cadence_app::pointer::SampleOp::SetSampleCursor {
+            frame: slice2_frame,
+        })
+        .unwrap();
         assert_eq!(app.focused_deck_kind(), Some(DeckKind::Sample));
 
         let snap = AudioSnapshot {
@@ -152,8 +155,10 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
             loop_xfade_ms: None,
         })
         .unwrap();
-        app.sample_ui_mut().cursor_frame = slice2_frame;
-        app.sample_ui_mut().view_start_frame = 0;
+        for frame in [0, slice2_frame] {
+            app.apply_pointer_op(cadence_app::pointer::SampleOp::SetSampleCursor { frame })
+                .unwrap();
+        }
         let fv_zoomed = app.frame_view(&snap, STATUS);
         let sv_z = fv_zoomed
             .decks
@@ -201,8 +206,14 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
 
         let lib = SampleLibrary::from_roots_only(&[tmp.path().join("samples")], Some(&save_path));
         let mut app = crate::common::app_with_sample_library(Project::demo(), save_path, lib);
-        app.config_mut().audio_input_device = Some("Focusrite Scarlett 4i4".into());
-        app.config_mut().audio_input_monitor = InputMonitorMode::Auto;
+        app.apply_config(cadence_core::config::UserConfig {
+            audio_input_device: Some("Focusrite Scarlett 4i4".into()),
+            audio_input_monitor: InputMonitorMode::Auto,
+            show_output_monitor: app.monitor_visible(),
+            ..app.config().clone()
+        })
+        .unwrap();
+        app.set_config_persist_on_change(false);
         app.apply(Action::CreateRack {
             name: "BreakLoop".into(),
             role: RackRole::Voice,

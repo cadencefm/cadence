@@ -3,6 +3,7 @@ mod commit;
 pub(crate) use commit::CREATE_CHOICES;
 pub mod form;
 pub mod pattern;
+mod pattern_choices;
 mod pattern_view;
 mod property_sheet;
 pub(crate) use property_sheet::PropertySheet;

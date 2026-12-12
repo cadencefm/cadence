@@ -299,7 +299,6 @@ fn live_staging_esc_unstage_jam_s_and_alt_enter_prefix_all_work() {
 #[test]
 fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_pitchbend() {
     let mut app = demo_app();
-    app.config_mut().midi_pickup = false;
     let saw_id = app.project().racks[0].id;
     let delay_dev_id = app.project().racks[4].chain[0].id;
     let saw_rack = RackRef::Rack(saw_id);
@@ -327,76 +326,100 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
         ),
         Some(saw_cutoff_param)
     );
-    app.config_mut().midi_mappings = vec![
-        MidiMapping::new(
-            1,
-            MidiSource::Cc {
-                channel: Some(0),
-                cc: 74,
-            },
-            MidiValueMode::Absolute,
-            MidiTarget::FocusedMacro { slot: 0 }, // Saw Filter Cutoff
-        ),
-        MidiMapping::new(
-            2,
-            MidiSource::Cc {
-                channel: Some(0),
-                cc: 20,
-            },
-            MidiValueMode::Absolute,
-            MidiTarget::Param {
-                address: ParamRef::Effect {
-                    device: delay_dev_id,
-                    param: EffectParam::Feedback,
+    app.apply_config(cadence_core::config::UserConfig {
+        midi_pickup: false,
+        midi_mappings: vec![
+            MidiMapping::new(
+                1,
+                MidiSource::Cc {
+                    channel: Some(0),
+                    cc: 74,
                 },
-            },
-        ),
-        MidiMapping::new(
-            3,
-            MidiSource::Cc {
-                channel: Some(0),
-                cc: 21,
-            },
-            MidiValueMode::Absolute,
-            MidiTarget::LaneGain { lane_index: 1 }, // Bass OutGain
-        ),
-        MidiMapping::new(
-            4,
-            MidiSource::Cc {
-                channel: Some(0),
-                cc: 22,
-            },
-            MidiValueMode::Absolute,
-            MidiTarget::Param {
-                address: ParamRef::Out {
-                    rack: saw_rack,
-                    param: OutParam::Pan,
+                MidiValueMode::Absolute,
+                MidiTarget::FocusedMacro { slot: 0 }, // Saw Filter Cutoff
+            ),
+            MidiMapping::new(
+                2,
+                MidiSource::Cc {
+                    channel: Some(0),
+                    cc: 20,
                 },
-            },
-        ),
-        MidiMapping::new(
-            5,
-            MidiSource::Cc {
-                channel: Some(0),
-                cc: 23,
-            },
-            MidiValueMode::Absolute,
-            MidiTarget::Param {
-                address: ParamRef::Out {
-                    rack: RackRef::Master,
-                    param: OutParam::Gain,
+                MidiValueMode::Absolute,
+                MidiTarget::Param {
+                    address: ParamRef::Effect {
+                        device: delay_dev_id,
+                        param: EffectParam::Feedback,
+                    },
                 },
-            },
-        ),
-        MidiMapping::new(
-            6,
-            MidiSource::PitchBend { channel: Some(0) },
-            MidiValueMode::Absolute,
-            MidiTarget::Param {
-                address: ParamRef::from_voice(saw_id, saw_res_param),
-            },
-        ),
-    ];
+            ),
+            MidiMapping::new(
+                3,
+                MidiSource::Cc {
+                    channel: Some(0),
+                    cc: 21,
+                },
+                MidiValueMode::Absolute,
+                MidiTarget::LaneGain { lane_index: 1 }, // Bass OutGain
+            ),
+            MidiMapping::new(
+                4,
+                MidiSource::Cc {
+                    channel: Some(0),
+                    cc: 22,
+                },
+                MidiValueMode::Absolute,
+                MidiTarget::Param {
+                    address: ParamRef::Out {
+                        rack: saw_rack,
+                        param: OutParam::Pan,
+                    },
+                },
+            ),
+            MidiMapping::new(
+                5,
+                MidiSource::Cc {
+                    channel: Some(0),
+                    cc: 23,
+                },
+                MidiValueMode::Absolute,
+                MidiTarget::Param {
+                    address: ParamRef::Out {
+                        rack: RackRef::Master,
+                        param: OutParam::Gain,
+                    },
+                },
+            ),
+            MidiMapping::new(
+                6,
+                MidiSource::PitchBend { channel: Some(0) },
+                MidiValueMode::Absolute,
+                MidiTarget::Param {
+                    address: ParamRef::from_voice(saw_id, saw_res_param),
+                },
+            ),
+        ],
+        show_output_monitor: app.monitor_visible(),
+        ..app.config().clone()
+    })
+    .unwrap();
+    app.set_config_persist_on_change(false);
+
+    let lead = app
+        .project()
+        .lanes
+        .iter()
+        .find(|lane| lane.rack == saw_id)
+        .unwrap()
+        .id;
+    app.set_arrange_cursor(Some(lead), 0);
+    app.select_at_cursor();
+    assert_eq!(
+        app.focused_macro_targets()
+            .first()
+            .map(|(_, address)| *address),
+        Some(ParamRef::from_voice(saw_id, saw_cutoff_param)),
+        "Focused Macro 1 must address the Saw cutoff"
+    );
 
     // Arm MIDI Record while STOPPED: CC adjusts live param without creating a modulation lane.
     app.toggle_midi_record();
@@ -933,7 +956,9 @@ fn midi_cc_overdub_preserves_channel_strip_gain_trim() {
         },
     });
     let mut overdub_app = App::new_in_memory(overdub_proj, "overdub.json".into()).unwrap();
-    overdub_app.config_mut().midi_mappings.push(MidiMapping {
+    let mut fixture = overdub_app.config().clone();
+    fixture.show_output_monitor = overdub_app.monitor_visible();
+    fixture.midi_mappings.push(MidiMapping {
         id: 99,
         label: "Rack0 Gain".into(),
         source: MidiSource::Cc {
@@ -952,6 +977,8 @@ fn midi_cc_overdub_preserves_channel_strip_gain_trim() {
         invert: false,
         pickup: false,
     });
+    overdub_app.apply_config(fixture).unwrap();
+    overdub_app.set_config_persist_on_change(false);
     overdub_app.apply(Action::Play { playing: true }).unwrap();
     overdub_app.toggle_midi_record();
     let _ = overdub_app.handle_midi_event(MidiMessage::Control {
@@ -976,8 +1003,14 @@ fn midi_pad_mutes_reflect_staged_state_profile_validation_and_config_persistence
     .unwrap();
 
     // 1. MIDI pad Mutes LEDs reflect staged mute state.
-    app.config_mut().midi_pad_mode = MidiPadMode::Mutes;
-    app.config_mut().midi_profile = "arturia_minilab3".into();
+    app.apply_config(cadence_core::config::UserConfig {
+        midi_pad_mode: MidiPadMode::Mutes,
+        midi_profile: "arturia_minilab3".into(),
+        show_output_monitor: app.monitor_visible(),
+        ..app.config().clone()
+    })
+    .unwrap();
+    app.set_config_persist_on_change(false);
     app.apply(Action::Stage).unwrap();
     let lane0 = app.project().lanes[0].id;
     app.apply(Action::SetLaneMuted {
@@ -1004,7 +1037,8 @@ fn midi_pad_mutes_reflect_staged_state_profile_validation_and_config_persistence
     );
 
     // 3. `Action::SetMidiPadMode` & `Action::SetMidiPickup` persist config via `HostIo`.
-    app.apply_config(cadence_core::config::UserConfig::default());
+    app.apply_config(cadence_core::config::UserConfig::default())
+        .unwrap();
     app.apply(Action::SetMidiPadMode {
         mode: MidiPadMode::Sections,
     })
@@ -1030,9 +1064,12 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     app.apply_config(cadence_core::config::UserConfig {
         midi_profile: "standard_cc".into(),
         ..cadence_core::config::UserConfig::default()
-    });
-    app.midi_mut().in_ports = vec!["MiniLab 3 MIDI".into(), "Launchpad X".into()];
-    app.midi_mut().out_ports = vec!["MiniLab 3 MIDI".into()];
+    })
+    .unwrap();
+    app.set_midi_available_ports(
+        vec!["MiniLab 3 MIDI".into(), "Launchpad X".into()],
+        vec!["MiniLab 3 MIDI".into()],
+    );
 
     // Push Arrange onto trail then open Devices · MIDI Deck (`g e 4` -> `v e`).
     keys(&mut app, ["1", "g", "e", "4", "v", "e"]);
@@ -1067,13 +1104,13 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     assert_eq!(app.config().midi_pickup, pickup_before);
 
     // Pointer row selection selects across DEVICE & PROFILE (0..5) and MAPPINGS (5..).
-    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 5,
         activate: false,
     })
     .unwrap();
     assert_eq!(app.midi().cursor, 5);
-    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 0,
         activate: false,
     })
@@ -1113,14 +1150,14 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     keys(&mut app, ["Down", "Enter"]); // Choose "MiniLab 3 MIDI"
     assert_eq!(app.config().midi_in_port.as_deref(), Some("MiniLab 3 MIDI"));
     // Row 3 (Pads): picker chooses next pad mode; Row 4 (Pickup): `Enter` toggles pickup.
-    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 3,
         activate: true,
     })
     .unwrap();
     keys(&mut app, ["Down", "Enter"]);
     assert_ne!(app.config().midi_pad_mode, pad_before);
-    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 4,
         activate: true,
     })
@@ -1164,7 +1201,11 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
 
     // 5. Select the user mapping (user mappings appear first at row 5), toggle invert (`w`),
     //    then verify Profile switch Confirm guard!
-    app.midi_mut().cursor = 5;
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+        row: 5,
+        activate: false,
+    })
+    .unwrap();
     assert!(!app.config().midi_mappings[0].invert);
     keys(&mut app, ["w"]);
     assert!(
@@ -1178,7 +1219,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     );
 
     // Switching built-in Profile while user mappings exist triggers Confirm overlay!
-    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 2,
         activate: true,
     })
@@ -1227,7 +1268,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         Arc::clone(&io) as Arc<dyn HostIo>,
     )
     .unwrap();
-    reloaded.apply_config(cfg_back);
+    reloaded.apply_config(cfg_back).unwrap();
     assert_eq!(
         reloaded.config().midi_profile_path.as_deref(),
         Some(custom_path.as_path())
@@ -1253,7 +1294,9 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     assert!(app.config().midi_mappings.is_empty());
 
     // Add a user mapping and delete it with `x`.
-    app.config_mut().midi_mappings.push(MidiMapping::new(
+    let mut fixture = app.config().clone();
+    fixture.show_output_monitor = app.monitor_visible();
+    fixture.midi_mappings.push(MidiMapping::new(
         777,
         MidiSource::Cc {
             channel: Some(0),
@@ -1267,7 +1310,13 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
             },
         },
     ));
-    app.midi_mut().cursor = 5;
+    app.apply_config(fixture).unwrap();
+    app.set_config_persist_on_change(false);
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+        row: 5,
+        activate: false,
+    })
+    .unwrap();
     keys(&mut app, ["x"]);
     assert!(
         app.config().midi_mappings.is_empty(),
@@ -1298,7 +1347,8 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         midi_profile: "standard_cc".into(),
         midi_pickup: false,
         ..cadence_core::config::UserConfig::default()
-    });
+    })
+    .unwrap();
     let before_master = app.project().master.out.gain;
     app.handle_midi(MidiMessage::Control {
         channel: 0,

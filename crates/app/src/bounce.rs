@@ -141,7 +141,7 @@ impl App {
         if !self.deck_focused() {
             return None;
         }
-        let Detail::Rack(RackRef::Rack(rack_id)) = self.detail else {
+        let Detail::Rack(RackRef::Rack(rack_id)) = self.detail() else {
             return None;
         };
         let patch = self.voice_patch(rack_id)?;
@@ -186,7 +186,7 @@ impl App {
     }
 
     fn focused_lane_id(&self) -> Option<Id> {
-        self.selected_lane.filter(|id| self.lane(*id).is_some())
+        self.selected_lane().filter(|id| self.lane(*id).is_some())
     }
 
     pub(crate) fn default_bounce_scope(&self) -> Result<BounceScope> {
@@ -211,7 +211,7 @@ impl App {
         }
         match self.workspace() {
             Workspace::Pattern => {
-                if let Some(node_id) = self.selected_node {
+                if let Some(node_id) = self.selected_node() {
                     if project
                         .node_type(node_id)
                         .is_ok_and(|t| t == NodeType::Notes)
@@ -224,8 +224,11 @@ impl App {
                 if let Some(lane_id) = self.focused_lane_id() {
                     return Ok(BounceScope::Lane(lane_id));
                 }
-                let bar = (bar_map.bar_at_step(u64::from(self.arrange_ui.step)).bar + 1)
-                    .clamp(1, project.bars.get());
+                let bar = (bar_map
+                    .bar_at_step(u64::from(self.workspace.arrange().step))
+                    .bar
+                    + 1)
+                .clamp(1, project.bars.get());
                 return Ok(BounceScope::Range {
                     start_bar: bar,
                     end_bar: bar,
@@ -236,7 +239,7 @@ impl App {
         if let Some(lane_id) = self.focused_lane_id() {
             return Ok(BounceScope::Lane(lane_id));
         }
-        if let Some(node_id) = self.selected_node {
+        if let Some(node_id) = self.selected_node() {
             if project
                 .node_type(node_id)
                 .is_ok_and(|t| t == NodeType::Notes)
@@ -252,7 +255,7 @@ impl App {
 
     fn lane_for_node(&self, node_id: Id) -> Option<Id> {
         let project = self.doc.project();
-        if let Some(sel) = self.selected_lane {
+        if let Some(sel) = self.selected_lane() {
             if project
                 .lanes
                 .iter()
@@ -266,7 +269,7 @@ impl App {
             .iter()
             .find(|l| project.lane_nodes(l).any(|n| n == node_id))
             .map(|l| l.id)
-            .or(self.selected_lane)
+            .or(self.selected_lane())
     }
 
     /// Collect every existing top-level entity name in `project` so newly bounced/recorded
@@ -488,7 +491,7 @@ impl App {
                         isolated.racks.push(Rack::voice(
                             synth_id,
                             "Bounce Preview",
-                            self.preview_patch.clone(),
+                            self.session.preview_patch(),
                         ));
                         synth_id
                     };
@@ -752,15 +755,12 @@ impl App {
                 spec.status_summary.clone(),
             )?;
             self.assets
-                .samples
-                .insert(module_sample_key(*rack_id, z_id, mod_id), sample);
-            self.assets
-                .issues
-                .retain(|issue| !(issue.rack_id == *rack_id && issue.zone_id == Some(z_id)));
+                .install_decoded(module_sample_key(*rack_id, z_id, mod_id), sample);
+
             if stay_on_sample_deck {
-                self.sample_ui.cursor_frame = 0;
-                self.sample_ui.zoom = 1.0;
-                self.sample_ui.view_start_frame = 0;
+                self.workspace.sample_mut().cursor_frame = 0;
+                self.workspace.sample_mut().zoom = 1.0;
+                self.workspace.sample_mut().view_start_frame = 0;
                 self.open_sample_deck_for(*rack_id, z_id, mod_id)?;
                 self.workspace.rack_ui_mut_for_rack(*rack_id).zone_cursor = z_idx;
             } else {
@@ -885,21 +885,20 @@ impl App {
 
         let mut out = self.commit(edits, spec.status_summary.clone())?;
         self.assets
-            .samples
-            .insert(module_sample_key(rack_id, z_id, mod_id), sample);
+            .install_decoded(module_sample_key(rack_id, z_id, mod_id), sample);
         if let Some(node_id) = created_node {
-            self.selected_node = Some(node_id);
+            self.workspace.select_node(Some(node_id));
         }
         if let Some(lane_id) = created_lane {
-            self.selected_lane = Some(lane_id);
+            self.workspace.select_lane(Some(lane_id));
         }
         if let Some(placement_id) = created_placement {
-            self.selected_placement = Some(placement_id);
+            self.workspace.select_placement(Some(placement_id));
         }
         if stay_on_sample_deck {
-            self.sample_ui.cursor_frame = 0;
-            self.sample_ui.zoom = 1.0;
-            self.sample_ui.view_start_frame = 0;
+            self.workspace.sample_mut().cursor_frame = 0;
+            self.workspace.sample_mut().zoom = 1.0;
+            self.workspace.sample_mut().view_start_frame = 0;
             self.open_sample_deck_for(rack_id, z_id, mod_id)?;
         } else {
             self.open_rack(RackRef::Rack(rack_id))?;

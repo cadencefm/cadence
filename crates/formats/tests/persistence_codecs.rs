@@ -387,7 +387,7 @@ fn rack_preset_and_midi_profile_and_filter_grooves_and_config_roundtrip_and_enfo
         window_maximized: true,
         window_fullscreen: false,
     };
-    cfg.record_recent_project(Path::new("examples/afterglow.json"));
+    cfg.record_recent_project_canonical(cfg_path.with_file_name("afterglow.json"));
     save_user_config_to(&cfg_path, &cfg).unwrap();
     let loaded_cfg = load_user_config_from(&cfg_path).unwrap();
     assert_eq!(loaded_cfg, cfg);

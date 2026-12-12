@@ -387,7 +387,7 @@ fn from_here_rewrites_song_section_and_instance_sheets_and_undoes_atomically() {
     let edited_midi = pitch_midi(app.project().root_midi, &app.project().scale, 5, 0, 0);
 
     // Position Arrange cursor at bar 3 (step 32), arm `from_here`, and edit SharedMotif step 0 -> degree 5.
-    app.arrange_ui_mut().step = 32;
+    app.set_arrange_cursor(None, 32);
     app.set_from_here(true);
     app.apply(Action::SetNote {
         node: motif_id,
@@ -602,7 +602,7 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
 
     // 2. `KeepLiveValue { flatten: false }` on a driven curve inserts/updates a breakpoint at the
     //    current song step non-destructively (modulation stays intact) and releases the live value.
-    app.arrange_ui_mut().step = 4;
+    app.set_arrange_cursor(None, 4);
     app.apply(Action::LiveValue {
         target: cutoff_addr,
         value: Some(0.77),
@@ -669,7 +669,7 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
     //    Lane Dynamics & Song Tempo) live values in ONE atomic undoable transaction.
     let pre_keep_all = app.project().clone();
     let dyn_norm = VoiceSlotParam::Dynamics.normalize(0.50);
-    app.arrange_ui_mut().step = 12;
+    app.set_arrange_cursor(None, 12);
     app.apply(Action::LiveValue {
         target: cutoff_addr,
         value: Some(0.91),
@@ -888,7 +888,7 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
         .find(|d| d.kind == cadence_app::DeckKind::Pattern)
         .expect("Material Rack tile")
         .id;
-    app.apply_pointer_op(cadence_app::PointerOp::SelectMaterialStage {
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectMaterialStage {
         tile: pat_tile,
         node_id: every_stage_id,
         step: None,
@@ -924,8 +924,7 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
     .unwrap();
 
     // Open ChorusHook in the Pattern deck and jump to Section 2 (`Alt+2`) while stopped.
-    app.set_selected_node(Some(hook));
-    app.open_deck(cadence_app::DeckKind::Pattern).unwrap();
+    app.apply(Action::SelectNode { node: hook }).unwrap();
     assert_eq!(
         app.focused_deck_kind(),
         Some(cadence_app::DeckKind::Pattern)

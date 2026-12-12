@@ -163,7 +163,7 @@ pub(super) fn step_marquee_drag(
                 *last_box = Some(key);
                 apply_op(
                     app,
-                    PointerOp::MarqueeSelectPatternNotes {
+                    MaterialOp::MarqueeSelectPatternNotes {
                         start_step: key.0,
                         end_step: key.1,
                         min_midi: m0,
@@ -185,7 +185,7 @@ pub(super) fn step_marquee_drag(
                 *last_box = Some(key);
                 apply_op(
                     app,
-                    PointerOp::MarqueeSelectPatternSteps {
+                    MaterialOp::MarqueeSelectPatternSteps {
                         start_step: key.0,
                         end_step: key.1,
                     },
@@ -226,7 +226,7 @@ pub(super) fn step_marquee_drag(
                     *last_box = Some(key);
                     apply_op(
                         app,
-                        PointerOp::MarqueeSelectPatternSteps {
+                        MaterialOp::MarqueeSelectPatternSteps {
                             start_step: min_step,
                             end_step: max_step,
                         },
@@ -254,7 +254,7 @@ pub(super) fn step_marquee_drag(
                 *last_box = Some(key);
                 apply_op(
                     app,
-                    PointerOp::MarqueeSelectArrange {
+                    ScoreOp::MarqueeSelectArrange {
                         start_row: key.0,
                         end_row: key.1,
                         start_step: s0.min(s1),
@@ -282,7 +282,7 @@ pub(super) fn step_marquee_drag(
                     *last_box = Some(key);
                     apply_op(
                         app,
-                        PointerOp::MarqueeSelectTakeBars {
+                        PerformanceOp::MarqueeSelectTakeBars {
                             start_bar: min_bar,
                             end_bar: max_bar,
                         },

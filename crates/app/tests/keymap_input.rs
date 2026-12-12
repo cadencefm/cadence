@@ -7,8 +7,8 @@ use cadence_app::layout::DeckKind;
 use cadence_app::view::{DeckView, OverlayView, UiModeKind};
 use cadence_app::{
     Action, App, ArrangeView, DevicesTab, FileHubTab, GraphMode, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers, KeyStep, PointerOp, RackTab, RadialLeader, RadialMenuState, RadialOrigin,
-    RadialTarget, SongPropRow, Workspace,
+    KeyModifiers, KeyStep, RackTab, RadialLeader, RadialMenuState, RadialOrigin, RadialTarget,
+    SongPropRow, Workspace,
 };
 use cadence_core::material::Project;
 use cadence_core::mixer::{EffectKind, RackRef, RackRole};
@@ -252,11 +252,20 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
 
     // 1-2. ArrangePlacements & ArrangeEvaluated
     app.open_deck(DeckKind::Arrange).unwrap();
-    app.arrange_ui_mut().view = ArrangeView::Placements;
+    app.apply(Action::SetArrangeView {
+        view: ArrangeView::Placements,
+    })
+    .unwrap();
     assert_modeless_scope(&mut app, "ArrangePlacements");
-    app.arrange_ui_mut().view = ArrangeView::Overview;
+    app.apply(Action::SetArrangeView {
+        view: ArrangeView::Overview,
+    })
+    .unwrap();
     assert_modeless_scope(&mut app, "ArrangeEvaluated");
-    app.arrange_ui_mut().view = ArrangeView::Placements;
+    app.apply(Action::SetArrangeView {
+        view: ArrangeView::Placements,
+    })
+    .unwrap();
 
     // 3-7. PatternNotes, PatternValues, PatternRhythm, PatternDerived, PatternGenerator
     for (label, node_id) in [
@@ -310,7 +319,7 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
     assert_modeless_scope(&mut app, "DetailPlacement");
 
     // 19. DetailSection
-    app.apply_pointer_op(PointerOp::OpenArrangeSection {
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangeSection {
         instance_id: section_instance_id,
     })
     .unwrap();
@@ -341,7 +350,7 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
         assert_modeless_scope(&mut app, label);
     }
 
-    // 27. Global (when no focusable deck owns focus or Output monitor is shown)
+    // Output uses the global key bindings.
     if !snap_view(&app)
         .decks
         .iter()
@@ -467,7 +476,7 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
         .id;
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.open_deck(DeckKind::Pattern).unwrap();
-    app.apply_pointer_op(PointerOp::SelectPatternStep { step: 0 })
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap();
     let step0_count = |app: &App| -> usize {
         match &app.project().node(notes_id).unwrap().body {
@@ -719,9 +728,9 @@ fn repeat_gating_and_alt_live_layer_isolation_hold_across_studio_and_modals() {
     send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
     app.open_settings_view();
-    let sc_before = app.settings_ui().cursor;
+    let sc_before = app.settings_ui().cursor();
     send_repeat(&mut app, KeyCode::Down, KeyModifiers::NONE);
-    assert_eq!(app.settings_ui().cursor, sc_before + 1);
+    assert_eq!(app.settings_ui().cursor(), sc_before + 1);
     send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
     app.open_song_properties_view(SongPropRow::Tempo, false);
@@ -740,7 +749,10 @@ fn dynamic_picker_digit_ranges_macros_slots_and_modal_sheets_work_end_to_end() {
 
     // 1. Dynamic Picker digit ranges (`1–3/Enter`, `1/Enter`, `1–4/Enter`, `1–9, 0/Enter`) via `C`.
     app.open_deck(DeckKind::Mixer).unwrap();
-    app.set_selected_rack(RackRef::Master);
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        RackRef::Master,
+    ))
+    .unwrap();
     app.press_keys(["c"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     assert_eq!(
@@ -760,7 +772,10 @@ fn dynamic_picker_digit_ranges_macros_slots_and_modal_sheets_work_end_to_end() {
     app.press_keys(["Esc", "Esc"]).unwrap();
 
     let first_rack = app.project().racks[0].id;
-    app.set_selected_rack(RackRef::Rack(first_rack));
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        RackRef::Rack(first_rack),
+    ))
+    .unwrap();
     app.press_keys(["c"]).unwrap();
     assert_eq!(
         app.hints()[0],
@@ -779,10 +794,10 @@ fn dynamic_picker_digit_ranges_macros_slots_and_modal_sheets_work_end_to_end() {
     );
     app.press_keys(["Esc"]).unwrap();
 
-    // 2. Macros slot selection via `PointerOp::SelectMacro` across `0..8`.
+    // 2. Macros slot selection via `cadence_app::pointer::PerformanceOp::SelectMacro` across `0..8`.
     app.open_deck(DeckKind::Macros).unwrap();
     for slot in 0..8u8 {
-        app.apply_pointer_op(PointerOp::SelectMacro { index: slot })
+        app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacro { index: slot })
             .unwrap();
         assert_eq!(app.view_state().macro_cursor, usize::from(slot));
     }

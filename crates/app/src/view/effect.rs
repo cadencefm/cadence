@@ -1737,7 +1737,7 @@ mod tests {
         app.workspace.set_control_cursor(macro_row);
         app.press_keys(["Enter"]).unwrap();
         assert!(app.macros_focused());
-        assert_eq!(app.view_state.macro_cursor, 2);
-        assert_eq!(app.view_state.macro_binding_cursor, Some(0));
+        assert_eq!(app.workspace.view().macro_cursor, 2);
+        assert_eq!(app.workspace.view().macro_binding_cursor, Some(0));
     }
 }

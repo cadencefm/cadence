@@ -838,11 +838,12 @@ impl App {
         cursor: usize,
         snapshot: &AudioSnapshot,
     ) -> RackLensView {
-        let rack_ui = match rack_ref {
-            RackRef::Rack(id) => self.rack_ui_for(id),
-            RackRef::Master => self.workspace.rack_ui(),
-        };
-        self.build_rack_view_with_ui(rack_ref, rack_ui, cursor, snapshot)
+        let rack_ui = self
+            .workspace
+            .rack_ui_for_target(rack_ref)
+            .copied()
+            .unwrap_or_default();
+        self.build_rack_view_with_ui(rack_ref, &rack_ui, cursor, snapshot)
     }
 
     pub(in crate::view) fn build_rack_view_with_ui(
@@ -854,7 +855,8 @@ impl App {
     ) -> RackLensView {
         let query_time = self.live_query_time(snapshot);
         let mut live_cache = LiveParamCache::for_snapshot(snapshot);
-        let raw_controls = self.control_descriptors_for(Detail::Rack(rack_ref));
+        let raw_controls =
+            self.control_descriptors_with_rack_ui(Detail::Rack(rack_ref), Some(rack_ui));
         let (mut controls, control_cursor) = map_controls_with_cache(
             self,
             &raw_controls,
@@ -897,7 +899,7 @@ impl App {
         };
         let muted = self.flags().rack_muted(rack_ref);
         let solo = self.flags().rack_solo(rack_ref);
-        let chain_focus = self.rack_chain_focus(rack_ref);
+        let chain_focus = rack_ui.chain_focus();
 
         let chain_effects: Vec<RackInsertCardView> = rack_obj
             .chain

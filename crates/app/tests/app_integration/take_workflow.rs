@@ -209,12 +209,12 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
     app.open_deck(DeckKind::Take).unwrap();
 
     // Select bar 2 (0-based index 2 = B03) via PointerOp and extend mark across B03–B05 (indices 2..=4).
-    app.apply_pointer_op(cadence_app::PointerOp::SelectTakeBar {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 2,
         extend_mark: false,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::PointerOp::SelectTakeBar {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 2,
         extend_mark: true,
     })
@@ -222,7 +222,7 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
     assert_eq!(app.takes().mark_start, Some(2));
     assert_eq!(app.takes().mark_end, Some(2));
 
-    app.apply_pointer_op(cadence_app::PointerOp::SelectTakeBar {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 4,
         extend_mark: true,
     })
@@ -243,7 +243,7 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
     assert_eq!(tv_vis.mark_range, Some((2, 4)));
 
     // Sweep backward past anchor (`SelectTakeBar { bar_index: 0, extend_mark: true }`) → range 0..=2!
-    app.apply_pointer_op(cadence_app::PointerOp::SelectTakeBar {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 0,
         extend_mark: true,
     })
@@ -259,12 +259,12 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
 
     // Mark bars 0..=1 and keep (`Enter`) into arrangement.
     let rev_before = app.revision();
-    app.apply_pointer_op(cadence_app::PointerOp::SelectTakeBar {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 0,
         extend_mark: false,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::PointerOp::SelectTakeBar {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 1,
         extend_mark: true,
     })
@@ -470,6 +470,6 @@ fn apply_config_preserves_initial_status_when_auto_record_takes_is_disabled() {
         auto_record_takes: false,
         ..Default::default()
     };
-    app.apply_config(cfg);
+    app.apply_config(cfg).unwrap();
     assert_eq!(app.status(), "Blank workspace ready");
 }

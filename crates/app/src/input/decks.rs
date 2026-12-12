@@ -2,13 +2,6 @@
 use super::*;
 
 impl App {
-    pub(crate) fn sync_take_visual_marks(&mut self) {
-        if let Some(anchor) = self.session.takes.visual_anchor {
-            self.session.takes.mark_start = Some(anchor.min(self.session.takes.cursor_bar));
-            self.session.takes.mark_end = Some(anchor.max(self.session.takes.cursor_bar));
-        }
-    }
-
     pub(crate) fn keep_take_selection(&mut self) -> Result<Outcome> {
         let (a, b) = match (self.session.takes.mark_start, self.session.takes.mark_end) {
             (Some(s), Some(e)) => (s.min(e) + 1, s.max(e) + 1),
@@ -31,26 +24,15 @@ impl App {
     }
 
     pub(super) fn take_clear_marks(&mut self) {
-        self.session.takes.visual_anchor = None;
-        self.session.takes.mark_start = None;
-        self.session.takes.mark_end = None;
+        self.session.takes.clear_marks();
         self.status = "Cleared take range marks".into();
     }
 
     /// How many nodes each column of the shown graph holds.
-    pub(crate) fn graph_column_lengths(&self) -> Vec<usize> {
-        match self.view_state.graph_mode {
+    pub(crate) fn graph_column_lengths(&self, mode: GraphMode) -> Vec<usize> {
+        match mode {
             GraphMode::Signal => self.graph_target_columns().iter().map(Vec::len).collect(),
             GraphMode::Composition => self.composition_columns().iter().map(Vec::len).collect(),
-        }
-    }
-
-    /// The shown graph's cursor, as `(column, row)`.
-    pub(crate) fn graph_cursor(&mut self) -> (&mut usize, &mut usize) {
-        let view = &mut self.view_state;
-        match view.graph_mode {
-            GraphMode::Signal => (&mut view.graph_col, &mut view.graph_row),
-            GraphMode::Composition => (&mut view.composition_col, &mut view.composition_row),
         }
     }
 
@@ -126,7 +108,7 @@ impl App {
             crate::view::GraphTarget::Node(id) => self.select_node(id).map(|()| Outcome::default()),
             crate::view::GraphTarget::Lane(id) => self.open_lane(id).map(|()| Outcome::default()),
             crate::view::GraphTarget::Macro(index) => {
-                self.view_state.macro_cursor = usize::from(index);
+                self.workspace.view_mut().macro_cursor = usize::from(index);
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
                 Ok(Outcome::default())
             }
@@ -203,29 +185,46 @@ impl App {
         }
     }
 
+    /// Focus a launch slot without starting playback. Hover, audition and
+    /// launch all select the same lane, rack and material through this path.
+    pub fn select_bank_slot(&mut self, lane_idx: usize, slot_idx: usize) {
+        if self.project().lanes.get(lane_idx).is_none() {
+            return;
+        }
+        let view = self.workspace.view_mut();
+        view.bank_material_active = false;
+        view.bank_lane_idx = lane_idx;
+        view.bank_launch_idx = slot_idx;
+        self.sync_bank_part_selection();
+    }
+
     pub(crate) fn sync_bank_part_selection(&mut self) {
         let (lane_id, rack_id, launch_entry) = {
             let lanes = &self.doc.project().lanes;
             if lanes.is_empty() {
                 return;
             }
-            self.view_state.bank_lane_idx = self.view_state.bank_lane_idx.min(lanes.len() - 1);
-            let lane = &lanes[self.view_state.bank_lane_idx];
+            self.workspace.view_mut().bank_lane_idx =
+                self.workspace.view().bank_lane_idx.min(lanes.len() - 1);
+            let lane = &lanes[self.workspace.view().bank_lane_idx];
             let entry = if lane.launch.is_empty() {
-                self.view_state.bank_launch_idx = 0;
+                self.workspace.view_mut().bank_launch_idx = 0;
                 None
             } else {
-                self.view_state.bank_launch_idx =
-                    self.view_state.bank_launch_idx.min(lane.launch.len() - 1);
-                Some(lane.launch[self.view_state.bank_launch_idx])
+                self.workspace.view_mut().bank_launch_idx = self
+                    .workspace
+                    .view()
+                    .bank_launch_idx
+                    .min(lane.launch.len() - 1);
+                Some(lane.launch[self.workspace.view().bank_launch_idx])
             };
             (lane.id, lane.rack, entry)
         };
-        self.selected_lane = Some(lane_id);
+        self.workspace.select_lane(Some(lane_id));
         self.set_selected_rack(RackRef::Rack(rack_id));
         if let Some(entry) = launch_entry {
-            let prev_node = self.selected_node;
-            self.selected_node = Some(entry.node);
+            let prev_node = self.selected_node();
+            self.workspace.select_node(Some(entry.node));
             if self.workspace.pattern_scope() != EditScope::Definition {
                 self.workspace.set_pattern_scope(EditScope::Definition);
             }
@@ -243,28 +242,27 @@ impl App {
         }
     }
 
-    fn bank_parts_active_lane(&mut self) -> Option<(Id, Id, Vec<Launchable>)> {
+    fn bank_parts_active_lane(&mut self) -> Option<(Id, Id, Option<Launchable>)> {
         if self.bank_parts_empty_notice() {
             return None;
         }
         let lane_count = self.doc.project().lanes.len();
-        self.view_state.bank_lane_idx = self.view_state.bank_lane_idx.min(lane_count - 1);
-        let lane = &self.doc.project().lanes[self.view_state.bank_lane_idx];
-        Some((lane.id, lane.rack, lane.launch.clone()))
+        self.workspace.view_mut().bank_lane_idx =
+            self.workspace.view().bank_lane_idx.min(lane_count - 1);
+        let lane = &self.doc.project().lanes[self.workspace.view().bank_lane_idx];
+        let slot = self
+            .workspace
+            .view()
+            .bank_launch_idx
+            .min(lane.launch.len().saturating_sub(1));
+        Some((lane.id, lane.rack, lane.launch.get(slot).cloned()))
     }
 
     pub(super) fn bank_parts_launch(&mut self, immediate: bool) -> Result<Outcome> {
-        let Some((lane_id, _, slots)) = self.bank_parts_active_lane() else {
+        let Some((lane_id, _, slot)) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };
-        if let Some(entry) = slots
-            .get(
-                self.view_state
-                    .bank_launch_idx
-                    .min(slots.len().saturating_sub(1)),
-            )
-            .cloned()
-        {
+        if let Some(entry) = slot {
             let at = immediate.then_some(cadence_core::material::Boundary::Now);
             self.launch(lane_id, entry, at)
         } else {
@@ -278,20 +276,17 @@ impl App {
             return self.quick_add_lane();
         }
         let lane_count = self.doc.project().lanes.len();
-        self.view_state.bank_lane_idx = self.view_state.bank_lane_idx.min(lane_count - 1);
-        let lane_id = self.doc.project().lanes[self.view_state.bank_lane_idx].id;
+        self.workspace.view_mut().bank_lane_idx =
+            self.workspace.view().bank_lane_idx.min(lane_count - 1);
+        let lane_id = self.doc.project().lanes[self.workspace.view().bank_lane_idx].id;
         self.open_bank_add_launchable_picker(lane_id)
     }
 
     pub(super) fn bank_parts_edit_part(&mut self) -> Result<Outcome> {
-        let Some((lane_id, _, slots)) = self.bank_parts_active_lane() else {
+        let Some((lane_id, _, slot)) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };
-        if let Some(entry) = slots.get(
-            self.view_state
-                .bank_launch_idx
-                .min(slots.len().saturating_sub(1)),
-        ) {
+        if let Some(entry) = slot {
             self.begin_workflow(WorkflowKind::EditLaunchable {
                 lane: lane_id,
                 node: entry.node,
@@ -303,14 +298,10 @@ impl App {
     }
 
     pub(super) fn bank_parts_drop_part(&mut self) -> Result<Outcome> {
-        let Some((lane_id, _, slots)) = self.bank_parts_active_lane() else {
+        let Some((lane_id, _, slot)) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };
-        if let Some(entry) = slots.get(
-            self.view_state
-                .bank_launch_idx
-                .min(slots.len().saturating_sub(1)),
-        ) {
+        if let Some(entry) = slot {
             let res = self.drop_launchable(lane_id, entry.node);
             if res.is_ok() {
                 self.sync_bank_part_selection();
@@ -323,14 +314,10 @@ impl App {
     }
 
     pub(crate) fn bank_parts_audition_part(&mut self) -> Result<Outcome> {
-        let Some((_, rack_id, slots)) = self.bank_parts_active_lane() else {
+        let Some((_, rack_id, slot)) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };
-        if let Some(entry) = slots.get(
-            self.view_state
-                .bank_launch_idx
-                .min(slots.len().saturating_sub(1)),
-        ) {
+        if let Some(entry) = slot {
             let node = entry.node;
             if self.audition_node() == Some(node) {
                 return self.stop_audition();

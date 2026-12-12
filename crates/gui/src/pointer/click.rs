@@ -87,7 +87,7 @@ impl PointerController {
                             ) {
                                 apply_op(
                                     app,
-                                    PointerOp::OpenRadial {
+                                    OverlayOp::OpenRadial {
                                         target: rad_target,
                                         anchor_x: x,
                                         anchor_y: y,
@@ -103,11 +103,11 @@ impl PointerController {
                                 self.last_radial_request = Some(req);
                                 radial_req = Some(req);
                             } else {
-                                apply_op(app, PointerOp::CloseRadial, &mut outcome, &mut redraw);
+                                apply_op(app, OverlayOp::CloseRadial, &mut outcome, &mut redraw);
                                 self.last_radial_request = None;
                             }
                         } else {
-                            apply_op(app, PointerOp::CloseRadial, &mut outcome, &mut redraw);
+                            apply_op(app, OverlayOp::CloseRadial, &mut outcome, &mut redraw);
                             self.last_radial_request = None;
                         }
                         redraw = true;
@@ -139,7 +139,7 @@ impl PointerController {
                 {
                     apply_op(
                         app,
-                        PointerOp::ConnectRackCable {
+                        SoundOp::ConnectRackCable {
                             from_module,
                             to_module,
                             to_port_index,
@@ -162,7 +162,7 @@ impl PointerController {
                 if last_sent != origin_step {
                     apply_op(
                         app,
-                        PointerOp::DuplicateArrangePlacement {
+                        ScoreOp::DuplicateArrangePlacement {
                             lane_id,
                             placement_id,
                             new_start_step: last_sent,
@@ -185,7 +185,7 @@ impl PointerController {
                 if (cur_step, cur_midi) != (origin_step, origin_midi) {
                     apply_op(
                         app,
-                        PointerOp::DuplicatePatternNote {
+                        MaterialOp::DuplicatePatternNote {
                             from: source,
                             to_step: cur_step,
                             to_midi: cur_midi,
@@ -204,7 +204,7 @@ impl PointerController {
                 if (ds, dm) != (0, 0) {
                     apply_op(
                         app,
-                        PointerOp::DuplicatePatternMultiNotes {
+                        MaterialOp::DuplicatePatternMultiNotes {
                             delta_step: ds,
                             delta_midi: dm,
                         },
@@ -223,7 +223,7 @@ impl PointerController {
                 if (dl, ds) != (0, 0) {
                     apply_op(
                         app,
-                        PointerOp::DuplicateArrangePlacementsGroup {
+                        ScoreOp::DuplicateArrangePlacementsGroup {
                             items,
                             delta_lane: dl,
                             delta_steps: ds,
@@ -240,7 +240,7 @@ impl PointerController {
                 {
                     apply_op(
                         app,
-                        PointerOp::DockTile { src, dst, zone },
+                        WorkspaceOp::DockTile { src, dst, zone },
                         &mut outcome,
                         &mut redraw,
                     );
@@ -251,7 +251,7 @@ impl PointerController {
                 if let Some((address, _, _)) = binding::drop_target(source, [x, y], frame, hits) {
                     apply_op(
                         app,
-                        PointerOp::BindControl { source, address },
+                        ControlOp::BindControl { source, address },
                         &mut outcome,
                         &mut redraw,
                     );
@@ -298,14 +298,14 @@ impl PointerController {
                 | ChromeHit::TileCloseButton(tile),
             ) => {
                 if tile != frame.focused {
-                    apply_op(app, PointerOp::FocusTile(tile), outcome, redraw);
+                    apply_op(app, WorkspaceOp::FocusTile(tile), outcome, redraw);
                 }
             }
             HitTarget::Overlay(_) | HitTarget::Radial(_) | HitTarget::Chrome(_) => {}
             _ => {
                 if let Some(tile) = resolve_tile_at(x, y, effective_target, frame, hits) {
                     if tile != frame.focused {
-                        apply_op(app, PointerOp::FocusTile(tile), outcome, redraw);
+                        apply_op(app, WorkspaceOp::FocusTile(tile), outcome, redraw);
                     }
                 }
             }
@@ -346,7 +346,7 @@ impl PointerController {
             {
                 apply_op(
                     app,
-                    PointerOp::OpenRadialPetalBind { index },
+                    OverlayOp::OpenRadialPetalBind { index },
                     &mut outcome,
                     &mut redraw,
                 );
@@ -364,7 +364,7 @@ impl PointerController {
         if matches!(entry.target, HitTarget::Radial(_))
             && radial(frame).is_some_and(|r| r.can_go_back)
         {
-            apply_op(app, PointerOp::PopRadial, &mut outcome, &mut redraw);
+            apply_op(app, OverlayOp::PopRadial, &mut outcome, &mut redraw);
             return PointerResult {
                 outcome,
                 redraw,
@@ -376,7 +376,7 @@ impl PointerController {
 
         let (effective_target, effective_bounds) = match entry.target {
             HitTarget::Overlay(OverlayHit::Backdrop) => {
-                apply_op(app, PointerOp::DismissOverlay, &mut outcome, &mut redraw);
+                apply_op(app, OverlayOp::DismissOverlay, &mut outcome, &mut redraw);
                 self.last_radial_request = None;
                 return PointerResult {
                     outcome,
@@ -397,7 +397,7 @@ impl PointerController {
                 if let Some(under) = underlying {
                     (under.target, under.bounds)
                 } else {
-                    apply_op(app, PointerOp::CloseRadial, &mut outcome, &mut redraw);
+                    apply_op(app, OverlayOp::CloseRadial, &mut outcome, &mut redraw);
                     self.last_radial_request = None;
                     return PointerResult {
                         outcome,
@@ -409,7 +409,7 @@ impl PointerController {
                 }
             }
             HitTarget::Radial(_) => {
-                apply_op(app, PointerOp::CloseRadial, &mut outcome, &mut redraw);
+                apply_op(app, OverlayOp::CloseRadial, &mut outcome, &mut redraw);
                 self.last_radial_request = None;
                 return PointerResult {
                     outcome,
@@ -443,7 +443,7 @@ impl PointerController {
             frame,
         ) else {
             if matches!(frame.overlay, Some(OverlayView::Radial(_))) {
-                apply_op(app, PointerOp::CloseRadial, &mut outcome, &mut redraw);
+                apply_op(app, OverlayOp::CloseRadial, &mut outcome, &mut redraw);
             }
             self.last_radial_request = None;
             return PointerResult {
@@ -457,7 +457,7 @@ impl PointerController {
 
         apply_op(
             app,
-            PointerOp::OpenRadial {
+            OverlayOp::OpenRadial {
                 target: rad_target,
                 anchor_x: x,
                 anchor_y: y,
@@ -504,7 +504,7 @@ impl PointerController {
     ) -> Option<RadialRequest> {
         let entry = hits.hit_test(x, y).copied()?;
         if matches!(entry.target, HitTarget::Overlay(_) | HitTarget::Radial(_)) {
-            apply_op(app, PointerOp::DismissOverlay, outcome, redraw);
+            apply_op(app, OverlayOp::DismissOverlay, outcome, redraw);
             self.last_radial_request = None;
             return None;
         }
@@ -523,7 +523,7 @@ impl PointerController {
         let rad_target = radial_target_for_hit(entry.target, entry.bounds, [x, y], tile, frame)?;
         apply_op(
             app,
-            PointerOp::OpenRadial {
+            OverlayOp::OpenRadial {
                 target: rad_target,
                 anchor_x: x,
                 anchor_y: y,
@@ -599,7 +599,7 @@ impl PointerController {
                         .unwrap_or(frame.interaction.focus);
                 apply_op(
                     app,
-                    PointerOp::OpenRadial {
+                    OverlayOp::OpenRadial {
                         target: rad_target,
                         anchor_x: x,
                         anchor_y: y,
@@ -618,7 +618,7 @@ impl PointerController {
                 let target = frame.interaction.focus;
                 apply_op(
                     app,
-                    PointerOp::OpenRadial {
+                    OverlayOp::OpenRadial {
                         target,
                         anchor_x: x,
                         anchor_y: y,
@@ -644,7 +644,7 @@ impl PointerController {
                                     if tile != frame.focused {
                                         apply_op(
                                             app,
-                                            PointerOp::FocusTile(tile),
+                                            WorkspaceOp::FocusTile(tile),
                                             &mut outcome,
                                             &mut redraw,
                                         );
@@ -659,7 +659,7 @@ impl PointerController {
             };
             apply_op(
                 app,
-                PointerOp::OpenRadial {
+                OverlayOp::OpenRadial {
                     target: RadialTarget::Leader(leader),
                     anchor_x: x,
                     anchor_y: y,
@@ -754,11 +754,11 @@ impl PointerController {
                 match hit_petal {
                     Some(idx) => apply_op(
                         app,
-                        PointerOp::HoverRadialPetal { index: idx },
+                        OverlayOp::HoverRadialPetal { index: idx },
                         &mut outcome,
                         &mut redraw,
                     ),
-                    None => apply_op(app, PointerOp::ClearRadialHover, &mut outcome, &mut redraw),
+                    None => apply_op(app, OverlayOp::ClearRadialHover, &mut outcome, &mut redraw),
                 }
             }
 
@@ -816,9 +816,9 @@ impl PointerController {
         if dist < marking_ray_deadzone(frame.chrome.ui_scale) || on_center_back || on_center_cancel
         {
             if can_go_back && (left_center || on_center_back) {
-                apply_op(app, PointerOp::PopRadial, &mut outcome, &mut redraw);
+                apply_op(app, OverlayOp::PopRadial, &mut outcome, &mut redraw);
             } else if !can_go_back && left_center {
-                apply_op(app, PointerOp::CloseRadial, &mut outcome, &mut redraw);
+                apply_op(app, OverlayOp::CloseRadial, &mut outcome, &mut redraw);
             }
         } else {
             let petal_count = radial(frame).map_or(0, |ring| ring.petals.len());
@@ -832,7 +832,7 @@ impl PointerController {
                     // Release on a Sculpt parameter petal parks the pie open without mutating value!
                     apply_op(
                         app,
-                        PointerOp::HoverRadialPetal { index: idx },
+                        OverlayOp::HoverRadialPetal { index: idx },
                         &mut outcome,
                         &mut redraw,
                     );
@@ -840,7 +840,7 @@ impl PointerController {
                     // Release on an Action fires & closes; release on a SubRing transitions into it & keeps pie open.
                     apply_op(
                         app,
-                        PointerOp::ActivateRadialPetal { index: idx },
+                        OverlayOp::ActivateRadialPetal { index: idx },
                         &mut outcome,
                         &mut redraw,
                     );
@@ -908,7 +908,7 @@ impl Click<'_> {
             if !is_double_click {
                 apply_op(
                     app,
-                    PointerOp::SelectDevicesRow {
+                    PerformanceOp::SelectDevicesRow {
                         row,
                         activate: true,
                     },
@@ -927,12 +927,12 @@ impl Click<'_> {
             if let Some(ctrl) = find_control_view_for_tile(target, tile, frame) {
                 let is_knob = ctrl.normalized.is_some() && !ctrl.discrete;
                 if ctrl.is_chain_item {
-                    apply_op(app, PointerOp::SelectControlRow(row), outcome, redraw);
-                    apply_op(app, PointerOp::OpenFocusedControl, outcome, redraw);
+                    apply_op(app, ControlOp::SelectControlRow(row), outcome, redraw);
+                    apply_op(app, ControlOp::OpenFocusedControl, outcome, redraw);
                     return;
                 }
                 if !is_knob && !ctrl.disabled {
-                    apply_op(app, PointerOp::SelectControlRow(row), outcome, redraw);
+                    apply_op(app, ControlOp::SelectControlRow(row), outcome, redraw);
                     if ctrl.steppable {
                         let delta: i8 = if pos[0] < bounds.x + bounds.w * 0.35 {
                             -1
@@ -942,7 +942,7 @@ impl Click<'_> {
                         let wrap_addr = (!ctrl.controlled).then_some(ctrl.address).flatten();
                         apply_op(
                             app,
-                            PointerOp::ClickControl {
+                            ControlOp::ClickControl {
                                 row,
                                 delta,
                                 wrap: wrap_addr,
@@ -951,7 +951,7 @@ impl Click<'_> {
                             redraw,
                         );
                     } else {
-                        apply_op(app, PointerOp::OpenFocusedControl, outcome, redraw);
+                        apply_op(app, ControlOp::OpenFocusedControl, outcome, redraw);
                     }
                     return;
                 }
@@ -968,60 +968,71 @@ impl Click<'_> {
             HitTarget::Pattern(h) => self.pattern(h, app, outcome, redraw),
             HitTarget::Rack(h) => self.rack(h, app, outcome, redraw),
             HitTarget::Effect(EffectHit::BypassToggle) => {
-                apply_op(app, PointerOp::ToggleFocusedEffectBypass, outcome, redraw);
+                apply_op(app, SoundOp::ToggleFocusedEffectBypass, outcome, redraw);
             }
             HitTarget::Mixer(MixerHit::Mute(rack)) => {
-                apply_op(app, PointerOp::ToggleRackMute(rack), outcome, redraw);
+                apply_op(app, MixerOp::ToggleRackMute(rack), outcome, redraw);
             }
             HitTarget::Mixer(MixerHit::Solo(rack)) => {
-                apply_op(app, PointerOp::ToggleRackSolo(rack), outcome, redraw);
+                apply_op(app, MixerOp::ToggleRackSolo(rack), outcome, redraw);
             }
             HitTarget::Sample(h) => self.sample(h, app, outcome, redraw),
             HitTarget::Bank(h) => match h {
                 BankHit::SectionPill(index) => {
-                    apply_op(app, PointerOp::LaunchBankSection { index }, outcome, redraw);
+                    apply_op(
+                        app,
+                        PerformanceOp::LaunchBankSection { index },
+                        outcome,
+                        redraw,
+                    );
                 }
                 BankHit::LaunchSlot { lane_idx, slot_idx } => {
                     apply_op(
                         app,
-                        PointerOp::LaunchBankSlot { lane_idx, slot_idx },
+                        PerformanceOp::LaunchBankSlot { lane_idx, slot_idx },
                         outcome,
                         redraw,
                     );
                 }
                 BankHit::EmptyCreate { material } => {
-                    let action = if material {
-                        PointerOp::OpenRadial {
+                    let action: PointerOp = if material {
+                        OverlayOp::OpenRadial {
                             target: RadialTarget::NewMaterial { tile: None },
                             anchor_x: pos[0],
                             anchor_y: pos[1],
                         }
+                        .into()
                     } else {
-                        PointerOp::QuickAddLane
+                        ScoreOp::QuickAddLane.into()
                     };
                     apply_op(app, action, outcome, redraw);
                 }
                 _ => {}
             },
             HitTarget::Graph(GraphHit::ModeToggle(mode)) => {
-                apply_op(app, PointerOp::SetGraphMode(mode), outcome, redraw);
+                apply_op(app, GraphOp::SetGraphMode(mode), outcome, redraw);
             }
             HitTarget::Macros(MacroHit::AssignHandle(index)) => {
-                apply_op(app, PointerOp::BeginMacroAssignment(index), outcome, redraw);
+                apply_op(
+                    app,
+                    PerformanceOp::BeginMacroAssignment(index),
+                    outcome,
+                    redraw,
+                );
             }
             HitTarget::Macros(MacroHit::ScrollStrip { target_first }) => {
                 apply_op(
                     app,
-                    PointerOp::SetMacroStripScroll(target_first),
+                    PerformanceOp::SetMacroStripScroll(target_first),
                     outcome,
                     redraw,
                 );
             }
             HitTarget::Devices(DevicesHit::Tab(tab)) => {
-                apply_op(app, PointerOp::SelectDevicesTab(tab), outcome, redraw);
+                apply_op(app, PerformanceOp::SelectDevicesTab(tab), outcome, redraw);
             }
             HitTarget::Take(TakeHit::ArmToggle) => {
-                apply_op(app, PointerOp::ToggleTakeArmed, outcome, redraw);
+                apply_op(app, PerformanceOp::ToggleTakeArmed, outcome, redraw);
             }
             HitTarget::Orbit(h) => match h {
                 OrbitHit::PartPill {
@@ -1031,7 +1042,7 @@ impl Click<'_> {
                 } => {
                     apply_op(
                         app,
-                        PointerOp::SelectOrbitPlacement {
+                        ScoreOp::SelectOrbitPlacement {
                             lane_id,
                             placement_id,
                             start_step,
@@ -1045,16 +1056,16 @@ impl Click<'_> {
             },
             HitTarget::Overlay(h) => match h {
                 OverlayHit::Backdrop => {
-                    apply_op(app, PointerOp::DismissOverlay, outcome, redraw);
+                    apply_op(app, OverlayOp::DismissOverlay, outcome, redraw);
                 }
                 OverlayHit::Tab(tab) => {
-                    apply_op(app, PointerOp::SelectOverlayTab(tab), outcome, redraw);
+                    apply_op(app, OverlayOp::SelectOverlayTab(tab), outcome, redraw);
                 }
                 OverlayHit::Row(row) => {
                     let single_click_action = overlay_row_is_single_click_action(frame, row);
                     apply_op(
                         app,
-                        PointerOp::SelectOverlayRow {
+                        OverlayOp::SelectOverlayRow {
                             row,
                             activate: is_double_click || single_click_action,
                         },
@@ -1065,44 +1076,46 @@ impl Click<'_> {
                 OverlayHit::FieldRow(field_index) => {
                     apply_op(
                         app,
-                        PointerOp::SelectOverlayFieldRow { field_index },
+                        OverlayOp::SelectOverlayFieldRow { field_index },
                         outcome,
                         redraw,
                     );
                 }
-                OverlayHit::JamKey(key) => apply_op(app, PointerOp::JamKey(key), outcome, redraw),
+                OverlayHit::JamKey(key) => {
+                    apply_op(app, PerformanceOp::JamKey(key), outcome, redraw)
+                }
                 OverlayHit::LaunchPart(slot) => {
-                    apply_op(app, PointerOp::LaunchPart(slot), outcome, redraw)
+                    apply_op(app, PerformanceOp::LaunchPart(slot), outcome, redraw)
                 }
                 OverlayHit::BrowserAction(action) => {
-                    apply_op(app, PointerOp::BrowserAction(action), outcome, redraw);
+                    apply_op(app, OverlayOp::BrowserAction(action), outcome, redraw);
                 }
                 OverlayHit::ActionButton(index) => {
                     apply_op(
                         app,
-                        PointerOp::ActivateOverlayButton { index },
+                        OverlayOp::ActivateOverlayButton { index },
                         outcome,
                         redraw,
                     );
                 }
                 OverlayHit::Search => {
-                    apply_op(app, PointerOp::FocusOverlaySearch, outcome, redraw);
+                    apply_op(app, OverlayOp::FocusOverlaySearch, outcome, redraw);
                 }
                 OverlayHit::Card => {}
             },
             HitTarget::Radial(h) => match h {
                 RadialHit::Backdrop | RadialHit::CenterCancel => {
-                    apply_op(app, PointerOp::CloseRadial, outcome, redraw);
+                    apply_op(app, OverlayOp::CloseRadial, outcome, redraw);
                 }
                 RadialHit::CenterBack => {
-                    apply_op(app, PointerOp::PopRadial, outcome, redraw);
+                    apply_op(app, OverlayOp::PopRadial, outcome, redraw);
                 }
                 RadialHit::Crown => {
                     if matches!(
                         frame.overlay.as_ref(),
                         Some(OverlayView::Radial(r)) if r.can_go_back && r.value_input_text.is_none()
                     ) {
-                        apply_op(app, PointerOp::PopRadial, outcome, redraw);
+                        apply_op(app, OverlayOp::PopRadial, outcome, redraw);
                     }
                 }
                 RadialHit::Petal(index) => {
@@ -1118,17 +1131,17 @@ impl Click<'_> {
                         if is_double_click {
                             apply_op(
                                 app,
-                                PointerOp::ActivateRadialPetal { index },
+                                OverlayOp::ActivateRadialPetal { index },
                                 outcome,
                                 redraw,
                             );
                         } else {
-                            apply_op(app, PointerOp::HoverRadialPetal { index }, outcome, redraw);
+                            apply_op(app, OverlayOp::HoverRadialPetal { index }, outcome, redraw);
                         }
                     } else {
                         apply_op(
                             app,
-                            PointerOp::ActivateRadialPetal { index },
+                            OverlayOp::ActivateRadialPetal { index },
                             outcome,
                             redraw,
                         );

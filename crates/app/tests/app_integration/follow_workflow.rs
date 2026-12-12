@@ -1,5 +1,5 @@
 use crate::common::demo_app;
-use cadence_app::{Action, App, ArrangeView, DeckKind, EditScope, PointerOp};
+use cadence_app::{Action, App, ArrangeView, DeckKind, EditScope};
 use cadence_core::{
     follow::{FollowMode, PageOrigin},
     material::Edit,
@@ -10,8 +10,8 @@ use cadence_core::{
 
 fn app(node: u64) -> App {
     let mut app = demo_app();
+    app.apply(Action::SelectPlacement { placement: 2 }).unwrap();
     app.apply(Action::SelectNode { node }).unwrap();
-    app.set_selected_placement(Some(2));
     app
 }
 
@@ -22,8 +22,8 @@ fn follow(app: &mut App) {
 #[test]
 fn follow_queries_and_toggles_do_not_move_editors_or_create_undo_entries() {
     let mut a = app(4);
+    a.set_arrange_cursor(None, 16);
     a.set_cursor(3);
-    a.arrange_ui_mut().step = 16;
     let project = a.project().clone();
     let selected = (
         a.selected_node(),
@@ -59,19 +59,20 @@ fn follow_queries_and_toggles_do_not_move_editors_or_create_undo_entries() {
 
 #[test]
 fn manual_navigation_returns_to_saved_editing_page_and_tw_resumes() {
+    use cadence_app::pointer::{MaterialOp, PointerOp, ViewportOp};
     for op in [
-        PointerOp::ScrollDeck {
+        PointerOp::Viewport(ViewportOp::ScrollDeck {
             deck: DeckKind::Pattern,
             delta_x: 1.0,
             delta_y: 0.0,
-        },
-        PointerOp::ScrollDeck {
+        }),
+        PointerOp::Viewport(ViewportOp::ScrollDeck {
             deck: DeckKind::Pattern,
             delta_x: 16.0,
             delta_y: 0.0,
-        },
-        PointerOp::SelectPatternStep { step: 0 },
-        PointerOp::SelectPatternStep { step: 31 },
+        }),
+        PointerOp::Material(MaterialOp::SelectPatternStep { step: 0 }),
+        PointerOp::Material(MaterialOp::SelectPatternStep { step: 31 }),
     ] {
         let mut a = app(4);
         a.set_cursor(2);
@@ -81,7 +82,10 @@ fn manual_navigation_returns_to_saved_editing_page_and_tw_resumes() {
         assert_eq!(a.follow_mode(), FollowMode::Suspended, "{op:?}");
         let page = a.pattern_view_page(83).unwrap();
         assert_eq!(page.origin, PageOrigin::Editing, "{op:?}");
-        if matches!(op, PointerOp::SelectPatternStep { .. }) {
+        if matches!(
+            op,
+            PointerOp::Material(MaterialOp::SelectPatternStep { .. })
+        ) {
             assert_eq!(page.start, a.cursor() / 16 * 16, "{op:?}");
         } else {
             assert_eq!(
@@ -99,12 +103,12 @@ fn manual_navigation_returns_to_saved_editing_page_and_tw_resumes() {
         assert_eq!(a.revision(), 0);
     }
     for op in [
-        PointerOp::ScrollDeck {
+        cadence_app::pointer::ViewportOp::ScrollDeck {
             deck: DeckKind::Pattern,
             delta_x: 0.0,
             delta_y: 1.0,
         },
-        PointerOp::ScrollDeck {
+        cadence_app::pointer::ViewportOp::ScrollDeck {
             deck: DeckKind::Pattern,
             delta_x: 0.0,
             delta_y: -1.0,
@@ -119,13 +123,16 @@ fn manual_navigation_returns_to_saved_editing_page_and_tw_resumes() {
     }
     let mut a = app(4);
     a.open_deck(DeckKind::Arrange).unwrap();
-    a.arrange_ui_mut().zoom = 4.0;
-    a.arrange_ui_mut().step = 16;
+    a.zoom_deck_horizontal(
+        cadence_app::layout::DeckKind::Arrange,
+        4.0 / a.score_viewport().zoom,
+    );
+    a.set_arrange_cursor(None, 16);
     follow(&mut a);
     a.observe_transport(200, 200 + 1, true, false);
     // Playhead-seeded handoff: horizontal scroll (+1 bar) in Arrange Placements pans +1 bar from the live
     // Follow viewport (176 -> 192) while keeping `arrange_ui.step` parked at 16!
-    a.apply_pointer_op(PointerOp::ScrollDeck {
+    a.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Arrange,
         delta_x: 1.0,
         delta_y: 0.0,
@@ -150,13 +157,13 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     //    without mutating `arrange_ui.step` or `selected_lane`.
     let mut a = app(4);
     a.open_deck(DeckKind::Arrange).unwrap();
-    a.arrange_ui_mut().step = 0;
+    a.set_arrange_cursor(None, 0);
     let lane0 = a.selected_lane();
     a.press_keys(["t", "w"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.observe_transport(135, 136, true, false); // bar 9 (bar start = 128)
     let follow_start = a.arrange_view_page(135, a.arrange_visible_bars()).start;
-    a.apply_pointer_op(PointerOp::ScrollDeck {
+    a.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Arrange,
         delta_x: -1.0,
         delta_y: 0.0,
@@ -178,7 +185,7 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     a.press_keys(["t", "w"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.observe_transport(165, 166, true, false);
-    a.apply_pointer_op(PointerOp::ScrollDeck {
+    a.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Arrange,
         delta_x: 0.0,
         delta_y: 1.0,
@@ -196,11 +203,11 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
         view: ArrangeView::Overview,
     })
     .unwrap();
-    a.arrange_ui_mut().step = 0;
+    a.set_arrange_cursor(None, 0);
     a.press_keys(["t", "w"]).unwrap();
     a.observe_transport(98, 99, true, false);
     let ov_follow_start = a.arrange_view_page(98, a.arrange_visible_bars()).start;
-    a.apply_pointer_op(PointerOp::ScrollDeck {
+    a.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Arrange,
         delta_x: 1.0,
         delta_y: 0.0,
@@ -208,17 +215,17 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     .unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     assert_eq!(a.arrange_ui().step, 0);
-    assert!(a.arrange_ui().viewport_start_step >= ov_follow_start);
+    assert!(a.score_viewport().viewport_start_step >= ov_follow_start);
 
     a.apply(Action::SetArrangeView {
         view: ArrangeView::Roll,
     })
     .unwrap();
-    a.arrange_ui_mut().step = 0;
+    a.set_arrange_cursor(None, 0);
     a.press_keys(["t", "w"]).unwrap();
     a.observe_transport(100, 101, true, false);
     let roll_follow_start = a.arrange_view_page(100, a.arrange_visible_bars()).start;
-    a.apply_pointer_op(PointerOp::ScrollDeck {
+    a.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Arrange,
         delta_x: 1.0,
         delta_y: 0.0,
@@ -226,14 +233,14 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     .unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     assert_eq!(a.arrange_ui().step, 0);
-    assert!(a.arrange_ui().viewport_start_step >= roll_follow_start);
+    assert!(a.score_viewport().viewport_start_step >= roll_follow_start);
 
     // 3. Pattern canvas: horizontal scroll pans `pattern_step_scroll` from Follow page while keeping `cursor` stationary.
     let mut p = app(4);
     p.set_cursor(2);
     p.press_keys(["t", "w"]).unwrap();
     p.observe_transport(83, 84, true, false);
-    p.apply_pointer_op(PointerOp::ScrollDeck {
+    p.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Pattern,
         delta_x: 1.0,
         delta_y: 0.0,
@@ -244,7 +251,7 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     assert!(p.pattern_view_page(83).unwrap().start >= 80);
     p.press_keys(["t", "w"]).unwrap();
     assert_eq!(p.follow_mode(), FollowMode::Active);
-    p.apply_pointer_op(PointerOp::ScrollDeck {
+    p.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Pattern,
         delta_x: -1.0,
         delta_y: 0.0,
@@ -256,7 +263,7 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     // 4. Jam mode must not suspend follow or overwrite parked arrange step.
     let mut j = app(4);
     j.open_deck(DeckKind::Arrange).unwrap();
-    j.arrange_ui_mut().step = 16;
+    j.set_arrange_cursor(None, 16);
     j.press_keys(["t", "w"]).unwrap();
     j.observe_transport(144, 145, true, false);
     j.set_jam_mode(true);
@@ -326,7 +333,7 @@ fn sound_deck_mixer_and_performance_toggles_keep_follow_active() {
         rack: RackRef::Rack(1),
     })
     .unwrap();
-    a.apply_pointer_op(PointerOp::ScrollDeck {
+    a.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Rack,
         delta_x: 1.0,
         delta_y: 1.0,
@@ -345,8 +352,11 @@ fn sound_deck_mixer_and_performance_toggles_keep_follow_active() {
     a.apply(Action::Undo).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.open_deck(DeckKind::Mixer).unwrap();
-    a.set_selected_rack(RackRef::Rack(1));
-    a.apply_pointer_op(PointerOp::ScrollDeck {
+    a.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        RackRef::Rack(1),
+    ))
+    .unwrap();
+    a.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Mixer,
         delta_x: 1.0,
         delta_y: 1.0,
@@ -390,7 +400,7 @@ fn source_local_navigation_and_back_do_not_restore_old_follow_mode() {
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     a.open_deck(DeckKind::Bank).unwrap();
     a.apply(Action::SetFollow { enabled: true }).unwrap();
-    a.apply_pointer_op(PointerOp::ScrollDeck {
+    a.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Bank,
         delta_x: 0.0,
         delta_y: 1.0,
@@ -401,7 +411,7 @@ fn source_local_navigation_and_back_do_not_restore_old_follow_mode() {
         FollowMode::Active,
         "viewport scroll on Bank must preserve FollowMode without mutating selection"
     );
-    a.apply_pointer_op(PointerOp::SelectBankMaterial {
+    a.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
         index: 0,
         open: false,
     })
@@ -412,8 +422,8 @@ fn source_local_navigation_and_back_do_not_restore_old_follow_mode() {
 #[test]
 fn cached_song_gaps_and_preview_clocks_remain_separate() {
     let mut a = app(4);
+    a.set_arrange_cursor(None, 16);
     a.set_cursor(3);
-    a.arrange_ui_mut().step = 16;
     follow(&mut a);
     a.observe_transport(83, 83 + 1, false, false);
     a.observe_transport(20, 20 + 1, false, false);
@@ -482,8 +492,8 @@ fn document_boundaries_clear_old_anchors_but_keep_the_preference() {
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.apply(Action::Undo).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
-    a.set_selected_node(Some(4));
-    a.set_scope(EditScope::Definition);
+    a.apply(Action::SelectNode { node: 4 }).unwrap();
+    follow(&mut a);
     a.set_cursor(3);
     assert_eq!(a.pattern_view_page(20).unwrap().origin, PageOrigin::Editing);
 }

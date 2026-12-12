@@ -141,16 +141,16 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         );
         assert_ne!(px_edit_dark, px_edit_light);
         for (percent, scale, theme) in [(85, 0.85, &dark), (150, 1.5, &light)] {
-            app.config_mut().ui_scale = scale;
+            let mut scaled = fv_edit.clone();
+            scaled.chrome.ui_scale = scale;
             render_checked(
                 gpu,
                 &format!("phrase-bloom-{percent}.png"),
-                &app.frame_view(&snap, STATUS),
+                &scaled,
                 theme,
                 0.20,
             );
         }
-        app.config_mut().ui_scale = fv_edit.chrome.ui_scale;
 
         app.press_keys(["c"]).unwrap();
         let fv_pat = app.frame_view(&snap, STATUS);
@@ -570,10 +570,14 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         take_app.apply(Action::SetTempo { bpm: 142.0 }).unwrap();
         take_app.apply(Action::Advance { steps: 64 }).unwrap();
         take_app.open_deck(DeckKind::Take).unwrap();
-        take_app.takes_mut().visual_anchor = Some(1);
-        take_app.takes_mut().cursor_bar = 3;
-        take_app.takes_mut().mark_start = Some(1);
-        take_app.takes_mut().mark_end = Some(3);
+        for (bar_index, extend_mark) in [(1, false), (3, true)] {
+            take_app
+                .apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectTakeBar {
+                    bar_index,
+                    extend_mark,
+                })
+                .unwrap();
+        }
         render_checked(
             gpu,
             "ov-17-take-rec-visual-mark.png",
@@ -660,7 +664,13 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         )
         .unwrap();
         app.reload_presets();
-        app.config_mut().recent_projects = vec!["/virtual/studio/session.json".into()];
+        app.apply_config(cadence_core::config::UserConfig {
+            recent_projects: vec!["/virtual/studio/session.json".into()],
+            show_output_monitor: app.monitor_visible(),
+            ..app.config().clone()
+        })
+        .unwrap();
+        app.set_config_persist_on_change(false);
         let snap = build_snapshot(app.project(), 24);
 
         app.open_file_hub(FileHubTab::Quick);
@@ -732,16 +742,32 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         );
 
         // 3. Settings: Key Hints / Monitoring (Dark & Light), Live Timing, Asset Directories editor
-        app.config_mut().sample_dirs = vec!["/Users/studio/Samples/Drums".into()];
-        app.config_mut().preset_dirs = vec!["/Users/studio/Presets/Analog".into()];
+        app.apply_config(cadence_core::config::UserConfig {
+            sample_dirs: vec!["/Users/studio/Samples/Drums".into()],
+            preset_dirs: vec!["/Users/studio/Presets/Analog".into()],
+            show_output_monitor: app.monitor_visible(),
+            ..app.config().clone()
+        })
+        .unwrap();
+        app.set_config_persist_on_change(false);
         app.open_settings_view();
-        app.settings_ui_mut().cursor = 2;
+        app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
+            row: 2,
+            activate: false,
+        })
+        .unwrap();
         let fv_set = app.frame_view(&snap, STATUS);
         assert!(matches!(fv_set.overlay, Some(OverlayView::Settings(_))));
         render_checked(gpu, "ov-25-settings-dark.png", &fv_set, &dark, 0.20);
         render_checked(gpu, "ov-26-settings-light.png", &fv_set, &light, 0.20);
         for (percent, scale) in [(85, 0.85), (150, 1.5)] {
-            app.config_mut().ui_scale = scale;
+            app.apply_config(cadence_core::config::UserConfig {
+                ui_scale: scale,
+                show_output_monitor: app.monitor_visible(),
+                ..app.config().clone()
+            })
+            .unwrap();
+            app.set_config_persist_on_change(false);
             let scaled = app.frame_view(&snap, STATUS);
             for (label, theme) in [("dark", &dark), ("light", &light)] {
                 render_checked(
@@ -754,8 +780,18 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             }
         }
 
-        app.config_mut().ui_scale = fv_set.chrome.ui_scale;
-        app.settings_ui_mut().cursor = 15;
+        app.apply_config(cadence_core::config::UserConfig {
+            ui_scale: fv_set.chrome.ui_scale,
+            show_output_monitor: app.monitor_visible(),
+            ..app.config().clone()
+        })
+        .unwrap();
+        app.set_config_persist_on_change(false);
+        app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
+            row: 15,
+            activate: false,
+        })
+        .unwrap();
         app.press_keys([cadence_app::KeyStep::text("a/Users/studio/Samples/Pads")])
             .unwrap();
         render_checked(
@@ -995,9 +1031,11 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
             .find(|d| d.kind == DeckKind::Pattern)
             .expect("Material Rack tile")
             .id;
-        app.apply_pointer_op(cadence_app::PointerOp::ToggleMaterialTrace { tile: pat_tile })
-            .unwrap();
-        app.apply_pointer_op(cadence_app::PointerOp::ToggleScoreCompare)
+        app.apply_pointer_op(cadence_app::pointer::MaterialOp::ToggleMaterialTrace {
+            tile: pat_tile,
+        })
+        .unwrap();
+        app.apply_pointer_op(cadence_app::pointer::ScoreOp::ToggleScoreCompare)
             .unwrap();
         let fv_panel = app.frame_view(&snap, STATUS);
         let pat_view = fv_panel
@@ -1074,7 +1112,7 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
         );
 
         // 2. Material Rack (`Patchbay` DAG rendered via `cable_graph.rs` SPOT).
-        app.apply_pointer_op(cadence_app::PointerOp::SetMaterialRackTab {
+        app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialRackTab {
             tile: pat_tile,
             tab: cadence_app::MaterialRackTab::Patchbay,
         })
@@ -1097,7 +1135,7 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
             &light,
             0.12,
         );
-        app.apply_pointer_op(cadence_app::PointerOp::SetMaterialRackTab {
+        app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialRackTab {
             tile: pat_tile,
             tab: cadence_app::MaterialRackTab::Panel,
         })
@@ -1122,8 +1160,10 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
             length_steps: 64,
         })
         .unwrap();
-        app.apply_pointer_op(cadence_app::PointerOp::OpenBankSectionDetail { index: 0 })
-            .unwrap();
+        app.apply_pointer_op(cadence_app::pointer::PerformanceOp::OpenBankSectionDetail {
+            index: 0,
+        })
+        .unwrap();
         let fv_sec_orbit = app.frame_view(&snap, STATUS);
         let orbit_sec = fv_sec_orbit
             .decks
@@ -1301,14 +1341,16 @@ fn gpu_renders_arrange_and_pattern_multi_selection_highlights() {
         let fv_base = app.frame_view(&snap, STATUS);
         let px_base = render_checked(gpu, "pat-multi-select-00-base.png", &fv_base, &dark, 0.15);
 
-        app.apply_pointer_op(cadence_app::PointerOp::MarqueeSelectPatternNotes {
-            start_step: 0,
-            end_step: 7,
-            min_midi: 40,
-            max_midi: 90,
-        })
+        app.apply_pointer_op(
+            cadence_app::pointer::MaterialOp::MarqueeSelectPatternNotes {
+                start_step: 0,
+                end_step: 7,
+                min_midi: 40,
+                max_midi: 90,
+            },
+        )
         .unwrap();
-        app.apply_pointer_op(cadence_app::PointerOp::MarqueeSelectArrange {
+        app.apply_pointer_op(cadence_app::pointer::ScoreOp::MarqueeSelectArrange {
             start_row: 0,
             end_row: 2,
             start_step: 0,
@@ -1375,7 +1417,7 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
             .expect("init Shared Ground app");
 
         // 1. 6-ring `Shared Ground` `Detail::Section` (`~Chorus`, pass #1).
-        app.apply_pointer_op(cadence_app::PointerOp::OpenArrangeSection {
+        app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangeSection {
             instance_id: chorus_inst1,
         })
         .unwrap();
@@ -1390,7 +1432,7 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
 
         // 2. 6-ring `Shared Ground` `Detail::Placement` (`Bass` in `~Chorus`):
         //    identical canonical ring order & lane colors, highlighting `Bass` hero ring in place.
-        app.apply_pointer_op(cadence_app::PointerOp::SelectOrbitPlacement {
+        app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectOrbitPlacement {
             lane_id: bass_lane_id,
             placement_id: chorus_bass_pl_id,
             start_step: 128,
@@ -1444,7 +1486,7 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
         // 4. `Workflow` `DraftView` sheet (`NEW PLACED LANE`) with `Cmd/Ctrl+Enter commit`
         //    and clickable `[Commit]` / `[Cancel]` pills in the footer.
         app.press_keys(["Ctrl+n"]).unwrap();
-        app.apply_pointer_op(cadence_app::PointerOp::SelectOverlayRow {
+        app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
             row: 0,
             activate: true,
         })

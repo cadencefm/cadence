@@ -115,6 +115,7 @@ pub struct SampleDeckView {
     pub view_start_frame: usize,
     pub view_end_frame: usize,
     pub zoom: f32,
+    pub v_zoom: f32,
     pub cursor_frame: usize,
     pub peaks: Vec<(f32, f32)>,
     /// Parallel RMS envelope (`0.0..=1.0`, 1:1 with `peaks`) for dual-layer studio waveform rendering.
@@ -289,8 +290,14 @@ impl App {
         rack_id: Id,
         zone_id: u16,
         module_id: u16,
+        ui: &crate::SampleDeckUiState,
         snapshot: &AudioSnapshot,
     ) -> SampleDeckView {
+        let v_zoom = crate::state::sanitize_zoom(
+            ui.v_zoom,
+            crate::state::SAMPLE_V_ZOOM_MIN,
+            crate::state::SAMPLE_V_ZOOM_MAX,
+        );
         let rack = self.rack(rack_id);
         let zone = rack.and_then(|r| r.voice_patch()?.zone(zone_id));
         let module = zone.and_then(|z| z.module(module_id));
@@ -312,9 +319,12 @@ impl App {
 
         let load_error = sample_path.as_deref().and_then(|locator| {
             self.assets
-                .issues
+                .issues()
                 .iter()
-                .find(|iss| iss.rack_id == rack_id && iss.path.as_deref() == Some(locator))
+                .find(|iss| {
+                    iss.key == cadence_core::rack::module_sample_key(rack_id, zone_id, module_id)
+                        && iss.path.as_deref() == Some(locator)
+                })
                 .map(|iss| iss.message.clone())
         });
 
@@ -352,6 +362,7 @@ impl App {
                 view_start_frame: 0,
                 view_end_frame: 0,
                 zoom: 1.0,
+                v_zoom,
                 cursor_frame: 0,
                 peaks: Vec::new(),
                 rms_peaks: Vec::new(),
@@ -363,11 +374,11 @@ impl App {
                 crop_range_label: "—".into(),
                 slices: Vec::new(),
                 active_slice_idx: None,
-                toolbar_field: self.sample_ui.toolbar_field,
-                sensitivity: self.sample_ui.sensitivity,
-                min_gap_ms: self.sample_ui.min_gap_ms,
-                grid_divisions: self.sample_ui.grid_divisions,
-                snap_zero: self.sample_ui.snap_zero,
+                toolbar_field: ui.toolbar_field,
+                sensitivity: ui.sensitivity,
+                min_gap_ms: ui.min_gap_ms,
+                grid_divisions: ui.grid_divisions,
+                snap_zero: ui.snap_zero,
                 record_monitor,
             };
         };
@@ -408,6 +419,7 @@ impl App {
                 view_start_frame: 0,
                 view_end_frame: 0,
                 zoom: 1.0,
+                v_zoom,
                 cursor_frame: 0,
                 peaks: Vec::new(),
                 rms_peaks: Vec::new(),
@@ -419,11 +431,11 @@ impl App {
                 crop_range_label: "—".into(),
                 slices: Vec::new(),
                 active_slice_idx: None,
-                toolbar_field: self.sample_ui.toolbar_field,
-                sensitivity: self.sample_ui.sensitivity,
-                min_gap_ms: self.sample_ui.min_gap_ms,
-                grid_divisions: self.sample_ui.grid_divisions,
-                snap_zero: self.sample_ui.snap_zero,
+                toolbar_field: ui.toolbar_field,
+                sensitivity: ui.sensitivity,
+                min_gap_ms: ui.min_gap_ms,
+                grid_divisions: ui.grid_divisions,
+                snap_zero: ui.snap_zero,
                 record_monitor,
             };
         };
@@ -438,43 +450,42 @@ impl App {
             smp.loop_end
                 .clamp(loop_start.saturating_add(1), total_frames)
         };
-        let cursor_frame = self
-            .sample_ui
-            .cursor_frame
-            .min(total_frames.saturating_sub(1));
-        let zoom = self.sample_ui.zoom;
-        let prev_start = if self.sample_ui.last_target == Some(target) {
-            self.sample_ui.view_start_frame
-        } else {
-            0
-        };
+        let cursor_frame = ui.cursor_frame.min(total_frames.saturating_sub(1));
+        let zoom = ui.zoom;
+        let prev_start = ui.view_start_frame;
         let (view_start_frame, view_end_frame) = sample_deck_window_with_follow(
-            self.sample_ui.view_follow_cursor.then_some(cursor_frame),
+            ui.view_follow_cursor.then_some(cursor_frame),
             total_frames,
             zoom,
             prev_start,
         );
 
         let (peaks, rms_peaks, overview_peaks) = {
-            let mut slot = self.sample_ui.waveform_cache.borrow_mut();
-            let same_sample = slot.as_ref().is_some_and(|c| {
-                c.target == target
-                    && c.total_frames == total_frames
-                    && c.sample
+            let mut windows = self.assets.waveform_windows.borrow_mut();
+            let same_sample = |entry: &SampleWaveformCache| {
+                entry.target == target
+                    && entry.total_frames == total_frames
+                    && entry
+                        .sample
                         .upgrade()
                         .is_some_and(|prev| Arc::ptr_eq(&prev, &sample))
-            });
-            if same_sample
-                && slot.as_ref().is_some_and(|c| {
-                    c.view_start_frame == view_start_frame && c.view_end_frame == view_end_frame
+            };
+            let hit = windows
+                .iter()
+                .position(|entry| {
+                    same_sample(entry)
+                        && entry.view_start_frame == view_start_frame
+                        && entry.view_end_frame == view_end_frame
                 })
-            {
-                let c = slot.as_ref().expect("checked");
-                (
-                    c.detail_peaks.to_vec(),
-                    c.detail_rms.to_vec(),
-                    c.overview_peaks.to_vec(),
-                )
+                .and_then(|idx| windows.remove(idx));
+            if let Some(window) = hit {
+                let data = (
+                    window.detail_peaks.to_vec(),
+                    window.detail_rms.to_vec(),
+                    window.overview_peaks.to_vec(),
+                );
+                windows.push_back(window);
+                data
             } else {
                 let (detail_peaks_vec, detail_rms_vec) = compute_waveform_peaks_and_rms_window(
                     &sample.left,
@@ -483,23 +494,27 @@ impl App {
                     view_end_frame,
                     WAVEFORM_DETAIL_BINS,
                 );
-                let overview_arc: Arc<[(f32, f32)]> = if same_sample {
-                    Arc::clone(&slot.as_ref().expect("checked").overview_peaks)
-                } else if sample.peaks.len() <= WAVEFORM_OVERVIEW_BINS {
-                    Arc::from(sample.peaks.as_ref())
-                } else {
-                    Arc::from(compute_waveform_peaks_window(
-                        &sample.left,
-                        sample.right.as_deref(),
-                        0,
-                        total_frames,
-                        WAVEFORM_OVERVIEW_BINS,
-                    ))
-                };
+                let overview_arc: Arc<[(f32, f32)]> =
+                    if let Some(previous) = windows.iter().find(|entry| same_sample(entry)) {
+                        Arc::clone(&previous.overview_peaks)
+                    } else if sample.peaks.len() <= WAVEFORM_OVERVIEW_BINS {
+                        Arc::from(sample.peaks.as_ref())
+                    } else {
+                        Arc::from(compute_waveform_peaks_window(
+                            &sample.left,
+                            sample.right.as_deref(),
+                            0,
+                            total_frames,
+                            WAVEFORM_OVERVIEW_BINS,
+                        ))
+                    };
                 let detail_peaks_arc: Arc<[(f32, f32)]> = Arc::from(detail_peaks_vec.as_slice());
                 let detail_rms_arc: Arc<[f32]> = Arc::from(detail_rms_vec.as_slice());
                 let overview_vec = overview_arc.to_vec();
-                *slot = Some(SampleWaveformCache {
+                if windows.len() >= crate::layout::MAX_TILES {
+                    windows.pop_front();
+                }
+                windows.push_back(SampleWaveformCache {
                     target,
                     sample: Arc::downgrade(&sample),
                     total_frames,
@@ -603,6 +618,7 @@ impl App {
             view_start_frame,
             view_end_frame,
             zoom,
+            v_zoom,
             cursor_frame,
             peaks,
             rms_peaks,
@@ -614,11 +630,11 @@ impl App {
             crop_range_label,
             slices,
             active_slice_idx,
-            toolbar_field: self.sample_ui.toolbar_field,
-            sensitivity: self.sample_ui.sensitivity,
-            min_gap_ms: self.sample_ui.min_gap_ms,
-            grid_divisions: self.sample_ui.grid_divisions,
-            snap_zero: self.sample_ui.snap_zero,
+            toolbar_field: ui.toolbar_field,
+            sensitivity: ui.sensitivity,
+            min_gap_ms: ui.min_gap_ms,
+            grid_divisions: ui.grid_divisions,
+            snap_zero: ui.snap_zero,
             record_monitor,
         }
     }

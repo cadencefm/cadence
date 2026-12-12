@@ -4,7 +4,7 @@
 use super::common::{hermetic_app, snap_view};
 use cadence_app::view::{DeckView, OverlayView};
 use cadence_app::{
-    Action, EditScope, FileDialogRequest, FileHubTab, KeyCode, KeyEvent, KeyModifiers, PointerOp,
+    Action, EditScope, FileDialogRequest, FileHubTab, KeyCode, KeyEvent, KeyModifiers,
 };
 use cadence_core::follow::FollowMode;
 use cadence_core::material::{NodeBody, PhaseMode, Project};
@@ -133,7 +133,7 @@ fn node_step_conditions_and_placement_reinherit_and_clear_all_exceptions() {
         .id;
     app.apply(Action::SelectNode { node: motif_id }).unwrap();
     app.press_keys(["2"]).unwrap();
-    app.apply_pointer_op(PointerOp::SelectPatternStep { step: 0 })
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap();
     let step0_before = match &app.node(motif_id).unwrap().body {
         NodeBody::Notes { events, .. } => events.iter().find(|e| e.step == 0).cloned().unwrap(),
@@ -163,14 +163,14 @@ fn node_step_conditions_and_placement_reinherit_and_clear_all_exceptions() {
     .unwrap();
     assert_eq!(app.scope(), EditScope::Placement(pl_id));
     // Create two local exceptions at steps 0 and 1 via always-live note toggle.
-    app.apply_pointer_op(PointerOp::TogglePatternNote { step: 0, midi: 67 })
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::TogglePatternNote { step: 0, midi: 67 })
         .unwrap();
-    app.apply_pointer_op(PointerOp::TogglePatternNote { step: 1, midi: 69 })
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::TogglePatternNote { step: 1, midi: 69 })
         .unwrap();
     assert_eq!(app.placement(pl_id).unwrap().1.exceptions.len(), 2);
 
     // `0` on step 1 removes only step 1's exception while staying in Placement scope.
-    app.apply_pointer_op(PointerOp::SelectPatternStep { step: 1 })
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 1 })
         .unwrap();
     app.press_keys(["0"]).unwrap();
     assert_eq!(app.scope(), EditScope::Placement(pl_id));
@@ -343,7 +343,16 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
         .id;
     app.apply(Action::SelectNode { node: motif_id }).unwrap();
     app.press_keys(["g", "w"]).unwrap();
-    app.view_state_mut().bank_material_active = true;
+    let index = app
+        .visible_nodes()
+        .iter()
+        .position(|node| node.id == motif_id)
+        .unwrap();
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
+        index,
+        open: false,
+    })
+    .unwrap();
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     let confirm_msg = match snap_view(&app).overlay {
@@ -384,7 +393,7 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
     // 3. Delete Lane from Arrange (`1`) when NO section is under cursor (`X` -> `y`).
     app.apply(Action::SetBars { bars: 24 }).unwrap();
     app.press_keys(["1"]).unwrap();
-    app.arrange_ui_mut().step = 20 * 16; // Past both Seed (bars 1-4) and Motion (bars 5-16) sections.
+    app.set_arrange_cursor(None, 20 * 16); // Past both Seed (bars 1-4) and Motion (bars 5-16) sections.
     let lane_count = app.project().lanes.len();
     let del_lane_id = app.selected_lane().unwrap();
     app.press_keys(["X"]).unwrap();
@@ -410,20 +419,22 @@ fn score_inline_lane_and_placement_rebind_rename_transpose_and_lane_reorder() {
         .unwrap();
     assert_eq!(app.selected_placement(), Some(pl0));
 
-    app.apply_pointer_op(PointerOp::OpenPlacementReplacePicker { placement_id: pl0 })
-        .unwrap();
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenPlacementReplacePicker {
+        placement_id: pl0,
+    })
+    .unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Down", "Enter"]).unwrap();
     assert_ne!(app.placement(pl0).unwrap().1.node, orig_node);
 
-    app.apply_pointer_op(PointerOp::OpenLaneReplaceRack { lane_id: lane0 })
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenLaneReplaceRack { lane_id: lane0 })
         .unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Down", "Enter"]).unwrap();
     assert_ne!(app.lane(lane0).unwrap().rack, orig_rack);
 
     // Nudge lane transpose via Score inline bar op and set dynamics via canonical ParamRef::Lane.
-    app.apply_pointer_op(PointerOp::NudgeLaneTranspose {
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::NudgeLaneTranspose {
         lane_id: lane0,
         delta: 12,
     })
@@ -448,10 +459,9 @@ fn score_inline_lane_and_placement_rebind_rename_transpose_and_lane_reorder() {
     // 2. Arrange `r` when no section is under cursor renames focused Lane; `Edit::ReorderLane` reorders lanes cleanly!
     app.apply(Action::SetBars { bars: 24 }).unwrap();
     app.press_keys(["1"]).unwrap();
-    app.arrange_ui_mut().step = 20 * 16;
     let lane0_id = app.project().lanes[0].id;
     let lane1_id = app.project().lanes[1].id;
-    app.set_selected_lane(Some(lane0_id));
+    app.set_arrange_cursor(Some(lane0_id), 20 * 16);
     app.press_keys([
         cadence_app::KeyStep::text("rSynthLead"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -497,7 +507,7 @@ fn follow_suspends_on_canvas_sculpting_and_live_transport_cue_and_cancel_all() {
     assert_eq!(app.mode_name(), "STUDIO");
     app.apply(Action::SetFollow { enabled: true }).unwrap();
     assert_eq!(app.follow_mode(), FollowMode::Active);
-    app.apply_pointer_op(PointerOp::SetPatternNoteVelocity {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::SetPatternNoteVelocity {
         step: 0,
         voice: 0,
         velocity: 0.9,
@@ -517,7 +527,7 @@ fn follow_suspends_on_canvas_sculpting_and_live_transport_cue_and_cancel_all() {
             .midi_of(events.iter().find(|e| e.step == 0).unwrap().pitch),
         _ => unreachable!(),
     };
-    app.apply_pointer_op(PointerOp::MovePatternNote {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: midi0,

@@ -17,7 +17,7 @@ impl App {
     /// The lane performance keys act on: the last one named with a lane key,
     /// otherwise the selected lane.
     pub fn focused_lane(&self) -> Option<Id> {
-        self.input.focused_lane.or(self.selected_lane)
+        self.input.focused_lane.or(self.selected_lane())
     }
 
     /// The octave the bottom-row notes play in.
@@ -35,8 +35,11 @@ impl App {
         };
         self.dismiss_transient_modals();
         self.input.workspace_mode = crate::state::WorkspaceMode::Jam;
-        self.view_state.pattern_compose.active = false;
-        self.view_state.pattern_compose.tuplet_split_prompt = false;
+        self.workspace.view_mut().pattern_compose.active = false;
+        self.workspace
+            .view_mut()
+            .pattern_compose
+            .tuplet_split_prompt = false;
         self.input.count = None;
         self.input.lane_layer = None;
         // Notes go to what you are on until a lane key names a lane.
@@ -197,7 +200,7 @@ impl App {
             .focused_lane
             .and_then(lane_rack)
             .or_else(|| self.active_voice_rack_id())
-            .or_else(|| self.selected_lane.and_then(lane_rack))
+            .or_else(|| self.selected_lane().and_then(lane_rack))
     }
 
     /// Play a note key. Without any Voice Rack, the preview patch sounds.

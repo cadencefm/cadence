@@ -25,7 +25,7 @@ pub use protocol::{
 pub use recording::HostRecorder;
 pub use script::{replay_key_script, replay_key_script_str, ScriptStep};
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use cadence_app::{App, FileDialogRequest, KeySequence, Outcome, RecordingHostCommand};
 use cadence_core::runtime::{AudioStreamRequest, TransportIntent};
 use cadence_core::store::SessionDir;
@@ -161,25 +161,6 @@ pub fn start_audio_with_config(
     }
 }
 
-/// Collect and load per-segment cumulative sample banks across all compiled [`ScoreWindow`]
-/// segments of a recorded [`Take`], preserving earlier release tails while keeping mid-take
-/// WAV swaps on the same sampler module distinct in both CLI `--render --take` and GUI export.
-pub fn load_take_samples(
-    scores: &[(u64, cadence_core::score::ScoreWindow)],
-    library: &mut cadence_core::sampler::SampleLibrary,
-) -> Result<Vec<cadence_core::runtime::SampleBank>> {
-    let report = cadence_core::assets::load_schedule_segment_samples(
-        scores.iter().map(|(_, compiled)| compiled),
-        library,
-    );
-    if !report.issues.is_empty() {
-        report
-            .ensure_ready()
-            .context("Take needs unavailable samples; open it with --project in its folder")?;
-    }
-    Ok(report.segments)
-}
-
 /// Execute a WAV or Master+Stems `ExportRequest` and return rich post-export telemetry.
 pub fn execute_export_request(
     app: &mut App,
@@ -195,7 +176,7 @@ pub fn execute_export_request(
             let (start_step, steps) = take.render_step_span(2)?;
             (scores, start_step, steps)
         };
-        let segment_banks = load_take_samples(&scores, app.sample_library_mut())?;
+        let segment_banks = app.prepare_take_samples(&scores)?;
         let schedule: Vec<_> = scores.iter().map(|(at, c)| (*at, c)).collect();
         let report = cadence_engine::audio::render_schedule_segments_report(
             &schedule,

@@ -143,6 +143,22 @@ pub struct ExportSummary {
     pub sample_rate: u32,
 }
 
+impl std::fmt::Display for ExportSummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Exported {} ({} file{}, {:.1}s · peak {:+.1}/{:+.1} dBFS · {} clips)",
+            self.target,
+            self.files_written,
+            if self.files_written == 1 { "" } else { "s" },
+            self.duration_sec,
+            self.peak_left_db,
+            self.peak_right_db,
+            self.clips
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileEntryKind {
     NewProject,
@@ -409,17 +425,7 @@ impl App {
     }
 
     pub fn record_export_summary(&mut self, summary: ExportSummary) {
-        self.status = format!(
-            "Exported {} ({} file{}, {:.1}s · peak {:+.1}/{:+.1} dBFS · {} clips)",
-            summary.target,
-            summary.files_written,
-            if summary.files_written == 1 { "" } else { "s" },
-            summary.duration_sec,
-            summary.peak_left_db,
-            summary.peak_right_db,
-            summary.clips
-        );
-        self.last_export_summary = Some(summary);
+        self.status = self.session.record_export(summary);
     }
 
     pub(crate) fn handle_file_hub(&mut self, key: KeyEvent) -> Result<Outcome> {

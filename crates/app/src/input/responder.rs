@@ -69,8 +69,8 @@ impl App {
             Some(ActiveOverlay::Card {
                 kind: OverlayCard::Help,
                 ..
-            }) => self.help_ui.searching,
-            Some(ActiveOverlay::Settings) => self.settings_ui.editing.is_some(),
+            }) => self.overlays.help.searching(),
+            Some(ActiveOverlay::Settings) => self.overlays.settings.editing().is_some(),
             _ => false,
         }
     }
@@ -314,19 +314,19 @@ impl App {
                 ..
             }) => {
                 if key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !(self.help_ui.searching
+                    && !(self.overlays.help.searching()
                         && crate::commands::normalize_chord_key(key) == (KeyCode::Char('u'), false))
                 {
                     return Ok(Outcome::default());
                 }
-                if !self.help_ui.searching && key.code == KeyCode::Esc {
+                if !self.overlays.help.searching() && key.code == KeyCode::Esc {
                     return self.handle_escape();
                 }
                 self.handle_help_overlay(key)
             }
             Some(ActiveOverlay::Settings) => {
                 if key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !(self.settings_ui.editing.is_some()
+                    && !(self.overlays.settings.editing().is_some()
                         && crate::commands::normalize_chord_key(key) == (KeyCode::Char('u'), false))
                 {
                     return Ok(Outcome::default());

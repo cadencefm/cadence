@@ -877,8 +877,9 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
 
     // 4. Mixer Fader & Pan via unified ValueInput (`e`)!
     app.press_keys(["4"]).unwrap();
-    app.set_selected_rack(r0);
-    app.view_state_mut().mixer_slot = MixerSlot::Fader;
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(r0))
+        .unwrap();
+    app.set_mixer_slot(MixerSlot::Fader);
     app.press_keys([
         cadence_app::KeyStep::stroke("e"),
         cadence_app::KeyStep::text("-6db"),
@@ -890,7 +891,7 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
         cadence_core::dsp::lin_to_db(app.rack(app.project().racks[0].id).unwrap().out.gain);
     assert!((gain_db - (-6.0)).abs() < 0.15, "gain_db={gain_db}");
 
-    app.view_state_mut().mixer_slot = MixerSlot::Pan;
+    app.set_mixer_slot(MixerSlot::Pan);
     app.press_keys(["e", "R", "5", "0", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
     let pan = app.rack(app.project().racks[0].id).unwrap().out.pan;

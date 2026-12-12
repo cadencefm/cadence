@@ -57,93 +57,110 @@ impl App {
 
         match deck {
             DeckKind::Arrange => {
-                let vis_bars_pre = self
-                    .arrange_visible_bars()
-                    .min(self.doc.project().bars.get())
-                    .max(1);
-                let pre_follow_start = if self.arrange_ui.viewport_follow_cursor
+                let tile = self.hovered_context().and_then(|h| h.tile);
+                let mut viewport = *self.workspace.score_at(tile);
+                let vis_bars = viewport
+                    .visible_bars(self.project().bars.get(), self.arrange_max_visible_bars());
+                let pre_follow_start = if viewport.viewport_follow_cursor
                     || self.follow_mode() == FollowMode::Active
                 {
-                    self.arrange_view_page(self.session.transport.step, vis_bars_pre)
+                    self.score_page(&viewport, self.session.transport.step, vis_bars)
                         .start
                 } else {
-                    self.arrange_ui.viewport_start_step
+                    viewport.viewport_start_step
                 };
                 self.suspend_follow();
-                self.arrange_ui.viewport_start_step = pre_follow_start;
-                self.arrange_ui.viewport_follow_cursor = false;
+                viewport.viewport_start_step = pre_follow_start;
+                viewport.viewport_follow_cursor = false;
                 if dx != 0 {
                     let project = self.doc.project();
                     let song_bars = project.bars.get();
                     let song_steps = project.arrangement_steps().max(1);
-                    let vis_bars = self.arrange_visible_bars().min(song_bars).max(1);
+
                     let bar_map = project.bar_map();
                     let cur_start = pre_follow_start;
-                    if self.arrange_ui.view == ArrangeView::Placements {
+                    if self.workspace.arrange().view == ArrangeView::Placements {
                         let max_bar = song_bars.saturating_sub(vis_bars);
                         let cur_bar = bar_map.bar_at_step(cur_start as u64).bar.min(max_bar);
                         let next_bar = step_clamped(cur_bar, dx, max_bar + 1);
-                        self.arrange_ui.viewport_start_step = bar_map.bar_start(next_bar) as usize;
+                        viewport.viewport_start_step = bar_map.bar_start(next_bar) as usize;
                     } else {
                         let spb = project.time_signature.steps_per_bar().max(1);
                         let vis_steps = (vis_bars * spb).min(song_steps).max(1);
                         let max_start = song_steps.saturating_sub(vis_steps);
                         let step_delta = dx.saturating_mul(4);
-                        self.arrange_ui.viewport_start_step =
+                        viewport.viewport_start_step =
                             step_clamped(cur_start.min(max_start), step_delta, max_start + 1);
                     }
                 }
                 if dy != 0 {
                     let groups = self.arrange_visible_groups();
                     if !groups.is_empty() {
-                        let base = if self.arrange_ui.lane_follow_cursor {
-                            self.selected_lane
+                        let base = if viewport.lane_follow_cursor {
+                            self.selected_lane()
                                 .and_then(|sel| {
                                     groups.iter().position(|g| g.lane_ids.contains(&sel))
                                 })
                                 .unwrap_or(0)
                         } else {
-                            self.arrange_ui.lane_scroll
+                            viewport.lane_scroll
                         };
-                        self.arrange_ui.lane_follow_cursor = false;
-                        self.arrange_ui.lane_scroll = step_clamped(base, dy, groups.len());
+                        viewport.lane_follow_cursor = false;
+                        viewport.lane_scroll = step_clamped(base, dy, groups.len());
                     }
                 }
+                *self.workspace.score_at_mut(tile) = viewport;
             }
             DeckKind::Pattern => {
-                let len = self.current_length().max(1);
-                let vis = self.pattern_visible_steps(len).max(1);
+                let tile = self.hovered_context().and_then(|h| h.tile);
+                let (node, scope, len) = self.pattern_viewport_context(tile);
+                let state = self.workspace.pattern_at(tile);
+                let vis = self.pattern_visible_steps_for_zoom(len, state.pattern_zoom());
                 let max_start = len.saturating_sub(vis);
-                let pre_follow_start = if self.view_state.pattern_follow_cursor
-                    || self.follow_mode() == FollowMode::Active
-                {
-                    self.pattern_view_page(self.session.transport.step)
-                        .map_or((self.workspace.pattern_state().cursor / vis) * vis, |p| {
-                            p.start
+                let pre_follow_start = if self.follow_mode() == FollowMode::Active {
+                    let observed = self.session.transport.step;
+                    self.playback_request_of(node, scope, observed)
+                        .and_then(|req| {
+                            self.session
+                                .follow
+                                .pattern_page_live_sized(
+                                    self.doc.project(),
+                                    self.doc.flags(),
+                                    self.live_projection(observed),
+                                    req,
+                                    state.cursor,
+                                    vis,
+                                )
+                                .ok()
                         })
-                        .min(max_start)
+                        .map_or(state.pattern_step_scroll, |page| page.start)
+                } else if !state.pattern_free_pan
+                    && self
+                        .layout()
+                        .focused()
+                        .is_some_and(|d| d.kind == DeckKind::Pattern)
+                    && tile.is_none_or(|id| id == self.layout().focus())
+                {
+                    (state.cursor / vis) * vis
                 } else {
-                    self.workspace
-                        .pattern_state()
-                        .pattern_step_scroll
-                        .min(max_start)
-                };
+                    state.pattern_step_scroll
+                }
+                .min(max_start);
                 self.suspend_follow();
-                self.workspace.pattern_state_mut().pattern_step_scroll = pre_follow_start;
-                self.view_state.pattern_follow_cursor = false;
+                self.workspace.pattern_at_mut(tile).pattern_step_scroll = pre_follow_start;
+                self.workspace.pattern_at_mut(tile).pattern_free_pan = true;
                 if dx != 0 {
                     let stride = if vis <= 8 { 1 } else { 4 };
-                    self.workspace.pattern_state_mut().pattern_step_scroll =
+                    self.workspace.pattern_at_mut(tile).pattern_step_scroll =
                         step_clamped(pre_follow_start, dx.saturating_mul(stride), max_start + 1);
                 }
                 if dy != 0 {
-                    let is_notes = self
-                        .selected_node
+                    let is_notes = node
                         .and_then(|id| self.doc.project().node_type(id).ok())
                         .is_some_and(|t| t == cadence_core::material::NodeType::Notes);
                     if is_notes {
-                        self.workspace.pattern_state_mut().pattern_pitch_scroll =
-                            (self.workspace.pattern_state().pattern_pitch_scroll + dy)
+                        self.workspace.pattern_at_mut(tile).pattern_pitch_scroll =
+                            (self.workspace.pattern_at(tile).pattern_pitch_scroll + dy)
                                 .clamp(-127, 127);
                     }
                 }
@@ -160,49 +177,62 @@ impl App {
                     all.len()
                 };
                 if dx != 0 && bank_len > 0 {
-                    let vis = self.view_state.mixer_page_size.max(1);
+                    let vis = self.workspace.view().mixer_page_size.max(1);
                     let max_first = bank_len.saturating_sub(vis);
-                    self.view_state.mixer_bank_follow_selection = false;
-                    self.view_state.mixer_scroll = step_clamped(
-                        self.view_state.mixer_scroll.min(max_first),
+                    self.workspace.view_mut().mixer_bank_follow_selection = false;
+                    self.workspace.view_mut().mixer_scroll = step_clamped(
+                        self.workspace.view().mixer_scroll.min(max_first),
                         dx,
                         max_first + 1,
                     );
                 }
                 if dy != 0 {
-                    let hovered_detail_rack =
-                        match self.view_state.hovered.as_ref().and_then(|h| h.entity) {
-                            Some(HoveredEntity::MixerRack {
-                                rack,
-                                slot: Some(slot),
-                            }) if !matches!(slot, MixerSlot::Fader | MixerSlot::Pan) => Some(rack),
-                            Some(HoveredEntity::MixerRack { rack, .. }) => Some(rack),
-                            _ => None,
-                        };
-                    let target_rack = hovered_detail_rack.unwrap_or(self.selected_rack);
+                    let hovered_detail_rack = match self
+                        .workspace
+                        .view()
+                        .hovered
+                        .as_ref()
+                        .and_then(|h| h.entity)
+                    {
+                        Some(HoveredEntity::MixerRack {
+                            rack,
+                            slot: Some(slot),
+                        }) if !matches!(slot, MixerSlot::Fader | MixerSlot::Pan) => Some(rack),
+                        Some(HoveredEntity::MixerRack { rack, .. }) => Some(rack),
+                        _ => None,
+                    };
+                    let target_rack = hovered_detail_rack.unwrap_or(self.selected_rack());
                     let total_rows = self.mixer_detail_row_count(target_rack);
-                    let vis_rows = self.view_state.mixer_detail_rows.max(1);
+                    let vis_rows = self.workspace.view().mixer_detail_rows.max(1);
                     let max_first = total_rows.saturating_sub(vis_rows);
-                    if target_rack == self.selected_rack {
-                        self.view_state.mixer_detail_follow_selection = false;
-                        self.view_state.mixer_detail_scroll = step_clamped(
-                            self.view_state.mixer_detail_scroll.min(max_first),
+                    if target_rack == self.selected_rack() {
+                        self.workspace.view_mut().mixer_detail_follow_selection = false;
+                        self.workspace.view_mut().mixer_detail_scroll = step_clamped(
+                            self.workspace.view().mixer_detail_scroll.min(max_first),
                             dy,
                             max_first + 1,
                         );
                     } else {
                         let cur = self
-                            .view_state
+                            .workspace
+                            .view()
                             .mixer_hovered_chip_scroll
                             .filter(|(r, _)| *r == target_rack)
                             .map_or(0, |(_, s)| s.min(max_first));
                         let next = step_clamped(cur, dy, max_first + 1);
-                        self.view_state.mixer_hovered_chip_scroll = Some((target_rack, next));
+                        self.workspace.view_mut().mixer_hovered_chip_scroll =
+                            Some((target_rack, next));
                     }
                 }
             }
             DeckKind::Bank => {
-                let pane = match self.view_state.hovered.as_ref().and_then(|h| h.entity) {
+                let pane = match self
+                    .workspace
+                    .view()
+                    .hovered
+                    .as_ref()
+                    .and_then(|h| h.entity)
+                {
                     Some(
                         HoveredEntity::BankSection { .. }
                         | HoveredEntity::BankPane(BankPane::Sections),
@@ -222,34 +252,37 @@ impl App {
                         let delta = if dy != 0 { dy } else { dx };
                         let sec_count = self.effective_bank_sections().len();
                         if sec_count > 0 && delta != 0 {
-                            self.view_state.bank_section_follow_active = false;
-                            self.view_state.bank_section_scroll =
-                                step_clamped(self.view_state.bank_section_scroll, delta, sec_count);
+                            self.workspace.view_mut().bank_section_follow_active = false;
+                            self.workspace.view_mut().bank_section_scroll = step_clamped(
+                                self.workspace.view().bank_section_scroll,
+                                delta,
+                                sec_count,
+                            );
                         }
                     }
                     BankPane::Launch => {
                         if dy != 0 {
                             let lane_count = self.doc.project().lanes.len();
                             if lane_count > 0 {
-                                let vis_lanes = self.view_state.bank_lane_rows;
-                                if self.view_state.bank_lane_follow_selection {
+                                let vis_lanes = self.workspace.view().bank_lane_rows;
+                                if self.workspace.view().bank_lane_follow_selection {
                                     if let Some(vis) = vis_lanes {
-                                        self.view_state.bank_lane_scroll =
+                                        self.workspace.view_mut().bank_lane_scroll =
                                             crate::view::mixer_detail_scroll_window(
-                                                Some(self.view_state.bank_lane_idx),
+                                                Some(self.workspace.view().bank_lane_idx),
                                                 lane_count,
                                                 vis.max(1),
-                                                self.view_state.bank_lane_scroll,
+                                                self.workspace.view().bank_lane_scroll,
                                             );
                                     }
-                                    self.view_state.bank_lane_follow_selection = false;
+                                    self.workspace.view_mut().bank_lane_follow_selection = false;
                                 }
                                 let max_scroll = match vis_lanes {
                                     Some(vis) => lane_count.saturating_sub(vis.max(1)),
                                     None => lane_count.saturating_sub(1),
                                 };
-                                self.view_state.bank_lane_scroll = step_clamped(
-                                    self.view_state.bank_lane_scroll.min(max_scroll),
+                                self.workspace.view_mut().bank_lane_scroll = step_clamped(
+                                    self.workspace.view().bank_lane_scroll.min(max_scroll),
                                     dy,
                                     max_scroll + 1,
                                 );
@@ -265,13 +298,13 @@ impl App {
                                 .max()
                                 .unwrap_or(0);
                             if max_launches > 0 {
-                                if self.view_state.bank_part_follow_selection {
-                                    self.view_state.bank_part_scroll =
-                                        self.view_state.bank_launch_idx.min(max_launches - 1);
-                                    self.view_state.bank_part_follow_selection = false;
+                                if self.workspace.view().bank_part_follow_selection {
+                                    self.workspace.view_mut().bank_part_scroll =
+                                        self.workspace.view().bank_launch_idx.min(max_launches - 1);
+                                    self.workspace.view_mut().bank_part_follow_selection = false;
                                 }
-                                self.view_state.bank_part_scroll = step_clamped(
-                                    self.view_state.bank_part_scroll,
+                                self.workspace.view_mut().bank_part_scroll = step_clamped(
+                                    self.workspace.view().bank_part_scroll,
                                     dx,
                                     max_launches,
                                 );
@@ -283,28 +316,28 @@ impl App {
                         let visible_nodes = self.visible_nodes();
                         let total = visible_nodes.len();
                         if total > 0 && delta != 0 {
-                            let vis_mats = self.view_state.bank_material_rows;
-                            if self.view_state.bank_material_follow_selection {
+                            let vis_mats = self.workspace.view().bank_material_rows;
+                            if self.workspace.view().bank_material_follow_selection {
                                 if let Some(vis) = vis_mats {
-                                    let sel_idx = self.selected_node.and_then(|id| {
+                                    let sel_idx = self.selected_node().and_then(|id| {
                                         visible_nodes.iter().position(|n| n.id == id)
                                     });
-                                    self.view_state.bank_material_scroll =
+                                    self.workspace.view_mut().bank_material_scroll =
                                         crate::view::mixer_detail_scroll_window(
                                             sel_idx,
                                             total,
                                             vis.max(1),
-                                            self.view_state.bank_material_scroll,
+                                            self.workspace.view().bank_material_scroll,
                                         );
                                 }
-                                self.view_state.bank_material_follow_selection = false;
+                                self.workspace.view_mut().bank_material_follow_selection = false;
                             }
                             let max_scroll = match vis_mats {
                                 Some(vis) => total.saturating_sub(vis.max(1)),
                                 None => total.saturating_sub(1),
                             };
-                            self.view_state.bank_material_scroll = step_clamped(
-                                self.view_state.bank_material_scroll.min(max_scroll),
+                            self.workspace.view_mut().bank_material_scroll = step_clamped(
+                                self.workspace.view().bank_material_scroll.min(max_scroll),
                                 delta,
                                 max_scroll + 1,
                             );
@@ -313,74 +346,52 @@ impl App {
                 }
             }
             DeckKind::Graph => {
-                if dx != 0 {
-                    let cur = self.view_state.graph_col_scroll.unwrap_or_else(|| {
-                        if self.view_state.graph_mode == crate::GraphMode::Signal {
-                            self.view_state.graph_col
-                        } else {
-                            self.view_state.composition_col
+                let tile = self.hovered_context().and_then(|h| h.tile);
+                let mode = self.workspace.graph_at(tile).mode();
+                let lengths = self.graph_column_lengths(mode);
+                self.workspace
+                    .graph_at_mut(tile)
+                    .current_mut()
+                    .pan(dx, dy, &lengths);
+            }
+            DeckKind::Rack => {
+                let tile = self.hovered_context().and_then(|h| h.tile);
+                let Some((patch, ui)) = self.workspace.voice_viewport_mut(self.doc.project(), tile)
+                else {
+                    return;
+                };
+                let zone = patch.zones.get(patch.clamp_zone_index(ui.zone_cursor));
+                let delta = if dx != 0 { dx } else { dy };
+                match ui.tab {
+                    RackTab::Patchbay => {
+                        let Some(zone) = zone else { return };
+                        let columns = crate::rack::patchbay_columns(zone);
+                        if dx != 0 {
+                            let current = ui.patchbay_col_scroll.unwrap_or(ui.patchbay_col);
+                            ui.patchbay_col_scroll = Some(step_clamped(current, dx, columns.len()));
                         }
-                    });
-                    self.view_state.graph_col_scroll = Some(step_clamped(cur, dx, 12));
-                }
-                if dy != 0 {
-                    let cur = self.view_state.graph_row_scroll.unwrap_or_else(|| {
-                        if self.view_state.graph_mode == crate::GraphMode::Signal {
-                            self.view_state.graph_row
-                        } else {
-                            self.view_state.composition_row
+                        if dy != 0 {
+                            let rows = columns.iter().map(Vec::len).max().unwrap_or(0);
+                            let current = ui.patchbay_row_scroll.unwrap_or(ui.patchbay_row);
+                            ui.patchbay_row_scroll = Some(step_clamped(current, dy, rows));
                         }
-                    });
-                    self.view_state.graph_row_scroll = Some(step_clamped(cur, dy, 64));
+                    }
+                    RackTab::Panel => {
+                        let total = zone.map_or(1, |z| z.modules.len() + 1);
+                        ui.strip_scroll = step_clamped(ui.strip_scroll, delta, total);
+                    }
+                    RackTab::Zones => {
+                        ui.strip_scroll = step_clamped(ui.strip_scroll, delta, patch.zones.len());
+                    }
                 }
             }
-            DeckKind::Rack => match self.workspace.rack_ui().tab {
-                RackTab::Patchbay => {
-                    if dx != 0 {
-                        let cur = self
-                            .workspace
-                            .rack_ui()
-                            .patchbay_col_scroll
-                            .unwrap_or(self.workspace.rack_ui().patchbay_col);
-                        self.workspace.rack_ui_mut().patchbay_col_scroll =
-                            Some(step_clamped(cur, dx, 8));
-                    }
-                    if dy != 0 {
-                        let cur = self
-                            .workspace
-                            .rack_ui()
-                            .patchbay_row_scroll
-                            .unwrap_or(self.workspace.rack_ui().patchbay_row);
-                        self.workspace.rack_ui_mut().patchbay_row_scroll =
-                            Some(step_clamped(cur, dy, 32));
-                    }
-                }
-                RackTab::Panel => {
-                    let delta = if dx != 0 { dx } else { dy };
-                    if delta != 0 {
-                        let total = self
-                            .active_voice_rack_id()
-                            .and_then(|id| self.active_rack_zone(id))
-                            .map_or(1, |z| z.modules.len() + 1);
-                        self.workspace.rack_ui_mut().strip_scroll =
-                            step_clamped(self.workspace.rack_ui().strip_scroll, delta, total);
-                    }
-                }
-                RackTab::Zones => {
-                    let delta = if dx != 0 { dx } else { dy };
-                    if delta != 0 {
-                        let total = self
-                            .active_voice_rack_id()
-                            .and_then(|id| self.voice_patch(id))
-                            .map_or(1, |p| p.zones.len().max(1));
-                        self.workspace.rack_ui_mut().strip_scroll =
-                            step_clamped(self.workspace.rack_ui().strip_scroll, delta, total);
-                    }
-                }
-            },
             DeckKind::Macros => {
                 let over_strip = matches!(
-                    self.view_state.hovered.as_ref().and_then(|h| h.entity),
+                    self.workspace
+                        .view()
+                        .hovered
+                        .as_ref()
+                        .and_then(|h| h.entity),
                     Some(HoveredEntity::MacroSlot { binding: None, .. })
                 );
                 let strip_dx = if dx != 0 {
@@ -392,14 +403,19 @@ impl App {
                 };
                 if strip_dx != 0 {
                     let cur = self
-                        .view_state
+                        .workspace
+                        .view()
                         .macro_strip_scroll
-                        .unwrap_or(self.view_state.macro_cursor);
-                    self.view_state.macro_strip_scroll =
+                        .unwrap_or(self.workspace.view().macro_cursor);
+                    self.workspace.view_mut().macro_strip_scroll =
                         Some(step_clamped(cur, strip_dx, MAX_PROJECT_MACROS));
                 }
                 if dy != 0 && (!over_strip || dx != 0) {
-                    let sel = self.view_state.macro_cursor.min(MAX_PROJECT_MACROS - 1) as u8;
+                    let sel = self
+                        .workspace
+                        .view()
+                        .macro_cursor
+                        .min(MAX_PROJECT_MACROS - 1) as u8;
                     let total = self
                         .doc
                         .project()
@@ -407,11 +423,13 @@ impl App {
                         .map_or(0, |m| m.bindings.len());
                     if total > 0 {
                         let cur = self
-                            .view_state
+                            .workspace
+                            .view()
                             .macro_binding_scroll
-                            .or(self.view_state.macro_binding_cursor)
+                            .or(self.workspace.view().macro_binding_cursor)
                             .unwrap_or(0);
-                        self.view_state.macro_binding_scroll = Some(step_clamped(cur, dy, total));
+                        self.workspace.view_mut().macro_binding_scroll =
+                            Some(step_clamped(cur, dy, total));
                     }
                 }
             }
@@ -459,8 +477,9 @@ impl App {
     }
 
     fn scroll_sample_viewport(&mut self, delta_x: f32, delta_y: f32) {
+        let tile = self.hovered_context().and_then(|h| h.tile);
         let Some((inst, zone, module)) = self
-            .focused_sample_target()
+            .sample_target_at(tile)
             .or_else(|| self.resolve_sample_deck_target())
         else {
             return;
@@ -482,7 +501,7 @@ impl App {
         if pan.abs() < 1e-4 {
             return;
         }
-        let zoom = self.sample_ui.zoom.clamp(
+        let zoom = self.workspace.sample_at(tile).zoom.clamp(
             crate::sample_deck::SAMPLE_ZOOM_MIN,
             crate::sample_deck::SAMPLE_ZOOM_MAX,
         );
@@ -500,9 +519,14 @@ impl App {
         } else {
             raw_pan.min(-1)
         };
-        let cur_start = self.sample_ui.view_start_frame.min(max_start);
-        self.sample_ui.view_follow_cursor = false;
-        self.sample_ui.view_start_frame = step_clamped(cur_start, pan_frames, max_start + 1);
+        let cur_start = self
+            .workspace
+            .sample_at(tile)
+            .view_start_frame
+            .min(max_start);
+        self.workspace.sample_at_mut(tile).view_follow_cursor = false;
+        self.workspace.sample_at_mut(tile).view_start_frame =
+            step_clamped(cur_start, pan_frames, max_start + 1);
     }
 
     fn mixer_detail_row_count(&self, rack: RackRef) -> usize {
@@ -542,12 +566,7 @@ impl App {
                     .scroll_card_to(step_clamped(*scroll, delta, count));
             }
             ActiveOverlay::Settings => {
-                let count = self.settings_row_targets().len();
-                let cur = self
-                    .settings_ui
-                    .scroll_offset
-                    .unwrap_or(self.settings_ui.cursor);
-                self.settings_ui.scroll_offset = Some(step_clamped(cur, delta, count));
+                self.overlays.settings.scroll(&self.config, delta);
             }
             ActiveOverlay::SongProperties(_) => {
                 if let Some(sp) = self.overlays.song_props_mut() {
@@ -610,10 +629,12 @@ impl App {
                     .arrangement_inspection()
                     .map_or(0, |view| view.sources.len());
                 let cur = self
-                    .arrange_ui
+                    .workspace
+                    .arrange()
                     .inspect_scroll_offset
-                    .unwrap_or_else(|| self.arrange_ui.source_cursor.saturating_sub(3));
-                self.arrange_ui.inspect_scroll_offset = Some(step_clamped(cur, delta, count));
+                    .unwrap_or_else(|| self.workspace.arrange().source_cursor.saturating_sub(3));
+                self.workspace.arrange_mut().inspect_scroll_offset =
+                    Some(step_clamped(cur, delta, count));
             }
             ActiveOverlay::Confirm(_)
             | ActiveOverlay::ValueInput(_)

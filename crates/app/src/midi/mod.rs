@@ -98,8 +98,7 @@ impl MidiFeedbackCache {
 impl App {
     /// Whether the Devices lens currently has focus.
     pub fn devices_focused(&self) -> bool {
-        self.workspace
-            .layout
+        self.layout()
             .focused()
             .is_some_and(|d| d.kind == layout::DeckKind::Midi)
     }
@@ -371,7 +370,7 @@ impl App {
                     velocity: f32::from(velocity) / 127.0,
                     sustain: true,
                     lane_id: self
-                        .selected_lane
+                        .selected_lane()
                         .filter(|&id| self.lane(id).is_some_and(|l| l.rack == rack)),
                 });
                 let mut action = format!("Play {}", note_name(note));

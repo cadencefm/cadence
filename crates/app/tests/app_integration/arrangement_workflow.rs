@@ -1,7 +1,7 @@
 use crate::common::{demo_app, empty_app};
 use cadence_app::{
-    pointer::PointerOp, workflow::SoundChoice, Action, App, ArrangeView, ChainSite, DeckKind,
-    EditScope, Focus, InspectionReport, PlacedSound, Workspace,
+    workflow::SoundChoice, Action, App, ArrangeView, ChainSite, DeckKind, EditScope, Focus,
+    InspectionReport, PlacedSound, Workspace,
 };
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::{
@@ -166,8 +166,8 @@ fn key(step: u32, tone: u8) -> EventKey {
 fn view_menu_commands_and_typed_queries_are_observational() {
     let mut a = app(project());
     let original = a.project().clone();
+    a.set_arrange_cursor(None, 41);
     a.set_cursor(3);
-    a.arrange_ui_mut().step = 41;
     for (keys, view) in [
         (["v", "e"], ArrangeView::Overview),
         (["v", "r"], ArrangeView::Roll),
@@ -236,8 +236,7 @@ fn evaluated_navigation_has_step_chord_lane_and_page_semantics() {
         view: ArrangeView::Roll,
     })
     .unwrap();
-    a.set_selected_lane(Some(33));
-    a.arrange_ui_mut().step = 0;
+    a.set_arrange_cursor(Some(33), 0);
     let ev_key = |placement: Id, step: u32, tone: u8| EventKey {
         placement,
         song_step: step,
@@ -848,7 +847,7 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
     };
 
     app.press_keys(["2"]).unwrap();
-    app.apply_pointer_op(PointerOp::MovePatternNote {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: 36,
@@ -859,7 +858,7 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
     })
     .unwrap();
     assert_eq!(note_at(&app, 0).pitch, Pitch::Midi(37), "one semitone up");
-    app.apply_pointer_op(PointerOp::MovePatternNote {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: 37,
@@ -870,7 +869,7 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
     })
     .unwrap();
     assert_eq!(note_at(&app, 0).pitch, Pitch::Midi(49), "an octave up");
-    app.apply_pointer_op(PointerOp::MovePatternNote {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: 49,
@@ -884,7 +883,7 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
 
     // A new note on an empty step starts on the kit's first pad (`q -> a` Insert Note), and a
     // stacked voice takes the next key up via `q` Note Radial -> Chord & Triad -> Stack Voice.
-    app.apply_pointer_op(PointerOp::SelectPatternStep { step: 1 })
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 1 })
         .unwrap();
     app.press_keys(["q", "a"]).unwrap();
     let kit_low = app.project().racks[0]
@@ -897,7 +896,7 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
     assert_eq!(note_at(&app, 1).chord[0].pitch, Pitch::Midi(kit_low + 1));
 
     // Direct note painting writes a fixed MIDI note for a kit.
-    app.apply_pointer_op(PointerOp::PaintPatternNote {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::PaintPatternNote {
         step: 2,
         midi: kit_low,
         gate: 0.9,
@@ -1554,7 +1553,7 @@ fn a_section_key_goes_to_its_next_instance_and_wraps_to_the_first() {
 
     // Moving the cursor into a section instance lets `LoopSection` (`t -> e`) target that instance.
     app.apply(Action::Stop).unwrap();
-    app.arrange_ui_mut().step = 70;
+    app.set_arrange_cursor(None, 70);
     app.press_keys(["t", "e"]).unwrap();
     assert_eq!(app.playing_loop().or(app.loop_region()), Some((64, 96)));
 }
@@ -1928,7 +1927,7 @@ fn a_sections_block_can_be_made_one_instances_own() {
     // Now pointer resizing changes the second Verse only.
     let lead_lane_id = app.project().lanes[0].id;
     let own_block_id = app.project().instances[1].overrides[0].id();
-    app.apply_pointer_op(PointerOp::ResizeArrangePlacement {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::ResizeArrangePlacement {
         lane_id: lead_lane_id,
         placement_id: own_block_id,
         new_length_steps: 16,
@@ -1987,7 +1986,7 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
     let verse = app.project().sections[0].id;
 
     // With the cursor inside the Verse, the palette offers to capture and to detach.
-    app.arrange_ui_mut().step = 4;
+    app.set_arrange_cursor(None, 4);
     app.press_keys([
         cadence_app::KeyStep::text("`capture verse"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -1996,7 +1995,7 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
     assert_eq!(app.project().sections[0].items.len(), 1);
 
     // Elsewhere it offers to place the section there.
-    app.arrange_ui_mut().step = 4 * 16 + 3;
+    app.set_arrange_cursor(None, 4 * 16 + 3);
     app.press_keys([
         cadence_app::KeyStep::text("`verse here"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -2025,7 +2024,7 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
     );
 
     // Away from every instance, the section can be redefined from the cursor's bar.
-    app.arrange_ui_mut().step = 6 * 16;
+    app.set_arrange_cursor(None, 6 * 16);
     app.press_keys([
         cadence_app::KeyStep::text("`redefine verse"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -2107,7 +2106,7 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     // Resizing the block via pointer resizes it in both verses.
     let lead_lane0 = app.project().lanes[0].id;
     let first_item_id = verse(&app).items[0].id();
-    app.apply_pointer_op(PointerOp::ResizeArrangePlacement {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::ResizeArrangePlacement {
         lane_id: lead_lane0,
         placement_id: first_item_id,
         new_length_steps: 32,
@@ -2132,7 +2131,7 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     // the section end creates an overhanging tail (and dragging left brings it back).
     let copy_item_id = verse(&app).items[1].id();
     assert!(
-        app.apply_pointer_op(PointerOp::MoveArrangePlacement {
+        app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
             lane_id: lead_lane0,
             placement_id: copy_item_id,
             new_start_step: 28,
@@ -2141,14 +2140,14 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
         "the first block is there"
     );
     assert_eq!(verse(&app).items[1].start_step(), 32);
-    app.apply_pointer_op(PointerOp::MoveArrangePlacement {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: lead_lane0,
         placement_id: copy_item_id,
         new_start_step: 36,
     })
     .unwrap();
     assert_eq!(verse(&app).items[1].start_step(), 36);
-    app.apply_pointer_op(PointerOp::MoveArrangePlacement {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: lead_lane0,
         placement_id: copy_item_id,
         new_start_step: 32,
@@ -2171,7 +2170,7 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     // Moving the remaining block along in the second verse moves it in both verses, and the cursor with it.
     app.set_arrange_cursor(None, 64);
     let rem_item_id = verse(&app).items[0].id();
-    app.apply_pointer_op(PointerOp::MoveArrangePlacement {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: lead_lane0,
         placement_id: rem_item_id,
         new_start_step: 68,
@@ -2194,7 +2193,7 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
         Some(verse(&app).items[0].id()),
         "on the Verse's block"
     );
-    app.apply_pointer_op(PointerOp::MoveArrangePlacement {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: bass_lane,
         placement_id: rem_item_id,
         new_start_step: 4,
@@ -2313,12 +2312,12 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         .unwrap();
     assert_eq!(app.arrange_ui().step, 64, "still in the second verse");
     assert_eq!(item(&app).phase, PhaseMode::Section);
-    app.apply_pointer_op(PointerOp::CyclePlacementPhase {
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::CyclePlacementPhase {
         placement_id: block,
     })
     .unwrap();
     assert_eq!(item(&app).phase, PhaseMode::Restart);
-    app.apply_pointer_op(PointerOp::CyclePlacementPhase {
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::CyclePlacementPhase {
         placement_id: block,
     })
     .unwrap();
@@ -2328,20 +2327,20 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         heard(&app, 64),
         "on the song's clock the verses differ"
     );
-    app.apply_pointer_op(PointerOp::CyclePlacementPhase {
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::CyclePlacementPhase {
         placement_id: block,
     })
     .unwrap();
     assert_eq!(item(&app).phase, PhaseMode::Section);
     assert_eq!(heard(&app, 0), heard(&app, 64));
-    app.apply_pointer_op(PointerOp::SetPlacementOffset {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::SetPlacementOffset {
         placement_id: block,
         offset_steps: 1,
     })
     .unwrap();
     assert_eq!(item(&app).offset_steps, 1);
     assert_eq!(heard(&app, 0), heard(&app, 64));
-    app.apply_pointer_op(PointerOp::SetPlacementOffset {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::SetPlacementOffset {
         placement_id: block,
         offset_steps: 0,
     })
@@ -2356,7 +2355,7 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
     .unwrap();
     assert_eq!(app.scope(), EditScope::Placement(block));
     let midi_step0 = before[0].1;
-    app.apply_pointer_op(PointerOp::MovePatternNote {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: midi_step0,
@@ -2672,7 +2671,7 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
     assert_eq!(scope_of(&app), "Section");
 
     // Toggling `Own` promotes the block to this instance's own override cleanly.
-    app.apply_pointer_op(PointerOp::TogglePlacementOwn {
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::TogglePlacementOwn {
         placement_id: shared_pl_id,
     })
     .unwrap();
@@ -2698,7 +2697,7 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
     assert_eq!(ov_pl.offset_steps, 4);
 
     // Toggling `Own` again reverts cleanly to the shared section block.
-    app.apply_pointer_op(PointerOp::TogglePlacementOwn {
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::TogglePlacementOwn {
         placement_id: own_id,
     })
     .unwrap();
@@ -2707,7 +2706,7 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
 
     // Opening placement-local step exceptions via Score inline bar op opens Placement scope cleanly.
     let cur_pl = app.selected_placement().unwrap();
-    app.apply_pointer_op(PointerOp::OpenPlacementLocalSteps {
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenPlacementLocalSteps {
         placement_id: cur_pl,
     })
     .unwrap();
@@ -3007,7 +3006,7 @@ fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pick
     app.open_deck(DeckKind::Arrange).unwrap();
     app.set_arrange_cursor(Some(lead_lane), 16);
     let sec_item_0 = app.project().sections[0].items[0].id();
-    app.apply_pointer_op(PointerOp::MoveArrangePlacement {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: lead_lane,
         placement_id: sec_item_0,
         new_start_step: 12,
@@ -3602,7 +3601,7 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
     let sil_id = sil_block.id;
 
     // Resize silence block shorter (-4 steps -> 60) via pointer and undo (`Ctrl+z`)!
-    app.apply_pointer_op(PointerOp::ResizeArrangePlacement {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::ResizeArrangePlacement {
         lane_id: lead_lane,
         placement_id: sil_id,
         new_length_steps: 60,
@@ -3797,10 +3796,10 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
 
     // Pointer lane selection moves cleanly across visible rows without getting stuck!
     assert_eq!(app.selected_lane(), Some(kick_lane));
-    app.apply_pointer_op(PointerOp::SelectArrangeLane { lane_id: bass_lane })
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: bass_lane })
         .unwrap();
     assert_eq!(app.selected_lane(), Some(bass_lane));
-    app.apply_pointer_op(PointerOp::SelectArrangeLane { lane_id: kick_lane })
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: kick_lane })
         .unwrap();
     assert_eq!(app.selected_lane(), Some(kick_lane));
 
@@ -3953,7 +3952,7 @@ fn edit_section_draft_edits_section_harmony_field() {
 
     // Press `r` on Chorus in Arrange -> EDIT SECTION draft exposes Key, Harmony, Tempo, and Feel.
     app.open_deck(DeckKind::Arrange).unwrap();
-    app.arrange_ui_mut().step = 0;
+    app.set_arrange_cursor(None, 0);
     app.press_keys(["r"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     let wf_view = app.authoring_view().expect("EDIT SECTION workflow");
@@ -4078,8 +4077,13 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
         entry: Launchable::new(lead_node),
     })
     .unwrap();
-    app.view_state_mut().bank_lane_idx = 2;
-    app.view_state_mut().bank_launch_idx = 0;
+    let lane_index = app
+        .project()
+        .lanes
+        .iter()
+        .position(|lane| lane.id == lead_lane)
+        .unwrap();
+    app.select_bank_slot(lane_index, 0);
     run_palette(&mut app, "Wrap / Add Transform", "Wrap / Add Transform");
     assert_eq!(app.mode_name(), "AUTHORING");
     app.press_keys(["Esc"]).unwrap();
@@ -4144,13 +4148,26 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
             .expect("Arrange deck visible")
     };
 
+    let fold_at_bar_145 = |app: &mut App| {
+        let lane = app.project().lanes[0].id;
+        let rack = app.project().lanes[0].rack;
+        app.apply(Action::CreateLane {
+            name: "Counterpoint".into(),
+            rack,
+        })
+        .unwrap();
+        app.open_deck(DeckKind::Arrange).unwrap();
+        app.set_arrange_cursor(Some(lane), 144 * 16);
+        app.zoom_deck_horizontal(DeckKind::Arrange, 1.5 / app.score_viewport().zoom);
+        app.toggle_fold_shared_lanes().unwrap();
+        assert!(app.arrange_ui().folded_racks.contains(&rack));
+    };
+
     let saved_path = PathBuf::from("/virtual/short.json");
     let mut long = Project::demo();
     long.bars = cadence_core::domain::BarCount::new(164).unwrap();
     let mut app = App::new_in_memory(long, PathBuf::from("/virtual/long.json")).unwrap();
-    app.arrange_ui_mut().step = 144 * 16; // bar 145
-    app.arrange_ui_mut().zoom = 1.5;
-    app.arrange_ui_mut().folded_racks.insert(1);
+    fold_at_bar_145(&mut app);
     assert!(
         arrange_page_start(&app) > 0,
         "viewport should scroll to follow bar 145"
@@ -4162,7 +4179,7 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
     assert_eq!(arrange_page_start(&app), 0);
     assert!(app.arrange_ui().folded_racks.is_empty());
     assert_eq!(app.arrange_ui().event, None);
-    assert!((app.arrange_ui().zoom - 1.0).abs() < 1e-6);
+    assert!((app.score_viewport().zoom - 1.0).abs() < 1e-6);
 
     // Opening `Ctrl+N -> p` immediately defaults to full 16-bar song (Start: 1, Duration: 16).
     app.press_keys(["Ctrl+n", "p"]).unwrap();
@@ -4187,9 +4204,8 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
     })
     .unwrap();
     app.apply(Action::SetBars { bars: 164 }).unwrap();
-    app.arrange_ui_mut().step = 144 * 16;
-    app.arrange_ui_mut().zoom = 1.5;
-    app.arrange_ui_mut().folded_racks.insert(99);
+    placed_synth(&mut app, "Melody", vec![step_deg(1)]);
+    fold_at_bar_145(&mut app);
     assert!(arrange_page_start(&app) > 0);
 
     // 2. Action::Load from a high cursor position and folded lanes resets arrange_ui identically.
@@ -4197,7 +4213,7 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
     assert_eq!(app.arrange_ui().step, 0);
     assert_eq!(arrange_page_start(&app), 0);
     assert!(app.arrange_ui().folded_racks.is_empty());
-    assert!((app.arrange_ui().zoom - 1.0).abs() < 1e-6);
+    assert!((app.score_viewport().zoom - 1.0).abs() < 1e-6);
 }
 
 #[test]
@@ -4479,7 +4495,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     );
 
     // Slide the captured section block left via pointer drag into pickup territory (-4 steps before Chorus).
-    app.apply_pointer_op(PointerOp::MoveArrangePlacement {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: lead_lane,
         placement_id: sec_item_id,
         new_start_step: 124,
@@ -4538,7 +4554,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     .unwrap();
     let own_id = app.project().instances[0].overrides[0].id();
     assert_eq!(app.selected_placement(), Some(own_id));
-    app.apply_pointer_op(PointerOp::MoveArrangePlacement {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
         placement_id: own_id,
         lane_id: lead_lane,
         new_start_step: 124,
@@ -4616,31 +4632,47 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
     use std::path::PathBuf;
 
     let saved_path = PathBuf::from("/virtual/cursors-reset.json");
-    let mut app = App::new_in_memory(Project::demo(), PathBuf::from("/virtual/a.json")).unwrap();
+    let mut project = Project::demo();
+    project.lanes[1].launch.push(Launchable::new(1));
+    let mut app = App::new_in_memory(project, PathBuf::from("/virtual/a.json")).unwrap();
+    app.apply(Action::BindMacro {
+        index: 6,
+        target: cadence_app::ParamRef::Out {
+            rack: cadence_core::mixer::RackRef::Master,
+            param: cadence_core::mixer::OutParam::Pan,
+        },
+        min: 0.0,
+        max: 1.0,
+    })
+    .unwrap();
     app.apply(Action::Save {
         path: saved_path.clone(),
     })
     .unwrap();
 
     let dirty_cursors = |app: &mut App| {
-        app.view_state_mut().mixer_slot = MixerSlot::Output;
-        app.view_state_mut().bank_lane_idx = 3;
-        app.view_state_mut().bank_launch_idx = 2;
-        app.view_state_mut().graph_col = 4;
-        app.view_state_mut().graph_row = 5;
-        app.view_state_mut().composition_col = 3;
-        app.view_state_mut().composition_row = 4;
-        app.view_state_mut().macro_cursor = 6;
-        app.view_state_mut().macro_binding_cursor = Some(2);
+        app.set_mixer_slot(MixerSlot::Output);
+        if !app.project().lanes.is_empty() {
+            app.select_bank_slot(1, 1);
+        }
+        app.open_deck(cadence_app::layout::DeckKind::Graph).unwrap();
+        app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectGraphNode {
+            col: 0,
+            row: 1,
+            open: false,
+        })
+        .unwrap();
+        app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacroBinding {
+            index: 6,
+            binding: 0,
+        })
+        .unwrap();
     };
     let assert_cursors_reset = |app: &App, context: &str| {
         assert_eq!(app.view_state().mixer_slot, MixerSlot::Fader, "{context}");
         assert_eq!(app.view_state().bank_lane_idx, 0, "{context}");
         assert_eq!(app.view_state().bank_launch_idx, 0, "{context}");
-        assert_eq!(app.view_state().graph_col, 0, "{context}");
-        assert_eq!(app.view_state().graph_row, 0, "{context}");
-        assert_eq!(app.view_state().composition_col, 0, "{context}");
-        assert_eq!(app.view_state().composition_row, 0, "{context}");
+        assert_eq!(app.graph_position(), (0, 0), "{context}");
         assert_eq!(app.view_state().macro_cursor, 0, "{context}");
         assert_eq!(app.view_state().macro_binding_cursor, None, "{context}");
     };
@@ -4716,7 +4748,7 @@ fn unnamed_multi_zone_pad_kit_writes_fixed_midi_notes_and_snaps_jam_octave() {
 
     // Painting a note directly on the pad kit writes fixed Pitch::Midi(36), not a scale degree.
     app.press_keys(["2"]).unwrap();
-    app.apply_pointer_op(PointerOp::PaintPatternNote {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::PaintPatternNote {
         step: 0,
         midi: 36,
         gate: 0.9,

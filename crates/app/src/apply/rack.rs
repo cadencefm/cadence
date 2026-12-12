@@ -248,12 +248,7 @@ impl App {
         if has_samplers {
             self.sync_loaded_samples();
             out.samples_changed = true;
-            let missing_count = self
-                .assets
-                .issues
-                .iter()
-                .filter(|issue| issue.rack_id == rack_id)
-                .count();
+            let missing_count = self.assets.missing_in_rack(rack_id);
             if missing_count > 0 {
                 self.status = format!(
                     "Loaded Rack preset '{preset_name}' into {rack_name} ({missing_count} missing sample{} — check Assets)",
@@ -385,9 +380,7 @@ impl App {
             format!("Created Voice Rack {id}"),
         )?;
         if had_no_voice_racks {
-            self.workspace
-                .layout
-                .promote_bank_placeholder_to_rack(RackRef::Rack(id));
+            self.workspace.promote_created_rack(RackRef::Rack(id));
         }
         self.open_rack(RackRef::Rack(id))?;
         Ok(out)

@@ -14,7 +14,7 @@ impl App {
             return NormalScope::Take;
         }
         if self.graph_focused() {
-            return match self.view_state.graph_mode {
+            return match self.workspace.graph().mode() {
                 GraphMode::Signal => NormalScope::GraphSignal,
                 GraphMode::Composition => NormalScope::GraphComposition,
             };
@@ -35,7 +35,7 @@ impl App {
             return NormalScope::Sample;
         }
         if self.deck_focused() {
-            return match self.detail {
+            return match self.detail() {
                 Detail::Orbit(_) => NormalScope::Orbit,
                 Detail::Effect(_) if self.is_filter_effect_detail() => {
                     NormalScope::DetailFilterEffect
@@ -58,7 +58,7 @@ impl App {
             };
         }
         if self.arrange_canvas_focused() {
-            return if self.arrange_ui.view == ArrangeView::Placements {
+            return if self.workspace.arrange().view == ArrangeView::Placements {
                 NormalScope::ArrangePlacements
             } else {
                 NormalScope::ArrangeEvaluated
@@ -90,20 +90,12 @@ impl App {
 
     /// Focus the hovered tile (without overriding the deck's cursor/selection).
     pub(crate) fn focus_hovered_spot_for_action(&mut self) {
-        let Some(hov) = self.view_state.hovered else {
+        let Some(hov) = self.workspace.view().hovered else {
             return;
         };
-        let target_tile = hov.tile.or_else(|| {
-            let kind = hov.deck?;
-            self.workspace.layout.focusable().into_iter().find(|&id| {
-                self.workspace
-                    .layout
-                    .deck(id)
-                    .is_some_and(|d| d.kind == kind)
-            })
-        });
+        let target_tile = hov.tile.or_else(|| self.layout().find_kind(hov.deck?));
         if let Some(tile_id) = target_tile {
-            self.focus_tile_if_focusable(tile_id);
+            self.focus_tile(tile_id);
         }
     }
 
@@ -111,7 +103,7 @@ impl App {
     /// a hover-first left-hand verb (preserving any active multi-selection on Pattern or Arrange).
     pub(crate) fn sync_hovered_selection_for_action(&mut self) {
         self.focus_hovered_spot_for_action();
-        let Some(hov) = self.view_state.hovered else {
+        let Some(hov) = self.workspace.view().hovered else {
             return;
         };
         let Some(entity) = hov.entity else {
@@ -122,23 +114,23 @@ impl App {
                 lane_id,
                 placement_id,
                 start_step,
-            } => {
+            }
+            | HoveredEntity::OrbitPlacement(crate::layout::MaterialOccurrence {
+                lane: lane_id,
+                placement: placement_id,
+                song_step: start_step,
+                ..
+            }) => {
                 if !self.has_arrange_multi_selection() {
                     self.set_arrange_cursor(Some(lane_id), start_step);
                     if self.block(placement_id).is_some() {
-                        self.selected_placement = Some(placement_id);
+                        self.workspace.select_placement(Some(placement_id));
                     }
-                }
-            }
-            HoveredEntity::OrbitPhase { placement_id } => {
-                if let Some(block) = self.block(placement_id) {
-                    self.selected_lane = Some(block.lane);
-                    self.selected_placement = Some(placement_id);
                 }
             }
             HoveredEntity::ArrangeLane { lane_id } => {
                 if !self.has_arrange_multi_selection() {
-                    self.set_arrange_cursor(Some(lane_id), self.arrange_ui.step);
+                    self.set_arrange_cursor(Some(lane_id), self.workspace.arrange().step);
                 }
             }
             HoveredEntity::ArrangeSection { instance_id } => {
@@ -164,15 +156,15 @@ impl App {
                 voice,
                 ..
             } => {
-                if self.selected_node == Some(node_id) && !self.has_pattern_multi_selection() {
+                if self.selected_node() == Some(node_id) && !self.has_pattern_multi_selection() {
                     self.workspace.pattern_state_mut().cursor =
                         step.min(self.current_length().saturating_sub(1));
-                    self.note_voice = voice;
+                    self.workspace.select_voice(voice);
                     self.clamp_note_voice();
                 }
             }
             HoveredEntity::PatternStep { node_id, step } => {
-                if self.selected_node == Some(node_id) && !self.has_pattern_multi_selection() {
+                if self.selected_node() == Some(node_id) && !self.has_pattern_multi_selection() {
                     self.workspace.pattern_state_mut().cursor =
                         step.min(self.current_length().saturating_sub(1));
                     self.clamp_note_voice();
@@ -193,7 +185,7 @@ impl App {
                 patchbay_pos,
                 ..
             } => {
-                if self.detail == Detail::Rack(RackRef::Rack(rack_id)) {
+                if self.detail() == Detail::Rack(RackRef::Rack(rack_id)) {
                     if let Some(slot) = panel_slot {
                         self.set_rack_panel_slot(slot);
                     } else if let Some((col, row)) = patchbay_pos {
@@ -206,14 +198,14 @@ impl App {
             HoveredEntity::RackZone {
                 rack_id, zone_idx, ..
             } => {
-                if self.detail == Detail::Rack(RackRef::Rack(rack_id)) {
+                if self.detail() == Detail::Rack(RackRef::Rack(rack_id)) {
                     self.workspace.rack_ui_mut().zone_cursor = zone_idx;
                 }
             }
             HoveredEntity::RackCable {
                 rack_id, cable_id, ..
             } => {
-                if self.detail == Detail::Rack(RackRef::Rack(rack_id)) {
+                if self.detail() == Detail::Rack(RackRef::Rack(rack_id)) {
                     self.workspace.rack_ui_mut().patchbay_cable_id = Some(cable_id);
                 }
             }
@@ -249,11 +241,11 @@ impl App {
                     .sampler_module_at(rack_id, zone_id, module_id)
                     .and_then(|smp| smp.slices.get(slice_index).map(|s| s.frame))
                 {
-                    self.sample_ui.cursor_frame = frame;
+                    self.workspace.sample_mut().cursor_frame = frame;
                 }
             }
             HoveredEntity::SampleWave { frame, .. } => {
-                self.sample_ui.cursor_frame = frame;
+                self.workspace.sample_mut().cursor_frame = frame;
             }
             HoveredEntity::BankSection { index } => {
                 if let Some(section_id) = self.effective_bank_sections().get(index).copied() {
@@ -261,30 +253,26 @@ impl App {
                 }
             }
             HoveredEntity::BankSlot { lane_idx, slot_idx } => {
-                self.view_state.bank_material_active = false;
-                self.view_state.bank_lane_idx = lane_idx;
-                self.view_state.bank_launch_idx = slot_idx;
-                self.sync_bank_part_selection();
+                self.select_bank_slot(lane_idx, slot_idx);
             }
             HoveredEntity::BankMaterial { index } => {
-                self.view_state.bank_material_active = true;
+                self.workspace.view_mut().bank_material_active = true;
                 if let Some(id) = self.visible_nodes().get(index).map(|n| n.id) {
                     self.select_library_node(Some(id));
                 }
             }
             HoveredEntity::BankPane(pane) => {
-                self.view_state.bank_material_active = pane == crate::pointer::BankPane::Material;
+                self.workspace.view_mut().bank_material_active =
+                    pane == crate::pointer::BankPane::Material;
             }
             HoveredEntity::MacroSlot { index, binding } => {
-                self.view_state.macro_cursor =
+                self.workspace.view_mut().macro_cursor =
                     usize::from(index).min(cadence_core::macros::MAX_PROJECT_MACROS - 1);
-                self.view_state.macro_binding_cursor = binding;
+                self.workspace.view_mut().macro_binding_cursor = binding;
             }
             HoveredEntity::GraphSignalNode { col, row }
             | HoveredEntity::GraphCompNode { col, row } => {
-                let (c, r) = self.graph_cursor();
-                *c = col;
-                *r = row;
+                self.workspace.graph_mut().current_mut().reveal(col, row);
             }
             HoveredEntity::GraphSignalCable { index } => {
                 self.select_signal_graph_cable(index);
@@ -293,12 +281,11 @@ impl App {
                 let max_bar = self
                     .current_take()
                     .map_or(0, |t| t.bars().saturating_sub(1) as usize);
-                self.session.takes.cursor_bar = bar_index.min(max_bar);
-                self.sync_take_visual_marks();
+                self.session.takes.move_cursor(bar_index.min(max_bar));
             }
             HoveredEntity::SampleToolbar { field_idx } => {
                 if let Some(&field) = crate::state::SampleToolbarField::ALL.get(field_idx) {
-                    self.sample_ui.toolbar_field = field;
+                    self.workspace.sample_mut().toolbar_field = field;
                 }
             }
             HoveredEntity::DevicesRow { row } => match self.capture.devices.tab {
@@ -371,11 +358,11 @@ impl App {
                 None
             }
             NormalVerb::OpenSearch => {
-                let origin = Some(self.navigation());
-                self.view_state.bank_material_active = true;
+                let origin = self.navigation();
+                self.workspace.view_mut().bank_material_active = true;
                 self.show_deck(layout::Deck::song(layout::DeckKind::Bank));
                 self.open_sheet_overlay(crate::state::ActiveOverlay::Search {
-                    query: String::new(),
+                    query: MaterialQuery::default(),
                     origin,
                 });
                 None
@@ -387,12 +374,12 @@ impl App {
                 None
             }
             NormalVerb::FocusPattern => {
-                if self.selected_node.is_none() {
+                if self.selected_node().is_none() {
                     if let Some(first) = self.doc.project().nodes.first().map(|n| n.id) {
-                        self.selected_node = Some(first);
+                        self.workspace.select_node(Some(first));
                     }
                 }
-                if let Some(id) = self.selected_node {
+                if let Some(id) = self.selected_node() {
                     self.sync_kit_octave_for_node(id, self.workspace.pattern_scope(), true);
                 }
                 self.show_workspace(Workspace::Pattern);
@@ -402,8 +389,8 @@ impl App {
                 if let Some(rack) = self
                     .detail_rack()
                     .or_else(|| {
-                        self.rack_ref(self.selected_rack)
-                            .map(|_| self.selected_rack)
+                        self.rack_ref(self.selected_rack())
+                            .map(|_| self.selected_rack())
                     })
                     .or_else(|| {
                         self.doc
@@ -509,16 +496,17 @@ impl App {
     }
 
     fn play_from_hovered_or_selected_target(&mut self) -> Result<Outcome> {
-        let hovered_entity = self.view_state.hovered.and_then(|h| h.entity);
+        let hovered_entity = self.workspace.view().hovered.and_then(|h| h.entity);
         self.sync_hovered_selection_for_action();
         let target_step: u32 = match hovered_entity {
             Some(HoveredEntity::ArrangeStep { step }) => step,
             Some(HoveredEntity::ArrangePlacement { start_step, .. }) => start_step,
+            Some(HoveredEntity::OrbitPlacement(at)) => at.song_step,
             Some(HoveredEntity::ArrangeSection { instance_id }) => self
                 .doc
                 .project()
                 .instance(instance_id)
-                .map_or(self.arrange_ui.step, |i| i.start_step),
+                .map_or(self.workspace.arrange().step, |i| i.start_step),
             Some(HoveredEntity::TakeBar { bar_index }) => {
                 self.doc.project().bar_map().bar_start(bar_index) as u32
             }
@@ -528,7 +516,7 @@ impl App {
                     .bar_map()
                     .bar_start(self.session.takes.cursor_bar) as u32
             }
-            _ => self.arrange_ui.step,
+            _ => self.workspace.arrange().step,
         };
         let max_step = self.doc.project().arrangement_steps().saturating_sub(1) as u32;
         let step = target_step.min(max_step);
@@ -542,9 +530,7 @@ impl App {
                 HoveredEntity::ArrangePlacement { lane_id, .. }
                 | HoveredEntity::ArrangeLane { lane_id },
             ) => Some(lane_id),
-            Some(HoveredEntity::OrbitPhase { placement_id }) => {
-                self.block(placement_id).map(|b| b.lane)
-            }
+            Some(HoveredEntity::OrbitPlacement(at)) => Some(at.lane),
             _ => None,
         }?;
         self.lane(lane_id).map(|l| l.id)
@@ -554,7 +540,7 @@ impl App {
         if repeat {
             return Some(Ok(Outcome::default()));
         }
-        let hovered_entity = self.view_state.hovered.and_then(|h| h.entity);
+        let hovered_entity = self.workspace.view().hovered.and_then(|h| h.entity);
         if let Some(HoveredEntity::Effect { device_id, .. }) = hovered_entity {
             return Some(self.toggle_effect_bypass(device_id));
         }
@@ -600,11 +586,11 @@ impl App {
                 Some(self.bank_parts_toggle_mute())
             }
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
-                let lane = self.selected_lane?;
+                let lane = self.selected_lane()?;
                 Some(self.set_lane_muted(lane, !self.effective_lane_muted(lane)))
             }
             NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
-                let Detail::Effect(id) = self.detail else {
+                let Detail::Effect(id) = self.detail() else {
                     return None;
                 };
                 Some(self.toggle_effect_bypass(id))
@@ -615,19 +601,19 @@ impl App {
                 {
                     return Some(self.toggle_effect_bypass(device));
                 }
-                let Detail::Rack(rack) = self.detail else {
+                let Detail::Rack(rack) = self.detail() else {
                     return None;
                 };
                 Some(self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack)))
             }
             NormalScope::Mixer => {
                 self.clamp_mixer_slot();
-                if let MixerSlot::Insert(idx) = self.view_state.mixer_slot {
+                if let MixerSlot::Insert(idx) = self.workspace.view().mixer_slot {
                     if let Some(device) = self.mixer_focused_insert(idx) {
                         return Some(self.toggle_effect_bypass(device));
                     }
                 }
-                let rack = self.selected_rack;
+                let rack = self.selected_rack();
                 Some(self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack)))
             }
             NormalScope::PatternDerived | NormalScope::GraphComposition => {
@@ -712,7 +698,7 @@ impl App {
     }
 
     fn execute_hover_solo(&mut self) -> Option<Result<Outcome>> {
-        let hovered_entity = self.view_state.hovered.and_then(|h| h.entity);
+        let hovered_entity = self.workspace.view().hovered.and_then(|h| h.entity);
         if let Some(HoveredEntity::RackZone {
             rack_id, zone_id, ..
         }) = hovered_entity
@@ -741,18 +727,18 @@ impl App {
                 Some(self.bank_parts_toggle_solo())
             }
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
-                let lane = self.selected_lane?;
+                let lane = self.selected_lane()?;
                 Some(self.set_lane_solo(lane, !self.effective_lane_solo(lane)))
             }
             NormalScope::Mixer => {
-                let rack = self.selected_rack;
+                let rack = self.selected_rack();
                 if rack == RackRef::Master {
                     return None;
                 }
                 Some(self.set_rack_solo(rack, !self.doc.flags().rack_solo(rack)))
             }
             NormalScope::DetailRackBus => {
-                let Detail::Rack(rack) = self.detail else {
+                let Detail::Rack(rack) = self.detail() else {
                     return None;
                 };
                 if rack == RackRef::Master {
@@ -792,8 +778,8 @@ impl App {
     }
 
     fn execute_hover_exact_value(&mut self) -> Option<Result<Outcome>> {
-        let hovered_param = self.view_state.hovered.and_then(|h| h.param);
-        let hovered_entity = self.view_state.hovered.and_then(|h| h.entity);
+        let hovered_param = self.workspace.view().hovered.and_then(|h| h.param);
+        let hovered_entity = self.workspace.view().hovered.and_then(|h| h.entity);
         self.sync_hovered_selection_for_action();
 
         if let Some(address) = hovered_param {
@@ -811,8 +797,8 @@ impl App {
         match scope {
             NormalScope::Macros => {
                 self.clamp_macro_binding_cursor();
-                if self.view_state.macro_binding_cursor.is_none() {
-                    let index = self.view_state.macro_cursor as u8;
+                if self.workspace.view().macro_binding_cursor.is_none() {
+                    let index = self.workspace.view().macro_cursor as u8;
                     Some(self.begin_macro_value_input(index, String::new()))
                 } else {
                     Some(self.activate_macro_focused())
@@ -820,7 +806,7 @@ impl App {
             }
             NormalScope::PatternValues => Some(self.begin_value_input()),
             NormalScope::PatternNotes => {
-                if let Some(node_id) = self.selected_node {
+                if let Some(node_id) = self.selected_node() {
                     if self
                         .notes_at_step_for_edit(self.workspace.pattern_state().cursor)
                         .is_ok_and(|ev| !ev.is_empty())
@@ -848,13 +834,13 @@ impl App {
                 if matches!(hovered_entity, Some(HoveredEntity::ArrangeSection { .. })) {
                     return Some(self.edit_arrange_target());
                 }
-                if let Some(pid) = self.selected_placement {
+                if let Some(pid) = self.selected_placement() {
                     return Some(self.begin_placement_start_value_input(pid, String::new()));
                 }
                 Some(self.edit_arrange_target())
             }
             NormalScope::Sample => {
-                Some(self.begin_sample_toolbar_value_input(self.sample_ui.toolbar_field))
+                Some(self.begin_sample_toolbar_value_input(self.workspace.sample().toolbar_field))
             }
             NormalScope::DevicesAudio => Some(self.activate_audio_deck_row()),
             NormalScope::DevicesMidi => Some(self.activate_midi_deck_row()),
@@ -869,7 +855,7 @@ impl App {
     }
 
     fn execute_hover_reset_default(&mut self) -> Option<Result<Outcome>> {
-        let hovered_param = self.view_state.hovered.and_then(|h| h.param);
+        let hovered_param = self.workspace.view().hovered.and_then(|h| h.param);
         self.sync_hovered_selection_for_action();
 
         if let Some(address) = hovered_param {
@@ -880,13 +866,13 @@ impl App {
         match scope {
             NormalScope::Mixer => {
                 self.clamp_mixer_slot();
-                match self.view_state.mixer_slot {
+                match self.workspace.view().mixer_slot {
                     MixerSlot::Fader => Some(self.reset_param_default(ParamRef::Out {
-                        rack: self.selected_rack,
+                        rack: self.selected_rack(),
                         param: OutParam::Gain,
                     })),
                     MixerSlot::Pan => Some(self.reset_param_default(ParamRef::Out {
-                        rack: self.selected_rack,
+                        rack: self.selected_rack(),
                         param: OutParam::Pan,
                     })),
                     MixerSlot::Send(idx) => {
@@ -914,7 +900,7 @@ impl App {
                         Some(self.commit(vec![Edit::PutDuck { duck }], label))
                     }
                     MixerSlot::Output => {
-                        let RackRef::Rack(id) = self.selected_rack else {
+                        let RackRef::Rack(id) = self.selected_rack() else {
                             return None;
                         };
                         Some(self.apply_set_rack_output(id, RackRef::Master))
@@ -931,7 +917,7 @@ impl App {
             NormalScope::PatternNotes
                 if matches!(self.workspace.pattern_scope(), EditScope::Placement(_))
                     || self
-                        .selected_node
+                        .selected_node()
                         .and_then(|id| self.node(id))
                         .is_some_and(|n| matches!(n.body, NodeBody::Variation { .. })) =>
             {
@@ -989,7 +975,7 @@ impl App {
                 Some(self.rename_focused_rack_item(id))
             }
             NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
-                let Detail::Effect(id) = self.detail else {
+                let Detail::Effect(id) = self.detail() else {
                     return None;
                 };
                 Some(self.begin_rename_entity(EntityRef::Effect(id)))
@@ -997,7 +983,7 @@ impl App {
             NormalScope::DetailRackBus => Some(self.rename_bus_rack_target()),
             NormalScope::Mixer => Some(self.rename_mixer_target()),
             NormalScope::Macros => {
-                let slot = self.view_state.macro_cursor as u8;
+                let slot = self.workspace.view().macro_cursor as u8;
                 Some(self.begin_rename_entity(EntityRef::Macro(slot)))
             }
             NormalScope::Sample => {
@@ -1060,10 +1046,10 @@ impl App {
             | NormalScope::PatternDerived
             | NormalScope::PatternGenerator => Some(self.audition_selected_node()),
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
-                if let Some(pid) = self.selected_placement {
+                if let Some(pid) = self.selected_placement() {
                     Some(self.placement_audition(pid))
                 } else {
-                    self.selected_lane.map(|lid| self.lane_audition(lid))
+                    self.selected_lane().map(|lid| self.lane_audition(lid))
                 }
             }
             _ => {
@@ -1080,7 +1066,8 @@ impl App {
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
                 if !derive
                     && !self
-                        .view_state
+                        .workspace
+                        .view()
                         .arrange_selection
                         .selected_placements
                         .is_empty()
@@ -1098,14 +1085,14 @@ impl App {
                     return Some(self.duplicate_pattern_multi_selection());
                 }
                 if derive {
-                    Some(self.begin_authoring(Draft::derive(self.selected_node)))
+                    Some(self.begin_authoring(Draft::derive(self.selected_node())))
                 } else {
                     Some(self.fork_selected_node())
                 }
             }
             NormalScope::Bank if self.bank_target_is_material() => {
                 if derive {
-                    Some(self.begin_authoring(Draft::derive(self.selected_node)))
+                    Some(self.begin_authoring(Draft::derive(self.selected_node())))
                 } else {
                     Some(self.fork_selected_node())
                 }
@@ -1131,9 +1118,11 @@ impl App {
                 let max_visible_bars = self.arrange_max_visible_bars();
                 let default_bars = song_bars.min(16).min(max_visible_bars);
                 let fit_zoom = default_bars as f32 / max_visible_bars as f32;
-                if (self.arrange_ui.zoom - fit_zoom).abs() > 0.02 && song_bars > default_bars {
-                    self.arrange_ui.zoom = fit_zoom;
-                    self.arrange_ui.page_steps = None;
+                if (self.workspace.score_state().zoom - fit_zoom).abs() > 0.02
+                    && song_bars > default_bars
+                {
+                    self.workspace.score_state_mut().zoom = fit_zoom;
+                    self.workspace.score_state_mut().page_steps = None;
                     self.sync_arrange_viewport();
                     self.status = format!("Arrange fit · full song ({song_bars} bars)");
                 } else {
@@ -1152,7 +1141,7 @@ impl App {
                         .set_pattern_zoom(default_steps as f32 / fit_steps as f32);
                     self.workspace.pattern_state_mut().set_pattern_v_zoom(1.0);
                     self.workspace.pattern_state_mut().pattern_pitch_scroll = 0;
-                    self.view_state.pattern_pitch_range_lock = None;
+                    self.workspace.view_mut().pattern_pitch_range_lock = None;
                     self.status = format!("Pattern fit · {fit_steps} steps");
                 } else {
                     self.reset_deck_zoom(layout::DeckKind::Pattern);
@@ -1163,19 +1152,19 @@ impl App {
                 @ (layout::DeckKind::Rack | layout::DeckKind::Sample | layout::DeckKind::Graph),
             ) => self.reset_deck_zoom(deck),
             Some(layout::DeckKind::Mixer) => {
-                self.view_state.mixer_scroll = 0;
-                self.view_state.mixer_detail_scroll = 0;
+                self.workspace.view_mut().mixer_scroll = 0;
+                self.workspace.view_mut().mixer_detail_scroll = 0;
                 self.status = "Mixer scroll reset".into();
             }
             Some(layout::DeckKind::Bank) => {
-                self.view_state.bank_section_scroll = 0;
-                self.view_state.bank_section_follow_active = true;
-                self.view_state.bank_part_scroll = 0;
-                self.view_state.bank_part_follow_selection = true;
-                self.view_state.bank_material_scroll = 0;
-                self.view_state.bank_material_follow_selection = true;
-                self.view_state.bank_lane_scroll = 0;
-                self.view_state.bank_lane_follow_selection = true;
+                self.workspace.view_mut().bank_section_scroll = 0;
+                self.workspace.view_mut().bank_section_follow_active = true;
+                self.workspace.view_mut().bank_part_scroll = 0;
+                self.workspace.view_mut().bank_part_follow_selection = true;
+                self.workspace.view_mut().bank_material_scroll = 0;
+                self.workspace.view_mut().bank_material_follow_selection = true;
+                self.workspace.view_mut().bank_lane_scroll = 0;
+                self.workspace.view_mut().bank_lane_follow_selection = true;
                 self.status = "Bank scroll reset".into();
             }
             _ => {
@@ -1196,12 +1185,12 @@ impl App {
             | NormalScope::PatternRhythm
             | NormalScope::PatternDerived
             | NormalScope::PatternGenerator => {
-                let id = self.selected_node?;
+                let id = self.selected_node()?;
                 Some(self.request_delete_node(id))
             }
             NormalScope::Bank => {
                 if self.bank_target_is_material() {
-                    let id = self.selected_node?;
+                    let id = self.selected_node()?;
                     Some(self.request_delete_node(id))
                 } else {
                     Some(self.bank_parts_drop_part())
@@ -1213,14 +1202,14 @@ impl App {
             | NormalScope::DetailRackPatchbay
             | NormalScope::DetailRackZones => Some(self.delete_focused_rack()),
             NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
-                let Detail::Effect(id) = self.detail else {
+                let Detail::Effect(id) = self.detail() else {
                     return None;
                 };
                 Some(self.request_delete_effect(id))
             }
             NormalScope::Take => Some(self.request_discard_take()),
             NormalScope::Macros => {
-                let slot = self.view_state.macro_cursor as u8;
+                let slot = self.workspace.view().macro_cursor as u8;
                 Some(self.apply_clear_macro(slot))
             }
             NormalScope::Sample => {
@@ -1250,9 +1239,9 @@ impl App {
                 Some(self.open_rack_add_zone_picker(id))
             }
             NormalScope::Mixer | NormalScope::DetailRackBus => {
-                let rack = match self.detail {
+                let rack = match self.detail() {
                     Detail::Rack(r) if self.deck_focused() => r,
-                    _ => self.selected_rack,
+                    _ => self.selected_rack(),
                 };
                 Some(self.open_mixer_add_picker(rack))
             }
@@ -1272,7 +1261,7 @@ impl App {
             }
             NormalScope::Macros => {
                 self.clamp_macro_binding_cursor();
-                let slot = self.view_state.macro_cursor as u8;
+                let slot = self.workspace.view().macro_cursor as u8;
                 Some(self.open_macro_bind_picker(slot))
             }
             NormalScope::GraphSignal => Some(self.open_graph_add_picker()),
@@ -1326,12 +1315,12 @@ impl App {
                 .edit_scope
                 .ensure_stage_editable()?;
         }
-        let id = self.selected_node.context("Select a node to edit")?;
+        let id = self.selected_node().context("Select a node to edit")?;
         self.begin_authoring(Draft::edit(self.doc.project(), id)?)
     }
 
     pub(crate) fn freeze_selected_node(&mut self) -> Result<Outcome> {
-        let id = self.selected_node.context("Select a node to freeze")?;
+        let id = self.selected_node().context("Select a node to freeze")?;
         let node = self.node(id).context("Node missing")?;
         if matches!(
             node.body,
@@ -1344,7 +1333,7 @@ impl App {
     }
 
     fn fork_selected_node(&mut self) -> Result<Outcome> {
-        let id = self.selected_node.context("Select a node to fork")?;
+        let id = self.selected_node().context("Select a node to fork")?;
         let source = self.node(id).context("Node missing")?;
         let name = source.name_str().map(|orig| {
             crate::unique_name_in(
@@ -1359,14 +1348,14 @@ impl App {
         if self.is_any_auditioning() {
             return self.stop_audition();
         }
-        self.start_audition(self.selected_node.context("Select a note node")?, None)
+        self.start_audition(self.selected_node().context("Select a note node")?, None)
     }
 
     pub(crate) fn lane_audition(&mut self, lane_id: Id) -> Result<Outcome> {
         let lane = self.lane(lane_id).context("Lane missing")?;
         let rack_id = lane.rack;
         let node = self
-            .selected_placement
+            .selected_placement()
             .and_then(|pid| self.placement(pid))
             .filter(|(l, _)| l.id == lane_id)
             .map(|(_, p)| p.node)
@@ -1384,7 +1373,7 @@ impl App {
         if let Some(sec) = self.section_at_cursor() {
             return self.begin_workflow(WorkflowKind::EditSection(sec.section));
         }
-        if let Some(lane_id) = self.selected_lane {
+        if let Some(lane_id) = self.selected_lane() {
             return self.begin_rename_entity(EntityRef::Lane(lane_id));
         }
         bail!("No section or lane selected to edit");
@@ -1394,7 +1383,7 @@ impl App {
         if let Some(sec) = self.section_at_cursor() {
             return self.request_delete_section(sec.section);
         }
-        if let Some(lane_id) = self.selected_lane {
+        if let Some(lane_id) = self.selected_lane() {
             return self.request_delete_lane(lane_id);
         }
         bail!("No section or lane selected to delete");
@@ -1402,7 +1391,7 @@ impl App {
 
     fn rename_mixer_target(&mut self) -> Result<Outcome> {
         self.clamp_mixer_slot();
-        match self.view_state.mixer_slot {
+        match self.workspace.view().mixer_slot {
             MixerSlot::Insert(idx) => {
                 if let Some(device) = self.mixer_focused_insert(idx) {
                     return self.begin_rename_entity(EntityRef::Effect(device));
@@ -1415,7 +1404,7 @@ impl App {
             }
             _ => {}
         }
-        let RackRef::Rack(id) = self.selected_rack else {
+        let RackRef::Rack(id) = self.selected_rack() else {
             bail!("Master Rack cannot be renamed");
         };
         self.begin_rename_entity(EntityRef::Rack(RackRef::Rack(id)))
@@ -1443,16 +1432,16 @@ impl App {
                 _ => {}
             }
         }
-        let Detail::Rack(RackRef::Rack(id)) = self.detail else {
+        let Detail::Rack(RackRef::Rack(id)) = self.detail() else {
             bail!("Master Rack cannot be renamed");
         };
         self.begin_rename_entity(EntityRef::Rack(RackRef::Rack(id)))
     }
 
     fn delete_focused_rack(&mut self) -> Result<Outcome> {
-        let rack = match self.detail {
+        let rack = match self.detail() {
             Detail::Rack(r) if self.deck_focused() => r,
-            _ => self.selected_rack,
+            _ => self.selected_rack(),
         };
         let RackRef::Rack(id) = rack else {
             bail!("Master Rack cannot be deleted");
@@ -1479,7 +1468,7 @@ impl App {
             NormalScope::Macros => Some(self.delete_or_clear_macro_focused()),
             NormalScope::Bank => {
                 if self.bank_target_is_material() {
-                    let id = self.selected_node?;
+                    let id = self.selected_node()?;
                     Some(self.request_delete_node(id))
                 } else {
                     Some(self.bank_parts_release_lane())
@@ -1549,7 +1538,7 @@ impl App {
             }
             NormalScope::Mixer => {
                 self.clamp_mixer_slot();
-                match self.view_state.mixer_slot {
+                match self.workspace.view().mixer_slot {
                     MixerSlot::Insert(idx) => {
                         if let Some(device) = self.mixer_focused_insert(idx) {
                             let res = self.apply_delete_effect(device);
@@ -1584,14 +1573,15 @@ impl App {
             }
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
                 if !self
-                    .view_state
+                    .workspace
+                    .view()
                     .arrange_selection
                     .selected_placements
                     .is_empty()
                 {
                     return Some(self.delete_arrange_multi_selection());
                 }
-                if let Some(lane) = self.selected_lane {
+                if let Some(lane) = self.selected_lane() {
                     if self.session.perf.lane_state(lane).is_some()
                         || self.session.perf.pending_for_lane(lane).next().is_some()
                         || self.staged_launch_on_lane(lane).is_some()
@@ -1599,7 +1589,8 @@ impl App {
                         return Some(self.release_lane(lane, None));
                     }
                 }
-                self.selected_placement.map(|id| self.delete_placement(id))
+                self.selected_placement()
+                    .map(|id| self.delete_placement(id))
             }
             NormalScope::PatternValues => {
                 if self.has_pattern_multi_selection() {
@@ -1729,7 +1720,7 @@ mod tests {
             },
         })
         .unwrap();
-        let scope_val = app.selected_node.unwrap();
+        let scope_val = app.selected_node().unwrap();
         app.apply(Action::CreateNode {
             name: Some("ScopeRhy".into()),
             body: NodeBody::Rhythm {
@@ -1737,7 +1728,7 @@ mod tests {
             },
         })
         .unwrap();
-        let scope_rhy = app.selected_node.unwrap();
+        let scope_rhy = app.selected_node().unwrap();
         app.apply(Action::CreateNode {
             name: Some("ScopeEuc".into()),
             body: NodeBody::Euclidean {
@@ -1747,7 +1738,7 @@ mod tests {
             },
         })
         .unwrap();
-        let scope_euc = app.selected_node.unwrap();
+        let scope_euc = app.selected_node().unwrap();
         app.apply(Action::CreateRack {
             name: "ScopeKit".into(),
             role: RackRole::Voice,
@@ -1785,11 +1776,11 @@ mod tests {
 
         // 1-2. ArrangePlacements & ArrangeEvaluated
         app.press_keys(["1"]).unwrap();
-        app.arrange_ui.view = ArrangeView::Placements;
+        app.workspace.arrange_mut().view = ArrangeView::Placements;
         record(&app, NormalScope::ArrangePlacements);
-        app.arrange_ui.view = ArrangeView::Overview;
+        app.workspace.arrange_mut().view = ArrangeView::Overview;
         record(&app, NormalScope::ArrangeEvaluated);
-        app.arrange_ui.view = ArrangeView::Placements;
+        app.workspace.arrange_mut().view = ArrangeView::Placements;
 
         // 3-7. All 5 Pattern scopes
         let motif_id = app
@@ -1840,9 +1831,9 @@ mod tests {
 
         // 12-13. GraphSignal & GraphComposition
         app.go_to_deck(layout::Deck::song(layout::DeckKind::Graph));
-        app.view_state.graph_mode = GraphMode::Signal;
+        app.workspace.graph_mut().set_mode(GraphMode::Signal);
         record(&app, NormalScope::GraphSignal);
-        app.view_state.graph_mode = GraphMode::Composition;
+        app.workspace.graph_mut().set_mode(GraphMode::Composition);
         record(&app, NormalScope::GraphComposition);
 
         // 14. Sample

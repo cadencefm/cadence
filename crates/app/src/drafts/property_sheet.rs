@@ -222,7 +222,7 @@ impl App {
                             if let Some(id) = target {
                                 if self.focused_deck_kind() != Some(DeckKind::Pattern)
                                     && !(self.graph_focused()
-                                        && self.view_state.graph_mode == GraphMode::Composition)
+                                        && self.workspace.graph().mode() == GraphMode::Composition)
                                 {
                                     self.select_node(id)?;
                                 }

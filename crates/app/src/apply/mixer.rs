@@ -83,7 +83,7 @@ impl App {
                 device.write_normalized(EffectParam::Mix, 0.3)?;
             }
         }
-        let in_same_rack = self.detail == Detail::Rack(rack);
+        let in_same_rack = self.detail() == Detail::Rack(rack);
         let out = self.commit(
             vec![Edit::AddEffect {
                 rack,
@@ -92,7 +92,7 @@ impl App {
             }],
             format!("Added {kind} device {id}"),
         )?;
-        self.selected_rack = rack;
+        self.workspace.select_rack(rack);
         if in_same_rack {
             self.set_rack_chain_focus(rack, RackChainFocus::Effect(id));
         } else {
@@ -189,11 +189,8 @@ impl App {
         push_clear_pinned_values(project, matches_dev, &mut edits);
         edits.push(Edit::RemoveEffect { device });
         let out = self.commit(edits, format!("Deleted effect {name}"))?;
-        if self.view_state.rack_chain_focus.get(&owner) == Some(&RackChainFocus::Effect(device)) {
-            self.set_rack_chain_focus(owner, RackChainFocus::Overview);
-        }
-        if self.detail == Detail::Effect(device) {
-            self.selected_rack = owner;
+        if self.detail() == Detail::Effect(device) {
+            self.workspace.select_rack(owner);
             self.show_detail(Detail::Rack(owner));
         }
         Ok(out)
@@ -342,7 +339,7 @@ impl App {
             vec![Edit::AddRackModulator { rack, modulator }],
             format!("Added {mod_name} to {rack_name}"),
         )?;
-        if self.detail == Detail::Rack(rack) {
+        if self.detail() == Detail::Rack(rack) {
             self.set_rack_chain_focus(rack, RackChainFocus::Modulator(mod_id));
         }
         Ok(out)
@@ -383,13 +380,7 @@ impl App {
             .collect();
         push_clear_pinned_values(project, matches_mod, &mut edits);
         edits.push(Edit::RemoveRackModulator { rack, modulator });
-        let out = self.commit(edits, format!("Removed modulator {mod_name}"))?;
-        if self.view_state.rack_chain_focus.get(&rack)
-            == Some(&RackChainFocus::Modulator(modulator))
-        {
-            self.set_rack_chain_focus(rack, RackChainFocus::Overview);
-        }
-        Ok(out)
+        self.commit(edits, format!("Removed modulator {mod_name}"))
     }
 
     pub(crate) fn apply_rack_set_modulator_bypass(
@@ -758,15 +749,16 @@ impl App {
             format!("Deleted Rack '{rack_name}' · Cmd/Ctrl+Z undoes")
         };
 
-        let was_viewing_deleted = self.detail == Detail::Rack(RackRef::Rack(id))
-            || matches!(self.detail, Detail::Effect(dev) if chain_ids.contains(&dev));
+        let was_viewing_deleted = self.detail() == Detail::Rack(RackRef::Rack(id))
+            || matches!(self.detail(), Detail::Effect(dev) if chain_ids.contains(&dev));
 
         let out = self.commit(edits, label)?;
         if self
-            .selected_lane
+            .selected_lane()
             .is_some_and(|lid| lane_ids.contains(&lid))
         {
-            self.selected_lane = self.doc.project().lanes.first().map(|l| l.id);
+            self.workspace
+                .select_lane(self.doc.project().lanes.first().map(|l| l.id));
         }
         let next_rack = if was_voice {
             self.doc
@@ -777,15 +769,15 @@ impl App {
         } else {
             RackRef::Master
         };
-        if self.selected_rack == RackRef::Rack(id) {
-            self.selected_rack = next_rack;
+        if self.selected_rack() == RackRef::Rack(id) {
+            self.workspace.select_rack(next_rack);
         }
         if was_viewing_deleted {
             self.workspace.rack_ui_mut().zone_cursor = 0;
             self.workspace.rack_ui_mut().panel_slot = 0;
             self.workspace.rack_ui_mut().patchbay_cable_id = None;
             self.workspace.set_control_cursor(0);
-            self.selected_rack = next_rack;
+            self.workspace.select_rack(next_rack);
             self.show_detail(Detail::Rack(next_rack));
         }
         self.normalize_focus();

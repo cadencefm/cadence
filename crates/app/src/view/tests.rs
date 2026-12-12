@@ -1,6 +1,7 @@
 use super::*;
 use crate::keys::{KeyCode, KeyEvent, KeyModifiers};
 use crate::layout::DeckKind;
+use crate::Detail;
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::Project;
 use cadence_core::mixer::RackRef;
@@ -60,7 +61,7 @@ fn frame_view_projects_smooth_substep_playhead_and_chrome() {
 #[test]
 fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
     let mut app = demo_app();
-    assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
 
     // Z -> R -> W zooms in Arrange, Ctrl+- zooms out, Ctrl+0 resets.
     app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
@@ -69,23 +70,23 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
     assert!(matches!(fv_menu.overlay, Some(OverlayView::Radial(_))));
 
     app.press_keys(["r", "w"]).unwrap();
-    assert!(app.arrange_ui.zoom > 1.2);
+    assert!(app.workspace.score_state().zoom > 1.2);
 
     // Ctrl+- zooms back down, Ctrl+0 resets cleanly.
     app.handle_key(KeyEvent::new(KeyCode::Char('-'), KeyModifiers::CONTROL))
         .unwrap();
-    assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-4);
+    assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-4);
 
     for _ in 0..20 {
         app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
             .unwrap();
     }
-    assert!((app.arrange_ui.zoom - 16.0).abs() < 1e-4);
+    assert!((app.workspace.score_state().zoom - 16.0).abs() < 1e-4);
     assert_eq!(app.arrange_visible_bars(), 1);
 
     app.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
         .unwrap();
-    assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
 
     // Ctrl+= in Arrange Overview & Lane Roll visibly changes page_steps on every press!
     app.apply(crate::Action::SetArrangeView {
@@ -135,7 +136,7 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
     app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
     assert!(app.workspace.pattern_state().pattern_zoom() > 1.2);
-    assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
 }
 
 #[test]
@@ -228,7 +229,9 @@ fn palette_quit_overlay_resume_and_window_state_persistence() {
         std::sync::Arc::clone(&mem_io) as std::sync::Arc<dyn crate::HostIo>,
     )
     .unwrap();
-    win_app.apply_config(cadence_core::config::UserConfig::default());
+    win_app
+        .apply_config(cadence_core::config::UserConfig::default())
+        .unwrap();
     win_app.persist_window_state(1680, 1050, true, false);
     let saved = mem_io.saved_config().expect("config saved to MemoryHostIo");
     assert_eq!(saved.window_width, Some(1680));
@@ -588,7 +591,7 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
     assert!(graph.edges.iter().any(|e| e.highlighted));
 
     // Select Voice Racks column (col 3) via PointerOp and open -> opens Sound Rack lens!
-    app.apply_pointer_op(crate::PointerOp::SelectGraphNode {
+    app.apply_pointer_op(crate::pointer::GraphOp::SelectGraphNode {
         col: 3,
         row: 0,
         open: true,
@@ -1897,7 +1900,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
 
         app.zoom_view(-1);
         assert_eq!(app.arrange_visible_bars(), song_bars);
-        assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
+        assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
         assert!(
             app.status.contains("100%")
                 && app
@@ -1908,17 +1911,17 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         );
 
         let mut prev_bars = song_bars;
-        let mut prev_zoom = app.arrange_ui.zoom;
+        let mut prev_zoom = app.workspace.score_state().zoom;
         while prev_bars > 1 {
             app.zoom_view(1);
             let cur_bars = app.arrange_visible_bars();
             assert!(cur_bars < prev_bars, "zoom in must reduce visible bars");
             assert!(
-                app.arrange_ui.zoom > prev_zoom,
+                app.workspace.score_state().zoom > prev_zoom,
                 "zoom in must increase zoom factor"
             );
             prev_bars = cur_bars;
-            prev_zoom = app.arrange_ui.zoom;
+            prev_zoom = app.workspace.score_state().zoom;
         }
         assert_eq!(prev_bars, 1);
 
@@ -1927,14 +1930,14 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
             let cur_bars = app.arrange_visible_bars();
             assert!(cur_bars > prev_bars, "zoom out must increase visible bars");
             assert!(
-                app.arrange_ui.zoom < prev_zoom,
+                app.workspace.score_state().zoom < prev_zoom,
                 "zoom out must decrease zoom factor"
             );
             prev_bars = cur_bars;
-            prev_zoom = app.arrange_ui.zoom;
+            prev_zoom = app.workspace.score_state().zoom;
         }
         assert_eq!(prev_bars, song_bars);
-        assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-4);
+        assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-4);
         assert!(app.status.contains("100%") && app.status.contains("full song"));
     }
 
@@ -1956,10 +1959,10 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
             app.zoom_view(-1);
             let cur_bars = app.arrange_visible_bars();
             assert!(cur_bars >= prev_bars);
-            assert!(app.arrange_ui.zoom <= prev_zoom + 1e-6);
+            assert!(app.workspace.score_state().zoom <= prev_zoom + 1e-6);
             assert_eq!(app.arrange_page_steps(), cur_bars * 16);
             prev_bars = cur_bars;
-            prev_zoom = app.arrange_ui.zoom;
+            prev_zoom = app.workspace.score_state().zoom;
             if cur_bars == expect_max {
                 break;
             }
@@ -2034,9 +2037,9 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     // 4. Focus gating: zoom keys and helpers must not mutate Arrange/Pattern when other decks are focused.
     let mut app = demo_app();
     let rack_id = app.selected_voice_rack_id().expect("selected voice rack");
-    let tile = app.workspace.layout.find_kind(DeckKind::Pattern).unwrap();
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
     app.toggle_tile_pin(tile).unwrap();
-    app.arrange_ui.zoom = 2.0;
+    app.workspace.score_state_mut().zoom = 2.0;
     app.workspace.pattern_state_mut().set_pattern_zoom(2.0);
     for deck in [
         DeckKind::Mixer,
@@ -2056,7 +2059,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         app.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
             .unwrap();
         assert!(
-            (app.arrange_ui.zoom - 2.0).abs() < 1e-6,
+            (app.workspace.score_state().zoom - 2.0).abs() < 1e-6,
             "focus {deck:?} must not mutate arrange zoom"
         );
         assert!(
@@ -2073,15 +2076,15 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
 
     // Graph and Rack Patchbay zoom independently on Ctrl+=/−/0 without mutating Arrange/Pattern.
     app.open_deck(DeckKind::Graph).unwrap();
-    app.view_state.graph_v_zoom = 1.4;
+    app.zoom_deck_vertical(DeckKind::Graph, 1.4);
     app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
-    assert!(app.view_state.graph_zoom > 1.0);
+    assert!(app.workspace.graph().current().viewport().horizontal > 1.0);
     app.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
         .unwrap();
-    assert!((app.view_state.graph_zoom - 1.0).abs() < 1e-6);
-    assert!((app.view_state.graph_v_zoom - 1.0).abs() < 1e-6);
-    assert!((app.arrange_ui.zoom - 2.0).abs() < 1e-6);
+    assert!((app.workspace.graph().current().viewport().horizontal - 1.0).abs() < 1e-6);
+    assert!((app.workspace.graph().current().viewport().vertical - 1.0).abs() < 1e-6);
+    assert!((app.workspace.score_state().zoom - 2.0).abs() < 1e-6);
     assert!((app.workspace.pattern_state().pattern_zoom() - 2.0).abs() < 1e-6);
 
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
@@ -2107,7 +2110,7 @@ fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
     assert_eq!(app.arrange_page_steps(), 160);
 
     // Cursor on bar 11 (step 160): viewport clamps back to bar 3 (step 32), showing bars 3..=12 full width.
-    app.arrange_ui.step = 160;
+    app.workspace.arrange_mut().step = 160;
     let fv = app.frame_view(&AudioSnapshot::default(), "silent");
     let arrange = fv
         .decks
@@ -2126,22 +2129,22 @@ fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
     })
     .unwrap();
     app.set_arrange_cursor(None, 0);
-    app.apply_pointer_op(crate::PointerOp::ScrollDeck {
+    app.apply_pointer_op(crate::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Arrange,
         delta_x: 100.0,
         delta_y: 0.0,
     })
     .unwrap();
-    assert_eq!(app.arrange_ui.step, 0);
-    assert_eq!(app.arrange_ui.viewport_start_step, 32);
-    app.apply_pointer_op(crate::PointerOp::ScrollDeck {
+    assert_eq!(app.workspace.arrange().step, 0);
+    assert_eq!(app.workspace.score_state().viewport_start_step, 32);
+    app.apply_pointer_op(crate::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Arrange,
         delta_x: -100.0,
         delta_y: 0.0,
     })
     .unwrap();
-    assert_eq!(app.arrange_ui.step, 0);
-    assert_eq!(app.arrange_ui.viewport_start_step, 0);
+    assert_eq!(app.workspace.arrange().step, 0);
+    assert_eq!(app.workspace.score_state().viewport_start_step, 0);
 }
 
 #[test]
@@ -2151,7 +2154,7 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
     let mut app = App::new_in_memory(proj, "scrolloff.json".into()).unwrap();
     app.open_deck(DeckKind::Arrange).unwrap();
     // Zoom in from 16 bars -> 8 bars (scrolloff = 2 bars).
-    app.arrange_ui.zoom = 2.0;
+    app.workspace.score_state_mut().zoom = 2.0;
     assert_eq!(app.arrange_visible_bars(), 8);
 
     // 1. Walk cursor forward bar-by-bar from bar 1 (idx 0): viewport holds at 0 through bar 6 (idx 5),
@@ -2217,7 +2220,7 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
         last_start = arr.page_start_step;
     }
     // Scrolling left 1 bar suspends Follow and pans viewport `-1` bar from `last_start` without moving `cursor_step`.
-    app.apply_pointer_op(crate::PointerOp::ScrollDeck {
+    app.apply_pointer_op(crate::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Arrange,
         delta_x: -1.0,
         delta_y: 0.0,
@@ -2294,6 +2297,19 @@ fn monitoring_ergonomics_auto_meter_and_arrange_lane_meters() {
         .unwrap();
     let fv_with_out = app.frame_view(&snap, "Metal · 48 kHz");
     assert!(!fv_with_out.chrome.show_compact_meter);
+
+    // Maximizing a sibling hides Output without removing it from the workspace.
+    app.set_zoomed(true);
+    assert!(app.monitor_visible());
+    let maximized = app.frame_view(&snap, "Metal · 48 kHz");
+    assert!(maximized.zoomed);
+    assert!(maximized.chrome.show_compact_meter);
+    app.set_zoomed(false);
+    assert!(
+        !app.frame_view(&snap, "Metal · 48 kHz")
+            .chrome
+            .show_compact_meter
+    );
 
     // Hiding Output Scope reveals the compact top-bar stereo meter again under Auto!
     app.apply(crate::Action::SetMonitor { visible: false })
@@ -3084,8 +3100,7 @@ fn output_deck_projects_master_rms_and_stereo_correlation() {
     assert!((out.stereo_correlation - 0.84).abs() < 1e-5);
 }
 
-#[test]
-fn sample_deck_projects_rms_envelope_labels_and_caches_waveform() {
+fn sample_window_app() -> (App, cadence_core::rack::ModuleSampleKey) {
     use cadence_core::rack::{module_sample_key, ModuleKindTag, RackPatch};
     use cadence_core::sampler::{SampleData, SampleMetadata};
     use std::path::PathBuf;
@@ -3124,10 +3139,105 @@ fn sample_deck_projects_rms_envelope_labels_and_caches_waveform() {
         meta: SampleMetadata::default(),
     });
     let key = module_sample_key(rack_id, zone_id, sampler_mod_id);
-    app.assets.samples.insert(key, Arc::clone(&sample_v1));
+    app.assets.install_decoded(key, Arc::clone(&sample_v1));
     app.open_sample_deck_for(rack_id, zone_id, sampler_mod_id)
         .unwrap();
 
+    (app, key)
+}
+
+#[test]
+fn pinned_sample_twins_keep_zoom_cursor_and_free_scroll_independent() {
+    use crate::layout::{DeckKind, SplitAxis};
+    use crate::pointer::{SampleOp, ViewportOp, WorkspaceOp};
+    let (mut app, _) = sample_window_app();
+    let first = app.layout().focus();
+    let configure = |app: &mut App, frame, horizontal, vertical, pan| {
+        app.apply_pointer_op(SampleOp::SetSampleCursor { frame })
+            .unwrap();
+        app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+            deck: DeckKind::Sample,
+            factor: horizontal,
+        })
+        .unwrap();
+        app.apply_pointer_op(ViewportOp::ZoomDeckVertical {
+            deck: DeckKind::Sample,
+            factor: vertical,
+        })
+        .unwrap();
+        app.apply_pointer_op(ViewportOp::ScrollDeck {
+            deck: DeckKind::Sample,
+            delta_x: pan,
+            delta_y: 0.0,
+        })
+        .unwrap();
+    };
+    let window = |app: &App, tile| {
+        let frame = app.frame_view(&AudioSnapshot::default(), "");
+        let DeckView::Sample(s) = &frame
+            .decks
+            .iter()
+            .find(|slot| slot.id == tile)
+            .unwrap()
+            .view
+        else {
+            panic!("expected sample lens")
+        };
+        (
+            s.cursor_frame,
+            s.zoom,
+            s.v_zoom,
+            s.view_start_frame,
+            s.view_end_frame,
+        )
+    };
+    app.apply_pointer_op(WorkspaceOp::ToggleTilePin(first))
+        .unwrap();
+    configure(&mut app, 200, 4.0, 2.0, 2.0);
+    let left = window(&app, first);
+    assert_eq!((left.0, left.1, left.2), (200, 4.0, 2.0));
+    assert!(
+        left.3 > left.0,
+        "the cursor should be outside the free-panned window"
+    );
+    app.apply_pointer_op(WorkspaceOp::SplitTile {
+        tile: first,
+        axis: SplitAxis::Horizontal,
+        kind: Some(DeckKind::Sample),
+    })
+    .unwrap();
+    let second = app.layout().focus();
+    app.apply_pointer_op(WorkspaceOp::ToggleTilePin(second))
+        .unwrap();
+    configure(&mut app, 700, 2.0, 0.75, 1.0);
+    let right = window(&app, second);
+    assert_eq!((right.0, right.1, right.2), (700, 2.0, 0.75));
+    assert_ne!(left.4, right.4);
+    let cached_windows = app.assets.waveform_windows.borrow().len();
+    for tile in [first, second, first] {
+        app.apply_pointer_op(WorkspaceOp::FocusTile(tile)).unwrap();
+        assert!(!app.sample_ui().view_follow_cursor);
+        assert_eq!(window(&app, first), left);
+        assert_eq!(window(&app, second), right);
+    }
+    assert_eq!(app.assets.waveform_windows.borrow().len(), cached_windows);
+    app.apply_pointer_op(ViewportOp::ResetDeckZoom {
+        deck: DeckKind::Sample,
+    })
+    .unwrap();
+    let reset = window(&app, first);
+    assert_eq!((reset.1, reset.2), (1.0, 1.0));
+    assert_eq!(window(&app, second), right);
+}
+
+#[test]
+fn sample_deck_projects_rms_envelope_labels_and_caches_waveform() {
+    use cadence_core::sampler::{SampleData, SampleMetadata};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    let (mut app, key) = sample_window_app();
+    let frames = app.assets.samples()[&key].frames;
+    let sr = app.assets.samples()[&key].sample_rate;
     let snap = AudioSnapshot::default();
     let fv1 = app.frame_view(&snap, "silent");
     let sv1 = fv1
@@ -3175,19 +3285,19 @@ fn sample_deck_projects_rms_envelope_labels_and_caches_waveform() {
 
     // Cache must be populated and reused on identical viewport frames.
     let ptr_before = app
-        .sample_ui
-        .waveform_cache
+        .assets
+        .waveform_windows
         .borrow()
-        .as_ref()
+        .back()
         .expect("waveform cache populated")
         .detail_rms
         .as_ptr();
     let _ = app.frame_view(&snap, "silent");
     let ptr_after = app
-        .sample_ui
-        .waveform_cache
+        .assets
+        .waveform_windows
         .borrow()
-        .as_ref()
+        .back()
         .expect("waveform cache still present")
         .detail_rms
         .as_ptr();
@@ -3210,7 +3320,7 @@ fn sample_deck_projects_rms_envelope_labels_and_caches_waveform() {
         peaks: vec![(-0.1, 0.1); 64].into_boxed_slice(),
         meta: SampleMetadata::default(),
     });
-    app.assets.samples.insert(key, sample_v2);
+    app.assets.install_decoded(key, sample_v2);
     let fv2 = app.frame_view(&snap, "silent");
     let sv2 = fv2
         .decks
@@ -3478,13 +3588,73 @@ fn placement_density_bins_and_host_viewport_setters() {
     let total_racks = app.all_racks().len();
     app.set_viewport_metrics(920.0, 540.0);
     assert_eq!(
-        app.view_state.mixer_page_size,
+        app.workspace.view().mixer_page_size,
         mixer_bank_capacity_for_width(920.0, total_racks, true)
     );
     assert_eq!(
-        app.view_state.mixer_detail_rows,
+        app.workspace.view().mixer_detail_rows,
         mixer_detail_visible_rows_for_height(540.0)
     );
     app.set_status("Audio ready");
     assert_eq!(app.status, "Audio ready");
+}
+
+#[test]
+fn header_device_readout_uses_only_observed_output_metadata() {
+    let mut app = demo_app();
+    app.config.audio_sample_rate = Some(96_000);
+    app.config.audio_buffer_size = Some(512);
+    app.config.audio_output_device = Some("Preferred".into());
+    let diagnostics = "wgpu · ctl /tmp/cadence.sock · not device information";
+    let mut snapshot = AudioSnapshot::default();
+    let chrome = app.frame_view(&snapshot, diagnostics).chrome;
+    assert_eq!(chrome.audio_status, diagnostics);
+    assert_eq!(chrome.audio_device.name, "Silent");
+    assert!(chrome.audio_device.details.is_empty());
+    assert!(chrome.audio_device.compact.is_empty());
+    assert_eq!(chrome.master_peak_db, "-- dB");
+    app.set_audio_inventory(cadence_core::runtime::AudioInventory {
+        active_output: Some("Actual interface".into()),
+        active_sample_rate: 48_000,
+        active_buffer_frames: 256,
+        ..Default::default()
+    });
+    let chrome = app.frame_view(&snapshot, diagnostics).chrome;
+    assert_eq!(chrome.audio_device.name, "Actual interface");
+    assert_eq!(chrome.audio_device.compact, "48 kHz · 256 fr");
+    assert_eq!(chrome.audio_device.details, "48 kHz · 256 fr · 5.3 ms");
+    snapshot.sample_rate = 44_056;
+    snapshot.health.status = AudioStreamStatus::Running;
+    let changed = app.frame_view(&snapshot, diagnostics).chrome;
+    assert_eq!(changed.audio_device.compact, "44.056 kHz");
+    assert_eq!(changed.audio_device.details, "44.056 kHz");
+    snapshot.health.buffer_frames = 128;
+    let current = app.frame_view(&snapshot, diagnostics).chrome;
+    assert_eq!(current.audio_device.details, "44.056 kHz · 128 fr · 2.9 ms");
+}
+
+#[test]
+fn header_uses_the_transport_clock_and_the_louder_output_channel() {
+    let mut app = demo_app();
+    app.set_arrange_cursor(None, 64);
+    let mut snapshot = AudioSnapshot {
+        sample_rate: 48_000,
+        absolute_step: 1,
+        ..Default::default()
+    };
+    let chrome = app.frame_view(&snapshot, "").chrome;
+    assert_eq!(chrome.section_name.as_deref(), Some("Seed"));
+    assert_eq!(app.arrange_ui().step, 64);
+    assert_eq!(chrome.master_peak_db, "-- dB");
+    snapshot.playing = true;
+    for (left, right) in [(1.2, 0.2), (0.2, 1.2)] {
+        snapshot.peak_left = left;
+        snapshot.peak_right = right;
+        let chrome = app.frame_view(&snapshot, "").chrome;
+        assert_eq!(chrome.section_name.as_deref(), Some("Seed"));
+        assert_eq!(
+            chrome.master_peak_db,
+            cadence_core::dsp::format_gain_db(1.2)
+        );
+    }
 }

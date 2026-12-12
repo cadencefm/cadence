@@ -1490,7 +1490,7 @@ mod tests {
             let ring = app.build_radial_ring(RadialTarget::Leader(RadialLeader::Lens));
             assert_ring(&ring, &format!("Lens::{deck:?}"));
         }
-        app.view_state.graph_mode = GraphMode::Composition;
+        app.workspace.graph_mut().set_mode(GraphMode::Composition);
         assert_ring(
             &app.build_radial_ring(RadialTarget::Leader(RadialLeader::Lens)),
             "Lens::GraphComposition",

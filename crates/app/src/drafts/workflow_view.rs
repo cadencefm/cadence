@@ -106,6 +106,46 @@ fn push_typed_nodes(
     }
 }
 
+impl super::workflow::BounceRecordForm {
+    fn length_label(&self) -> String {
+        match self.recording_length() {
+            Ok(None) if self.record_mode == crate::recording::RecordingMode::Free => {
+                "Manual stop".into()
+            }
+            Ok(None) => "Open / Loop".into(),
+            Ok(Some(1)) => "1 bar".into(),
+            Ok(Some(count)) => format!("{count} bars"),
+            Err(_) => self.record_bars.trim().to_owned(),
+        }
+    }
+}
+
+impl BounceActionChoice {
+    fn label(self) -> &'static str {
+        match self {
+            Self::BounceNow => "Bounce now",
+            Self::EditScope => "Change scope",
+            Self::EditRange => "Edit bar range",
+            Self::EditTarget => "Change target",
+            Self::EditName => "Edit name",
+            Self::EditCreateLane => "Arrange lane",
+        }
+    }
+}
+
+impl RecordActionChoice {
+    fn label(self) -> &'static str {
+        match self {
+            Self::RecordNow => "Record now",
+            Self::EditMode => "Timing mode",
+            Self::EditBars => "Length (bars)",
+            Self::EditTarget => "Change target",
+            Self::EditName => "Edit name",
+            Self::EditArrange => "Place in Arrange",
+        }
+    }
+}
+
 impl WorkflowDraft {
     pub(super) fn choices(&self, project: &Project, field: DraftField) -> Vec<Candidate> {
         let mut out = Vec::new();
@@ -1031,29 +1071,25 @@ impl WorkflowDraft {
                 if let Some(capture) = self.capture() {
                     let scope_desc = self.bounce_scope_summary(project);
                     let target_desc = self.bounce_target_summary(project);
-                    for (key, act, label, detail) in [
+                    for (key, act, detail) in [
                         (
                             'b',
                             BounceActionChoice::BounceNow,
-                            "Bounce now",
                             format!("{scope_desc} → {target_desc}"),
                         ),
                         (
                             's',
                             BounceActionChoice::EditScope,
-                            "Change scope",
                             format!("Current: {scope_desc} (Lane / Node / Range)"),
                         ),
                         (
                             'r',
                             BounceActionChoice::EditRange,
-                            "Edit bar range",
                             format!("Current range: bars {}", capture.range),
                         ),
                         (
                             't',
                             BounceActionChoice::EditTarget,
-                            "Change target",
                             format!(
                                 "Current: {target_desc} (New Sampler / Replace Zone / New Zone)"
                             ),
@@ -1061,7 +1097,6 @@ impl WorkflowDraft {
                         (
                             'n',
                             BounceActionChoice::EditName,
-                            "Edit name",
                             format!(
                                 "Current: {}",
                                 if self.name.trim().is_empty() {
@@ -1074,7 +1109,6 @@ impl WorkflowDraft {
                         (
                             'l',
                             BounceActionChoice::EditCreateLane,
-                            "Arrange lane",
                             format!(
                                 "Current: {}",
                                 if capture.create_lane { "Yes" } else { "No" }
@@ -1085,7 +1119,7 @@ impl WorkflowDraft {
                             view: DraftCandidate {
                                 id: None,
                                 key: Some(key),
-                                label: label.into(),
+                                label: act.label().into(),
                                 detail,
                             },
                             choice: Choice::BounceAction(act),
@@ -1272,19 +1306,11 @@ impl WorkflowDraft {
             DraftField::RecordAction => {
                 if let Some(capture) = self.capture() {
                     let target_desc = self.bounce_target_summary(project);
-                    let bars_desc = if capture.record_mode == crate::recording::RecordingMode::Free
-                    {
-                        "manual stop".into()
-                    } else if capture.record_bars.trim().is_empty() {
-                        "open / loop".into()
-                    } else {
-                        format!("{} bars", capture.record_bars.trim())
-                    };
-                    for (key, act, label, detail) in [
+                    let bars_desc = capture.length_label();
+                    for (key, act, detail) in [
                         (
                             'r',
                             RecordActionChoice::RecordNow,
-                            "Record now",
                             format!(
                                 "{} ({bars_desc}) → {target_desc}",
                                 capture.record_mode.label()
@@ -1293,7 +1319,6 @@ impl WorkflowDraft {
                         (
                             'm',
                             RecordActionChoice::EditMode,
-                            "Timing mode",
                             format!(
                                 "Current: {} (Quantized / 1-Bar Count-in / Free)",
                                 capture.record_mode.label()
@@ -1302,13 +1327,11 @@ impl WorkflowDraft {
                         (
                             'b',
                             RecordActionChoice::EditBars,
-                            "Length (bars)",
                             format!("Current: {bars_desc} (1..=64 or blank for open/loop)"),
                         ),
                         (
                             't',
                             RecordActionChoice::EditTarget,
-                            "Change target",
                             format!(
                                 "Current: {target_desc} (New Sampler / Replace Zone / New Zone)"
                             ),
@@ -1316,7 +1339,6 @@ impl WorkflowDraft {
                         (
                             'n',
                             RecordActionChoice::EditName,
-                            "Edit name",
                             format!(
                                 "Current: {}",
                                 if self.name.trim().is_empty() {
@@ -1329,7 +1351,6 @@ impl WorkflowDraft {
                         (
                             'p',
                             RecordActionChoice::EditArrange,
-                            "Place in Arrange",
                             format!(
                                 "Current: {}",
                                 if capture.create_lane { "Yes" } else { "No" }
@@ -1340,7 +1361,7 @@ impl WorkflowDraft {
                             view: DraftCandidate {
                                 id: None,
                                 key: Some(key),
-                                label: label.into(),
+                                label: act.label().into(),
                                 detail,
                             },
                             choice: Choice::RecordAction(act),
@@ -1497,10 +1518,7 @@ impl WorkflowDraft {
 
     pub fn view(&self, project: &Project) -> DraftView {
         let choices = self.choices(project, self.field);
-        let current_choice = self.selected_choice(self.field);
-        let selected = choices
-            .iter()
-            .position(|c| Some(&c.choice) == current_choice.as_ref());
+        let selected = self.selected_index(self.field, &choices);
         let mut summary = match self.kind {
             WorkflowKind::Rack => format!(
                 "{} → {} · new Sound Rack, one transaction",
@@ -1741,22 +1759,13 @@ impl WorkflowDraft {
                 .fields()
                 .into_iter()
                 .map(|field| DraftFieldView {
-                    label: if field == DraftField::BounceCreateLane
-                        && self.kind == WorkflowKind::Record
-                    {
-                        "Place in Arrange".into()
-                    } else if field == DraftField::BounceTarget && self.kind == WorkflowKind::Record
-                    {
-                        "Record target".into()
-                    } else {
-                        field.label().into()
-                    },
+                    label: self.field_label(field).into(),
                     value: self.field_value(project, field),
                     active: field == self.field,
                 })
                 .collect(),
             field: self.field,
-            field_label: self.field.label().into(),
+            field_label: self.field_label(self.field).into(),
             input: self.field.workflow_input_kind(),
             text: self.text().unwrap_or("").into(),
             replace_on_type: self.input.replace_on_type,
@@ -1971,10 +1980,6 @@ impl WorkflowDraft {
                 project,
                 self.mixer().map_or(RackRef::Master, |m| m.effect_rack),
             ),
-            DraftField::EffectSlot => format!(
-                "slot {}",
-                self.mixer().map_or("1", |m| m.effect_slot.as_str())
-            ),
             DraftField::SendSource => self.mixer().and_then(|m| m.send_source).map_or_else(
                 || "Choose…".into(),
                 |id| rack_display_name(project, RackRef::Rack(id)),
@@ -2011,14 +2016,9 @@ impl WorkflowDraft {
             DraftField::PresetCategory => {
                 self.sound().map_or("Synth", |s| s.preset_category).into()
             }
-            DraftField::BounceAction => match self.capture().map(|c| c.bounce_action) {
-                Some(BounceActionChoice::EditScope) => "Change scope".into(),
-                Some(BounceActionChoice::EditRange) => "Edit bar range".into(),
-                Some(BounceActionChoice::EditTarget) => "Change target".into(),
-                Some(BounceActionChoice::EditName) => "Edit name".into(),
-                Some(BounceActionChoice::EditCreateLane) => "Arrange lane".into(),
-                _ => "Bounce now".into(),
-            },
+            DraftField::BounceAction => self
+                .capture()
+                .map_or_else(String::new, |capture| capture.bounce_action.label().into()),
             DraftField::BounceScope => match self.capture().map(|c| c.scope_kind) {
                 Some(BounceScopeKind::Lane) => "Lane".into(),
                 Some(BounceScopeKind::Node) => "Node".into(),
@@ -2074,26 +2074,16 @@ impl WorkflowDraft {
                     "No".into()
                 }
             }
-            DraftField::RecordAction => match self.capture().map(|c| c.record_action) {
-                Some(RecordActionChoice::EditMode) => "Timing mode".into(),
-                Some(RecordActionChoice::EditBars) => "Length (bars)".into(),
-                Some(RecordActionChoice::EditTarget) => "Change target".into(),
-                Some(RecordActionChoice::EditName) => "Edit name".into(),
-                Some(RecordActionChoice::EditArrange) => "Place in Arrange".into(),
-                _ => "Record now".into(),
-            },
+            DraftField::RecordAction => self
+                .capture()
+                .map_or_else(String::new, |capture| capture.record_action.label().into()),
             DraftField::RecordMode => self
                 .capture()
                 .map_or("Quantized", |c| c.record_mode.label())
                 .into(),
-            DraftField::RecordBars => {
-                let bars = self.capture().map_or("", |c| c.record_bars.as_str());
-                if bars.trim().is_empty() {
-                    "Open / Loop".into()
-                } else {
-                    format!("{} bars", bars.trim())
-                }
-            }
+            DraftField::RecordBars => self
+                .capture()
+                .map_or_else(String::new, |capture| capture.length_label()),
             reference => match self.reference(reference) {
                 Some(RefChoice::Existing(id)) => match reference {
                     DraftField::Node | DraftField::ModNode => project

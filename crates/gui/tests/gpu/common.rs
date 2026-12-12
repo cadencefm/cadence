@@ -1,3 +1,4 @@
+pub use super::capture::{maybe_save_png, repo_root};
 use cadence_app::view::FrameView;
 use cadence_app::App;
 use cadence_core::domain::{NoteGate, Velocity};
@@ -12,20 +13,17 @@ use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
 use cadence_core::rack::RackPatch;
 use cadence_core::runtime::{AudioSnapshot, RackMeter};
 use cadence_core::sampler::{write_wav_with_metadata, SampleMetadata};
-use cadence_gui::headless::{distinct_pixel_ratio, save_rgba8_png, HeadlessGpu};
+use cadence_gui::headless::{distinct_pixel_ratio, HeadlessGpu};
 use cadence_gui::theme::Theme;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub const DEFAULT_W: u32 = 1440;
 pub const DEFAULT_H: u32 = 860;
 pub const STATUS: &str = "Metal · 48 kHz";
 
-const DUMP_ENV: &str = "CADENCE_DUMP_GPU_DIR";
-
 static GPU_POOL: OnceLock<Mutex<Vec<HeadlessGpu>>> = OnceLock::new();
-static NO_GPU_ADAPTER: AtomicBool = AtomicBool::new(false);
 
 struct PooledGpu(Option<HeadlessGpu>);
 
@@ -40,24 +38,12 @@ impl Drop for PooledGpu {
 }
 
 /// Check out a pooled `HeadlessGpu` resized to `(width, height)` for parallel test execution.
-/// Returns cleanly without failing on GPU-less headless CI containers.
+/// When captures are requested, an unavailable adapter fails the run.
 pub fn with_gpu(width: u32, height: u32, f: impl FnOnce(&mut HeadlessGpu)) {
     let pool = GPU_POOL.get_or_init(|| Mutex::new(Vec::new()));
     let existing = pool.lock().ok().and_then(|mut p| p.pop());
-    let mut gpu = match existing {
-        Some(gpu) => gpu,
-        None => {
-            if NO_GPU_ADAPTER.load(Ordering::Relaxed) {
-                return;
-            }
-            match HeadlessGpu::new(width, height) {
-                Ok(gpu) => gpu,
-                Err(_) => {
-                    NO_GPU_ADAPTER.store(true, Ordering::Relaxed);
-                    return;
-                }
-            }
-        }
+    let Some(mut gpu) = existing.or_else(|| super::capture::new_gpu(width, height)) else {
+        return;
     };
     gpu.resize(width, height);
     let mut guard = PooledGpu(Some(gpu));
@@ -86,30 +72,6 @@ pub fn render_checked(
     );
     maybe_save_png(name, w, h, &rgba);
     rgba
-}
-
-/// Save an RGBA8 framebuffer as a PNG when `CADENCE_DUMP_GPU_DIR` is set.
-pub fn maybe_save_png(name: &str, width: u32, height: u32, rgba: &[u8]) {
-    if let Ok(dir) = std::env::var(DUMP_ENV) {
-        let base = PathBuf::from(dir);
-        let root = if base.is_relative() {
-            repo_root().join(base)
-        } else {
-            base
-        };
-        let path = root.join(name);
-        save_rgba8_png(&path, width, height, rgba)
-            .unwrap_or_else(|e| panic!("saving {name}: {e:#}"));
-    }
-}
-
-/// Resolve the repository root from `crates/gui`.
-pub fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("workspace root")
-        .to_path_buf()
 }
 
 /// Construct a GPU test [`App`] backed by an isolated in-memory [`cadence_app::HostIo`]
@@ -746,50 +708,4 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
         }
     )));
     assert!(project.macros[0].bindings.is_empty());
-}
-
-#[test]
-fn gpu_render_suite_uses_typed_actions_without_raw_key_dispatch() {
-    let gpu_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/gpu");
-    let forbidden_anywhere = [concat!(".handle_", "key("), concat!(".type_", "text(")];
-    let key_free_files = [
-        "arrange_and_graph.rs",
-        "common.rs",
-        "fx.rs",
-        "mixer_and_metering.rs",
-        "sample_deck.rs",
-        "shaders.rs",
-        "staging_macros_devices.rs",
-    ];
-    let press_keys_token = concat!(".press_", "keys(");
-
-    let mut checked = 0usize;
-    for entry in std::fs::read_dir(&gpu_dir).expect("read crates/gui/tests/gpu") {
-        let path = entry.expect("dir entry").path();
-        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-            continue;
-        }
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .expect("utf-8 filename");
-        let source = std::fs::read_to_string(&path).expect("read gpu test file");
-        for needle in forbidden_anywhere {
-            assert!(
-                !source.contains(needle),
-                "{name} must not call `{needle}`; drive GPU render fixtures through typed Actions and App view helpers"
-            );
-        }
-        if key_free_files.contains(&name) {
-            assert!(
-                !source.contains(press_keys_token),
-                "{name} must not call `{press_keys_token}`; use typed Actions and App view helpers"
-            );
-        }
-        checked += 1;
-    }
-    assert!(
-        checked >= key_free_files.len(),
-        "expected all GPU test modules to be inspected"
-    );
 }

@@ -152,11 +152,11 @@ impl GuiOutcomeHooks {
         if let Some(req) = &outcome.midi_connect {
             if let Some(target_in) = &req.input {
                 self.midi_in = None;
-                app.midi_mut().port = None;
+                app.set_midi_in_port(None);
                 if let Some(filter) = target_in {
                     match cadence_engine::midi::connect(filter) {
                         Ok(conn) => {
-                            app.midi_mut().port = Some(conn.port.clone());
+                            app.set_midi_in_port(Some(conn.port.clone()));
                             app.set_status(format!("MIDI IN connected: {}", conn.port));
                             self.midi_in = Some(conn);
                         }
@@ -176,7 +176,7 @@ impl GuiOutcomeHooks {
                     );
                 }
                 self.midi_out = None;
-                app.midi_mut().out_port = None;
+                app.set_midi_out_port(None);
                 app.set_midi_out_error(None);
                 if let Some(filter) = target_out {
                     match cadence_engine::midi::connect_output(filter) {
@@ -184,7 +184,7 @@ impl GuiOutcomeHooks {
                             let port = conn.port.clone();
                             let sync = app.force_midi_feedback_sync();
                             conn.send_feedback(app.active_midi_feedback_protocol(), &sync);
-                            app.midi_mut().out_port = Some(port.clone());
+                            app.set_midi_out_port(Some(port.clone()));
                             if let Some(err) = conn.last_error() {
                                 app.set_midi_out_error(Some(err.to_owned()));
                                 app.set_status(format!("MIDI OUT error: {err}"));
@@ -583,13 +583,13 @@ pub fn run_gui(
         let mut midi_startup_warnings: Vec<String> = Vec::new();
         let in_conn = if let Some(filter) = midi_in {
             let input = cadence_engine::midi::connect(filter)?;
-            app.midi_mut().port = Some(input.port.clone());
+            app.set_midi_in_port(Some(input.port.clone()));
             app.set_status(format!("MIDI IN: {}", input.port));
             Some(input)
         } else if let Some(saved) = app.config().midi_in_port.clone() {
             match cadence_engine::midi::connect(&saved) {
                 Ok(input) => {
-                    app.midi_mut().port = Some(input.port.clone());
+                    app.set_midi_in_port(Some(input.port.clone()));
                     Some(input)
                 }
                 Err(err) => {
@@ -607,14 +607,14 @@ pub fn run_gui(
             let mut output = cadence_engine::midi::connect_output(filter)?;
             let sync = app.force_midi_feedback_sync();
             output.send_feedback(app.active_midi_feedback_protocol(), &sync);
-            app.midi_mut().out_port = Some(output.port.clone());
+            app.set_midi_out_port(Some(output.port.clone()));
             Some(output)
         } else if let Some(saved) = app.config().midi_out_port.clone() {
             match cadence_engine::midi::connect_output(&saved) {
                 Ok(mut output) => {
                     let sync = app.force_midi_feedback_sync();
                     output.send_feedback(app.active_midi_feedback_protocol(), &sync);
-                    app.midi_mut().out_port = Some(output.port.clone());
+                    app.set_midi_out_port(Some(output.port.clone()));
                     Some(output)
                 }
                 Err(err) => {
@@ -631,7 +631,7 @@ pub fn run_gui(
                 Ok(mut output) => {
                     let sync = app.force_midi_feedback_sync();
                     output.send_feedback(app.active_midi_feedback_protocol(), &sync);
-                    app.midi_mut().out_port = Some(output.port.clone());
+                    app.set_midi_out_port(Some(output.port.clone()));
                     Some(output)
                 }
                 Err(_) => None,

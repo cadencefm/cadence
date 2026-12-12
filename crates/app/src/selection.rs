@@ -130,33 +130,41 @@ impl ArrangeSelection {
 }
 
 impl App {
+    /// Marquee and anchor belonging to the active Material Rack.
+    pub fn pattern_selection(&self) -> &PatternSelection {
+        self.workspace.pattern_selection()
+    }
+
     #[inline]
     pub fn has_pattern_multi_selection(&self) -> bool {
-        self.view_state
-            .pattern_selection
-            .has_multi_selection(self.selected_node, self.workspace.pattern_scope())
+        self.workspace
+            .pattern_selection()
+            .has_multi_selection(self.selected_node(), self.workspace.pattern_scope())
     }
 
     #[inline]
     pub fn has_pattern_notes_multi_selection(&self) -> bool {
-        self.view_state
-            .pattern_selection
-            .matches_context(self.selected_node, self.workspace.pattern_scope())
-            && (!self.view_state.pattern_selection.selected_notes.is_empty()
-                || self.view_state.pattern_selection.note_box.is_some())
+        self.workspace
+            .pattern_selection()
+            .matches_context(self.selected_node(), self.workspace.pattern_scope())
+            && (!self.workspace.pattern_selection().selected_notes.is_empty()
+                || self.workspace.pattern_selection().note_box.is_some())
     }
 
     #[inline]
     pub fn has_arrange_multi_selection(&self) -> bool {
-        self.view_state.arrange_selection.has_multi_selection()
+        self.workspace
+            .view()
+            .arrange_selection
+            .has_multi_selection()
     }
 
     pub fn clear_pattern_multi_selection(&mut self) {
-        self.view_state.pattern_selection.clear_multi();
+        self.workspace.pattern_selection_mut().clear_multi();
     }
 
     pub fn clear_arrange_multi_selection(&mut self) {
-        self.view_state.arrange_selection.clear_multi();
+        self.workspace.view_mut().arrange_selection.clear_multi();
     }
 
     /// Record a plain piano-roll click at `(step, midi)`, collapsing any prior multi-selection
@@ -165,35 +173,31 @@ impl App {
         let len = self.current_length().max(1);
         let clamped_step = step.min(len - 1);
         let clamped_midi = midi.min(127);
-        self.view_state
-            .pattern_selection
-            .sync_context(self.selected_node, self.workspace.pattern_scope());
-        self.view_state.pattern_selection.clear_multi();
-        self.view_state.pattern_selection.note_anchor = Some((clamped_step, clamped_midi));
-        self.view_state.pattern_selection.step_anchor = Some(clamped_step);
-        self.view_state.pattern_selection.target_midi = Some(clamped_midi);
+        self.workspace.sync_pattern_selection();
+        self.workspace.pattern_selection_mut().clear_multi();
+        self.workspace.pattern_selection_mut().note_anchor = Some((clamped_step, clamped_midi));
+        self.workspace.pattern_selection_mut().step_anchor = Some(clamped_step);
+        self.workspace.pattern_selection_mut().target_midi = Some(clamped_midi);
     }
 
     /// Record a plain step click on Pattern `Rhythm` or `Values`, collapsing any prior span selection.
     pub(crate) fn set_pattern_step_click_target(&mut self, step: usize) {
         let len = self.current_length().max(1);
         let clamped_step = step.min(len - 1);
-        self.view_state
-            .pattern_selection
-            .sync_context(self.selected_node, self.workspace.pattern_scope());
-        self.view_state.pattern_selection.clear_multi();
-        self.view_state.pattern_selection.step_anchor = Some(clamped_step);
+        self.workspace.sync_pattern_selection();
+        self.workspace.pattern_selection_mut().clear_multi();
+        self.workspace.pattern_selection_mut().step_anchor = Some(clamped_step);
     }
 
     /// Record a plain cell/placement click on Arrange, collapsing any prior multi-selection.
     pub(crate) fn set_arrange_click_target(&mut self, lane_id: Option<Id>, step: u32) {
-        self.view_state.arrange_selection.clear_multi();
+        self.workspace.view_mut().arrange_selection.clear_multi();
         let groups = self.arrange_visible_groups();
         let row_idx = lane_id
-            .or(self.selected_lane)
+            .or(self.selected_lane())
             .and_then(|lid| groups.iter().position(|g| g.lane_ids.contains(&lid)))
             .unwrap_or(0);
-        self.view_state.arrange_selection.anchor = Some((row_idx, step));
+        self.workspace.view_mut().arrange_selection.anchor = Some((row_idx, step));
     }
 
     /// Select all notes inside `(start_step..=end_step, min_midi..=max_midi)` on Pattern `Notes`.
@@ -204,7 +208,7 @@ impl App {
         min_midi: u8,
         max_midi: u8,
     ) {
-        let Some(node_id) = self.selected_node else {
+        let Some(node_id) = self.selected_node() else {
             return;
         };
         let len = self.current_length().max(1);
@@ -228,12 +232,10 @@ impl App {
         }
 
         let count = notes.len();
-        self.view_state
-            .pattern_selection
-            .sync_context(Some(node_id), self.workspace.pattern_scope());
-        self.view_state.pattern_selection.selected_notes = notes;
-        self.view_state.pattern_selection.note_box = Some(((s0, s1), (m0, m1)));
-        self.view_state.pattern_selection.step_range = Some((s0, s1));
+        self.workspace.sync_pattern_selection();
+        self.workspace.pattern_selection_mut().selected_notes = notes;
+        self.workspace.pattern_selection_mut().note_box = Some(((s0, s1), (m0, m1)));
+        self.workspace.pattern_selection_mut().step_range = Some((s0, s1));
         self.workspace.pattern_state_mut().cursor = s0;
         self.clamp_note_voice();
         self.status = format!(
@@ -246,9 +248,7 @@ impl App {
 
     /// Extend Pattern `Notes` box selection from the current anchor/cursor to `(step, midi)`.
     pub(crate) fn extend_pattern_note_selection(&mut self, step: usize, midi: u8) {
-        self.view_state
-            .pattern_selection
-            .sync_context(self.selected_node, self.workspace.pattern_scope());
+        self.workspace.sync_pattern_selection();
         let fallback_midi = self
             .current_notes()
             .ok()
@@ -256,34 +256,35 @@ impl App {
                 let (r, s) = self.editing_key();
                 let voices = step_voices_sorted_in_key(r, s, &evs);
                 voices
-                    .get(self.note_voice)
+                    .get(self.note_voice())
                     .or_else(|| voices.first())
                     .map(|v| v.midi)
             })
             .unwrap_or(midi);
         let anchor = self
-            .view_state
-            .pattern_selection
+            .workspace
+            .pattern_selection()
             .note_anchor
             .unwrap_or((self.workspace.pattern_state().cursor, fallback_midi));
-        self.view_state.pattern_selection.note_anchor = Some(anchor);
+        self.workspace.pattern_selection_mut().note_anchor = Some(anchor);
         self.select_pattern_notes_box(anchor.0, step, anchor.1, midi);
     }
 
     /// Select a 1D step span `start_step..=end_step` on Pattern `Rhythm` or `Values`.
     pub(crate) fn select_pattern_step_range(&mut self, start_step: usize, end_step: usize) {
-        let Some(node_id) = self.selected_node else {
+        let Some(_) = self.selected_node() else {
             return;
         };
         let len = self.current_length().max(1);
         let s0 = start_step.min(end_step).min(len - 1);
         let s1 = start_step.max(end_step).min(len - 1);
-        self.view_state
-            .pattern_selection
-            .sync_context(Some(node_id), self.workspace.pattern_scope());
-        self.view_state.pattern_selection.selected_notes.clear();
-        self.view_state.pattern_selection.note_box = None;
-        self.view_state.pattern_selection.step_range = Some((s0, s1));
+        self.workspace.sync_pattern_selection();
+        self.workspace
+            .pattern_selection_mut()
+            .selected_notes
+            .clear();
+        self.workspace.pattern_selection_mut().note_box = None;
+        self.workspace.pattern_selection_mut().step_range = Some((s0, s1));
         self.workspace.pattern_state_mut().cursor = s0;
         let span = s1 - s0 + 1;
         self.status = format!(
@@ -296,15 +297,13 @@ impl App {
 
     /// Extend Pattern 1D step selection from the current anchor/cursor to `step`.
     pub(crate) fn extend_pattern_step_selection(&mut self, step: usize) {
-        self.view_state
-            .pattern_selection
-            .sync_context(self.selected_node, self.workspace.pattern_scope());
+        self.workspace.sync_pattern_selection();
         let anchor = self
-            .view_state
-            .pattern_selection
+            .workspace
+            .pattern_selection()
             .step_anchor
             .unwrap_or(self.workspace.pattern_state().cursor);
-        self.view_state.pattern_selection.step_anchor = Some(anchor);
+        self.workspace.pattern_selection_mut().step_anchor = Some(anchor);
         self.select_pattern_step_range(anchor, step);
     }
 
@@ -346,16 +345,18 @@ impl App {
         }
 
         let count = selected.len();
-        self.view_state.arrange_selection.selected_placements = selected;
-        self.view_state.arrange_selection.box_rows = Some((r0, r1));
-        self.view_state.arrange_selection.box_steps = Some((s0, s1));
+        self.workspace
+            .view_mut()
+            .arrange_selection
+            .selected_placements = selected;
+        self.workspace.view_mut().arrange_selection.box_rows = Some((r0, r1));
+        self.workspace.view_mut().arrange_selection.box_steps = Some((s0, s1));
         if let Some((lane_id, pid, bstart)) = first_hit {
-            self.selected_lane = Some(lane_id);
-            self.selected_placement = Some(pid);
-            self.arrange_ui.step = bstart;
+            self.workspace.focus_block(lane_id, pid, None);
+            self.workspace.arrange_mut().step = bstart;
         } else if let Some(group) = groups.get(r0) {
-            self.selected_lane = Some(group.primary_lane_id);
-            self.arrange_ui.step = s0;
+            self.workspace.select_lane(Some(group.primary_lane_id));
+            self.workspace.arrange_mut().step = s0;
         }
         self.status = format!(
             "Selected {count} placement{}",
@@ -374,15 +375,16 @@ impl App {
             .position(|g| g.lane_ids.contains(&lane_id))
             .unwrap_or(0);
         let cur_row = self
-            .selected_lane
+            .selected_lane()
             .and_then(|lid| groups.iter().position(|g| g.lane_ids.contains(&lid)))
             .unwrap_or(target_row);
         let anchor = self
-            .view_state
+            .workspace
+            .view()
             .arrange_selection
             .anchor
-            .unwrap_or((cur_row, self.arrange_ui.step));
-        self.view_state.arrange_selection.anchor = Some(anchor);
+            .unwrap_or((cur_row, self.workspace.arrange().step));
+        self.workspace.view_mut().arrange_selection.anchor = Some(anchor);
         let s0 = anchor.1.min(start_step).min(end_step);
         let s1 = anchor.1.max(start_step).max(end_step);
         self.select_arrange_box(anchor.0, target_row, s0, s1);
@@ -390,36 +392,37 @@ impl App {
 
     /// Visually select all notes/steps in the focused Pattern node (`Cmd/Ctrl+A`).
     pub(crate) fn select_all_pattern_visual(&mut self) -> Result<()> {
-        let node_id = self.selected_node.context("Select a node")?;
+        let node_id = self.selected_node().context("Select a node")?;
         let len = self.current_length().max(1);
         let is_notes = matches!(self.workspace.pattern_scope(), EditScope::Placement(_))
             || matches!(self.doc.project().node_type(node_id), Ok(NodeType::Notes));
         if is_notes {
             self.select_pattern_notes_box(0, len - 1, 0, 127);
             if let Some((&(min_s, _), &(max_s, _))) = self
-                .view_state
-                .pattern_selection
+                .workspace
+                .pattern_selection()
                 .selected_notes
                 .first()
-                .zip(self.view_state.pattern_selection.selected_notes.last())
+                .zip(self.workspace.pattern_selection().selected_notes.last())
             {
                 let min_m = self
-                    .view_state
-                    .pattern_selection
+                    .workspace
+                    .pattern_selection()
                     .selected_notes
                     .iter()
                     .map(|(_, m)| *m)
                     .min()
                     .unwrap_or(0);
                 let max_m = self
-                    .view_state
-                    .pattern_selection
+                    .workspace
+                    .pattern_selection()
                     .selected_notes
                     .iter()
                     .map(|(_, m)| *m)
                     .max()
                     .unwrap_or(127);
-                self.view_state.pattern_selection.note_box = Some(((0, len - 1), (min_m, max_m)));
+                self.workspace.pattern_selection_mut().note_box =
+                    Some(((0, len - 1), (min_m, max_m)));
                 let _ = (min_s, max_s);
             }
         } else {
@@ -442,15 +445,15 @@ impl App {
     pub(crate) fn build_selected_notes_box_clip(
         &mut self,
     ) -> Result<(usize, u8, Vec<CopiedNoteVoice>)> {
-        let node_id = self.selected_node.context("Select a note node")?;
+        let node_id = self.selected_node().context("Select a note node")?;
         let len = self.current_length().max(1);
-        let selected = self.view_state.pattern_selection.selected_notes.clone();
+        let selected = self.workspace.pattern_selection().selected_notes.clone();
         let (s0, s1) = self
-            .view_state
-            .pattern_selection
+            .workspace
+            .pattern_selection()
             .note_box
             .map(|(sr, _)| sr)
-            .or(self.view_state.pattern_selection.step_range)
+            .or(self.workspace.pattern_selection().step_range)
             .or_else(|| {
                 let min_s = selected.iter().map(|(s, _)| *s).min()?;
                 let max_s = selected.iter().map(|(s, _)| *s).max()?;
@@ -486,20 +489,20 @@ impl App {
             .map(|v| v.midi)
             .min()
             .or_else(|| {
-                self.view_state
-                    .pattern_selection
+                self.workspace
+                    .pattern_selection()
                     .note_box
                     .map(|(_, (m0, _))| m0)
             })
             .unwrap_or(60);
-        self.view_state.pattern_selection.target_midi = Some(anchor_midi);
+        self.workspace.pattern_selection_mut().target_midi = Some(anchor_midi);
         Ok((span, anchor_midi, voices))
     }
 
     /// Build a multi-lane `Placements` clipboard payload from the active Arrange selection.
     pub(crate) fn build_selected_placements_clip(&self) -> Result<(u32, Vec<CopiedPlacementItem>)> {
         let project = self.doc.project();
-        let selected = &self.view_state.arrange_selection.selected_placements;
+        let selected = &self.workspace.view().arrange_selection.selected_placements;
         ensure!(!selected.is_empty(), "Select one or more placements first");
 
         let mut raw: Vec<(usize, u32, Placement)> = Vec::new();
@@ -560,13 +563,13 @@ impl App {
 
     /// Delete all selected items in the active Pattern multi-selection in 1 atomic undo commit.
     pub(crate) fn delete_pattern_multi_selection(&mut self) -> Result<Outcome> {
-        let node_id = self.selected_node.context("Select a node")?;
+        let node_id = self.selected_node().context("Select a node")?;
         if self.has_pattern_notes_multi_selection() {
             ensure!(
                 self.can_edit_current_node_notes(),
                 "Open a literal note source, variation, or local occurrence first"
             );
-            let selected = self.view_state.pattern_selection.selected_notes.clone();
+            let selected = self.workspace.pattern_selection().selected_notes.clone();
             if selected.is_empty() {
                 self.clear_pattern_multi_selection();
                 self.status = "Cleared empty note selection".into();
@@ -606,7 +609,7 @@ impl App {
             return Ok(out);
         }
 
-        let Some((s0, s1)) = self.view_state.pattern_selection.step_range else {
+        let Some((s0, s1)) = self.workspace.pattern_selection().step_range else {
             return Ok(Outcome::default());
         };
         ensure!(
@@ -675,7 +678,7 @@ impl App {
     /// Duplicate the active Pattern multi-selection immediately after `end_step + 1`
     /// and advance selection to the duplicate in 1 atomic undo commit (`D`).
     pub(crate) fn duplicate_pattern_multi_selection(&mut self) -> Result<Outcome> {
-        let node_id = self.selected_node.context("Select a node")?;
+        let node_id = self.selected_node().context("Select a node")?;
         let len = self.current_length().max(1);
 
         if self.has_pattern_notes_multi_selection() {
@@ -686,11 +689,11 @@ impl App {
             let (span, _, voices) = self.build_selected_notes_box_clip()?;
             ensure!(!voices.is_empty(), "No selected notes to duplicate");
             let (_, s1) = self
-                .view_state
-                .pattern_selection
+                .workspace
+                .pattern_selection()
                 .note_box
                 .map(|(sr, _)| sr)
-                .or(self.view_state.pattern_selection.step_range)
+                .or(self.workspace.pattern_selection().step_range)
                 .unwrap_or((
                     self.workspace.pattern_state().cursor,
                     self.workspace.pattern_state().cursor + span.saturating_sub(1),
@@ -703,7 +706,7 @@ impl App {
             return self.paste_notes_box_at(dest_start, 0, span, &voices, "Duplicated");
         }
 
-        let Some((s0, s1)) = self.view_state.pattern_selection.step_range else {
+        let Some((s0, s1)) = self.workspace.pattern_selection().step_range else {
             return Ok(Outcome::default());
         };
         ensure!(
@@ -864,12 +867,10 @@ impl App {
         let end_step = (start + span.saturating_sub(1)).min(len - 1);
         let min_m = new_selected.iter().map(|(_, m)| *m).min().unwrap_or(0);
         let max_m = new_selected.iter().map(|(_, m)| *m).max().unwrap_or(127);
-        self.view_state
-            .pattern_selection
-            .sync_context(self.selected_node, self.workspace.pattern_scope());
-        self.view_state.pattern_selection.selected_notes = new_selected;
-        self.view_state.pattern_selection.note_box = Some(((start, end_step), (min_m, max_m)));
-        self.view_state.pattern_selection.step_range = Some((start, end_step));
+        self.workspace.sync_pattern_selection();
+        self.workspace.pattern_selection_mut().selected_notes = new_selected;
+        self.workspace.pattern_selection_mut().note_box = Some(((start, end_step), (min_m, max_m)));
+        self.workspace.pattern_selection_mut().step_range = Some((start, end_step));
         self.clamp_note_voice();
         Ok(out)
     }
@@ -887,7 +888,7 @@ impl App {
         if !self.can_edit_current_node_notes() {
             return Ok(Outcome::default());
         }
-        let selected = self.view_state.pattern_selection.selected_notes.clone();
+        let selected = self.workspace.pattern_selection().selected_notes.clone();
         if selected.is_empty() {
             return Ok(Outcome::default());
         }
@@ -1002,10 +1003,10 @@ impl App {
         let new_min_m = new_selected.iter().map(|(_, m)| *m).min().unwrap_or(0);
         let new_max_m = new_selected.iter().map(|(_, m)| *m).max().unwrap_or(127);
         self.workspace.pattern_state_mut().cursor = new_min_s;
-        self.view_state.pattern_selection.selected_notes = new_selected;
-        self.view_state.pattern_selection.note_box =
+        self.workspace.pattern_selection_mut().selected_notes = new_selected;
+        self.workspace.pattern_selection_mut().note_box =
             Some(((new_min_s, new_max_s), (new_min_m, new_max_m)));
-        self.view_state.pattern_selection.step_range = Some((new_min_s, new_max_s));
+        self.workspace.pattern_selection_mut().step_range = Some((new_min_s, new_max_s));
         self.clamp_note_voice();
         Ok(out)
     }
@@ -1013,7 +1014,8 @@ impl App {
     /// Delete all placements in the active Arrange multi-selection in 1 atomic undo commit.
     pub(crate) fn delete_arrange_multi_selection(&mut self) -> Result<Outcome> {
         let ids: Vec<Id> = self
-            .view_state
+            .workspace
+            .view()
             .arrange_selection
             .selected_placements
             .iter()
@@ -1046,7 +1048,7 @@ impl App {
     pub(crate) fn duplicate_arrange_multi_selection(&mut self) -> Result<Outcome> {
         let (span_steps, items) = self.build_selected_placements_clip()?;
         let project = self.doc.project();
-        let selected = &self.view_state.arrange_selection.selected_placements;
+        let selected = &self.workspace.view().arrange_selection.selected_placements;
         let mut min_lane = usize::MAX;
         let mut min_step = u32::MAX;
         for &id in selected {
@@ -1155,15 +1157,17 @@ impl App {
             ),
         )?;
 
-        self.view_state.arrange_selection.selected_placements = new_selected;
+        self.workspace
+            .view_mut()
+            .arrange_selection
+            .selected_placements = new_selected;
         if min_step <= max_step {
-            self.view_state.arrange_selection.box_steps =
+            self.workspace.view_mut().arrange_selection.box_steps =
                 Some((min_step, max_step.saturating_sub(1)));
         }
         if let Some((lid, pid, s)) = first_pair {
-            self.selected_lane = Some(lid);
-            self.selected_placement = Some(pid);
-            self.arrange_ui.step = s;
+            self.workspace.focus_block(lid, pid, None);
+            self.workspace.arrange_mut().step = s;
         }
         Ok(out)
     }
@@ -1290,13 +1294,12 @@ impl App {
             None => self.commit(edits, label)?,
         };
         if min_dst_step <= max_dst_end {
-            self.view_state.arrange_selection.box_steps =
+            self.workspace.view_mut().arrange_selection.box_steps =
                 Some((min_dst_step, max_dst_end.saturating_sub(1)));
         }
         if let Some((lid, pid, s)) = first_moved {
-            self.selected_lane = Some(lid);
-            self.selected_placement = Some(pid);
-            self.arrange_ui.step = s;
+            self.workspace.focus_block(lid, pid, None);
+            self.workspace.arrange_mut().step = s;
         }
         Ok(out)
     }

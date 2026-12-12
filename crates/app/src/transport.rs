@@ -178,7 +178,7 @@ impl App {
         {
             return self.disable_loop();
         }
-        let cursor = self.arrange_ui.step;
+        let cursor = self.workspace.arrange().step;
         let total = self.doc.project().arrangement_steps().max(1) as u32;
         let region = self.session.transport.loop_region.unwrap_or_else(|| {
             self.placed_section_at(cursor)

@@ -426,8 +426,10 @@ pub(crate) fn draw_material_stage_strip(
                 x += arrow_w;
             }
 
+            // Reserve the text before the sparkline. A short chain can
+            // show complete names even when its output monitor is pinned.
             let desired_w = ((stage.kind_tag.len() + stage.name.chars().count() + 4) as f32 * cw
-                + theme.scale_px(38.0))
+                + theme.scale_px(if stage.is_output { 68.0 } else { 54.0 }))
             .max(theme.scale_px(86.0))
             .min(max_chip_w);
             let w = desired_w.min((chips_right - x).max(0.0));
@@ -585,10 +587,12 @@ fn draw_stage_chip(
             theme.glow.none,
         );
         dl.text(byp_r, byp_lbl, font, true, bfg, TextAlign::Center);
-        dl.push_hit_rect(
-            byp_r,
-            HitTarget::Pattern(PatternHit::StageBypass { node_id: stage.id }),
-        );
+        if stage.can_bypass {
+            dl.push_hit_rect(
+                byp_r,
+                HitTarget::Pattern(PatternHit::StageBypass { node_id: stage.id }),
+            );
+        }
         right_x = byp_r.x - theme.scale_px(3.0);
     }
 
@@ -867,7 +871,7 @@ pub(crate) fn draw_material_trace_ribbon(
                 HitTarget::Pattern(PatternHit::TraceStep {
                     tile: tile_id,
                     node_id: st.node_id,
-                    step: st.stage_step.max(0) as usize,
+                    step: st.stage_step,
                 }),
             );
             x += w;
@@ -1218,39 +1222,40 @@ pub(crate) fn draw_material_patchbay(
     let edges: Vec<CableEdge<'_>> = pb
         .cables
         .iter()
-        .map(|c| {
-            let to_count = pb
-                .nodes
-                .iter()
-                .find(|n| n.id == c.to_node)
-                .map_or(1, |n| n.inputs.len().max(1));
-            let to_y = port_norm_y(c.to_input_index, to_count);
+        .filter_map(|c| {
+            let &target = by_col.get(c.to_col)?.get(c.to_row)?;
+            let port = pb.nodes[target].inputs.get(c.to_input_index)?;
+            let to_y = input_jacks[target][c.to_input_index].0;
             let col = stream_accent(c.stream_kind, theme);
             let label = c.is_side_input.then_some(c.role_label);
-            let side_hit = c.is_side_input.then(|| {
+            let side_hit = port.side_index.map(|side_index| {
                 HitTarget::Pattern(PatternHit::PatchbaySidePort {
                     tile: tile_id,
                     target_node: c.to_node,
-                    side_index: c.to_input_index.saturating_sub(1),
+                    side_index,
                 })
             });
-            CableEdge::new(
-                c.from_col,
-                c.from_row,
-                c.to_col,
-                c.to_row,
-                col,
-                c.highlighted,
+            Some(
+                CableEdge::new(
+                    c.from_col,
+                    c.from_row,
+                    c.to_col,
+                    c.to_row,
+                    col,
+                    c.highlighted,
+                )
+                .with_label(label)
+                .with_dashed(c.bypassed)
+                .with_selected(c.highlighted)
+                .with_ports(0.5, to_y)
+                .with_hit(side_hit),
             )
-            .with_label(label)
-            .with_dashed(c.bypassed)
-            .with_selected(c.highlighted)
-            .with_ports(0.5, to_y)
-            .with_hit(side_hit)
         })
         .collect();
 
-    let graph = CableGraph::new(&columns, &edges, sel_col, sel_row);
+    // Center the selected stage when even minimum cable spacing overflows the tile.
+    let graph = CableGraph::new(&columns, &edges, sel_col, sel_row)
+        .with_scroll(sel_col.or(Some(col_count - 1)), None);
     draw_cable_graph(dl, area, &graph, theme);
 }
 

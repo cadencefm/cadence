@@ -180,13 +180,13 @@ impl App {
         slots
     }
 
-    /// Clamp `self.view_state.mixer_slot` cleanly to `self.selected_rack`'s available rows.
+    /// Clamp `self.workspace.view().mixer_slot` cleanly to `self.selected_rack()`'s available rows.
     pub(crate) fn clamp_mixer_slot(&mut self) {
-        let slots = self.mixer_slots_for(self.selected_rack);
-        if slots.contains(&self.view_state.mixer_slot) {
+        let slots = self.mixer_slots_for(self.selected_rack());
+        if slots.contains(&self.workspace.view().mixer_slot) {
             return;
         }
-        self.view_state.mixer_slot = match self.view_state.mixer_slot {
+        self.workspace.view_mut().mixer_slot = match self.workspace.view().mixer_slot {
             MixerSlot::Insert(_) => slots
                 .iter()
                 .rev()
@@ -211,9 +211,9 @@ impl App {
 
     /// Human-readable status readout for the currently focused Mixer strip row.
     pub(crate) fn mixer_slot_status(&self) -> String {
-        let rack_ref = self.selected_rack;
+        let rack_ref = self.selected_rack();
         let name = self.rack_name(rack_ref);
-        match self.view_state.mixer_slot {
+        match self.workspace.view().mixer_slot {
             MixerSlot::Fader => {
                 let db = self.out_strip(rack_ref).map_or_else(
                     || "0.0 dB".into(),
@@ -291,11 +291,11 @@ impl App {
     }
 
     pub(crate) fn mixer_focused_insert(&self, idx: usize) -> Option<Id> {
-        self.rack_chain(self.selected_rack).get(idx).map(|d| d.id)
+        self.rack_chain(self.selected_rack()).get(idx).map(|d| d.id)
     }
 
     pub(crate) fn mixer_focused_send(&self, idx: usize) -> Option<(Id, Id)> {
-        let RackRef::Rack(rack_id) = self.selected_rack else {
+        let RackRef::Rack(rack_id) = self.selected_rack() else {
             return None;
         };
         let (target, _) = self.rack_send_targets(rack_id).get(idx).copied()?;
@@ -307,7 +307,7 @@ impl App {
             .project()
             .ducks
             .iter()
-            .filter(|d| d.target == self.selected_rack)
+            .filter(|d| d.target == self.selected_rack())
             .nth(idx)
             .map(|d| d.id)
     }
@@ -364,7 +364,7 @@ impl App {
     /// Resolve the representative `(outer_site, root_node)` chain for a `Detail::Lane(lane_id)`.
     pub(crate) fn lane_representative_chain(&self, lane_id: Id) -> Option<(ChainSite, Id)> {
         if let Some(pid) = self
-            .selected_placement
+            .selected_placement()
             .filter(|&pid| self.placement(pid).is_some_and(|(l, _)| l.id == lane_id))
         {
             if let Some((_, pl)) = self.placement(pid) {
@@ -397,12 +397,12 @@ impl App {
     /// Outer chain site for the currently selected placement or lane.
     pub(crate) fn outer_chain_site_for_detail(&self) -> Option<ChainSite> {
         if let Some(pid) = self
-            .selected_placement
+            .selected_placement()
             .filter(|&id| self.placement(id).is_some())
         {
             return Some(ChainSite::Placement(pid));
         }
-        self.selected_lane
+        self.selected_lane()
             .and_then(|id| self.lane_representative_chain(id).map(|(site, _)| site))
     }
 }
@@ -700,11 +700,19 @@ impl App {
     }
 
     pub fn control_descriptors(&self) -> Vec<Control> {
-        self.control_descriptors_for(self.detail)
+        self.control_descriptors_for(self.detail())
     }
 
     /// The controls an object deck shows for its target.
     pub fn control_descriptors_for(&self, detail: Detail) -> Vec<Control> {
+        self.control_descriptors_with_rack_ui(detail, None)
+    }
+
+    pub(crate) fn control_descriptors_with_rack_ui(
+        &self,
+        detail: Detail,
+        tile_ui: Option<&crate::RackUiState>,
+    ) -> Vec<Control> {
         let text = |group: &'static str, label: &str, display: String, target| Control {
             group,
             label: label.into(),
@@ -716,7 +724,9 @@ impl App {
         let mut result = Vec::new();
         match detail {
             Detail::Rack(rack_ref) => {
-                match self.rack_chain_focus(rack_ref) {
+                let chain_focus = tile_ui
+                    .map_or_else(|| self.rack_chain_focus(rack_ref), RackUiState::chain_focus);
+                match chain_focus {
                     RackChainFocus::Effect(dev_id) => {
                         self.push_effect_controls(dev_id, &mut result);
                         return result;
@@ -729,7 +739,7 @@ impl App {
                 }
                 if let Some(rack_obj) = self.rack_ref(rack_ref) {
                     if let (RackRef::Rack(id), Some(patch)) = (rack_ref, rack_obj.voice_patch()) {
-                        let rack_ui = self.rack_ui_for(id);
+                        let rack_ui = tile_ui.unwrap_or_else(|| self.rack_ui_for(id));
                         let zone_idx = patch.clamp_zone_index(rack_ui.zone_cursor);
                         let push_param =
                             |result: &mut Vec<Control>,
@@ -1382,7 +1392,7 @@ impl App {
                     candidates[(pos + step).rem_euclid(candidates.len() as isize) as usize];
                 let position = self.rack_chain(next_rack).len();
                 let out = self.apply_move_effect(id, next_rack, position)?;
-                self.selected_rack = next_rack;
+                self.workspace.select_rack(next_rack);
                 Ok(out)
             }
             ControlTarget::EffectSlot(id) => {
@@ -1433,7 +1443,7 @@ impl App {
             return Ok(Outcome::default());
         }
         let out = self.apply_move_effect(device, owner, next)?;
-        if matches!(self.detail, Detail::Rack(_)) {
+        if matches!(self.detail(), Detail::Rack(_)) {
             if let Some(new_idx) = self
                 .control_descriptors()
                 .iter()
@@ -1442,8 +1452,8 @@ impl App {
                 self.workspace.set_control_cursor(new_idx);
             }
         }
-        if self.mixer_canvas_focused() && self.selected_rack == owner {
-            self.view_state.mixer_slot = MixerSlot::Insert(next);
+        if self.mixer_canvas_focused() && self.selected_rack() == owner {
+            self.workspace.view_mut().mixer_slot = MixerSlot::Insert(next);
         }
         Ok(out)
     }

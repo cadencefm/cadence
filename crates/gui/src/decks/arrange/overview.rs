@@ -337,6 +337,8 @@ mod tests {
                 }
             };
         let view = ArrangeDeckView {
+            vertical_zoom: 1.,
+            lane_scroll: None,
             mode: ArrangeView::Overview,
             zoom: 1.0,
             song_bars: 8,

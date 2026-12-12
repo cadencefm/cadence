@@ -6,21 +6,13 @@
 use cadence_app::view::FontFamily;
 use cadence_gui::display::{DisplayList, DrawCmd, QuadStyle, Rect, TextAlign};
 use cadence_gui::font::{global_slug_atlas, PRECOMPILED_SYMBOLS};
-use cadence_gui::headless::{distinct_pixel_ratio, save_rgba8_png, HeadlessGpu};
+use cadence_gui::headless::{distinct_pixel_ratio, HeadlessGpu};
 use cadence_gui::metrics::UiMetrics;
 use cadence_gui::theme::{Color, Theme};
 use cadence_gui::widgets::{CardShell, GrMeter, MeterOrientation, Oscilloscope, StereoMeter};
-use std::path::PathBuf;
-
-const DUMP_ENV: &str = "CADENCE_DUMP_GPU_DIR";
-
-fn maybe_save_png(name: &str, width: u32, height: u32, rgba: &[u8]) {
-    if let Ok(dir) = std::env::var(DUMP_ENV) {
-        let path = PathBuf::from(dir).join(name);
-        save_rgba8_png(&path, width, height, rgba)
-            .unwrap_or_else(|e| panic!("saving {name}: {e:#}"));
-    }
-}
+#[path = "gpu/capture.rs"]
+mod capture;
+use capture::maybe_save_png;
 
 fn px_rgb(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 3] {
     let idx = ((y * width + x) * 4) as usize;
@@ -37,7 +29,7 @@ fn rgb_dist(a: [u8; 3], b: [u8; 3]) -> i32 {
 fn headless_metal_slug_interleaved_occlusion_rotation_aa_and_zero_alloc_zoom() {
     let width = 640u32;
     let height = 420u32;
-    let Ok(mut gpu) = HeadlessGpu::new(width, height) else {
+    let Some(mut gpu) = capture::new_gpu(width, height) else {
         return;
     };
     let theme = Theme::cadence_dark();
@@ -260,7 +252,7 @@ fn headless_metal_slug_interleaved_occlusion_rotation_aa_and_zero_alloc_zoom() {
 
 #[test]
 fn headless_metal_slug_on_demand_unicode_and_overlay_bloom() {
-    let Ok(mut gpu) = HeadlessGpu::new(360, 160) else {
+    let Some(mut gpu) = capture::new_gpu(360, 160) else {
         return;
     };
     let theme = Theme::cadence_dark();
@@ -633,7 +625,7 @@ fn headless_metal_slug_renders_both_families_scales_and_themes_cleanly() {
     for (scale, dpi_tag) in [(1.0_f32, "1x"), (2.0_f32, "2x")] {
         let phys_w = (logical_w * scale) as u32;
         let phys_h = (logical_h * scale) as u32;
-        let Ok(mut gpu) = HeadlessGpu::new(phys_w, phys_h) else {
+        let Some(mut gpu) = capture::new_gpu(phys_w, phys_h) else {
             return;
         };
 
@@ -674,7 +666,7 @@ fn headless_metal_slug_renders_both_families_scales_and_themes_cleanly() {
 fn slug_precompiled_symbol_set_has_distinct_families_and_zero_missing_ui_glyphs() {
     let atlas = global_slug_atlas();
     // Verify Intel One Mono and JetBrains Mono render distinct rasterized pixels for the same phrase.
-    let Ok(mut gpu) = HeadlessGpu::new(480, 96) else {
+    let Some(mut gpu) = capture::new_gpu(480, 96) else {
         return;
     };
     let theme = Theme::cadence_dark();

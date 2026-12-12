@@ -215,6 +215,135 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
     assert_eq!(recorded.chord.len(), 1);
 }
 
+fn armed_cc_recording(mut project: Project) -> (App, [(ParamRef, MidiMessage); 2]) {
+    use cadence_core::midi_map::{MidiMapping, MidiSource, MidiValueMode};
+    use cadence_core::mixer::OutParam;
+
+    project
+        .apply_transaction_validated(&[Edit::SetMacroValue {
+            index: 0,
+            value: 0.5,
+        }])
+        .unwrap();
+    let pan = ParamRef::Out {
+        rack: RackRef::Rack(project.racks[0].id),
+        param: OutParam::Pan,
+    };
+    let mut app = App::new_in_memory(project, "recording.json".into()).unwrap();
+    app.config.midi_pickup = false;
+    let controls = [(7, pan), (74, ParamRef::Macro { index: 0 })].map(|(cc, address)| {
+        let target = match address {
+            ParamRef::Macro { index } => MidiTarget::ProjectMacro {
+                slot: usize::from(index),
+            },
+            _ => MidiTarget::Param { address },
+        };
+        app.config.midi_mappings.push(MidiMapping::new(
+            u64::from(cc),
+            MidiSource::Cc { channel: None, cc },
+            MidiValueMode::Absolute,
+            target,
+        ));
+        (
+            address,
+            MidiMessage::Control {
+                channel: 0,
+                controller: cc,
+                value: 95,
+            },
+        )
+    });
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.toggle_midi_record();
+    (app, controls)
+}
+
+#[test]
+fn rejected_cc_recording_preserves_live_rides_take_and_recording_state() {
+    use cadence_core::material::MAX_NODES;
+
+    let mut project = Project::demo();
+    let first = project.max_id() + 1;
+    for i in 0..MAX_NODES - project.nodes.len() {
+        project.nodes.push(Node::named(
+            first + i as Id,
+            format!("Pulse {i}"),
+            NodeBody::Rhythm { steps: vec![true] },
+        ));
+    }
+    let (mut app, controls) = armed_cc_recording(project);
+    let take_events = |app: &App| {
+        app.session
+            .takes
+            .active
+            .as_ref()
+            .unwrap()
+            .events()
+            .iter()
+            .map(|e| (e.at, e.label.clone(), e.change.clone()))
+            .collect::<Vec<_>>()
+    };
+    for (target, message) in controls {
+        assert!(app.project().driver(target).is_none());
+        app.apply(Action::LiveValue {
+            target,
+            value: Some(0.25),
+        })
+        .unwrap();
+        let revision = app.revision();
+        let sequence = app.session.perf.sequence;
+        let events = take_events(&app);
+        let error = app
+            .handle_midi(message)
+            .expect_err("a new automation curve would exceed the project node limit");
+        assert!(error.to_string().contains("workspace bounds"), "{error:#}");
+        assert_eq!(app.session.perf.live_value(target), Some(0.25));
+        assert_eq!(app.session.perf.sequence, sequence);
+        assert_eq!(take_events(&app), events);
+        assert_eq!(app.revision(), revision);
+        assert!(app.doc.peek_step(document::HistoryStep::Undo).is_none());
+        assert_eq!(app.midi_cc_last_recorded(), None);
+        assert_eq!(
+            app.capture.midi.feedback_cache.cc_rec.last_gesture_tick,
+            None
+        );
+    }
+}
+
+#[test]
+fn rerecording_the_same_cc_point_releases_one_ride_without_an_authored_change() {
+    use cadence_core::take::TakeChange;
+
+    let (mut app, controls) = armed_cc_recording(Project::demo());
+    for (target, message) in controls {
+        assert!(app.handle_midi(message).unwrap().changed);
+        assert!(app.project().driver(target).is_some());
+        assert!(app.midi_cc_last_recorded().is_some());
+        let revision = app.revision();
+        app.apply(Action::LiveValue {
+            target,
+            value: Some(0.25),
+        })
+        .unwrap();
+        assert!(app.handle_midi(message).unwrap().changed);
+        assert_eq!(app.session.perf.live_value(target), None);
+        assert!(!app.handle_midi(message).unwrap().changed);
+        assert_eq!(app.revision(), revision);
+        let take = app.session.takes.active.as_ref().unwrap();
+        let release = TakeChange::LiveValue {
+            target,
+            value: None,
+        };
+        let releases = take
+            .events()
+            .iter()
+            .filter(|event| event.change == release)
+            .count();
+        assert_eq!(releases, 1);
+    }
+}
+
 #[test]
 fn midi_cc_rack_out_gain_uses_headroom_taper_live_and_level_scale_when_recording() {
     use cadence_core::dsp::{norm_to_channel_gain, MAX_CHANNEL_GAIN};
@@ -471,7 +600,7 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
     })
     .unwrap();
     app.show_workspace(Workspace::Mixer);
-    app.selected_rack = RackRef::Rack(999_999);
+    app.workspace.select_rack(RackRef::Rack(999_999));
     let targets = app.focused_macro_targets();
     assert!(
         !targets
@@ -493,7 +622,7 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
     })
     .unwrap();
     app.show_workspace(Workspace::Arrange);
-    app.selected_rack = RackRef::Rack(rack_id);
+    app.workspace.select_rack(RackRef::Rack(rack_id));
     let macro_targets = app.focused_macro_targets();
     assert!(
         !macro_targets.iter().any(|(_, a)| matches!(
@@ -697,7 +826,7 @@ fn focused_macro_targets_covers_detail_section_and_mixer_sends() {
     })
     .unwrap();
     app.show_workspace(Workspace::Mixer);
-    app.selected_rack = RackRef::Rack(src_id);
+    app.workspace.select_rack(RackRef::Rack(src_id));
     let mix_targets = app.focused_macro_targets();
     assert!(
         mix_targets.iter().any(|(_, a)| *a

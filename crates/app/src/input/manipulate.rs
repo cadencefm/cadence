@@ -5,7 +5,7 @@ use super::*;
 
 impl App {
     pub(crate) fn focused_effect_for_reorder(&self) -> Option<Id> {
-        match self.detail {
+        match self.detail() {
             Detail::Effect(id) => Some(id),
             Detail::Rack(_) => self
                 .control_descriptors()
@@ -44,13 +44,13 @@ impl App {
         }
         if self.mixer_canvas_focused() {
             self.clamp_mixer_slot();
-            return match self.view_state.mixer_slot {
+            return match self.workspace.view().mixer_slot {
                 MixerSlot::Fader => self.reset_param_default(ParamRef::Out {
-                    rack: self.selected_rack,
+                    rack: self.selected_rack(),
                     param: OutParam::Gain,
                 }),
                 MixerSlot::Pan => self.reset_param_default(ParamRef::Out {
-                    rack: self.selected_rack,
+                    rack: self.selected_rack(),
                     param: OutParam::Pan,
                 }),
                 MixerSlot::Send(idx) => {

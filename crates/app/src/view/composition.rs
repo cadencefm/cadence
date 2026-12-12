@@ -80,6 +80,7 @@ pub struct CompositionEdge {
 
 #[derive(Clone, Debug)]
 pub struct CompositionDeckView {
+    pub viewport: crate::layout::GraphViewport,
     pub columns: Vec<CompositionColumn>,
     pub edges: Vec<CompositionEdge>,
     pub selected_col: usize,
@@ -627,15 +628,8 @@ impl App {
     /// The node under the Composition Graph's cursor.
     pub(crate) fn selected_composition_target(&self) -> Option<CompositionTarget> {
         let columns = self.composition_columns();
-        let col = self
-            .view_state
-            .composition_col
-            .min(columns.len().saturating_sub(1));
-        let rows = columns.get(col)?;
-        if rows.is_empty() {
-            return columns.iter().find_map(|column| column.first().copied());
-        }
-        Some(rows[self.view_state.composition_row.min(rows.len() - 1)])
+        let (col, row) = self.workspace.graph().composition().resolve(&columns);
+        columns.get(col)?.get(row).copied()
     }
 
     /// Where a transform can be added above `node`, or the transform removed: the one
@@ -697,26 +691,26 @@ impl App {
                 .enumerate()
                 .find_map(|(c, col)| col.iter().position(|&t| t == needle).map(|r| (c, r)))
         };
-        let focused_kind = self.workspace.layout.focused().map(|d| d.kind);
+        let focused_kind = self.layout().focused().map(|d| d.kind);
         let primary = match focused_kind {
             Some(crate::layout::DeckKind::Pattern) => self
-                .selected_node
+                .selected_node()
                 .and_then(|id| find_target(CompositionTarget::Node(id))),
             Some(crate::layout::DeckKind::Rack) => self
                 .selected_voice_rack_id()
                 .and_then(|id| find_target(CompositionTarget::Rack(id))),
             Some(crate::layout::DeckKind::Arrange) => self
-                .selected_lane
+                .selected_lane()
                 .and_then(|id| find_target(CompositionTarget::Lane(id))),
             _ => None,
         };
         primary
             .or_else(|| {
-                self.selected_node
+                self.selected_node()
                     .and_then(|id| find_target(CompositionTarget::Node(id)))
             })
             .or_else(|| {
-                self.selected_lane
+                self.selected_lane()
                     .and_then(|id| find_target(CompositionTarget::Lane(id)))
             })
             .or_else(|| {
@@ -725,7 +719,11 @@ impl App {
             })
     }
 
-    pub(super) fn build_composition_view(&self, follow_selection: bool) -> CompositionDeckView {
+    pub(super) fn build_composition_view(
+        &self,
+        follow_selection: bool,
+        page: &crate::layout::GraphPage,
+    ) -> CompositionDeckView {
         let project = self.project();
         let sheets = project.sheets();
         let pointers = project.pointer_counts();
@@ -735,43 +733,10 @@ impl App {
         titles.extend((1..=stages).map(|n| format!("STAGE {n}")));
         titles.extend(["LANES".into(), "RACKS".into()]);
 
-        let (selected_col, selected_row) = if follow_selection {
-            if let Some(cell) = self.resolve_composition_follow_cell(&raw_columns) {
-                cell
-            } else {
-                let mut c = self
-                    .view_state
-                    .composition_col
-                    .min(raw_columns.len().saturating_sub(1));
-                if raw_columns[c].is_empty() {
-                    c = raw_columns
-                        .iter()
-                        .position(|column| !column.is_empty())
-                        .unwrap_or(0);
-                }
-                let r = self
-                    .view_state
-                    .composition_row
-                    .min(raw_columns[c].len().saturating_sub(1));
-                (c, r)
-            }
-        } else {
-            let mut c = self
-                .view_state
-                .composition_col
-                .min(raw_columns.len().saturating_sub(1));
-            if raw_columns[c].is_empty() {
-                c = raw_columns
-                    .iter()
-                    .position(|column| !column.is_empty())
-                    .unwrap_or(0);
-            }
-            let r = self
-                .view_state
-                .composition_row
-                .min(raw_columns[c].len().saturating_sub(1));
-            (c, r)
-        };
+        let (selected_col, selected_row) = follow_selection
+            .then(|| self.resolve_composition_follow_cell(&raw_columns))
+            .flatten()
+            .unwrap_or_else(|| page.resolve(&raw_columns));
         let selected = raw_columns[selected_col].get(selected_row).copied();
 
         let position: HashMap<CompositionTarget, (usize, usize)> = raw_columns
@@ -977,6 +942,7 @@ impl App {
             .collect();
 
         CompositionDeckView {
+            viewport: page.viewport(),
             columns,
             edges,
             selected_col,
@@ -1346,7 +1312,7 @@ mod tests {
             .push(Placement::new(alloc(), bypassed_id, 0, 64));
 
         let app = App::new_in_memory(project, "comp-inline.json".into()).unwrap();
-        let view = app.build_composition_view(false);
+        let view = app.build_composition_view(false, app.workspace.graph().composition());
 
         let titles: Vec<&str> = view.columns.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, vec!["SOURCES", "STAGE 1", "LANES", "RACKS"]);
@@ -1649,7 +1615,7 @@ mod tests {
             .push(SectionInstance::new(alloc(), break_id, 96));
 
         let mut app = App::new_in_memory(project, "comp-sheets.json".into()).unwrap();
-        let view = app.build_composition_view(false);
+        let view = app.build_composition_view(false, app.workspace.graph().composition());
 
         let lead_lane_node = view
             .columns
@@ -1680,7 +1646,7 @@ mod tests {
 
         // Verify live `sounding` highlighting across Song -> Chorus -> Override -> Silence.
         let is_sounding = |app: &App, target: CompositionTarget| -> bool {
-            app.build_composition_view(false)
+            app.build_composition_view(false, app.workspace.graph().composition())
                 .columns
                 .iter()
                 .flat_map(|c| &c.nodes)

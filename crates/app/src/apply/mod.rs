@@ -123,10 +123,13 @@ impl App {
         }
     }
 
-    pub(crate) fn set_monitor_visible(&mut self, visible: bool) -> Outcome {
-        self.set_output_visible(visible);
-        self.status = format!("Output scope {}", if visible { "shown" } else { "hidden" });
-        Outcome::default()
+    pub(crate) fn set_monitor_visible(&mut self, visible: bool) -> Result<Outcome> {
+        self.set_output_visible(visible)?;
+        self.status = format!(
+            "Output monitor {}",
+            if visible { "shown" } else { "hidden" }
+        );
+        Ok(Outcome::default())
     }
 
     pub(crate) fn set_follow_enabled(&mut self, enabled: bool) -> Outcome {
@@ -154,7 +157,7 @@ impl App {
     }
 
     pub(crate) fn cue_selection(&mut self, play: bool) -> Result<Outcome> {
-        self.cue_song(self.arrange_ui.step as usize, play)
+        self.cue_song(self.workspace.arrange().step as usize, play)
     }
 
     fn apply_inner(&mut self, action: Action) -> Result<Outcome> {
@@ -212,7 +215,11 @@ impl App {
             Action::SetNote { node, step, events } => self.apply_set_note(node, step, events),
             Action::SetRhythm { node, step, active } => self.apply_set_rhythm(node, step, active),
             Action::SetValue { node, step, value } => self.apply_set_value(node, step, value),
-            Action::SetValueMode { node, mode } => self.set_value_mode(node, Some(mode)),
+            Action::SetValueMode { node, mode } => {
+                let (edit, label) =
+                    value_editor::plan_value_mode(self.project(), node, Some(mode))?;
+                self.commit(vec![edit], label)
+            }
             Action::VaryNode { base, name } => self.apply_vary_node(base, name),
             Action::DetachNode { node, name } => self.apply_detach_node(node, name),
             Action::SetVariationStep { node, step, events } => {
@@ -560,7 +567,7 @@ impl App {
                 self.pin_deck(pinned)?;
                 Ok(Outcome::default())
             }
-            Action::SetMonitor { visible } => Ok(self.set_monitor_visible(visible)),
+            Action::SetMonitor { visible } => self.set_monitor_visible(visible),
             Action::SetFollow { enabled } => Ok(self.set_follow_enabled(enabled)),
             Action::ToggleFollow => Ok(self.toggle_follow()),
             Action::CueBar { bar } => self.apply_cue_bar(bar),

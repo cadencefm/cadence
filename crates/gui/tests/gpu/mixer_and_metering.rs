@@ -228,9 +228,10 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                 kind: kind.into(),
             });
         }
-        app.set_selected_rack(mid_rack);
-        app.view_state_mut().mixer_page_size = 10;
-        app.view_state_mut().mixer_scroll = 2;
+        app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(mid_rack))
+            .unwrap();
+        app.set_viewport_metrics(1100.0, 660.0);
+        app.scroll_deck(cadence_app::DeckKind::Mixer, 2.0, 0.0);
         let fv_scrolled = app.frame_view(&snap_hot, STATUS);
         let px_scr_dark = render_checked(
             gpu,
@@ -251,7 +252,13 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         // 3. Top-bar DSP CPU pill (nominal & overload) + compact stereo meter + Arrange lane meters
         app.open_deck(DeckKind::Arrange).unwrap();
         app.apply(Action::SetMonitor { visible: false }).unwrap();
-        app.config_mut().show_arrange_lane_meters = true;
+        app.apply_config(cadence_core::config::UserConfig {
+            show_arrange_lane_meters: true,
+            show_output_monitor: app.monitor_visible(),
+            ..app.config().clone()
+        })
+        .unwrap();
+        app.set_config_persist_on_change(false);
         let snap_compact = AudioSnapshot {
             health: AudioHealth {
                 cpu_load: 0.18,
@@ -399,7 +406,11 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
 
         auto_app.open_deck(DeckKind::Mixer).unwrap();
         auto_app.set_zoomed(true);
-        auto_app.set_selected_rack(RackRef::Rack(rack_ids[0]));
+        auto_app
+            .apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+                RackRef::Rack(rack_ids[0]),
+            ))
+            .unwrap();
         let fv_fader = auto_app.frame_view(&auto_snap, STATUS);
         let mv = fv_fader
             .decks
@@ -515,14 +526,14 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         });
         let mut route_app = App::new_in_memory(route_proj, route_path).unwrap();
         route_app
-            .apply_pointer_op(cadence_app::PointerOp::ApplyWorkspacePreset(
+            .apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
                 cadence_app::layout::WorkspacePreset::Mix,
             ))
             .unwrap();
         route_app
-            .apply_pointer_op(cadence_app::PointerOp::SelectMixerRack(RackRef::Rack(
-                ch0_id,
-            )))
+            .apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+                RackRef::Rack(ch0_id),
+            ))
             .unwrap();
         route_app.set_zoomed(true);
         let route_snap = build_snapshot(route_app.project(), 24);

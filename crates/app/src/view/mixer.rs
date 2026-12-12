@@ -296,7 +296,7 @@ impl App {
         let solo_audition = self.is_solo_auditioning();
         let selected_index = all
             .iter()
-            .position(|r| *r == self.selected_rack)
+            .position(|r| *r == self.selected_rack())
             .unwrap_or(0);
         let query_time = self.live_query_time(snapshot);
         let mut live_cache = super::live_params::LiveParamCache::for_snapshot(snapshot);
@@ -490,7 +490,7 @@ impl App {
                     index,
                     name: self.rack_name(rack).to_string(),
                     role,
-                    selected: rack == self.selected_rack,
+                    selected: rack == self.selected_rack(),
                     gain,
                     gain_db: format_db(gain),
                     pan,
@@ -527,9 +527,9 @@ impl App {
             })
             .collect();
 
-        let valid_slots = self.mixer_slots_for(self.selected_rack);
-        let focused_slot = if valid_slots.contains(&self.view_state.mixer_slot) {
-            self.view_state.mixer_slot
+        let valid_slots = self.mixer_slots_for(self.selected_rack());
+        let focused_slot = if valid_slots.contains(&self.workspace.view().mixer_slot) {
+            self.workspace.view().mixer_slot
         } else {
             crate::MixerSlot::Fader
         };
@@ -541,7 +541,7 @@ impl App {
         } else {
             racks.len()
         };
-        let selected_bank_idx = if !self.view_state.mixer_bank_follow_selection
+        let selected_bank_idx = if !self.workspace.view().mixer_bank_follow_selection
             || (has_master && selected_index >= bank_len)
         {
             None
@@ -551,23 +551,24 @@ impl App {
         let bank_scroll = mixer_bank_scroll_window(
             selected_bank_idx,
             bank_len,
-            self.view_state.mixer_page_size.max(1),
-            self.view_state.mixer_scroll,
+            self.workspace.view().mixer_page_size.max(1),
+            self.workspace.view().mixer_scroll,
         );
 
         // Smooth vertical detail scroll (reset whenever switching selected Rack).
-        let prev_detail_scroll = if self.view_state.mixer_detail_rack == Some(self.selected_rack) {
-            self.view_state.mixer_detail_scroll
-        } else {
-            0
-        };
+        let prev_detail_scroll =
+            if self.workspace.view().mixer_detail_rack == Some(self.selected_rack()) {
+                self.workspace.view().mixer_detail_scroll
+            } else {
+                0
+            };
         let detail_scroll = if let Some(sel_rack) = racks.get(selected_index) {
             let has_out = !matches!(sel_rack.role, MixerRole::Master | MixerRole::Return);
             let ins = sel_rack.chain.len();
             let snd = sel_rack.sends.len();
             let out = usize::from(has_out);
             let total_rows = ins + snd + out + sel_rack.ducks.len();
-            let focused_row = if !self.view_state.mixer_detail_follow_selection {
+            let focused_row = if !self.workspace.view().mixer_detail_follow_selection {
                 None
             } else {
                 match focused_slot {
@@ -583,7 +584,7 @@ impl App {
             mixer_detail_scroll_window(
                 focused_row,
                 total_rows,
-                self.view_state.mixer_detail_rows.max(1),
+                self.workspace.view().mixer_detail_rows.max(1),
                 prev_detail_scroll,
             )
         } else {
@@ -611,14 +612,14 @@ impl App {
     pub(crate) fn sync_mixer_scroll(&mut self) {
         let all = self.all_racks();
         if all.is_empty() {
-            self.view_state.mixer_scroll = 0;
-            self.view_state.mixer_detail_scroll = 0;
-            self.view_state.mixer_detail_rack = None;
+            self.workspace.view_mut().mixer_scroll = 0;
+            self.workspace.view_mut().mixer_detail_scroll = 0;
+            self.workspace.view_mut().mixer_detail_rack = None;
             return;
         }
         let selected_index = all
             .iter()
-            .position(|r| *r == self.selected_rack)
+            .position(|r| *r == self.selected_rack())
             .unwrap_or(0);
         let has_master = all.last() == Some(&RackRef::Master);
         let bank_len = if has_master {
@@ -626,23 +627,23 @@ impl App {
         } else {
             all.len()
         };
-        let selected_bank_idx = if !self.view_state.mixer_bank_follow_selection
+        let selected_bank_idx = if !self.workspace.view().mixer_bank_follow_selection
             || (has_master && selected_index >= bank_len)
         {
             None
         } else {
             Some(selected_index)
         };
-        self.view_state.mixer_scroll = mixer_bank_scroll_window(
+        self.workspace.view_mut().mixer_scroll = mixer_bank_scroll_window(
             selected_bank_idx,
             bank_len,
-            self.view_state.mixer_page_size.max(1),
-            self.view_state.mixer_scroll,
+            self.workspace.view().mixer_page_size.max(1),
+            self.workspace.view().mixer_scroll,
         );
-        if self.view_state.mixer_detail_rack != Some(self.selected_rack) {
-            self.view_state.mixer_detail_rack = Some(self.selected_rack);
-            self.view_state.mixer_detail_scroll = 0;
-            self.view_state.mixer_detail_follow_selection = true;
+        if self.workspace.view().mixer_detail_rack != Some(self.selected_rack()) {
+            self.workspace.view_mut().mixer_detail_rack = Some(self.selected_rack());
+            self.workspace.view_mut().mixer_detail_scroll = 0;
+            self.workspace.view_mut().mixer_detail_follow_selection = true;
         }
         let sel_rack = all[selected_index];
         let ducks = self
@@ -664,10 +665,10 @@ impl App {
         };
         let out = usize::from(has_out);
         let total_rows = ins + snd + out + ducks;
-        let focused_row = if !self.view_state.mixer_detail_follow_selection {
+        let focused_row = if !self.workspace.view().mixer_detail_follow_selection {
             None
         } else {
-            match self.view_state.mixer_slot {
+            match self.workspace.view().mixer_slot {
                 crate::MixerSlot::Fader | crate::MixerSlot::Pan => None,
                 crate::MixerSlot::Insert(i) => (i < ins).then_some(i),
                 crate::MixerSlot::Send(i) => (i < snd).then_some(ins + i),
@@ -675,11 +676,11 @@ impl App {
                 crate::MixerSlot::Duck(i) => (i < ducks).then_some(ins + snd + out + i),
             }
         };
-        self.view_state.mixer_detail_scroll = mixer_detail_scroll_window(
+        self.workspace.view_mut().mixer_detail_scroll = mixer_detail_scroll_window(
             focused_row,
             total_rows,
-            self.view_state.mixer_detail_rows.max(1),
-            self.view_state.mixer_detail_scroll,
+            self.workspace.view().mixer_detail_rows.max(1),
+            self.workspace.view().mixer_detail_scroll,
         );
     }
 }
@@ -908,8 +909,8 @@ mod tests {
 
         let mut app = App::new_in_memory(project, "scroll.json".into()).unwrap();
         app.open_deck(crate::layout::DeckKind::Mixer).unwrap();
-        app.view_state.mixer_page_size = 5;
-        app.view_state.mixer_detail_rows = 3;
+        app.workspace.view_mut().mixer_page_size = 5;
+        app.workspace.view_mut().mixer_detail_rows = 3;
         app.set_selected_rack(RackRef::Rack(r0_id));
 
         let snap = AudioSnapshot::default();
@@ -926,36 +927,42 @@ mod tests {
 
         // Visual top-to-bottom slot focus (`FX0 -> FX1 -> FX2 -> FX3 -> OUT -> Fader -> Pan`)
         // scrolls `detail_scroll` smoothly across the 3-row chip bay and resets on Rack switch.
-        assert_eq!(app.view_state.mixer_slot, crate::MixerSlot::Fader);
+        assert_eq!(app.workspace.view().mixer_slot, crate::MixerSlot::Fader);
         assert_eq!(get_mixer(&app).detail_scroll, 0);
-        app.apply_pointer_op(crate::PointerOp::SelectMixerSlot(crate::MixerSlot::Pan))
-            .unwrap();
-        assert_eq!(app.view_state.mixer_slot, crate::MixerSlot::Pan);
+        app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerSlot(
+            crate::MixerSlot::Pan,
+        ))
+        .unwrap();
+        assert_eq!(app.workspace.view().mixer_slot, crate::MixerSlot::Pan);
 
         // Select Output (row 4 in chip bay), scrolling the 3-row chip window to offset 2.
-        app.apply_pointer_op(crate::PointerOp::SelectMixerSlot(crate::MixerSlot::Output))
-            .unwrap();
-        assert_eq!(app.view_state.mixer_slot, crate::MixerSlot::Output);
+        app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerSlot(
+            crate::MixerSlot::Output,
+        ))
+        .unwrap();
+        assert_eq!(app.workspace.view().mixer_slot, crate::MixerSlot::Output);
         assert_eq!(get_mixer(&app).detail_scroll, 2);
 
         // Select FX0 (row 0) -> chip window scrolls smoothly back to 0.
-        app.apply_pointer_op(crate::PointerOp::SelectMixerSlot(crate::MixerSlot::Insert(
-            0,
-        )))
+        app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerSlot(
+            crate::MixerSlot::Insert(0),
+        ))
         .unwrap();
-        assert_eq!(app.view_state.mixer_slot, crate::MixerSlot::Insert(0));
+        assert_eq!(app.workspace.view().mixer_slot, crate::MixerSlot::Insert(0));
         assert_eq!(get_mixer(&app).detail_scroll, 0);
-        app.apply_pointer_op(crate::PointerOp::SelectMixerSlot(crate::MixerSlot::Insert(
-            2,
-        )))
+        app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerSlot(
+            crate::MixerSlot::Insert(2),
+        ))
         .unwrap();
         assert_eq!(get_mixer(&app).detail_scroll, 0);
-        app.apply_pointer_op(crate::PointerOp::SelectMixerSlot(crate::MixerSlot::Output))
-            .unwrap();
+        app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerSlot(
+            crate::MixerSlot::Output,
+        ))
+        .unwrap();
         assert_eq!(get_mixer(&app).detail_scroll, 2);
 
         // Select Master directly: bank_scroll stays 0 while Master is selected, detail_scroll resets!
-        app.apply_pointer_op(crate::PointerOp::SelectMixerRack(RackRef::Master))
+        app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerRack(RackRef::Master))
             .unwrap();
         let m_master = get_mixer(&app);
         assert_eq!(
@@ -969,15 +976,17 @@ mod tests {
         let m_before_end = get_mixer(&app);
         let first_ref = m_before_end.racks[0].rack;
         let last_non_master_ref = m_before_end.racks[m_before_end.racks.len() - 2].rack;
-        app.apply_pointer_op(crate::PointerOp::SelectMixerRack(last_non_master_ref))
-            .unwrap();
+        app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerRack(
+            last_non_master_ref,
+        ))
+        .unwrap();
         let m_end = get_mixer(&app);
         let bank_len = m_end.racks.len() - 1;
         assert_eq!(m_end.selected_index, bank_len - 1);
         assert_eq!(m_end.bank_scroll, bank_len - 5);
 
         // Select first strip -> bank_scroll returns cleanly to 0.
-        app.apply_pointer_op(crate::PointerOp::SelectMixerRack(first_ref))
+        app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerRack(first_ref))
             .unwrap();
         let m_start = get_mixer(&app);
         assert_eq!(m_start.selected_index, 0);

@@ -130,7 +130,7 @@ impl<T> FilterPicker<T> {
     }
 
     pub(crate) fn clamp_cursor(&mut self, visible_len: usize) {
-        self.select_row(self.cursor, visible_len);
+        self.cursor = self.cursor.min(visible_len.saturating_sub(1));
         self.scroll_offset = None;
     }
 
@@ -144,8 +144,15 @@ impl<T> FilterPicker<T> {
         );
     }
 
-    pub(crate) fn select_row(&mut self, row: usize, visible_len: usize) {
-        self.cursor = row.min(visible_len.saturating_sub(1));
+    /// A pointer identifies a particular visible row. If the list shrank since
+    /// paint, reject that hit instead of activating the new last row.
+    #[must_use]
+    pub(crate) fn select_row(&mut self, row: usize, visible_len: usize) -> bool {
+        if row >= visible_len {
+            return false;
+        }
+        self.cursor = row;
+        true
     }
 
     pub(crate) fn visible_count(&self, matches: impl Fn(&T, &str) -> bool) -> usize {

@@ -353,17 +353,17 @@ impl App {
             let mut line2 = String::new();
             if self.macros_focused() {
                 let max = cadence_core::macros::MAX_PROJECT_MACROS - 1;
-                self.view_state.macro_cursor = if down {
-                    (self.view_state.macro_cursor + steps).min(max)
+                self.workspace.view_mut().macro_cursor = if down {
+                    (self.workspace.view().macro_cursor + steps).min(max)
                 } else {
-                    self.view_state.macro_cursor.saturating_sub(steps)
+                    self.workspace.view().macro_cursor.saturating_sub(steps)
                 };
-                let slot = self.view_state.macro_cursor as u8;
+                let slot = self.workspace.view().macro_cursor as u8;
                 let (name, val) = self.doc.project().macro_control(slot).map_or_else(
                     || (cadence_core::macros::MacroControl::default_name(slot), 0.0),
                     |m| (m.name.clone(), m.value),
                 );
-                line1 = format!("M{} {name}", self.view_state.macro_cursor + 1);
+                line1 = format!("M{} {name}", self.workspace.view().macro_cursor + 1);
                 line2 = format!("{:.0}%", val * 100.0);
             } else if self.devices_focused() && self.capture.devices.tab == DevicesTab::Audio {
                 let total = AudioDeckRow::ALL.len();
@@ -444,8 +444,7 @@ impl App {
                     -(steps as isize)
                 });
                 line1 = self.deck_label(
-                    self.workspace
-                        .layout
+                    self.layout()
                         .focused()
                         .unwrap_or(&layout::Deck::song(layout::DeckKind::Arrange)),
                 );

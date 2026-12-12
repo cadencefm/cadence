@@ -82,7 +82,7 @@ impl App {
         let mut groups: Vec<ArrangeVisibleGroup> = Vec::with_capacity(project.lanes.len());
         for (index, lane) in project.lanes.iter().enumerate() {
             let rack_id = lane.rack;
-            let folded = self.arrange_ui.folded_racks.contains(&rack_id)
+            let folded = self.workspace.arrange().folded_racks.contains(&rack_id)
                 && self.shared_rack_lanes(rack_id).len() >= 2;
             if folded {
                 if let Some(existing) = groups.iter_mut().find(|g| g.folded_rack == Some(rack_id)) {
@@ -114,7 +114,7 @@ impl App {
 
     /// Toggle folding for the cursor lane's shared Voice Rack when `>= 2` lanes share it.
     pub fn toggle_fold_shared_lanes(&mut self) -> Result<Outcome> {
-        let Some(lane_id) = self.selected_lane else {
+        let Some(lane_id) = self.selected_lane() else {
             self.status = "Create a lane first".into();
             return Ok(Outcome::default());
         };
@@ -127,17 +127,17 @@ impl App {
             .rack(rack_id)
             .map_or("Rack", |r| r.name.as_str())
             .to_string();
-        if self.arrange_ui.folded_racks.contains(&rack_id) {
-            self.arrange_ui.folded_racks.remove(&rack_id);
+        if self.workspace.arrange().folded_racks.contains(&rack_id) {
+            self.workspace.arrange_mut().folded_racks.remove(&rack_id);
             let count = self.shared_rack_lanes(rack_id).len();
             self.status = format!("Unfolded {rack_name} ({count} lanes)");
             return Ok(Outcome::default());
         }
         let shared = self.shared_rack_lanes(rack_id);
         if shared.len() >= 2 {
-            self.arrange_ui.folded_racks.insert(rack_id);
+            self.workspace.arrange_mut().folded_racks.insert(rack_id);
             if let Some(&first_lane) = shared.first() {
-                self.selected_lane = Some(first_lane);
+                self.workspace.select_lane(Some(first_lane));
                 self.select_at_cursor();
             }
             self.status = format!(
@@ -156,11 +156,11 @@ impl App {
     /// Silence (or toggle off silence on) the selected Arrange lane over the highlighted block,
     /// covering section, or current bar.
     pub(crate) fn silence_lane_at_cursor(&mut self) -> Result<Outcome> {
-        let Some(lane) = self.selected_lane else {
+        let Some(lane) = self.selected_lane() else {
             self.status = "Create a lane first".into();
             return Ok(Outcome::default());
         };
-        let step = self.arrange_ui.step;
+        let step = self.workspace.arrange().step;
         let project = self.doc.project();
         let sheets = project.sheets();
         let (start_step, length_steps) = if let Some(played) = sheets.at(lane, u64::from(step)) {
@@ -210,25 +210,30 @@ impl App {
             }
         }
         if self.arrange_canvas_focused() {
-            if let Some(id) = self.selected_placement {
+            if let Some(id) = self.selected_placement() {
                 if self.placement(id).is_some() {
                     return Some(ChainSite::Placement(id));
                 }
             }
         }
         if self.bank_focused() && !self.bank_target_is_material() {
-            if let Some(lane) = self.doc.project().lanes.get(self.view_state.bank_lane_idx) {
-                if self.view_state.bank_launch_idx < lane.launch.len() {
+            if let Some(lane) = self
+                .doc
+                .project()
+                .lanes
+                .get(self.workspace.view().bank_lane_idx)
+            {
+                if self.workspace.view().bank_launch_idx < lane.launch.len() {
                     return Some(ChainSite::Launch {
                         lane: lane.id,
-                        slot: self.view_state.bank_launch_idx,
+                        slot: self.workspace.view().bank_launch_idx,
                     });
                 }
             }
         }
-        if let Some(node_id) = self.selected_node {
+        if let Some(node_id) = self.selected_node() {
             if let Some(pid) = self
-                .selected_placement
+                .selected_placement()
                 .filter(|&pid| self.placement(pid).is_some_and(|(_, p)| p.node == node_id))
             {
                 return Some(ChainSite::Placement(pid));
@@ -248,13 +253,13 @@ impl App {
         }
         if self.arrange_canvas_focused()
             && self
-                .selected_placement
+                .selected_placement()
                 .and_then(|id| self.block(id))
                 .is_some_and(|b| b.is_silence())
         {
             bail!("Cannot wrap a silence block with a transform");
         }
-        if let Some(node_id) = self.selected_node {
+        if let Some(node_id) = self.selected_node() {
             return self.begin_authoring(Draft::derive(Some(node_id)));
         }
         bail!("Select a placement, launch slot, or node to wrap")
@@ -267,18 +272,18 @@ impl App {
                 .doc
                 .project()
                 .lanes
-                .get(self.view_state.bank_lane_idx)
-                .and_then(|l| l.launch.get(self.view_state.bank_launch_idx))
+                .get(self.workspace.view().bank_lane_idx)
+                .and_then(|l| l.launch.get(self.workspace.view().bank_launch_idx))
                 .map(|entry| entry.node)
             {
                 return Some(node_id);
             }
         }
-        self.selected_node
+        self.selected_node()
     }
 
     pub fn evaluated_arrange_canvas(&self) -> bool {
-        self.arrange_canvas_focused() && self.arrange_ui.view != ArrangeView::Placements
+        self.arrange_canvas_focused() && self.workspace.arrange().view != ArrangeView::Placements
     }
     pub fn is_arrangement_inspection(&self) -> bool {
         matches!(
@@ -287,13 +292,15 @@ impl App {
         )
     }
     pub fn arrange_page_steps(&self) -> usize {
-        if let Some(steps) = self.arrange_ui.page_steps {
+        if let Some(steps) = self.workspace.score_state().page_steps {
             return steps.clamp(1, arrangement_view::MAX_VISIBLE_STEPS);
         }
         let project = self.doc.project();
         let visible_bars = self.arrange_visible_bars();
         let bar_map = project.bar_map();
-        let cur_bar = bar_map.bar_at_step(u64::from(self.arrange_ui.step)).bar;
+        let cur_bar = bar_map
+            .bar_at_step(u64::from(self.workspace.arrange().step))
+            .bar;
         let start_bar = cur_bar.min(project.bars.get().saturating_sub(visible_bars));
         let end_bar = (start_bar + visible_bars).min(project.bars.get());
         let span = bar_map
@@ -302,7 +309,8 @@ impl App {
         span.clamp(1, arrangement_view::MAX_VISIBLE_STEPS)
     }
     pub fn set_arrange_page_size(&mut self, steps: usize) {
-        self.arrange_ui.page_steps = Some(steps.clamp(1, arrangement_view::MAX_VISIBLE_STEPS));
+        self.workspace.score_state_mut().page_steps =
+            Some(steps.clamp(1, arrangement_view::MAX_VISIBLE_STEPS));
     }
     pub fn arrangement_projection(
         &self,
@@ -323,8 +331,8 @@ impl App {
     }
     /// Resolve against the current compiled revision, never a cached note payload.
     pub fn selected_arrangement_event(&self) -> Option<ArrangementNote> {
-        let lane = self.selected_lane?;
-        if let Some(note) = self.arrange_ui.event.and_then(|key| {
+        let lane = self.selected_lane()?;
+        if let Some(note) = self.workspace.arrange().event.and_then(|key| {
             arrangement_view::event_by_key(
                 self.doc.project(),
                 self.doc.compiled(),
@@ -343,18 +351,18 @@ impl App {
             self.doc.compiled(),
             self.doc.flags(),
             lane,
-            self.arrange_ui.step,
+            self.workspace.arrange().step,
             None,
         )
         .ok()
         .flatten()
     }
     pub(super) fn normalize_arrangement_event(&mut self) {
-        if self.arrange_ui.pitch_lane != self.selected_lane {
-            self.arrange_ui.pitch_lane = self.selected_lane;
-            self.arrange_ui.pitch_anchor = None;
+        if self.workspace.arrange().pitch_lane != self.selected_lane() {
+            self.workspace.arrange_mut().pitch_lane = self.selected_lane();
+            self.workspace.arrange_mut().pitch_anchor = None;
         }
-        if self.arrange_ui.event.is_some_and(|key| {
+        if self.workspace.arrange().event.is_some_and(|key| {
             arrangement_view::event_by_key(
                 self.doc.project(),
                 self.doc.compiled(),
@@ -363,17 +371,17 @@ impl App {
             )
             .ok()
             .flatten()
-            .is_none_or(|note| Some(note.lane) != self.selected_lane)
+            .is_none_or(|note| Some(note.lane) != self.selected_lane())
         }) {
-            self.arrange_ui.event = None;
-            self.arrange_ui.source_cursor = 0;
+            self.workspace.arrange_mut().event = None;
+            self.workspace.arrange_mut().source_cursor = 0;
         }
         if let Some(note) = self.selected_arrangement_event() {
-            self.arrange_ui.pitch_anchor = Some(note.midi);
+            self.workspace.arrange_mut().pitch_anchor = Some(note.midi);
         }
     }
     pub(super) fn set_arrange_view(&mut self, view: ArrangeView) -> Result<Outcome> {
-        let selected = self.arrange_ui.event;
+        let selected = self.workspace.arrange().event;
         self.show_workspace(Workspace::Arrange);
         if matches!(
             self.overlays.top(),
@@ -382,8 +390,8 @@ impl App {
             self.close_radial();
         }
         self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
-        self.arrange_ui.view = view;
-        self.arrange_ui.event = selected;
+        self.workspace.arrange_mut().view = view;
+        self.workspace.arrange_mut().event = selected;
         self.normalize_arrangement_event();
         self.status = format!("Arrange · {} · V chooses view", view.label());
         Ok(Outcome::default())
@@ -398,12 +406,12 @@ impl App {
         .context("Scheduled event no longer exists")?;
         self.suspend_follow();
         self.show_workspace(Workspace::Arrange);
-        if self.arrange_ui.view == ArrangeView::Placements {
-            self.arrange_ui.view = ArrangeView::Overview;
+        if self.workspace.arrange().view == ArrangeView::Placements {
+            self.workspace.arrange_mut().view = ArrangeView::Overview;
         }
-        self.arrange_ui.step = key.song_step;
+        self.workspace.arrange_mut().step = key.song_step;
         self.set_arrangement_event_context(&note);
-        self.arrange_ui.source_cursor = 0;
+        self.workspace.arrange_mut().source_cursor = 0;
         let bar_map = self.doc.project().bar_map();
         let span = bar_map.bar_at_step(u64::from(key.song_step));
         self.status = format!(
@@ -416,26 +424,21 @@ impl App {
     }
     /// An incoming gate may belong to a different placement than the cursor.
     fn set_arrangement_event_context(&mut self, note: &ArrangementNote) {
-        self.arrange_ui.event = Some(note.key);
-        self.arrange_ui.pitch_anchor = Some(note.midi);
-        self.arrange_ui.pitch_lane = Some(note.lane);
-        self.selected_lane = Some(note.lane);
-        self.selected_placement = Some(note.key.placement);
-        self.selected_node = Some(note.node);
-        self.set_selected_rack(RackRef::Rack(note.rack));
+        self.workspace.select_event(note);
+        self.sync_mixer_scroll();
         self.follow_deck();
     }
     pub(super) fn open_arrangement_inspection(&mut self) -> Result<Outcome> {
         let note = self
             .selected_arrangement_event()
             .context("No scheduled note at this song position")?;
-        self.arrange_ui.event = Some(note.key);
-        self.arrange_ui.source_cursor = 0;
+        self.workspace.arrange_mut().event = Some(note.key);
+        self.workspace.arrange_mut().source_cursor = 0;
         self.open_sheet_overlay(crate::state::ActiveOverlay::ArrangementInspect);
         Ok(self.release_held())
     }
     pub(super) fn inspect_arrangement_key(&self, key: EventKey) -> Result<ArrangementInspection> {
-        let mut cached = self.arrange_ui.inspection_cache.borrow_mut();
+        let mut cached = self.workspace.arrange().inspection_cache.borrow_mut();
         if let Some(entry) = cached.as_ref().filter(|entry| {
             entry.revision == self.doc.revision()
                 && entry.key == key
@@ -463,7 +466,8 @@ impl App {
             return None;
         }
         let inspection = self
-            .arrange_ui
+            .workspace
+            .arrange()
             .event
             .context("Selected event is no longer present in this revision")
             .and_then(|key| self.inspect_arrangement_key(key));
@@ -625,10 +629,11 @@ impl App {
             event: Some(inspection.note),
             event_note_name,
             selected: self
-                .arrange_ui
+                .workspace
+                .arrange()
                 .source_cursor
                 .min(sources.len().saturating_sub(1)),
-            scroll_offset: self.arrange_ui.inspect_scroll_offset,
+            scroll_offset: self.workspace.arrange().inspect_scroll_offset,
             sources,
             summary,
             error: None,
@@ -654,14 +659,16 @@ impl App {
                 let count = self
                     .arrangement_inspection()
                     .map_or(0, |view| view.sources.len());
-                self.arrange_ui.source_cursor = self
-                    .arrange_ui
+                self.workspace.arrange_mut().source_cursor = self
+                    .workspace
+                    .arrange()
                     .source_cursor
                     .saturating_add(1)
                     .min(count.saturating_sub(1));
             }
             KeyCode::Up => {
-                self.arrange_ui.source_cursor = self.arrange_ui.source_cursor.saturating_sub(1)
+                self.workspace.arrange_mut().source_cursor =
+                    self.workspace.arrange().source_cursor.saturating_sub(1)
             }
             KeyCode::Enter | KeyCode::Char('s') => return self.follow_arrangement_source(),
             KeyCode::Char('o') => return self.follow_arrangement_local(),
@@ -673,7 +680,8 @@ impl App {
     }
     fn inspected_arrangement_event(&self) -> Result<ArrangementNote> {
         let key = self
-            .arrange_ui
+            .workspace
+            .arrange()
             .event
             .context("Selected event is no longer present")?;
         arrangement_view::event_by_key(
@@ -698,11 +706,11 @@ impl App {
         self.suspend_follow();
         self.close_modal();
         self.set_arrangement_event_context(&note);
-        self.selected_node = Some(source.node);
+        self.workspace.select_node(Some(source.node));
         self.show_workspace(Workspace::Pattern);
         self.workspace.set_pattern_scope(EditScope::Definition);
         self.workspace.pattern_state_mut().cursor = source.step;
-        self.query.clear();
+        self.input.clear_material_query();
         self.status = format!(
             "{} · source offset {} / step {} · Esc returns to event",
             source.name,
@@ -804,17 +812,14 @@ impl App {
             format!("Created and placed '{name}' on '{lane_name}'"),
         )?;
         if let Some(pat_tile) = self.find_follow_tile(layout::DeckKind::Pattern) {
-            if self.workspace.layout.set_focus(pat_tile) {
-                self.sync_selection_from_focused_tile();
-            }
+            self.focus_tile(pat_tile);
         } else {
             self.show_workspace(Workspace::Pattern);
         }
-        self.selected_lane = Some(lane_id);
-        self.selected_placement = Some(placement_id);
-        self.selected_node = Some(node_id);
+        self.workspace
+            .focus_block(lane_id, placement_id, Some(node_id));
         self.workspace.sync_unpinned_focused_pattern_target(node_id);
-        self.arrange_ui.step = start_step;
+        self.workspace.arrange_mut().step = start_step;
         self.workspace.set_pattern_scope(EditScope::Definition);
         self.workspace.pattern_state_mut().cursor = 0;
         // Align the transport playhead to the snapped start of the newly created clip
@@ -862,10 +867,9 @@ impl App {
             }],
             format!("Placed '{node_name}' on '{lane_name}'"),
         )?;
-        self.selected_lane = Some(lane_id);
-        self.selected_placement = Some(placement_id);
-        self.selected_node = Some(node_id);
-        self.arrange_ui.step = start_step;
+        self.workspace
+            .focus_block(lane_id, placement_id, Some(node_id));
+        self.workspace.arrange_mut().step = start_step;
         self.sync_view();
         self.status = format!("Placed '{node_name}' on '{lane_name}' · Cmd/Ctrl+Z undoes");
         Ok(out)
@@ -917,13 +921,11 @@ impl App {
             ],
             format!("Added lane '{lane_name}'"),
         )?;
-        self.selected_lane = Some(lane_id);
+        self.workspace.select_lane(Some(lane_id));
         self.set_selected_rack(RackRef::Rack(rack_id));
-        self.selected_placement = None;
+        self.workspace.select_placement(None);
         if had_no_voice_racks {
-            self.workspace
-                .layout
-                .promote_bank_placeholder_to_rack(RackRef::Rack(rack_id));
+            self.workspace.promote_created_rack(RackRef::Rack(rack_id));
         }
         self.sync_view();
         self.status = format!("Added '{lane_name}' · Double-click lane to create a pattern");
@@ -931,24 +933,18 @@ impl App {
     }
 
     fn find_follow_tile(&self, kind: layout::DeckKind) -> Option<layout::TileId> {
-        self.workspace
-            .layout
+        self.layout()
             .visible()
             .into_iter()
             .find(|&id| {
-                self.workspace
-                    .layout
-                    .deck(id)
-                    .is_some_and(|d| d.kind == kind)
-                    && !self.workspace.layout.is_pinned(id)
+                self.layout().deck(id).is_some_and(|d| d.kind == kind)
+                    && !self.layout().is_pinned(id)
             })
             .or_else(|| {
-                self.workspace.layout.visible().into_iter().find(|&id| {
-                    self.workspace
-                        .layout
-                        .deck(id)
-                        .is_some_and(|d| d.kind == kind)
-                })
+                self.layout()
+                    .visible()
+                    .into_iter()
+                    .find(|&id| self.layout().deck(id).is_some_and(|d| d.kind == kind))
             })
     }
 }

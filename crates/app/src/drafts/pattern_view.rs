@@ -2,12 +2,12 @@
 use super::form::{
     DraftCandidate, DraftField, DraftFieldView, DraftView, INLINE_SIDE_PLACEHOLDER_ID,
 };
-use super::pattern::{Draft, NewKind, Operation};
+use super::pattern::Draft;
 use crate::ChainSite;
 use anyhow::{ensure, Context, Result};
 use cadence_core::material::{Id, Node, NodeBody, NodeType, NodeValue, Project, MAX_NODES};
 use cadence_core::music::note_name;
-use cadence_core::params::{resolve_control_for_rack, ControlResolveError, ValueMode};
+use cadence_core::params::{resolve_control_for_rack, ControlResolveError};
 use std::collections::{HashSet, VecDeque};
 
 impl Draft {
@@ -24,23 +24,22 @@ impl Draft {
         let candidates = if self.field.is_reference() {
             self.references(project, self.field)
         } else {
-            self.choices()
+            self.field
+                .material_options()
                 .iter()
-                .map(|&(key, label, detail)| DraftCandidate {
+                .map(|option| DraftCandidate {
                     id: None,
-                    key: Some(key),
-                    label: label.into(),
-                    detail: detail.into(),
+                    key: Some(option.key),
+                    label: option.label.into(),
+                    detail: option.detail.into(),
                 })
                 .collect()
         };
         let selected = if self.field.is_reference() {
             let current = self.reference(self.field);
             candidates.iter().position(|c| c.id == current)
-        } else if self.field.is_choice() {
-            Some(self.choice_index())
         } else {
-            None
+            self.selected_option(self.field).map(|(index, _)| index)
         };
         let (mut summary, mut preview) =
             match self
@@ -202,81 +201,21 @@ impl Draft {
     }
 
     fn field_value(&self, project: &Project, field: DraftField) -> String {
+        if let Some((_, selected)) = self.selected_option(field) {
+            return selected.label.into();
+        }
+        if let Some(text) = self.text_for_field(field) {
+            if field == DraftField::Name && text.trim().is_empty() {
+                if self.names_itself() {
+                    return "automatic".into();
+                }
+                if self.allows_unnamed(project) {
+                    return "inline (unnamed)".into();
+                }
+            }
+            return text.into();
+        }
         match field {
-            DraftField::Kind => match self.generator.kind {
-                NewKind::Notes => "Notes",
-                NewKind::Rhythm => "Rhythm",
-                NewKind::Degrees => "Degrees / Hold",
-                NewKind::Values => "Normalized values",
-                NewKind::Seed => "Seeded normalized values",
-                NewKind::SeedDegrees => "Seeded degree values",
-                NewKind::Euclidean => "Euclidean rhythm",
-            }
-            .into(),
-            DraftField::Operation => match self.transform.operation {
-                Operation::Follow => "Follow",
-                Operation::Mask => "Mask",
-                Operation::Transpose => "Transpose",
-                Operation::Velocity => "Velocity",
-                Operation::Shape => "Shape",
-                Operation::Control => "Control",
-                Operation::From => "Notes from values",
-                Operation::TimeScale => "Time scale",
-                Operation::Swing => "Swing",
-                Operation::Ratchet => "Ratchet",
-                Operation::Shift => "Shift",
-                Operation::Reverse => "Reverse",
-                Operation::Chance => "Chance",
-                Operation::Every => "Every",
-                Operation::Arp => "Arp",
-                Operation::RangeFold => "Range fold",
-                Operation::Concat => "Concat",
-                Operation::Stack => "Stack",
-                Operation::Variation => "Variation",
-            }
-            .into(),
-            DraftField::Interpolation => if self.generator.interpolation == ValueMode::Hold {
-                "Hold"
-            } else {
-                "Ramp"
-            }
-            .into(),
-            DraftField::ValueUnit => if self.generator.kind == NewKind::SeedDegrees {
-                "Degrees"
-            } else {
-                "Normalized"
-            }
-            .into(),
-            DraftField::ArpMode => self.transform.arp_mode.label().into(),
-            DraftField::Name if self.name.trim().is_empty() && self.names_itself() => {
-                "automatic".into()
-            }
-            DraftField::Name if self.name.trim().is_empty() && self.allows_unnamed(project) => {
-                "inline (unnamed)".into()
-            }
-            DraftField::Name => self.name.clone(),
-            DraftField::Period => self.generator.period.clone(),
-            DraftField::Pulses => self.generator.pulses.clone(),
-            DraftField::Rotation => self.generator.rotation.clone(),
-            DraftField::Seed => self.generator.seed.clone(),
-            DraftField::Minimum => self.generator.minimum.clone(),
-            DraftField::Maximum => self.generator.maximum.clone(),
-            DraftField::Semitones => self.transform.semitones.clone(),
-            DraftField::VelocityScale => self.transform.velocity_scale.clone(),
-            DraftField::ControlTarget => self.transform.control_target.clone(),
-            DraftField::DegreeOffset => self.transform.degree_offset.clone(),
-            DraftField::Velocity => self.transform.velocity.clone(),
-            DraftField::Gate => self.transform.gate.clone(),
-            DraftField::TimeNum => self.transform.time_num.clone(),
-            DraftField::TimeDen => self.transform.time_den.clone(),
-            DraftField::SwingAmount => self.transform.swing_amount.clone(),
-            DraftField::RatchetCount => self.transform.ratchet_count.clone(),
-            DraftField::ShiftSteps => self.transform.shift_steps.clone(),
-            DraftField::Probability => self.transform.probability.clone(),
-            DraftField::EveryInterval => self.transform.every_interval.clone(),
-            DraftField::ArpRate => self.transform.arp_rate.clone(),
-            DraftField::LowMidi => self.transform.low_midi.clone(),
-            DraftField::HighMidi => self.transform.high_midi.clone(),
             DraftField::GateSource => self.links.gate_source.map_or_else(
                 || "None (keep source)".into(),
                 |id| {
@@ -408,13 +347,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_material_option_round_trips_from_row_and_shortcut_to_the_selected_payload() {
+        use crate::keys::{KeyCode, KeyEvent, KeyModifiers};
+        let project = Project::demo();
+        for field in DraftField::ALL {
+            let options = field.material_options();
+            if options.is_empty() {
+                continue;
+            }
+            let mut draft = Draft::new_node();
+            draft.field = field;
+            for (index, option) in options.iter().enumerate() {
+                assert!(draft.select_candidate_row(&project, index));
+                let projection = draft.view(&project);
+                assert_eq!(
+                    projection.selected,
+                    Some(index),
+                    "{field:?}: {}",
+                    option.label
+                );
+                assert_eq!(
+                    projection.candidates[index].label,
+                    draft.field_value(&project, field)
+                );
+                assert!(option.value.selected_in(&draft));
+                let mut shortcut = Draft::new_node();
+                shortcut.field = field;
+                shortcut.handle_key(
+                    &project,
+                    KeyEvent::new(KeyCode::Char(option.key), KeyModifiers::NONE),
+                );
+                assert!(
+                    option.value.selected_in(&shortcut),
+                    "{field:?}: {}",
+                    option.label
+                );
+            }
+            let before = draft.clone();
+            assert!(!draft.select_candidate_row(&project, options.len()));
+            assert_eq!(draft, before);
+        }
+    }
+
+    #[test]
     fn node_draft_choice_shortcuts_never_collide_with_navigation_or_each_other() {
         // Reserved choice navigation keys matched before shortcut lookup in `Draft::handle_key`.
         const RESERVED: [char; 3] = ['j', 'k', '/'];
         let mut total_shortcuts = 0usize;
         for field in DraftField::ALL {
             let mut seen = HashSet::new();
-            for &(key, label, _) in Draft::choices_for_field(field) {
+            for option in field.material_options() {
+                let key = option.key;
+                let label = option.label;
                 let lower = key.to_ascii_lowercase();
                 assert_eq!(
                     key, lower,

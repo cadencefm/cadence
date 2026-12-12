@@ -1,6 +1,6 @@
 use crate::common::{demo_app, empty_app, hermetic_app_with_roots, write_synthetic_wav};
 use cadence_app::workflow::SoundChoice;
-use cadence_app::{authoring::DraftField, pointer::PointerOp, Action, App, PlacedSound};
+use cadence_app::{authoring::DraftField, Action, App, PlacedSound};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::{
     material::{ContextMode, NodeBody, PhaseMode, Project, VoiceSlots},
@@ -82,13 +82,13 @@ fn separate_modal_workflows_reuse_material_and_build_an_explicit_placement() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    a.apply_pointer_op(PointerOp::SelectPatternStep { step: 24 })
+    a.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 24 })
         .unwrap();
     a.press_keys(["Enter", "-", "2", "Enter"]).unwrap();
-    a.apply_pointer_op(PointerOp::SelectPatternStep { step: 32 })
+    a.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 32 })
         .unwrap();
     a.press_keys(["Enter", "2", "Enter"]).unwrap();
-    a.apply_pointer_op(PointerOp::SelectPatternStep { step: 56 })
+    a.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 56 })
         .unwrap();
     a.press_keys([
         cadence_app::KeyStep::stroke("Enter"),
@@ -593,11 +593,13 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
     a.set_preset_catalog(cadence_formats::presets::discover_from_roots(&[
         crate::common::repo_root().join("presets"),
     ]));
-    *a.config_mut() = UserConfig {
+    a.apply_config(UserConfig {
         default_bpm: 127.0,
         default_root_midi: 62, // D4
         ..UserConfig::default()
-    };
+    })
+    .unwrap();
+    a.set_config_persist_on_change(false);
     a.open_file_hub(FileHubTab::Quick);
     assert!(matches!(
         a.frame_view(&AudioSnapshot::default(), "silent").overlay,
@@ -732,7 +734,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
     // 4. Picker `A` auditions candidate sounds on `Replace::Rack` (via Score inline Lane Swap picker).
     let mut demo = demo_app();
     let lane0 = demo.project().lanes[0].id;
-    demo.apply_pointer_op(cadence_app::PointerOp::OpenLaneReplaceRack { lane_id: lane0 })
+    demo.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenLaneReplaceRack { lane_id: lane0 })
         .unwrap();
     assert!(
         demo.picker_view().is_some_and(|pv| pv.audition),

@@ -50,7 +50,8 @@ impl App {
         self.sync_hovered_selection_for_action();
         if self.on_placements() && self.has_arrange_multi_selection() {
             if !self
-                .view_state
+                .workspace
+                .view()
                 .arrange_selection
                 .selected_placements
                 .is_empty()
@@ -81,7 +82,8 @@ impl App {
         if explicit_count.is_none() {
             if self.on_placements()
                 && !self
-                    .view_state
+                    .workspace
+                    .view()
                     .arrange_selection
                     .selected_placements
                     .is_empty()
@@ -118,7 +120,7 @@ impl App {
             );
             return Ok(Outcome::default());
         }
-        if let Some((s0, s1)) = self.view_state.pattern_selection.step_range {
+        if let Some((s0, s1)) = self.workspace.pattern_selection().step_range {
             let saved = self.workspace.pattern_state().cursor;
             self.workspace.pattern_state_mut().cursor = s0;
             let res = self.yank(s1.saturating_sub(s0) + 1);
@@ -161,7 +163,8 @@ impl App {
         if self.on_placements() {
             self.select_all_arrange_visual();
             if !self
-                .view_state
+                .workspace
+                .view()
                 .arrange_selection
                 .selected_placements
                 .is_empty()
@@ -177,7 +180,7 @@ impl App {
         self.open_radial_from_focus()
     }
     fn on_placements(&self) -> bool {
-        self.arrange_canvas_focused() && self.arrange_ui.view == ArrangeView::Placements
+        self.arrange_canvas_focused() && self.workspace.arrange().view == ArrangeView::Placements
     }
 
     fn on_steps(&self) -> bool {
@@ -188,7 +191,7 @@ impl App {
         let span = count.max(1);
         if self.on_placements() {
             let (_, placement) = self
-                .selected_placement
+                .selected_placement()
                 .and_then(|id| self.placement(id))
                 .context("Move onto a placement to yank it")?;
             let name = self
@@ -210,7 +213,7 @@ impl App {
             let mut steps = Vec::with_capacity(take);
             for offset in 0..take {
                 match self.value_of(
-                    self.selected_node,
+                    self.selected_node(),
                     self.workspace.pattern_scope(),
                     start + offset,
                 )? {
@@ -329,9 +332,9 @@ impl App {
         match clip {
             Clip::Placement(mut placement) => {
                 ensure!(self.on_placements(), "Paste placements in Arrange");
-                let lane = self.selected_lane.context("Select a lane")?;
+                let lane = self.selected_lane().context("Select a lane")?;
                 let under = self
-                    .selected_placement
+                    .selected_placement()
                     .and_then(|id| self.block(id))
                     .filter(|block| block.lane == lane);
                 let bar_map = self.doc.project().bar_map();
@@ -339,7 +342,7 @@ impl App {
                     (true, Some(block)) => {
                         i64::from(block.start_step()) + i64::from(block.length_steps())
                     }
-                    _ => bar_map.snap_bar_down(u64::from(self.arrange_ui.step)) as i64,
+                    _ => bar_map.snap_bar_down(u64::from(self.workspace.arrange().step)) as i64,
                 };
                 let start = u32::try_from(start_i64)
                     .ok()
@@ -378,7 +381,7 @@ impl App {
                     )
                 };
                 let out = self.commit_material(edits, label)?;
-                self.arrange_ui.step = start;
+                self.workspace.arrange_mut().step = start;
                 self.select_at_cursor();
                 Ok(out)
             }
@@ -387,16 +390,16 @@ impl App {
                 let project = self.doc.project();
                 ensure!(!project.lanes.is_empty(), "Create a lane first");
                 let target_lane_idx = self
-                    .selected_lane
+                    .selected_lane()
                     .and_then(|lid| project.lanes.iter().position(|l| l.id == lid))
                     .unwrap_or(0);
                 let target_step = if after && self.has_arrange_multi_selection() {
-                    self.view_state.arrange_selection.box_steps.map_or(
-                        self.arrange_ui.step.saturating_add(span_steps),
+                    self.workspace.view().arrange_selection.box_steps.map_or(
+                        self.workspace.arrange().step.saturating_add(span_steps),
                         |(s0, _)| s0.saturating_add(span_steps),
                     )
                 } else {
-                    self.arrange_ui.step
+                    self.workspace.arrange().step
                 };
                 self.paste_placements_group_at(target_lane_idx, target_step, &items, "Pasted")
             }
@@ -407,8 +410,8 @@ impl App {
             } => {
                 ensure!(self.on_steps(), "Paste notes in Pattern");
                 let target_midi = self
-                    .view_state
-                    .pattern_selection
+                    .workspace
+                    .pattern_selection()
                     .target_midi
                     .unwrap_or(anchor_midi);
                 let delta_midi = i16::from(target_midi) - i16::from(anchor_midi);
@@ -426,7 +429,7 @@ impl App {
                     self.workspace.pattern_state().cursor.min(len - 1);
                 if after {
                     let occupied = matches!(
-                        self.value_of(self.selected_node, self.workspace.pattern_scope(), self.workspace.pattern_state().cursor),
+                        self.value_of(self.selected_node(), self.workspace.pattern_scope(), self.workspace.pattern_state().cursor),
                         Ok(NodeValue::Notes(events)) if !events.is_empty()
                     );
                     if occupied {

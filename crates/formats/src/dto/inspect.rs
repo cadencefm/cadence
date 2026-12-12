@@ -42,8 +42,8 @@ impl From<EventKeyDto> for EventKey {
 #[serde(deny_unknown_fields)]
 pub struct SampleIssueDto {
     pub rack_id: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub zone_id: Option<u16>,
+    pub zone_id: u16,
+    pub module_id: u16,
     pub rack_name: String,
     pub path: Option<String>,
     pub message: String,
@@ -52,8 +52,9 @@ pub struct SampleIssueDto {
 impl From<&SampleIssue> for SampleIssueDto {
     fn from(s: &SampleIssue) -> Self {
         Self {
-            rack_id: s.rack_id,
-            zone_id: s.zone_id,
+            rack_id: s.key.rack_id,
+            zone_id: s.key.zone_id,
+            module_id: s.key.module_id,
             rack_name: s.rack_name.clone(),
             path: s.path.clone(),
             message: s.message.clone(),

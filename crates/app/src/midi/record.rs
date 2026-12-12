@@ -3,7 +3,7 @@ use crate::*;
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::midi_map::MidiFeedback;
 use cadence_core::music::{note_name, ChordTone, MAX_CHORD_TONES};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 fn trim_name(text: &str, max_chars: usize) -> String {
     let trimmed = text.trim();
@@ -18,24 +18,19 @@ fn unique_label<'a>(base: &str, existing: impl Iterator<Item = &'a str>) -> Stri
     crate::unique_name(base, existing, None)
 }
 
+impl super::MidiCcRecState {
+    fn should_coalesce(&self, now: Instant) -> bool {
+        const GESTURE_WINDOW: Duration = Duration::from_millis(1500);
+        self.last_gesture_tick
+            .is_some_and(|prev| now.duration_since(prev) <= GESTURE_WINDOW)
+    }
+}
+
 impl App {
     /// Break the active MIDI CC recording undo-coalescing gesture (called on key press or record toggle).
     pub(crate) fn clear_midi_cc_rec_gesture(&mut self) {
         self.capture.midi.feedback_cache.cc_rec.last_gesture_tick = None;
         self.doc.break_coalesce();
-    }
-
-    fn take_midi_coalesce_window(&mut self) -> bool {
-        let now = Instant::now();
-        let within_window = self
-            .capture
-            .midi
-            .feedback_cache
-            .cc_rec
-            .last_gesture_tick
-            .is_some_and(|prev| now.duration_since(prev).as_millis() <= 1500);
-        self.capture.midi.feedback_cache.cc_rec.last_gesture_tick = Some(now);
-        within_window
     }
 
     /// Most recently recorded live MIDI CC automation target label (while recording is armed).
@@ -92,24 +87,18 @@ impl App {
         out
     }
 
-    /// Shared lazy CC automation lane builder used by both parameter CC recording and
-    /// Project Macro CC recording (single point of truth).
+    /// Overdub a literal curve, or create one for the first recorded point.
     fn build_lazy_cc_record_edits(
-        &mut self,
+        &self,
         mod_target: ParamRef,
         base_label: &str,
         norm: f32,
-        direct_edit: impl FnOnce(bool) -> Option<Edit>,
+        direct_edit: Option<Edit>,
     ) -> Result<(Id, u32, Vec<Edit>)> {
         let max_steps =
             (cadence_core::material::MAX_BARS * cadence_core::music::MAX_STEPS_PER_BAR) as u32;
         let default_len = (self.doc.project().arrangement_steps() as u32).clamp(16, max_steps);
         let song_step = self.song_step_heard();
-        // What is recorded has to be heard: a live value would play over it.
-        if self.session.perf.live_value(mod_target).is_some() {
-            self.set_live_value(mod_target, None, String::new())?;
-        }
-
         let existing_mod = self.doc.project().driver(mod_target).cloned();
 
         let existing_values_node = existing_mod.as_ref().and_then(|m| {
@@ -126,9 +115,7 @@ impl App {
         if let Some((node_id, node_len)) = existing_values_node {
             let step = (song_step % u64::from(node_len)) as u32;
             let mut edits = Vec::with_capacity(2);
-            if let Some(edit) = direct_edit(true) {
-                edits.push(edit);
-            }
+            edits.extend(direct_edit);
             edits.push(Edit::SetValue {
                 node: node_id,
                 step,
@@ -181,13 +168,49 @@ impl App {
                 }
             };
             let mut edits = Vec::with_capacity(3);
-            if let Some(edit) = direct_edit(false) {
-                edits.push(edit);
-            }
+            edits.extend(direct_edit);
             edits.push(Edit::PutNode { node });
             edits.push(Edit::PutModulation { modulation });
             Ok((node_id, step, edits))
         }
+    }
+
+    /// A rejected automation point leaves the live ride, take and undo gesture intact.
+    fn record_automation_point(
+        &mut self,
+        target: ParamRef,
+        norm: f32,
+        direct_edit: Option<Edit>,
+        target_label: String,
+        formatted_value: &str,
+    ) -> Result<Outcome> {
+        let (node, step, edits) = self.build_lazy_cc_record_edits(
+            target,
+            &format!("{target_label} CC"),
+            norm,
+            direct_edit,
+        )?;
+        let label = format!(
+            "Rec CC {target_label} = {formatted_value} @ step {}",
+            step + 1
+        );
+        let now = Instant::now();
+        let coalesce = self.capture.midi.feedback_cache.cc_rec.should_coalesce(now);
+        let mut out = self.commit_coalesced_immediate(
+            edits,
+            label.clone(),
+            document::CoalesceKey::MidiCcRecord { target, node },
+            coalesce,
+        )?;
+
+        // Even an unchanged point must take over from a live ride at this step.
+        if self.session.perf.live_value(target).is_some() {
+            out.merge(self.set_live_value(target, None, label)?);
+        }
+        let recording = &mut self.capture.midi.feedback_cache.cc_rec;
+        recording.last_target_label = Some(target_label);
+        recording.last_gesture_tick = Some(now);
+        Ok(out)
     }
 
     /// Record a live incoming MIDI CC (or PitchBend) parameter move into a `Values` modulation lane
@@ -212,30 +235,12 @@ impl App {
 
         // Direct `Out { Gain }` modulations multiply with the rack's base fader
         // (`OutGainScale`), so preserve the user's mix trim instead of clobbering `out.gain`.
-        let (node_id, step, edits) =
-            self.build_lazy_cc_record_edits(address, &format!("{short_name} CC"), norm, |_| {
-                if is_out_gain {
-                    None
-                } else {
-                    Some(Edit::SetParam {
-                        address,
-                        value: native,
-                    })
-                }
-            })?;
-
-        let label = format!("Rec CC {short_name} = {val_str} @ step {}", step + 1);
-        self.capture.midi.feedback_cache.cc_rec.last_target_label = Some(short_name.clone());
-        let coalesce = self.take_midi_coalesce_window();
-        let out = self.commit_coalesced_immediate(
-            edits,
-            label,
-            document::CoalesceKey::MidiCcRecord {
-                target: address,
-                node: node_id,
-            },
-            coalesce,
-        )?;
+        let direct = (!is_out_gain).then_some(Edit::SetParam {
+            address,
+            value: native,
+        });
+        let out =
+            self.record_automation_point(address, norm, direct, short_name.clone(), &val_str)?;
         Ok(Some((out, short_name, val_str)))
     }
 
@@ -252,8 +257,10 @@ impl App {
             |m| m.name.clone(),
         );
         let val_str = format!("{:.0}%", value * 100.0);
-        let coalesce = self.take_midi_coalesce_window();
+        let now = Instant::now();
+        let coalesce = self.capture.midi.feedback_cache.cc_rec.should_coalesce(now);
         let out = self.set_macro_by_hand(index, value, coalesce)?;
+        self.capture.midi.feedback_cache.cc_rec.last_gesture_tick = Some(now);
         Ok((out, name, val_str))
     }
 
@@ -271,29 +278,12 @@ impl App {
             |m| m.name.clone(),
         );
         let val_str = format!("{:.0}%", norm * 100.0);
-        let (node_id, step, edits) = self.build_lazy_cc_record_edits(
+        let out = self.record_automation_point(
             mod_target,
-            &format!("M{} {short_name} CC", usize::from(index) + 1),
             norm,
-            |_| Some(Edit::SetMacroValue { index, value: norm }),
-        )?;
-
-        let label = format!(
-            "Rec CC M{} {short_name} = {val_str} @ step {}",
-            usize::from(index) + 1,
-            step + 1
-        );
-        self.capture.midi.feedback_cache.cc_rec.last_target_label =
-            Some(format!("M{} {short_name}", usize::from(index) + 1));
-        let coalesce = self.take_midi_coalesce_window();
-        let out = self.commit_coalesced_immediate(
-            edits,
-            label,
-            document::CoalesceKey::MidiCcRecord {
-                target: mod_target,
-                node: node_id,
-            },
-            coalesce,
+            Some(Edit::SetMacroValue { index, value: norm }),
+            format!("M{} {short_name}", usize::from(index) + 1),
+            &val_str,
         )?;
         Ok((out, short_name, val_str))
     }
@@ -306,7 +296,7 @@ impl App {
 
         let node_id = if self.pattern_canvas_focused() {
             let id = self
-                .selected_node
+                .selected_node()
                 .context("Select a literal Notes or Variation node for MIDI recording")?;
             let node = self.node(id).context("Node missing")?;
             ensure!(
@@ -317,11 +307,11 @@ impl App {
             );
             id
         } else {
-            self.selected_node
+            self.selected_node()
                 .filter(|&id| self.node(id).is_some_and(|n| is_recordable_notes(&n.body)))
                 .or_else(|| {
                     // Fall back to the selected lane's first recordable Notes/Variation node.
-                    let lane_id = self.selected_lane?;
+                    let lane_id = self.selected_lane()?;
                     let lane = self.lane(lane_id)?;
                     for entry in &lane.launch {
                         if self

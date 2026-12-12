@@ -414,7 +414,7 @@ impl App {
             }],
             format!("Created lane '{clean}'"),
         )?;
-        self.selected_lane = Some(id);
+        self.workspace.select_lane(Some(id));
         self.show_workspace(Workspace::Arrange);
         self.select_at_cursor();
         Ok(out)
@@ -744,8 +744,7 @@ impl App {
     pub(crate) fn focus_composition_target(&mut self, target: crate::view::CompositionTarget) {
         for (col, rows) in self.composition_columns().iter().enumerate() {
             if let Some(row) = rows.iter().position(|&t| t == target) {
-                self.view_state.composition_col = col;
-                self.view_state.composition_row = row;
+                self.workspace.graph_mut().reveal_composition(col, row);
                 return;
             }
         }
@@ -799,11 +798,11 @@ impl App {
             label,
         )?;
         if matches!(site, ChainSite::Placement(_) | ChainSite::Launch { .. }) {
-            self.selected_node = Some(id);
+            self.workspace.select_node(Some(id));
         }
         self.sync_view();
         self.focus_chain_row(id);
-        if self.graph_focused() && self.view_state.graph_mode == GraphMode::Composition {
+        if self.graph_focused() && self.workspace.graph().mode() == GraphMode::Composition {
             self.focus_composition_target(crate::view::CompositionTarget::Node(id));
         }
         Ok(out)
@@ -811,7 +810,7 @@ impl App {
 
     pub(crate) fn apply_unwrap(&mut self, site: ChainSite, stage: Id) -> Result<Outcome> {
         let prev_comp_target = (self.graph_focused()
-            && self.view_state.graph_mode == GraphMode::Composition)
+            && self.workspace.graph().mode() == GraphMode::Composition)
             .then(|| self.selected_composition_target())
             .flatten();
         let (top, reader_name) = self.chain_site_reads(site)?;
@@ -856,8 +855,8 @@ impl App {
         // Unnamed stages with 0 remaining pointers are collected automatically by transaction GC;
         // named stages remain unused in the Bank per spec §3.1.
         let out = self.commit(vec![redirect], label)?;
-        if self.selected_node == Some(stage) {
-            self.selected_node = Some(input);
+        if self.selected_node() == Some(stage) {
+            self.workspace.select_node(Some(input));
         }
         self.sync_view();
         self.focus_chain_row(input);
@@ -983,9 +982,9 @@ impl App {
         if matches!(
             consumer_site,
             ChainSite::Placement(_) | ChainSite::Launch { .. }
-        ) && self.selected_node == Some(second_id)
+        ) && self.selected_node() == Some(second_id)
         {
-            self.selected_node = Some(first_id);
+            self.workspace.select_node(Some(first_id));
         }
         self.sync_view();
         self.focus_chain_row(moved_id);
@@ -1147,7 +1146,7 @@ impl App {
         let mut edits = self.grow_song_to(start_step.saturating_add(section.length_steps));
         edits.push(Edit::PutInstance { instance });
         let out = self.commit(edits, label)?;
-        if self.arrange_canvas_focused() && self.selected_lane.is_some() {
+        if self.arrange_canvas_focused() && self.selected_lane().is_some() {
             self.select_at_cursor();
         }
         Ok(out)
@@ -1183,7 +1182,7 @@ impl App {
             }
         );
         let out = self.commit(vec![Edit::RemoveInstance { id: instance_id }], label)?;
-        if self.arrange_canvas_focused() && self.selected_lane.is_some() {
+        if self.arrange_canvas_focused() && self.selected_lane().is_some() {
             self.select_at_cursor();
         }
         Ok(out)
@@ -1217,7 +1216,7 @@ impl App {
         let mut edits = self.grow_song_to(start_step.saturating_add(section.length_steps));
         edits.push(Edit::PutInstance { instance: moved });
         let out = self.commit(edits, label)?;
-        if self.arrange_canvas_focused() && self.selected_lane.is_some() {
+        if self.arrange_canvas_focused() && self.selected_lane().is_some() {
             self.select_at_cursor();
         }
         Ok(out)
@@ -1308,7 +1307,7 @@ impl App {
             label,
             coalesce.map(|merge| (document::CoalesceKey::SectionLength(section_id), merge)),
         )?;
-        if self.arrange_canvas_focused() && self.selected_lane.is_some() {
+        if self.arrange_canvas_focused() && self.selected_lane().is_some() {
             self.select_at_cursor();
         }
         Ok(out)
@@ -1585,7 +1584,7 @@ impl App {
 
     pub(crate) fn apply_open_local_scope(&mut self, placement: Option<Id>) -> Result<Outcome> {
         let id = placement
-            .or(self.selected_placement)
+            .or(self.selected_placement())
             .context("Select a placement")?;
         ensure!(self.placement(id).is_some(), "Placement missing");
         self.push_back();
@@ -2017,9 +2016,9 @@ impl App {
             vec![Edit::ReorderLane { lane, target_index }],
             format!("Moved lane '{lane_name}' to row {}", target_index + 1),
         )?;
-        self.selected_lane = Some(lane);
+        self.workspace.select_lane(Some(lane));
         if let Some(idx) = self.doc.project().lanes.iter().position(|l| l.id == lane) {
-            self.view_state.bank_lane_idx = idx;
+            self.workspace.view_mut().bank_lane_idx = idx;
         }
         Ok(out)
     }
@@ -2180,10 +2179,11 @@ impl App {
         };
         let out = self.commit(edits, label)?;
         if self
-            .selected_node
+            .selected_node()
             .is_some_and(|sid| del_nodes.contains(&sid))
         {
-            self.selected_node = self.doc.project().nodes.first().map(|n| n.id);
+            self.workspace
+                .select_node(self.doc.project().nodes.first().map(|n| n.id));
         }
         self.normalize_focus();
         Ok(out)
@@ -2246,12 +2246,12 @@ impl App {
         )?;
         let lanes = &self.doc.project().lanes;
         if lanes.is_empty() {
-            self.selected_lane = None;
-            self.view_state.bank_lane_idx = 0;
+            self.workspace.select_lane(None);
+            self.workspace.view_mut().bank_lane_idx = 0;
         } else {
             let next_idx = old_idx.min(lanes.len() - 1);
-            self.selected_lane = Some(lanes[next_idx].id);
-            self.view_state.bank_lane_idx = next_idx;
+            self.workspace.select_lane(Some(lanes[next_idx].id));
+            self.workspace.view_mut().bank_lane_idx = next_idx;
         }
         self.normalize_focus();
         self.select_at_cursor();

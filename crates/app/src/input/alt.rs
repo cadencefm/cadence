@@ -55,12 +55,12 @@ impl App {
     fn toggle_focused_mute(&mut self) -> Result<Outcome> {
         if self.mixer_rack_target() {
             ensure!(
-                self.out_strip(self.selected_rack).is_some(),
+                self.out_strip(self.selected_rack()).is_some(),
                 "Select a Rack"
             );
             return self.set_rack_muted(
-                self.selected_rack,
-                !self.doc.flags().rack_muted(self.selected_rack),
+                self.selected_rack(),
+                !self.doc.flags().rack_muted(self.selected_rack()),
             );
         }
         let lane = self.focused_lane().context("Name a lane to mute")?;
@@ -72,12 +72,12 @@ impl App {
     fn toggle_focused_solo(&mut self) -> Result<Outcome> {
         if self.mixer_rack_target() {
             ensure!(
-                self.out_strip(self.selected_rack).is_some(),
+                self.out_strip(self.selected_rack()).is_some(),
                 "Select a Rack"
             );
             return self.set_rack_solo(
-                self.selected_rack,
-                !self.doc.flags().rack_solo(self.selected_rack),
+                self.selected_rack(),
+                !self.doc.flags().rack_solo(self.selected_rack()),
             );
         }
         let lane = self.focused_lane().context("Name a lane to solo")?;

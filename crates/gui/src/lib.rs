@@ -1766,7 +1766,7 @@ mod tests {
 
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("gui-live-scale.json")).unwrap();
-        app.apply_pointer_op(cadence_app::PointerOp::SplitTile {
+        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::SplitTile {
             tile: app.layout().find_kind(DeckKind::Pattern).unwrap(),
             axis: cadence_app::layout::SplitAxis::Horizontal,
             kind: Some(DeckKind::Rack),

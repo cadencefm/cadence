@@ -271,241 +271,185 @@ pub struct FileHubView {
     pub export_summary: Option<crate::ExportSummary>,
 }
 
-pub use crate::commands::HELP_ENTRIES;
-
-impl App {
-    fn filtered_help_entries(&self) -> Vec<HelpEntry> {
-        let active_tab = self.help_ui.tab.min(HelpTab::ALL.len() - 1);
-        let tab_filter = HelpTab::ALL[active_tab];
-        let query = self.help_ui.query.trim();
-        let q_lower = query.to_ascii_lowercase();
-        HELP_ENTRIES
-            .iter()
-            .copied()
-            .filter(|e| {
-                let tab_ok =
-                    !q_lower.is_empty() || tab_filter == HelpTab::All || e.tab == tab_filter;
-                if !tab_ok {
-                    return false;
-                }
-                if q_lower.is_empty() {
-                    return true;
-                }
-                q_lower.split_whitespace().all(|tok| {
-                    e.category.to_ascii_lowercase().contains(tok)
-                        || e.keys.to_ascii_lowercase().contains(tok)
-                        || e.summary.to_ascii_lowercase().contains(tok)
-                        || e.tab.label().to_ascii_lowercase().contains(tok)
-                })
-            })
-            .collect()
-    }
-
-    pub(crate) fn help_entry_count(&self) -> usize {
-        self.filtered_help_entries().len()
-    }
-
-    pub(crate) fn build_help_view(&self) -> HelpView {
-        let active_tab = self.help_ui.tab.min(HelpTab::ALL.len() - 1);
-        let entries = self.filtered_help_entries();
-        let tabs = HelpTab::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (t.label(), i == active_tab))
-            .collect();
-        HelpView {
-            tabs,
-            active_tab,
-            query: self.help_ui.query.clone(),
-            searching: self.help_ui.searching,
-            scroll: self
-                .overlays
-                .card_scroll()
-                .unwrap_or_default()
-                .min(entries.len().saturating_sub(1)),
-            total_entries: HELP_ENTRIES.len(),
-            entries,
-        }
-    }
-
-    pub(crate) fn build_settings_view(&self) -> SettingsView {
-        let preset_name = crate::layout::WorkspacePreset::from_index(self.config.default_preset)
+impl crate::SettingsUiState {
+    // The cursor, pointer hits and this projection all enumerate the same row descriptors.
+    fn view(
+        &self,
+        config: &cadence_core::config::UserConfig,
+        project: &crate::Project,
+        monitor_visible: bool,
+        config_path: String,
+    ) -> SettingsView {
+        use crate::{SettingsDirKind, SettingsRowTarget};
+        let preset_name = crate::layout::WorkspacePreset::from_index(config.default_preset)
             .unwrap_or(crate::layout::WorkspacePreset::Compose)
             .label();
-        let default_scale_label = cadence_core::music::named_scale(&self.config.default_scale)
+        let default_scale_label = cadence_core::music::named_scale(&config.default_scale)
             .map(|s| cadence_core::music::scale_label(&s))
             .unwrap_or("Natural Minor")
             .to_string();
-        let mut rows: Vec<SettingsRowView> = crate::SettingsCoreRow::ALL
-            .into_iter()
-            .map(|row| {
-                let (label, value, detail) = match row {
-                    crate::SettingsCoreRow::Theme => (
-                        "GPU Theme",
-                        self.config.theme.label().to_string(),
-                        "Choose the editor color scheme",
-                    ),
-                    crate::SettingsCoreRow::FontFamily => (
-                        "GPU Font",
-                        self.config.font_family.label().to_string(),
-                        "Choose the typeface for the editor",
-                    ),
-                    crate::SettingsCoreRow::UiScale => (
-                        "UI Scale",
-                        format!("{:.0}%", self.config.ui_scale * 100.0),
-                        "Scales typography, chrome, and spacing across 85%–150%",
-                    ),
-                    crate::SettingsCoreRow::Preset => (
-                        "Startup Layout",
-                        preset_name.to_string(),
-                        "Workspace layout on launch",
-                    ),
-                    crate::SettingsCoreRow::Monitor => (
-                        "Output Monitor",
-                        if self.monitor_visible() {
-                            "Visible".into()
-                        } else {
-                            "Hidden".into()
-                        },
-                        "Show the Output oscilloscope and peak meters",
-                    ),
-                    crate::SettingsCoreRow::TopBarMeter => (
-                        "Top-Bar Stereo Meter",
-                        self.config.top_bar_meter.label().to_string(),
-                        "Compact L/R bar in the top bar (Auto hides when Output is shown)",
-                    ),
-                    crate::SettingsCoreRow::ArrangeLaneMeters => (
-                        "Score Lane Meters",
-                        if self.config.show_arrange_lane_meters {
-                            "Visible".into()
-                        } else {
-                            "Hidden".into()
-                        },
-                        "Show left and right peak levels beside each Score lane",
-                    ),
-                    crate::SettingsCoreRow::Follow => (
-                        "Viewport Follow",
-                        self.config.default_follow.label().to_string(),
-                        "Follow the playhead in Score and Material Rack",
-                    ),
-                    crate::SettingsCoreRow::AutoRecord => (
-                        "Auto-Record Takes",
-                        if self.config.auto_record_takes {
-                            "On".into()
-                        } else {
-                            "Off".into()
-                        },
-                        "Arm take recording when playback starts",
-                    ),
-                    crate::SettingsCoreRow::DefaultBpm => (
-                        "Default Tempo",
-                        format!("{:.0} BPM", self.config.default_bpm),
-                        "Starting BPM (20–300) for new blank projects",
-                    ),
-                    crate::SettingsCoreRow::DefaultRoot => (
-                        "Default Key",
-                        format!(
-                            "{} (MIDI {})",
-                            note_name(self.config.default_root_midi),
-                            self.config.default_root_midi
+        let mut rows: Vec<_> = Self::rows(config)
+            .map(|target| match target {
+                SettingsRowTarget::Core(row) => {
+                    let (label, value, detail) = match row {
+                        crate::SettingsCoreRow::Theme => (
+                            "GPU Theme",
+                            config.theme.label().to_string(),
+                            "Choose the editor color scheme",
                         ),
-                        "Starting root note (C1–C6 / MIDI 24–84) for new projects",
-                    ),
-                    crate::SettingsCoreRow::DefaultScale => (
-                        "Default Scale",
-                        default_scale_label.clone(),
-                        "Starting scale (13 named scales) for new blank projects",
-                    ),
-                    crate::SettingsCoreRow::LaunchQuantize => (
-                        "Launch Quantize",
-                        self.project().timing.launch.label(self.project()),
-                        "Apply changes now or at the next beat, bar or cycle",
-                    ),
-                    crate::SettingsCoreRow::EditTiming => (
-                        "Live Edit Timing",
-                        match self.project().timing.edits {
-                            cadence_core::material::EditTiming::Now => "Now (next step)".into(),
-                            cadence_core::material::EditTiming::Launch => {
-                                "Follow Launch Quantize".into()
-                            }
-                        },
-                        "When live edits take effect during playback",
-                    ),
-                    crate::SettingsCoreRow::LateTolerance => (
-                        "Late Tolerance",
-                        format!(
-                            "{} step{}",
-                            self.project().timing.late_tolerance_steps,
-                            if self.project().timing.late_tolerance_steps == 1 {
-                                ""
+                        crate::SettingsCoreRow::FontFamily => (
+                            "GPU Font",
+                            config.font_family.label().to_string(),
+                            "Choose the typeface for the editor",
+                        ),
+                        crate::SettingsCoreRow::UiScale => (
+                            "UI Scale",
+                            format!("{:.0}%", config.ui_scale * 100.0),
+                            "Scales typography, chrome, and spacing across 85%–150%",
+                        ),
+                        crate::SettingsCoreRow::Preset => (
+                            "Startup Layout",
+                            preset_name.to_string(),
+                            "Workspace layout on launch",
+                        ),
+                        crate::SettingsCoreRow::Monitor => (
+                            "Output Monitor",
+                            if monitor_visible {
+                                "Visible".into()
                             } else {
-                                "s"
-                            }
+                                "Hidden".into()
+                            },
+                            "Show the Output oscilloscope and peak meters",
                         ),
-                        "Steps after a boundary still caught as on-time (0–4)",
-                    ),
-                };
-                SettingsRowView {
-                    group: row.group(),
-                    label: label.into(),
-                    value,
-                    value_is_path: false,
-                    detail: detail.into(),
-                    selected: false,
+                        crate::SettingsCoreRow::TopBarMeter => (
+                            "Top-Bar Stereo Meter",
+                            config.top_bar_meter.label().to_string(),
+                            "Compact L/R bar in the top bar (Auto hides when Output is shown)",
+                        ),
+                        crate::SettingsCoreRow::ArrangeLaneMeters => (
+                            "Score Lane Meters",
+                            if config.show_arrange_lane_meters {
+                                "Visible".into()
+                            } else {
+                                "Hidden".into()
+                            },
+                            "Show left and right peak levels beside each Score lane",
+                        ),
+                        crate::SettingsCoreRow::Follow => (
+                            "Viewport Follow",
+                            config.default_follow.label().to_string(),
+                            "Follow the playhead in Score and Material Rack",
+                        ),
+                        crate::SettingsCoreRow::AutoRecord => (
+                            "Auto-Record Takes",
+                            if config.auto_record_takes {
+                                "On".into()
+                            } else {
+                                "Off".into()
+                            },
+                            "Arm take recording when playback starts",
+                        ),
+                        crate::SettingsCoreRow::DefaultBpm => (
+                            "Default Tempo",
+                            format!("{:.0} BPM", config.default_bpm),
+                            "Starting BPM (20–300) for new blank projects",
+                        ),
+                        crate::SettingsCoreRow::DefaultRoot => (
+                            "Default Key",
+                            format!(
+                                "{} (MIDI {})",
+                                note_name(config.default_root_midi),
+                                config.default_root_midi
+                            ),
+                            "Starting root note (C1–C6 / MIDI 24–84) for new projects",
+                        ),
+                        crate::SettingsCoreRow::DefaultScale => (
+                            "Default Scale",
+                            default_scale_label.clone(),
+                            "Starting scale (13 named scales) for new blank projects",
+                        ),
+                        crate::SettingsCoreRow::LaunchQuantize => (
+                            "Launch Quantize",
+                            project.timing.launch.label(project),
+                            "Apply changes now or at the next beat, bar or cycle",
+                        ),
+                        crate::SettingsCoreRow::EditTiming => (
+                            "Live Edit Timing",
+                            match project.timing.edits {
+                                cadence_core::material::EditTiming::Now => "Now (next step)".into(),
+                                cadence_core::material::EditTiming::Launch => {
+                                    "Follow Launch Quantize".into()
+                                }
+                            },
+                            "When live edits take effect during playback",
+                        ),
+                        crate::SettingsCoreRow::LateTolerance => (
+                            "Late Tolerance",
+                            format!(
+                                "{} step{}",
+                                project.timing.late_tolerance_steps,
+                                if project.timing.late_tolerance_steps == 1 {
+                                    ""
+                                } else {
+                                    "s"
+                                }
+                            ),
+                            "Steps after a boundary still caught as on-time (0–4)",
+                        ),
+                    };
+                    SettingsRowView {
+                        group: row.group(),
+                        label: label.into(),
+                        value,
+                        value_is_path: false,
+                        detail: detail.into(),
+                        selected: false,
+                    }
                 }
+                SettingsRowTarget::AddDir(kind) => {
+                    let (label, detail) = match kind {
+                        SettingsDirKind::SampleDirs => (
+                            "Sample Directories",
+                            "Choose a folder to scan for audio samples",
+                        ),
+                        SettingsDirKind::PresetDirs => (
+                            "Preset Directories",
+                            "Choose a folder to scan for rack presets",
+                        ),
+                    };
+                    let paths = kind.paths(config);
+                    SettingsRowView {
+                        group: target.group(),
+                        label: label.into(),
+                        value: if paths.is_empty() {
+                            "Defaults only · Add folder".into()
+                        } else {
+                            format!("{} custom · Add folder", paths.len())
+                        },
+                        value_is_path: false,
+                        detail: detail.into(),
+                        selected: false,
+                    }
+                }
+                SettingsRowTarget::DirEntry(kind, index) => SettingsRowView {
+                    group: target.group(),
+                    label: match kind {
+                        SettingsDirKind::SampleDirs => "↪ Sample Dir",
+                        SettingsDirKind::PresetDirs => "↪ Preset Dir",
+                    }
+                    .into(),
+                    value: kind.paths(config)[index].clone(),
+                    value_is_path: true,
+                    detail: "Remove this folder to stop scanning it".into(),
+                    selected: false,
+                },
             })
             .collect();
-
-        rows.push(SettingsRowView {
-            group: "ASSET DIRECTORIES",
-            label: "Sample Directories".into(),
-            value: if self.config.sample_dirs.is_empty() {
-                "Defaults only · Add folder".into()
-            } else {
-                format!("{} custom · Add folder", self.config.sample_dirs.len())
-            },
-            value_is_path: false,
-            detail: "Choose a folder to scan for audio samples".into(),
-            selected: false,
-        });
-        for dir in &self.config.sample_dirs {
-            rows.push(SettingsRowView {
-                group: "ASSET DIRECTORIES",
-                label: "↪ Sample Dir".into(),
-                value: dir.clone(),
-                value_is_path: true,
-                detail: "Remove this folder to stop scanning it".into(),
-                selected: false,
-            });
-        }
-        rows.push(SettingsRowView {
-            group: "ASSET DIRECTORIES",
-            label: "Preset Directories".into(),
-            value: if self.config.preset_dirs.is_empty() {
-                "Defaults only · Add folder".into()
-            } else {
-                format!("{} custom · Add folder", self.config.preset_dirs.len())
-            },
-            value_is_path: false,
-            detail: "Choose a folder to scan for rack presets".into(),
-            selected: false,
-        });
-        for dir in &self.config.preset_dirs {
-            rows.push(SettingsRowView {
-                group: "ASSET DIRECTORIES",
-                label: "↪ Preset Dir".into(),
-                value: dir.clone(),
-                value_is_path: true,
-                detail: "Remove this folder to stop scanning it".into(),
-                selected: false,
-            });
-        }
-
-        let cursor = self.settings_ui.cursor.min(rows.len().saturating_sub(1));
+        let cursor = self.cursor().min(rows.len().saturating_sub(1));
         if let Some(row) = rows.get_mut(cursor) {
             row.selected = true;
         }
-        let editing_prompt = self.settings_ui.editing.as_ref().map(|(kind, buf)| {
+        let editing_prompt = self.editing().map(|(kind, buf)| {
             let label = match kind {
                 crate::SettingsDirKind::SampleDirs => "ADD SAMPLE DIR",
                 crate::SettingsDirKind::PresetDirs => "ADD PRESET DIR",
@@ -515,11 +459,30 @@ impl App {
         SettingsView {
             rows,
             cursor,
-            scroll_offset: self.settings_ui.scroll_offset,
-            dirty: self.settings_ui.config_dirty,
-            config_path: self.io.config_path().display().to_string(),
+            scroll_offset: self.scroll_offset(),
+            dirty: self.config_dirty(),
+            config_path,
             editing_prompt,
         }
+    }
+}
+
+pub use crate::commands::HELP_ENTRIES;
+
+impl App {
+    pub(crate) fn build_help_view(&self) -> HelpView {
+        self.overlays
+            .help
+            .view(self.overlays.card_scroll().unwrap_or_default())
+    }
+
+    pub(crate) fn build_settings_view(&self) -> SettingsView {
+        self.overlays.settings.view(
+            &self.config,
+            self.project(),
+            self.monitor_visible(),
+            self.io.config_path().display().to_string(),
+        )
     }
 
     pub(crate) fn build_file_hub_view(&self) -> Option<FileHubView> {
@@ -838,13 +801,13 @@ impl App {
             cursor: hub.cursor,
             scroll_offset: hub.scroll_offset,
             preview,
-            export_summary: self.last_export_summary.clone(),
+            export_summary: self.session.last_export().cloned(),
         })
     }
 
     pub(crate) fn card_line_count(&self, kind: OverlayCard) -> usize {
         match kind {
-            OverlayCard::Help => self.help_entry_count(),
+            OverlayCard::Help => self.overlays.help.entries().count(),
             OverlayCard::Inspect | OverlayCard::Assets => self.inspect_overlay_lines().len(),
         }
     }
@@ -1103,7 +1066,7 @@ impl App {
                 });
                 Some(FocusedEntityAnchor::PatternStep {
                     step: *step,
-                    voice: self.note_voice,
+                    voice: self.note_voice(),
                     source_node_id,
                 })
             }
@@ -1143,8 +1106,8 @@ impl App {
             }
             RadialTarget::Effect { .. } => match scope {
                 NormalScope::Mixer => Some(FocusedEntityAnchor::MixerSlot {
-                    rack: self.selected_rack,
-                    slot: self.view_state.mixer_slot,
+                    rack: self.selected_rack(),
+                    slot: self.workspace.view().mixer_slot,
                 }),
                 NormalScope::DetailRackBus => Some(FocusedEntityAnchor::RackControlRow(
                     self.workspace.control_cursor(),
@@ -1159,13 +1122,13 @@ impl App {
                 )),
                 _ => Some(FocusedEntityAnchor::MixerSlot {
                     rack: *rack,
-                    slot: self.view_state.mixer_slot,
+                    slot: self.workspace.view().mixer_slot,
                 }),
             },
             RadialTarget::Sample { slice_index, .. } => {
                 Some(FocusedEntityAnchor::SampleSliceOrToolbar {
                     slice_index: *slice_index,
-                    toolbar_index: self.sample_ui.toolbar_field.index(),
+                    toolbar_index: self.workspace.sample().toolbar_field.index(),
                 })
             }
             RadialTarget::Bank { lane_idx, slot_idx } => match slot_idx {
@@ -1176,7 +1139,7 @@ impl App {
                 None => self
                     .visible_nodes()
                     .into_iter()
-                    .position(|n| Some(n.id) == self.selected_node)
+                    .position(|n| Some(n.id) == self.selected_node())
                     .map(FocusedEntityAnchor::BankMaterialRow),
             },
             RadialTarget::GraphNode {
@@ -1194,8 +1157,8 @@ impl App {
             RadialTarget::ChainStage { .. } => None,
             RadialTarget::FocusedParam { .. } => match scope {
                 NormalScope::Mixer => Some(FocusedEntityAnchor::MixerSlot {
-                    rack: self.selected_rack,
-                    slot: self.view_state.mixer_slot,
+                    rack: self.selected_rack(),
+                    slot: self.workspace.view().mixer_slot,
                 }),
                 NormalScope::DetailRackPanel
                 | NormalScope::DetailRackZones
@@ -1223,22 +1186,23 @@ impl App {
                 ),
                 NormalScope::Sample => Some(FocusedEntityAnchor::SampleSliceOrToolbar {
                     slice_index: None,
-                    toolbar_index: self.sample_ui.toolbar_field.index(),
+                    toolbar_index: self.workspace.sample().toolbar_field.index(),
                 }),
                 NormalScope::Macros => Some(FocusedEntityAnchor::MacroDial(
-                    self.view_state
+                    self.workspace
+                        .view()
                         .macro_cursor
                         .min(MAX_PROJECT_MACROS.saturating_sub(1)) as u8,
                 )),
                 NormalScope::GraphComposition => Some(FocusedEntityAnchor::GraphNode {
                     is_composition: true,
-                    col: self.view_state.composition_col,
-                    row: self.view_state.composition_row,
+                    col: self.workspace.graph().composition().position().0,
+                    row: self.workspace.graph().composition().position().1,
                 }),
                 _ if crate::commands::ScopeSet::PatternAll.matches(scope) => {
                     Some(FocusedEntityAnchor::PatternStep {
                         step: self.workspace.pattern_state().cursor,
-                        voice: self.note_voice,
+                        voice: self.note_voice(),
                         source_node_id: None,
                     })
                 }
@@ -1263,7 +1227,7 @@ impl App {
                 _ if crate::commands::ScopeSet::PatternAll.matches(scope) => {
                     Some(FocusedEntityAnchor::PatternStep {
                         step: self.workspace.pattern_state().cursor,
-                        voice: self.note_voice,
+                        voice: self.note_voice(),
                         source_node_id: None,
                     })
                 }

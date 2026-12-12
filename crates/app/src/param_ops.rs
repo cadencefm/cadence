@@ -390,7 +390,7 @@ impl App {
         let query_step = if self.session.perf.playing {
             self.song_step_heard()
         } else {
-            u64::from(self.arrange_ui.step)
+            u64::from(self.workspace.arrange().step)
         };
         let live = self
             .doc
@@ -1177,7 +1177,7 @@ mod tests {
         p.racks.push(voice_rack);
         let mut app = App::new_in_memory(p, "atomic-param-invariants.json".into()).unwrap();
         let key = cadence_core::rack::module_sample_key(1, 1, 1);
-        app.assets.samples.insert(
+        app.assets.install_decoded(
             key,
             Arc::new(SampleData {
                 name: "tone.wav".into(),

@@ -114,11 +114,7 @@ pub fn format_sample_rate(sample_rate: u32) -> String {
     if sample_rate == 0 {
         return "—".into();
     }
-    if sample_rate.is_multiple_of(1_000) {
-        format!("{} kHz", sample_rate / 1_000)
-    } else {
-        format!("{:.1} kHz", sample_rate as f32 / 1_000.0)
-    }
+    format!("{} kHz", f64::from(sample_rate) / 1_000.0)
 }
 
 /// Format a callback buffer size with exact one-way latency in milliseconds (e.g. `"512 fr · 10.7 ms"`).
@@ -252,6 +248,12 @@ impl App {
         sizes
     }
 
+    pub(crate) fn select_devices_tab(&mut self, tab: DevicesTab) {
+        self.capture.devices.tab = tab;
+        self.workspace.set_control_cursor(0);
+        self.status = format!("Devices · {}", tab.label());
+    }
+
     /// Open the unified Devices deck directly on `tab`.
     pub(crate) fn open_devices_deck(&mut self, tab: DevicesTab) {
         self.capture.devices.tab = tab;
@@ -260,7 +262,6 @@ impl App {
 
     pub(crate) fn set_audio_output_choice(&mut self, next: Option<String>) -> Outcome {
         self.config.audio_output_device = next.clone();
-        self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
         self.capture.devices.last_failed = false;
         self.status = match &next {
@@ -275,7 +276,6 @@ impl App {
 
     pub(crate) fn set_audio_input_choice(&mut self, next: Option<String>) -> Outcome {
         self.config.audio_input_device = next.clone();
-        self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
         self.capture.recording.last_input_failed = false;
         self.status = match &next {
@@ -290,7 +290,6 @@ impl App {
 
     pub(crate) fn set_audio_input_mode_choice(&mut self, next: AudioInputMode) -> Outcome {
         self.config.audio_input_mode = next;
-        self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
         self.status = format!("Audio Input Mode → {}", next.label());
         Outcome {
@@ -301,7 +300,6 @@ impl App {
 
     pub(crate) fn set_audio_input_monitor_choice(&mut self, next: InputMonitorMode) -> Outcome {
         self.config.audio_input_monitor = next;
-        self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
         self.status = format!("Input Monitor → {}", next.label());
         Outcome {
@@ -319,7 +317,6 @@ impl App {
         // Round to 0.5 ms cleanly to avoid float drift on repeated nudges.
         let rounded = (clamped * 2.0).round() * 0.5;
         self.config.audio_input_latency_ms = if rounded.abs() < 1e-4 { 0.0 } else { rounded };
-        self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
         self.status = format!(
             "Recording Latency Trim → {:+.1} ms",
@@ -330,7 +327,6 @@ impl App {
 
     pub(crate) fn set_audio_sample_rate_choice(&mut self, next: Option<u32>) -> Outcome {
         self.config.audio_sample_rate = next;
-        self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
         self.status = match next {
             Some(sr) => format!("Audio Sample Rate → {}", format_sample_rate(sr)),
@@ -344,7 +340,6 @@ impl App {
 
     pub(crate) fn set_audio_buffer_size_choice(&mut self, next: Option<u32>) -> Outcome {
         self.config.audio_buffer_size = next;
-        self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
         let sr = self.effective_audio_sample_rate(0);
         self.status = match next {

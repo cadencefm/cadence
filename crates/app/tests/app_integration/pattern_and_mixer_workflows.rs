@@ -2,7 +2,6 @@
 //! Rhythm/Values clipboard & `SetValueMode`, `ResizeNode` guards, and complete
 //! Mixer/Section/Lane/Placement/LiveTiming workflows.
 use super::common::{demo_app, empty_app};
-use cadence_app::pointer::PointerOp;
 use cadence_app::view::{DeckView, OverlayView, PatternContentView, PatternDeckView};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{
@@ -1401,7 +1400,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .expect("EffectRack control in Detail::Effect");
     app.set_control_cursor(rack_ctrl);
     let owner_before = app.effect(fx0).unwrap().0;
-    app.apply_pointer_op(PointerOp::NudgeControlRow {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
         row: rack_ctrl,
         delta: 1,
     })
@@ -1533,7 +1532,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
     let rev_before_duck_nudge = app.revision();
     app.begin_pointer_drag();
     for _ in 0..3 {
-        app.apply_pointer_op(PointerOp::NudgeControlRow {
+        app.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
             row: depth_idx,
             delta: 1,
         })
@@ -1677,7 +1676,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert_eq!(bridge.length_steps, 4 * 16);
     // Arrange cursor is now at Bridge's start; edit via `r` (`WorkflowKind::EditSection`):
     // the form renames and resizes the section and moves the instance under the cursor.
-    app.arrange_ui_mut().step = 8 * 16;
+    app.set_arrange_cursor(None, 8 * 16);
     app.press_keys([
         cadence_app::KeyStep::text("rBridgeOut"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -1698,7 +1697,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert_eq!(placed_at(&app), [9 * 16]);
     assert_eq!(edited.length_steps, 2 * 16);
     // Delete via `Shift+X` in Arrange (Confirm guarded) + undo!
-    app.arrange_ui_mut().step = 9 * 16;
+    app.set_arrange_cursor(None, 9 * 16);
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     app.press_keys(["y"]).unwrap();
@@ -1738,7 +1737,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert_eq!(app.selected_placement(), Some(pl_id));
 
     let phase_before = app.placement(pl_id).unwrap().1.phase;
-    app.apply_pointer_op(PointerOp::CyclePlacementPhase {
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::CyclePlacementPhase {
         placement_id: pl_id,
     })
     .unwrap();
@@ -1747,7 +1746,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     let offset_before = app.placement(pl_id).unwrap().1.offset_steps;
     app.begin_pointer_drag();
     for delta in 1..=3 {
-        app.apply_pointer_op(PointerOp::SetPlacementOffset {
+        app.apply_pointer_op(cadence_app::pointer::DragOp::SetPlacementOffset {
             placement_id: pl_id,
             offset_steps: offset_before + delta,
         })
@@ -1798,7 +1797,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert!(fv.chrome.live_edits_on_launch);
 
     // Settings groups timing controls separately from persisted preferences.
-    app.settings_ui_mut().config_dirty = false;
+    assert!(!app.settings_ui().config_dirty());
     app.press_keys(["Ctrl+,"]).unwrap();
     let fv_settings = app.frame_view(&AudioSnapshot::default(), "silent");
     let Some(OverlayView::Settings(sv)) = fv_settings.overlay else {
@@ -1842,7 +1841,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     app.press_keys(["Right"]).unwrap();
     assert_eq!(app.project().timing.late_tolerance_steps, 2);
     assert!(
-        !app.settings_ui().config_dirty,
+        !app.settings_ui().config_dirty(),
         "Project LiveTiming edits in Settings must NOT dirty global config.json"
     );
     app.press_keys(["Esc"]).unwrap();
@@ -1926,7 +1925,7 @@ fn seeded_degrees_view_and_resize_nodes() {
         .find(|n| n.name_str() == Some("SeedDeg"))
         .unwrap()
         .id;
-    app.set_selected_node(Some(seed_id));
+    app.apply(Action::SelectNode { node: seed_id }).unwrap();
     let pview = pattern_view(&mut app);
     assert!(!pview.editable_literal);
     assert!(!pview.is_placement_scope);
@@ -1961,7 +1960,7 @@ fn seeded_degrees_view_and_resize_nodes() {
         .find(|n| n.name_str() == Some("ShiftedDeg"))
         .unwrap()
         .id;
-    app.set_selected_node(Some(shifted_id));
+    app.apply(Action::SelectNode { node: shifted_id }).unwrap();
     let pview2 = pattern_view(&mut app);
     assert!(!pview2.editable_literal);
     assert!(!pview2.is_placement_scope);
@@ -2112,7 +2111,8 @@ fn clip_meter_clearing_via_c_tc_and_palette_plus_count_row_status() {
             .unwrap()
             .id,
     );
-    app.set_selected_rack(bus);
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(bus))
+        .unwrap();
     app.press_keys(["q", "r", "e"]).unwrap();
     assert_eq!(app.detail(), Detail::Rack(bus));
     let out_detail = app.press_keys(["q", "r", "c"]).unwrap();
@@ -2201,7 +2201,7 @@ fn effect_rename_action_shortcuts_and_commands() {
         .iter()
         .position(|d| d.id == fx_id)
         .unwrap();
-    app.view_state_mut().mixer_slot = cadence_app::MixerSlot::Insert(insert_idx);
+    app.set_mixer_slot(cadence_app::MixerSlot::Insert(insert_idx));
     app.press_keys([
         cadence_app::KeyStep::text("rPunch EQ"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -2248,7 +2248,7 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_rack_detail() {
     // 1. Mixer (`4`): `w` toggles bypass (and ignores repeat); `q -> c -> r` opens MoveEffect.
     app.apply(Action::SelectRack { rack: bus_ref }).unwrap();
     app.press_keys(["4"]).unwrap();
-    app.view_state_mut().mixer_slot = cadence_app::MixerSlot::Insert(insert_idx);
+    app.set_mixer_slot(cadence_app::MixerSlot::Insert(insert_idx));
     assert!(!app.effect(fx_id).unwrap().1.bypassed);
     app.press_keys(["w"]).unwrap();
     assert!(app.effect(fx_id).unwrap().1.bypassed);
@@ -2367,7 +2367,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         .contains(&cadence_app::MixerSlot::Output));
 
     // 2. Focus synthetic Mod-only send (index 1) in Mixer: MIDI-learnable!
-    app.view_state_mut().mixer_slot = cadence_app::MixerSlot::Send(1);
+    app.set_mixer_slot(cadence_app::MixerSlot::Send(1));
     let learn = app.learn_target_from_focus().expect("MIDI learn target");
     assert_eq!(
         learn.0,
@@ -2387,7 +2387,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     };
     let revision = app.revision();
     assert!(app.rack(r0_id).unwrap().out.sends.is_empty());
-    app.apply_pointer_op(PointerOp::SetParamNormalized {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::SetParamNormalized {
         address: throw,
         norm: 0.51,
     })
@@ -2648,7 +2648,7 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
         .filter(|d| d.target == r0_ref)
         .position(|d| d.id == duck_id)
         .unwrap();
-    app.view_state_mut().mixer_slot = cadence_app::MixerSlot::Duck(duck_idx);
+    app.set_mixer_slot(cadence_app::MixerSlot::Duck(duck_idx));
     app.press_keys(["Enter", "5", "5", "%", "Enter"]).unwrap();
     let duck = app
         .project()
@@ -2724,7 +2724,7 @@ fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
     };
     app.begin_pointer_drag();
     for norm in [0.65, 0.60, 0.55] {
-        app.apply_pointer_op(PointerOp::SetParamNormalized {
+        app.apply_pointer_op(cadence_app::pointer::DragOp::SetParamNormalized {
             address: prob_addr,
             norm,
         })
@@ -2745,20 +2745,20 @@ fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
     assert!((probability(&app) - 0.70).abs() < 1e-6);
 
     // Dragging up to 100% clamps at 1.0 and further drags at the bound change nothing.
-    app.apply_pointer_op(PointerOp::SetParamNormalized {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::SetParamNormalized {
         address: prob_addr,
         norm: 0.85,
     })
     .unwrap();
     assert!((probability(&app) - 0.85).abs() < 1e-6);
-    app.apply_pointer_op(PointerOp::SetParamNormalized {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::SetParamNormalized {
         address: prob_addr,
         norm: 1.0,
     })
     .unwrap();
     assert!((probability(&app) - 1.0).abs() < 1e-6);
     let revision = app.revision();
-    app.apply_pointer_op(PointerOp::SetParamNormalized {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::SetParamNormalized {
         address: prob_addr,
         norm: 1.0,
     })
@@ -2972,7 +2972,7 @@ fn rebind_picker_lists_related_nodes_first_and_the_bank_marks_unused_material() 
 
     // Rebinding the placement: the node it plays comes first, then what derives from it.
     let pl_id = app.project().lanes[0].placements[0].id;
-    app.apply_pointer_op(PointerOp::OpenPlacementReplacePicker {
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenPlacementReplacePicker {
         placement_id: pl_id,
     })
     .unwrap();
@@ -3071,7 +3071,7 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     // 3. Mixer Fader status formats gain with a single `"dB"` unit (never `"dB dB"`).
     app.press_keys(["4"]).unwrap();
     let rack_sel = app.selected_rack();
-    app.apply_pointer_op(PointerOp::SelectMixerRack(rack_sel))
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(rack_sel))
         .unwrap();
     assert!(
         app.status().contains("Fader")

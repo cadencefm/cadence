@@ -397,31 +397,13 @@ pub(in crate::pointer) fn radial_target_for_hit_with_param(
         HitTarget::Take(_) => Some(RadialTarget::DeckGeneric {
             deck: DeckKind::Take,
         }),
-        HitTarget::Orbit(OrbitHit::PartPill {
-            lane_id,
-            placement_id,
-            start_step,
-        }) => Some(RadialTarget::ArrangePlacement {
-            lane_id,
-            placement_id,
-            start_step,
-        }),
-        HitTarget::Orbit(OrbitHit::PhaseHandle { placement_id, .. }) => frame
-            .decks
-            .iter()
-            .filter(|d| tile.is_none_or(|id| d.id == id))
-            .find_map(|d| match &d.view {
-                DeckView::Orbit(orbit) => orbit
-                    .rings
-                    .iter()
-                    .find(|r| r.placement_id == placement_id)
-                    .map(|ring| RadialTarget::ArrangePlacement {
-                        lane_id: ring.lane_id,
-                        placement_id,
-                        start_step: ring.start_step,
-                    }),
-                _ => None,
-            }),
+        HitTarget::Orbit(hit) => {
+            orbit_occurrence_at(frame, tile, hit).map(|at| RadialTarget::ArrangePlacement {
+                lane_id: at.lane,
+                placement_id: at.placement,
+                start_step: at.song_step,
+            })
+        }
         HitTarget::Chrome(ChromeHit::DeckBody { tile, kind }) => {
             Some(radial_target_for_deck_tile(kind, Some(tile), frame))
         }

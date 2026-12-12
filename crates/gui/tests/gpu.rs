@@ -9,6 +9,8 @@
 
 #[path = "gpu/arrange_and_graph.rs"]
 mod arrange_and_graph;
+#[path = "gpu/capture.rs"]
+mod capture;
 #[path = "gpu/common.rs"]
 mod common;
 #[path = "gpu/fx.rs"]

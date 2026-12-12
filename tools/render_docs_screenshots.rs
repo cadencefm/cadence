@@ -22,7 +22,7 @@ use cadence_app::view::{
     DeckView, DevicesTab, EffectVisualView, FrameView, GraphTarget, ModuleVisualView, OverlayView,
     PatternContentView, RackLensVisualView, RackTab, UiModeKind,
 };
-use cadence_app::{Action, App, GraphMode, PointerOp};
+use cadence_app::{Action, App, GraphMode};
 use cadence_core::assets::load_project_samples;
 use cadence_core::config::ThemeId;
 use cadence_core::dsp::ideal_waveform;
@@ -400,16 +400,17 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
         app.apply(Action::SetMonitor { visible: true }).unwrap();
-        app.arrange_ui_mut().zoom = 1.0;
         let step = 400; // Lead downbeat in Drop 1
-        app.arrange_ui_mut().step = step as u32;
-        app.select_at_cursor();
+        app.set_arrange_cursor(None, step as u32);
         app.open_deck(DeckKind::Pattern).unwrap();
-        app.apply_pointer_op(PointerOp::SelectPatternNote { step: 16, voice: 0 })
+        app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternNote {
+            step: 16,
+            voice: 0,
+        })
+        .unwrap();
+        app.apply_pointer_op(cadence_app::pointer::MaterialOp::TogglePatternGhosts)
             .unwrap();
-        app.apply_pointer_op(PointerOp::TogglePatternGhosts)
-            .unwrap();
-        app.apply_pointer_op(PointerOp::ZoomDeckHorizontal {
+        app.apply_pointer_op(cadence_app::pointer::ViewportOp::ZoomDeckHorizontal {
             deck: DeckKind::Pattern,
             factor: 0.5,
         })
@@ -483,7 +484,7 @@ fn main() {
         for (c, col) in gv.columns.iter().enumerate() {
             for (r, node) in col.nodes.iter().enumerate() {
                 if node.target == GraphTarget::Rack(RackRef::Rack(rhythm_rack_id)) {
-                    app.apply_pointer_op(PointerOp::SelectGraphNode {
+                    app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectGraphNode {
                         col: c,
                         row: r,
                         open: false,
@@ -624,7 +625,10 @@ fn main() {
             .find(|rack| rack.name == "Drums")
             .expect("Drums bus")
             .id;
-        app.set_selected_rack(RackRef::Rack(drums));
+        app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+            RackRef::Rack(drums),
+        ))
+        .unwrap();
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let mv = fv
@@ -869,8 +873,11 @@ fn main() {
         open_node_by_name(&mut app, "Bell Shimmer");
         app.open_deck(DeckKind::Pattern).unwrap();
         app.set_zoomed(true);
-        app.apply_pointer_op(PointerOp::SelectPatternNote { step: 3, voice: 1 })
-            .unwrap();
+        app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternNote {
+            step: 3,
+            voice: 1,
+        })
+        .unwrap();
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let pv = fv
@@ -895,8 +902,7 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
         let step = 404; // Bar 26 Drop 1
-        app.arrange_ui_mut().step = step as u32;
-        app.select_at_cursor();
+        app.set_arrange_cursor(None, step as u32);
         app.apply(Action::SetFollow { enabled: true }).unwrap();
 
         // Launch a live override on Bell (`Bell Shimmer`) on Drop 1 downbeat (Bar 25.1.1)
@@ -928,7 +934,8 @@ fn main() {
         );
         // The Lead layer is open while the live input holds an F-minor triad.
         app.set_jam_mode(true);
-        app.apply_pointer_op(PointerOp::JamKey('q')).unwrap();
+        app.apply_pointer_op(cadence_app::pointer::PerformanceOp::JamKey('q'))
+            .unwrap();
         for note in [65_u8, 68, 72] {
             app.handle_midi(MidiMessage::NoteOn {
                 channel: 0,
@@ -972,10 +979,15 @@ fn main() {
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
-        app.config_mut().theme = ThemeId::StudioLight;
+        app.apply_config(cadence_core::config::UserConfig {
+            theme: ThemeId::StudioLight,
+            show_output_monitor: app.monitor_visible(),
+            ..app.config().clone()
+        })
+        .unwrap();
+        app.set_config_persist_on_change(false);
         let step = 404; // Bar 26 Drop 1
-        app.arrange_ui_mut().step = step as u32;
-        app.select_at_cursor();
+        app.set_arrange_cursor(None, step as u32);
         app.apply(Action::SetFollow { enabled: true }).unwrap();
         app.observe_transport(step, step + 1, true, false);
         let snap = snapshot_from_telemetry(
@@ -985,8 +997,10 @@ fn main() {
             0.35,
             &afterglow_scopes,
         );
-        app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(WorkspacePreset::Mix))
-            .unwrap();
+        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+            WorkspacePreset::Mix,
+        ))
+        .unwrap();
         app.apply(Action::SetMonitor { visible: true }).unwrap();
         let drums_id = app
             .project()
@@ -995,7 +1009,10 @@ fn main() {
             .find(|r| r.name == "Drums")
             .expect("Drums bus rack in Afterglow")
             .id;
-        app.set_selected_rack(RackRef::Rack(drums_id));
+        app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+            RackRef::Rack(drums_id),
+        ))
+        .unwrap();
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         assert_eq!(fv.chrome.mode_kind, UiModeKind::Normal);
@@ -1158,9 +1175,10 @@ fn main() {
         app.observe_transport(step, step + 1, true, false);
         open_rack_by_name(&mut app, "Acid 303");
         app.set_rack_tab(RackTab::Patchbay);
-        app.rack_ui_mut().patchbay_cable_id = Some(fb_cable_id);
+        app.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackCable(fb_cable_id))
+            .unwrap();
         app.apply(Action::SetFollow { enabled: true }).unwrap();
-        app.apply_pointer_op(PointerOp::ZoomDeckVertical {
+        app.apply_pointer_op(cadence_app::pointer::ViewportOp::ZoomDeckVertical {
             deck: DeckKind::Rack,
             factor: 1.6,
         })
@@ -1259,18 +1277,30 @@ fn main() {
             last_error: None,
             input_last_error: None,
         });
-        app.config_mut().audio_output_device = Some("Focusrite Scarlett 4i4".into());
-        app.config_mut().audio_sample_rate = Some(48_000);
-        app.config_mut().audio_buffer_size = Some(256);
-        app.config_mut().audio_input_device = Some("Focusrite Scarlett 4i4 In".into());
-        app.config_mut().audio_input_mode = AudioInputMode::Stereo;
-        app.config_mut().audio_input_monitor = InputMonitorMode::Auto;
-        app.config_mut().audio_input_latency_ms = 2.5;
-        app.config_mut().ui_scale = 1.25;
+        app.apply_config(cadence_core::config::UserConfig {
+            audio_output_device: Some("Focusrite Scarlett 4i4".into()),
+            audio_sample_rate: Some(48_000),
+            audio_buffer_size: Some(256),
+            audio_input_device: Some("Focusrite Scarlett 4i4 In".into()),
+            audio_input_mode: AudioInputMode::Stereo,
+            audio_input_monitor: InputMonitorMode::Auto,
+            audio_input_latency_ms: 2.5,
+            ui_scale: 1.25,
+            show_output_monitor: app.monitor_visible(),
+            ..app.config().clone()
+        })
+        .unwrap();
+        app.set_config_persist_on_change(false);
         app.open_devices_tab(DevicesTab::Audio);
         app.set_zoomed(true);
-        // Focus Input Monitor row cleanly inside AUDIO INPUT & RECORDING.
-        app.devices_mut().cursor = 6;
+        app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+            row: cadence_app::AudioDeckRow::ALL
+                .iter()
+                .position(|&row| row == cadence_app::AudioDeckRow::LatencyTrim)
+                .unwrap(),
+            activate: false,
+        })
+        .unwrap();
 
         let mut snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -1333,19 +1363,20 @@ fn main() {
         let mut app = load_mit_project_app("examples/demo/project.json");
         let step = 404;
         app.observe_transport(step, step + 1, true, false);
-        app.midi_mut().in_ports = vec!["Arturia MiniLab 3 MIDI".into(), "Launchpad X".into()];
-        app.midi_mut().out_ports = vec!["Arturia MiniLab 3 DAW".into()];
-        app.midi_mut().port = Some("Arturia MiniLab 3 MIDI".into());
-        app.midi_mut().out_port = Some("Arturia MiniLab 3 DAW".into());
-        app.config_mut().midi_in_port = Some("Arturia MiniLab 3 MIDI".into());
-        app.config_mut().midi_out_port = Some("Arturia MiniLab 3 DAW".into());
-        app.config_mut().midi_pad_mode = MidiPadMode::Sections;
-        app.config_mut().midi_pickup = true;
-        app.apply(Action::SetMidiProfile {
-            profile: "minilab3_daw".into(),
-        })
-        .unwrap();
-        app.config_mut().midi_mappings.push(MidiMapping::new(
+        app.set_midi_available_ports(
+            vec!["Arturia MiniLab 3 MIDI".into(), "Launchpad X".into()],
+            vec!["Arturia MiniLab 3 DAW".into()],
+        );
+        app.set_midi_in_port(Some("Arturia MiniLab 3 MIDI".into()));
+        app.set_midi_out_port(Some("Arturia MiniLab 3 DAW".into()));
+        let mut fixture = app.config().clone();
+        fixture.show_output_monitor = app.monitor_visible();
+        fixture.midi_in_port = Some("Arturia MiniLab 3 MIDI".into());
+        fixture.midi_out_port = Some("Arturia MiniLab 3 DAW".into());
+        fixture.midi_pad_mode = MidiPadMode::Sections;
+        fixture.midi_pickup = true;
+        fixture.midi_profile = "minilab3_daw".into();
+        fixture.midi_mappings.push(MidiMapping::new(
             701,
             MidiSource::Cc {
                 channel: Some(0),
@@ -1354,7 +1385,7 @@ fn main() {
             MidiValueMode::Absolute,
             MidiTarget::ProjectMacro { slot: 2 },
         ));
-        app.config_mut().midi_mappings.push(MidiMapping::new(
+        fixture.midi_mappings.push(MidiMapping::new(
             702,
             MidiSource::Cc {
                 channel: Some(0),
@@ -1368,6 +1399,8 @@ fn main() {
                 },
             },
         ));
+        app.apply_config(fixture).unwrap();
+        app.set_config_persist_on_change(false);
         app.handle_midi(MidiMessage::Control {
             channel: 0,
             controller: 74,
@@ -1418,7 +1451,7 @@ fn main() {
         app.set_rack_tab(RackTab::Panel);
         app.set_zoomed(true);
         app.open_preset_browser_view().unwrap();
-        app.apply_pointer_op(PointerOp::SelectOverlayRow {
+        app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
             row: 1,
             activate: false,
         })
@@ -1441,12 +1474,11 @@ fn main() {
         let take_path = repo_root().join("examples/fivefold-live/takes/set.take.jsonl");
         app.apply(Action::LoadTake { path: take_path }).unwrap();
         let step = 15 * 16 + 4; // Bar 16.2 — peak of Clap Build + Noise Lift into Prism
-        app.arrange_ui_mut().step = step as u32;
-        app.select_at_cursor();
+        app.set_arrange_cursor(None, step as u32);
         app.apply(Action::SetFollow { enabled: true }).unwrap();
         app.observe_transport(step, step + 1, false, false);
         app.open_deck(DeckKind::Take).unwrap();
-        app.apply_pointer_op(PointerOp::MarqueeSelectTakeBars {
+        app.apply_pointer_op(cadence_app::pointer::PerformanceOp::MarqueeSelectTakeBars {
             start_bar: 13,
             end_bar: 16,
         })
@@ -1474,8 +1506,7 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
         let step = 404;
-        app.arrange_ui_mut().step = step as u32;
-        app.select_at_cursor();
+        app.set_arrange_cursor(None, step as u32);
         app.apply(Action::SetFollow { enabled: true }).unwrap();
         app.observe_transport(step, step + 1, true, false);
         app.open_palette_view("filter");
@@ -1499,16 +1530,20 @@ fn main() {
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
-        app.config_mut().theme = ThemeId::MidnightNeon;
-        app.config_mut().sample_dirs = vec!["~/Music/Studio Samples".into()];
-        app.config_mut().preset_dirs = vec!["~/.config/cadence/presets".into()];
+        app.apply_config(cadence_core::config::UserConfig {
+            theme: ThemeId::MidnightNeon,
+            sample_dirs: vec!["/virtual/studio/Samples".into()],
+            preset_dirs: vec!["/virtual/studio/Presets".into()],
+            show_output_monitor: app.monitor_visible(),
+            ..app.config().clone()
+        })
+        .unwrap();
+        app.set_config_persist_on_change(false);
         let step = 404;
-        app.arrange_ui_mut().step = step as u32;
-        app.select_at_cursor();
+        app.set_arrange_cursor(None, step as u32);
         app.apply(Action::SetFollow { enabled: true }).unwrap();
         app.observe_transport(step, step + 1, true, false);
         app.open_settings_view();
-        app.settings_ui_mut().cursor = 0; // Highlight GPU Theme: Midnight Neon
 
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -1579,7 +1614,7 @@ fn main() {
         // Open Sample / Waveform & Slicer Deck full-screen and focus slice 2 ('Swell').
         app.open_sample_deck_view().unwrap();
         app.set_zoomed(true);
-        app.apply_pointer_op(PointerOp::SelectSampleSlice { index: 1 })
+        app.apply_pointer_op(cadence_app::pointer::SampleOp::SelectSampleSlice { index: 1 })
             .unwrap();
 
         let snap = snapshot_from_telemetry(
@@ -1654,7 +1689,7 @@ fn main() {
                     .map(|row| (col, row))
             })
             .expect("Afterglow has a Harmony node");
-        app.apply_pointer_op(PointerOp::SelectCompositionNode {
+        app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectCompositionNode {
             col,
             row,
             open: false,
@@ -1693,7 +1728,7 @@ fn main() {
             .id;
         app.set_arrange_cursor(Some(lane_id), step as u32);
         app.select_at_cursor();
-        app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(
+        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
             WorkspacePreset::SoundDesign,
         ))
         .unwrap();
@@ -1701,7 +1736,7 @@ fn main() {
             .layout()
             .active_tile_id_for_kind(DeckKind::Pattern)
             .expect("Material Rack tile");
-        app.apply_pointer_op(PointerOp::SetMaterialRackTab {
+        app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialRackTab {
             tile,
             tab: MaterialRackTab::Patchbay,
         })

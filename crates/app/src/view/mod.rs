@@ -11,7 +11,7 @@ pub mod effect;
 mod graph;
 mod instrument;
 mod interaction;
-pub use crate::overrides::WHEEL_ZOOM_BASE_FACTOR;
+pub use crate::workspace::WHEEL_ZOOM_BASE_FACTOR;
 pub use interaction::InteractionView;
 pub(crate) mod live_params;
 mod macros;
@@ -81,9 +81,9 @@ pub use instrument::{
 pub(crate) use live_params::Driven;
 pub use macros::{MacroBindingView, MacroSlotView, MacrosDeckView};
 pub use midi::{
-    AudioActionTone, AudioDeckRowView, AudioDeckView, AudioInputView, AudioInspectorGroup,
-    MidiDeckView, MidiDeviceRowKind, MidiDeviceRowView, MidiMacroTileView, MidiMappingRowView,
-    MidiPadTileView,
+    AudioActionTone, AudioDeckRowView, AudioDeckView, AudioDeviceSummary, AudioInputView,
+    AudioInspectorGroup, MidiDeckView, MidiDeviceRowKind, MidiDeviceRowView, MidiMacroTileView,
+    MidiMappingRowView, MidiPadTileView,
 };
 pub use mixer::{
     mixer_bank_capacity_for_width, mixer_bank_scroll_window, mixer_detail_scroll_window,
@@ -255,22 +255,16 @@ impl FreqAxisView {
 }
 
 use crate::layout::{Deck, DeckKind, Target, TileId, TileNode, WorkspacePreset};
-use crate::{App, Detail, EditScope, LANE_KEYS, SECTION_KEYS};
+use crate::{App, EditScope, LANE_KEYS, SECTION_KEYS};
 use cadence_core::live::Change;
 use cadence_core::music::{scale_label, EndRule};
 
 /// Vertical, pitch-scroll, decoupled viewport pan, and graph zoom factors for scalable decks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DeckZoomView {
-    pub arrange_v: f32,
-    pub arrange_lane_scroll: Option<usize>,
     pub pattern_v: f32,
     pub pattern_pitch_scroll: isize,
     pub sample_v: f32,
-    pub graph_h: f32,
-    pub graph_v: f32,
-    pub graph_col_scroll: Option<usize>,
-    pub graph_row_scroll: Option<usize>,
     pub patchbay_h: f32,
     pub patchbay_v: f32,
     pub patchbay_col_scroll: Option<usize>,
@@ -332,10 +326,12 @@ pub struct ChromeView {
     pub title: String,
     pub dirty: bool,
     pub audio_status: String,
+    pub audio_device: AudioDeviceSummary,
     pub audio_health: cadence_core::runtime::AudioHealth,
     pub ready: bool,
     pub follow_mode: FollowMode,
     pub source_label: &'static str,
+    pub section_name: Option<String>,
     pub playing: bool,
     pub bpm: f64,
     pub time_signature: String,
@@ -384,6 +380,7 @@ pub struct ChromeView {
     pub peak_left: f32,
     pub peak_right: f32,
     pub master_meter: StereoMeterNorms,
+    pub master_peak_db: String,
     pub master_peak_left_db: String,
     pub master_peak_right_db: String,
     pub master_clipped: bool,
@@ -392,12 +389,11 @@ pub struct ChromeView {
     pub mode_kind: UiModeKind,
     pub mode_badge_tone: ChromeModeBadgeTone,
     pub pending_key_count: Option<usize>,
-    pub chain: String,
+    pub selection_label: String,
     pub search_line: Option<String>,
     pub status: String,
     pub status_alert: bool,
     pub trail: Vec<String>,
-    pub has_back_history: bool,
 }
 
 /// One visible tiled lens placed in the BSP workspace layout.
@@ -438,6 +434,75 @@ pub enum DeckView {
     Output(OutputDeckView),
 }
 
+impl DeckView {
+    /// The trail identifies the lens and object. This second readout describes
+    /// the current selection within that object, using the lens's own projection.
+    fn selection_label(&self) -> String {
+        match self {
+            Self::Arrange(score) => score
+                .lanes
+                .iter()
+                .find(|l| Some(l.id) == score.selected_lane)
+                .map(|l| {
+                    l.placements
+                        .iter()
+                        .find(|p| {
+                            (p.start_step..p.start_step.saturating_add(p.length_steps))
+                                .contains(&score.cursor_step)
+                        })
+                        .map_or_else(
+                            || l.name.clone(),
+                            |p| format!("{} · {}", l.name, p.node_name),
+                        )
+                })
+                .unwrap_or_default(),
+            Self::Pattern(p) => {
+                if p.empty {
+                    return String::new();
+                }
+                let scope = &p.scope_label;
+                if p.selected_notes.len() > 1 {
+                    format!("{} notes selected · {scope}", p.selected_notes.len())
+                } else {
+                    format!(
+                        "{} · {scope} · Step {}/{}",
+                        p.kind_label,
+                        p.cursor + 1,
+                        p.period
+                    )
+                }
+            }
+            Self::Rack(r) => r.controls.get(r.control_cursor).map_or_else(
+                || r.output_label.clone(),
+                |ctrl| format!("{} · {}", ctrl.label, ctrl.display),
+            ),
+            Self::Effect(fx) => format!("{} · {}", fx.rack_name, fx.kind_label),
+            Self::Mixer(m) => m
+                .racks
+                .get(m.selected_index)
+                .map(|r| format!("{} → {} · {}", r.name, r.route_name, r.gain_db))
+                .unwrap_or_default(),
+            Self::Composition(graph) => graph.selected_summary.clone(),
+            Self::Graph(graph) => graph.selected_summary.clone(),
+            Self::Bank(b) => format!(
+                "{} materials · {} lanes · {} sections",
+                b.patterns.len(),
+                b.lanes.len(),
+                b.sections.len()
+            ),
+            Self::Macros(m) => format!("{} active · {} bindings", m.active_count, m.total_bindings),
+            Self::Sample(s) => s.sample_name.clone(),
+            Self::Take(t) if !t.empty => format!("Bar {} of {}", t.cursor_bar + 1, t.total_bars),
+            Self::Take(_) | Self::Output(_) => String::new(),
+            Self::Midi(d) => match d.active_tab {
+                DevicesTab::Audio => "Audio".to_owned(),
+                DevicesTab::Midi => d.profile_name.clone(),
+            },
+            Self::Orbit(o) => o.header.clone(),
+        }
+    }
+}
+
 pub(crate) fn output_observed(snapshot: &AudioSnapshot) -> bool {
     snapshot.sample_rate != 0 || !snapshot.waveform.is_empty() || !snapshot.rack_meters.is_empty()
 }
@@ -473,7 +538,6 @@ pub(crate) fn loop_label(
 impl App {
     /// Build a complete, frontend-neutral semantic snapshot of the current frame.
     pub fn frame_view(&self, snapshot: &AudioSnapshot, audio_status: &str) -> FrameView {
-        let chrome = self.build_chrome_view(snapshot, audio_status);
         let layout = self.layout();
         let focused_id = layout.focus();
         let mut decks = Vec::new();
@@ -513,17 +577,18 @@ impl App {
                 view,
             });
         }
+        let selection_label = decks
+            .iter()
+            .find(|d| d.focused)
+            .map(|d| d.view.selection_label())
+            .unwrap_or_default();
+        let chrome = self.build_chrome_view(snapshot, audio_status, selection_label);
         let jam_hud = self.is_jam().then(|| self.build_jam_hud());
         let lane_layer = self.build_lane_layer_hud();
         let overlay = self.build_overlay_view(snapshot);
         let active_pat = self.workspace.pattern_state();
         let active_rack = self.workspace.rack_ui();
         let deck_zoom = DeckZoomView {
-            arrange_v: crate::state::sanitize_zoom(
-                self.arrange_ui.v_zoom,
-                crate::state::ARRANGE_V_ZOOM_MIN,
-                crate::state::ARRANGE_V_ZOOM_MAX,
-            ),
             pattern_v: crate::state::sanitize_zoom(
                 active_pat.pattern_v_zoom(),
                 crate::state::PATTERN_V_ZOOM_MIN,
@@ -531,19 +596,9 @@ impl App {
             ),
             pattern_pitch_scroll: active_pat.pattern_pitch_scroll,
             sample_v: crate::state::sanitize_zoom(
-                self.sample_ui.v_zoom,
+                self.workspace.sample().v_zoom,
                 crate::state::SAMPLE_V_ZOOM_MIN,
                 crate::state::SAMPLE_V_ZOOM_MAX,
-            ),
-            graph_h: crate::state::sanitize_zoom(
-                self.view_state.graph_zoom,
-                crate::state::GRAPH_ZOOM_MIN,
-                crate::state::GRAPH_ZOOM_MAX,
-            ),
-            graph_v: crate::state::sanitize_zoom(
-                self.view_state.graph_v_zoom,
-                crate::state::GRAPH_V_ZOOM_MIN,
-                crate::state::GRAPH_V_ZOOM_MAX,
             ),
             patchbay_h: crate::state::sanitize_zoom(
                 active_rack.patchbay_zoom,
@@ -555,18 +610,14 @@ impl App {
                 crate::state::GRAPH_V_ZOOM_MIN,
                 crate::state::GRAPH_V_ZOOM_MAX,
             ),
-            arrange_lane_scroll: (!self.arrange_ui.lane_follow_cursor)
-                .then_some(self.arrange_ui.lane_scroll),
-            graph_col_scroll: self.view_state.graph_col_scroll,
-            graph_row_scroll: self.view_state.graph_row_scroll,
             patchbay_col_scroll: active_rack.patchbay_col_scroll,
             patchbay_row_scroll: active_rack.patchbay_row_scroll,
             rack_strip_scroll: active_rack.strip_scroll,
-            mixer_bank_follow_selection: self.view_state.mixer_bank_follow_selection,
-            mixer_detail_follow_selection: self.view_state.mixer_detail_follow_selection,
-            mixer_hovered_chip_scroll: self.view_state.mixer_hovered_chip_scroll,
-            macro_strip_scroll: self.view_state.macro_strip_scroll,
-            macro_binding_scroll: self.view_state.macro_binding_scroll,
+            mixer_bank_follow_selection: self.workspace.view().mixer_bank_follow_selection,
+            mixer_detail_follow_selection: self.workspace.view().mixer_detail_follow_selection,
+            mixer_hovered_chip_scroll: self.workspace.view().mixer_hovered_chip_scroll,
+            macro_strip_scroll: self.workspace.view().macro_strip_scroll,
+            macro_binding_scroll: self.workspace.view().macro_binding_scroll,
             take_bar_scroll: self.session.takes.bar_scroll_offset,
             devices_scroll: match self.capture.devices.tab {
                 crate::DevicesTab::Audio => self.capture.devices.scroll_offset,
@@ -719,7 +770,12 @@ impl App {
         self.project().time_signature_at(song_step).label()
     }
 
-    fn build_chrome_view(&self, snapshot: &AudioSnapshot, audio_status: &str) -> ChromeView {
+    fn build_chrome_view(
+        &self,
+        snapshot: &AudioSnapshot,
+        audio_status: &str,
+        selection_label: String,
+    ) -> ChromeView {
         let source_label = match self.audition() {
             Some(aud) if aud.solo => "PATTERN AUDITION",
             Some(_) if self.playing_loop().is_some() => "LOOP · AUDITION",
@@ -728,6 +784,18 @@ impl App {
             None => "SONG",
         };
         let song_step = self.observed_song_step(snapshot);
+        // The transport has one clock. The inspected occurrence belongs
+        // to its lens even when it is ahead of a parked playhead.
+        let section_name = if self.is_solo_auditioning() {
+            None
+        } else {
+            self.project()
+                .instance_at(song_step)
+                .and_then(|(visit, _)| self.visit_label(visit.id))
+        };
+        let observed = output_observed(snapshot);
+        let peak = cadence_core::dsp::sanitize_sample(snapshot.peak_left)
+            .max(cadence_core::dsp::sanitize_sample(snapshot.peak_right));
         let song_step_smooth = self.song_position_smooth(snapshot);
         let bar_map = self.project().bar_map();
         let loop_text = if let Some(aud) = self.audition().filter(|a| a.solo) {
@@ -813,10 +881,12 @@ impl App {
             title: self.project().title.to_string(),
             dirty: self.dirty(),
             audio_status: audio_status.into(),
+            audio_device: self.audio_device_summary(snapshot),
             audio_health: snapshot.health,
             ready: self.ready(),
             follow_mode: self.follow_mode(),
             source_label,
+            section_name,
             playing: snapshot.playing,
             bpm: self.active_bpm(snapshot),
             time_signature: self.active_time_signature_label(snapshot),
@@ -850,7 +920,7 @@ impl App {
             input_peak: inp.peak,
             input_meter: StereoMeterNorms::from_peaks(inp.peak),
             input_clipped: inp.clipped,
-            from_here: self.from_here,
+            from_here: self.session.is_from_here_armed(),
             jam_active: self.is_jam(),
             midi_port: self.capture.midi.port.clone(),
             midi_out_port: self.capture.midi.out_port.clone(),
@@ -869,21 +939,28 @@ impl App {
                 })
                 .count(),
             live_values: self.session.perf.live_values().len(),
-            output_observed: output_observed(snapshot),
+            output_observed: observed,
             show_compact_meter: match self.config.top_bar_meter {
-                cadence_core::config::TopBarMeterMode::Auto => !self.monitor_visible(),
+                cadence_core::config::TopBarMeterMode::Auto => {
+                    !self.layout().displays_kind(DeckKind::Output)
+                }
                 cadence_core::config::TopBarMeterMode::Always => true,
                 cadence_core::config::TopBarMeterMode::Off => false,
             },
             peak_left: snapshot.peak_left,
             peak_right: snapshot.peak_right,
             master_meter: StereoMeterNorms::from_peaks([snapshot.peak_left, snapshot.peak_right]),
-            master_peak_left_db: if output_observed(snapshot) {
+            master_peak_db: if observed && peak > 0.0 {
+                cadence_core::dsp::format_gain_db(peak)
+            } else {
+                "-- dB".into()
+            },
+            master_peak_left_db: if observed {
                 cadence_core::dsp::format_db_fixed(snapshot.peak_left)
             } else {
                 UNOBSERVED_DB_FIXED.into()
             },
-            master_peak_right_db: if output_observed(snapshot) {
+            master_peak_right_db: if observed {
                 cadence_core::dsp::format_db_fixed(snapshot.peak_right)
             } else {
                 UNOBSERVED_DB_FIXED.into()
@@ -894,12 +971,11 @@ impl App {
             mode_kind: self.ui_mode_kind(),
             mode_badge_tone: self.mode_badge_tone(),
             pending_key_count: self.pending_count(),
-            chain: self.chain(),
+            selection_label,
             search_line: self.search_line().map(str::to_owned),
             status,
             status_alert: !self.ready() || snapshot.health.overloaded || snapshot.health.failed,
             trail: self.trail(),
-            has_back_history: !self.workspace.back.is_empty(),
         }
     }
 
@@ -910,12 +986,15 @@ impl App {
         pinned: bool,
         snapshot: &AudioSnapshot,
     ) -> DeckView {
+        let subject = self.displayed_target(deck);
         match deck.kind {
-            DeckKind::Arrange => DeckView::Arrange(self.build_arrange_view(focused, snapshot)),
+            DeckKind::Arrange => {
+                DeckView::Arrange(self.build_arrange_view(&deck.state.score, focused, snapshot))
+            }
             DeckKind::Pattern => {
-                let node_id = match deck.target {
+                let node_id = match subject {
                     Target::Node(id) => Some(id),
-                    _ => self.selected_node,
+                    _ => None,
                 };
                 let scope = deck
                     .state
@@ -926,21 +1005,24 @@ impl App {
                     .map_or(EditScope::Definition, EditScope::Placement);
                 DeckView::Pattern(self.build_pattern_view(
                     pattern::PatternViewTarget {
+                        selection: deck.state.pattern_selection(),
                         node_id,
                         scope,
                         cursor: deck.state.cursor,
+                        note_voice: deck.state.note_voice,
                         source_cursor: deck.state.source_cursor,
                         focused,
                         pinned,
                         zoom: deck.state.pattern_zoom(),
                         step_scroll: deck.state.pattern_step_scroll,
+                        free_pan: deck.state.pattern_free_pan,
                         material: deck.state.material,
                     },
                     snapshot,
                 ))
             }
             DeckKind::Orbit => {
-                let target_inst = match deck.target {
+                let target_inst = match subject {
                     Target::Orbit(inst) => inst,
                     _ => None,
                 };
@@ -951,23 +1033,34 @@ impl App {
                 )))
             }
             DeckKind::Sample => {
-                let (rack, zone, module) = match deck.target {
+                let (rack, zone, module) = match subject {
                     Target::Sample { rack, zone, module } => (rack, zone, module),
-                    _ => self.resolve_sample_deck_target().unwrap_or((0, 0, 0)),
+                    _ => (0, 0, 0),
                 };
-                DeckView::Sample(self.build_sample_deck_view(rack, zone, module, snapshot))
+                DeckView::Sample(self.build_sample_deck_view(
+                    rack,
+                    zone,
+                    module,
+                    &deck.state.sample,
+                    snapshot,
+                ))
             }
             DeckKind::Bank => DeckView::Bank(self.build_bank_view()),
             DeckKind::Mixer => DeckView::Mixer(self.build_mixer_view(snapshot)),
             DeckKind::Take => DeckView::Take(self.build_take_view()),
             DeckKind::Graph => {
                 let follow_selection = !pinned && !focused;
-                match self.view_state.graph_mode {
-                    crate::GraphMode::Signal => {
-                        DeckView::Graph(self.build_graph_view(snapshot, follow_selection))
-                    }
+                match deck.state.graph.mode() {
+                    crate::GraphMode::Signal => DeckView::Graph(self.build_graph_view(
+                        snapshot,
+                        follow_selection,
+                        deck.state.graph.signal(),
+                    )),
                     crate::GraphMode::Composition => {
-                        DeckView::Composition(self.build_composition_view(follow_selection))
+                        DeckView::Composition(self.build_composition_view(
+                            follow_selection,
+                            deck.state.graph.composition(),
+                        ))
                     }
                 }
             }
@@ -975,9 +1068,9 @@ impl App {
             DeckKind::Macros => DeckView::Macros(self.build_macros_view(snapshot)),
             DeckKind::Output => DeckView::Output(self.build_output_view(snapshot)),
             DeckKind::Rack => {
-                let rack_ref = match deck.target {
+                let rack_ref = match subject {
                     Target::Rack(r) => r,
-                    _ => self.selected_rack,
+                    _ => self.selected_rack(),
                 };
                 DeckView::Rack(Box::new(self.build_rack_view_with_ui(
                     rack_ref,
@@ -987,12 +1080,9 @@ impl App {
                 )))
             }
             DeckKind::Effect => {
-                let id = match deck.target {
+                let id = match subject {
                     Target::Effect(id) => id,
-                    _ => match self.detail {
-                        Detail::Effect(id) => id,
-                        _ => 0,
-                    },
+                    _ => 0,
                 };
                 DeckView::Effect(self.build_effect_view(id, deck.state.control_cursor, snapshot))
             }

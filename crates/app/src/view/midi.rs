@@ -9,9 +9,118 @@ use cadence_core::midi_map::{MidiSource, MidiTarget};
 use cadence_core::mixer::OutParam;
 use cadence_core::params::ParamRef;
 use cadence_core::runtime::{
-    default_auto_buffer_frames, AudioInputStatus, AudioSnapshot, AudioStreamStatus, CapturePhase,
-    InputMonitorMode,
+    default_auto_buffer_frames, AudioHealth, AudioInputStatus, AudioInventory, AudioSnapshot,
+    AudioStreamStatus, CapturePhase, InputMonitorMode,
 };
+
+/// Header readout of the observed output stream. No requested device settings or host diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioDeviceSummary {
+    pub name: String,
+    pub details: String,
+    pub compact: String,
+}
+
+struct ActiveOutput<'a> {
+    name: Option<&'a str>,
+    sample_rate: u32,
+    buffer_frames: u32,
+    latency_ms: Option<f32>,
+    channels: u16,
+    format_label: &'a str,
+    silent_mode: bool,
+    status: AudioStreamStatus,
+}
+
+impl<'a> ActiveOutput<'a> {
+    fn observed(inv: &'a AudioInventory, snapshot: &AudioSnapshot) -> Self {
+        let health = snapshot.health;
+        let name = inv
+            .active_output
+            .as_deref()
+            .filter(|s| !s.trim().is_empty() && !inv.silent_mode);
+        let silent_mode = inv.silent_mode
+            || (health.status == AudioStreamStatus::Silent
+                && name.is_none()
+                && !health.failed
+                && !health.overloaded);
+        let status = if health.failed {
+            AudioStreamStatus::Failed
+        } else if health.overloaded {
+            AudioStreamStatus::Overloaded
+        } else if silent_mode {
+            AudioStreamStatus::Silent
+        } else if health.status == AudioStreamStatus::Silent {
+            AudioStreamStatus::Running
+        } else {
+            health.status
+        };
+        let sample_rate = if snapshot.sample_rate > 0 {
+            snapshot.sample_rate
+        } else {
+            inv.active_sample_rate
+        };
+        // An inventory from a different stream cannot supply the current buffer or format.
+        let matching = !inv.silent_mode
+            && (inv.active_sample_rate == 0 || inv.active_sample_rate == sample_rate);
+        let buffer_frames = if health.buffer_frames > 0 || !matching {
+            health.buffer_frames
+        } else {
+            inv.active_buffer_frames
+        };
+        let channels = if health.channels > 0 || !matching {
+            health.channels
+        } else {
+            inv.active_channels
+        };
+        let format_label =
+            if health.bit_depth > 0 || !matching || inv.active_format_label.is_empty() {
+                health.format_label()
+            } else {
+                &inv.active_format_label
+            };
+        let latency_ms = AudioHealth {
+            buffer_frames,
+            ..health
+        }
+        .buffer_latency_ms(sample_rate);
+        Self {
+            name,
+            sample_rate,
+            buffer_frames,
+            latency_ms,
+            channels,
+            format_label,
+            silent_mode,
+            status,
+        }
+    }
+
+    fn summary(self) -> AudioDeviceSummary {
+        let name = self
+            .name
+            .unwrap_or(match self.status {
+                AudioStreamStatus::Silent => "Silent",
+                AudioStreamStatus::Failed => "Audio unavailable",
+                AudioStreamStatus::Running | AudioStreamStatus::Overloaded => "Audio output",
+            })
+            .to_owned();
+        let compact = match (self.sample_rate, self.buffer_frames) {
+            (0, 0) => String::new(),
+            (rate, 0) => format_sample_rate(rate),
+            (0, frames) => format!("{frames} fr"),
+            (rate, frames) => format!("{} · {frames} fr", format_sample_rate(rate)),
+        };
+        let details = self
+            .latency_ms
+            .map_or_else(|| compact.clone(), |ms| format!("{compact} · {ms:.1} ms"));
+        AudioDeviceSummary {
+            name,
+            details,
+            compact,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioInspectorGroup {
@@ -560,6 +669,10 @@ impl App {
         }
     }
 
+    pub(super) fn audio_device_summary(&self, snapshot: &AudioSnapshot) -> AudioDeviceSummary {
+        ActiveOutput::observed(&self.capture.devices.inventory, snapshot).summary()
+    }
+
     fn build_audio_deck_view(&self, snapshot: &AudioSnapshot) -> AudioDeckView {
         let inv = &self.capture.devices.inventory;
         let health = snapshot.health;
@@ -569,46 +682,16 @@ impl App {
             .cursor
             .min(AudioDeckRow::ALL.len().saturating_sub(1));
 
-        let sample_rate = if snapshot.sample_rate > 0 {
-            snapshot.sample_rate
-        } else {
-            inv.active_sample_rate
-        };
-        let buffer_frames = if health.buffer_frames > 0 {
-            health.buffer_frames
-        } else {
-            inv.active_buffer_frames
-        };
-        let latency_ms = if buffer_frames > 0 && sample_rate > 0 {
-            Some(buffer_frames as f32 * 1000.0 / sample_rate as f32)
-        } else {
-            health.buffer_latency_ms(sample_rate)
-        };
-        let channels = if health.channels > 0 {
-            health.channels
-        } else {
-            inv.active_channels
-        };
-        let format_label = if !inv.active_format_label.is_empty() {
-            inv.active_format_label.clone()
-        } else if health.bit_depth > 0 {
-            health.format_label().into()
-        } else {
-            "32-bit float".into()
-        };
-        let silent_mode = inv.silent_mode
-            || (health.status == AudioStreamStatus::Silent && inv.active_output.is_none());
-        let status = if health.failed {
-            AudioStreamStatus::Failed
-        } else if health.overloaded {
-            AudioStreamStatus::Overloaded
-        } else if health.status != AudioStreamStatus::Silent {
-            health.status
-        } else if !inv.silent_mode && inv.active_output.is_some() {
-            AudioStreamStatus::Running
-        } else {
-            AudioStreamStatus::Silent
-        };
+        let ActiveOutput {
+            name: active_output,
+            sample_rate,
+            buffer_frames,
+            latency_ms,
+            channels,
+            format_label,
+            silent_mode,
+            status,
+        } = ActiveOutput::observed(inv, snapshot);
         let last_error = inv
             .last_error
             .clone()
@@ -636,7 +719,7 @@ impl App {
             Some(name) => name.clone(),
             None => "System Default".into(),
         };
-        let output_detail = match (&self.config.audio_output_device, &inv.active_output) {
+        let output_detail = match (self.config.audio_output_device.as_deref(), active_output) {
             (None, Some(active)) => {
                 if active_out_ch > 0 {
                     format!("Active: {active} · {active_out_ch} ch")
@@ -774,7 +857,7 @@ impl App {
                     AudioDeckRow::Output => (
                         output_value.clone(),
                         output_detail.clone(),
-                        inv.active_output.is_some() || self.config.audio_output_device.is_some(),
+                        active_output.is_some() || self.config.audio_output_device.is_some(),
                     ),
                     AudioDeckRow::Input => (
                         input_value.clone(),
@@ -920,8 +1003,8 @@ impl App {
             buffer_frames,
             latency_ms,
             channels,
-            format_label,
-            active_output: inv.active_output.clone(),
+            format_label: format_label.to_owned(),
+            active_output: active_output.map(str::to_owned),
             silent_mode,
             overloaded: health.overloaded,
             failed: health.failed,

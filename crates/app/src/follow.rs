@@ -37,7 +37,7 @@ impl App {
     /// The frontend supplies the engine's observed clock, including while paused.
     pub fn playback_request(&self, observed_step: u64) -> Option<PlaybackRequest> {
         self.playback_request_of(
-            self.selected_node,
+            self.selected_node(),
             self.workspace.pattern_scope(),
             observed_step,
         )
@@ -56,14 +56,14 @@ impl App {
                 EditScope::Definition => PlaybackScope::Definition,
                 EditScope::Placement(id) => PlaybackScope::Placement(id),
             },
-            preferred_placement: self.selected_placement,
+            preferred_placement: self.selected_placement(),
             clock: self.playback_clock(observed_step),
         })
     }
 
     pub fn pattern_view_page(&self, observed_step: u64) -> Option<FollowPage> {
         self.pattern_page_of(
-            self.selected_node,
+            self.selected_node(),
             self.workspace.pattern_scope(),
             self.workspace.pattern_state().cursor,
             observed_step,
@@ -81,8 +81,8 @@ impl App {
         let length = self.length_of(node, scope).max(1);
         let page_steps = self.pattern_visible_steps(length);
         if !self.session.follow.active()
-            && !self.view_state.pattern_follow_cursor
-            && node == self.selected_node
+            && self.workspace.pattern_state().pattern_free_pan
+            && node == self.selected_node()
             && scope == self.workspace.pattern_scope()
         {
             let max_start = length.saturating_sub(page_steps);
@@ -112,14 +112,23 @@ impl App {
     }
 
     pub fn arrange_view_page(&self, observed_step: u64, visible_bars: usize) -> FollowPage {
-        let prev = self.arrange_ui.viewport_start_step;
+        self.score_page(self.workspace.score_state(), observed_step, visible_bars)
+    }
+
+    pub(crate) fn score_page(
+        &self,
+        score: &crate::layout::ScoreLensState,
+        observed_step: u64,
+        visible_bars: usize,
+    ) -> FollowPage {
+        let prev = score.viewport_start_step;
         let project = self.doc.project();
         let bar_map = project.bar_map();
-        if !self.session.follow.active() && !self.arrange_ui.viewport_follow_cursor {
+        if !self.session.follow.active() && !score.viewport_follow_cursor {
             let song_bars = project.bars.get();
             let vis_bars = visible_bars.clamp(1, MAX_BARS).min(song_bars);
             let song_steps = project.arrangement_steps().max(1);
-            if self.arrange_ui.view == crate::ArrangeView::Placements {
+            if self.workspace.arrange().view == crate::ArrangeView::Placements {
                 let start_bar = bar_map
                     .bar_at_step(prev as u64)
                     .bar
@@ -152,7 +161,7 @@ impl App {
         arrange_page(
             self.session.follow.mode(),
             self.playback_clock(observed_step),
-            self.arrange_ui.step as usize,
+            self.workspace.arrange().step as usize,
             Some(prev),
             visible_bars.clamp(1, MAX_BARS),
             project.bars.get(),
@@ -165,7 +174,7 @@ impl App {
     pub(crate) fn sync_arrange_viewport(&mut self) {
         let visible_bars = self.arrange_visible_bars();
         let page = self.arrange_view_page(self.session.transport.step, visible_bars);
-        self.arrange_ui.viewport_start_step = page.start;
+        self.workspace.score_state_mut().viewport_start_step = page.start;
     }
 
     pub(super) fn describe_follow(&mut self) {
@@ -191,12 +200,14 @@ impl App {
                 {
                     let horizon = self.doc.project().arrangement_steps().max(1);
                     let heard = step.rem_euclid(horizon as f64).floor() as u32;
-                    let snapped = if self.arrange_ui.view == crate::ArrangeView::Placements {
+                    let snapped = if self.workspace.arrange().view == crate::ArrangeView::Placements
+                    {
                         self.doc.project().bar_map().snap_bar_down(u64::from(heard)) as u32
                     } else {
                         heard
                     };
-                    self.arrange_ui.step = snapped.min(horizon.saturating_sub(1) as u32);
+                    self.workspace.arrange_mut().step =
+                        snapped.min(horizon.saturating_sub(1) as u32);
                     self.select_at_cursor();
                 }
             }
@@ -237,26 +248,8 @@ impl App {
     }
 
     pub(crate) fn capture_cursor_follow_snapshot(&self) -> CursorFollowSnapshot {
-        let rack_ui = self.rack_ui();
         CursorFollowSnapshot {
-            arrange_step: self.arrange_ui.step,
-            selected_lane: self.selected_lane,
-            selected_placement: self.selected_placement,
-            selected_node: self.selected_node,
-            pattern_cursor: self.workspace.pattern_state().cursor,
-            sample_cursor_frame: self.sample_ui.cursor_frame,
-            selected_rack: self.selected_rack(),
-            mixer_slot: self.view_state.mixer_slot,
-            bank_launch_idx: self.view_state.bank_launch_idx,
-            graph_col: self.view_state.graph_col,
-            graph_row: self.view_state.graph_row,
-            comp_col: self.view_state.composition_col,
-            comp_row: self.view_state.composition_row,
-            patchbay_col: rack_ui.patchbay_col,
-            patchbay_row: rack_ui.patchbay_row,
-            panel_slot: rack_ui.panel_slot,
-            macro_cursor: self.view_state.macro_cursor,
-            macro_binding: self.view_state.macro_binding_cursor,
+            workspace: self.workspace.viewport_anchors(),
             take_bar: self.session.takes.cursor_bar,
             audio_cursor: self.capture.devices.cursor,
             midi_cursor: self.capture.midi.cursor,
@@ -266,62 +259,9 @@ impl App {
     /// Re-engage cursor-following strictly for any deck whose explicit cursor/selection moved
     /// via a keyboard or pointer-click command (leaving wheel-panned decks stationary).
     pub(crate) fn sync_follow_after_cursor_change(&mut self, before: &CursorFollowSnapshot) {
-        if self.arrange_ui.step != before.arrange_step
-            || self.selected_placement != before.selected_placement
-        {
-            self.arrange_ui.viewport_follow_cursor = true;
-        }
-        if self.selected_lane != before.selected_lane {
-            self.arrange_ui.lane_follow_cursor = true;
-        }
-        if self.workspace.pattern_state().cursor != before.pattern_cursor
-            || self.selected_node != before.selected_node
-        {
-            self.view_state.pattern_follow_cursor = true;
-        }
-        if self.sample_ui.cursor_frame != before.sample_cursor_frame {
-            self.sample_ui.view_follow_cursor = true;
-        }
-        if self.selected_rack() != before.selected_rack {
-            self.view_state.mixer_bank_follow_selection = true;
-            self.view_state.mixer_detail_follow_selection = true;
-            self.view_state.mixer_hovered_chip_scroll = None;
-        }
-        if self.view_state.mixer_slot != before.mixer_slot {
-            self.view_state.mixer_detail_follow_selection = true;
-        }
-        if self.view_state.bank_launch_idx != before.bank_launch_idx {
-            self.view_state.bank_part_follow_selection = true;
-        }
-        if self.view_state.graph_col != before.graph_col
-            || self.view_state.composition_col != before.comp_col
-        {
-            self.view_state.graph_col_scroll = None;
-        }
-        if self.view_state.graph_row != before.graph_row
-            || self.view_state.composition_row != before.comp_row
-        {
-            self.view_state.graph_row_scroll = None;
-        }
-        if self.active_voice_rack_id().is_some() {
-            let ui = self.rack_ui_mut();
-            if ui.patchbay_col != before.patchbay_col {
-                ui.patchbay_col_scroll = None;
-            }
-            if ui.patchbay_row != before.patchbay_row {
-                ui.patchbay_row_scroll = None;
-            }
-            if ui.panel_slot != before.panel_slot {
-                ui.strip_scroll = 0;
-            }
-        }
-        if self.view_state.macro_cursor != before.macro_cursor {
-            self.view_state.macro_strip_scroll = None;
-            self.view_state.macro_binding_scroll = None;
-        }
-        if self.view_state.macro_binding_cursor != before.macro_binding {
-            self.view_state.macro_binding_scroll = None;
-        }
+        let voice_rack_active = self.active_voice_rack_id().is_some();
+        self.workspace
+            .follow_changed_cursors(&before.workspace, voice_rack_active);
         if self.session.takes.cursor_bar != before.take_bar {
             self.session.takes.bar_scroll_offset = None;
         }
@@ -341,7 +281,7 @@ impl App {
         }
         match self.overlays.top_mut() {
             Some(ActiveOverlay::Settings) => {
-                self.settings_ui.scroll_offset = None;
+                self.overlays.settings.follow_cursor();
             }
             Some(ActiveOverlay::SongProperties(sp)) => {
                 sp.scroll_offset = None;
@@ -353,7 +293,7 @@ impl App {
                 pal.list.scroll_offset = None;
             }
             Some(ActiveOverlay::ArrangementInspect) => {
-                self.arrange_ui.inspect_scroll_offset = None;
+                self.workspace.arrange_mut().inspect_scroll_offset = None;
             }
             _ => {}
         }
@@ -362,24 +302,7 @@ impl App {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CursorFollowSnapshot {
-    arrange_step: u32,
-    selected_lane: Option<Id>,
-    selected_placement: Option<Id>,
-    selected_node: Option<Id>,
-    pattern_cursor: usize,
-    sample_cursor_frame: usize,
-    selected_rack: cadence_core::mixer::RackRef,
-    mixer_slot: crate::MixerSlot,
-    bank_launch_idx: usize,
-    graph_col: usize,
-    graph_row: usize,
-    comp_col: usize,
-    comp_row: usize,
-    patchbay_col: usize,
-    patchbay_row: usize,
-    panel_slot: usize,
-    macro_cursor: usize,
-    macro_binding: Option<usize>,
+    workspace: crate::workspace::ViewportAnchors,
     take_bar: usize,
     audio_cursor: usize,
     midi_cursor: usize,

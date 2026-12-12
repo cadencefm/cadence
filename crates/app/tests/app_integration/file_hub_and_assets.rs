@@ -309,9 +309,15 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
         Arc::clone(&io) as Arc<dyn HostIo>,
     )
     .unwrap();
-    app.config_mut().sample_dirs.clear();
-    app.config_mut().preset_dirs.clear();
-    app.settings_ui_mut().config_dirty = false;
+    app.apply_config(cadence_core::config::UserConfig {
+        sample_dirs: Vec::new(),
+        preset_dirs: Vec::new(),
+        show_output_monitor: app.monitor_visible(),
+        ..app.config().clone()
+    })
+    .unwrap();
+    app.set_config_persist_on_change(false);
+    assert!(!app.settings_ui().config_dirty());
 
     app.press_keys(["Ctrl+,"]).unwrap();
     let sample_add_row = app
@@ -325,7 +331,11 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
             _ => None,
         })
         .expect("Sample Directories row");
-    app.settings_ui_mut().cursor = sample_add_row;
+    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
+        row: sample_add_row,
+        activate: false,
+    })
+    .unwrap();
     app.press_keys([cadence_app::KeyStep::text("agarbage")])
         .unwrap();
     let fv_edit = app.frame_view(&AudioSnapshot::default(), "mem");
@@ -351,7 +361,7 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
     app.press_keys([KeyStep::text(&sample_dir_str), "Enter".into()])
         .unwrap();
     assert_eq!(app.config().sample_dirs, vec![sample_dir_str.clone()]);
-    assert!(app.settings_ui().config_dirty);
+    assert!(app.settings_ui().config_dirty());
 
     let preset_add_row = app
         .frame_view(&AudioSnapshot::default(), "mem")
@@ -364,7 +374,11 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
             _ => None,
         })
         .expect("Preset Directories row");
-    app.settings_ui_mut().cursor = preset_add_row;
+    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
+        row: preset_add_row,
+        activate: false,
+    })
+    .unwrap();
     let preset_dir_str = preset_dir.display().to_string();
     app.press_keys(["a".into(), KeyStep::text(&preset_dir_str), "Enter".into()])
         .unwrap();
@@ -377,7 +391,7 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
         .expect("Settings save must write UserConfig via HostIo");
     assert_eq!(saved.sample_dirs, vec![sample_dir_str.clone()]);
     assert_eq!(saved.preset_dirs, vec![preset_dir_str.clone()]);
-    assert!(!app.settings_ui().config_dirty);
+    assert!(!app.settings_ui().config_dirty());
 
     // Removing a directory row via `x` updates config cleanly.
     let sample_entry_row = app
@@ -388,10 +402,14 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
             _ => None,
         })
         .expect("configured sample_dir entry row");
-    app.settings_ui_mut().cursor = sample_entry_row;
+    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
+        row: sample_entry_row,
+        activate: false,
+    })
+    .unwrap();
     app.press_keys(["x"]).unwrap();
     assert!(app.config().sample_dirs.is_empty());
-    assert!(app.settings_ui().config_dirty);
+    assert!(app.settings_ui().config_dirty());
 
     // Verify `discover_samples_with_config` & `discover_presets` scan configured dirs.
     let cfg = cadence_core::config::UserConfig {
@@ -440,8 +458,13 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
 
     let proj_path = dir.path().join("demo.json");
     let mut app = hermetic_app_with_roots(Project::demo(), proj_path.clone(), &[]);
-    app.config_mut().preset_dirs = vec![presets_dir.display().to_string()];
-    app.reload_presets();
+    app.apply_config(cadence_core::config::UserConfig {
+        preset_dirs: vec![presets_dir.display().to_string()],
+        show_output_monitor: app.monitor_visible(),
+        ..app.config().clone()
+    })
+    .unwrap();
+    app.set_config_persist_on_change(false);
 
     let synth_rack = app.project().voice_racks().next().unwrap();
     let synth_id = synth_rack.id;
@@ -957,7 +980,8 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
         Arc::clone(&io) as Arc<dyn HostIo>,
     )
     .unwrap();
-    app.apply_config(cadence_core::config::UserConfig::default());
+    app.apply_config(cadence_core::config::UserConfig::default())
+        .unwrap();
 
     // 1. Theme selection from Action Palette persists UserConfig via HostIo.
     app.press_keys([
@@ -997,7 +1021,11 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     // A live monitor toggle made outside Settings is reflected immediately.
     app.apply(Action::SetMonitor { visible: true }).unwrap();
     let monitor = find_settings_row(&app, "Output Monitor");
-    app.settings_ui_mut().cursor = monitor;
+    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
+        row: monitor,
+        activate: false,
+    })
+    .unwrap();
     app.press_keys(["Enter"]).unwrap();
     assert!(!app.monitor_visible());
     assert!(!app.config().show_output_monitor);
@@ -1005,7 +1033,11 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     assert!(!io.saved_config().unwrap().show_output_monitor);
 
     // Default Tempo (BPM) clamps strictly to 20..300 (matching UserConfig::validate).
-    app.settings_ui_mut().cursor = find_settings_row(&app, "Default Tempo");
+    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
+        row: find_settings_row(&app, "Default Tempo"),
+        activate: false,
+    })
+    .unwrap();
     app.press_keys(["Enter", "2", "0", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "SETTINGS");
     assert!((app.config().default_bpm - 20.0).abs() < 1e-6);
@@ -1019,7 +1051,11 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     assert!(app.config().validate().is_ok());
 
     // Default Key Root clamps strictly to 24..84 (C1..C6).
-    app.settings_ui_mut().cursor = find_settings_row(&app, "Default Key");
+    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
+        row: find_settings_row(&app, "Default Key"),
+        activate: false,
+    })
+    .unwrap();
     app.press_keys(["Enter", "2", "4", "Enter"]).unwrap();
     assert_eq!(app.config().default_root_midi, 24);
     app.press_keys(["Shift+Left"]).unwrap();
@@ -1031,7 +1067,11 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     assert!(app.config().validate().is_ok());
 
     // Default Scale cycles cleanly in Settings and applies to `Project::empty_with_config`.
-    app.settings_ui_mut().cursor = find_settings_row(&app, "Default Scale");
+    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
+        row: find_settings_row(&app, "Default Scale"),
+        activate: false,
+    })
+    .unwrap();
     let orig_scale = app.config().default_scale.clone();
     app.press_keys(["Right"]).unwrap();
     assert_eq!(app.mode_name(), "SETTINGS");
@@ -1055,7 +1095,7 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     // `Ctrl+s` saves config via HostIo cleanly.
     app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
         .unwrap();
-    assert!(!app.settings_ui().config_dirty);
+    assert!(!app.settings_ui().config_dirty());
     app.press_keys(["Esc"]).unwrap();
 
     // 4. `WorkflowOutcome::BrowseFolder` emits `FileDialogRequest::PickWorkflowSampleFolder`

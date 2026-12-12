@@ -690,7 +690,6 @@ pub enum RadialCommand {
     ResetDeckZoom {
         deck: DeckKind,
     },
-    ToggleDeckZoom,
     OpenPalette,
     OpenHelp,
     SetTileKind {

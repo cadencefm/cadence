@@ -3,7 +3,7 @@
 use super::common::demo_app;
 use cadence_app::drafts::{DraftField, WorkflowContext, WorkflowDraft, WorkflowKind};
 use cadence_app::view::{ControlView, DeckView, OverlayView, PatternDeckView};
-use cadence_app::{Action, App, ChainSite, ControlTarget, Detail, MixerSlot, PointerOp, RackTab};
+use cadence_app::{Action, App, ChainSite, ControlTarget, Detail, MixerSlot, RackTab};
 use cadence_core::material::{NodeBody, NodeType, TransformOp, ValueUnit};
 use cadence_core::mixer::{EffectKind, EffectParam, OutParam, RackRef};
 use cadence_core::params::{ConductorSlotParam, NodeParam, ParamRef, VoiceSlotParam};
@@ -158,14 +158,15 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         .is_some_and(|m| m.bindings.is_empty()));
 
     // 5. Verify `G → f → d` works on Rack Patchbay cable and Rack Zones (`ZoneParam::Gain`).
-    app.rack_ui_mut().tab = RackTab::Patchbay;
+    app.set_rack_tab(RackTab::Patchbay);
     let first_cab = app.voice_patch(saw_id).unwrap().zones[0].cables[0].id;
-    app.rack_ui_mut().patchbay_cable_id = Some(first_cab);
+    app.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackCable(first_cab))
+        .unwrap();
     app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
-    app.rack_ui_mut().tab = RackTab::Zones;
+    app.set_rack_tab(RackTab::Zones);
     let zone_gain_idx = app
         .control_descriptors()
         .iter()
@@ -186,8 +187,9 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
 
     // 6. Verify `G → f → d` from Mixer Fader/Pan -> binds Saw Out Gain to M3, and Detail::Rack shows `M3` pill!
     app.press_keys(["4"]).unwrap();
-    app.set_selected_rack(saw_ref);
-    app.view_state_mut().mixer_slot = MixerSlot::Fader;
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(saw_ref))
+        .unwrap();
+    app.set_mixer_slot(MixerSlot::Fader);
     app.press_keys([
         cadence_app::KeyStep::text("gfd/Bind to Macro"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -262,9 +264,18 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         .find(|m| m.target.as_voice().is_some_and(|(rack, _)| rack == saw_id))
         .unwrap()
         .node;
+    app.apply(Action::SelectNode { node: val_node_id }).unwrap();
     app.press_keys(["g", "w"]).unwrap();
-    app.view_state_mut().bank_material_active = true;
-    app.set_selected_node(Some(val_node_id));
+    let index = app
+        .visible_nodes()
+        .iter()
+        .position(|node| node.id == val_node_id)
+        .unwrap();
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
+        index,
+        open: false,
+    })
+    .unwrap();
     app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
@@ -473,8 +484,11 @@ fn modulation_workflow_targets_focused_mixer_channel_unconfigured_macros_and_aut
 
     // 1. From Mixer (`4`) on Low voice Pan slot, `Ctrl+n → y` must pre-fill Low voice Out Pan (NOT background Saw!).
     app.press_keys(["4"]).unwrap();
-    app.set_selected_rack(RackRef::Rack(bass_rack));
-    app.view_state_mut().mixer_slot = MixerSlot::Pan;
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        RackRef::Rack(bass_rack),
+    ))
+    .unwrap();
+    app.set_mixer_slot(MixerSlot::Pan);
     let mods_before = app.project().modulations.len();
     app.press_keys(["Ctrl+n", "y", "Enter", "Enter", "Enter", "Enter"])
         .unwrap();
@@ -489,8 +503,11 @@ fn modulation_workflow_targets_focused_mixer_channel_unconfigured_macros_and_aut
     );
 
     // 2. From Mixer (`4`) on Music bus Send slot (Music -> Echo), `Ctrl+n → y` pre-fills Send target!
-    app.set_selected_rack(RackRef::Rack(music_rack));
-    app.view_state_mut().mixer_slot = MixerSlot::Send(0);
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        RackRef::Rack(music_rack),
+    ))
+    .unwrap();
+    app.set_mixer_slot(MixerSlot::Send(0));
     app.press_keys(["Ctrl+n", "y", "Enter", "Enter", "Enter", "Enter"])
         .unwrap();
     assert_eq!(
@@ -776,7 +793,7 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
 
     // 1. Macros `G → f → d` on M1 dial header opens driving Modulation menu -> attach song-clock mod to M1!
     app.press_keys(["g", "e", "1"]).unwrap();
-    app.apply_pointer_op(PointerOp::SelectMacro { index: 0 })
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacro { index: 0 })
         .unwrap();
     assert!(app.macros_focused());
     assert_eq!(app.view_state().macro_cursor, 0);
@@ -937,7 +954,7 @@ fn rack_zones_x_unlinks_focused_link_row_without_deleting_active_zone() {
     let saw_id = app.project().voice_racks().next().unwrap().id;
     // Duplicate zone so Saw has 2 zones (making zone deletion otherwise possible via `x`).
     app.open_rack(RackRef::Rack(saw_id)).unwrap();
-    app.rack_ui_mut().tab = RackTab::Zones;
+    app.set_rack_tab(RackTab::Zones);
     app.press_keys(["d"]).unwrap();
     let zones_before = app.voice_patch(saw_id).unwrap().zones.len();
     assert_eq!(zones_before, 2);
@@ -959,7 +976,7 @@ fn rack_zones_x_unlinks_focused_link_row_without_deleting_active_zone() {
     assert_eq!(app.project().macro_control(3).unwrap().bindings.len(), 1);
 
     // Focus the MacroBinding LINKS row inside Zones tab and press `x`.
-    app.rack_ui_mut().tab = RackTab::Zones;
+    app.set_rack_tab(RackTab::Zones);
     let link_idx = app
         .control_descriptors()
         .iter()
@@ -1115,7 +1132,7 @@ fn jump_to_param_address_covers_all_target_kinds_including_unpinned_rack() {
     for (macro_idx, targets) in [(4u8, sound_targets), (5u8, score_targets)] {
         for (b_idx, &addr) in targets.iter().enumerate() {
             app.press_keys(["g", "e", "1"]).unwrap();
-            app.apply_pointer_op(PointerOp::SelectMacroBinding {
+            app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacroBinding {
                 index: macro_idx,
                 binding: b_idx,
             })
@@ -1236,7 +1253,7 @@ fn sound_rack_inline_fx_and_rack_modulators_drive_views_radials_and_live_ghost_p
     assert_eq!(app.rack_chain_focus(bus_ref), RackChainFocus::Effect(fx_id));
 
     // Add a rack-level LFO modulator via radial and verify inline focus switches to it.
-    app.apply_pointer_op(PointerOp::OpenRadial {
+    app.apply_pointer_op(cadence_app::pointer::OverlayOp::OpenRadial {
         target: RadialTarget::AddRackModulator { rack: bus_ref },
         anchor_x: 320.0,
         anchor_y: 240.0,
@@ -1272,7 +1289,7 @@ fn sound_rack_inline_fx_and_rack_modulators_drive_views_radials_and_live_ghost_p
 
     // Switch back to Overview and verify FrameView projects live FX visual card, LFO card, and
     // live modulated Out Pan (at step 1, 120 BPM = 0.125 s → 2 Hz sine peak = +1.0 * 0.5 → Pan ~ 1.0).
-    app.apply_pointer_op(PointerOp::FocusRackChain {
+    app.apply_pointer_op(cadence_app::pointer::SoundOp::FocusRackChain {
         rack: bus_ref,
         focus: RackChainFocus::Overview,
     })
@@ -1337,7 +1354,7 @@ fn sound_rack_inline_fx_and_rack_modulators_drive_views_radials_and_live_ghost_p
     })
     .unwrap();
     let env_id = app.rack(bus_id).unwrap().modulators[1].id;
-    app.apply_pointer_op(PointerOp::OpenRadial {
+    app.apply_pointer_op(cadence_app::pointer::OverlayOp::OpenRadial {
         target: RadialTarget::AddRackModLink {
             rack: bus_ref,
             modulator: env_id,
@@ -1356,7 +1373,7 @@ fn sound_rack_inline_fx_and_rack_modulators_drive_views_radials_and_live_ghost_p
     app.press_keys(["Esc"]).unwrap();
 
     // Bypass & remove modulator cleanly with undo.
-    app.apply_pointer_op(PointerOp::ToggleRackModulatorBypass {
+    app.apply_pointer_op(cadence_app::pointer::SoundOp::ToggleRackModulatorBypass {
         rack: bus_ref,
         modulator: env_id,
     })
@@ -1368,7 +1385,7 @@ fn sound_rack_inline_fx_and_rack_modulators_drive_views_radials_and_live_ghost_p
             .unwrap()
             .bypassed
     );
-    app.apply_pointer_op(PointerOp::RemoveRackModulator {
+    app.apply_pointer_op(cadence_app::pointer::SoundOp::RemoveRackModulator {
         rack: bus_ref,
         modulator: env_id,
     })

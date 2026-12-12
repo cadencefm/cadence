@@ -483,8 +483,8 @@ impl App {
                 }
             }
         }
-        if let Some(node_id) = self.selected_node {
-            if let Some(pid) = self.selected_placement {
+        if let Some(node_id) = self.selected_node() {
+            if let Some(pid) = self.selected_placement() {
                 if let Some(block) = self.block(pid) {
                     if let Some(pl) = block.as_play() {
                         if pl.node == node_id || project.derives_from(pl.node, node_id) {
@@ -598,7 +598,7 @@ impl App {
         }
         let project = self.doc.project();
         let sheets = project.sheets();
-        let lane = self.selected_lane.and_then(|id| project.lane(id));
+        let lane = self.selected_lane().and_then(|id| project.lane(id));
         let played = lane.and_then(|l| sheets.at(l.id, song_step));
         let active_pl = played
             .as_ref()
@@ -640,7 +640,7 @@ impl App {
         }
         match self.workspace.pattern_scope() {
             EditScope::Definition => {
-                let id = self.selected_node.context("Select a node")?;
+                let id = self.selected_node().context("Select a node")?;
                 match self.node(id).map(|n| &n.body) {
                     Some(NodeBody::Notes { .. }) => Ok(Edit::SetNote {
                         node: id,
@@ -716,7 +716,7 @@ impl App {
 
     pub(super) fn notes_at_step_for_edit(&self, step: usize) -> Result<Vec<NoteEvent>> {
         if let EditScope::Definition = self.workspace.pattern_scope() {
-            if let Some(id) = self.selected_node {
+            if let Some(id) = self.selected_node() {
                 if matches!(
                     self.node(id).map(|n| &n.body),
                     Some(NodeBody::Notes { .. } | NodeBody::Variation { .. })
@@ -733,7 +733,7 @@ impl App {
     }
 
     pub(crate) fn can_edit_current_node_notes(&self) -> bool {
-        let Some(id) = self.selected_node else {
+        let Some(id) = self.selected_node() else {
             return false;
         };
         match self.workspace.pattern_scope() {
@@ -757,10 +757,11 @@ impl App {
         step_voices_sorted_in_key(root_midi, scale, &events)
     }
 
-    /// Clamp `self.note_voice` cleanly to the voices present at `self.workspace.pattern_state().cursor`.
+    /// Clamp `self.note_voice()` cleanly to the voices present at `self.workspace.pattern_state().cursor`.
     pub(crate) fn clamp_note_voice(&mut self) {
         let count = self.current_step_voices().len();
-        self.note_voice = self.note_voice.min(count.saturating_sub(1));
+        self.workspace
+            .select_voice(self.note_voice().min(count.saturating_sub(1)));
     }
 
     /// Audition a single MIDI note through the selected Voice Rack (or preview rack).
@@ -775,7 +776,7 @@ impl App {
         if voices.is_empty() {
             return None;
         }
-        let idx = self.note_voice.min(voices.len() - 1);
+        let idx = self.note_voice().min(voices.len() - 1);
         Some(voices[idx].slot)
     }
 
@@ -784,11 +785,12 @@ impl App {
         let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
         let voices = step_voices_sorted_in_key(root_midi, scale, events);
         if let Some(pos) = voices.iter().position(|v| v.slot == slot) {
-            self.note_voice = pos;
+            self.workspace.select_voice(pos);
         } else {
-            self.note_voice = self.note_voice.min(voices.len().saturating_sub(1));
+            self.workspace
+                .select_voice(self.note_voice().min(voices.len().saturating_sub(1)));
         }
-        if let Some(readout) = format_voice_readout(&voices, self.note_voice, prefers_flats) {
+        if let Some(readout) = format_voice_readout(&voices, self.note_voice(), prefers_flats) {
             self.status = format!(
                 "Step {} · {readout}",
                 self.workspace.pattern_state().cursor + 1
@@ -801,7 +803,7 @@ impl App {
     pub(crate) fn delete_selected_voice(&mut self) -> Result<Outcome> {
         let mut events = self.current_notes()?;
         if events.is_empty() {
-            self.note_voice = 0;
+            self.workspace.select_voice(0);
             self.status = format!(
                 "Step {} is already empty",
                 self.workspace.pattern_state().cursor + 1
@@ -817,8 +819,9 @@ impl App {
         let (root_midi, scale) = self.editing_key();
         let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
         let voices = step_voices_sorted_in_key(root_midi, scale, &events);
-        self.note_voice = self.note_voice.min(voices.len().saturating_sub(1));
-        self.status = format_voice_readout(&voices, self.note_voice, prefers_flats).map_or_else(
+        self.workspace
+            .select_voice(self.note_voice().min(voices.len().saturating_sub(1)));
+        self.status = format_voice_readout(&voices, self.note_voice(), prefers_flats).map_or_else(
             || format!("Step {} cleared", self.workspace.pattern_state().cursor + 1),
             |r| format!("Deleted voice · {r}"),
         );
@@ -891,7 +894,7 @@ impl App {
     }
 
     fn commit_step_coalesced(&mut self, events: Vec<NoteEvent>, coalesce: bool) -> Result<Outcome> {
-        let node = self.selected_node.unwrap_or(0);
+        let node = self.selected_node().unwrap_or(0);
         self.commit_step_coalesced_with_key(
             events,
             document::CoalesceKey::NodeStep {
@@ -999,7 +1002,7 @@ impl App {
             );
             return Ok(out);
         }
-        if let Some(node_id) = self.selected_node {
+        if let Some(node_id) = self.selected_node() {
             if let Some(Node {
                 body: NodeBody::Variation { changes, .. },
                 ..
@@ -1092,7 +1095,7 @@ impl App {
         }
         let (root_midi, scale) = self.editing_key();
         let voices = step_voices_sorted_in_key(root_midi, scale, &events);
-        let voice = *voices.get(self.note_voice.min(voices.len().saturating_sub(1)))?;
+        let voice = *voices.get(self.note_voice().min(voices.len().saturating_sub(1)))?;
         Some(match field {
             NoteSculptField::Velocity => (
                 NodeParam::NotesVel.normalize(voice.properties.velocity.as_f32()),
@@ -1293,7 +1296,7 @@ impl App {
         let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
         let voices = step_voices_sorted_in_key(root_midi, scale, &events);
         if let Some(pos) = voices.iter().position(|v| v.midi == midi) {
-            self.note_voice = pos;
+            self.workspace.select_voice(pos);
             let vel = voices[pos].properties.velocity.as_f32();
             if let Some(readout) = format_voice_readout(&voices, pos, prefers_flats) {
                 self.status = format!(
@@ -1485,16 +1488,16 @@ impl App {
         else {
             bail!("Quantize applies to editable Notes patterns");
         };
-        let has_multi = self.view_state.pattern_selection.node_id == Some(node_id)
-            && !self.view_state.pattern_selection.selected_notes.is_empty();
+        let has_multi = self.workspace.pattern_selection().node_id == Some(node_id)
+            && !self.workspace.pattern_selection().selected_notes.is_empty();
         let step_has_notes = events.iter().any(|ev| ev.step as usize == step);
 
         let mut changed = 0usize;
         for ev in &mut events {
             let selected = if has_multi {
                 let midi = self.editing_midi_of(ev.pitch);
-                self.view_state
-                    .pattern_selection
+                self.workspace
+                    .pattern_selection()
                     .selected_notes
                     .contains(&(ev.step as usize, midi))
             } else if step_has_notes {
@@ -1659,54 +1662,6 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn select_material_scope(
-        &mut self,
-        tile: layout::TileId,
-        scope: MaterialEditScope,
-    ) -> Result<()> {
-        let project = self.project();
-        let deck = self
-            .workspace
-            .layout
-            .deck(tile)
-            .context("Material Rack closed")?;
-        ensure!(deck.kind == DeckKind::Pattern, "Select a Material Rack");
-        let current = deck.state.material;
-        match scope {
-            MaterialEditScope::ThisVisit(id) => {
-                ensure!(project.instance(id).is_some(), "Missing section visit")
-            }
-            MaterialEditScope::SharedSection(id) => {
-                ensure!(project.section(id).is_some(), "Missing section")
-            }
-            MaterialEditScope::PlacementLocal(id) => {
-                ensure!(self.placement(id).is_some(), "Missing placement")
-            }
-            MaterialEditScope::SharedSource => {}
-        }
-        let target = if let layout::Target::Node(id) = deck.target {
-            let authored = current.edit_scope.authored_stage_id(project, id);
-            Some(
-                project
-                    .resolve_node_override(scope.override_scope(), authored)
-                    .0,
-            )
-        } else {
-            None
-        };
-        let state = self
-            .workspace
-            .layout
-            .deck_mut(tile)
-            .context("Material Rack closed")?;
-        state.state.material.edit_scope = scope;
-        if let Some(id) = target {
-            state.target = layout::Target::Node(id);
-        }
-        self.doc.break_coalesce();
-        Ok(())
-    }
-
     /// A shared insert redirects the output's consumers. A local insert
     /// replaces only the selected visit or section in one commit.
     pub(crate) fn insert_material_stage(
@@ -1718,8 +1673,7 @@ impl App {
         use layout::MaterialEditScope;
         let source = body.main_source().context("No stage input")?;
         let state = self
-            .workspace
-            .layout
+            .layout()
             .deck(tile)
             .filter(|d| d.kind == DeckKind::Pattern)
             .context("Material Rack closed")?
@@ -1782,8 +1736,7 @@ impl App {
         use crate::layout::MaterialEditScope;
 
         let edit_scope = self
-            .workspace
-            .layout
+            .layout()
             .deck(tile)
             .map(|d| d.state.material.edit_scope)
             .unwrap_or_default();
@@ -1828,8 +1781,7 @@ impl App {
         use crate::layout::MaterialEditScope;
 
         let edit_scope = self
-            .workspace
-            .layout
+            .layout()
             .deck(tile)
             .map(|d| d.state.material.edit_scope)
             .unwrap_or_default();
@@ -1996,7 +1948,7 @@ impl App {
         if voices.get(voice).is_none_or(|v| v.midi != midi) {
             return Ok(Outcome::default());
         }
-        self.note_voice = voice;
+        self.workspace.select_voice(voice);
         self.delete_selected_voice()
     }
 
@@ -2017,13 +1969,13 @@ impl App {
         let (src_step, from_voice, from_midi) = match source {
             PatternNoteSource::Hit { step, voice, midi } => (step, voice, midi),
             PatternNoteSource::Dragged { step, midi } => {
-                if !self.pointer_drag.active
-                    || self.pointer_drag.edits_committed == 0
+                if !self.input.drag.is_active()
+                    || self.input.drag.edits_committed() == 0
                     || self.workspace.pattern_state().cursor != step
                 {
                     return Ok(Outcome::default());
                 }
-                (step, self.note_voice, midi)
+                (step, self.note_voice(), midi)
             }
         };
         let max_step = self.current_length().saturating_sub(1);
@@ -2094,7 +2046,7 @@ impl App {
             self.attach_note_audition(&mut out, to_midi, velocity);
             let dst_voices = step_voices_sorted_in_key(root_midi, scale, &src_events);
             if let Some(pos) = dst_voices.iter().position(is_moved_voice) {
-                self.note_voice = pos;
+                self.workspace.select_voice(pos);
             }
             return Ok(out);
         }
@@ -2139,7 +2091,7 @@ impl App {
         self.attach_note_audition(&mut out, to_midi, velocity);
         let updated_voices = step_voices_sorted_in_key(dst_root, &dst_scale, &dst_events);
         if let Some(pos) = updated_voices.iter().position(is_moved_voice) {
-            self.note_voice = pos;
+            self.workspace.select_voice(pos);
         } else {
             self.clamp_note_voice();
         }
@@ -2164,8 +2116,9 @@ impl App {
             return Ok(Outcome::default());
         };
         let mut delta = adjustment.delta(anchor.properties)?;
-        let selection = &self.view_state.pattern_selection;
-        let grouped = selection.matches_context(self.selected_node, self.workspace.pattern_scope())
+        let selection = self.workspace.pattern_selection();
+        let grouped = selection
+            .matches_context(self.selected_node(), self.workspace.pattern_scope())
             && selection.selected_notes.contains(&(step, anchor.midi));
         let (min, max) = adjustment.bounds();
         let mut changes = Vec::new();
@@ -2205,8 +2158,8 @@ impl App {
         }
         self.suspend_follow();
         self.workspace.pattern_state_mut().cursor = step;
-        self.note_voice = voice;
-        let selection = grouped.then(|| self.view_state.pattern_selection.clone());
+        self.workspace.select_voice(voice);
+        let selection = grouped.then(|| self.workspace.pattern_selection().clone());
         let label = match adjustment {
             VoiceAdjustment::Gate(_) => "Resized",
             VoiceAdjustment::Velocity(_) => "Adjusted velocity on",
@@ -2218,8 +2171,8 @@ impl App {
             true,
         )?;
         if let Some(mut selection) = selection {
-            selection.node_id = self.selected_node;
-            self.view_state.pattern_selection = selection;
+            selection.node_id = self.selected_node();
+            *self.workspace.pattern_selection_mut() = selection;
         }
         Ok(out)
     }
@@ -2234,7 +2187,7 @@ impl App {
     ) -> Result<Outcome> {
         ensure!(value.is_finite(), "Value must be finite");
         self.suspend_follow();
-        let Some(node_id) = self.selected_node else {
+        let Some(node_id) = self.selected_node() else {
             return Ok(Outcome::default());
         };
         let Some((unit, period)) = self.node(node_id).and_then(|n| match &n.body {
@@ -2494,7 +2447,7 @@ impl App {
                 .pattern_state()
                 .cursor
                 .min(new_len.saturating_sub(1));
-            self.note_voice = 0;
+            self.workspace.select_voice(0);
         }
         Ok(out)
     }
@@ -2602,7 +2555,7 @@ impl App {
 
     /// Toggle rest/active state on the current step (`m` on Notes, or rhythm hit / clear value).
     pub(crate) fn toggle_material(&mut self) -> Result<Outcome> {
-        let id = self.selected_node.context("Select material")?;
+        let id = self.selected_node().context("Select material")?;
         match self.node(id).context("Node missing")?.body.clone() {
             NodeBody::Rhythm { steps } => {
                 ensure!(!steps.is_empty(), "Rhythm node is empty");
@@ -2767,11 +2720,11 @@ mod tests {
             .push(SectionInstance::new(inst_sec_id, sec_id, 16));
 
         let mut app = App::new_in_memory(project, PathBuf::from("/tmp/alt-key.json")).unwrap();
-        app.selected_lane = Some(lane_id);
+        app.workspace.select_lane(Some(lane_id));
         app.set_selected_rack(RackRef::Rack(rack_id));
-        app.selected_node = Some(node_id);
-        app.selected_placement = Some(pl_id);
-        app.arrange_ui.step = 16;
+        app.workspace.select_node(Some(node_id));
+        app.workspace.select_placement(Some(pl_id));
+        app.workspace.arrange_mut().step = 16;
 
         // In Definition scope tied to the Chorus placement, editing_key resolves G major (67).
         assert_eq!(app.editing_key(), (67, g_major.as_slice()));
@@ -2782,7 +2735,7 @@ mod tests {
         // In Placement exception scope, painting G4 (MIDI 67) writes a degree-1 exception.
         app.workspace.set_pattern_scope(EditScope::Placement(pl_id));
         app.workspace.pattern_state_mut().cursor = 0;
-        app.apply_pointer_op(crate::PointerOp::PaintPatternNote {
+        app.apply_pointer_op(crate::pointer::DragOp::PaintPatternNote {
             step: 0,
             midi: 67,
             gate: 0.9,
@@ -2831,9 +2784,9 @@ mod tests {
 
         let mut app =
             App::new_in_memory(project, PathBuf::from("/tmp/variation-edit.json")).unwrap();
-        app.selected_lane = Some(lane_id);
+        app.workspace.select_lane(Some(lane_id));
         app.set_selected_rack(RackRef::Rack(rack_id));
-        app.selected_node = Some(var_id);
+        app.workspace.select_node(Some(var_id));
         app.workspace.set_pattern_scope(EditScope::Definition);
         app.workspace.pattern_state_mut().cursor = 0;
 
@@ -2919,7 +2872,7 @@ mod tests {
 
         // Select voice 1 (+0.50 pill) via pointer op, nudge +0.05s via Note Radial (`Q -> S -> E`),
         // then select voice 0 (downbeat 0.00 pill).
-        app.apply_pointer_op(crate::PointerOp::SelectPatternNote { step: 0, voice: 1 })
+        app.apply_pointer_op(crate::pointer::MaterialOp::SelectPatternNote { step: 0, voice: 1 })
             .unwrap();
         let foc = focused_offsets(&app);
         assert_eq!(foc.len(), 1);
@@ -2928,7 +2881,7 @@ mod tests {
         app.press_keys(["q", "s", "e"]).unwrap();
         assert!((app.current_notes().unwrap()[1].offset - 0.55).abs() < 1e-2);
 
-        app.apply_pointer_op(crate::PointerOp::SelectPatternNote { step: 0, voice: 0 })
+        app.apply_pointer_op(crate::pointer::MaterialOp::SelectPatternNote { step: 0, voice: 0 })
             .unwrap();
         let foc2 = focused_offsets(&app);
         assert_eq!(foc2.len(), 1);
@@ -3073,7 +3026,7 @@ mod tests {
         assert_eq!(pv.steps_per_bar, 14);
         assert_eq!(pv.steps_per_beat, 2);
         assert_eq!(app.workspace.pattern_state().cursor, 0);
-        app.apply_pointer_op(crate::PointerOp::SelectPatternStep { step: 14 })
+        app.apply_pointer_op(crate::pointer::MaterialOp::SelectPatternStep { step: 14 })
             .unwrap();
         assert_eq!(app.workspace.pattern_state().cursor, 14);
     }

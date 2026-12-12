@@ -71,7 +71,7 @@ fn memory_app() -> (App, Arc<MemoryHostIo>, tempfile::TempDir) {
         Arc::clone(&io) as Arc<dyn HostIo>,
     )
     .unwrap();
-    app.apply_config(UserConfig::default());
+    app.apply_config(UserConfig::default()).unwrap();
     app.set_audio_inventory(sample_inventory());
     (app, io, dir)
 }
@@ -231,7 +231,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
     );
 
     // Row 1 (Sample Rate): respects Scarlett's supported_sample_rates, emits audio_reconfigure.
-    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 1,
         activate: true,
     })
@@ -254,13 +254,13 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
     assert_eq!(app.config().audio_sample_rate, None);
 
     // Row 2 (Buffer Size): filtered to device min/max when on MacBook Speakers (128..=1024).
-    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 0,
         activate: false,
     })
     .unwrap();
     app.press_keys(["0"]).unwrap(); // Back to System Default (MacBook Speakers: min 128, max 1024)
-    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 2,
         activate: true,
     })
@@ -292,7 +292,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
     assert_eq!(io.saved_config().unwrap().audio_buffer_size, Some(512));
 
     // Row 3 (Input): picker selects input, persists config, emits ONLY `audio_input_reconfigure` (zero output interruption).
-    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 3,
         activate: true,
     })
@@ -320,7 +320,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
 
     // Row 4 (Input Mode): activating row cycles Stereo -> Mono (Ch 1), emits audio_input_reconfigure without touching output; `0` resets.
     let out = app
-        .apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+        .apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
             row: 4,
             activate: true,
         })
@@ -337,7 +337,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
 
     // Row 5 (Input Monitor): activating row cycles Off -> Auto (Armed), emits audio_input_reconfigure; `0` resets.
     let out = app
-        .apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+        .apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
             row: 5,
             activate: true,
         })
@@ -353,7 +353,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
     assert_eq!(app.config().audio_input_monitor, InputMonitorMode::Off);
 
     // Row 6 (Latency Trim): `Enter` opens value editor, `0` resets to 0.0.
-    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 6,
         activate: false,
     })
@@ -372,7 +372,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
     assert!(app.config().audio_input_latency_ms.abs() < 1e-4);
 
     // Reset Input back to None cleanly.
-    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 3,
         activate: false,
     })
@@ -386,7 +386,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
 
     // Row 7 (Audio Panic): Enter sends TransportIntent::Reset at current step.
     app.observe_transport(32, 33, true, false);
-    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 7,
         activate: false,
     })
@@ -402,7 +402,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
     assert!(!app.playing());
 
     // Row 8 (Restart Audio): Enter emits audio_restart.
-    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 8,
         activate: false,
     })
@@ -414,7 +414,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
     assert!(restart_out.audio_restart);
 
     // Row 9 (Rescan Devices): Enter emits audio_rescan + midi_rescan.
-    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 9,
         activate: false,
     })
@@ -426,7 +426,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
     assert!(rescan_out.audio_rescan && rescan_out.midi_rescan);
 
     // `r` anywhere on Audio tab emits audio_rescan + midi_rescan.
-    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 0,
         activate: false,
     })
@@ -438,7 +438,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
 
     // Empty inventory gracefully falls back to STANDARD_SAMPLE_RATES & STANDARD_BUFFER_SIZES.
     app.set_audio_inventory(AudioInventory::default());
-    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 1,
         activate: true,
     })
@@ -449,7 +449,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
     };
     assert_eq!(fallback_rates.len(), 1 + STANDARD_SAMPLE_RATES.len());
     app.press_keys(["Esc"]).unwrap();
-    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 2,
         activate: true,
     })

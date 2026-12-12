@@ -9,7 +9,7 @@ use cadence_app::drafts::{
 use cadence_app::view::{OverlayView, HELP_ENTRIES};
 use cadence_app::{
     Action, App, DeckKind, Detail, FileHubTab, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
-    MemoryHostIo, PointerOp, RackTab,
+    MemoryHostIo, RackTab,
 };
 use cadence_core::material::{Edit, NodeBody, Project};
 use cadence_core::mixer::{EffectKind, EffectParam, OutParam, RackRef};
@@ -53,9 +53,7 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     .unwrap();
 
     // Focus the trailing placement in Arrange and press `d`.
-    app.set_selected_lane(Some(lane0_id));
-    app.arrange_ui_mut().step = with_exc.start_step as u32;
-    app.set_selected_placement(Some(with_exc.id));
+    app.set_arrange_cursor(Some(lane0_id), with_exc.start_step as u32);
 
     let count_before = app.lane(lane0_id).unwrap().placements.len();
     let bars_before = app.project().bars.get();
@@ -90,8 +88,7 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     // Duplicating a placement whose next bar is already occupied rejects cleanly without mutating state.
     if app.lane(lane0_id).unwrap().placements.len() >= 2 {
         let first = app.lane(lane0_id).unwrap().placements[0].clone();
-        app.arrange_ui_mut().step = first.start_step as u32;
-        app.set_selected_placement(Some(first.id));
+        app.set_arrange_cursor(Some(lane0_id), first.start_step as u32);
         let rev_before = app.revision();
         assert!(app.press_keys(["d"]).is_err());
         assert_eq!(app.revision(), rev_before);
@@ -99,8 +96,7 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
 
     // On an empty bar with no placement under cursor, `d` reports a helpful status and does not fail.
     app.apply(Action::SetBars { bars: 64 }).unwrap();
-    app.arrange_ui_mut().step = 63 * 16;
-    app.set_selected_placement(None);
+    app.set_arrange_cursor(Some(lane0_id), 63 * 16);
     assert_eq!(app.selected_placement(), None);
     let rev_before = app.revision();
     app.press_keys(["d"]).unwrap();
@@ -115,25 +111,27 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     // 1. Signal Graph: pointer scroll pans `graph_row_scroll` without mutating `graph_row` selection.
     app.press_keys(["g", "e", "2"]).unwrap();
     assert!(app.graph_focused());
-    let row0 = app.view_state().graph_row;
-    app.apply_pointer_op(PointerOp::ScrollDeck {
+    let row0 = app.graph_position().1;
+    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Graph,
         delta_x: 0.0,
         delta_y: 20.0,
     })
     .unwrap();
-    assert_eq!(app.view_state().graph_row, row0);
+    assert_eq!(app.graph_position().1, row0);
     assert!(
-        app.view_state().graph_row_scroll.unwrap_or(0) > 0,
+        app.frame_view(&Default::default(), "").decks.iter().any(|slot| {
+            matches!(&slot.view, cadence_app::view::DeckView::Graph(view) if view.viewport.row.unwrap_or(0) > 0)
+        }),
         "expected vertical scroll offset in Signal Graph column 0"
     );
-    app.apply_pointer_op(PointerOp::SelectGraphNode {
+    app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectGraphNode {
         col: 0,
         row: 0,
         open: false,
     })
     .unwrap();
-    assert_eq!(app.view_state().graph_row, 0);
+    assert_eq!(app.graph_position().1, 0);
 
     // 2. Take deck: pointer bar selection & wheel scrolling pan `bar_scroll_offset` without moving `cursor_bar`.
     app.press_keys([cadence_app::KeyStep::text("trt ")])
@@ -142,19 +140,19 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     app.press_keys(["t", "r", "t", "Home", "g", "e", "3"])
         .unwrap();
     assert!(app.take_focused());
-    app.apply_pointer_op(PointerOp::SelectTakeBar {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 7,
         extend_mark: false,
     })
     .unwrap();
     assert_eq!(app.takes().cursor_bar, 7);
-    app.apply_pointer_op(PointerOp::SelectTakeBar {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 0,
         extend_mark: false,
     })
     .unwrap();
     assert_eq!(app.takes().cursor_bar, 0);
-    app.apply_pointer_op(PointerOp::ScrollDeck {
+    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Take,
         delta_x: 4.0,
         delta_y: 0.0,
@@ -188,20 +186,20 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
         .unwrap();
     }
     app.press_keys(["g", "e", "1"]).unwrap();
-    app.apply_pointer_op(PointerOp::SelectMacro { index: 7 })
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacro { index: 7 })
         .unwrap();
     assert_eq!(app.view_state().macro_cursor, 7);
-    app.apply_pointer_op(PointerOp::SelectMacro { index: 0 })
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacro { index: 0 })
         .unwrap();
     assert_eq!(app.view_state().macro_cursor, 0);
     assert_eq!(app.view_state().macro_binding_cursor, None);
-    app.apply_pointer_op(PointerOp::SelectMacroBinding {
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacroBinding {
         index: 0,
         binding: 2,
     })
     .unwrap();
     assert_eq!(app.view_state().macro_binding_cursor, Some(2));
-    app.apply_pointer_op(PointerOp::ScrollDeck {
+    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Macros,
         delta_x: 0.0,
         delta_y: -1.0,
@@ -363,7 +361,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
     // 3. `X` on Arrange Section opens Confirm overlay with section name & bar range.
     app.press_keys(["1"]).unwrap();
     let sec = app.project().sections[0].clone();
-    app.arrange_ui_mut().step = app.project().instances_of(sec.id)[0].start_step;
+    app.set_arrange_cursor(None, app.project().instances_of(sec.id)[0].start_step);
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     let prompt = app.confirm_detail().unwrap();
@@ -471,7 +469,7 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
     assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(app.placement(pl_id).unwrap().1.start_step, 19 * 16);
 
-    app.apply_pointer_op(cadence_app::PointerOp::ResizeArrangePlacement {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::ResizeArrangePlacement {
         lane_id: pl_lane,
         placement_id: pl_id,
         new_length_steps: 24,
@@ -593,7 +591,7 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
     let saw_id = app.project().voice_racks().next().unwrap().id;
     app.open_rack(RackRef::Rack(saw_id)).unwrap();
     for tab in [RackTab::Panel, RackTab::Patchbay, RackTab::Zones] {
-        app.rack_ui_mut().tab = tab;
+        app.set_rack_tab(tab);
         let h = app.hints();
         assert!(
             h.iter().any(|(k, _)| k.contains("E / 0")),
@@ -731,7 +729,11 @@ fn picker_out_of_range_digit_draft_slash_search_mod_command_and_midi_repeat_guar
     // 4. MIDI deck key-repeat guard prevents toggling Pickup row on repeated `w` keydowns.
     app.press_keys(["g", "e", "4", "v", "e"]).unwrap();
     assert!(app.devices_focused());
-    app.midi_mut().cursor = 4; // Pickup row (boolean toggle)
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+        row: 4,
+        activate: false,
+    })
+    .unwrap(); // Pickup row (boolean toggle)
     let pickup_before = app.config().midi_pickup;
     assert_eq!(app.mode_name(), "STUDIO");
     app.handle_key(KeyEvent::new_with_kind(
@@ -771,7 +773,11 @@ fn settings_live_timing_and_audio_panic_propagate_outcomes_and_reset_recording()
         .iter()
         .position(|r| r.label == "Launch Quantize")
         .expect("Launch Quantize row");
-    app.settings_ui_mut().cursor = launch_row;
+    app.apply_pointer_op(cadence_app::pointer::OverlayOp::SelectOverlayRow {
+        row: launch_row,
+        activate: false,
+    })
+    .unwrap();
     let out_adj = app
         .handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
         .unwrap();
@@ -789,10 +795,28 @@ fn settings_live_timing_and_audio_panic_propagate_outcomes_and_reset_recording()
     app.press_keys(["Esc"]).unwrap();
 
     // 2. Audio Panic resets recording stats/peaks and stops live audition with changed=true.
-    app.recording_mut().phase = cadence_core::runtime::CapturePhase::Recording;
-    app.recording_mut().captured_frames = 4096;
-    app.recording_mut().dropped_frames = 12;
-    app.recording_mut().live_peaks = vec![(0.5, 0.5)];
+    app.apply(Action::ConfigureAudioInput {
+        device: Some(Some("Virtual Mic".into())),
+        mode: None,
+        latency_ms: None,
+        monitor: None,
+    })
+    .unwrap();
+    app.apply(Action::ToggleAudioRecord).unwrap();
+    app.observe_audio_recording(&AudioSnapshot {
+        input: cadence_core::runtime::AudioInputTelemetry {
+            capture_phase: cadence_core::runtime::CapturePhase::Recording,
+            sample_rate: 48_000,
+            captured_frames: 4096,
+            dropped_frames: 12,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    app.set_recording_preview_peaks(vec![(0.5, 0.5)]);
+    assert_eq!(app.recording().captured_frames, 4096);
+    assert_eq!(app.recording().dropped_frames, 12);
+    assert!(!app.recording().live_peaks.is_empty());
     let panic_out = app.apply(Action::AudioPanic).unwrap();
     assert_eq!(app.recording().captured_frames, 0);
     assert_eq!(app.recording().dropped_frames, 0);
@@ -1016,9 +1040,9 @@ fn midi_learn_escape_cancels_with_oled_feedback_in_studio() {
         MidiFeedback::Display { line2, .. } if line2 == "Learn cancelled"
     )));
 
-    // 2. Parameter Bind Radial (`PointerOp::OpenRadial` -> `t`): Esc cancels armed MIDI Learn cleanly in Studio.
+    // 2. Parameter Bind Radial (`cadence_app::pointer::OverlayOp::OpenRadial` -> `t`): Esc cancels armed MIDI Learn cleanly in Studio.
     let rack0 = RackRef::Rack(app.project().racks[0].id);
-    app.apply_pointer_op(PointerOp::OpenRadial {
+    app.apply_pointer_op(cadence_app::pointer::OverlayOp::OpenRadial {
         target: cadence_app::RadialTarget::FocusedParam {
             address: ParamRef::Out {
                 rack: rack0,

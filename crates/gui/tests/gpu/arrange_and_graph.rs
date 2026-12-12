@@ -35,7 +35,10 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         })
         .unwrap();
         app.set_zoomed(true);
-        app.arrange_ui_mut().zoom = 0.25;
+        app.zoom_deck_horizontal(
+            cadence_app::layout::DeckKind::Arrange,
+            0.25 / app.score_viewport().zoom,
+        );
         let px_over_25 = render_checked(
             gpu,
             "arrange-01-overview-25pct.png",
@@ -44,7 +47,10 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             0.20,
         );
 
-        app.arrange_ui_mut().zoom = 0.5;
+        app.zoom_deck_horizontal(
+            cadence_app::layout::DeckKind::Arrange,
+            0.5 / app.score_viewport().zoom,
+        );
         app.observe_transport(128, 129, true, false);
         if let Some(lane0) = app.project().lanes.first().cloned() {
             if let Some(&entry) = lane0.launch.last() {
@@ -159,13 +165,16 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         roll_project.lanes[0].placements = vec![Placement::new(place_id, swung_node, 0, 128)];
 
         let mut roll_app = App::new_in_memory(roll_project, demo_path.clone()).unwrap();
-        roll_app.set_selected_lane(Some(lane_id));
+        roll_app.set_arrange_cursor(Some(lane_id), 0);
         roll_app
             .apply(Action::SetArrangeView {
                 view: ArrangeView::Roll,
             })
             .unwrap();
-        roll_app.arrange_ui_mut().zoom = 4.0;
+        roll_app.zoom_deck_horizontal(
+            cadence_app::layout::DeckKind::Arrange,
+            4.0 / roll_app.score_viewport().zoom,
+        );
         roll_app.set_zoomed(true);
         roll_app.observe_transport(32, 33, true, false);
         roll_app
@@ -325,8 +334,13 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
                 .expect("LANES column");
             (inst_col, lanes_col, gv.columns[lanes_col].nodes.len())
         };
-        graph_app.view_state_mut().graph_col = inst_col;
-        graph_app.view_state_mut().graph_row = 0;
+        graph_app
+            .apply_pointer_op(cadence_app::pointer::GraphOp::SelectGraphNode {
+                col: inst_col,
+                row: 0,
+                open: false,
+            })
+            .unwrap();
         let px_graph_inst = render_checked(
             gpu,
             "graph-01-offscreen-wires.png",
@@ -334,8 +348,13 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             &dark,
             0.20,
         );
-        graph_app.view_state_mut().graph_col = lanes_col;
-        graph_app.view_state_mut().graph_row = lanes_count / 2;
+        graph_app
+            .apply_pointer_op(cadence_app::pointer::GraphOp::SelectGraphNode {
+                col: lanes_col,
+                row: lanes_count / 2,
+                open: false,
+            })
+            .unwrap();
         let px_graph_mid = render_checked(
             gpu,
             "graph-02-mid-scroll-both-edges.png",
@@ -454,8 +473,13 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
                 .expect("MACROS column");
             (ch_pos, macro_col)
         };
-        fx_app.view_state_mut().graph_col = ch_pos.0;
-        fx_app.view_state_mut().graph_row = ch_pos.1;
+        fx_app
+            .apply_pointer_op(cadence_app::pointer::GraphOp::SelectGraphNode {
+                col: ch_pos.0,
+                row: ch_pos.1,
+                open: false,
+            })
+            .unwrap();
         let px_fx_cables = render_checked(
             gpu,
             "graph-03-fx-send-duck-cables.png",
@@ -464,8 +488,13 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             0.20,
         );
 
-        fx_app.view_state_mut().graph_col = macro_col;
-        fx_app.view_state_mut().graph_row = 0;
+        fx_app
+            .apply_pointer_op(cadence_app::pointer::GraphOp::SelectGraphNode {
+                col: macro_col,
+                row: 0,
+                open: false,
+            })
+            .unwrap();
         let px_macro_cables = render_checked(
             gpu,
             "graph-04-macros-fanout.png",
@@ -794,8 +823,12 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
             .iter()
             .position(|n| n.name == "Harmony")
             .unwrap();
-        app.view_state_mut().composition_col = 0;
-        app.view_state_mut().composition_row = harmony;
+        app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectCompositionNode {
+            col: 0,
+            row: harmony,
+            open: false,
+        })
+        .unwrap();
         let lit = view(&mut app);
         let in_path = |col: usize, name: &str| {
             lit.columns[col]
@@ -828,8 +861,12 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
             .iter()
             .position(|n| n.name == "Lead Swing")
             .expect("Lead Swing in STAGE 2");
-        app.view_state_mut().composition_col = 2;
-        app.view_state_mut().composition_row = swing_row;
+        app.apply_pointer_op(cadence_app::pointer::GraphOp::SelectCompositionNode {
+            col: 2,
+            row: swing_row,
+            open: false,
+        })
+        .unwrap();
         let before = view(&mut app);
         assert!(before.columns[2].nodes[swing_row].detail.contains("18%"));
         let swing_id = node_id_named(&app, "Lead Swing");
@@ -1729,7 +1766,6 @@ fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
 #[test]
 fn gpu_renders_bsp_workspace_presets_and_tile_snap_overlay() {
     use cadence_app::layout::WorkspacePreset;
-    use cadence_app::PointerOp;
     use cadence_gui::decks::build_display_list;
     use cadence_gui::hit::{ChromeHit, HitTarget};
     use cadence_gui::pointer::{PointerButtonKind, PointerController, PointerEvent, PointerMods};
@@ -1769,7 +1805,7 @@ fn gpu_renders_bsp_workspace_presets_and_tile_snap_overlay() {
         assert_ne!(px_85, px_dark);
         assert_ne!(px_150, px_dark);
 
-        app.apply_pointer_op(cadence_app::PointerOp::SplitTile {
+        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::SplitTile {
             tile: app.layout().find_kind(DeckKind::Pattern).unwrap(),
             axis: cadence_app::layout::SplitAxis::Horizontal,
             kind: Some(DeckKind::Rack),
@@ -1849,8 +1885,10 @@ fn gpu_renders_bsp_workspace_presets_and_tile_snap_overlay() {
             (WorkspacePreset::Mix, "bsp-03-mix-dark.png"),
             (WorkspacePreset::SongMap, "bsp-04-song-map-dark.png"),
         ] {
-            app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(preset))
-                .unwrap();
+            app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+                preset,
+            ))
+            .unwrap();
             let fv = app.frame_view(&snap, STATUS);
             assert_eq!(fv.active_preset, Some(preset));
             render_checked(gpu, file, &fv, &dark, 0.12);
@@ -1861,7 +1899,7 @@ fn gpu_renders_bsp_workspace_presets_and_tile_snap_overlay() {
 #[test]
 fn gpu_renders_pattern_material_tree_transform_split_and_pinned_parent_child() {
     use cadence_app::layout::SplitAxis;
-    use cadence_app::{BranchPatternPreset, PointerOp};
+    use cadence_app::BranchPatternPreset;
 
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
@@ -1895,7 +1933,7 @@ fn gpu_renders_pattern_material_tree_transform_split_and_pinned_parent_child() {
             .id;
 
         // 2. Branch an Arp child from Motif and render the full Transform Split View (Dark & Light).
-        app.apply_pointer_op(PointerOp::BranchPatternNode {
+        app.apply_pointer_op(cadence_app::pointer::MaterialOp::BranchPatternNode {
             tile: Some(pat_tile),
             node_id: motif_id,
             preset: BranchPatternPreset::Arp,
@@ -1922,12 +1960,12 @@ fn gpu_renders_pattern_material_tree_transform_split_and_pinned_parent_child() {
 
         // 3. Side-by-side Parent (Pinned, Tree visible) + Branched Child (Pinned, Tree collapsed, Transform Split).
         app.set_zoomed(false);
-        app.apply_pointer_op(PointerOp::SelectPatternNodeInTile {
+        app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternNodeInTile {
             tile: pat_tile,
             node_id: motif_id,
         })
         .unwrap();
-        app.apply_pointer_op(PointerOp::ToggleTilePin(pat_tile))
+        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ToggleTilePin(pat_tile))
             .unwrap();
         if let Some(rack_tile) = app
             .layout()
@@ -1936,22 +1974,22 @@ fn gpu_renders_pattern_material_tree_transform_split_and_pinned_parent_child() {
             .find(|t| t.deck.kind == DeckKind::Rack)
             .map(|t| t.id)
         {
-            app.apply_pointer_op(PointerOp::CloseTile(rack_tile))
+            app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::CloseTile(rack_tile))
                 .unwrap();
         }
-        app.apply_pointer_op(PointerOp::SplitTile {
+        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::SplitTile {
             tile: pat_tile,
             axis: SplitAxis::Horizontal,
             kind: Some(DeckKind::Pattern),
         })
         .unwrap();
         let child_tile = app.layout().focus();
-        app.apply_pointer_op(PointerOp::SelectPatternNodeInTile {
+        app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternNodeInTile {
             tile: child_tile,
             node_id: arp_id,
         })
         .unwrap();
-        app.apply_pointer_op(PointerOp::ToggleTilePin(child_tile))
+        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ToggleTilePin(child_tile))
             .unwrap();
         let f_dual = app.frame_view(&snap, STATUS);
         render_checked(
@@ -2002,7 +2040,7 @@ fn gpu_renders_arrange_form_rail_and_return_arcs_dark_and_light() {
 
         let mut app = App::new_in_memory(project, path).unwrap();
         app.open_deck(DeckKind::Arrange).unwrap();
-        app.apply_pointer_op(cadence_app::PointerOp::SelectFormSection {
+        app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectFormSection {
             section_id: s_chorus,
         })
         .unwrap();
@@ -2017,7 +2055,7 @@ fn gpu_renders_arrange_form_rail_and_return_arcs_dark_and_light() {
 #[test]
 fn gpu_renders_song_map_follow_sync_and_cross_tile_macro_assign_wire() {
     use cadence_app::layout::{SplitAxis, WorkspacePreset};
-    use cadence_app::{GraphMode, PointerOp};
+    use cadence_app::GraphMode;
     use cadence_gui::decks::build_display_list;
     use cadence_gui::hit::{HitTarget, MacroHit, RackHit};
     use cadence_gui::pointer::{PointerButtonKind, PointerController, PointerEvent, PointerMods};
@@ -2030,13 +2068,17 @@ fn gpu_renders_song_map_follow_sync_and_cross_tile_macro_assign_wire() {
         let snap = build_snapshot(app.project(), 24);
 
         // 1. Song Map with `[Signal | Composition]` pills + synchronized Follow optical highlight.
-        app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(WorkspacePreset::SongMap))
-            .unwrap();
+        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+            WorkspacePreset::SongMap,
+        ))
+        .unwrap();
         let f_sig = app.frame_view(&snap, STATUS);
         render_checked(gpu, "song-map-follow-signal-dark.png", &f_sig, &dark, 0.12);
 
-        app.apply_pointer_op(PointerOp::SetGraphMode(GraphMode::Composition))
-            .unwrap();
+        app.apply_pointer_op(cadence_app::pointer::GraphOp::SetGraphMode(
+            GraphMode::Composition,
+        ))
+        .unwrap();
         let f_comp = app.frame_view(&snap, STATUS);
         render_checked(
             gpu,
@@ -2047,7 +2089,7 @@ fn gpu_renders_song_map_follow_sync_and_cross_tile_macro_assign_wire() {
         );
 
         // 2. Cross-tile Macro `⊕` drag-to-bind wire locked onto a sibling Rack dial (Dark & Light).
-        app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(
+        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
             WorkspacePreset::SoundDesign,
         ))
         .unwrap();
@@ -2058,7 +2100,7 @@ fn gpu_renders_song_map_follow_sync_and_cross_tile_macro_assign_wire() {
             .find(|t| t.deck.kind == DeckKind::Rack)
             .expect("Rack tile")
             .id;
-        app.apply_pointer_op(PointerOp::SplitTile {
+        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::SplitTile {
             tile: rack_tile,
             axis: SplitAxis::Horizontal,
             kind: Some(DeckKind::Macros),

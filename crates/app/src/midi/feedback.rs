@@ -51,7 +51,7 @@ impl App {
             return Some(slot as u8);
         }
         let in_object_deck =
-            self.deck_focused() && matches!(self.detail, Detail::Rack(_) | Detail::Effect(_));
+            self.deck_focused() && matches!(self.detail(), Detail::Rack(_) | Detail::Effect(_));
         if !in_object_deck && self.doc.project().macro_control(slot as u8).is_some() {
             return Some(slot as u8);
         }
@@ -103,8 +103,8 @@ impl App {
         }
 
         // 1. If a Rack or Effect deck is focused, map its visible Param controls!
-        if self.deck_focused() && matches!(self.detail, Detail::Rack(_) | Detail::Effect(_)) {
-            if let Detail::Rack(RackRef::Rack(rack_id)) = self.detail {
+        if self.deck_focused() && matches!(self.detail(), Detail::Rack(_) | Detail::Effect(_)) {
+            if let Detail::Rack(RackRef::Rack(rack_id)) = self.detail() {
                 if self.rack_ui_for(rack_id).tab == RackTab::Patchbay {
                     if let Some(zone) = self.active_rack_zone(rack_id) {
                         let out: Vec<(String, ParamRef)> = zone
@@ -155,7 +155,7 @@ impl App {
         // 1a. If Orbit Lens or Score's inline Section focus is active, map that section's
         // conductor slots + pinned section/instance values.
         let active_section_inst = if self.deck_focused() {
-            if let Detail::Orbit(inst_opt) = self.detail {
+            if let Detail::Orbit(inst_opt) = self.detail() {
                 inst_opt.or_else(|| self.active_orbit_instance_id())
             } else {
                 None
@@ -215,8 +215,8 @@ impl App {
 
         // 1b. If Pattern deck or Composition Graph focuses a parameterized Node, map its NodeParams.
         let focused_node_id = if self.pattern_canvas_focused() {
-            self.selected_node
-        } else if self.graph_focused() && self.view_state.graph_mode == GraphMode::Composition {
+            self.selected_node()
+        } else if self.graph_focused() && self.workspace.graph().mode() == GraphMode::Composition {
             match self.selected_composition_target() {
                 Some(crate::view::CompositionTarget::Node(id)) => Some(id),
                 _ => None,
@@ -408,7 +408,7 @@ impl App {
         let step = if self.session.perf.playing {
             self.song_step_heard() as u32
         } else {
-            self.arrange_ui.step
+            self.workspace.arrange().step
         };
         let heard = self.section_heard_at(u64::from(step))?;
         self.doc

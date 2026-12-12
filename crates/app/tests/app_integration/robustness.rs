@@ -375,7 +375,7 @@ fn pointer_normalized_value_point_drags_clamp_cleanly() {
         NodeValue::Value(v) => v,
         other => panic!("expected Value, got {other:?}"),
     };
-    app.apply_pointer_op(cadence_app::PointerOp::SetValuePoint {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::SetValuePoint {
         index: 0,
         value: 1.85,
     })
@@ -392,7 +392,7 @@ fn pointer_normalized_value_point_drags_clamp_cleanly() {
         (high - 1.0).abs() < 1e-6,
         "normalized value drag must clamp cleanly at 1.0, got {high}"
     );
-    app.apply_pointer_op(cadence_app::PointerOp::SetValuePoint {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::SetValuePoint {
         index: 0,
         value: -0.75,
     })
@@ -458,7 +458,7 @@ fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
     let base_norm = app.read_param_normalized(cutoff_addr).unwrap();
     app.begin_pointer_drag();
     for step in 1..=6 {
-        app.apply_pointer_op(cadence_app::PointerOp::SetParamNormalized {
+        app.apply_pointer_op(cadence_app::pointer::DragOp::SetParamNormalized {
             address: cutoff_addr,
             norm: (base_norm + step as f32 * 0.05).min(1.0),
         })
@@ -570,8 +570,11 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     let init_tr = app.lane(lane_id).unwrap().voice.transpose.unwrap_or(0);
     app.begin_pointer_drag();
     for _ in 0..4 {
-        app.apply_pointer_op(cadence_app::PointerOp::NudgeLaneTranspose { lane_id, delta: 1 })
-            .unwrap();
+        app.apply_pointer_op(cadence_app::pointer::ScoreOp::NudgeLaneTranspose {
+            lane_id,
+            delta: 1,
+        })
+        .unwrap();
     }
     app.end_pointer_drag();
     assert_eq!(
@@ -592,7 +595,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     };
     app.begin_pointer_drag();
     for step in 1..=4 {
-        app.apply_pointer_op(cadence_app::PointerOp::SetParamNormalized {
+        app.apply_pointer_op(cadence_app::pointer::DragOp::SetParamNormalized {
             address: dyn_addr,
             norm: (0.45 - step as f32 * 0.05).clamp(0.0, 1.0),
         })
@@ -626,7 +629,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
         .unwrap();
     app.begin_pointer_drag();
     for _ in 0..2 {
-        app.apply_pointer_op(cadence_app::PointerOp::NudgeControlRow {
+        app.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
             row: loop_row,
             delta: 1,
         })
@@ -653,12 +656,14 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
 
 #[test]
 fn frame_controls_report_authored_values_and_previous_frames_remain_immutable() {
-    use cadence_app::{layout::WorkspacePreset, PointerOp};
+    use cadence_app::layout::WorkspacePreset;
     use cadence_core::{mixer::OutParam, params::ParamRef, runtime::AudioSnapshot};
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("controls.json"));
-    app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(WorkspacePreset::Mix))
-        .unwrap();
+    app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+        WorkspacePreset::Mix,
+    ))
+    .unwrap();
     let address = ParamRef::Out {
         rack: RackRef::Master,
         param: OutParam::Pan,
@@ -667,7 +672,7 @@ fn frame_controls_report_authored_values_and_previous_frames_remain_immutable() 
     let before = app.frame_view(&snapshot, "ready");
     let original = app.read_param_normalized(address).unwrap();
     assert_eq!(before.control_norm(address), Some(original));
-    app.apply_pointer_op(PointerOp::SetParamNormalized {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::SetParamNormalized {
         address,
         norm: 0.875,
     })

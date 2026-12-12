@@ -142,7 +142,7 @@ impl HostIo for FormatsHostIo {
 
     fn config_path(&self) -> PathBuf {
         match &self.backend {
-            StorageBackend::Os => UserConfig::default_path(),
+            StorageBackend::Os => cadence_formats::config::default_path(),
             StorageBackend::Virtual(inner) => inner.config_path(),
         }
     }

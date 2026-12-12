@@ -26,7 +26,7 @@ fn app() -> App {
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    app.arrange_ui_mut().step = 64;
+    app.set_arrange_cursor(None, 64);
     app.set_cursor(3);
     app.observe_transport(43, 44, true, false);
     app

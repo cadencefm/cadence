@@ -16,7 +16,7 @@ use super::common::{hermetic_app, snap_view};
 use cadence_app::layout::DeckKind;
 use cadence_app::pointer::{HoveredContext, HoveredEntity};
 use cadence_app::view::{DeckView, PatternContentView, UiModeKind};
-use cadence_app::{Action, App, ArrangeView, PointerOp, RackTab, RadialTarget};
+use cadence_app::{Action, App, ArrangeView, RackTab, RadialTarget};
 use cadence_core::material::{Id, NodeBody, Project};
 use cadence_core::mixer::{OutParam, RackRef};
 use cadence_core::params::ParamRef;
@@ -189,7 +189,7 @@ fn left_hand_phrase_bloom_halo_composes_intervals_durations_voicings_and_rests()
         .id;
     app.apply(Action::SelectNode { node: bloom_id }).unwrap();
     app.open_deck(DeckKind::Pattern).unwrap();
-    app.apply_pointer_op(PointerOp::SelectPatternStep { step: 0 })
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap();
 
     // Toggle `Phrase Bloom` ON with `C`: mode badge reports `COMPOSE` and `PatternComposeView` projects 9 petals.
@@ -257,7 +257,7 @@ fn conductor_orbit_lens_phase_rotation_hero_highlight_and_material_rack_hop() {
     // 1. Opening a Section via Arrange section header (`OpenArrangeSection`) opens the standalone
     //    `Orbit` Lens (`DeckKind::Orbit`, `DeckView::Orbit`) with concentric polyrhythmic rings.
     let instance_id = app.project().instances[0].id;
-    app.apply_pointer_op(PointerOp::OpenArrangeSection { instance_id })
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangeSection { instance_id })
         .unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Orbit));
 
@@ -300,7 +300,7 @@ fn conductor_orbit_lens_phase_rotation_hero_highlight_and_material_rack_hop() {
     let orig_offset = read_ring_offset(&app, target_placement);
     app.begin_pointer_drag();
     for step_offset in [1, 2, 3, -2, 4] {
-        app.apply_pointer_op(PointerOp::SetPlacementOffset {
+        app.apply_pointer_op(cadence_app::pointer::DragOp::SetPlacementOffset {
             placement_id: target_placement,
             offset_steps: step_offset,
         })
@@ -317,7 +317,7 @@ fn conductor_orbit_lens_phase_rotation_hero_highlight_and_material_rack_hop() {
 
     // 3. `SelectOrbitPlacement { open: false }` highlights that placement as hero ring in Orbit,
     //    and `open: true` focuses its Material Rack while keeping Orbit live!
-    app.apply_pointer_op(PointerOp::SelectOrbitPlacement {
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectOrbitPlacement {
         lane_id: target_lane,
         placement_id: target_placement,
         start_step: target_start_step,
@@ -342,7 +342,7 @@ fn conductor_orbit_lens_phase_rotation_hero_highlight_and_material_rack_hop() {
             "selecting an Orbit ring must highlight that placement as hero ring"
         );
     }
-    app.apply_pointer_op(PointerOp::SelectOrbitPlacement {
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectOrbitPlacement {
         lane_id: target_lane,
         placement_id: target_placement,
         start_step: target_start_step,
@@ -352,7 +352,7 @@ fn conductor_orbit_lens_phase_rotation_hero_highlight_and_material_rack_hop() {
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
 
     // 4. `OpenBankSectionDetail` also opens standalone `Orbit` Lens cleanly.
-    app.apply_pointer_op(PointerOp::OpenBankSectionDetail { index: 0 })
+    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::OpenBankSectionDetail { index: 0 })
         .unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Orbit));
 }
@@ -372,7 +372,7 @@ fn always_live_pointer_controls_coalesce_drags_and_bind_macros_and_links_cleanly
 
     app.begin_pointer_drag();
     for i in 1..=6 {
-        app.apply_pointer_op(PointerOp::SetParamNormalized {
+        app.apply_pointer_op(cadence_app::pointer::DragOp::SetParamNormalized {
             address: cutoff_addr,
             norm: 0.20 + i as f32 * 0.08,
         })
@@ -427,13 +427,13 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
     // 1. Out-of-section `selected_placement` isolation:
     //    Select placement 3 (`Bass` at steps 64..256 in section `Motion`, instance 2),
     //    then open standalone `Orbit` Lens for `Seed` (instance 1, steps 0..64).
-    app.apply_pointer_op(PointerOp::SelectArrangePlacement {
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectArrangePlacement {
         lane_id: 2,
         placement_id: 3,
         start_step: 64,
     })
     .unwrap();
-    app.apply_pointer_op(PointerOp::OpenArrangeSection { instance_id: 1 })
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangeSection { instance_id: 1 })
         .unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Orbit));
     {
@@ -460,12 +460,12 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
     // 2. Negative pickup note inclusion & section phase-frame alignment:
     //    Slide placement 2 (`Lead` at start_step = 64 in section `Motion`) to `offset_steps = -2`
     //    so its pickup begins at step 62 (before section start 64), then inspect `Motion` (instance 2).
-    app.apply_pointer_op(PointerOp::SetPlacementOffset {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::SetPlacementOffset {
         placement_id: 2,
         offset_steps: -2,
     })
     .unwrap();
-    app.apply_pointer_op(PointerOp::OpenArrangeSection { instance_id: 2 })
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangeSection { instance_id: 2 })
         .unwrap();
     {
         let fv = snap_view(&app);
@@ -521,13 +521,14 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
             .expect("transform stage chip on placement 2");
         (stage.id, slot.id)
     };
-    app.apply_pointer_op(PointerOp::SelectMaterialStage {
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectMaterialStage {
         tile: pat_tile_id,
         node_id: stage_node_id,
         step: None,
     })
     .unwrap();
-    app.apply_pointer_op(PointerOp::ToggleScoreCompare).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::ToggleScoreCompare)
+        .unwrap();
     {
         let fv_cmp = snap_view(&app);
         let arr = fv_cmp

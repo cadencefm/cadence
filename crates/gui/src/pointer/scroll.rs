@@ -46,23 +46,13 @@ impl PointerController {
         hits: &HitMap,
     ) -> PointerResult {
         let was_suppressed = frame.interaction.hover_suppressed;
-        let wheel_hover = hits
-            .hit_test(x, y)
-            .map(|entry| HoverState {
-                target: entry.target,
-                bounds: entry.bounds,
-                shape: entry.shape,
-                clip: entry.clip,
-                layer: entry.layer,
-            })
-            .or(self.hovered);
-        let wheel_ctx = build_hovered_context([x, y], wheel_hover, frame, hits);
+        let wheel_ctx = self.viewport_context([x, y], frame, hits);
         if !was_suppressed {
             app.set_hovered_context(Some(wheel_ctx));
         }
 
         let apply_wheel_op =
-            |app: &mut App, op: PointerOp, outcome: &mut Outcome, redraw: &mut bool| {
+            |app: &mut App, op: ViewportOp, outcome: &mut Outcome, redraw: &mut bool| {
                 if was_suppressed {
                     app.set_hovered_context(Some(wheel_ctx));
                 }
@@ -100,7 +90,7 @@ impl PointerController {
             let factor = WHEEL_ZOOM_BASE_FACTOR.powf(steps);
             apply_wheel_op(
                 app,
-                PointerOp::ZoomDeckHorizontal { deck, factor },
+                ViewportOp::ZoomDeckHorizontal { deck, factor },
                 &mut outcome,
                 &mut redraw,
             );
@@ -121,7 +111,7 @@ impl PointerController {
             let factor = WHEEL_ZOOM_BASE_FACTOR.powf(steps);
             apply_wheel_op(
                 app,
-                PointerOp::ZoomDeckVertical { deck, factor },
+                ViewportOp::ZoomDeckVertical { deck, factor },
                 &mut outcome,
                 &mut redraw,
             );
@@ -156,7 +146,7 @@ impl PointerController {
             self.wheel_accum = [0.0, 0.0];
             apply_wheel_op(
                 app,
-                PointerOp::ScrollDeck {
+                ViewportOp::ScrollDeck {
                     deck,
                     delta_x: pan_x,
                     delta_y: pan_y,
@@ -191,7 +181,7 @@ impl PointerController {
         if sx.abs() >= 1.0 || sy.abs() >= 1.0 {
             apply_wheel_op(
                 app,
-                PointerOp::ScrollDeck {
+                ViewportOp::ScrollDeck {
                     deck,
                     delta_x: sx,
                     delta_y: sy,
@@ -208,6 +198,25 @@ impl PointerController {
             radial: None,
             hovered: self.hovered.map(|h| h.target),
         }
+    }
+
+    fn viewport_context(
+        &self,
+        [x, y]: [f32; 2],
+        frame: &FrameView,
+        hits: &HitMap,
+    ) -> cadence_app::pointer::HoveredContext {
+        let hover = hits
+            .hit_test(x, y)
+            .map(|entry| HoverState {
+                target: entry.target,
+                bounds: entry.bounds,
+                shape: entry.shape,
+                clip: entry.clip,
+                layer: entry.layer,
+            })
+            .or(self.hovered);
+        build_hovered_context([x, y], hover, frame, hits)
     }
 
     pub(super) fn handle_pinch(
@@ -227,13 +236,14 @@ impl PointerController {
             return self.idle_result(frame, false);
         }
         self.last_click = None;
+        app.set_hovered_context(Some(self.viewport_context(pos, frame, hits)));
         let deck = resolve_deck_at(pos[0], pos[1], frame, hits);
         let mut outcome = Outcome::default();
         let mut redraw = false;
         let op = if mods.alt {
-            PointerOp::ZoomDeckVertical { deck, factor }
+            ViewportOp::ZoomDeckVertical { deck, factor }
         } else {
-            PointerOp::ZoomDeckHorizontal { deck, factor }
+            ViewportOp::ZoomDeckHorizontal { deck, factor }
         };
         apply_op(app, op, &mut outcome, &mut redraw);
         PointerResult {

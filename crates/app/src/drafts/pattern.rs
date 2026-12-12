@@ -11,6 +11,7 @@ pub use super::form::{
     DraftCandidate, DraftField, DraftFieldView, DraftInput, DraftOutcome, DraftSubmission,
     DraftView,
 };
+use super::pattern_choices::{MaterialChoice, MaterialOption};
 use super::pattern_view::{preview_project, type_label};
 use crate::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crate::param_ops::{parse_normalized, parse_percent};
@@ -138,6 +139,29 @@ pub struct Draft {
     pub(super) input: FormInputState,
 }
 
+impl GeneratorForm {
+    /// Every dependent field must handle a still-edited, invalid period when
+    /// the user jumps between rows of the property sheet.
+    fn period_steps(&self) -> Result<u32> {
+        let maximum = match self.kind {
+            NewKind::Notes | NewKind::Rhythm | NewKind::Euclidean => MAX_LITERAL_STEPS,
+            NewKind::Degrees | NewKind::Values | NewKind::Seed | NewKind::SeedDegrees => {
+                MAX_BARS * MAX_STEPS_PER_BAR
+            }
+        };
+        let steps = self
+            .period
+            .trim()
+            .parse::<u32>()
+            .context("Period must be an integer number of steps")?;
+        ensure!(
+            (1..=maximum).contains(&(steps as usize)),
+            "Period must be 1–{maximum} steps"
+        );
+        Ok(steps)
+    }
+}
+
 impl Default for Draft {
     fn default() -> Self {
         Self::new_node()
@@ -193,18 +217,12 @@ impl Draft {
     /// shortcut key (`n`, `r`, `d`, `v`, `s`, `g`, `e`) and positioned on `DraftField::Name`
     /// with a unique default Bank name ready for `Enter` or `Ctrl+Enter`.
     pub(crate) fn new_node_for_key(choice: char, project: &Project) -> Option<Self> {
-        let kind = match choice.to_ascii_lowercase() {
-            'n' => NewKind::Notes,
-            'r' => NewKind::Rhythm,
-            'd' => NewKind::Degrees,
-            'v' => NewKind::Values,
-            's' => NewKind::Seed,
-            'g' => NewKind::SeedDegrees,
-            'e' => NewKind::Euclidean,
-            _ => return None,
-        };
+        let selected = DraftField::Kind
+            .material_options()
+            .iter()
+            .find(|option| option.key.eq_ignore_ascii_case(&choice))?;
         let mut draft = Self::new_node();
-        draft.apply_new_kind(kind);
+        draft.choose(selected.value, project);
         draft.enter(DraftField::Name, project);
         Some(draft)
     }
@@ -586,18 +604,20 @@ impl Draft {
             return DraftOutcome::Continue;
         }
         if self.field.is_choice() {
-            let options = self.choices();
-            let current = self.choice_index();
-            let select = match key.code {
-                KeyCode::Down => Some((current + 1).min(options.len() - 1)),
-                KeyCode::Up => Some(current.saturating_sub(1)),
+            let options = self.field.material_options();
+            let current = self
+                .selected_option(self.field)
+                .map_or(0, |(index, _)| index);
+            let selected = match key.code {
+                KeyCode::Down => options.get(current + 1).or_else(|| options.last()),
+                KeyCode::Up => options.get(current.saturating_sub(1)),
                 KeyCode::Char(c) => options
                     .iter()
-                    .position(|choice| choice.0 == c.to_ascii_lowercase()),
+                    .find(|option| option.key.eq_ignore_ascii_case(&c)),
                 _ => None,
             };
-            if let Some(index) = select {
-                self.choose(index, project);
+            if let Some(option) = selected {
+                self.choose(option.value, project);
                 self.input.error = None;
                 if matches!(key.code, KeyCode::Char(_)) {
                     return self.advance(project);
@@ -743,194 +763,36 @@ impl Draft {
         }
     }
 
-    pub(super) fn choices(&self) -> &'static [(char, &'static str, &'static str)] {
-        Self::choices_for_field(self.field)
-    }
-
-    pub(super) fn choices_for_field(
+    pub(super) fn selected_option(
+        &self,
         field: DraftField,
-    ) -> &'static [(char, &'static str, &'static str)] {
-        match field {
-            DraftField::Kind => &[
-                ('n', "Notes", "Literal notes/chords; starts empty"),
-                ('r', "Rhythm", "Literal trigger steps; starts empty"),
-                ('d', "Degrees", "Held scale-degree offsets; starts at zero"),
-                ('v', "Values", "Normalized 0–1 control points"),
-                ('s', "Seeded values", "Deterministic normalized values"),
-                ('g', "Seeded degrees", "Deterministic scale-degree offsets"),
-                ('e', "Euclidean", "Bjorklund rhythm E(pulses, steps, rot)"),
-            ],
-            DraftField::Operation => &[
-                (
-                    'l',
-                    "Follow",
-                    "Notes shifted by a degree curve (replaces inherited harmony)",
-                ),
-                ('m', "Mask", "Notes gated by Rhythm or Notes onsets"),
-                ('t', "Transpose", "Degree notes shifted in semitones"),
-                ('y', "Velocity", "Multiply note velocities by 0–200%"),
-                ('g', "Shape", "Envelope Notes velocity (and optional gate)"),
-                (
-                    'u',
-                    "Control",
-                    "Per-note Rack parameter lock from a normalized curve",
-                ),
-                (
-                    'f',
-                    "Notes from values",
-                    "Degree values played on a trigger source",
-                ),
-                ('x', "Time scale", "Fast/slow ratio num/den on any node"),
-                ('w', "Swing", "Sub-step 16th-note swing delay (0–45%)"),
-                (
-                    'r',
-                    "Ratchet",
-                    "Subdivide each active hit into 1–8 retriggers",
-                ),
-                ('h', "Shift", "Rotate any node in time by signed steps"),
-                ('v', "Reverse", "Play any node backwards over its period"),
-                ('c', "Chance", "Deterministic per-hit probability gate"),
-                ('e', "Every", "Switch to alt node every Nth cycle"),
-                ('p', "Arp", "Arpeggiate held chord tones (up/down/ud/rand)"),
-                ('o', "Range fold", "Octave-fold notes into [low, high] MIDI"),
-                ('n', "Concat", "Sequence 2–16 same-type nodes end-to-end"),
-                ('s', "Stack", "Layer 2–16 Notes or Rhythm nodes together"),
-                (
-                    'a',
-                    "Variation",
-                    "Sparse per-step override following a base Notes node",
-                ),
-            ],
-            DraftField::Interpolation => &[
-                ('h', "Hold", "Keep each point until the next point"),
-                ('r', "Ramp", "Interpolate continuously between points"),
-            ],
-            DraftField::ValueUnit => &[
-                ('n', "Normalized", "Scalar values in 0.0–1.0"),
-                ('d', "Degrees", "Integer scale-degree offsets (-63..63)"),
-            ],
-            DraftField::ArpMode => &[
-                ('u', "Up", "Ascending chord order"),
-                ('d', "Down", "Descending chord order"),
-                ('p', "Up-Down", "Ping-pong ascending then descending"),
-                ('r', "Random", "Deterministic pseudo-random chord tone"),
-            ],
-            _ => &[],
-        }
+    ) -> Option<(usize, &'static MaterialOption)> {
+        field
+            .material_options()
+            .iter()
+            .enumerate()
+            .find(|(_, option)| option.value.selected_in(self))
     }
 
-    pub(super) fn choice_index(&self) -> usize {
-        match self.field {
-            DraftField::Kind => match self.generator.kind {
-                NewKind::Notes => 0,
-                NewKind::Rhythm => 1,
-                NewKind::Degrees => 2,
-                NewKind::Values => 3,
-                NewKind::Seed => 4,
-                NewKind::SeedDegrees => 5,
-                NewKind::Euclidean => 6,
-            },
-            DraftField::Operation => match self.transform.operation {
-                Operation::Follow => 0,
-                Operation::Mask => 1,
-                Operation::Transpose => 2,
-                Operation::Velocity => 3,
-                Operation::Shape => 4,
-                Operation::Control => 5,
-                Operation::From => 6,
-                Operation::TimeScale => 7,
-                Operation::Swing => 8,
-                Operation::Ratchet => 9,
-                Operation::Shift => 10,
-                Operation::Reverse => 11,
-                Operation::Chance => 12,
-                Operation::Every => 13,
-                Operation::Arp => 14,
-                Operation::RangeFold => 15,
-                Operation::Concat => 16,
-                Operation::Stack => 17,
-                Operation::Variation => 18,
-            },
-            DraftField::Interpolation => {
-                usize::from(self.generator.interpolation == ValueMode::Ramp)
-            }
-            DraftField::ValueUnit => usize::from(self.generator.kind == NewKind::SeedDegrees),
-            DraftField::ArpMode => match self.transform.arp_mode {
-                ArpMode::Up => 0,
-                ArpMode::Down => 1,
-                ArpMode::UpDown => 2,
-                ArpMode::Random => 3,
-            },
-            _ => 0,
-        }
-    }
-
-    fn choose(&mut self, index: usize, project: &Project) {
-        match self.field {
-            DraftField::Kind => {
-                let kind = [
-                    NewKind::Notes,
-                    NewKind::Rhythm,
-                    NewKind::Degrees,
-                    NewKind::Values,
-                    NewKind::Seed,
-                    NewKind::SeedDegrees,
-                    NewKind::Euclidean,
-                ][index];
+    fn choose(&mut self, value: MaterialChoice, project: &Project) {
+        match value {
+            MaterialChoice::Kind(kind) => {
                 self.apply_new_kind(kind);
                 if self.target.is_none() && !self.input.name_edited {
                     self.name = self.default_bank_name(project);
                 }
             }
-            DraftField::Operation => {
-                self.transform.operation = [
-                    Operation::Follow,
-                    Operation::Mask,
-                    Operation::Transpose,
-                    Operation::Velocity,
-                    Operation::Shape,
-                    Operation::Control,
-                    Operation::From,
-                    Operation::TimeScale,
-                    Operation::Swing,
-                    Operation::Ratchet,
-                    Operation::Shift,
-                    Operation::Reverse,
-                    Operation::Chance,
-                    Operation::Every,
-                    Operation::Arp,
-                    Operation::RangeFold,
-                    Operation::Concat,
-                    Operation::Stack,
-                    Operation::Variation,
-                ][index];
-                if self.transform.operation == Operation::Chance && self.generator.seed == "771" {
+            MaterialChoice::Operation(op) => {
+                self.transform.operation = op;
+                if op == Operation::Chance && self.generator.seed == "771" {
                     self.generator.seed = "1".into();
                 }
                 for field in self.fields().into_iter().filter(|f| f.is_reference()) {
                     self.ensure_reference(project, field);
                 }
             }
-            DraftField::Interpolation => {
-                self.generator.interpolation = if index == 0 {
-                    ValueMode::Hold
-                } else {
-                    ValueMode::Ramp
-                }
-            }
-            DraftField::ValueUnit => {
-                let target_kind = if index == 0 {
-                    NewKind::Seed
-                } else {
-                    NewKind::SeedDegrees
-                };
-                self.apply_new_kind(target_kind);
-            }
-            DraftField::ArpMode => {
-                self.transform.arp_mode =
-                    [ArpMode::Up, ArpMode::Down, ArpMode::UpDown, ArpMode::Random][index];
-            }
-            _ => {}
+            MaterialChoice::Interpolation(mode) => self.generator.interpolation = mode,
+            MaterialChoice::ArpMode(mode) => self.transform.arp_mode = mode,
         }
     }
 
@@ -973,16 +835,15 @@ impl Draft {
         if self.field.is_reference() && self.input.searching {
             self.input.searching = false;
         }
-        for _ in 0..32 {
-            let prev = (self.field, self.links.extra_cursor);
-            let outcome = self.advance(project);
-            if !matches!(outcome, DraftOutcome::Continue) {
-                return outcome;
-            }
-            if self.input.error.is_some() || (self.field, self.links.extra_cursor) == prev {
-                return DraftOutcome::Continue;
+        // Accepting an extra node clears its cursor and stays on the field for confirmation.
+        let mut visited = std::collections::HashSet::new();
+        while visited.insert((self.field, self.links.extra_cursor)) {
+            match self.advance(project) {
+                DraftOutcome::Continue if self.input.error.is_none() => {}
+                outcome => return outcome,
             }
         }
+        self.input.error = Some(format!("Could not advance past {}", self.field.label()));
         DraftOutcome::Continue
     }
 
@@ -1034,7 +895,11 @@ impl Draft {
     }
 
     pub(super) fn text(&self) -> Option<&str> {
-        Some(match self.field {
+        self.text_for_field(self.field)
+    }
+
+    pub(super) fn text_for_field(&self, field: DraftField) -> Option<&str> {
+        Some(match field {
             DraftField::Name => &self.name,
             DraftField::Period => &self.generator.period,
             DraftField::Pulses => &self.generator.pulses,
@@ -1375,20 +1240,18 @@ impl Draft {
 
     pub(crate) fn select_candidate_row(&mut self, project: &Project, row: usize) -> bool {
         if self.field.is_choice() {
-            let options = self.choices();
-            if options.is_empty() {
+            let Some(option) = self.field.material_options().get(row) else {
                 return false;
-            }
-            self.choose(row.min(options.len() - 1), project);
+            };
+            self.choose(option.value, project);
             self.input.error = None;
             true
         } else if self.field.is_reference() {
             let candidates = self.references(project, self.field);
-            if candidates.is_empty() {
+            let Some(candidate) = candidates.get(row) else {
                 return false;
-            }
-            let idx = row.min(candidates.len() - 1);
-            self.set_reference(self.field, candidates[idx].id);
+            };
+            self.set_reference(self.field, candidate.id);
             self.input.searching = false;
             self.input.error = None;
             true
@@ -1468,32 +1331,10 @@ impl Draft {
                 );
             }
             DraftField::Period => {
-                let maximum = if matches!(
-                    self.generator.kind,
-                    NewKind::Notes | NewKind::Rhythm | NewKind::Euclidean
-                ) {
-                    MAX_LITERAL_STEPS
-                } else {
-                    MAX_BARS * MAX_STEPS_PER_BAR
-                };
-                let period = self
-                    .generator
-                    .period
-                    .trim()
-                    .parse::<usize>()
-                    .context("Period must be an integer number of steps")?;
-                ensure!(
-                    (1..=maximum).contains(&period),
-                    "Period must be 1–{maximum} steps"
-                );
+                self.generator.period_steps()?;
             }
             DraftField::Pulses => {
-                let steps = self
-                    .generator
-                    .period
-                    .trim()
-                    .parse::<u16>()
-                    .context("Steps must be 1–1024")?;
+                let steps = self.generator.period_steps()?;
                 let pulses = self
                     .generator
                     .pulses
@@ -1501,18 +1342,13 @@ impl Draft {
                     .parse::<u16>()
                     .context("Pulses must be an unsigned integer")?;
                 ensure!(
-                    pulses <= steps,
+                    u32::from(pulses) <= steps,
                     "Pulses must be 0–{steps} (cannot exceed steps)"
                 );
             }
             DraftField::Rotation => {
-                let steps = self
-                    .generator
-                    .period
-                    .trim()
-                    .parse::<i16>()
-                    .unwrap_or(MAX_LITERAL_STEPS as i16);
-                let bound = steps.saturating_sub(1);
+                let bound = i16::try_from(self.generator.period_steps()? - 1)
+                    .context("Rotation period is too large")?;
                 bounded_integer(&self.generator.rotation, -bound, bound, "Rotation")?;
             }
             DraftField::Seed => {
@@ -1914,7 +1750,7 @@ impl Draft {
                 }
             }
         } else {
-            let period = self.generator.period.trim().parse::<u32>()?;
+            let period = self.generator.period_steps()?;
             let existing = self.target.and_then(|id| project.node(id));
             match self.generator.kind {
                 NewKind::Notes => {
@@ -1982,7 +1818,7 @@ impl Draft {
                 },
                 NewKind::Euclidean => NodeBody::Euclidean {
                     pulses: self.generator.pulses.trim().parse()?,
-                    steps: period as u16,
+                    steps: u16::try_from(period).context("Euclidean period is too large")?,
                     rotation: self.generator.rotation.trim().parse()?,
                 },
             }
@@ -2095,6 +1931,57 @@ mod tests {
             project,
             KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
         )
+    }
+
+    #[test]
+    fn euclidean_rotation_uses_the_same_valid_period_as_preview_and_submission() {
+        let project = Project::demo();
+        let mut draft = Draft::new_node_for_key('e', &project).unwrap();
+        for invalid in ["-32768", "0", "65536", ""] {
+            draft.generator.period = invalid.into();
+            draft.enter(DraftField::Rotation, &project);
+            assert!(draft
+                .validate_field(&project, DraftField::Rotation)
+                .is_err());
+            assert!(draft.candidate_body(&project).is_err());
+            assert!(matches!(
+                ctrl_enter(&mut draft, &project),
+                DraftOutcome::Continue
+            ));
+            assert!(draft.input.error.is_some());
+        }
+        draft.generator.period = "16".into();
+        draft.generator.rotation = "-15".into();
+        draft.enter(DraftField::Rotation, &project);
+        let preview = draft.candidate_body(&project).unwrap().0;
+        let DraftOutcome::Submit(submission) = ctrl_enter(&mut draft, &project) else {
+            panic!("expected valid Euclidean pattern");
+        };
+        assert_eq!(submission.body, preview);
+    }
+
+    #[test]
+    fn committing_a_pending_extra_source_advances_to_submission_once() {
+        let project = Project::demo();
+        let mut draft = Draft::derive(None);
+        draft.field = DraftField::Operation;
+        draft.choose(MaterialChoice::Operation(Operation::Stack), &project);
+        draft.enter(DraftField::ExtraNodes, &project);
+        let (row, extra) = draft
+            .references(&project, DraftField::ExtraNodes)
+            .into_iter()
+            .enumerate()
+            .find_map(|(i, candidate)| candidate.id.map(|id| (i, id)))
+            .expect("compatible extra source");
+        assert!(draft.select_candidate_row(&project, row));
+        let DraftOutcome::Submit(submission) = ctrl_enter(&mut draft, &project) else {
+            panic!("{:?}", draft.input.error);
+        };
+        let NodeBody::Apply { side, .. } = submission.body else {
+            panic!("expected a Stack");
+        };
+        assert_eq!(side.len(), 2);
+        assert_eq!(side[1], extra);
     }
 
     #[test]

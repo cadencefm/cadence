@@ -216,12 +216,7 @@ pub fn compute_pane_metrics_scaled(
     viewport: Rect,
     ui_scale: f32,
 ) -> ViewportPaneMetrics {
-    let (header_h, footer_h, _trail_h, _output_h) = scaled_chrome_heights(ui_scale, viewport.h);
-    let mut root = Dock::new(viewport);
-    let _header = root.top(header_h);
-    let _footer = root.bottom(footer_h);
-    let body = root.center().inset(GAP, GAP);
-
+    let (_, body, _) = split_chrome(viewport, ui_scale);
     let inset_y = deck_frame_inset_y_scaled(ui_scale);
     let scale = effective_ui_scale(viewport, ui_scale);
     if layout.zoomed() {
@@ -257,13 +252,17 @@ pub fn compute_pane_metrics_scaled(
     }
 }
 
-pub fn compute_layout(frame: &FrameView, viewport: Rect) -> FrameLayoutRects {
-    let (header_h, footer_h, _trail_h, _output_h) =
-        scaled_chrome_heights(frame.chrome.ui_scale, viewport.h);
+/// Use identical workspace bounds when measuring visible rows and painting tiles.
+fn split_chrome(viewport: Rect, ui_scale: f32) -> (Rect, Rect, Rect) {
+    let (header_h, footer_h) = scaled_chrome_heights(ui_scale, viewport.h);
     let mut root = Dock::new(viewport);
     let header = root.top(header_h);
     let footer = root.bottom(footer_h);
-    let body = root.center().inset(GAP, GAP);
+    (header, root.center().inset(GAP, GAP), footer)
+}
+
+pub fn compute_layout(frame: &FrameView, viewport: Rect) -> FrameLayoutRects {
+    let (header, body, footer) = split_chrome(viewport, frame.chrome.ui_scale);
 
     if frame.zoomed {
         let decks = frame
@@ -342,11 +341,13 @@ mod tests {
 
         let mut f_empty = app.frame_view(&snap, "");
         f_empty.chrome.trail.clear();
-        f_empty.chrome.has_back_history = false;
 
         let mut f_deep = f_empty.clone();
-        f_deep.chrome.trail = vec!["ARRANGE".into(), "PATTERN Motif".into(), "RACK Saw".into()];
-        f_deep.chrome.has_back_history = true;
+        f_deep.chrome.trail = vec![
+            "SCORE".into(),
+            "MATERIAL RACK Motif".into(),
+            "SOUND RACK Saw".into(),
+        ];
 
         let l_empty = compute_layout(&f_empty, vp);
         let l_deep = compute_layout(&f_deep, vp);
@@ -381,7 +382,7 @@ mod tests {
 
         // Resize the root split gutter right up to MAX_SPLIT_RATIO (0.92) -> compact ~66px strip.
         let root_split = rects.gutters[0].split_id;
-        app.apply_pointer_op(cadence_app::PointerOp::ResizeSplit {
+        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ResizeSplit {
             split: root_split,
             ratio: 0.95,
         })

@@ -13,6 +13,15 @@ use cadence_core::material::NodeBody;
 use cadence_core::params::ValueMode;
 
 impl App {
+    pub(super) fn tile_zoom_petal(&self, key: char) -> RadialPetal {
+        let label = if self.layout().zoomed() {
+            "Restore Split Tiles"
+        } else {
+            "Maximize Tile"
+        };
+        RadialPetal::action(key, label, RadialCommand::WindowZoomActive, None, false)
+    }
+
     pub(crate) fn build_leader_radial_ring(&self, leader: RadialLeader) -> RadialRing {
         match leader {
             RadialLeader::Go => self.build_go_leader_ring(),
@@ -345,20 +354,10 @@ impl App {
             .collect();
 
         let petals = vec![
-            RadialPetal::action(
-                'z',
-                if self.workspace.layout.zoomed() {
-                    "Restore Split Tiles"
-                } else {
-                    "Maximize Tile"
-                },
-                RadialCommand::WindowZoomActive,
-                None,
-                false,
-            ),
+            self.tile_zoom_petal('z'),
             RadialPetal::action(
                 'w',
-                if self.deck_pinned() {
+                if self.layout().focused_tile().is_some_and(|tile| tile.pinned) {
                     "Unpin Tile"
                 } else {
                     "Pin Tile"
@@ -437,7 +436,7 @@ impl App {
                 RadialRing::new("LENS · RACK", Some("Sound Rack Sub-View".into()), petals)
             }
             DeckKind::Arrange => {
-                let cur = self.arrange_ui.view;
+                let cur = self.workspace.arrange().view;
                 let petals = vec![
                     RadialPetal::action(
                         'w',
@@ -464,7 +463,7 @@ impl App {
                 RadialRing::new("LENS · ARRANGE", Some("Timeline Sub-View".into()), petals)
             }
             DeckKind::Graph => {
-                let cur = self.view_state.graph_mode;
+                let cur = self.workspace.graph().mode();
                 let petals = vec![
                     RadialPetal::action(
                         'w',
@@ -530,8 +529,8 @@ impl App {
                 if is_values {
                     self.build_interpolation_leader_ring()
                 } else {
-                    let halo = self.view_state.pattern_compose.active;
-                    let ghosts = self.view_state.pattern_compose.ghosts_visible;
+                    let halo = self.workspace.view().pattern_compose.active;
+                    let ghosts = self.workspace.view().pattern_compose.ghosts_visible;
                     let is_local = matches!(
                         self.workspace.pattern_scope(),
                         crate::EditScope::Placement(_)
@@ -575,17 +574,7 @@ impl App {
                         None,
                         false,
                     ),
-                    RadialPetal::action(
-                        'e',
-                        if self.workspace.layout.zoomed() {
-                            "Restore Split Tiles"
-                        } else {
-                            "Maximize Tile"
-                        },
-                        RadialCommand::WindowZoomActive,
-                        None,
-                        false,
-                    ),
+                    self.tile_zoom_petal('e'),
                     RadialPetal::action(
                         'r',
                         "Signal Graph",

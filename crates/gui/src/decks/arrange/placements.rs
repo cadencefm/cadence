@@ -965,6 +965,8 @@ mod tests {
 
     fn sample_view(override_info: Option<ArrangeOverrideRow>) -> ArrangeDeckView {
         ArrangeDeckView {
+            vertical_zoom: 1.,
+            lane_scroll: None,
             mode: ArrangeView::Placements,
             zoom: 1.0,
             song_bars: 8,

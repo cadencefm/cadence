@@ -492,7 +492,7 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
     app.press_keys([cadence_app::KeyStep::text("?/graph")])
         .unwrap();
     assert_eq!(app.mode_name(), "HELP");
-    assert_eq!(app.help_ui().query, "graph");
+    assert_eq!(app.help_ui().query(), "graph");
     app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
         .unwrap();
     assert_eq!(
@@ -501,7 +501,7 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
         "Ctrl-u in Help search must not close Help"
     );
     assert_eq!(
-        app.help_ui().query,
+        app.help_ui().query(),
         "",
         "Ctrl-u in Help search must clear query"
     );

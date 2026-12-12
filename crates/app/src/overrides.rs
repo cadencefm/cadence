@@ -6,20 +6,182 @@ use cadence_core::material::{ContextMode, Launchable, Node, Sheet, VoiceSlots, M
 use cadence_core::music::{EndRule, StepChange};
 use std::collections::HashMap;
 
-const KEYBOARD_ZOOM_FACTOR: f32 = 1.25;
-pub const WHEEL_ZOOM_BASE_FACTOR: f32 = 1.15;
-
 /// An active live override in Song mode that was kept via `Alt+c`/`Alt+C` and
 /// grows bar-by-bar with the playhead as a single coalesced undo entry until
 /// released or stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct GrowingKeep {
-    pub lane: Id,
-    pub placement_id: Id,
-    pub entry: Launchable,
-    pub anchor: u64,
-    pub start_step: u32,
-    pub end_step: u32,
+struct GrowingKeep {
+    lane: Id,
+    placement_id: Id,
+    entry: Launchable,
+    anchor: u64,
+    start_step: u32,
+    end_step: u32,
+}
+
+/// Only the live growth planner can construct a continuation of the current undo entry.
+pub(super) struct KeepExtension {
+    revision: u64,
+    edits: Vec<Edit>,
+}
+
+impl KeepExtension {
+    pub(super) fn into_parts(self) -> (u64, Vec<Edit>) {
+        (self.revision, self.edits)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct GrowingKeeps {
+    revision: u64,
+    spans: Vec<GrowingKeep>,
+}
+
+impl GrowingKeeps {
+    pub(crate) fn clear(&mut self) {
+        self.spans.clear();
+    }
+}
+
+impl GrowingKeeps {
+    fn advance(&mut self, doc: &mut Document, perf: &cadence_core::live::Performance) -> bool {
+        if self.spans.is_empty() {
+            return false;
+        }
+        // Stop coalescing if the user performed any other document edit or switched to loop.
+        let seg = perf.heard_segment();
+        if seg.region.is_some() || self.revision != doc.revision() {
+            self.spans.clear();
+            return false;
+        }
+        let bar_map = doc.project().bar_map();
+        let max_steps = bar_map.bar_start(MAX_BARS).min(u64::from(u32::MAX)) as u32;
+        let song_len = doc.project().arrangement_steps().max(1) as u64;
+        let song_len_u32 = song_len.min(u64::from(max_steps)) as u32;
+        let target_end_for = |keep: &GrowingKeep| -> u32 {
+            match seg.end {
+                EndRule::Continue => bar_map
+                    .snap_bar_up(seg.song_step_unbounded(perf.next_step).unwrap_or(0))
+                    .min(u64::from(max_steps)) as u32,
+                EndRule::Loop | EndRule::Stop => {
+                    if let Some(heard) = seg.song_step(perf.next_step, song_len) {
+                        let elapsed = perf.next_step.saturating_sub(keep.anchor.max(seg.from));
+                        if heard >= u64::from(keep.start_step) && elapsed < song_len {
+                            bar_map.snap_bar_up(heard).min(song_len) as u32
+                        } else {
+                            song_len_u32
+                        }
+                    } else {
+                        song_len_u32
+                    }
+                }
+            }
+        };
+
+        // Retain only keeps whose live override is still active and unchanged.
+        self.spans.retain(|k| {
+            perf.lane_state(k.lane)
+                .is_some_and(|st| st.anchor == k.anchor && st.entry == k.entry)
+        });
+        if self.spans.is_empty() {
+            return false;
+        }
+
+        let needs_grow = self.spans.iter().any(|k| target_end_for(k) > k.end_step);
+        if !needs_grow {
+            return false;
+        }
+
+        let Ok(fresh) = doc.fresh_ids(1) else {
+            return false;
+        };
+        let mut next_id = fresh[0];
+        let mut edits = Vec::new();
+        let mut max_end = song_len_u32;
+        let mut updated = Vec::new();
+        let mut instances = doc.project().instances.clone();
+
+        for keep in &self.spans {
+            let now_end = target_end_for(keep);
+            if now_end <= keep.end_step {
+                updated.push(keep.clone());
+                continue;
+            }
+            let Some(lane_obj) = doc.project().lane(keep.lane).cloned() else {
+                continue;
+            };
+            let mut placements = lane_obj.placements.clone();
+            // Remove the earlier version of our growing placement, then lay down the extended span
+            // preserving the same placement ID cleanly.
+            placements.retain(|p| p.id != keep.placement_id);
+            let (song_phase, song_offset) = match keep.entry.phase {
+                PhaseMode::Section => {
+                    let origin = doc
+                        .project()
+                        .instance_at(u64::from(keep.start_step))
+                        .map_or(0i32, |(inst, _)| inst.start_step as i32);
+                    (PhaseMode::Song, keep.entry.offset_steps - origin)
+                }
+                other => (other, keep.entry.offset_steps),
+            };
+            apply_placement_span_with_id(
+                &mut placements,
+                Placement {
+                    id: keep.placement_id,
+                    node: keep.entry.node,
+                    start_step: keep.start_step as i32,
+                    length_steps: now_end - keep.start_step,
+                    phase: song_phase,
+                    offset_steps: song_offset,
+                    context: ContextMode::Follow,
+                    voice: VoiceSlots::default(),
+                    exceptions: Vec::new(),
+                },
+                &mut next_id,
+            );
+            crate::sections::lift_kept_under_sections(
+                doc.project(),
+                keep.lane,
+                &mut placements,
+                &mut instances,
+                (keep.start_step, now_end),
+                &mut next_id,
+            );
+            edits.push(Edit::PutLane {
+                lane: Lane {
+                    placements,
+                    ..lane_obj
+                },
+            });
+            max_end = max_end.max(now_end);
+            let mut grown = keep.clone();
+            grown.end_step = now_end;
+            updated.push(grown);
+        }
+
+        if edits.is_empty() {
+            return false;
+        }
+        edits.extend(crate::sections::changed_instances(doc.project(), instances));
+        if u64::from(max_end) > song_len {
+            edits.insert(
+                0,
+                Edit::SetBars {
+                    bars: bar_map.bars_covering(u64::from(max_end)),
+                },
+            );
+        }
+        let extension = KeepExtension {
+            revision: self.revision,
+            edits,
+        };
+        if doc.extend_keep(extension).is_err() {
+            return false;
+        }
+        self.spans = updated;
+        self.revision = doc.revision();
+        true
+    }
 }
 
 impl App {
@@ -64,446 +226,6 @@ impl App {
             0.0
         };
         Some(song_step as f64 + frac)
-    }
-
-    /// Maximum number of Arrange bars that fit within `MAX_VISIBLE_STEPS` under the project's
-    /// widest active bar meter.
-    pub(crate) fn arrange_max_visible_bars(&self) -> usize {
-        let project = self.doc.project();
-        let song_bars = project.bars.get();
-        let max_bar_steps = project
-            .sections
-            .iter()
-            .filter_map(|s| s.conductor.time_signature.map(|ts| ts.steps_per_bar()))
-            .fold(project.time_signature.steps_per_bar(), usize::max)
-            .max(1);
-        (cadence_core::arrangement_view::MAX_VISIBLE_STEPS / max_bar_steps)
-            .min(song_bars)
-            .max(1)
-    }
-
-    /// Authoritative visible bar span for the Arrange deck (Placements, Overview, and Lane Roll).
-    /// Base viewport (`100%`) is `song_bars.min(16)` bars at `arrange_zoom = 1.0`, scaling cleanly
-    /// from `1` bar up to the song horizon (bounded by `MAX_VISIBLE_STEPS`).
-    pub fn arrange_visible_bars(&self) -> usize {
-        let song_bars = self.doc.project().bars.get();
-        let max_visible_bars = self.arrange_max_visible_bars();
-        let default_bars = song_bars.min(16).min(max_visible_bars);
-        let zoom = if self.arrange_ui.zoom.is_finite() && self.arrange_ui.zoom > 0.0 {
-            self.arrange_ui.zoom
-        } else {
-            1.0
-        };
-        ((default_bars as f32 / zoom).round() as usize).clamp(1, max_visible_bars)
-    }
-
-    /// Effective Score zoom factor relative to the default `song_bars.min(16)`-bar viewport.
-    pub fn arrange_effective_zoom(&self) -> f32 {
-        let default_bars = self.doc.project().bars.get().clamp(1, 16) as f32;
-        default_bars / self.arrange_visible_bars().max(1) as f32
-    }
-
-    /// Authoritative visible step span for the Pattern deck (`4..=64` steps, bounded by node length).
-    /// Base viewport (`100%`) fits one full bar in the active editing meter (at least 16 steps).
-    pub fn pattern_visible_steps(&self, length: usize) -> usize {
-        self.pattern_visible_steps_for_zoom(length, self.workspace.pattern_state().pattern_zoom())
-    }
-
-    /// Authoritative Pattern visible step count for an explicit per-tile zoom factor.
-    pub fn pattern_visible_steps_for_zoom(&self, length: usize, raw_zoom: f32) -> usize {
-        let max_steps = length.clamp(1, 64);
-        let min_steps = 4usize.min(max_steps);
-        let bar_steps = self.editing_time_signature().steps_per_bar().max(16);
-        let default_steps = max_steps.min(bar_steps);
-        let zoom = if raw_zoom.is_finite() && raw_zoom > 0.0 {
-            raw_zoom
-        } else {
-            1.0
-        };
-        ((default_steps as f32 / zoom).round() as usize).clamp(min_steps, max_steps)
-    }
-
-    /// Effective Material Rack zoom factor relative to the default 1-bar viewport.
-    pub fn pattern_effective_zoom(&self, length: usize) -> f32 {
-        let bar_steps = self.editing_time_signature().steps_per_bar().max(16);
-        let default_steps = length.clamp(1, bar_steps) as f32;
-        default_steps / self.pattern_visible_steps(length).max(1) as f32
-    }
-
-    /// Zoom the focused scalable deck (`Arrange`, `Pattern`, `Sample`, `Graph`, or Rack `Patchbay`)
-    /// horizontally (`direction > 0` zooms in).
-    /// Guarantees every press changes the visible span monotonically until hitting bounds.
-    pub fn zoom_view(&mut self, direction: i8) {
-        if self.pattern_canvas_focused() {
-            let length = self.current_length().max(1);
-            let max_steps = length.clamp(1, 64);
-            let min_steps = 4usize.min(max_steps);
-            let bar_steps = self.editing_time_signature().steps_per_bar().max(16);
-            let default_steps = max_steps.min(bar_steps);
-            let cur_steps = self.pattern_visible_steps(length);
-            let target_steps = if direction > 0 {
-                ((cur_steps as f32 / KEYBOARD_ZOOM_FACTOR).round() as usize)
-                    .min(cur_steps.saturating_sub(1))
-                    .max(min_steps)
-            } else {
-                ((cur_steps as f32 * KEYBOARD_ZOOM_FACTOR).round() as usize)
-                    .max(cur_steps.saturating_add(1))
-                    .min(max_steps)
-            };
-            let min_zoom = default_steps as f32 / max_steps as f32;
-            let max_zoom = default_steps as f32 / min_steps as f32;
-            self.workspace.pattern_state_mut().set_pattern_zoom(
-                (default_steps as f32 / target_steps as f32).clamp(min_zoom, max_zoom),
-            );
-            let pct = self.pattern_effective_zoom(length) * 100.0;
-            let unit = if target_steps == 1 { "step" } else { "steps" };
-            if target_steps == length {
-                self.status =
-                    format!("Material Rack zoom {pct:.0}% · full pattern ({target_steps} {unit})");
-            } else {
-                self.status = format!("Material Rack zoom {pct:.0}% · {target_steps} {unit}");
-            }
-        } else if self.arrange_canvas_focused() {
-            let song_bars = self.doc.project().bars.get();
-            let max_visible_bars = self.arrange_max_visible_bars();
-            let default_bars = song_bars.min(16).min(max_visible_bars);
-            let cur_bars = self.arrange_visible_bars();
-            let target_bars = if direction > 0 {
-                ((cur_bars as f32 / KEYBOARD_ZOOM_FACTOR).round() as usize)
-                    .min(cur_bars.saturating_sub(1))
-                    .max(1)
-            } else {
-                ((cur_bars as f32 * KEYBOARD_ZOOM_FACTOR).round() as usize)
-                    .max(cur_bars.saturating_add(1))
-                    .min(max_visible_bars)
-            };
-            let min_zoom = default_bars as f32 / max_visible_bars as f32;
-            let max_zoom = default_bars as f32;
-            self.arrange_ui.zoom =
-                (default_bars as f32 / target_bars as f32).clamp(min_zoom, max_zoom);
-            self.arrange_ui.page_steps = None;
-            self.sync_arrange_viewport();
-            let pct = self.arrange_effective_zoom() * 100.0;
-            let unit = if target_bars == 1 { "bar" } else { "bars" };
-            if target_bars == song_bars {
-                self.status = format!("Score zoom {pct:.0}% · full song ({target_bars} {unit})");
-            } else {
-                self.status = format!("Score zoom {pct:.0}% · {target_bars} {unit}");
-            }
-        } else if self.sample_deck_focused() {
-            self.zoom_sample_deck(direction);
-        } else if self.focused_deck_kind() == Some(crate::layout::DeckKind::Graph) {
-            let factor = if direction > 0 {
-                WHEEL_ZOOM_BASE_FACTOR
-            } else {
-                1.0 / WHEEL_ZOOM_BASE_FACTOR
-            };
-            self.zoom_deck_horizontal(crate::layout::DeckKind::Graph, factor);
-        } else if self.focused_deck_kind() == Some(crate::layout::DeckKind::Rack)
-            && self.rack_ui().tab == crate::RackTab::Patchbay
-        {
-            let factor = if direction > 0 {
-                WHEEL_ZOOM_BASE_FACTOR
-            } else {
-                1.0 / WHEEL_ZOOM_BASE_FACTOR
-            };
-            self.zoom_deck_horizontal(crate::layout::DeckKind::Rack, factor);
-        } else {
-            self.status =
-                "Zoom applies to Arrange, Pattern, Sample, Graph, or Patchbay · 1, 2, 5, or G pie"
-                    .into();
-        }
-    }
-
-    /// Reset both horizontal and vertical zoom on the focused scalable deck back to 100%.
-    pub fn zoom_view_reset(&mut self) {
-        match self.focused_deck_kind() {
-            Some(
-                deck @ (crate::layout::DeckKind::Arrange
-                | crate::layout::DeckKind::Pattern
-                | crate::layout::DeckKind::Sample
-                | crate::layout::DeckKind::Graph),
-            ) => self.reset_deck_zoom(deck),
-            Some(crate::layout::DeckKind::Rack)
-                if self.rack_ui().tab == crate::RackTab::Patchbay =>
-            {
-                self.reset_deck_zoom(crate::layout::DeckKind::Rack);
-            }
-            _ => {
-                self.status =
-                    "Zoom applies to Arrange, Pattern, Sample, Graph, or Patchbay · 1, 2, 5, or G pie"
-                        .into();
-            }
-        }
-    }
-
-    /// Multiply horizontal zoom on a specific scalable deck (`Arrange`, `Pattern`, `Sample`, `Graph`, `Patchbay`)
-    /// by `factor`, clamping to the deck's valid zoom bounds and updating status.
-    pub fn zoom_deck_horizontal(&mut self, deck: crate::layout::DeckKind, factor: f32) {
-        if !factor.is_finite() || factor <= 0.0 {
-            return;
-        }
-        let snap_unity = |v: f32| if (v - 1.0).abs() < 0.01 { 1.0 } else { v };
-        match deck {
-            crate::layout::DeckKind::Arrange => {
-                let song_bars = self.doc.project().bars.get();
-                let max_visible_bars = self.arrange_max_visible_bars();
-                let default_bars = song_bars.min(16).min(max_visible_bars);
-                let min_zoom = default_bars as f32 / max_visible_bars as f32;
-                let max_zoom = default_bars as f32;
-                let cur = crate::state::sanitize_zoom(self.arrange_ui.zoom, min_zoom, max_zoom);
-                self.arrange_ui.zoom = snap_unity((cur * factor).clamp(min_zoom, max_zoom));
-                self.arrange_ui.page_steps = None;
-                let visible = self.arrange_visible_bars();
-                self.sync_arrange_viewport();
-                let pct = self.arrange_effective_zoom() * 100.0;
-                let unit = if visible == 1 { "bar" } else { "bars" };
-                self.status = if visible == song_bars {
-                    format!("Score zoom {pct:.0}% · full song ({visible} {unit})")
-                } else {
-                    format!("Score zoom {pct:.0}% · {visible} {unit}")
-                };
-            }
-            crate::layout::DeckKind::Pattern => {
-                let length = self.current_length().max(1);
-                let max_steps = length.clamp(1, 64);
-                let min_steps = 4usize.min(max_steps);
-                let bar_steps = self.editing_time_signature().steps_per_bar().max(16);
-                let default_steps = max_steps.min(bar_steps);
-                let min_zoom = default_steps as f32 / max_steps as f32;
-                let max_zoom = default_steps as f32 / min_steps as f32;
-                let cur = crate::state::sanitize_zoom(
-                    self.workspace.pattern_state().pattern_zoom(),
-                    min_zoom,
-                    max_zoom,
-                );
-                self.workspace
-                    .pattern_state_mut()
-                    .set_pattern_zoom(snap_unity((cur * factor).clamp(min_zoom, max_zoom)));
-                let visible = self.pattern_visible_steps(length);
-                let pct = self.pattern_effective_zoom(length) * 100.0;
-                let unit = if visible == 1 { "step" } else { "steps" };
-                self.status = if visible == length {
-                    format!("Material Rack zoom {pct:.0}% · full pattern ({visible} {unit})")
-                } else {
-                    format!("Material Rack zoom {pct:.0}% · {visible} {unit}")
-                };
-            }
-            crate::layout::DeckKind::Sample => {
-                let prev = crate::state::sanitize_zoom(
-                    self.sample_ui.zoom,
-                    crate::sample_deck::SAMPLE_ZOOM_MIN,
-                    crate::sample_deck::SAMPLE_ZOOM_MAX,
-                );
-                let next = (prev * factor).clamp(
-                    crate::sample_deck::SAMPLE_ZOOM_MIN,
-                    crate::sample_deck::SAMPLE_ZOOM_MAX,
-                );
-                self.sample_ui.zoom = snap_unity(next);
-                let frames = self
-                    .focused_sample_target()
-                    .or_else(|| self.resolve_sample_deck_target())
-                    .and_then(|(inst, zone, module)| self.loaded_sample_for(inst, zone, module))
-                    .map_or(0, |s| s.frames);
-                if frames > 0 {
-                    let vis = ((frames as f64) / f64::from(self.sample_ui.zoom))
-                        .round()
-                        .clamp(
-                            crate::sample_deck::SAMPLE_MIN_VISIBLE_FRAMES.min(frames) as f64,
-                            frames as f64,
-                        ) as usize;
-                    let half = vis / 2;
-                    let ideal_start = self
-                        .sample_ui
-                        .cursor_frame
-                        .saturating_sub(half)
-                        .min(frames.saturating_sub(vis));
-                    let (vs, _) = crate::sample_deck::sample_deck_window(
-                        self.sample_ui.cursor_frame,
-                        frames,
-                        self.sample_ui.zoom,
-                        ideal_start,
-                    );
-                    self.sample_ui.view_start_frame = vs;
-                }
-                self.status = format!("Sample zoom {:.1}×", self.sample_ui.zoom);
-            }
-            crate::layout::DeckKind::Graph => {
-                let prev = crate::state::sanitize_zoom(
-                    self.view_state.graph_zoom,
-                    crate::state::GRAPH_ZOOM_MIN,
-                    crate::state::GRAPH_ZOOM_MAX,
-                );
-                let next = (prev * factor)
-                    .clamp(crate::state::GRAPH_ZOOM_MIN, crate::state::GRAPH_ZOOM_MAX);
-                self.view_state.graph_zoom = snap_unity(next);
-                self.status = format!(
-                    "Graph horizontal zoom {:.0}%",
-                    self.view_state.graph_zoom * 100.0
-                );
-            }
-            crate::layout::DeckKind::Rack if self.rack_ui().tab == crate::RackTab::Patchbay => {
-                if self.active_voice_rack_id().is_some() {
-                    let ui = self.rack_ui_mut();
-                    let prev = crate::state::sanitize_zoom(
-                        ui.patchbay_zoom,
-                        crate::state::GRAPH_ZOOM_MIN,
-                        crate::state::GRAPH_ZOOM_MAX,
-                    );
-                    let next = (prev * factor)
-                        .clamp(crate::state::GRAPH_ZOOM_MIN, crate::state::GRAPH_ZOOM_MAX);
-                    ui.patchbay_zoom = snap_unity(next);
-                    let pct = ui.patchbay_zoom * 100.0;
-                    self.status = format!("Patchbay horizontal zoom {pct:.0}%");
-                }
-            }
-            _ => {
-                self.status =
-                    "Horizontal zoom applies to Arrange, Pattern, Sample, Graph, or Patchbay"
-                        .into();
-            }
-        }
-    }
-
-    /// Multiply vertical zoom on a specific scalable deck (`Arrange`, `Pattern`, `Sample`, `Graph`, `Patchbay`)
-    /// by `factor`, clamping cleanly to the deck's valid vertical range and updating status.
-    pub fn zoom_deck_vertical(&mut self, deck: crate::layout::DeckKind, factor: f32) {
-        if !factor.is_finite() || factor <= 0.0 {
-            return;
-        }
-        let snap_unity = |v: f32| if (v - 1.0).abs() < 0.01 { 1.0 } else { v };
-        match deck {
-            crate::layout::DeckKind::Arrange => {
-                let prev = crate::state::sanitize_zoom(
-                    self.arrange_ui.v_zoom,
-                    crate::state::ARRANGE_V_ZOOM_MIN,
-                    crate::state::ARRANGE_V_ZOOM_MAX,
-                );
-                let next = snap_unity((prev * factor).clamp(
-                    crate::state::ARRANGE_V_ZOOM_MIN,
-                    crate::state::ARRANGE_V_ZOOM_MAX,
-                ));
-                self.arrange_ui.v_zoom = next;
-                self.status = format!("Score vertical zoom {:.0}%", next * 100.0);
-            }
-            crate::layout::DeckKind::Pattern => {
-                let prev = crate::state::sanitize_zoom(
-                    self.workspace.pattern_state().pattern_v_zoom(),
-                    crate::state::PATTERN_V_ZOOM_MIN,
-                    crate::state::PATTERN_V_ZOOM_MAX,
-                );
-                let next = snap_unity((prev * factor).clamp(
-                    crate::state::PATTERN_V_ZOOM_MIN,
-                    crate::state::PATTERN_V_ZOOM_MAX,
-                ));
-                self.workspace.pattern_state_mut().set_pattern_v_zoom(next);
-                if (next - 1.0).abs() <= 1e-4 {
-                    self.workspace.pattern_state_mut().pattern_pitch_scroll = 0;
-                    self.view_state.pattern_pitch_range_lock = None;
-                }
-                self.status = format!("Material Rack vertical zoom {:.0}%", next * 100.0);
-            }
-            crate::layout::DeckKind::Sample => {
-                let prev = crate::state::sanitize_zoom(
-                    self.sample_ui.v_zoom,
-                    crate::state::SAMPLE_V_ZOOM_MIN,
-                    crate::state::SAMPLE_V_ZOOM_MAX,
-                );
-                let next = snap_unity((prev * factor).clamp(
-                    crate::state::SAMPLE_V_ZOOM_MIN,
-                    crate::state::SAMPLE_V_ZOOM_MAX,
-                ));
-                self.sample_ui.v_zoom = next;
-                self.status = format!("Sample amplitude zoom {:.2}×", next);
-            }
-            crate::layout::DeckKind::Graph => {
-                let prev = crate::state::sanitize_zoom(
-                    self.view_state.graph_v_zoom,
-                    crate::state::GRAPH_V_ZOOM_MIN,
-                    crate::state::GRAPH_V_ZOOM_MAX,
-                );
-                let next = snap_unity((prev * factor).clamp(
-                    crate::state::GRAPH_V_ZOOM_MIN,
-                    crate::state::GRAPH_V_ZOOM_MAX,
-                ));
-                self.view_state.graph_v_zoom = next;
-                self.status = format!("Graph vertical zoom {:.0}%", next * 100.0);
-            }
-            crate::layout::DeckKind::Rack if self.rack_ui().tab == crate::RackTab::Patchbay => {
-                if self.active_voice_rack_id().is_some() {
-                    let ui = self.rack_ui_mut();
-                    let prev = crate::state::sanitize_zoom(
-                        ui.patchbay_v_zoom,
-                        crate::state::GRAPH_V_ZOOM_MIN,
-                        crate::state::GRAPH_V_ZOOM_MAX,
-                    );
-                    let next = snap_unity((prev * factor).clamp(
-                        crate::state::GRAPH_V_ZOOM_MIN,
-                        crate::state::GRAPH_V_ZOOM_MAX,
-                    ));
-                    ui.patchbay_v_zoom = next;
-                    self.status = format!("Patchbay vertical zoom {:.0}%", next * 100.0);
-                }
-            }
-            _ => {
-                self.status =
-                    "Vertical zoom applies to Arrange, Pattern, Sample, Graph, or Patchbay".into();
-            }
-        }
-    }
-
-    /// Reset both horizontal and vertical zoom factors on `deck` back to `1.0`.
-    pub fn reset_deck_zoom(&mut self, deck: crate::layout::DeckKind) {
-        match deck {
-            crate::layout::DeckKind::Arrange => {
-                self.arrange_ui.zoom = 1.0;
-                self.arrange_ui.v_zoom = 1.0;
-                self.arrange_ui.page_steps = None;
-                let visible = self.arrange_visible_bars();
-                self.sync_arrange_viewport();
-                let song_bars = self.doc.project().bars.get();
-                let unit = if visible == 1 { "bar" } else { "bars" };
-                self.status = if visible == song_bars {
-                    format!("Score zoom 100% · full song ({visible} {unit})")
-                } else {
-                    format!("Score zoom 100% · {visible} {unit}")
-                };
-            }
-            crate::layout::DeckKind::Pattern => {
-                self.workspace.pattern_state_mut().set_pattern_zoom(1.0);
-                self.workspace.pattern_state_mut().set_pattern_v_zoom(1.0);
-                self.workspace.pattern_state_mut().pattern_pitch_scroll = 0;
-                self.view_state.pattern_pitch_range_lock = None;
-                let length = self.current_length().max(1);
-                let steps = self.pattern_visible_steps(length);
-                let unit = if steps == 1 { "step" } else { "steps" };
-                self.status = if steps == length {
-                    format!("Material Rack zoom 100% · full pattern ({steps} {unit})")
-                } else {
-                    format!("Material Rack zoom 100% · {steps} {unit}")
-                };
-            }
-            crate::layout::DeckKind::Sample => {
-                self.zoom_sample_deck_reset();
-            }
-            crate::layout::DeckKind::Graph => {
-                self.view_state.graph_zoom = 1.0;
-                self.view_state.graph_v_zoom = 1.0;
-                self.status = "Graph zoom 100%".into();
-            }
-            crate::layout::DeckKind::Rack if self.rack_ui().tab == crate::RackTab::Patchbay => {
-                if self.active_voice_rack_id().is_some() {
-                    let ui = self.rack_ui_mut();
-                    ui.patchbay_zoom = 1.0;
-                    ui.patchbay_v_zoom = 1.0;
-                    self.status = "Patchbay zoom 100%".into();
-                }
-            }
-            _ => {
-                self.status =
-                    "Zoom reset applies to Arrange, Pattern, Sample, Graph, or Patchbay".into();
-            }
-        }
     }
 
     /// The song position a transport step stands for (clamped to the last step
@@ -836,11 +558,12 @@ impl App {
         ));
         let out = self.commit_transaction(edits)?;
         if in_song && self.session.perf.playing {
-            self.session.takes.growing_keeps = new_growing;
-            self.session.takes.growing_keep_revision = Some(self.doc.revision());
+            self.session.takes.growing_keeps = GrowingKeeps {
+                spans: new_growing,
+                revision: self.doc.revision(),
+            };
         } else {
             self.session.takes.growing_keeps.clear();
-            self.session.takes.growing_keep_revision = None;
         }
 
         if summary.len() == 1 {
@@ -871,169 +594,21 @@ impl App {
     /// Extend any active Song-mode kept overrides bar-by-bar in place without
     /// creating extra undo entries. Returns `true` if the arrangement grew.
     pub(super) fn grow_active_keeps(&mut self) -> bool {
-        if self.session.takes.growing_keeps.is_empty() {
-            return false;
-        }
-        // Stop coalescing if the user performed any other document edit or switched to loop.
-        let seg = self.session.perf.heard_segment();
-        if seg.region.is_some()
-            || self.session.takes.growing_keep_revision != Some(self.doc.revision())
-        {
-            self.session.takes.growing_keeps.clear();
-            self.session.takes.growing_keep_revision = None;
-            return false;
-        }
-        let bar_map = self.doc.project().bar_map();
-        let max_steps = bar_map.bar_start(MAX_BARS).min(u64::from(u32::MAX)) as u32;
-        let song_len = self.doc.project().arrangement_steps().max(1) as u64;
-        let song_len_u32 = song_len.min(u64::from(max_steps)) as u32;
-        let target_end_for = |keep: &GrowingKeep| -> u32 {
-            match seg.end {
-                EndRule::Continue => bar_map
-                    .snap_bar_up(
-                        seg.song_step_unbounded(self.session.perf.next_step)
-                            .unwrap_or(0),
-                    )
-                    .min(u64::from(max_steps)) as u32,
-                EndRule::Loop | EndRule::Stop => {
-                    if let Some(heard) = seg.song_step(self.session.perf.next_step, song_len) {
-                        let elapsed = self
-                            .session
-                            .perf
-                            .next_step
-                            .saturating_sub(keep.anchor.max(seg.from));
-                        if heard >= u64::from(keep.start_step) && elapsed < song_len {
-                            bar_map.snap_bar_up(heard).min(song_len) as u32
-                        } else {
-                            song_len_u32
-                        }
-                    } else {
-                        song_len_u32
-                    }
-                }
-            }
-        };
-
-        // Retain only keeps whose live override is still active and unchanged.
-        self.session.takes.growing_keeps.retain(|k| {
-            self.session
-                .perf
-                .lane_state(k.lane)
-                .is_some_and(|st| st.anchor == k.anchor && st.entry == k.entry)
-        });
-        if self.session.takes.growing_keeps.is_empty() {
-            self.session.takes.growing_keep_revision = None;
-            return false;
-        }
-
-        let needs_grow = self
+        if !self
             .session
             .takes
             .growing_keeps
-            .iter()
-            .any(|k| target_end_for(k) > k.end_step);
-        if !needs_grow {
+            .advance(&mut self.doc, &self.session.perf)
+        {
             return false;
         }
-
-        let Ok(fresh) = self.doc.fresh_ids(1) else {
-            return false;
-        };
-        let mut next_id = fresh[0];
-        let mut edits = Vec::new();
-        let mut max_end = song_len_u32;
-        let mut updated = Vec::new();
-        let mut instances = self.doc.project().instances.clone();
-
-        for keep in &self.session.takes.growing_keeps {
-            let now_end = target_end_for(keep);
-            if now_end <= keep.end_step {
-                updated.push(keep.clone());
-                continue;
-            }
-            let Some(lane_obj) = self.lane(keep.lane).cloned() else {
-                continue;
-            };
-            let mut placements = lane_obj.placements.clone();
-            // Remove the earlier version of our growing placement, then lay down the extended span
-            // preserving the same placement ID cleanly.
-            placements.retain(|p| p.id != keep.placement_id);
-            let (song_phase, song_offset) = match keep.entry.phase {
-                PhaseMode::Section => {
-                    let origin = self
-                        .doc
-                        .project()
-                        .instance_at(u64::from(keep.start_step))
-                        .map_or(0i32, |(inst, _)| inst.start_step as i32);
-                    (PhaseMode::Song, keep.entry.offset_steps - origin)
-                }
-                other => (other, keep.entry.offset_steps),
-            };
-            apply_placement_span_with_id(
-                &mut placements,
-                Placement {
-                    id: keep.placement_id,
-                    node: keep.entry.node,
-                    start_step: keep.start_step as i32,
-                    length_steps: now_end - keep.start_step,
-                    phase: song_phase,
-                    offset_steps: song_offset,
-                    context: ContextMode::Follow,
-                    voice: VoiceSlots::default(),
-                    exceptions: Vec::new(),
-                },
-                &mut next_id,
-            );
-            crate::sections::lift_kept_under_sections(
-                self.doc.project(),
-                keep.lane,
-                &mut placements,
-                &mut instances,
-                (keep.start_step, now_end),
-                &mut next_id,
-            );
-            edits.push(Edit::PutLane {
-                lane: Lane {
-                    placements,
-                    ..lane_obj
-                },
-            });
-            max_end = max_end.max(now_end);
-            let mut grown = keep.clone();
-            grown.end_step = now_end;
-            updated.push(grown);
-        }
-
-        if edits.is_empty() {
-            return false;
-        }
-        edits.extend(crate::sections::changed_instances(
-            self.doc.project(),
-            instances,
-        ));
-        if u64::from(max_end) > song_len {
-            edits.insert(
-                0,
-                Edit::SetBars {
-                    bars: bar_map.bars_covering(u64::from(max_end)),
-                },
-            );
-        }
-        let Ok((next_project, compiled)) = self.doc.prepare(&edits) else {
-            return false;
-        };
-        // Growing Keep intentionally installs in place (not via CoalesceKey) so live
-        // navigation/jam keys calling `break_coalesce()` never fragment one kept passage
-        // into per-bar undo snapshots; `growing_keep_revision` already stops growth on any
-        // real user document edit.
-        self.doc.install_in_place(next_project, compiled);
-        self.session.takes.growing_keeps = updated;
-        self.session.takes.growing_keep_revision = Some(self.doc.revision());
         let heard_flags = self.session.perf.heard_flags().clone();
         self.session
             .perf
             .update_heard_project(self.doc.project(), &heard_flags);
-        let _ = self.refresh_audio();
+        if let Err(error) = self.refresh_audio() {
+            self.status = format!("Kept passage audio update failed · {error:#}");
+        }
         true
     }
 
@@ -1103,7 +678,7 @@ impl App {
         cuts.dedup();
 
         let mut loop_write_cursor =
-            base_bar_map.snap_bar_down(u64::from(self.arrange_ui.step)) as u32;
+            base_bar_map.snap_bar_down(u64::from(self.workspace.arrange().step)) as u32;
         let max_steps = base_bar_map.bar_start(MAX_BARS).min(u64::from(u32::MAX)) as u32;
         let base_song_steps = base_project.arrangement_steps().min(u32::MAX as usize) as u32;
         let mut max_end = base_song_steps;
@@ -1590,9 +1165,9 @@ mod tests {
             4,
             "keeping an override on pass 2 under EndRule::Loop must not extend song length"
         );
-        assert_eq!(app.session.takes.growing_keeps.len(), 1);
-        assert_eq!(app.session.takes.growing_keeps[0].start_step, 16);
-        assert_eq!(app.session.takes.growing_keeps[0].end_step, 32);
+        assert_eq!(app.session.takes.growing_keeps.spans.len(), 1);
+        assert_eq!(app.session.takes.growing_keeps.spans[0].start_step, 16);
+        assert_eq!(app.session.takes.growing_keeps.spans[0].end_step, 32);
 
         // Advance across the song end into pass 3: keep grows up to bar 4 (step 64) and stops.
         app.advance(48);
@@ -1601,6 +1176,6 @@ mod tests {
             4,
             "growing keep under EndRule::Loop must never grow past the song's bar length"
         );
-        assert_eq!(app.session.takes.growing_keeps[0].end_step, 64);
+        assert_eq!(app.session.takes.growing_keeps.spans[0].end_step, 64);
     }
 }

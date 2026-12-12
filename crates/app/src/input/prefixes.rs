@@ -8,7 +8,7 @@ impl App {
     pub(crate) fn focus_docked_deck(&mut self, deck: layout::DeckKind) -> Result<Outcome> {
         match deck {
             layout::DeckKind::Output => {
-                return Ok(self.set_monitor_visible(!self.monitor_visible()));
+                return self.set_monitor_visible(!self.monitor_visible());
             }
             layout::DeckKind::Arrange => {
                 self.go_to_deck(self.workspace_deck(Workspace::Arrange));
@@ -51,7 +51,7 @@ impl App {
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
             }
             layout::DeckKind::Rack => {
-                self.open_rack(self.selected_rack)?;
+                self.open_rack(self.selected_rack())?;
             }
             _ => {}
         }
@@ -75,7 +75,7 @@ impl App {
                 self.normalize_focus();
                 return Ok(Outcome::default());
             }
-            if let Detail::Effect(dev_id) = self.detail {
+            if let Detail::Effect(dev_id) = self.detail() {
                 if let Some((_, dev)) = self.effect(dev_id) {
                     if let cadence_core::mixer::EffectKind::Filter(fp) = dev.kind {
                         if let Some(nid) = fp.env_node_id {
@@ -99,8 +99,7 @@ impl App {
             }
         }
         let on_pattern = self
-            .workspace
-            .layout
+            .layout()
             .focused()
             .is_some_and(|d| d.kind == layout::DeckKind::Pattern);
         let source = on_pattern
@@ -119,7 +118,7 @@ impl App {
                     sources.get(idx).copied()
                 }
             });
-        let id = source.or(self.selected_node).context("Select material")?;
+        let id = source.or(self.selected_node()).context("Select material")?;
         self.select_node(id)?;
         self.normalize_focus();
         Ok(Outcome::default())

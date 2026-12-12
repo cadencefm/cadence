@@ -2,7 +2,7 @@
 
 use crate::preview::{PreviewAuditionState, PreviewAuditionTarget};
 use crate::state::TakeSession;
-use crate::Transport;
+use crate::{ExportSummary, Transport};
 use cadence_core::filter_patterns::CompiledFilterPattern;
 use cadence_core::follow::FollowState;
 use cadence_core::live::{Performance, StagedChange};
@@ -29,6 +29,7 @@ fn audition_gen_reached(observed: u32, expected: u32) -> bool {
 /// alongside timeline score audition mutual exclusion.
 #[derive(Default)]
 struct AuditionController {
+    fallback_voice: std::sync::OnceLock<cadence_core::rack::RackPatch>,
     preview: Option<PreviewAuditionState>,
     last_generation: u32,
 }
@@ -119,9 +120,19 @@ pub(crate) struct LiveSession {
     audio_score: ScoreWindow,
     staging: Option<Vec<StagedChange>>,
     audition: AuditionController,
+    from_here: bool,
+    last_export: Option<ExportSummary>,
 }
 
 impl LiveSession {
+    /// Preview, offline bounce and live compilation use one default instrument.
+    pub(crate) fn preview_patch(&self) -> cadence_core::rack::RackPatch {
+        self.audition
+            .fallback_voice
+            .get_or_init(cadence_core::rack::RackPatch::default_synth)
+            .clone()
+    }
+
     pub(crate) fn new(perf: Performance, audio_score: ScoreWindow, take_armed: bool) -> Self {
         Self {
             perf,
@@ -131,7 +142,47 @@ impl LiveSession {
             audio_score,
             staging: None,
             audition: AuditionController::default(),
+            from_here: false,
+            last_export: None,
         }
+    }
+
+    pub(crate) fn is_from_here_armed(&self) -> bool {
+        self.from_here
+    }
+
+    pub(crate) fn set_from_here(&mut self, active: bool) {
+        self.from_here = active;
+    }
+
+    pub(crate) fn take_from_here(&mut self) -> bool {
+        std::mem::take(&mut self.from_here)
+    }
+
+    pub(crate) fn last_export(&self) -> Option<&ExportSummary> {
+        self.last_export.as_ref()
+    }
+
+    pub(crate) fn record_export(&mut self, summary: ExportSummary) -> String {
+        let status = summary.to_string();
+        self.last_export = Some(summary);
+        status
+    }
+
+    /// Lifetimes of staging, pending forks and export telemetry end together
+    /// when the session adopts a different project.
+    pub(crate) fn reset_document_context(
+        &mut self,
+        project: &cadence_core::material::Project,
+        flags: &cadence_core::material::LiveFlags,
+    ) {
+        self.perf = Performance::new_with_flags(project, flags.clone());
+        self.follow.clear_anchors();
+        self.clear_staging();
+        self.from_here = false;
+        self.last_export = None;
+        self.takes.growing_keeps.clear();
+        self.transport = Transport::default();
     }
 
     #[inline]
@@ -243,5 +294,36 @@ impl LiveSession {
             }),
             AuditionMode::Preview(preview) => Some(preview.badge_label.clone()),
         }
+    }
+}
+
+#[cfg(test)]
+mod document_context_tests {
+    use crate::{Action, App, ExportSummary, Project};
+
+    #[test]
+    fn export_feedback_and_pending_from_here_end_at_a_document_boundary() {
+        let mut app = App::new_in_memory(Project::demo(), "first.json".into()).unwrap();
+        app.record_export_summary(ExportSummary {
+            target: "first.wav".into(),
+            files_written: 1,
+            duration_sec: 12.0,
+            peak_left_db: -2.0,
+            peak_right_db: -3.0,
+            rms_db: -12.0,
+            clips: 0,
+            sample_rate: 48000,
+        });
+        assert!(app.status().contains("first.wav"));
+        assert_eq!(app.last_export_summary().unwrap().files_written, 1);
+        app.set_from_here(true);
+        app.apply(Action::New {
+            title: Some("Second".into()),
+        })
+        .unwrap();
+        assert!(!app.from_here());
+        assert!(app.last_export_summary().is_none());
+        app.apply(Action::Undo).unwrap();
+        assert!(app.last_export_summary().is_none());
     }
 }

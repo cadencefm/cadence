@@ -227,7 +227,7 @@ pub(crate) fn normal_hints_for_scope(
     }
 }
 
-pub(crate) fn settings_overlay_hints(editing_values: bool) -> Vec<(&'static str, &'static str)> {
+pub(crate) fn settings_overlay_hints() -> Vec<(&'static str, &'static str)> {
     vec![
         ("Click", "cycle / edit"),
         ("←/→", "adjust"),
@@ -235,7 +235,7 @@ pub(crate) fn settings_overlay_hints(editing_values: bool) -> Vec<(&'static str,
         ("a / x", "add/del dir"),
         ("F", "Finder"),
         ("Cmd/Ctrl+S", "save"),
-        ("Esc", if editing_values { "browse" } else { "close" }),
+        ("Esc", "close"),
     ]
 }
 
@@ -325,7 +325,6 @@ impl App {
                 kind: OverlayCard::Help,
                 ..
             }) => "HELP",
-            Some(ActiveOverlay::Settings) if self.settings_ui.editing_values => "SETTINGS · EDIT",
             Some(ActiveOverlay::Settings) => "SETTINGS",
             Some(ActiveOverlay::FileHub(h)) if h.editing_export => "FILES · EDIT",
             Some(ActiveOverlay::FileHub(_)) => "FILES",
@@ -561,7 +560,7 @@ impl App {
             Some(ActiveOverlay::Card {
                 kind: OverlayCard::Help,
                 ..
-            }) if self.help_ui.searching => vec![
+            }) if self.overlays.help.searching() => vec![
                 ("type", "filter help"),
                 ("↑/↓", "scroll"),
                 ("Enter", "apply filter"),
@@ -571,16 +570,14 @@ impl App {
             Some(ActiveOverlay::Card {
                 kind: OverlayCard::Help,
                 ..
-            }) => help_overlay_hints(!self.help_ui.query.is_empty()),
-            Some(ActiveOverlay::Settings) if self.settings_ui.editing.is_some() => vec![
+            }) => help_overlay_hints(!self.overlays.help.query().is_empty()),
+            Some(ActiveOverlay::Settings) if self.overlays.settings.editing().is_some() => vec![
                 ("type", "folder path"),
                 ("Enter", "add dir"),
                 ("Ctrl+u", "clear"),
                 ("Esc", "cancel"),
             ],
-            Some(ActiveOverlay::Settings) => {
-                settings_overlay_hints(self.settings_ui.editing_values)
-            }
+            Some(ActiveOverlay::Settings) => settings_overlay_hints(),
             Some(ActiveOverlay::FileHub(h)) if h.input.searching() => vec![
                 ("type", "filter"),
                 ("↑/↓", "select"),

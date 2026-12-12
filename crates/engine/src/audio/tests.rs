@@ -5700,7 +5700,7 @@ fn post_cutoff_audition_request_survives_simultaneous_transport_reset() {
 #[test]
 fn schedule_segment_rendering_adopts_mid_take_sample_swaps() {
     use crate::audio::render_schedule_segments_f32;
-    use cadence_core::assets::load_schedule_segment_samples;
+    use cadence_core::assets::{load_project_samples, ScheduleSampleLoadReport};
     use cadence_core::sampler::{encode_wav_with_metadata_bytes, SampleLibrary, SampleMetadata};
 
     let dir = tempfile::tempdir().unwrap();
@@ -5734,7 +5734,10 @@ fn schedule_segment_rendering_adopts_mid_take_sample_swaps() {
     let score_a = mk_score("./quiet.wav");
     let score_b = mk_score("./loud.wav");
     let mut lib = SampleLibrary::from_roots_only(&[], Some(&dir.path().join("project.json")));
-    let loaded = load_schedule_segment_samples([&score_a, &score_b], &mut lib);
+    let loaded: ScheduleSampleLoadReport = [&score_a, &score_b]
+        .into_iter()
+        .map(|s| load_project_samples(s, &mut lib))
+        .collect();
     loaded.ensure_ready().unwrap();
 
     let (_, selected) = render_schedule_segments_f32(

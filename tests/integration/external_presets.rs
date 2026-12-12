@@ -882,7 +882,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         })
         .expect("EnvPattern control");
     app.select_control(pat_ctrl_idx);
-    app.apply_pointer_op(cadence_app::PointerOp::NudgeControlRow {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
         row: pat_ctrl_idx,
         delta: 1,
     })
@@ -1098,13 +1098,13 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         .unwrap();
     disk_app.select_control(pat_idx);
     disk_app
-        .apply_pointer_op(cadence_app::PointerOp::NudgeControlRow {
+        .apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
             row: pat_idx,
             delta: 1,
         })
         .unwrap();
     disk_app
-        .apply_pointer_op(cadence_app::PointerOp::NudgeControlRow {
+        .apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
             row: pat_idx,
             delta: 1,
         })

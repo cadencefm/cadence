@@ -920,7 +920,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     let base_norm = app.read_param_normalized(drive_addr).unwrap();
     app.begin_pointer_drag();
     for step in 1..=4 {
-        app.apply_pointer_op(cadence_app::PointerOp::SetParamNormalized {
+        app.apply_pointer_op(cadence_app::pointer::DragOp::SetParamNormalized {
             address: drive_addr,
             norm: (base_norm + step as f32 * 0.04).min(1.0),
         })
@@ -939,7 +939,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     // Switch to Zones tab (`v r`), select SMP zone (`SelectRackZone`), switch to Panel (`v w`) on SMP zone!
     app.press_keys(["v", "r"]).unwrap();
     assert_eq!(app.rack_ui().tab, RackTab::Zones);
-    app.apply_pointer_op(cadence_app::PointerOp::SelectRackZone(1))
+    app.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackZone(1))
         .unwrap();
     app.press_keys(["v", "w"]).unwrap();
     assert_eq!(app.rack_ui().tab, RackTab::Panel);
@@ -1316,7 +1316,9 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
         rack: RackRef::Rack(rack2),
         target: ret_rack,
     };
-    app.config_mut().midi_mappings.push(MidiMapping {
+    let mut fixture = app.config().clone();
+    fixture.show_output_monitor = app.monitor_visible();
+    fixture.midi_mappings.push(MidiMapping {
         id: 501,
         label: "Rack2 Send".into(),
         source: MidiSource::Cc {
@@ -1330,6 +1332,8 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
         invert: false,
         pickup: false,
     });
+    app.apply_config(fixture).unwrap();
+    app.set_config_persist_on_change(false);
     app.apply(Action::Play { playing: true }).unwrap();
     app.toggle_midi_record();
     let _ = app.handle_midi_event(MidiMessage::Control {
@@ -1368,7 +1372,7 @@ fn step_gate_reaches_64_step_ceiling_on_pointer_resize() {
         .unwrap()
         .id;
     app.apply(Action::SelectNode { node: node_id }).unwrap();
-    app.apply_pointer_op(cadence_app::PointerOp::SetPatternNoteGate {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::SetPatternNoteGate {
         step: 0,
         voice: 0,
         gate: 80.0,

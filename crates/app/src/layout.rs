@@ -3,9 +3,14 @@
 //! Pure data with zero knowledge of the session or pixel dimensions, so all tiling
 //! operations (`split`, `close`, `resize`, `dock`/`swap`, `pin`/`follow`, `presets`,
 //! and spatial directional focus) are verified independently of rendering.
+mod graph;
+use crate::selection::PatternSelection;
 use crate::state::RackUiState;
 use cadence_core::material::Id;
 use cadence_core::mixer::RackRef;
+pub use graph::GraphViewport;
+pub(crate) use graph::{GraphLensState, GraphPage};
+use std::sync::Arc;
 
 /// Minimum allowed fraction for either child of a split node.
 pub const MIN_SPLIT_RATIO: f32 = 0.08;
@@ -208,11 +213,6 @@ impl DeckKind {
         matches!(self, Self::Rack | Self::Effect | Self::Orbit)
     }
 
-    /// Decks that take focus. Output only observes.
-    pub const fn focusable(self) -> bool {
-        !matches!(self, Self::Output)
-    }
-
     /// Next primary lens kind when cycling directly from a tile header badge.
     pub fn next_switch_kind(self) -> Self {
         let idx = Self::TILE_SWITCH_KINDS
@@ -375,9 +375,9 @@ pub struct MaterialRackState {
     /// Whether the collapsible `Trace step` provenance ribbon is open.
     pub trace_open: bool,
     /// Lens-level pinned live `Placement Out` monitor strip at the bottom (default `true`).
-    pub pin_output_monitor: bool,
+    pin_output_monitor: bool,
     /// Up to 2 additional user-pinned intermediate stages monitored live in this Lens.
-    pub pinned_stages: [Option<Id>; 2],
+    pinned_stages: [Option<Id>; 2],
     /// Horizontal scroll offset for the top stage chip strip.
     pub strip_scroll: usize,
     /// Material Patchbay horizontal/vertical zoom and scroll.
@@ -419,27 +419,62 @@ impl MaterialRackState {
         self.patchbay_row_scroll = None;
     }
 
-    pub fn is_stage_pinned(&self, node_id: Id) -> bool {
-        self.pinned_stages.contains(&Some(node_id))
+    pub(crate) fn with_scope(self, edit_scope: MaterialEditScope) -> Self {
+        Self { edit_scope, ..self }
     }
 
-    pub fn toggle_stage_pin(&mut self, node_id: Id) -> bool {
-        for slot in &mut self.pinned_stages {
-            if *slot == Some(node_id) {
-                *slot = None;
-                return false;
-            }
+    pub(crate) fn output_pinned(&self) -> bool {
+        self.pin_output_monitor
+    }
+
+    pub(crate) fn pinned_stages(&self) -> impl Iterator<Item = Id> + '_ {
+        self.pinned_stages.iter().copied().flatten()
+    }
+
+    pub(crate) fn monitor_pinned(&self, node_id: Id, is_output: bool) -> bool {
+        if is_output {
+            self.pin_output_monitor
+        } else {
+            self.pinned_stages.contains(&Some(node_id))
         }
-        for slot in &mut self.pinned_stages {
-            if slot.is_none() {
-                *slot = Some(node_id);
-                return true;
-            }
+    }
+
+    /// Placement Out has its own switch. Intermediate monitors are ordered
+    /// by pin time so overflow always replaces the oldest surviving stage.
+    pub(crate) fn toggle_monitor(
+        &mut self,
+        node_id: Id,
+        focused: Id,
+        project: &cadence_core::material::Project,
+    ) -> &'static str {
+        let output = self.output_node.unwrap_or(focused);
+        let effective = project
+            .resolve_node_override(self.edit_scope.override_scope(), output)
+            .0;
+        if node_id == effective || node_id == output {
+            self.pin_output_monitor = !self.pin_output_monitor;
+            return if self.pin_output_monitor {
+                "Pinned Placement Out live monitor"
+            } else {
+                "Unpinned Placement Out live monitor"
+            };
         }
-        // Replace oldest slot cleanly when 2 intermediate stages are already pinned.
-        self.pinned_stages[0] = self.pinned_stages[1];
-        self.pinned_stages[1] = Some(node_id);
-        true
+        if let Some(i) = self
+            .pinned_stages
+            .iter()
+            .position(|slot| *slot == Some(node_id))
+        {
+            self.pinned_stages[i] = None;
+            self.pinned_stages[i..].rotate_left(1);
+            return "Unpinned stage monitor";
+        }
+        if let Some(slot) = self.pinned_stages.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(node_id);
+        } else {
+            self.pinned_stages.rotate_left(1);
+            self.pinned_stages[self.pinned_stages.len() - 1] = Some(node_id);
+        }
+        "Pinned stage live monitor"
     }
 }
 
@@ -453,21 +488,69 @@ pub enum ScoreInlineFocus {
     Lane(Id),
 }
 
-/// Self-contained per-tile Score Lens state.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Each Score tile keeps its own viewport, Compare mode and inline editor.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScoreLensState {
+    /// Optional explicit page stride override; when `None`, paging uses `arrange_page_steps()`.
+    pub page_steps: Option<usize>,
+    /// Horizontal zoom factor for Arrange (`1.0` = `song_bars.min(16)` bars, down to `0.125` for 128 bars).
+    pub zoom: f32,
+    /// Vertical lane row-height zoom for Arrange (`0.5..=2.5`, default `1.0`).
+    pub v_zoom: f32,
+    /// Bar/step-aligned horizontal viewport anchor used for smooth scrolloff in Arrange.
+    pub viewport_start_step: usize,
+    /// True when horizontal viewport follows `step`; `false` during free wheel/trackpad pan.
+    pub viewport_follow_cursor: bool,
+    /// Top visible lane row index for decoupled vertical Arrange scrolling.
+    pub lane_scroll: usize,
+    /// True when vertical Arrange window centers on `selected_lane`; `false` during free wheel pan.
+    pub lane_follow_cursor: bool,
+
     /// Overlay the focused sibling Material Rack transform's input vs. output directly on Score.
     pub compare_transform: bool,
     /// Explicit inline contextual bottom-bar target (`Auto` follows active placement/section/lane).
     pub inline_focus: ScoreInlineFocus,
 }
+impl Default for ScoreLensState {
+    fn default() -> Self {
+        Self {
+            page_steps: None,
+            zoom: 1.0,
+            v_zoom: 1.0,
+            viewport_start_step: 0,
+            viewport_follow_cursor: true,
+            lane_scroll: 0,
+            lane_follow_cursor: true,
+            compare_transform: false,
+            inline_focus: ScoreInlineFocus::default(),
+        }
+    }
+}
+impl ScoreLensState {
+    pub(crate) fn visible_bars(self, bars: usize, limit: usize) -> usize {
+        let base = bars.min(16).min(limit);
+        let zoom = if self.zoom.is_finite() && self.zoom > 0.0 {
+            self.zoom
+        } else {
+            1.0
+        };
+        ((base as f32 / zoom).round() as usize).clamp(1, limit)
+    }
+    pub(crate) fn effective_zoom(bars: usize, visible: usize) -> f32 {
+        bars.clamp(1, 16) as f32 / visible.max(1) as f32
+    }
+}
 
 /// Self-contained per-tile Lens state owned directly by each [`Tile`].
 ///
 /// Focusing another tile changes only `Layout::focus` — zero stashing or loading into global fields.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeckState {
     pub cursor: usize,
+    /// Pitch-sorted note voice at the Material Rack cursor.
+    pub note_voice: usize,
+    /// The marquee travels with its lens. Layout snapshots share the set until an edit.
+    pattern_selection: Arc<PatternSelection>,
     pub source_cursor: usize,
     pub control_cursor: usize,
     /// Material Rack tiles: per-tile horizontal zoom (`f32::to_bits`, `0` = `1.0`).
@@ -478,29 +561,45 @@ pub struct DeckState {
     pub pattern_pitch_scroll: isize,
     /// Material Rack tiles: per-tile horizontal step scroll offset.
     pub pattern_step_scroll: usize,
+    pub pattern_free_pan: bool,
     /// Sound Rack tiles: self-contained tab, panel slot, zone cursor, and 2D Patchbay state.
     pub rack: RackUiState,
+    pub(crate) sample: crate::state::SampleDeckUiState,
     /// Material Rack tiles: self-contained tab, stage chain anchor, edit scope, trace, and live monitors.
     pub material: MaterialRackState,
     /// Score tiles: Compare transform overlay and inline contextual bar focus.
     pub score: ScoreLensState,
+    pub(crate) graph: GraphLensState,
 }
 
 impl DeckState {
+    pub(crate) fn pattern_selection(&self) -> &PatternSelection {
+        &self.pattern_selection
+    }
+
+    pub(crate) fn pattern_selection_mut(&mut self) -> &mut PatternSelection {
+        Arc::make_mut(&mut self.pattern_selection)
+    }
+
+    pub(crate) fn set_material_scope(&mut self, scope: MaterialEditScope) {
+        if self.material.edit_scope != scope {
+            self.material.edit_scope = scope;
+            self.pattern_selection = Arc::default();
+        }
+    }
     /// Reset target-bound cursors on Follow retarget while keeping user tab/monitor preferences.
     pub fn reset_for_retarget(&mut self) {
         self.cursor = 0;
+        self.sample = crate::state::SampleDeckUiState::default();
+        self.pattern_selection = Arc::default();
+        self.note_voice = 0;
         self.source_cursor = 0;
         self.control_cursor = 0;
         self.pattern_pitch_scroll = 0;
         self.pattern_step_scroll = 0;
+        self.pattern_free_pan = false;
         self.material.reset_for_retarget();
-        self.rack.panel_slot = 0;
-        self.rack.strip_scroll = 0;
-        self.rack.zone_cursor = 0;
-        self.rack.patchbay_cable_id = None;
-        self.rack.patchbay_col_scroll = None;
-        self.rack.patchbay_row_scroll = None;
+        self.rack.reset_for_retarget();
     }
     #[inline]
     pub fn pattern_zoom(&self) -> f32 {
@@ -550,7 +649,7 @@ impl DeckState {
 }
 
 /// Semantic content payload displayed inside a [`Tile`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Deck {
     pub kind: DeckKind,
     pub target: Target,
@@ -564,13 +663,16 @@ impl Deck {
             self.target = target;
             self.state.reset_for_retarget();
         }
-        let material = &mut self.state.material;
-        if material
+        if self
+            .state
+            .material
             .occurrence
             .is_some_and(|old| (old.visit, old.placement) != (at.visit, at.placement))
         {
-            material.edit_scope = MaterialEditScope::SharedSource;
+            self.state
+                .set_material_scope(MaterialEditScope::SharedSource);
         }
+        let material = &mut self.state.material;
         material.occurrence = Some(at);
         material.output_node = Some(output);
         self.state.cursor = cursor;
@@ -594,7 +696,7 @@ impl Deck {
 }
 
 /// One tiled lens leaf inside the workspace Binary Split Tree.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tile {
     pub id: TileId,
     pub deck: Deck,
@@ -629,6 +731,22 @@ pub enum TileNode {
 }
 
 impl TileNode {
+    fn first_tile_id(&self) -> TileId {
+        match self {
+            Self::Leaf(tile) => tile.id,
+            Self::Split { first, .. } => first.first_tile_id(),
+        }
+    }
+
+    fn first_matching(&self, predicate: &impl Fn(&Tile) -> bool) -> Option<&Tile> {
+        match self {
+            Self::Leaf(tile) => predicate(tile).then_some(tile),
+            Self::Split { first, second, .. } => first
+                .first_matching(predicate)
+                .or_else(|| second.first_matching(predicate)),
+        }
+    }
+
     fn collect_tiles<'a>(&'a self, out: &mut Vec<&'a Tile>) {
         match self {
             Self::Leaf(t) => out.push(t),
@@ -705,21 +823,21 @@ impl TileNode {
         split_id: SplitId,
         axis: SplitAxis,
         ratio: f32,
-        new_tile: Tile,
+        new_tile: &Tile,
         insert_first: bool,
     ) -> bool {
         match self {
             Self::Leaf(existing) if existing.id == target => {
-                let old = **existing;
+                let old = existing.as_ref().clone();
                 let (first, second) = if insert_first {
                     (
-                        Box::new(Self::Leaf(Box::new(new_tile))),
+                        Box::new(Self::Leaf(Box::new(new_tile.clone()))),
                         Box::new(Self::Leaf(Box::new(old))),
                     )
                 } else {
                     (
                         Box::new(Self::Leaf(Box::new(old))),
-                        Box::new(Self::Leaf(Box::new(new_tile))),
+                        Box::new(Self::Leaf(Box::new(new_tile.clone()))),
                     )
                 };
                 *self = Self::Split {
@@ -922,6 +1040,12 @@ pub struct Layout {
     next_split_id: u32,
 }
 
+fn next_id(counter: &mut u32) -> u32 {
+    let id = *counter;
+    *counter = id.wrapping_add(1).max(1);
+    id
+}
+
 impl Layout {
     /// Construct a single-tile workspace.
     pub fn single(deck: Deck) -> Self {
@@ -938,21 +1062,32 @@ impl Layout {
 
     /// Build one of the 4 curated tiled workspace presets.
     pub fn from_preset(preset: WorkspacePreset, pattern: Deck, instrument: Option<Deck>) -> Self {
-        let mut next_tile = 1u32;
-        let mut next_split = 1u32;
-        let mut mk_tile = |deck: Deck, pinned: bool, show_form: bool| {
-            let id = TileId(next_tile);
-            next_tile += 1;
-            Tile {
-                id,
-                deck,
-                pinned,
-                show_form,
-            }
-        };
+        Self::build_preset(preset, pattern, instrument, None)
+    }
+
+    /// Allocate fresh identities so deferred hits cannot address a different
+    /// tile or divider when the preset changes.
+    pub(crate) fn with_preset(
+        &self,
+        preset: WorkspacePreset,
+        pattern: Deck,
+        instrument: Option<Deck>,
+    ) -> Self {
+        Self::build_preset(preset, pattern, instrument, Some(self))
+    }
+
+    fn build_preset(
+        preset: WorkspacePreset,
+        pattern: Deck,
+        instrument: Option<Deck>,
+        previous: Option<&Self>,
+    ) -> Self {
+        let mut next_tile = previous.map_or(1, |layout| layout.next_tile_id);
+        let mut next_split = previous.map_or(1, |layout| layout.next_split_id);
+        let mut mk_tile =
+            |deck: Deck, pinned: bool| Tile::new(TileId(next_id(&mut next_tile)), deck, pinned);
         let mut mk_split = |axis: SplitAxis, ratio: f32, first: TileNode, second: TileNode| {
-            let id = SplitId(next_split);
-            next_split += 1;
+            let id = SplitId(next_id(&mut next_split));
             TileNode::Split {
                 id,
                 axis,
@@ -964,9 +1099,9 @@ impl Layout {
 
         let (root, focus) = match preset {
             WorkspacePreset::Compose => {
-                let score = mk_tile(Deck::song(DeckKind::Arrange), true, true);
+                let score = mk_tile(Deck::song(DeckKind::Arrange), true);
                 let focus = score.id;
-                let material = mk_tile(pattern, false, true);
+                let material = mk_tile(pattern, false);
                 (
                     mk_split(
                         SplitAxis::Vertical,
@@ -978,11 +1113,10 @@ impl Layout {
                 )
             }
             WorkspacePreset::SoundDesign => {
-                let material = mk_tile(pattern, false, true);
+                let material = mk_tile(pattern, false);
                 let sound = mk_tile(
                     instrument.unwrap_or_else(|| Deck::song(DeckKind::Bank)),
                     false,
-                    true,
                 );
                 let focus = sound.id;
                 (
@@ -996,8 +1130,8 @@ impl Layout {
                 )
             }
             WorkspacePreset::Mix => {
-                let arrange = mk_tile(Deck::song(DeckKind::Arrange), true, true);
-                let mixer = mk_tile(Deck::song(DeckKind::Mixer), false, true);
+                let arrange = mk_tile(Deck::song(DeckKind::Arrange), true);
+                let mixer = mk_tile(Deck::song(DeckKind::Mixer), false);
                 let focus_id = mixer.id;
                 let root = mk_split(
                     SplitAxis::Vertical,
@@ -1008,9 +1142,9 @@ impl Layout {
                 (root, focus_id)
             }
             WorkspacePreset::SongMap => {
-                let graph = mk_tile(Deck::song(DeckKind::Graph), false, true);
-                let pat = mk_tile(pattern, false, true);
-                let score = mk_tile(Deck::song(DeckKind::Arrange), true, true);
+                let graph = mk_tile(Deck::song(DeckKind::Graph), false);
+                let pat = mk_tile(pattern, false);
+                let score = mk_tile(Deck::song(DeckKind::Arrange), true);
                 let focus_id = graph.id;
                 let right = mk_split(
                     SplitAxis::Vertical,
@@ -1028,26 +1162,35 @@ impl Layout {
             }
         };
 
-        Self {
+        let mut layout = Self {
             root,
             focus,
             zoomed: false,
             active_preset: Some(preset),
             next_tile_id: next_tile,
             next_split_id: next_split,
+        };
+        if previous.is_some_and(|old| old.find_kind(DeckKind::Output).is_some()) {
+            layout.append_output();
         }
+        layout
     }
 
     fn alloc_tile_id(&mut self) -> TileId {
-        let id = TileId(self.next_tile_id);
-        self.next_tile_id = self.next_tile_id.wrapping_add(1).max(1);
-        id
+        TileId(next_id(&mut self.next_tile_id))
     }
 
     fn alloc_split_id(&mut self) -> SplitId {
-        let id = SplitId(self.next_split_id);
-        self.next_split_id = self.next_split_id.wrapping_add(1).max(1);
-        id
+        SplitId(next_id(&mut self.next_split_id))
+    }
+
+    fn take_root(&mut self) -> TileNode {
+        let placeholder = TileNode::Leaf(Box::new(Tile::new(
+            TileId(0),
+            Deck::song(DeckKind::Arrange),
+            true,
+        )));
+        std::mem::replace(&mut self.root, placeholder)
     }
 
     pub fn root(&self) -> &TileNode {
@@ -1080,21 +1223,6 @@ impl Layout {
         let mut out = Vec::new();
         self.root.collect_ids(&mut out);
         out
-    }
-
-    pub fn focusable(&self) -> Vec<TileId> {
-        self.visible()
-            .into_iter()
-            .filter(|&id| self.tile(id).is_some_and(|t| t.deck.kind.focusable()))
-            .collect()
-    }
-
-    fn first_focusable(&self) -> TileId {
-        self.focusable()
-            .first()
-            .copied()
-            .or_else(|| self.visible().first().copied())
-            .unwrap_or(self.focus)
     }
 
     pub fn tile(&self, id: TileId) -> Option<&Tile> {
@@ -1137,44 +1265,41 @@ impl Layout {
     }
 
     pub fn find_kind(&self, kind: DeckKind) -> Option<TileId> {
-        self.tiles()
-            .into_iter()
-            .find(|t| t.deck.kind == kind)
+        self.root
+            .first_matching(&|t| t.deck.kind == kind)
             .map(|t| t.id)
+    }
+
+    /// Maximizing one tile keeps the other tiles in the layout but hides them.
+    pub(crate) fn displays_kind(&self, kind: DeckKind) -> bool {
+        if self.zoomed {
+            self.focused().is_some_and(|deck| deck.kind == kind)
+        } else {
+            self.find_kind(kind).is_some()
+        }
     }
 
     /// Authoritative active tile for `kind`: focused tile if it has `kind`, else first unpinned
     /// tile of `kind`, else first tile of `kind`.
     pub fn active_tile_id_for_kind(&self, kind: DeckKind) -> Option<TileId> {
-        if self.focused().is_some_and(|d| d.kind == kind) {
-            return Some(self.focus);
-        }
-        let tiles = self.tiles();
-        tiles
-            .iter()
-            .find(|t| !t.pinned && t.deck.kind == kind)
-            .or_else(|| tiles.iter().find(|t| t.deck.kind == kind))
-            .map(|t| t.id)
+        self.active_matching(|deck| deck.kind == kind)
     }
 
-    /// Authoritative active object/rack tile (focused object tile, else first unpinned, else first).
     pub fn active_object_tile_id(&self) -> Option<TileId> {
-        if self.focused().is_some_and(|d| d.kind.is_object()) {
-            return Some(self.focus);
-        }
-        let tiles = self.tiles();
-        tiles
-            .iter()
-            .find(|t| !t.pinned && t.deck.kind.is_object())
-            .or_else(|| tiles.iter().find(|t| t.deck.kind.is_object()))
-            .map(|t| t.id)
+        self.active_matching(|deck| deck.kind.is_object())
+    }
+
+    /// Focus wins, followed by the first following tile, then the first pinned tile.
+    fn active_matching(&self, accepts: impl Fn(&Deck) -> bool) -> Option<TileId> {
+        self.focused_tile()
+            .filter(|tile| accepts(&tile.deck))
+            .or_else(|| self.root.first_matching(&|t| !t.pinned && accepts(&t.deck)))
+            .or_else(|| self.root.first_matching(&|t| accepts(&t.deck)))
+            .map(|tile| tile.id)
     }
 
     pub fn set_focus(&mut self, id: TileId) -> bool {
-        let Some(tile) = self.tile(id) else {
-            return false;
-        };
-        if !tile.deck.kind.focusable() {
+        if self.tile(id).is_none() {
             return false;
         }
         if self.zoomed && id != self.focus {
@@ -1200,15 +1325,13 @@ impl Layout {
         let new_tile = Tile::new(new_id, new_deck, false);
         if !self
             .root
-            .split_leaf(tile_id, split_id, axis, 0.5, new_tile, false)
+            .split_leaf(tile_id, split_id, axis, 0.5, &new_tile, false)
         {
             return None;
         }
         self.zoomed = false;
         self.active_preset = None;
-        if new_deck.kind.focusable() {
-            self.focus = new_id;
-        }
+        self.focus = new_id;
         Some(new_id)
     }
 
@@ -1217,12 +1340,7 @@ impl Layout {
         if self.tile_count() <= 1 || self.tile(tile_id).is_none() {
             return None;
         }
-        let placeholder = TileNode::Leaf(Box::new(Tile::new(
-            TileId(0),
-            Deck::song(DeckKind::Arrange),
-            true,
-        )));
-        let root = std::mem::replace(&mut self.root, placeholder);
+        let root = self.take_root();
         let (removed, next_root) = root.remove_leaf(tile_id);
         let Some(next_root) = next_root else {
             if let Some(tile) = removed {
@@ -1235,7 +1353,7 @@ impl Layout {
         self.zoomed = false;
         self.active_preset = None;
         if self.focus == tile_id || self.tile(self.focus).is_none() {
-            self.focus = self.first_focusable();
+            self.focus = self.root.first_tile_id();
         }
         Some(removed.deck)
     }
@@ -1243,19 +1361,6 @@ impl Layout {
     /// Close the currently focused tile.
     pub fn close_focused(&mut self) -> Option<Deck> {
         self.close_tile(self.focus)
-    }
-
-    /// Close the first tile matching `kind` (if more than one tile is open).
-    pub fn close_kind(&mut self, kind: DeckKind) -> Option<Deck> {
-        let id = self.find_kind(kind)?;
-        let saved_preset = (kind == DeckKind::Output)
-            .then_some(self.active_preset)
-            .flatten();
-        let closed = self.close_tile(id);
-        if let Some(p) = saved_preset {
-            self.active_preset = Some(p);
-        }
-        closed
     }
 
     /// Resize a mutual-edge split divider cleanly inside `[MIN_SPLIT_RATIO, MAX_SPLIT_RATIO]`.
@@ -1273,10 +1378,10 @@ impl Layout {
             return false;
         }
         if zone == DropZone::Swap {
-            let Some(a) = self.tile(src).copied() else {
+            let Some(a) = self.tile(src).cloned() else {
                 return false;
             };
-            let Some(b) = self.tile(dst).copied() else {
+            let Some(b) = self.tile(dst).cloned() else {
                 return false;
             };
             if let Some(t) = self.tile_mut(src) {
@@ -1299,12 +1404,7 @@ impl Layout {
             return true;
         }
 
-        let placeholder = TileNode::Leaf(Box::new(Tile::new(
-            TileId(0),
-            Deck::song(DeckKind::Arrange),
-            true,
-        )));
-        let root = std::mem::replace(&mut self.root, placeholder);
+        let root = self.take_root();
         let (removed, next_root) = root.remove_leaf(src);
         let (src_tile, mut next_root) = match (removed, next_root) {
             (Some(src_tile), Some(next_root)) => (src_tile, next_root),
@@ -1326,16 +1426,14 @@ impl Layout {
             DropZone::Bottom => (SplitAxis::Vertical, false),
             DropZone::Swap => unreachable!(),
         };
-        if !next_root.split_leaf(dst, split_id, axis, 0.5, src_tile, insert_first) {
+        if !next_root.split_leaf(dst, split_id, axis, 0.5, &src_tile, insert_first) {
             self.root = next_root;
             return false;
         }
         self.root = next_root;
         self.zoomed = false;
         self.active_preset = None;
-        if src_tile.deck.kind.focusable() {
-            self.focus = src_tile.id;
-        }
+        self.focus = src_tile.id;
         true
     }
 
@@ -1370,11 +1468,7 @@ impl Layout {
             tile.show_form = true;
         }
         self.active_preset = None;
-        if kind.focusable() {
-            self.focus = tile_id;
-        } else if self.focus == tile_id {
-            self.focus = self.first_focusable();
-        }
+        self.focus = tile_id;
         true
     }
 
@@ -1400,55 +1494,38 @@ impl Layout {
         Some(tile.show_form)
     }
 
-    /// Ensure `deck` is visible as a pinned tile without disturbing focus (used by Output toggle).
-    pub fn pin_deck(&mut self, deck: Deck) -> TileId {
-        if let Some(id) = self.find(deck.kind, deck.target) {
-            if let Some(t) = self.tile_mut(id) {
-                t.pinned = true;
+    /// The global monitor switch affects all Output tiles. Local close and
+    /// docking commands still address one tile. Showing a monitor preserves
+    /// focus and an existing tile's docking and pin choices.
+    pub(crate) fn set_output_visible(&mut self, visible: bool) -> anyhow::Result<()> {
+        let present = self.find_kind(DeckKind::Output).is_some();
+        if visible {
+            if !present {
+                anyhow::ensure!(self.tile_count() < MAX_TILES, "Maximum tile count reached");
+                self.append_output();
             }
-            return id;
+            self.zoomed = false;
+        } else if present {
+            let keep = |deck: &Deck| deck.kind != DeckKind::Output;
+            anyhow::ensure!(
+                self.root.first_matching(&|tile| keep(&tile.deck)).is_some(),
+                "Open another lens before hiding the last Output tile"
+            );
+            self.retain(keep);
         }
-        if let Some(id) = self.find_kind(deck.kind) {
-            if let Some(t) = self.tile_mut(id) {
-                t.deck = deck;
-                t.pinned = true;
-            }
-            return id;
-        }
-        let prev_focus = self.focus;
-        let axis = if deck.kind == DeckKind::Output {
-            SplitAxis::Vertical
-        } else {
-            SplitAxis::Horizontal
-        };
-        let ratio = if deck.kind == DeckKind::Output {
-            0.87
-        } else {
-            0.72
-        };
-        let new_id = self.alloc_tile_id();
-        let split_id = self.alloc_split_id();
-        let new_tile = Tile::new(new_id, deck, true);
-        let placeholder = TileNode::Leaf(Box::new(Tile::new(
-            TileId(0),
-            Deck::song(DeckKind::Arrange),
-            true,
-        )));
-        let old_root = std::mem::replace(&mut self.root, placeholder);
+        Ok(())
+    }
+
+    fn append_output(&mut self) {
+        let output = Tile::new(self.alloc_tile_id(), Deck::song(DeckKind::Output), true);
+        let first = self.take_root();
         self.root = TileNode::Split {
-            id: split_id,
-            axis,
-            ratio,
-            first: Box::new(old_root),
-            second: Box::new(TileNode::Leaf(Box::new(new_tile))),
+            id: self.alloc_split_id(),
+            axis: SplitAxis::Vertical,
+            ratio: 0.87,
+            first: Box::new(first),
+            second: Box::new(TileNode::Leaf(Box::new(output))),
         };
-        if deck.kind != DeckKind::Output {
-            self.active_preset = None;
-        }
-        if self.tile(prev_focus).is_some() {
-            self.focus = prev_focus;
-        }
-        new_id
     }
 
     /// Show a deck and focus it.
@@ -1574,11 +1651,11 @@ impl Layout {
 
     /// Close every tile except the currently focused one.
     pub fn only(&mut self) {
-        let Some(tile) = self.focused_tile().copied() else {
+        let Some(tile) = self.focused_tile().cloned() else {
             return;
         };
-        self.root = TileNode::Leaf(Box::new(tile));
         self.focus = tile.id;
+        self.root = TileNode::Leaf(Box::new(tile));
         self.zoomed = false;
         self.active_preset = None;
     }
@@ -1594,9 +1671,9 @@ impl Layout {
         self.zoomed = zoomed && self.focused().is_some();
     }
 
-    /// Cycle focus forward or backward through focusable tiles in tree order.
+    /// Cycle focus forward or backward through all tiles in tree order.
     pub fn cycle(&mut self, forward: bool) -> TileId {
-        let visible = self.focusable();
+        let visible = self.visible();
         if visible.is_empty() {
             return self.focus;
         }
@@ -1620,7 +1697,7 @@ impl Layout {
         let eps = 0.002;
         let mut best: Option<(TileId, f32)> = None;
         for &(id, r) in &rects {
-            if id == self.focus || !self.tile(id).is_some_and(|t| t.deck.kind.focusable()) {
+            if id == self.focus {
                 continue;
             }
             let (primary_dist, ortho_overlap, ortho_dist) = match direction {
@@ -1668,12 +1745,7 @@ impl Layout {
 
     /// Drop tiles whose underlying project objects were deleted, keeping at least Arrange.
     pub fn retain(&mut self, keep: impl Fn(&Deck) -> bool) {
-        let placeholder = TileNode::Leaf(Box::new(Tile::new(
-            TileId(0),
-            Deck::song(DeckKind::Arrange),
-            true,
-        )));
-        let root = std::mem::replace(&mut self.root, placeholder);
+        let root = self.take_root();
         match root.retain_leaves(&keep) {
             Some(next) => self.root = next,
             None => {
@@ -1690,9 +1762,25 @@ impl Layout {
             }
         }
         if self.tile(self.focus).is_none() {
-            self.focus = self.first_focusable();
+            self.focus = self.root.first_tile_id();
             self.zoomed = false;
         }
+    }
+}
+
+impl Layout {
+    /// A stage can disappear or move while another pinned lens has focus.
+    pub(crate) fn repair_rack_chain_focus(&mut self, project: &cadence_core::material::Project) {
+        self.root.visit_leaves_mut(&mut |tile| {
+            let Target::Rack(target) = tile.deck.target else {
+                return;
+            };
+            if let Some(rack) = project.rack_ref(target) {
+                if tile.deck.state.rack.repair_chain_stage(rack) {
+                    tile.deck.state.control_cursor = 0;
+                }
+            }
+        });
     }
 }
 
@@ -1706,6 +1794,53 @@ mod tests {
             Deck::new(DeckKind::Pattern, Target::Node(10)),
             Some(Deck::new(DeckKind::Rack, Target::Rack(RackRef::Rack(20)))),
         )
+    }
+
+    #[test]
+    fn preset_switches_preserve_output_without_reusing_tile_or_divider_ids() {
+        let mut layout = compose_layout();
+        layout.set_output_visible(true).unwrap();
+        let ids = layout.visible();
+        let TileNode::Split { id: divider, .. } = *layout.root() else {
+            unreachable!()
+        };
+        let mut next =
+            layout.with_preset(WorkspacePreset::Mix, Deck::song(DeckKind::Pattern), None);
+        assert!(next.displays_kind(DeckKind::Output));
+        assert!(next.visible().iter().all(|id| !ids.contains(id)));
+        assert!(!next.resize_split(divider, 0.55));
+        assert_eq!(next.active_preset(), Some(WorkspacePreset::Mix));
+    }
+
+    #[test]
+    fn monitor_toggle_honors_capacity_and_last_tile_and_hides_all_copies() {
+        let mut layout = Layout::single(Deck::song(DeckKind::Output));
+        let before = layout.clone();
+        assert!(layout.set_output_visible(false).is_err());
+        assert_eq!(layout, before);
+        let other = layout
+            .split_tile(
+                layout.focus(),
+                SplitAxis::Vertical,
+                Deck::song(DeckKind::Output),
+            )
+            .unwrap();
+        let score = layout
+            .split_tile(other, SplitAxis::Vertical, Deck::song(DeckKind::Arrange))
+            .unwrap();
+        assert!(layout.move_focus(Direction::Up));
+        assert_eq!(layout.focus(), other);
+        layout.set_output_visible(false).unwrap();
+        assert_eq!(layout.visible(), [score]);
+        assert_eq!(layout.focus(), score);
+        for _ in 1..MAX_TILES {
+            layout
+                .split_tile(score, SplitAxis::Horizontal, Deck::song(DeckKind::Graph))
+                .unwrap();
+        }
+        let before = layout.clone();
+        assert!(layout.set_output_visible(true).is_err());
+        assert_eq!(layout, before);
     }
 
     fn layout_with_sound_rack() -> Layout {

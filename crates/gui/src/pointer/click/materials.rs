@@ -19,34 +19,34 @@ impl Click<'_> {
             ArrangeHit::Ruler | ArrangeHit::TimelineBody => {
                 if let Some(arrange) = find_arrange_view_for_tile(frame, tile) {
                     let step = arrange_step_at_x(bounds, pos[0], arrange);
-                    apply_op(app, PointerOp::SeekArrangeStep { step }, outcome, redraw);
+                    apply_op(app, ScoreOp::SeekArrangeStep { step }, outcome, redraw);
                 }
             }
             ArrangeHit::LaneMute { lane_id } => {
-                apply_op(app, PointerOp::ToggleLaneMute { lane_id }, outcome, redraw);
+                apply_op(app, ScoreOp::ToggleLaneMute { lane_id }, outcome, redraw);
             }
             ArrangeHit::LaneSolo { lane_id } => {
-                apply_op(app, PointerOp::ToggleLaneSolo { lane_id }, outcome, redraw);
+                apply_op(app, ScoreOp::ToggleLaneSolo { lane_id }, outcome, redraw);
             }
             ArrangeHit::AddLaneButton => {
-                apply_op(app, PointerOp::QuickAddLane, outcome, redraw);
+                apply_op(app, ScoreOp::QuickAddLane, outcome, redraw);
             }
             ArrangeHit::FormToggle(tile) => {
-                apply_op(app, PointerOp::ToggleTileForm(tile), outcome, redraw);
+                apply_op(app, WorkspaceOp::ToggleTileForm(tile), outcome, redraw);
             }
             ArrangeHit::AddSectionButton => {
-                apply_op(app, PointerOp::QuickAddSection, outcome, redraw);
+                apply_op(app, ScoreOp::QuickAddSection, outcome, redraw);
             }
             ArrangeHit::CompareToggle => {
-                apply_op(app, PointerOp::ToggleScoreCompare, outcome, redraw);
+                apply_op(app, ScoreOp::ToggleScoreCompare, outcome, redraw);
             }
             ArrangeHit::InlineTab(focus) => {
-                apply_op(app, PointerOp::SetScoreInlineFocus(focus), outcome, redraw);
+                apply_op(app, ScoreOp::SetScoreInlineFocus(focus), outcome, redraw);
             }
             ArrangeHit::InlinePlacementPhase { placement_id } => {
                 apply_op(
                     app,
-                    PointerOp::CyclePlacementPhase { placement_id },
+                    ScoreOp::CyclePlacementPhase { placement_id },
                     outcome,
                     redraw,
                 );
@@ -54,7 +54,7 @@ impl Click<'_> {
             ArrangeHit::InlinePlacementOwn { placement_id } => {
                 apply_op(
                     app,
-                    PointerOp::TogglePlacementOwn { placement_id },
+                    ScoreOp::TogglePlacementOwn { placement_id },
                     outcome,
                     redraw,
                 );
@@ -62,7 +62,7 @@ impl Click<'_> {
             ArrangeHit::InlinePlacementReplace { placement_id } => {
                 apply_op(
                     app,
-                    PointerOp::OpenPlacementReplacePicker { placement_id },
+                    ScoreOp::OpenPlacementReplacePicker { placement_id },
                     outcome,
                     redraw,
                 );
@@ -70,7 +70,7 @@ impl Click<'_> {
             ArrangeHit::InlinePlacementLocal { placement_id } => {
                 apply_op(
                     app,
-                    PointerOp::OpenPlacementLocalSteps { placement_id },
+                    ScoreOp::OpenPlacementLocalSteps { placement_id },
                     outcome,
                     redraw,
                 );
@@ -82,7 +82,7 @@ impl Click<'_> {
             } => {
                 apply_op(
                     app,
-                    PointerOp::OpenArrangePlacement {
+                    ScoreOp::OpenArrangePlacement {
                         lane_id,
                         placement_id,
                         start_step,
@@ -92,34 +92,29 @@ impl Click<'_> {
                 );
             }
             ArrangeHit::InlineSectionLoop { section_id } => {
-                apply_op(app, PointerOp::LoopSection { section_id }, outcome, redraw);
+                apply_op(app, ScoreOp::LoopSection { section_id }, outcome, redraw);
             }
             ArrangeHit::InlineSectionDup { section_id } => {
                 apply_op(
                     app,
-                    PointerOp::DuplicateSection { section_id },
+                    ScoreOp::DuplicateSection { section_id },
                     outcome,
                     redraw,
                 );
             }
             ArrangeHit::InlineSectionEdit { section_id } => {
-                apply_op(app, PointerOp::EditSection { section_id }, outcome, redraw);
+                apply_op(app, ScoreOp::EditSection { section_id }, outcome, redraw);
             }
             ArrangeHit::InlineOpenOrbit { instance_id } => {
-                apply_op(
-                    app,
-                    PointerOp::OpenOrbitLens { instance_id },
-                    outcome,
-                    redraw,
-                );
+                apply_op(app, ScoreOp::OpenOrbitLens { instance_id }, outcome, redraw);
             }
             ArrangeHit::InlineLaneOpenRack { lane_id } => {
-                apply_op(app, PointerOp::OpenLaneRack { lane_id }, outcome, redraw);
+                apply_op(app, ScoreOp::OpenLaneRack { lane_id }, outcome, redraw);
             }
             ArrangeHit::InlineLaneReplaceRack { lane_id } => {
                 apply_op(
                     app,
-                    PointerOp::OpenLaneReplaceRack { lane_id },
+                    ScoreOp::OpenLaneReplaceRack { lane_id },
                     outcome,
                     redraw,
                 );
@@ -127,7 +122,7 @@ impl Click<'_> {
             ArrangeHit::InlineLaneTranspose { lane_id, delta } => {
                 apply_op(
                     app,
-                    PointerOp::NudgeLaneTranspose { lane_id, delta },
+                    ScoreOp::NudgeLaneTranspose { lane_id, delta },
                     outcome,
                     redraw,
                 );
@@ -153,7 +148,7 @@ impl Click<'_> {
             PatternHit::NoteBar { step, voice, .. } => {
                 apply_op(
                     app,
-                    PointerOp::SelectPatternNote { step, voice },
+                    MaterialOp::SelectPatternNote { step, voice },
                     outcome,
                     redraw,
                 );
@@ -166,7 +161,7 @@ impl Click<'_> {
                     {
                         apply_op(
                             app,
-                            PointerOp::ClickPatternNoteCell {
+                            MaterialOp::ClickPatternNoteCell {
                                 step,
                                 midi,
                                 voice: None,
@@ -175,20 +170,20 @@ impl Click<'_> {
                             redraw,
                         );
                     } else {
-                        apply_op(app, PointerOp::SelectPatternStep { step }, outcome, redraw);
+                        apply_op(app, MaterialOp::SelectPatternStep { step }, outcome, redraw);
                     }
                 }
             }
             PatternHit::RhythmPad { step } => {
-                apply_op(app, PointerOp::ToggleRhythmStep { step }, outcome, redraw);
+                apply_op(app, MaterialOp::ToggleRhythmStep { step }, outcome, redraw);
             }
             PatternHit::SourceChip { node_id } => {
-                apply_op(app, PointerOp::OpenSourceNode { node_id }, outcome, redraw);
+                apply_op(app, MaterialOp::OpenSourceNode { node_id }, outcome, redraw);
             }
             PatternHit::MaterialTab { tile, tab } => {
                 apply_op(
                     app,
-                    PointerOp::SetMaterialRackTab { tile, tab },
+                    MaterialOp::SetMaterialRackTab { tile, tab },
                     outcome,
                     redraw,
                 );
@@ -199,7 +194,7 @@ impl Click<'_> {
             | PatternHit::PatchbayNode { tile, node_id } => {
                 apply_op(
                     app,
-                    PointerOp::SelectMaterialStage {
+                    MaterialOp::SelectMaterialStage {
                         tile,
                         node_id,
                         step: None,
@@ -211,7 +206,7 @@ impl Click<'_> {
             PatternHit::StageBypass { node_id } => {
                 apply_op(
                     app,
-                    PointerOp::ToggleTransformBypass { node_id },
+                    MaterialOp::ToggleTransformBypass { node_id },
                     outcome,
                     redraw,
                 );
@@ -220,7 +215,7 @@ impl Click<'_> {
             | PatternHit::MonitorUnpin { tile, node_id } => {
                 apply_op(
                     app,
-                    PointerOp::ToggleMaterialStageMonitorPin { tile, node_id },
+                    MaterialOp::ToggleMaterialStageMonitorPin { tile, node_id },
                     outcome,
                     redraw,
                 );
@@ -228,7 +223,7 @@ impl Click<'_> {
             PatternHit::AddStage { tile, anchor_node } => {
                 apply_op(
                     app,
-                    PointerOp::OpenMaterialAddStagePicker { tile, anchor_node },
+                    MaterialOp::OpenMaterialAddStagePicker { tile, anchor_node },
                     outcome,
                     redraw,
                 );
@@ -245,7 +240,7 @@ impl Click<'_> {
             } => {
                 apply_op(
                     app,
-                    PointerOp::OpenMaterialSideInputPicker {
+                    MaterialOp::OpenMaterialSideInputPicker {
                         tile,
                         target_node,
                         side_index,
@@ -257,7 +252,7 @@ impl Click<'_> {
             PatternHit::EditScope { tile, scope } => {
                 apply_op(
                     app,
-                    PointerOp::SetMaterialEditScope { tile, scope },
+                    MaterialOp::SetMaterialEditScope { tile, scope },
                     outcome,
                     redraw,
                 );
@@ -265,7 +260,7 @@ impl Click<'_> {
             PatternHit::ForkCopy { tile, node_id } => {
                 apply_op(
                     app,
-                    PointerOp::ForkMaterialNode { tile, node_id },
+                    MaterialOp::ForkMaterialNode { tile, node_id },
                     outcome,
                     redraw,
                 );
@@ -276,7 +271,7 @@ impl Click<'_> {
             } => {
                 apply_op(
                     app,
-                    PointerOp::ClearMaterialScopeOverride {
+                    MaterialOp::ClearMaterialScopeOverride {
                         tile,
                         authored_node,
                     },
@@ -287,7 +282,7 @@ impl Click<'_> {
             PatternHit::UsesBadge { node_id } => {
                 apply_op(
                     app,
-                    PointerOp::OpenMaterialUsesPicker { node_id },
+                    MaterialOp::OpenMaterialUsesPicker { node_id },
                     outcome,
                     redraw,
                 );
@@ -295,7 +290,7 @@ impl Click<'_> {
             PatternHit::TraceToggle { tile } => {
                 apply_op(
                     app,
-                    PointerOp::ToggleMaterialTrace { tile },
+                    MaterialOp::ToggleMaterialTrace { tile },
                     outcome,
                     redraw,
                 );
@@ -307,7 +302,7 @@ impl Click<'_> {
             } => {
                 apply_op(
                     app,
-                    PointerOp::SelectMaterialStage {
+                    MaterialOp::SelectMaterialStage {
                         tile,
                         node_id,
                         step: Some(step),
@@ -317,10 +312,10 @@ impl Click<'_> {
                 );
             }
             PatternHit::NewMaterialButton { tile } => {
-                apply_op(app, PointerOp::FocusTile(tile), outcome, redraw);
+                apply_op(app, WorkspaceOp::FocusTile(tile), outcome, redraw);
                 apply_op(
                     app,
-                    PointerOp::OpenRadial {
+                    OverlayOp::OpenRadial {
                         target: RadialTarget::NewMaterial { tile: Some(tile) },
                         anchor_x: pos[0],
                         anchor_y: pos[1],
@@ -330,10 +325,10 @@ impl Click<'_> {
                 );
             }
             PatternHit::BranchButton { tile, node_id } => {
-                apply_op(app, PointerOp::FocusTile(tile), outcome, redraw);
+                apply_op(app, WorkspaceOp::FocusTile(tile), outcome, redraw);
                 apply_op(
                     app,
-                    PointerOp::OpenRadial {
+                    OverlayOp::OpenRadial {
                         target: RadialTarget::BranchPattern {
                             tile: Some(tile),
                             node_id,
@@ -348,7 +343,7 @@ impl Click<'_> {
             PatternHit::TransformBypass { node_id } => {
                 apply_op(
                     app,
-                    PointerOp::ToggleTransformBypass { node_id },
+                    MaterialOp::ToggleTransformBypass { node_id },
                     outcome,
                     redraw,
                 );
@@ -356,7 +351,7 @@ impl Click<'_> {
             PatternHit::TransformModeCycle { node_id } => {
                 apply_op(
                     app,
-                    PointerOp::CycleTransformMode { node_id },
+                    MaterialOp::CycleTransformMode { node_id },
                     outcome,
                     redraw,
                 );
@@ -365,18 +360,18 @@ impl Click<'_> {
             PatternHit::ComposeToggle => {
                 apply_op(
                     app,
-                    PointerOp::TogglePhraseBloom { tile: None },
+                    MaterialOp::TogglePhraseBloom { tile: None },
                     outcome,
                     redraw,
                 );
             }
             PatternHit::GhostsToggle => {
-                apply_op(app, PointerOp::TogglePatternGhosts, outcome, redraw);
+                apply_op(app, MaterialOp::TogglePatternGhosts, outcome, redraw);
             }
             PatternHit::ComposePetal(index) => {
                 apply_op(
                     app,
-                    PointerOp::ActivatePatternComposePetal { index },
+                    MaterialOp::ActivatePatternComposePetal { index },
                     outcome,
                     redraw,
                 );
@@ -384,7 +379,7 @@ impl Click<'_> {
             PatternHit::TupletOption(divisor) => {
                 apply_op(
                     app,
-                    PointerOp::SelectPatternTupletOption { divisor },
+                    MaterialOp::SelectPatternTupletOption { divisor },
                     outcome,
                     redraw,
                 );

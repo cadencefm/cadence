@@ -23,6 +23,17 @@ pub enum GraphTarget {
     Effect(Id),
 }
 
+impl From<super::CompositionTarget> for GraphTarget {
+    fn from(target: super::CompositionTarget) -> Self {
+        use super::CompositionTarget;
+        match target {
+            CompositionTarget::Node(id) => Self::Node(id),
+            CompositionTarget::Lane(id) => Self::Lane(id),
+            CompositionTarget::Rack(id) => Self::Rack(RackRef::Rack(id)),
+        }
+    }
+}
+
 /// Interactive mutable cable touching a Signal Graph node (for edit / unlink operations).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum GraphCable {
@@ -124,6 +135,7 @@ pub struct GraphEdge {
 
 #[derive(Clone, Debug)]
 pub struct GraphDeckView {
+    pub viewport: crate::layout::GraphViewport,
     pub columns: Vec<GraphColumn>,
     pub edges: Vec<GraphEdge>,
     pub selected_col: usize,
@@ -278,12 +290,8 @@ impl App {
 
     pub(crate) fn selected_graph_target(&self) -> Option<GraphTarget> {
         let cols = self.graph_target_columns();
-        let col = self.view_state.graph_col.min(cols.len().saturating_sub(1));
-        let list = &cols[col];
-        if list.is_empty() {
-            return cols.iter().find_map(|c| c.first().copied());
-        }
-        Some(list[self.view_state.graph_row.min(list.len() - 1)])
+        let (col, row) = self.workspace.graph().signal().resolve(&cols);
+        cols.get(col)?.get(row).copied()
     }
 
     pub(crate) fn graph_target_label(&self, target: GraphTarget) -> String {
@@ -307,7 +315,7 @@ impl App {
     }
 
     /// Single source of truth for Signal Graph columns and indexed cables, shared by
-    /// `build_graph_view` and `PointerOp::SelectSignalCable`.
+    /// `build_graph_view` and `crate::pointer::GraphOp::SelectSignalCable`.
     pub(crate) fn collect_signal_graph_topology(&self) -> SignalGraphTopology {
         let project = self.project();
         let sheets = project.sheets();
@@ -503,16 +511,16 @@ impl App {
 
     /// Seed both Signal Graph and Composition Graph cursors from the currently active global selection
     /// (so entering `Song Map` immediately illuminates the active signal/material chain).
-    pub(crate) fn sync_graph_cursors_from_selection(&mut self) {
+    pub(crate) fn sync_graph_cursors_from_selection(&mut self, tile: crate::layout::TileId) {
         let sig_cols = self.graph_target_columns();
         if let Some((c, r)) = self.resolve_signal_follow_cell(&sig_cols) {
-            self.view_state.graph_col = c;
-            self.view_state.graph_row = r;
+            self.workspace.graph_at_mut(Some(tile)).reveal_signal(c, r);
         }
         let comp_cols = self.composition_columns();
         if let Some((c, r)) = self.resolve_composition_follow_cell(&comp_cols) {
-            self.view_state.composition_col = c;
-            self.view_state.composition_row = r;
+            self.workspace
+                .graph_at_mut(Some(tile))
+                .reveal_composition(c, r);
         }
     }
 
@@ -523,42 +531,43 @@ impl App {
                 .enumerate()
                 .find_map(|(c, col)| col.iter().position(|&t| t == needle).map(|r| (c, r)))
         };
-        let focused_kind = self.workspace.layout.focused().map(|d| d.kind);
+        let focused_kind = self.layout().focused().map(|d| d.kind);
         let primary = match focused_kind {
             Some(crate::layout::DeckKind::Pattern) => self
-                .selected_node
+                .selected_node()
                 .and_then(|id| find_target(GraphTarget::Node(id))),
             Some(crate::layout::DeckKind::Rack | crate::layout::DeckKind::Mixer) => {
-                find_target(GraphTarget::Rack(self.selected_rack))
+                find_target(GraphTarget::Rack(self.selected_rack()))
             }
-            Some(crate::layout::DeckKind::Effect) => match self.detail {
+            Some(crate::layout::DeckKind::Effect) => match self.detail() {
                 crate::Detail::Effect(dev_id) => find_target(GraphTarget::Effect(dev_id)),
                 _ => None,
             },
             Some(crate::layout::DeckKind::Macros) => {
-                find_target(GraphTarget::Macro(self.view_state.macro_cursor as u8))
+                find_target(GraphTarget::Macro(self.workspace.view().macro_cursor as u8))
             }
             Some(crate::layout::DeckKind::Arrange) => self
-                .selected_lane
+                .selected_lane()
                 .and_then(|id| find_target(GraphTarget::Lane(id))),
             _ => None,
         };
         primary
             .or_else(|| {
-                self.selected_node
+                self.selected_node()
                     .and_then(|id| find_target(GraphTarget::Node(id)))
             })
             .or_else(|| {
-                self.selected_lane
+                self.selected_lane()
                     .and_then(|id| find_target(GraphTarget::Lane(id)))
             })
-            .or_else(|| find_target(GraphTarget::Rack(self.selected_rack)))
+            .or_else(|| find_target(GraphTarget::Rack(self.selected_rack())))
     }
 
     pub(super) fn build_graph_view(
         &self,
         snapshot: &AudioSnapshot,
         follow_selection: bool,
+        page: &crate::layout::GraphPage,
     ) -> GraphDeckView {
         let project = self.project();
         let SignalGraphTopology {
@@ -586,39 +595,10 @@ impl App {
         };
 
         // Resolve valid clamped selection (syncing live with global selection when unpinned in Follow mode).
-        let (sel_col, sel_row) = if follow_selection {
-            if let Some(cell) = self.resolve_signal_follow_cell(&raw_cols) {
-                cell
-            } else {
-                let mut c = self
-                    .view_state
-                    .graph_col
-                    .min(raw_cols.len().saturating_sub(1));
-                if raw_cols[c].is_empty() {
-                    c = raw_cols.iter().position(|col| !col.is_empty()).unwrap_or(0);
-                }
-                let r = if raw_cols[c].is_empty() {
-                    0
-                } else {
-                    self.view_state.graph_row.min(raw_cols[c].len() - 1)
-                };
-                (c, r)
-            }
-        } else {
-            let mut c = self
-                .view_state
-                .graph_col
-                .min(raw_cols.len().saturating_sub(1));
-            if raw_cols[c].is_empty() {
-                c = raw_cols.iter().position(|col| !col.is_empty()).unwrap_or(0);
-            }
-            let r = if raw_cols[c].is_empty() {
-                0
-            } else {
-                self.view_state.graph_row.min(raw_cols[c].len() - 1)
-            };
-            (c, r)
-        };
+        let (sel_col, sel_row) = follow_selection
+            .then(|| self.resolve_signal_follow_cell(&raw_cols))
+            .flatten()
+            .unwrap_or_else(|| page.resolve(&raw_cols));
         let selected_target = raw_cols[sel_col].get(sel_row).copied();
 
         // The selected node's transitive upstream and downstream signal path.
@@ -978,6 +958,7 @@ impl App {
         });
 
         GraphDeckView {
+            viewport: page.viewport(),
             columns,
             edges,
             selected_col: sel_col,
@@ -1209,7 +1190,7 @@ mod tests {
         };
         snap.track_ids[0] = r0_id;
 
-        let view = app.build_graph_view(&snap, false);
+        let view = app.build_graph_view(&snap, false, app.workspace.graph().signal());
         let find_node = |target: GraphTarget| {
             view.columns
                 .iter()

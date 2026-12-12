@@ -112,7 +112,7 @@ pub fn default_preset_roots(
             push_unique(store::expand_tilde(dir));
         }
     }
-    if let Some(cfg_dir) = UserConfig::default_config_dir() {
+    if let Some(cfg_dir) = crate::config::default_config_dir() {
         push_unique(cfg_dir.join("presets"));
     }
     push_builtin_preset_roots(&mut push_unique);

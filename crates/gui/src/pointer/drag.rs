@@ -32,7 +32,7 @@ impl PointerController {
         ) {
             if let Some(tile) = resolve_tile_at(x, y, entry.target, frame, hits) {
                 if tile != frame.focused {
-                    apply_op(app, PointerOp::FocusTile(tile), &mut outcome, &mut redraw);
+                    apply_op(app, WorkspaceOp::FocusTile(tile), &mut outcome, &mut redraw);
                 }
             }
         }
@@ -102,7 +102,7 @@ impl PointerController {
             {
                 apply_op(
                     app,
-                    PointerOp::SelectControlRow(row),
+                    ControlOp::SelectControlRow(row),
                     &mut outcome,
                     &mut redraw,
                 );

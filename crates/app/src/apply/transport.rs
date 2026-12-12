@@ -93,7 +93,6 @@ impl App {
             // return to song start 0 without cutting ringing voices/tails.
             self.session.follow.clear_anchors();
             self.session.takes.growing_keeps.clear();
-            self.session.takes.growing_keep_revision = None;
             self.session.clear_staging();
             if self
                 .radial()
@@ -216,7 +215,7 @@ impl App {
         let now = self.session.perf.next_step;
         if !self.session.perf.playing {
             self.session.perf.cancel_pending_timeline();
-            self.arrange_ui.step = target.start_step;
+            self.workspace.arrange_mut().step = target.start_step;
             self.select_at_cursor();
             let segment = cadence_core::timeline::Segment::new(
                 now,

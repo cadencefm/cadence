@@ -55,12 +55,17 @@ impl App {
     pub(super) fn build_macros_view(&self, snapshot: &AudioSnapshot) -> MacrosDeckView {
         let project = self.project();
         let query_time = self.live_query_time(snapshot);
-        let selected_index = self.view_state.macro_cursor.min(MAX_PROJECT_MACROS - 1);
+        let selected_index = self
+            .workspace
+            .view()
+            .macro_cursor
+            .min(MAX_PROJECT_MACROS - 1);
         let selected_binding_count = project
             .macro_control(selected_index as u8)
             .map_or(0, |m| m.bindings.len());
         let selected_binding = self
-            .view_state
+            .workspace
+            .view()
             .macro_binding_cursor
             .filter(|&b| b < selected_binding_count);
         let mut active_count = 0usize;

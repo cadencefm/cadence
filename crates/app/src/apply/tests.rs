@@ -21,6 +21,75 @@ fn demo_memory_app() -> (App, Arc<MemoryHostIo>) {
 }
 
 #[test]
+fn addressed_value_mode_edits_and_scoped_curve_gestures_keep_distinct_breakpoints() {
+    let demo = Project::demo();
+    let visit = &demo.instances[0];
+    for scope in [
+        MaterialEditScope::SharedSection(visit.section),
+        MaterialEditScope::ThisVisit(visit.id),
+    ] {
+        let mut app = App::new_in_memory(demo.clone(), "curves.json".into()).unwrap();
+        let source = app.project().modulations[0].node;
+        let initial = app.project().value_mode(source).unwrap();
+        let set_source = Action::SetValueMode {
+            node: source,
+            mode: initial.toggle(),
+        };
+        app.apply(Action::SelectNode { node: source }).unwrap();
+        let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+        app.apply_pointer_op(crate::pointer::MaterialOp::SetMaterialEditScope { tile, scope })
+            .unwrap();
+        let before = app.project().clone();
+        app.apply(set_source.clone()).unwrap();
+        assert_eq!(app.project().value_mode(source).unwrap(), initial.toggle());
+        assert_eq!(app.project().nodes.len(), before.nodes.len());
+        app.apply(Action::Undo).unwrap();
+        assert_eq!(app.project(), &before);
+
+        app.execute_radial_command(RadialCommand::SetValueInterpolation(None))
+            .unwrap();
+        let (replacement, owner) = app
+            .project()
+            .resolve_node_override(scope.override_scope(), source);
+        assert_eq!(owner, scope.override_scope());
+        assert_ne!(replacement, source);
+        assert_eq!(app.node(source), before.node(source));
+        assert_eq!(
+            app.project().value_mode(replacement).unwrap(),
+            initial.toggle()
+        );
+        app.apply(Action::SetValue {
+            node: replacement,
+            step: 3,
+            value: Some(0.37),
+        })
+        .unwrap();
+        let scoped = app.project().clone();
+
+        app.apply(set_source).unwrap();
+        assert_eq!(app.project().value_mode(source).unwrap(), initial.toggle());
+        assert_eq!(app.node(replacement), scoped.node(replacement));
+        app.apply(Action::Undo).unwrap();
+        assert_eq!(app.project(), &scoped);
+
+        app.execute_radial_command(RadialCommand::SetNodeValueMode {
+            node_id: source,
+            mode: initial,
+        })
+        .unwrap();
+        let mut expected = scoped.clone();
+        let NodeBody::Values { mode, .. } = &mut expected.node_mut(replacement).unwrap().body
+        else {
+            panic!("the override must remain a literal curve");
+        };
+        *mode = initial;
+        assert_eq!(app.project(), &expected);
+        app.apply(Action::Undo).unwrap();
+        assert_eq!(app.project(), &scoped);
+    }
+}
+
+#[test]
 fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
     let (mut app, _) = demo_memory_app();
     let orig_bpm = app.project().bpm.as_f64();
@@ -89,11 +158,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
         NodeBody::Values { mode, .. } => *mode,
         _ => unreachable!(),
     };
-    let next_mode = if orig_mode == ValueMode::Hold {
-        ValueMode::Ramp
-    } else {
-        ValueMode::Hold
-    };
+    let next_mode = orig_mode.toggle();
     app.apply(Action::SetValueMode {
         node: val_id,
         mode: next_mode,
@@ -209,7 +274,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
         name: Some("Lead Var".into()),
     })
     .unwrap();
-    let var_id = app.selected_node.unwrap();
+    let var_id = app.selected_node().unwrap();
     assert!(matches!(
         app.node(var_id).unwrap().body,
         NodeBody::Variation { base, .. } if base == notes_id
@@ -229,7 +294,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
         name: Some("Lead Detached".into()),
     })
     .unwrap();
-    let detached_id = app.selected_node.unwrap();
+    let detached_id = app.selected_node().unwrap();
     assert_ne!(detached_id, var_id);
     assert!(matches!(
         app.node(detached_id).unwrap().body,
@@ -288,13 +353,13 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
         EffectKind::Filter(fp) if fp.env_node_id.is_none()
     ));
     app.apply(Action::SelectEffect { device: fx_id }).unwrap();
-    assert_eq!(app.detail, Detail::Effect(fx_id));
+    assert_eq!(app.detail(), Detail::Effect(fx_id));
 
     let lane0 = app.project().lanes[0].id;
     let lane0_rack = app.project().lanes[0].rack;
     app.apply(Action::SelectLane { lane: lane0 }).unwrap();
-    assert_eq!(app.selected_lane, Some(lane0));
-    assert_eq!(app.detail, Detail::Rack(RackRef::Rack(lane0_rack)));
+    assert_eq!(app.selected_lane(), Some(lane0));
+    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(lane0_rack)));
 }
 
 #[test]
@@ -406,7 +471,7 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
         at: None,
     })
     .unwrap();
-    assert_eq!(app.arrange_ui.step, sec1_start);
+    assert_eq!(app.workspace.arrange().step, sec1_start);
 
     app.apply(Action::Play { playing: true }).unwrap();
     let sec0 = app.project().sections[0].id;
@@ -547,21 +612,21 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
 
     // Mixer slot & Macro slot & Arrange cursor.
     app.set_mixer_slot(MixerSlot::Pan);
-    assert_eq!(app.view_state.mixer_slot, MixerSlot::Pan);
+    assert_eq!(app.workspace.view().mixer_slot, MixerSlot::Pan);
     app.open_deck(DeckKind::Macros).unwrap();
     app.set_macro_slot(3);
-    assert_eq!(app.view_state.macro_cursor, 3);
+    assert_eq!(app.workspace.view().macro_cursor, 3);
 
     let lane0 = app.project().lanes[0].id;
     app.open_deck(DeckKind::Arrange).unwrap();
     app.set_arrange_cursor(Some(lane0), 16);
-    assert_eq!(app.selected_lane, Some(lane0));
-    assert_eq!(app.arrange_ui.step, 16);
+    assert_eq!(app.selected_lane(), Some(lane0));
+    assert_eq!(app.workspace.arrange().step, 16);
 
     // Graph & dual-live Bank focus.
     app.open_deck(DeckKind::Graph).unwrap();
     app.set_graph_mode(GraphMode::Composition);
-    assert_eq!(app.view_state.graph_mode, GraphMode::Composition);
+    assert_eq!(app.workspace.graph().mode(), GraphMode::Composition);
     app.open_deck(DeckKind::Bank).unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Bank));
 
@@ -574,7 +639,7 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     let rack0 = app.project().voice_racks().next().unwrap().id;
     let rack0_ref = RackRef::Rack(rack0);
     app.open_rack(rack0_ref).unwrap();
-    assert_eq!(app.detail, Detail::Rack(rack0_ref));
+    assert_eq!(app.detail(), Detail::Rack(rack0_ref));
     app.set_rack_tab(RackTab::Patchbay);
     assert_eq!(app.workspace.rack_ui().tab, RackTab::Patchbay);
     app.set_rack_tab(RackTab::Panel);
@@ -584,7 +649,7 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     assert!(app.workspace.control_cursor() <= 1);
 
     app.open_lane(lane0).unwrap();
-    assert_eq!(app.selected_lane, Some(lane0));
+    assert_eq!(app.selected_lane(), Some(lane0));
     assert_eq!(
         app.workspace.score_state().inline_focus,
         crate::layout::ScoreInlineFocus::Lane(lane0)
@@ -592,14 +657,14 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
 
     let placement0 = app.project().lanes[0].placements[0].id;
     app.open_placement(placement0).unwrap();
-    assert_eq!(app.selected_placement, Some(placement0));
+    assert_eq!(app.selected_placement(), Some(placement0));
     assert_eq!(
         app.workspace.score_state().inline_focus,
         crate::layout::ScoreInlineFocus::Placement(placement0)
     );
 
     app.open_rack(RackRef::Master).unwrap();
-    assert_eq!(app.detail, Detail::Rack(RackRef::Master));
+    assert_eq!(app.detail(), Detail::Rack(RackRef::Master));
 
     app.apply(Action::AddEffect {
         rack: rack0_ref,
@@ -608,7 +673,7 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     .unwrap();
     let fx_id = app.rack(rack0).unwrap().chain.last().unwrap().id;
     app.open_effect(fx_id).unwrap();
-    assert_eq!(app.detail, Detail::Effect(fx_id));
+    assert_eq!(app.detail(), Detail::Effect(fx_id));
 
     // Modeless Studio, Jam, Phrase Bloom Compose, and Step Insert modes.
     assert_eq!(app.mode_name(), "STUDIO");
@@ -638,7 +703,7 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     app.open_help_view(Some(HelpTab::SoundFx), 2);
     assert!(app.show_help());
     assert_eq!(
-        app.help_ui.tab,
+        app.build_help_view().active_tab,
         HelpTab::ALL
             .iter()
             .position(|&t| t == HelpTab::SoundFx)

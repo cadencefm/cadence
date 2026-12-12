@@ -21,18 +21,12 @@ const COMPACT_VIEWPORT_MIN_W: f32 = 1000.0;
 const COMPACT_VIEWPORT_MIN_H: f32 = 640.0;
 const COMPACT_DENSITY_SCALE: f32 = 0.92;
 
-/// Base chrome, workspace, ribbon, padding, and control heights at `ui_scale = 1.0` with viewport caps/floors.
+/// Base chrome, workspace, padding, and control heights at `ui_scale = 1.0` with viewport caps/floors.
 pub const LAYOUT_GAP: f32 = 6.0;
-const BASE_TOP_CHROME_H: f32 = 36.0;
-const TOP_CHROME_MAX_VIEWPORT_RATIO: f32 = 0.10;
+const BASE_TOP_CHROME_H: f32 = 54.0;
+const TOP_CHROME_MAX_VIEWPORT_RATIO: f32 = 0.15;
 const BASE_BOTTOM_CHROME_H: f32 = 24.0;
 const BOTTOM_CHROME_MAX_VIEWPORT_RATIO: f32 = 0.08;
-const BASE_TRAIL_H: f32 = 22.0;
-const TRAIL_MAX_VIEWPORT_RATIO: f32 = 0.08;
-const BASE_OUTPUT_H: f32 = 104.0;
-const OUTPUT_MAX_VIEWPORT_RATIO: f32 = 0.26;
-const BASE_RIBBON_H: f32 = 38.0;
-const RIBBON_MAX_VIEWPORT_RATIO: f32 = 0.14;
 
 const BASE_PAD_XS: f32 = 4.0;
 const MIN_PAD_XS: f32 = 2.0;
@@ -142,11 +136,6 @@ pub struct UiMetrics {
     pub cap_height_em: f32,
     pub advance_em: f32,
     pub line_height_em: f32,
-    pub top_chrome_h: f32,
-    pub bottom_chrome_h: f32,
-    pub trail_h: f32,
-    pub output_h: f32,
-    pub ribbon_h: f32,
     pub pad_xs: f32,
     pub pad_sm: f32,
     pub pad_md: f32,
@@ -188,9 +177,6 @@ impl UiMetrics {
         let font = FontTokens::from_family(font_family, font_metrics, eff_scale);
         let space = SpaceTokens::for_font(font);
 
-        let (top_chrome_h, bottom_chrome_h, trail_h, output_h) =
-            scaled_chrome_heights(s, viewport.h);
-
         Self {
             viewport,
             ui_scale: s,
@@ -203,13 +189,6 @@ impl UiMetrics {
             cap_height_em: font_metrics.cap_height_em,
             advance_em: font_metrics.advance_em,
             line_height_em: font_metrics.line_height_em,
-            top_chrome_h,
-            bottom_chrome_h,
-            trail_h,
-            output_h,
-            ribbon_h: (BASE_RIBBON_H * eff_scale)
-                .round()
-                .min(viewport.h * RIBBON_MAX_VIEWPORT_RATIO),
             pad_xs: space.xs,
             pad_sm: space.sm,
             pad_md: space.md,
@@ -271,43 +250,38 @@ pub fn sanitize_ui_scale(ui_scale: f32) -> f32 {
     }
 }
 
-/// Authoritative SPOT for top/bottom chrome, breadcrumb trail, and pinned Output deck heights
-/// scaled with `ui_scale` while keeping `ui_scale == 1.0` geometry pixel-exact.
+/// Header and footer are the only full-width reservations outside the
+/// workspace. Cap the two-row transport at 15% on short windows.
 #[inline]
-pub fn scaled_chrome_heights(ui_scale: f32, viewport_h: f32) -> (f32, f32, f32, f32) {
-    let s = sanitize_ui_scale(ui_scale);
-    if (s - 1.0).abs() < 1e-4 {
-        return (
-            BASE_TOP_CHROME_H,
-            BASE_BOTTOM_CHROME_H,
-            BASE_TRAIL_H,
-            BASE_OUTPUT_H,
-        );
-    }
-    let vh = if viewport_h.is_finite() {
-        viewport_h.max(0.0)
+pub fn scaled_chrome_heights(ui_scale: f32, viewport_h: f32) -> (f32, f32) {
+    let scale = sanitize_ui_scale(ui_scale);
+    let available = if viewport_h.is_finite() {
+        viewport_h.max(0.)
     } else {
-        0.0
+        0.
     };
-    let header_h = (BASE_TOP_CHROME_H * s)
-        .round()
-        .min((vh * TOP_CHROME_MAX_VIEWPORT_RATIO).max(BASE_TOP_CHROME_H));
-    let footer_h = (BASE_BOTTOM_CHROME_H * s)
-        .round()
-        .min((vh * BOTTOM_CHROME_MAX_VIEWPORT_RATIO).max(BASE_BOTTOM_CHROME_H));
-    let trail_h = (BASE_TRAIL_H * s)
-        .round()
-        .min((vh * TRAIL_MAX_VIEWPORT_RATIO).max(BASE_TRAIL_H));
-    let output_h = (BASE_OUTPUT_H * s)
-        .round()
-        .min((vh * OUTPUT_MAX_VIEWPORT_RATIO).max(BASE_OUTPUT_H));
-    (header_h, footer_h, trail_h, output_h)
+    let height = |base: f32, ratio: f32| (base * scale).round().min((available * ratio).floor());
+    (
+        height(BASE_TOP_CHROME_H, TOP_CHROME_MAX_VIEWPORT_RATIO),
+        height(BASE_BOTTOM_CHROME_H, BOTTOM_CHROME_MAX_VIEWPORT_RATIO),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::font::global_slug_atlas;
+
+    #[test]
+    fn transport_and_echo_heights_scale_within_their_viewport_budgets() {
+        assert_eq!(scaled_chrome_heights(0.85, 860.), (46., 20.));
+        assert_eq!(scaled_chrome_heights(1., 860.), (54., 24.));
+        assert_eq!(scaled_chrome_heights(1.5, 860.), (81., 36.));
+        assert_eq!(scaled_chrome_heights(1.5, 520.), (78., 36.));
+        assert_eq!(scaled_chrome_heights(1.5, 400.), (60., 32.));
+        assert_eq!(scaled_chrome_heights(f32::NAN, 860.), (54., 24.));
+        assert_eq!(scaled_chrome_heights(1., 0.), (0., 0.));
+    }
 
     #[test]
     fn ui_metrics_derives_exact_skrifa_advance_and_clamps_scale() {

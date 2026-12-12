@@ -307,9 +307,29 @@ pub(crate) fn changed_instances(project: &Project, instances: Vec<SectionInstanc
 }
 
 impl App {
-    /// Resolve a `Detail::Section(id)` / `Target::Section(id)` identifier against placed section
-    /// instances first (`instance.id == id`), falling back to the first placed instance of a
-    /// section definition (`instance.section == id`).
+    /// A visit is numbered in musical order, independent of storage order.
+    pub(crate) fn visit_label(&self, id: Id) -> Option<String> {
+        let project = self.project();
+        let visit = project.instance(id)?;
+        let name = &project.section(visit.section)?.name;
+        let mut count = 0;
+        let mut earlier = 0;
+        for sibling in project
+            .instances
+            .iter()
+            .filter(|s| s.section == visit.section)
+        {
+            count += 1;
+            earlier += usize::from(sibling.start_step < visit.start_step);
+        }
+        Some(if count > 1 {
+            format!("{name} #{}", earlier + 1)
+        } else {
+            name.clone()
+        })
+    }
+
+    /// A definition opens at its first visit. An instance opens at that exact visit.
     pub(crate) fn resolve_placed_section_for_id(&self, id: Id) -> Option<PlacedSection> {
         let placed = self.form();
         placed
@@ -335,11 +355,9 @@ impl App {
         if focus {
             self.show_detail(detail);
         } else {
-            let prev_focus = self.workspace.layout.focus();
+            let prev_focus = self.layout().focus();
             self.show_detail(detail);
-            self.workspace.layout.set_focus(prev_focus);
-            self.sync_selection_from_focused_tile();
-            self.sync_view();
+            self.focus_tile(prev_focus);
         }
     }
 
@@ -409,7 +427,7 @@ impl App {
 
     /// The section placed under the Arrange cursor, if any.
     pub(super) fn section_at_cursor(&self) -> Option<PlacedSection> {
-        self.placed_section_at(self.arrange_ui.step)
+        self.placed_section_at(self.workspace.arrange().step)
     }
 
     /// The section an instance of which covers `song_step`.
@@ -448,9 +466,9 @@ impl App {
                 .perf
                 .timeline()
                 .song_step(self.session.perf.next_step, song_len)
-                .unwrap_or(u64::from(self.arrange_ui.step))
+                .unwrap_or(u64::from(self.workspace.arrange().step))
         } else {
-            u64::from(self.arrange_ui.step)
+            u64::from(self.workspace.arrange().step)
         }
     }
 
@@ -493,7 +511,7 @@ impl App {
         let now = self.session.perf.next_step;
         if !self.session.perf.playing {
             self.session.perf.cancel_pending_timeline();
-            self.arrange_ui.step = target.start_step;
+            self.workspace.arrange_mut().step = target.start_step;
             self.select_at_cursor();
             let segment =
                 Segment::new(now, start, looping.then_some((start, len)), self.end_rule());
@@ -608,7 +626,7 @@ impl App {
 
     /// The section's block under the Arrange cursor, with the instance it is seen in.
     pub(crate) fn section_block_at_cursor(&self) -> Option<(Block, InstanceAt)> {
-        let block = self.block(self.selected_placement?)?;
+        let block = self.block(self.selected_placement()?)?;
         match block.home {
             Home::Section(at) => Some((block, at)),
             Home::Song | Home::Instance(_) => None,
@@ -617,7 +635,7 @@ impl App {
 
     /// An instance-owned override block under the Arrange cursor, with its instance.
     pub(crate) fn instance_block_at_cursor(&self) -> Option<(Block, InstanceAt)> {
-        let block = self.block(self.selected_placement?)?;
+        let block = self.block(self.selected_placement()?)?;
         match block.home {
             Home::Instance(at) => Some((block, at)),
             Home::Song | Home::Section(_) => None,
@@ -629,7 +647,7 @@ impl App {
     /// offset, and exceptions), so that edits change this instance and no other.
     pub(crate) fn own_section_block(&mut self, placement: Option<Id>) -> Result<Outcome> {
         let target_id = placement
-            .or(self.selected_placement)
+            .or(self.selected_placement())
             .context("No section block selected")?;
         let block = self
             .block(target_id)
@@ -673,7 +691,7 @@ impl App {
             placed.name, placed.name
         );
         let out = self.commit(vec![Edit::PutInstance { instance }], label)?;
-        self.selected_placement = Some(own_id);
+        self.workspace.select_placement(Some(own_id));
         self.workspace.score_state_mut().inline_focus =
             crate::layout::ScoreInlineFocus::Placement(own_id);
         self.select_at_cursor();
@@ -717,7 +735,7 @@ impl App {
             })
             .map(cadence_core::material::Played::id);
         if let Some(next_id) = revealed {
-            self.selected_placement = Some(next_id);
+            self.workspace.select_placement(Some(next_id));
             self.workspace.score_state_mut().inline_focus =
                 crate::layout::ScoreInlineFocus::Placement(next_id);
         }
@@ -1121,22 +1139,22 @@ mod tests {
 
         // Pressing '1' on Bank 2 jumps to Sec 11 (step 320); pressing '2' jumps to Sec 12 (step 352).
         app.press_keys(["1"]).unwrap();
-        assert_eq!(app.arrange_ui.step, 10 * 32);
+        assert_eq!(app.workspace.arrange().step, 10 * 32);
         app.press_keys(["2"]).unwrap();
-        assert_eq!(app.arrange_ui.step, 11 * 32);
+        assert_eq!(app.workspace.arrange().step, 11 * 32);
 
         // Pressing '3' on Bank 2 MUST fail cleanly instead of jumping to Sec 3 from Bank 1!
         let err = app
             .number_key('3')
             .expect_err("empty Bank 2 slot must not leak Bank 1 Sec 3");
         assert!(format!("{err:#}").contains("No section on 3"));
-        assert_eq!(app.arrange_ui.step, 11 * 32);
+        assert_eq!(app.workspace.arrange().step, 11 * 32);
 
         // Absolute MIDI/ProgramChange jump (index 0 = Sec 1, index 11 = Sec 12) stays bank-independent.
         app.trigger_section_jump(0).unwrap();
-        assert_eq!(app.arrange_ui.step, 0);
+        assert_eq!(app.workspace.arrange().step, 0);
         app.trigger_section_jump(11).unwrap();
-        assert_eq!(app.arrange_ui.step, 11 * 32);
+        assert_eq!(app.workspace.arrange().step, 11 * 32);
     }
 
     #[test]
@@ -1147,7 +1165,7 @@ mod tests {
         assert_eq!(app.effective_bank_sections().len(), 4);
 
         app.press_keys(["4"]).unwrap();
-        assert_eq!(app.arrange_ui.step, 3 * 32);
+        assert_eq!(app.workspace.arrange().step, 3 * 32);
 
         let err = app
             .number_key('5')
@@ -1200,8 +1218,8 @@ mod tests {
         let snap = AudioSnapshot::default();
 
         // Select the last lane (Lane 12, index 11) in Bank 1.
-        app.view_state.bank_lane_idx = 11;
-        assert_eq!(app.view_state.bank_lane_idx, 11);
+        app.workspace.view_mut().bank_lane_idx = 11;
+        assert_eq!(app.workspace.view().bank_lane_idx, 11);
         // Open Bank deck so Bank 1/2 sections are projected alongside Arrange, then enter Jam.
         app.open_deck(DeckKind::Bank).unwrap();
         let frame1 = app.frame_view(&snap, "");
@@ -1221,8 +1239,8 @@ mod tests {
         assert_eq!(bank1.lanes[11].key_char, None);
 
         // Select Lane 11 (index 10) and switch to Bank 2 in Jam Mode.
-        app.view_state.bank_lane_idx = 10;
-        assert_eq!(app.view_state.bank_lane_idx, 10);
+        app.workspace.view_mut().bank_lane_idx = 10;
+        assert_eq!(app.workspace.view().bank_lane_idx, 10);
         app.press_keys(["Ctrl+j", "Tab"]).unwrap();
         assert_eq!(app.clamped_bank(), 1);
         assert_eq!(app.play_bank_lanes().len(), 2);
@@ -1314,8 +1332,8 @@ mod tests {
         let sec_item_id = captured.id;
         app.open_deck(DeckKind::Arrange).unwrap();
         app.set_arrange_cursor(Some(lead_lane), 128);
-        assert_eq!(app.selected_placement, Some(sec_item_id));
-        app.apply_pointer_op(crate::PointerOp::MoveArrangePlacement {
+        assert_eq!(app.selected_placement(), Some(sec_item_id));
+        app.apply_pointer_op(crate::pointer::DragOp::MoveArrangePlacement {
             lane_id: lead_lane,
             placement_id: sec_item_id,
             new_start_step: 124,

@@ -77,7 +77,7 @@ impl App {
                 }
             })
         } else {
-            self.arrange_ui.step as f64
+            self.workspace.arrange().step as f64
         }
     }
 

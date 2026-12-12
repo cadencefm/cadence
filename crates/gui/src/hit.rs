@@ -7,7 +7,7 @@
 
 use crate::display::Rect;
 use crate::widgets::primitives::eval_cubic_bezier;
-use cadence_app::layout::{DeckKind, SplitAxis, SplitId, TileId, WorkspacePreset};
+use cadence_app::layout::{DeckKind, SplitAxis, SplitId, TileId};
 use cadence_app::view::{DevicesTab, MixerSlot, NodeParam, RackRef, RackTab};
 
 /// Coarse chord sample count bracketing all local minima along a quadratic Bézier curve.
@@ -38,7 +38,7 @@ pub enum ChromeHit {
     FileHubOpen,
     PaletteOpen,
     HelpOpen,
-    PresetPill(WorkspacePreset),
+    AudioDevices,
     AddTile,
     MacroBadge,
     RecordBadge(DeckKind),

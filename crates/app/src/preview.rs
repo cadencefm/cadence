@@ -5,9 +5,6 @@ use super::*;
 use cadence_core::sampler::SamplePreview;
 use cadence_core::timeline::Segment;
 
-/// Single-point-of-truth audition stop hint advertised across all audition banners.
-pub const AUDITION_STOP_HINT: &str = "A / Esc stops";
-
 /// Identifies what off-timeline preview sound is currently active so pressing `A`
 /// again on the exact same target toggles it off while moving to another preset,
 /// zone, sample, or slice starts the new preview cleanly.
@@ -171,7 +168,7 @@ impl App {
             Outcome::default()
         };
         self.stop_pending_browser_audition();
-        let status = format!("Audition {label} · {AUDITION_STOP_HINT}");
+        let status = format!("Audition {label}");
         self.install_preview_state(target, format!("AUDITION · {label}"), status);
         out.audition = Some(AuditionCommand::RackNote {
             rack_id,
@@ -211,7 +208,7 @@ impl App {
             Outcome::default()
         };
         self.stop_pending_browser_audition();
-        let status = format!("Auditioning {label} · {AUDITION_STOP_HINT}");
+        let status = format!("Auditioning {label}");
         self.install_preview_state(target, format!("AUDITION · {label}"), status);
         out.audition = Some(AuditionCommand::Sample(spec));
         Ok(out)
@@ -239,7 +236,7 @@ impl App {
             Outcome::default()
         };
         self.stop_pending_browser_audition();
-        let status = format!("Audition {label} · {AUDITION_STOP_HINT}");
+        let status = format!("Audition {label}");
         self.install_preview_state(target, format!("AUDITION · {label}"), status);
         out.audition = Some(AuditionCommand::Rack {
             patch,
@@ -288,7 +285,7 @@ impl App {
                 String::new(),
             );
             out.audition = Some(AuditionCommand::Rack {
-                patch: self.preview_patch.clone(),
+                patch: self.session.preview_patch(),
                 midi,
                 velocity,
             });
@@ -316,7 +313,7 @@ impl App {
         }
         self.sync_arrange_viewport();
         let mut out = Outcome::default();
-        if playing && !self.session.takes.growing_keeps.is_empty() && self.grow_active_keeps() {
+        if playing && self.grow_active_keeps() {
             out.changed = true;
         }
         if was_playing && !playing && !self.is_solo_auditioning() {
@@ -329,7 +326,6 @@ impl App {
                 .is_some_and(|stop| next_step >= stop)
             {
                 self.session.takes.growing_keeps.clear();
-                self.session.takes.growing_keep_revision = None;
                 let _ = self.finish_active_take();
             }
         }
@@ -427,14 +423,11 @@ impl InspectionReport {
                     lines.push(String::new());
                     lines.push("Issues:".into());
                     for issue in &assets.issues {
-                        let zone = issue
-                            .zone_id
-                            .map(|z| format!(" zone #{z}"))
-                            .unwrap_or_default();
+                        let key = issue.key;
                         let path = issue.path.as_deref().unwrap_or("<unassigned>");
                         lines.push(format!(
-                            "  • {} (#{}{zone}) · {path}: {}",
-                            issue.rack_name, issue.rack_id, issue.message
+                            "  • {} (#{} zone #{} module #{}) · {path}: {}",
+                            issue.rack_name, key.rack_id, key.zone_id, key.module_id, issue.message
                         ));
                     }
                     lines.push(String::new());
@@ -565,7 +558,7 @@ impl App {
     }
 
     pub fn inspect(&self, node: Option<Id>) -> NodeInspection {
-        let id = node.or(self.selected_node);
+        let id = node.or(self.selected_node());
         let material = id.and_then(|id| self.node(id).cloned());
         let preview = id.map(|id| {
             self.doc
@@ -580,9 +573,9 @@ impl App {
             consumers: id.map(|id| self.consumers(id)),
             preview,
             placement: self
-                .selected_placement
+                .selected_placement()
                 .and_then(|id| self.placement(id).map(|(_, p)| p.clone())),
-            lane: self.selected_lane.and_then(|id| self.lane(id).cloned()),
+            lane: self.selected_lane().and_then(|id| self.lane(id).cloned()),
             rack: self.selected_rack_object().cloned(),
             scope: self.workspace.pattern_scope(),
             modulations: self.doc.project().modulations.clone(),
@@ -631,10 +624,7 @@ impl App {
         out.transport.push(TransportIntent::Seek { step: now });
         out.transport.push(TransportIntent::Play { playing });
         let pos = self.doc.project().bar_map().format_pos(step as u64);
-        self.status = format!(
-            "{} song at {pos} · Arrange cursor unchanged",
-            if playing { "Playing" } else { "Cued" },
-        );
+        self.status = format!("Cued {pos} · Score cursor unchanged");
         Ok(out)
     }
 
@@ -664,7 +654,7 @@ impl App {
             }
             let key = module_sample_key(rack_id, zone_id, mod_id);
             ensure!(
-                self.assets.samples.contains_key(&key),
+                self.assets.samples().contains_key(&key),
                 "Rack '{}' zone '{}' sample is unavailable",
                 rack.name,
                 zone.name
@@ -721,7 +711,7 @@ impl App {
             });
             self.set_clock(0, 0, true);
             self.refresh_audio()?;
-            self.status = format!("AUDITION (SOLO) · {length} steps · {AUDITION_STOP_HINT}");
+            self.status = format!("AUDITION (SOLO) · {length} steps");
             let mut out = self.release_held();
             out.changed = true;
             out.audition = Some(AuditionCommand::Stop);
@@ -742,7 +732,7 @@ impl App {
             });
             self.refresh_audio()?;
             self.status = format!(
-                "AUDITION (LIVE) · {length} steps · joins at {} · {AUDITION_STOP_HINT}",
+                "AUDITION (LIVE) · {length} steps · joins at {}",
                 self.transport_step_position_label(anchor)
             );
             Ok(Outcome {
@@ -819,7 +809,7 @@ impl App {
             return Ok(Outcome::default());
         }
         let voices = crate::editing::step_voices_sorted(self.doc.project(), &events);
-        let Some(voice) = voices.get(self.note_voice).or_else(|| voices.first()) else {
+        let Some(voice) = voices.get(self.note_voice()).or_else(|| voices.first()) else {
             return Ok(Outcome::default());
         };
         let (midi, velocity) = (voice.midi, voice.properties.velocity.as_f32());
@@ -862,11 +852,7 @@ mod tests {
             "live audition must report song bar 018.1.1 (not raw transport bar 002.1.1), got: {}",
             app.status
         );
-        assert!(
-            app.status.contains(AUDITION_STOP_HINT),
-            "audition banner must advertise {AUDITION_STOP_HINT}, got: {}",
-            app.status
-        );
+        assert!(app.status.contains("AUDITION (LIVE)"));
     }
 
     #[test]
@@ -875,13 +861,13 @@ mod tests {
         let rack_id = app.project().racks[0].id;
         app.open_rack(RackRef::Rack(rack_id)).unwrap();
 
-        // 1. Pressing A starts preview audition with AUDITION_STOP_HINT and chrome badge.
+        // 1. Pressing A starts preview audition with the chrome badge.
         let out = app.press_keys(["A"]).unwrap().pop().unwrap();
         assert!(out.audition.as_ref().is_some_and(|c| c.is_rack_note()));
         assert!(app.has_preview_audition());
         assert!(app.is_any_auditioning());
         assert!(app.has_pending_or_active_audition());
-        assert!(app.status.contains(AUDITION_STOP_HINT));
+        assert!(app.status.contains("Audition"));
         let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "");
         assert!(fv.chrome.audition_badge.is_some());
 

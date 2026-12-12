@@ -861,20 +861,15 @@ fn run() -> Result<()> {
     }
     let interactive = !batch_mode && !args.stdio;
     if !batch_mode {
-        app.apply_config(user_config);
+        app.apply_config(user_config)?;
+        app.set_config_persist_on_change(!config_corrupt_on_disk);
     }
     if interactive {
-        app.set_config_persist_on_change(!config_corrupt_on_disk);
         if let Some(opened) = args.project.as_ref().or(args.import.as_ref()) {
-            app.config_mut().record_recent_project(opened);
-            if !config_corrupt_on_disk {
-                if let Err(err) = cadence_formats::config::save_user_config_default(app.config()) {
-                    let msg = format!("Could not save recent project to config: {err:#}");
-                    eprintln!("cadence: warning: {msg}");
-                    if startup_warning.is_none() {
-                        startup_warning = Some(msg);
-                    }
-                }
+            if let Err(err) = app.record_recent_project(opened) {
+                let msg = format!("{err:#}");
+                eprintln!("cadence: warning: {msg}");
+                startup_warning.get_or_insert(msg);
             }
         }
     }
@@ -960,7 +955,7 @@ fn run() -> Result<()> {
         let take = cadence_formats::take::load_take(take_path)?;
         let grooves = app.filter_grooves().compiled_bank();
         let scores = take.compile_with_grooves(args.take_tail_bars, grooves)?;
-        let segment_banks = host::load_take_samples(&scores, app.sample_library_mut())?;
+        let segment_banks = app.prepare_take_samples(&scores)?;
         let schedule: Vec<_> = scores.iter().map(|(at, c)| (*at, c)).collect();
         let (start_step, steps) = take.render_step_span(args.take_tail_bars)?;
         let report = audio::render_schedule_segments_report(

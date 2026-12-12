@@ -30,6 +30,16 @@ pub enum RackChainFocus {
     Out,
 }
 
+impl RackChainFocus {
+    pub(crate) fn belongs_to(self, rack: &cadence_core::mixer::Rack) -> bool {
+        match self {
+            Self::Overview | Self::Out => true,
+            Self::Effect(device) => rack.chain.iter().any(|effect| effect.id == device),
+            Self::Modulator(id) => rack.modulator(id).is_some(),
+        }
+    }
+}
+
 /// Entry in the horizontal Panel module strip (`None` = `"Quick"` / `"Rack"` overview pill).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RackPanelPill {
@@ -153,50 +163,28 @@ pub(crate) fn next_rack_modulator_name(
 }
 
 impl App {
-    /// Active stereo-chain focus for `rack`, falling back cleanly to `Overview` if the
-    /// referenced effect or rack modulator no longer exists.
+    /// Keyboard and command focus resolve the active tile for this Sound Rack.
+    /// Frame projection reads each tile directly so siblings stay independent.
     pub fn rack_chain_focus(&self, rack: RackRef) -> RackChainFocus {
-        let focus = self
-            .view_state
-            .rack_chain_focus
-            .get(&rack)
-            .copied()
-            .unwrap_or_default();
-        let Some(rack_obj) = self.rack_ref(rack) else {
-            return RackChainFocus::Overview;
-        };
-        match focus {
-            RackChainFocus::Overview | RackChainFocus::Out => focus,
-            RackChainFocus::Effect(dev_id) => {
-                if rack_obj.chain.iter().any(|d| d.id == dev_id) {
-                    focus
-                } else {
-                    RackChainFocus::Overview
-                }
-            }
-            RackChainFocus::Modulator(mod_id) => {
-                if rack_obj.modulator(mod_id).is_some() {
-                    focus
-                } else {
-                    RackChainFocus::Overview
-                }
-            }
-        }
+        self.workspace
+            .rack_ui_for_target(rack)
+            .map_or(RackChainFocus::Overview, RackUiState::chain_focus)
     }
 
-    /// Focus a stereo-chain stage (`Overview`, inline `Effect`, inline `Modulator`, or `Out`)
-    /// inside `rack`'s Sound Rack Lens without leaving the Rack deck.
-    pub(crate) fn set_rack_chain_focus(&mut self, rack: RackRef, focus: RackChainFocus) {
-        if focus == RackChainFocus::Overview {
-            self.view_state.rack_chain_focus.remove(&rack);
-        } else {
-            self.view_state.rack_chain_focus.insert(rack, focus);
+    /// Reject commands addressed to a missing stage or a different active Rack.
+    pub(crate) fn set_rack_chain_focus(&mut self, rack: RackRef, focus: RackChainFocus) -> bool {
+        if !self
+            .workspace
+            .select_rack_chain_stage(self.doc.project(), rack, focus)
+        {
+            return false;
         }
-        if self.detail == Detail::Rack(rack) {
+        if self.detail() == Detail::Rack(rack) {
             let len = self.control_descriptors().len();
             self.workspace
                 .set_control_cursor(self.workspace.control_cursor().min(len.saturating_sub(1)));
         }
+        true
     }
 
     /// Active zone index for `rack`, clamped cleanly to `0..rack.zones.len()`.
@@ -218,27 +206,21 @@ impl App {
             return None;
         }
         let focused_rack = self
-            .workspace
-            .layout
+            .layout()
             .focused()
             .and_then(|d| match (d.kind, d.target) {
                 (DeckKind::Rack, Target::Rack(RackRef::Rack(id))) => Some(id),
                 _ => None,
             });
         let rack_id = focused_rack.or_else(|| {
-            self.workspace
-                .layout
-                .visible()
-                .into_iter()
-                .find_map(|spot| {
-                    self.workspace
-                        .layout
-                        .deck(spot)
-                        .and_then(|d| match (d.kind, d.target) {
-                            (DeckKind::Rack, Target::Rack(RackRef::Rack(id))) => Some(id),
-                            _ => None,
-                        })
-                })
+            self.layout().visible().into_iter().find_map(|spot| {
+                self.layout()
+                    .deck(spot)
+                    .and_then(|d| match (d.kind, d.target) {
+                        (DeckKind::Rack, Target::Rack(RackRef::Rack(id))) => Some(id),
+                        _ => None,
+                    })
+            })
         })?;
         let patch = self.voice_patch(rack_id)?;
         let zone = patch.zones.get(self.active_zone_index(patch))?;
@@ -413,7 +395,7 @@ impl App {
         self.workspace.rack_ui_mut().tab = self.workspace.rack_ui().tab.cycle(i32::from(delta));
         self.workspace.set_control_cursor(0);
         self.workspace.rack_ui_mut().patchbay_cable_id = None;
-        if let Detail::Rack(RackRef::Rack(id)) = self.detail {
+        if let Detail::Rack(RackRef::Rack(id)) = self.detail() {
             if let Some(zone) = self.active_rack_zone(id).cloned() {
                 if self.workspace.rack_ui().tab == RackTab::Patchbay {
                     self.clamp_patchbay_state(&zone);
@@ -1560,7 +1542,7 @@ mod tests {
 
         // Panel tab: SelectRackModule selects VCO pill; Radial `ToggleRackPin` toggles Quick pin; `C` opens Add Module picker.
         let slot0 = app.workspace.rack_ui().panel_slot;
-        app.apply_pointer_op(crate::PointerOp::SelectRackModule(slot0 + 1))
+        app.apply_pointer_op(crate::pointer::SoundOp::SelectRackModule(slot0 + 1))
             .unwrap();
         assert_eq!(app.workspace.rack_ui().panel_slot, slot0 + 1);
         let rv_panel = voice_rack_view(&app);
@@ -1594,7 +1576,7 @@ mod tests {
         // Switch to Patchbay with `V -> E`: select column 0 (SOURCES), patch with `d` -> picker -> ValueInput -> Enter.
         app.press_keys(["v", "e"]).unwrap();
         assert_eq!(app.workspace.rack_ui().tab, RackTab::Patchbay);
-        app.apply_pointer_op(crate::PointerOp::SelectPatchbayNode {
+        app.apply_pointer_op(crate::pointer::SoundOp::SelectPatchbayNode {
             col: 0,
             row: 0,
             open: false,
@@ -1678,11 +1660,11 @@ mod tests {
         assert_eq!(app.voice_patch(rack_id).unwrap().zones.len(), 2);
         let z2_id = app.voice_patch(rack_id).unwrap().zones[1].id;
         assert_eq!(voice_rack_view(&app).active_zone_id, z2_id);
-        app.apply_pointer_op(crate::PointerOp::SelectRackZone(0))
+        app.apply_pointer_op(crate::pointer::SoundOp::SelectRackZone(0))
             .unwrap();
         let z1_id = app.voice_patch(rack_id).unwrap().zones[0].id;
         assert_eq!(voice_rack_view(&app).active_zone_id, z1_id);
-        app.apply_pointer_op(crate::PointerOp::SelectRackZone(1))
+        app.apply_pointer_op(crate::pointer::SoundOp::SelectRackZone(1))
             .unwrap();
         assert_eq!(voice_rack_view(&app).active_zone_id, z2_id);
         app.press_keys(["x"]).unwrap();
@@ -1743,7 +1725,7 @@ mod tests {
         assert_eq!(s.loop_end, 400);
         assert!(app
             .assets
-            .samples
+            .samples()
             .contains_key(&module_sample_key(rack_id, zone.id, smp_mod.id)));
         // Auto-wired Sampler -> Out.In
         let out_id = zone.out_module().unwrap().id;
@@ -1911,7 +1893,7 @@ mod tests {
             .expect("Sampler added to target Rack zone");
         assert!(app
             .assets
-            .samples
+            .samples()
             .contains_key(&module_sample_key(rack_id, z0.id, smp_mod.id)));
 
         // 2. Bounce into brand-new Sampler Rack (`BounceTarget::NewSampler`).
@@ -1939,7 +1921,7 @@ mod tests {
             .iter()
             .find(|m| matches!(m.kind, ModuleKind::Sampler(_)))
             .unwrap();
-        assert!(app.assets.samples.contains_key(&module_sample_key(
+        assert!(app.assets.samples().contains_key(&module_sample_key(
             new_rack.id,
             new_z.id,
             new_smp.id
@@ -2202,7 +2184,7 @@ mod tests {
                 "Zones tab must expose ZoneParam::{expected_param:?} as ControlTarget::Param"
             );
         }
-        // Nudge RootMidi via PointerOp::NudgeControlRow and reset via `0`.
+        // Nudge RootMidi via crate::pointer::DragOp::NudgeControlRow and reset via `0`.
         let root_idx = ctrls
             .iter()
             .position(|c| {
@@ -2217,7 +2199,7 @@ mod tests {
             .unwrap();
         app.workspace.set_control_cursor(root_idx);
         let orig_root = app.voice_patch(rack_id).unwrap().zones[0].root_midi;
-        app.apply_pointer_op(crate::PointerOp::NudgeControlRow {
+        app.apply_pointer_op(crate::pointer::DragOp::NudgeControlRow {
             row: root_idx,
             delta: 1,
         })
@@ -2420,7 +2402,7 @@ mod tests {
         assert_eq!(app.workspace.control_cursor(), 1);
 
         // Select a module pill (`SelectRackModule(1)`): pinned controls carry `ControlView.pinned == true`, and `r` renames module!
-        app.apply_pointer_op(crate::PointerOp::SelectRackModule(1))
+        app.apply_pointer_op(crate::pointer::SoundOp::SelectRackModule(1))
             .unwrap();
         let rv_mod = voice_rack_view(&app);
         let focused_mid = rv_mod

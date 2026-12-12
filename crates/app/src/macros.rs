@@ -269,16 +269,20 @@ impl App {
             .any(|m| m.bindings.iter().any(|b| b.target == address))
     }
 
-    /// Clamp `self.view_state.macro_binding_cursor` cleanly to the selected macro's bindings.
+    /// Clamp `self.workspace.view().macro_binding_cursor` cleanly to the selected macro's bindings.
     pub(crate) fn clamp_macro_binding_cursor(&mut self) {
-        self.view_state.macro_cursor = self.view_state.macro_cursor.min(MAX_PROJECT_MACROS - 1);
+        self.workspace.view_mut().macro_cursor = self
+            .workspace
+            .view()
+            .macro_cursor
+            .min(MAX_PROJECT_MACROS - 1);
         let count = self
             .doc
             .project()
-            .macro_control(self.view_state.macro_cursor as u8)
+            .macro_control(self.workspace.view().macro_cursor as u8)
             .map_or(0, |m| m.bindings.len());
-        self.view_state.macro_binding_cursor =
-            self.view_state.macro_binding_cursor.and_then(|idx| {
+        self.workspace.view_mut().macro_binding_cursor =
+            self.workspace.view().macro_binding_cursor.and_then(|idx| {
                 if count == 0 {
                     None
                 } else {
@@ -289,8 +293,8 @@ impl App {
 
     pub(crate) fn activate_macro_focused(&mut self) -> Result<Outcome> {
         self.clamp_macro_binding_cursor();
-        let slot = self.view_state.macro_cursor as u8;
-        if let Some(b_idx) = self.view_state.macro_binding_cursor {
+        let slot = self.workspace.view().macro_cursor as u8;
+        if let Some(b_idx) = self.workspace.view().macro_binding_cursor {
             self.jump_to_macro_binding_target(slot, b_idx)
         } else {
             self.begin_macro_value_input(slot, String::new())
@@ -299,16 +303,17 @@ impl App {
 
     pub(crate) fn invert_macro_focused(&mut self) -> Option<Result<Outcome>> {
         self.clamp_macro_binding_cursor();
-        let slot = self.view_state.macro_cursor as u8;
-        self.view_state
+        let slot = self.workspace.view().macro_cursor as u8;
+        self.workspace
+            .view()
             .macro_binding_cursor
             .map(|b_idx| self.invert_macro_binding(slot, b_idx))
     }
 
     pub(crate) fn delete_or_clear_macro_focused(&mut self) -> Result<Outcome> {
         self.clamp_macro_binding_cursor();
-        let slot = self.view_state.macro_cursor as u8;
-        if let Some(b_idx) = self.view_state.macro_binding_cursor {
+        let slot = self.workspace.view().macro_cursor as u8;
+        if let Some(b_idx) = self.workspace.view().macro_binding_cursor {
             let res = self.apply_unbind_macro(slot, Some(b_idx));
             self.clamp_macro_binding_cursor();
             return res;
@@ -372,8 +377,8 @@ impl App {
     /// Reset the focused Macro dial (`0%`) or binding range (`0% → 100%`) (`0` / `Alt+Left-Click`).
     pub(crate) fn reset_macro_focused(&mut self) -> Result<Outcome> {
         self.clamp_macro_binding_cursor();
-        let slot = self.view_state.macro_cursor as u8;
-        match self.view_state.macro_binding_cursor {
+        let slot = self.workspace.view().macro_cursor as u8;
+        match self.workspace.view().macro_binding_cursor {
             None => {
                 let name = format!("M{}", usize::from(slot) + 1);
                 if let Some(released) =
@@ -414,7 +419,7 @@ impl App {
 
     pub(crate) fn macro_slot_status(&self, index: u8) -> String {
         if let Some(mac) = self.doc.project().macro_control(index) {
-            if let Some(b_idx) = self.view_state.macro_binding_cursor {
+            if let Some(b_idx) = self.workspace.view().macro_binding_cursor {
                 if let Some(b) = mac.bindings.get(b_idx) {
                     let (_, tname) = self.format_macro_target(b.target);
                     return format!(

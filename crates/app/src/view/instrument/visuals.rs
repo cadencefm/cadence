@@ -493,7 +493,7 @@ impl App {
         live_waveform: Vec<f32>,
     ) -> ModuleVisualView {
         let key = module_sample_key(ctx.rack_id, ctx.zone.id, base_mod.id);
-        if let Some(sample) = self.assets.samples.get(&key) {
+        if let Some(sample) = self.assets.samples().get(&key) {
             let frames = sample.frames.max(1);
             let start = s.sample_start.min(frames.saturating_sub(1));
             let end = if s.sample_end == 0 {

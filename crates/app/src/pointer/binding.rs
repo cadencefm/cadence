@@ -12,7 +12,7 @@ pub enum BindingSource {
 
 /// A projected control exposes only the connections supported by its owner.
 /// Rebuild this description at drop time in case the document has changed.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BindingTarget {
     address: ParamRef,
     rack: Option<RackRef>,
@@ -106,7 +106,7 @@ impl App {
                     "Macro index out of range"
                 );
                 let outcome = self.apply_bind_macro(index, address, 0.0, 1.0)?;
-                self.view_state.macro_cursor = usize::from(index);
+                self.workspace.view_mut().macro_cursor = usize::from(index);
                 Ok(outcome)
             }
             BindingSource::Values(node) => {

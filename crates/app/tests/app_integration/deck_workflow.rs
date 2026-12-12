@@ -1,6 +1,6 @@
 use super::common::{demo_app, empty_app};
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use cadence_app::pointer::{HoveredContext, HoveredEntity, PointerOp};
+use cadence_app::pointer::{HoveredContext, HoveredEntity};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{
     Action, App, ControlTarget, Detail, EditScope, Focus, PlacedSound, RackTab, Workspace,
@@ -88,8 +88,8 @@ fn home_stops_globally_and_preserves_entry_cursor_and_score() {
         let mut a = app();
         let before = a.project().clone();
         let revision = a.revision();
+        a.set_arrange_cursor(None, 64);
         a.set_cursor(3);
-        a.arrange_ui_mut().step = 64;
         a.observe_transport(51, 51 + 1, true, false);
         a.press_keys([cadence_app::KeyStep::text("`title unfinished")])
             .unwrap();
@@ -124,13 +124,13 @@ fn end_and_start_navigation_follow_focus_without_seeking_transport() {
     a.observe_transport(33, 33 + 1, true, false);
     let before = a.project().clone();
     let revision = a.revision();
-    a.apply_pointer_op(PointerOp::SelectPatternStep { step: 4 })
+    a.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 4 })
         .unwrap();
     assert_eq!(a.cursor(), 4);
-    a.apply_pointer_op(PointerOp::SelectPatternStep { step: 0 })
+    a.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap();
     assert_eq!(a.cursor(), 0);
-    a.apply_pointer_op(PointerOp::SelectPatternStep { step: 4 })
+    a.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 4 })
         .unwrap();
     assert_eq!(a.cursor(), 4);
     a.press_keys(["1"]).unwrap();
@@ -145,33 +145,36 @@ fn end_and_start_navigation_follow_focus_without_seeking_transport() {
     ])
     .unwrap();
     let last_node_idx = a.project().nodes.len() - 1;
-    a.apply_pointer_op(PointerOp::SelectBankMaterial {
+    a.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
         index: last_node_idx,
         open: false,
     })
     .unwrap();
     assert_eq!(a.selected_node(), a.project().nodes.last().map(|n| n.id));
-    a.apply_pointer_op(PointerOp::SelectBankMaterial {
+    a.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
         index: 0,
         open: false,
     })
     .unwrap();
     assert_eq!(a.selected_node(), a.project().nodes.first().map(|n| n.id));
     a.press_keys(["4"]).unwrap();
-    a.apply_pointer_op(PointerOp::SelectMixerRack(RackRef::Master))
-        .unwrap();
+    a.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        RackRef::Master,
+    ))
+    .unwrap();
     assert_eq!(a.selected_rack(), RackRef::Master);
     let first_rack = a.all_racks()[0];
-    a.apply_pointer_op(PointerOp::SelectMixerRack(first_rack))
+    a.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(first_rack))
         .unwrap();
     assert_eq!(a.selected_rack(), first_rack);
     let one = rack(&a, "One");
     a.open_rack(RackRef::Rack(one)).unwrap();
     let last_ctrl = a.control_descriptors().len() - 1;
-    a.apply_pointer_op(PointerOp::SelectControlRow(last_ctrl))
+    a.apply_pointer_op(cadence_app::pointer::ControlOp::SelectControlRow(last_ctrl))
         .unwrap();
     assert_eq!(a.control_cursor(), last_ctrl);
-    a.apply_pointer_op(PointerOp::SelectControlRow(0)).unwrap();
+    a.apply_pointer_op(cadence_app::pointer::ControlOp::SelectControlRow(0))
+        .unwrap();
     assert_eq!(a.control_cursor(), 0);
     assert_eq!(a.transport_step(), 33);
     assert!(a.playing());
@@ -199,7 +202,7 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
         (Workspace::Pattern, Focus::Canvas)
     );
     assert_eq!(a.detail(), target, "the pinned deck keeps its sound");
-    a.apply_pointer_op(PointerOp::SelectPatternStep { step: 1 })
+    a.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 1 })
         .unwrap();
     assert_eq!(a.cursor(), 1);
     // Tab visits every deck on screen and comes back.
@@ -275,7 +278,7 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
     assert_eq!(a.selected_voice_rack_id(), Some(two));
     assert_eq!(a.detail(), Detail::Rack(RackRef::Rack(one)));
     assert_eq!(a.scope_rack(), Some(one));
-    assert!(a.chain().contains("Two motif"));
+    assert!(a.trail().last().unwrap().contains("Two motif"));
     assert!(a
         .control_descriptors()
         .iter()
@@ -317,7 +320,7 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
     );
     a.release_held();
     a.press_keys(["Ctrl+Shift+J"]).unwrap();
-    assert!(a.chain().contains("One"));
+    assert!(a.trail().last().unwrap().contains("One"));
 }
 
 #[test]
@@ -333,8 +336,8 @@ fn nested_back_restores_complete_canvas_and_control_context() {
         },
     })
     .unwrap();
+    a.set_arrange_cursor(None, 48);
     a.set_cursor(3);
-    a.arrange_ui_mut().step = 48;
     a.set_source_cursor(1);
     a.set_query("motif");
     a.press_keys(["z", "z"]).unwrap();
@@ -362,8 +365,9 @@ fn nested_back_restores_complete_canvas_and_control_context() {
     );
     a.press_keys([cadence_app::KeyStep::text("zzzz")]).unwrap();
     assert!(!a.deck_zoomed());
-    a.rack_ui_mut().tab = RackTab::Panel;
-    a.apply_pointer_op(PointerOp::SelectRackModule(1)).unwrap(); // focus VCO 1 module pill
+    a.set_rack_tab(RackTab::Panel);
+    a.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackModule(1))
+        .unwrap(); // focus VCO 1 module pill
     a.apply(Action::PinDeck { pinned: true }).unwrap();
     a.press_keys(["z", "z"]).unwrap();
     assert!(a.deck_zoomed());
@@ -493,7 +497,7 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
             a.press_keys([cadence_app::KeyStep::text("/Two")]).unwrap();
         } else {
             a.press_keys(["Tab"]).unwrap();
-            a.apply_pointer_op(PointerOp::SelectBankMaterial {
+            a.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
                 index: 1,
                 open: false,
             })
@@ -531,7 +535,7 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
     })
     .unwrap();
     a.press_keys(["Tab"]).unwrap();
-    a.apply_pointer_op(PointerOp::SelectBankMaterial {
+    a.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
         index: 0,
         open: false,
     })
@@ -604,17 +608,17 @@ fn derived_source_navigation_uses_hl_chips_braces_bars_and_wb_evaluated_events()
         param: None,
         radial_target: None,
     }));
-    a.apply_pointer_op(PointerOp::OpenSourceNode { node_id: harmony })
+    a.apply_pointer_op(cadence_app::pointer::MaterialOp::OpenSourceNode { node_id: harmony })
         .unwrap();
     a.set_hovered_context(None);
     assert_eq!(a.selected_node(), Some(harmony));
     a.press_keys(["Esc"]).unwrap();
     assert_eq!(a.selected_node(), Some(moving));
     // Direct step selection via pointer updates cursor without mutating project revision.
-    a.apply_pointer_op(PointerOp::SelectPatternStep { step: 16 })
+    a.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 16 })
         .unwrap();
     assert_eq!(a.cursor(), 16);
-    a.apply_pointer_op(PointerOp::SelectPatternStep { step: 0 })
+    a.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap();
     assert_eq!(a.cursor(), 0);
     assert_eq!(a.revision(), revision);
@@ -681,8 +685,10 @@ fn a_placement_lens_replaces_forks_reshapes_and_deletes_only_that_placement() {
         .collect();
 
     // Open the placement replace picker from Score's inline contextual bar op.
-    a.apply_pointer_op(PointerOp::OpenPlacementReplacePicker { placement_id: id })
-        .unwrap();
+    a.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenPlacementReplacePicker {
+        placement_id: id,
+    })
+    .unwrap();
     assert_eq!(a.mode_name(), "PICK");
     let view = a.picker_view().unwrap();
     assert!(
@@ -736,13 +742,13 @@ fn a_placement_lens_replaces_forks_reshapes_and_deletes_only_that_placement() {
         (p.start_step, p.length_steps)
     };
     // Reshape Placement Start and Length directly via pointer drag ops (-16 steps), then delete & undo.
-    a.apply_pointer_op(PointerOp::MoveArrangePlacement {
+    a.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
         placement_id: id,
         lane_id: bass_lane,
         new_start_step: (start - 16) as u32,
     })
     .unwrap();
-    a.apply_pointer_op(PointerOp::ResizeArrangePlacement {
+    a.apply_pointer_op(cadence_app::pointer::DragOp::ResizeArrangePlacement {
         lane_id: bass_lane,
         placement_id: id,
         new_length_steps: length - 16,
@@ -781,7 +787,8 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
     assert_eq!(a.rack_ui().tab, RackTab::Panel);
 
     // Select Sub module pill (slot 3) directly on Rack Panel.
-    a.apply_pointer_op(PointerOp::SelectRackModule(3)).unwrap();
+    a.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackModule(3))
+        .unwrap();
     let sub_level_idx = a
         .control_descriptors()
         .iter()
@@ -816,32 +823,32 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
             .unwrap()
     };
     assert_eq!(a.mode_name(), "STUDIO");
-    a.apply_pointer_op(PointerOp::NudgeControlRow {
+    a.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
         row: sub_level_idx,
         delta: 1,
     })
     .unwrap();
     assert!((read_sub(&a) - 0.01).abs() < 1e-5, "got {}", read_sub(&a));
-    a.apply_pointer_op(PointerOp::NudgeControlRow {
+    a.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
         row: sub_level_idx,
         delta: 1,
     })
     .unwrap();
     assert!((read_sub(&a) - 0.02).abs() < 1e-5, "got {}", read_sub(&a));
-    a.apply_pointer_op(PointerOp::NudgeControlRow {
+    a.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
         row: sub_level_idx,
         delta: -1,
     })
     .unwrap();
     assert!(a.deck_focused());
     assert!((read_sub(&a) - 0.01).abs() < 1e-5, "got {}", read_sub(&a));
-    a.apply_pointer_op(PointerOp::NudgeControlRow {
+    a.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
         row: sub_level_idx,
         delta: 5,
     })
     .unwrap();
     assert!((read_sub(&a) - 0.06).abs() < 1e-5, "got {}", read_sub(&a));
-    a.apply_pointer_op(PointerOp::NudgeControlRow {
+    a.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
         row: sub_level_idx,
         delta: -5,
     })
@@ -849,7 +856,8 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
     assert!((read_sub(&a) - 0.01).abs() < 1e-5, "got {}", read_sub(&a));
 
     // Select VCO A (pill 1) and verify cents snapping from -1.5 ct via modeless nudges.
-    a.apply_pointer_op(PointerOp::SelectRackModule(1)).unwrap();
+    a.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackModule(1))
+        .unwrap();
     let fine_idx = a
         .control_descriptors()
         .iter()
@@ -881,25 +889,25 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
             .read_param_native(fine_param)
             .unwrap()
     };
-    a.apply_pointer_op(PointerOp::NudgeControlRow {
+    a.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
         row: fine_idx,
         delta: 1,
     })
     .unwrap();
     assert!((read_fine(&a) - (-1.0)).abs() < 1e-5);
-    a.apply_pointer_op(PointerOp::NudgeControlRow {
+    a.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
         row: fine_idx,
         delta: 1,
     })
     .unwrap();
     assert!((read_fine(&a) - 0.0).abs() < 1e-5);
-    a.apply_pointer_op(PointerOp::NudgeControlRow {
+    a.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
         row: fine_idx,
         delta: 1,
     })
     .unwrap();
     assert!((read_fine(&a) - 1.0).abs() < 1e-5);
-    a.apply_pointer_op(PointerOp::NudgeControlRow {
+    a.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
         row: fine_idx,
         delta: 10,
     })
@@ -938,7 +946,7 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     })
     .unwrap();
     a.press_keys(["g", "w"]).unwrap();
-    a.view_state_mut().bank_material_active = false;
+    a.select_bank_slot(0, 0);
     a.press_keys(["Enter"]).unwrap();
     assert!(
         a.overriding(),
@@ -972,8 +980,8 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
         .unwrap()
         .id;
     // Place cursor at bar 9 (inside Motion bars 5..16, steps 64..256).
-    b.arrange_ui_mut().step = 8 * 16;
-    b.set_selected_node(Some(harmony_id));
+    b.set_arrange_cursor(None, 8 * 16);
+    b.apply(Action::SelectNode { node: harmony_id }).unwrap();
     b.set_from_here(true);
     assert!(b.from_here());
     b.apply(Action::Edit {
@@ -1000,7 +1008,7 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     c.apply(Action::SetTakeArmed { armed: true }).unwrap();
     c.apply(Action::Play { playing: true }).unwrap();
     c.advance(16);
-    c.apply_pointer_op(PointerOp::LaunchBankSlot {
+    c.apply_pointer_op(cadence_app::pointer::PerformanceOp::LaunchBankSlot {
         lane_idx: 0,
         slot_idx: 1,
     })
@@ -1008,17 +1016,17 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     c.advance(48);
     c.press_keys(["g", "e", "3"]).unwrap();
     assert!(c.take_focused());
-    c.apply_pointer_op(PointerOp::SelectTakeBar {
+    c.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 1,
         extend_mark: false,
     })
     .unwrap();
-    c.apply_pointer_op(PointerOp::SelectTakeBar {
+    c.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 1,
         extend_mark: true,
     })
     .unwrap();
-    c.apply_pointer_op(PointerOp::SelectTakeBar {
+    c.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 2,
         extend_mark: true,
     })
@@ -1068,7 +1076,7 @@ fn rack_tab_hints_and_replace_node_picker_filtering() {
     })
     .unwrap();
     let pl_id = app.project().lanes[0].placements[0].id;
-    app.apply_pointer_op(PointerOp::OpenPlacementReplacePicker {
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenPlacementReplacePicker {
         placement_id: pl_id,
     })
     .unwrap();
@@ -1169,7 +1177,7 @@ fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override
     assert_eq!(lg0.launches.len(), 9);
     assert_eq!(lg0.launches[0].slot_num, 1);
 
-    app.view_state_mut().bank_launch_idx = 14;
+    app.select_bank_slot(0, 14);
     let lg14 = bank_lane0(&app);
     assert_eq!(lg14.total_launches, 22);
     assert_eq!(lg14.launches.len(), 9);
@@ -1180,7 +1188,7 @@ fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override
         lg14.launch_window_start
     );
 
-    app.view_state_mut().bank_launch_idx = 21;
+    app.select_bank_slot(0, 21);
     let lg21 = bank_lane0(&app);
     assert_eq!(lg21.launch_window_start, 13);
     assert_eq!(lg21.launches.len(), 9);
@@ -1229,7 +1237,7 @@ fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override
     })
     .unwrap();
     app.press_keys(["g", "w"]).unwrap();
-    app.view_state_mut().bank_lane_idx = 0; // Keep lane 1 unselected.
+    app.select_bank_slot(0, 0); // Keep lane 1 unselected.
     let fv_bank = app.frame_view(&snap, "ok");
     let bank = fv_bank
         .decks

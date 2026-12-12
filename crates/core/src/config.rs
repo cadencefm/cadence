@@ -8,7 +8,7 @@ use crate::runtime::{
     MIN_AUDIO_BUFFER_FRAMES, MIN_AUDIO_LATENCY_TRIM_MS, MIN_AUDIO_SAMPLE_RATE,
 };
 use anyhow::{ensure, Result};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub const DEFAULT_WINDOW_WIDTH: u32 = 1440;
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 900;
@@ -204,10 +204,6 @@ impl UserConfig {
         self.recent_projects.truncate(12);
     }
 
-    pub fn record_recent_project(&mut self, path: &Path) {
-        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        self.record_recent_project_canonical(canonical);
-    }
     /// Build an [`AudioStreamRequest`] from the persisted audio device preferences.
     pub fn audio_stream_request(&self) -> AudioStreamRequest {
         AudioStreamRequest {
@@ -296,40 +292,6 @@ impl UserConfig {
             );
         }
         Ok(())
-    }
-
-    /// Resolve the standard config path, honoring `CADENCE_CONFIG_PATH` for tests and custom setups.
-    pub fn default_path() -> PathBuf {
-        if let Ok(override_path) = std::env::var("CADENCE_CONFIG_PATH") {
-            if !override_path.trim().is_empty() {
-                return PathBuf::from(override_path);
-            }
-        }
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-            if !xdg.trim().is_empty() {
-                return PathBuf::from(xdg).join("cadence/config.json");
-            }
-        }
-        if let Some(home) = crate::store::home_dir() {
-            #[cfg(target_os = "macos")]
-            {
-                return home.join("Library/Application Support/cadence/config.json");
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                return home.join(".config/cadence/config.json");
-            }
-        }
-        PathBuf::from("cadence.config.json")
-    }
-
-    /// Parent directory of [`Self::default_path()`] (e.g. `~/.config/cadence` or
-    /// `~/Library/Application Support/cadence`), used for user `presets/` discovery.
-    pub fn default_config_dir() -> Option<PathBuf> {
-        let path = Self::default_path();
-        path.parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(Path::to_path_buf)
     }
 }
 

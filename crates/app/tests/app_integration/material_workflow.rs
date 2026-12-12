@@ -3,7 +3,7 @@ use crate::common::empty_app;
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_app::{
     workflow::SoundChoice, Action, App, ChainSite, ControlTarget, DeckKind, Detail, EditScope,
-    Focus, InspectionReport, PlacedSound, PointerOp, RackTab, Workspace,
+    Focus, InspectionReport, PlacedSound, RackTab, Workspace,
 };
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::{
@@ -235,7 +235,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
     assert_eq!(app.placement(placement).unwrap().1.exceptions[0].step, 0);
     let local = app.current_value(0).unwrap();
     assert_ne!(local, before);
-    app.apply_pointer_op(PointerOp::SetPatternNoteVelocity {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::SetPatternNoteVelocity {
         step: 0,
         voice: 0,
         velocity: 0.85,
@@ -320,7 +320,7 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
     .unwrap();
     let derived = app.selected_node().unwrap();
     // Clicking a source chip directly in the derived Pattern deck opens it; Backspace/Esc returns along trail.
-    app.apply_pointer_op(PointerOp::OpenSourceNode { node_id: degrees })
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::OpenSourceNode { node_id: degrees })
         .unwrap();
     assert_eq!(app.selected_node(), Some(degrees));
     app.press_keys(["Esc"]).unwrap();
@@ -788,7 +788,7 @@ fn local_edit_scope_never_compounds_lane_voice_pitch_or_velocity() {
         panic!()
     };
     let before = before_events[0].clone();
-    app.apply_pointer_op(PointerOp::SetPatternNoteVelocity {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::SetPatternNoteVelocity {
         step: 0,
         voice: 0,
         velocity: before.velocity.as_f32() + 0.1,
@@ -854,7 +854,7 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
         }),
     })
     .unwrap();
-    app.apply_pointer_op(PointerOp::NudgeLaneTranspose {
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::NudgeLaneTranspose {
         lane_id: lane,
         delta: 1,
     })
@@ -937,7 +937,7 @@ fn literal_editor_keeps_conditional_notes_and_its_stored_length() {
     assert_eq!(app.current_length(), 5);
     assert_eq!(app.current_value(0).unwrap(), NodeValue::Notes(vec![step]));
     assert!(note(&app, id, 0).is_none());
-    app.apply_pointer_op(PointerOp::SelectPatternStep { step: 4 })
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 4 })
         .unwrap();
     assert_eq!(app.cursor(), 4);
 }
@@ -965,7 +965,7 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
     .unwrap();
     let midi_from = app.project().midi_of(source.pitch);
     let midi_to = app.project().midi_of(source.pitch.shifted_degrees(1));
-    app.apply_pointer_op(PointerOp::MovePatternNote {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: midi_from,

@@ -74,7 +74,7 @@ pub fn populate_display_list_animated(
     dl.set_font_family(frame.chrome.font_family);
     let rects = compute_layout(frame, viewport);
 
-    draw_header(dl, rects.header, &frame.chrome, frame.active_preset, theme);
+    draw_header(dl, rects.header, &frame.chrome, theme);
 
     let mode = if frame.overlay.is_some() {
         UiModeKind::Overlay
@@ -103,8 +103,8 @@ pub fn populate_display_list_animated(
                 v,
                 slot.id,
                 slot.show_form,
-                frame.deck_zoom.arrange_v,
-                frame.deck_zoom.arrange_lane_scroll,
+                v.vertical_zoom,
+                v.lane_scroll,
                 mode,
                 theme,
             ),
@@ -119,15 +119,9 @@ pub fn populate_display_list_animated(
                 theme,
             ),
             DeckView::Orbit(v) => orbit::draw_orbit(dl, *rect, v, mode, theme),
-            DeckView::Sample(v) => sample::draw_sample_with_zoom(
-                dl,
-                *rect,
-                v,
-                frame.deck_zoom.sample_v,
-                slot.focused,
-                mode,
-                theme,
-            ),
+            DeckView::Sample(v) => {
+                sample::draw_sample_with_zoom(dl, *rect, v, v.v_zoom, slot.focused, mode, theme)
+            }
             DeckView::Bank(v) => bank::draw_bank(dl, *rect, v, slot.focused, mode, theme),
             DeckView::Mixer(v) => mixer::draw_mixer_with_scroll(
                 dl,
@@ -149,30 +143,10 @@ pub fn populate_display_list_animated(
                 mode,
                 theme,
             ),
-            DeckView::Graph(v) => graph::draw_graph_with_zoom_and_scroll(
-                dl,
-                *rect,
-                v,
-                frame.deck_zoom.graph_h,
-                frame.deck_zoom.graph_v,
-                frame.deck_zoom.graph_col_scroll,
-                frame.deck_zoom.graph_row_scroll,
-                slot.focused,
-                mode,
-                theme,
-            ),
-            DeckView::Composition(v) => composition::draw_composition_with_zoom_and_scroll(
-                dl,
-                *rect,
-                v,
-                frame.deck_zoom.graph_h,
-                frame.deck_zoom.graph_v,
-                frame.deck_zoom.graph_col_scroll,
-                frame.deck_zoom.graph_row_scroll,
-                slot.focused,
-                mode,
-                theme,
-            ),
+            DeckView::Graph(v) => graph::draw_graph(dl, *rect, v, slot.focused, mode, theme),
+            DeckView::Composition(v) => {
+                composition::draw_composition(dl, *rect, v, slot.focused, mode, theme)
+            }
             DeckView::Midi(v) => midi::draw_midi_with_scroll(
                 dl,
                 *rect,
@@ -206,7 +180,7 @@ pub fn populate_display_list_animated(
                 theme,
             ),
             DeckView::Effect(v) => effect::draw_effect(dl, *rect, v, slot.focused, mode, theme),
-            DeckView::Output(v) => output::draw_output(dl, *rect, v, theme),
+            DeckView::Output(v) => output::draw_output(dl, *rect, v, slot.focused, mode, theme),
         }
         draw_tile_header_controls(
             dl,
@@ -523,7 +497,11 @@ mod tests {
         assert!(!has_text(&dl_default, "V 180%"));
 
         // Vertical zoom scales lane row height cleanly and displays `V 180%`.
-        frame.deck_zoom.arrange_v = 1.8;
+        for slot in &mut frame.decks {
+            if let DeckView::Arrange(view) = &mut slot.view {
+                view.vertical_zoom = 1.8;
+            }
+        }
         let dl_zoomed = build_dl(&frame);
         let zoomed_header = dl_zoomed
             .hits()
@@ -837,7 +815,7 @@ mod tests {
             .position(|m| m.module_id == Some(3))
             .expect("Env slot");
 
-        app.rack_ui_mut().panel_slot = filter_slot;
+        app.set_rack_panel_slot(filter_slot);
         let dl_filter = build_dl(&app.frame_view(&snap, STATUS));
         for tab in [RackTab::Panel, RackTab::Patchbay, RackTab::Zones] {
             assert_target_topmost(&dl_filter, HitTarget::Rack(RackHit::Tab(tab)));
@@ -853,7 +831,7 @@ mod tests {
         assert!(matches!(filter_handle.shape, HitShape::Circle { .. }));
         assert_target_topmost(&dl_filter, filter_handle.target);
 
-        app.rack_ui_mut().panel_slot = env_slot;
+        app.set_rack_panel_slot(env_slot);
         let dl_env = build_dl(&app.frame_view(&snap, STATUS));
         let env_pt = *dl_env
             .hits()
@@ -1087,7 +1065,7 @@ mod tests {
         app.set_zoomed(true);
 
         let snap = AudioSnapshot::default();
-        let mut frame = app.frame_view(&snap, STATUS);
+        let frame = app.frame_view(&snap, STATUS);
         let dl_default = build_dl(&frame);
 
         assert!(dl_default
@@ -1107,8 +1085,12 @@ mod tests {
         }
         assert!(!has_text(&dl_default, "V 2.5×"));
 
-        frame.deck_zoom.sample_v = 2.5;
-        let dl_zoomed = build_dl(&frame);
+        app.apply_pointer_op(cadence_app::pointer::ViewportOp::ZoomDeckVertical {
+            deck: DeckKind::Sample,
+            factor: 2.5,
+        })
+        .unwrap();
+        let dl_zoomed = build_dl(&app.frame_view(&snap, STATUS));
         assert!(has_text(&dl_zoomed, "V 2.5×"));
     }
 
@@ -1193,7 +1175,7 @@ mod tests {
 
         // Orbit Lens (opened by activating a Section)
         let inst0 = app.project().instances[0].id;
-        app.apply_pointer_op(cadence_app::PointerOp::OpenOrbitLens {
+        app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenOrbitLens {
             instance_id: Some(inst0),
         })
         .unwrap();
@@ -1215,7 +1197,7 @@ mod tests {
         // Signal Graph
         app.open_deck(DeckKind::Graph).unwrap();
         app.set_graph_mode(GraphMode::Signal);
-        let mut frame = app.frame_view(&snap, STATUS);
+        let frame = app.frame_view(&snap, STATUS);
         let dl_sig = build_dl(&frame);
         assert!(dl_sig
             .hits()
@@ -1237,8 +1219,9 @@ mod tests {
         assert!(matches!(sig_cable.shape, HitShape::CubicBezier { .. }));
         assert!(!has_text(&dl_sig, "H 160%"));
 
-        frame.deck_zoom.graph_h = 1.6;
-        frame.deck_zoom.graph_v = 1.5;
+        app.zoom_deck_horizontal(DeckKind::Graph, 1.6);
+        app.zoom_deck_vertical(DeckKind::Graph, 1.5);
+        let frame = app.frame_view(&snap, STATUS);
         let dl_sig_zoomed = build_dl(&frame);
         let zoomed_node = dl_sig_zoomed
             .hits()
@@ -1256,7 +1239,7 @@ mod tests {
 
         // Composition Graph
         app.set_graph_mode(GraphMode::Composition);
-        let mut comp_frame = app.frame_view(&snap, STATUS);
+        let comp_frame = app.frame_view(&snap, STATUS);
         let dl_comp = build_dl(&comp_frame);
         assert!(dl_comp
             .hits()
@@ -1270,8 +1253,9 @@ mod tests {
             .expect("CompNode hit");
         assert_target_topmost(&dl_comp, comp_node.target);
 
-        comp_frame.deck_zoom.graph_h = 1.5;
-        comp_frame.deck_zoom.graph_v = 1.4;
+        app.zoom_deck_horizontal(DeckKind::Graph, 1.5);
+        app.zoom_deck_vertical(DeckKind::Graph, 1.4);
+        let comp_frame = app.frame_view(&snap, STATUS);
         let dl_comp_zoomed = build_dl(&comp_frame);
         assert!(has_text(&dl_comp_zoomed, "H 150%"));
         assert!(has_text(&dl_comp_zoomed, "V 140%"));

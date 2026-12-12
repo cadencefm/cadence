@@ -961,7 +961,7 @@ fn an_edit_from_jam_or_palette_keeps_the_view_following_the_performance() {
 
     keys(&mut app, ["Esc"]);
     assert!(!app.is_jam());
-    app.apply_pointer_op(cadence_app::PointerOp::ScrollDeck {
+    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
         deck: cadence_app::DeckKind::Arrange,
         delta_x: 16.0,
         delta_y: 0.0,
@@ -994,7 +994,10 @@ fn layered_audition_leaves_other_instruments_untouched_and_never_records_or_keep
     })
     .unwrap();
     let aud_node = app.selected_node().unwrap();
-    app.set_selected_rack(cadence_core::mixer::RackRef::Rack(1)); // Lead (Saw rack 1)
+    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        cadence_core::mixer::RackRef::Rack(1),
+    ))
+    .unwrap(); // Lead (Saw rack 1)
 
     let baseline = app.audio_compiled().clone();
     let bass_idx = app.audio_compiled().rack_index(2).unwrap();

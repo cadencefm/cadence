@@ -83,7 +83,7 @@ impl HostIo for TestOsHostIo {
         Ok(())
     }
     fn config_path(&self) -> PathBuf {
-        UserConfig::default_path()
+        cadence_formats::config::default_path()
     }
     fn save_user_config(&self, config: &UserConfig) -> Result<PathBuf> {
         cadence_formats::config::save_user_config_default(config)

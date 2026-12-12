@@ -18,7 +18,10 @@ use crate::widgets::radial_halo::{
     draw_marking_ray_overlay, marking_ray_deadzone, radial_sector_for_ray,
 };
 use cadence_app::layout::{DeckKind, DropZone, SplitAxis, SplitId, TileId};
-use cadence_app::pointer::{BindingSource, PatternNoteSource, PointerOp};
+use cadence_app::pointer::{
+    BindingSource, ControlOp, DragOp, GraphOp, MaterialOp, MixerOp, OverlayOp, PatternNoteSource,
+    PerformanceOp, PointerOp, SampleOp, ScoreOp, SoundOp, ViewportOp, WorkspaceOp,
+};
 use cadence_app::view::{
     ArrangeDeckView, ControlView, DeckView, EffectDeckView, EffectVisualView, FrameView,
     MacrosDeckView, MixerDeckView, MixerSlot, ModuleVisualView, OverlayView, PatternContentView,
@@ -1429,7 +1432,7 @@ impl PointerController {
                                 if hover_changed || rad.selected != Some(index) {
                                     apply_op(
                                         app,
-                                        PointerOp::HoverRadialPetal { index },
+                                        OverlayOp::HoverRadialPetal { index },
                                         &mut outcome,
                                         &mut redraw,
                                     );
@@ -1440,7 +1443,7 @@ impl PointerController {
                             )) if rad.selected.is_some() => {
                                 apply_op(
                                     app,
-                                    PointerOp::ClearRadialHover,
+                                    OverlayOp::ClearRadialHover,
                                     &mut outcome,
                                     &mut redraw,
                                 );
@@ -1619,7 +1622,7 @@ impl PointerController {
             if sx.abs() >= 1.0 || sy.abs() >= 1.0 {
                 apply_op(
                     app,
-                    PointerOp::ScrollDeck {
+                    ViewportOp::ScrollDeck {
                         deck,
                         delta_x: sx,
                         delta_y: sy,
@@ -1662,7 +1665,7 @@ impl PointerController {
                 if on_editable_pattern_notes {
                     apply_op(
                         app,
-                        PointerOp::TogglePhraseBloom { tile },
+                        MaterialOp::TogglePhraseBloom { tile },
                         &mut outcome,
                         &mut redraw,
                     );
@@ -1798,7 +1801,7 @@ pub fn dispatch_pointer_gesture_on_frame(
 
 // ── Internal Routing & Resolution Helpers ─────────────────────────────────────
 
-fn apply_op(app: &mut App, op: PointerOp, outcome: &mut Outcome, redraw: &mut bool) {
+fn apply_op(app: &mut App, op: impl Into<PointerOp>, outcome: &mut Outcome, redraw: &mut bool) {
     if let Ok(out) = app.apply_pointer_op(op) {
         outcome.merge(out);
     }

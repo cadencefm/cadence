@@ -27,8 +27,6 @@ impl App {
             paths,
             target_dir,
         )?;
-        self.record_recent_project(&report.project_path);
-        self.maybe_persist_config();
         let missing_note = if report.missing_samples.is_empty() {
             String::new()
         } else {
@@ -41,6 +39,7 @@ impl App {
             if report.samples_copied == 1 { "" } else { "s" },
             missing_note
         );
+        self.note_project_success(&report.project_path);
         Ok(report)
     }
 
@@ -128,7 +127,6 @@ impl App {
         self.io.save_midi_profile(path, &prof)?;
         self.capture.midi.custom_profile = Some(prof);
         self.config.midi_profile_path = Some(path.to_path_buf());
-        self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
         self.status = format!("Saved MIDI profile → {}", path.display());
         Ok(())
@@ -145,7 +143,6 @@ impl App {
         );
         self.capture.midi.custom_profile = Some(prof);
         self.config.midi_profile_path = Some(path.to_path_buf());
-        self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
         self.reset_midi_pickup();
         Ok(Outcome {
@@ -298,15 +295,10 @@ impl App {
         let rack_name = self.rack(rack_id).context("Rack missing")?.name.clone();
         let out = self.apply_loaded_rack_preset(rack_id, preset)?;
         self.overlays.take_file_hub();
-        if self.detail != Detail::Rack(RackRef::Rack(rack_id)) || !self.deck_focused() {
+        if self.detail() != Detail::Rack(RackRef::Rack(rack_id)) || !self.deck_focused() {
             self.open_rack(RackRef::Rack(rack_id))?;
         }
-        let missing_count = self
-            .assets
-            .issues
-            .iter()
-            .filter(|issue| issue.rack_id == rack_id)
-            .count();
+        let missing_count = self.assets.missing_in_rack(rack_id);
         self.status = if missing_count > 0 {
             format!(
                 "Loaded preset {preset_name} into {rack_name} ({missing_count} missing sample{} — check Assets)",

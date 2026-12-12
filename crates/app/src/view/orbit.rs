@@ -1,10 +1,10 @@
 //! Standalone Conductor Orbit Lens view model — polyrhythmic concentric phase-ring
 //! projection for an active or pinned Section (or Song span), directly integrated with
 //! Score & Material Rack selection, hover cross-highlighting, and live playheads.
-use crate::layout::ScoreInlineFocus;
+use crate::layout::{MaterialOccurrence, ScoreInlineFocus};
 use crate::pointer::HoveredEntity;
 use crate::App;
-use cadence_core::material::{Block, BlockKind, Id, InstanceAt, Lane, Node, Placement, Project};
+use cadence_core::material::{BlockKind, Id, InstanceAt, Lane, Node, Placement, Project};
 use cadence_core::params::ParamRef;
 use cadence_core::runtime::AudioSnapshot;
 
@@ -27,6 +27,8 @@ pub struct OrbitNoteDot {
 pub struct ConductorOrbitRing {
     pub lane_id: Id,
     pub placement_id: Id,
+    pub visit: Option<Id>,
+    /// First audible step of this placement inside the projected window.
     pub start_step: u32,
     pub color_index: usize,
     pub lane_name: String,
@@ -43,6 +45,17 @@ pub struct ConductorOrbitRing {
     pub muted: bool,
     pub notes: Vec<OrbitNoteDot>,
     pub playhead_angle_norm: Option<f32>,
+}
+
+impl ConductorOrbitRing {
+    pub fn occurrence(&self) -> MaterialOccurrence {
+        MaterialOccurrence {
+            visit: self.visit,
+            lane: self.lane_id,
+            placement: self.placement_id,
+            song_step: self.start_step,
+        }
+    }
 }
 
 /// Polyrhythmic concentric phase-ring visualizer rendered inside the standalone `Orbit` Lens.
@@ -84,12 +97,19 @@ fn evaluate_orbit_window(
     lane: &Lane,
     placement: &Placement,
     window: OrbitPreviewWindow,
+    sheets: &cadence_core::material::Sheets<'_>,
     live_values: &[(ParamRef, f32)],
     out: &mut Vec<OrbitPreviewNote>,
 ) {
     let mut sounding = Vec::with_capacity(8);
     for rel in 0..window.steps {
         let song_step = window.start + rel;
+        if !sheets
+            .at(lane.id, u64::from(song_step))
+            .is_some_and(|p| p.id() == placement.id)
+        {
+            continue;
+        }
         sounding.clear();
         if project
             .placement_notes_at(
@@ -120,7 +140,7 @@ impl App {
     /// Resolve the active section instance ID for a Following `Orbit` Lens.
     pub(crate) fn active_orbit_instance_id(&self) -> Option<Id> {
         let placed = self.form();
-        let cur_step = self.arrange_ui.step;
+        let cur_step = self.workspace.arrange().step;
         if let ScoreInlineFocus::Section(sec_id) = self.workspace.score_state().inline_focus {
             if let Some(p) = placed
                 .iter()
@@ -134,7 +154,7 @@ impl App {
                 return Some(p.instance);
             }
         }
-        if let Some(pid) = self.selected_placement {
+        if let Some(pid) = self.selected_placement() {
             if let Some(block) = self.block(pid) {
                 return self.placed_section_of(block.home).map(|p| p.instance);
             }
@@ -161,7 +181,7 @@ impl App {
         let resolved_inst = target_instance.or_else(|| self.active_orbit_instance_id());
         let placed = resolved_inst.and_then(|id| self.resolve_placed_section_for_id(id));
 
-        let hero_block = self.selected_placement.and_then(|pid| self.block(pid));
+        let hero_block = self.selected_placement().and_then(|pid| self.block(pid));
         let (window_start, span_steps, section_name, section_instance_id) = match &placed {
             Some(sec) => (
                 sec.start_step,
@@ -203,56 +223,36 @@ impl App {
             })
         });
 
-        let hovered_placement =
-            self.view_state
-                .hovered
-                .and_then(|hov| hov.entity)
-                .and_then(|ent| match ent {
-                    HoveredEntity::ArrangePlacement { placement_id, .. }
-                    | HoveredEntity::OrbitPhase { placement_id } => Some(placement_id),
-                    _ => None,
-                });
+        let hovered = self.workspace.view().hovered.and_then(|hover| hover.entity);
 
-        // Include focused placement first if it overlaps this window, then fill up to MAX_ORBIT_RINGS
-        // across lanes overlapping `[window_start, window_end)`.
-        let mut candidate_blocks: Vec<(Block, bool)> = Vec::new();
-        if let Some(hero) = hero_block.as_ref() {
-            let hero_start = hero.start_step().max(0) as u32;
-            let hero_end = hero_start.saturating_add(hero.length_steps().max(1));
-            if matches!(hero.kind, BlockKind::Play { .. })
-                && hero_end > window_start
-                && hero_start < window_end
-            {
-                candidate_blocks.push((hero.clone(), true));
-            }
-        }
+        // Count every represented lane, but only sample the visible rings.
+        // A selected part takes priority within its lane and across the window.
+        let mut candidates = Vec::new();
         for lane in &project.lanes {
-            if candidate_blocks.len() >= MAX_ORBIT_RINGS {
-                break;
-            }
-            if candidate_blocks.iter().any(|(b, _)| b.lane == lane.id) {
-                continue;
-            }
-            for played in sheets.lane(lane.id) {
-                if played.until <= window_start {
-                    continue;
-                }
-                if played.from >= window_end {
-                    break;
-                }
-                if let Some(block) = project.block(played.id(), played.instance.map(|inst| inst.id))
-                {
-                    if matches!(block.kind, BlockKind::Play { .. }) {
-                        let is_hero = hero_block.as_ref().is_some_and(|h| h.id() == block.id());
-                        candidate_blocks.push((block, is_hero));
-                        break;
-                    }
-                }
+            let candidate = sheets
+                .lane(lane.id)
+                .iter()
+                .take_while(|played| played.from < window_end)
+                .filter(|played| played.until > window_start && played.as_play().is_some())
+                .min_by_key(|played| Some(played.id()) != self.selected_placement());
+            if let Some(played) = candidate {
+                let selected = Some(played.id()) == self.selected_placement();
+                candidates.push((played, selected));
             }
         }
-
+        let lane_count = candidates.len();
+        candidates.sort_by_key(|(_, selected)| !*selected);
+        let candidate_blocks: Vec<_> = candidates
+            .into_iter()
+            .take(MAX_ORBIT_RINGS)
+            .filter_map(|(played, selected)| {
+                let block = project.block(played.id(), played.instance.map(|v| v.id))?;
+                let first_step = played.from.max(window_start);
+                Some((block, selected, first_step))
+            })
+            .collect();
         let mut rings = Vec::with_capacity(candidate_blocks.len());
-        for (block, is_hero) in candidate_blocks {
+        for (block, is_hero, first_step) in candidate_blocks {
             let BlockKind::Play {
                 placement,
                 phase,
@@ -264,8 +264,16 @@ impl App {
             let Some(lane) = project.lane(block.lane) else {
                 continue;
             };
+            let audible_from = block.start_step().max(0) as u32;
+            let eval_start = audible_from.max(window_start);
+            let ctx = project.placement_context(
+                placement,
+                block.home.instance(),
+                u64::from(eval_start),
+                live_values,
+            );
             let period = project
-                .node_period(placement.node)
+                .node_period_in(placement.node, ctx.override_scope)
                 .ok()
                 .unwrap_or(u64::from(placement.length_steps.max(1)))
                 .max(1);
@@ -278,8 +286,6 @@ impl App {
                 format!("{cycle_steps}st")
             };
 
-            let audible_from = block.start_step().max(0) as u32;
-            let eval_start = audible_from.max(window_start);
             let mut raw_notes = Vec::new();
             evaluate_orbit_window(
                 project,
@@ -291,6 +297,7 @@ impl App {
                     start: eval_start,
                     steps: cycle_steps.min(window_end.saturating_sub(eval_start)),
                 },
+                &sheets,
                 live_values,
                 &mut raw_notes,
             );
@@ -333,7 +340,11 @@ impl App {
 
             let phase_angle_norm = (*offset_steps as f32 / cycle_f).rem_euclid(1.0);
             let node_name = self
-                .node(placement.node)
+                .node(
+                    project
+                        .resolve_node_override(ctx.override_scope, placement.node)
+                        .0,
+                )
                 .map_or_else(|| "?".into(), Node::display_name);
             let rack_name = self
                 .rack(lane.rack)
@@ -344,10 +355,25 @@ impl App {
                 .position(|l| l.id == lane.id)
                 .unwrap_or(0);
 
+            let visit = block
+                .home
+                .instance()
+                .map(|owner| owner.id)
+                .or(section_instance_id);
+            let is_hovered = match hovered {
+                Some(HoveredEntity::OrbitPlacement(at)) => {
+                    at.placement == placement.id && at.visit == visit && at.song_step == first_step
+                }
+                Some(HoveredEntity::ArrangePlacement { placement_id, .. }) => {
+                    placement_id == placement.id
+                }
+                _ => false,
+            };
             rings.push(ConductorOrbitRing {
                 lane_id: lane.id,
                 placement_id: placement.id,
-                start_step: audible_from,
+                visit,
+                start_step: first_step,
                 color_index,
                 lane_name: lane.name.clone(),
                 node_name,
@@ -358,7 +384,7 @@ impl App {
                 offset_steps: *offset_steps,
                 phase_angle_norm,
                 is_hero,
-                is_hovered: hovered_placement == Some(placement.id),
+                is_hovered,
                 muted: !self.flags().lane_enabled(lane.id),
                 notes,
                 playhead_angle_norm,
@@ -377,17 +403,17 @@ impl App {
             Some(sec) => format!("ORBIT · {sec}"),
             None => "ORBIT".to_string(),
         };
-        let header = match &section_name {
-            Some(sec) => format!(
-                "~{sec} · {span_lbl} · {} ring{}",
+        let scope = section_instance_id
+            .and_then(|id| self.visit_label(id))
+            .map_or_else(|| span_lbl.clone(), |label| format!("{label} · {span_lbl}"));
+        let header = if lane_count > rings.len() {
+            format!("{scope} · {} of {lane_count} lanes", rings.len())
+        } else {
+            format!(
+                "{scope} · {} ring{}",
                 rings.len(),
                 if rings.len() == 1 { "" } else { "s" }
-            ),
-            None => format!(
-                "{span_lbl} · {} ring{}",
-                rings.len(),
-                if rings.len() == 1 { "" } else { "s" }
-            ),
+            )
         };
 
         ConductorOrbitView {
@@ -445,7 +471,7 @@ mod tests {
         // Selecting a placement ring highlights it as hero and updates Score + Material Rack context.
         let ring = &orbit.rings[0];
         let pid = ring.placement_id;
-        app.apply_pointer_op(crate::pointer::PointerOp::SelectOrbitPlacement {
+        app.apply_pointer_op(crate::pointer::ScoreOp::SelectOrbitPlacement {
             lane_id: ring.lane_id,
             placement_id: pid,
             start_step: ring.start_step,

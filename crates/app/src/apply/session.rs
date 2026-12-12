@@ -14,7 +14,7 @@ impl App {
         self.sync_loaded_samples();
         self.status = format!(
             "Reloaded samples · {} unavailable",
-            self.assets.issues.len()
+            self.assets.issues().len()
         );
         Outcome {
             samples_changed: true,
@@ -102,9 +102,8 @@ impl App {
                 self.reload_filter_grooves();
             }
         }
-        self.record_recent_project(&path);
-        self.maybe_persist_config();
         self.status = format!("Saved {}", path.display());
+        self.note_project_success(&path);
         let mut out = Outcome {
             samples_changed: base_changed || bindings_changed,
             ..Outcome::default()
@@ -126,9 +125,9 @@ impl App {
         }
         let (project, flags) = load_document_with_io(self.io.as_ref(), &path)?;
         let base = absolute_parent_with_io(self.io.as_ref(), &path)?;
-        self.record_recent_project(&path);
-        self.maybe_persist_config();
-        self.replace_document(project, flags, base, path, false)
+        let outcome = self.replace_document(project, flags, base, path.clone(), false)?;
+        self.note_project_success(&path);
+        Ok(outcome)
     }
 
     pub(crate) fn apply_import_external(&mut self, path: PathBuf) -> Result<Outcome> {
@@ -153,8 +152,6 @@ impl App {
                 .import_bytes_with_presets(ext, &bytes, fallback, &self.assets.presets)?;
         let base = absolute_parent_with_io(self.io.as_ref(), &path)?;
         let json_path = path.with_extension("cadence.json");
-        self.record_recent_project(&path);
-        self.maybe_persist_config();
         let out = self.replace_document(
             imported.project,
             LiveFlags::default(),
@@ -163,6 +160,7 @@ impl App {
             true,
         )?;
         self.status = imported.status_line;
+        self.note_project_success(&path);
         Ok(out)
     }
 

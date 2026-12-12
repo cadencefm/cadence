@@ -7,8 +7,11 @@ impl App {
         self.clear_browser();
         self.overlays.clear_sheets();
         self.input.workspace_mode = WorkspaceMode::Normal;
-        self.view_state.pattern_compose.active = false;
-        self.view_state.pattern_compose.tuplet_split_prompt = false;
+        self.workspace.view_mut().pattern_compose.active = false;
+        self.workspace
+            .view_mut()
+            .pattern_compose
+            .tuplet_split_prompt = false;
         self.input.count = None;
     }
 
@@ -139,8 +142,7 @@ impl App {
                         ..
                     })
                 ) {
-                    self.help_ui.searching = false;
-                    self.help_ui.query.clear();
+                    self.overlays.help.clear_search();
                     self.overlays.pop();
                 } else {
                     self.open_help_overlay();
@@ -225,34 +227,19 @@ impl App {
     pub(crate) fn handle_escape(&mut self) -> Result<Outcome> {
         match self.overlays.top() {
             Some(ActiveOverlay::Search { .. }) => {
-                if let Some((_, origin)) = self.overlays.take_search() {
-                    if let Some(orig) = origin {
-                        self.restore_navigation(orig);
-                    } else {
-                        self.query.clear();
-                    }
-                }
+                self.cancel_material_search();
                 return Ok(Outcome::default());
             }
             Some(ActiveOverlay::Card {
                 kind: OverlayCard::Help,
                 ..
             }) => {
-                if self.help_ui.searching || !self.help_ui.query.is_empty() {
-                    self.help_ui.searching = false;
-                    self.help_ui.query.clear();
-                    self.overlays.scroll_card_to(0);
-                } else {
-                    self.overlays.pop();
-                }
+                self.overlays.escape_help();
                 return Ok(Outcome::default());
             }
             Some(ActiveOverlay::Settings) => {
-                if self.settings_ui.editing.is_some() {
-                    self.settings_ui.editing = None;
+                if self.overlays.settings.clear_editing() {
                     self.status = "Directory entry cancelled".into();
-                } else if self.settings_ui.editing_values {
-                    self.settings_ui.editing_values = false;
                 } else {
                     self.overlays.pop();
                 }
@@ -290,9 +277,7 @@ impl App {
                 || self.session.takes.mark_start.is_some()
                 || self.session.takes.mark_end.is_some())
         {
-            self.session.takes.visual_anchor = None;
-            self.session.takes.mark_start = None;
-            self.session.takes.mark_end = None;
+            self.session.takes.clear_marks();
             self.status = "Cleared take range marks".into();
             return Ok(Outcome::default());
         }
@@ -314,16 +299,19 @@ impl App {
             return Ok(Outcome::default());
         }
 
-        if self.view_state.pattern_compose.tuplet_split_prompt {
-            self.view_state.pattern_compose.tuplet_split_prompt = false;
+        if self.workspace.view().pattern_compose.tuplet_split_prompt {
+            self.workspace
+                .view_mut()
+                .pattern_compose
+                .tuplet_split_prompt = false;
             self.status = "Cancelled tuplet split".into();
             return Ok(Outcome::default());
         }
 
         match self.input.workspace_mode {
             WorkspaceMode::Normal => {
-                if self.view_state.pattern_compose.active {
-                    self.view_state.pattern_compose.active = false;
+                if self.workspace.view().pattern_compose.active {
+                    self.workspace.view_mut().pattern_compose.active = false;
                     self.status = "Phrase Bloom halo closed".into();
                     return Ok(Outcome::default());
                 }

@@ -96,17 +96,17 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     app.step_zone_cursor(-1);
     assert_eq!(app.rack_ui().zone_cursor, 0);
 
-    app.apply_pointer_op(cadence_app::PointerOp::SelectRackZone(1))
+    app.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackZone(1))
         .unwrap();
     assert_eq!(app.rack_ui().zone_cursor, 1);
-    app.apply_pointer_op(cadence_app::PointerOp::SelectRackZone(0))
+    app.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackZone(0))
         .unwrap();
     assert_eq!(app.rack_ui().zone_cursor, 0);
 
     // Adjust MIDI Low upward on a single-note pad (36..36 -> pushes high up to keep low <= high!).
     let low_midi_row = find_control_index(&app, ZoneControl::LowMidi);
     app.select_control(low_midi_row);
-    app.apply_pointer_op(cadence_app::PointerOp::NudgeControlRow {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
         row: low_midi_row,
         delta: 1,
     })
@@ -828,7 +828,7 @@ fn rack_zone_repeat_nudges_coalesce_without_sample_resync() {
     let base_norm = app.read_param_normalized(gain_addr).unwrap();
     for step in 1..=5 {
         let rep = app
-            .apply_pointer_op(cadence_app::PointerOp::SetParamNormalized {
+            .apply_pointer_op(cadence_app::pointer::DragOp::SetParamNormalized {
                 address: gain_addr,
                 norm: (base_norm + step as f32 * 0.03).min(1.0),
             })
@@ -1012,7 +1012,8 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
     // 3. Focusing the multi-zone Rack deck and pressing `t r d` opens pre-filled Bounce dialog;
     //    pressing `Enter` immediately commits targeting the active zone!
     app.open_rack(RackRef::Rack(kit_id)).unwrap();
-    app.rack_ui_mut().zone_cursor = 1;
+    app.apply_pointer_op(cadence_app::pointer::SoundOp::SelectRackZone(1))
+        .unwrap();
     app.press_keys(["t", "r", "d"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     let out3 = app.press_keys(["Enter"]).unwrap();

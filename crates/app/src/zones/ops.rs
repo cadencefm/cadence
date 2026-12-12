@@ -565,12 +565,7 @@ impl App {
             format!("Loaded preset '{preset_name}' into zone {zone_name}"),
         )?;
         if has_samplers {
-            let missing_count = self
-                .assets
-                .issues
-                .iter()
-                .filter(|issue| issue.rack_id == id)
-                .count();
+            let missing_count = self.assets.missing_in_rack(id);
             if missing_count > 0 {
                 self.status = format!(
                     "Loaded preset '{preset_name}' into zone {zone_name} ({missing_count} missing sample{} — check Assets)",

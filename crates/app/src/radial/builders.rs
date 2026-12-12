@@ -231,7 +231,7 @@ impl App {
         let scope = self.normal_scope();
         match scope {
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
-                if let Some(pid) = self.selected_placement {
+                if let Some(pid) = self.selected_placement() {
                     if let Some(block) = self.block(pid) {
                         return RadialTarget::ArrangePlacement {
                             lane_id: block.lane,
@@ -240,7 +240,7 @@ impl App {
                         };
                     }
                 }
-                if let Some(lane_id) = self.selected_lane.filter(|&id| self.lane(id).is_some()) {
+                if let Some(lane_id) = self.selected_lane().filter(|&id| self.lane(id).is_some()) {
                     return RadialTarget::ArrangeLane { lane_id };
                 }
                 if let Some(sec) = self.section_at_cursor() {
@@ -257,7 +257,7 @@ impl App {
             | NormalScope::PatternRhythm
             | NormalScope::PatternDerived
             | NormalScope::PatternGenerator => {
-                if let Some(node_id) = self.selected_node.filter(|&id| self.node(id).is_some()) {
+                if let Some(node_id) = self.selected_node().filter(|&id| self.node(id).is_some()) {
                     RadialTarget::PatternStep {
                         node_id,
                         step: self.workspace.pattern_state().cursor,
@@ -348,7 +348,7 @@ impl App {
                 }
             }
             NormalScope::Orbit => {
-                if let Some(pid) = self.selected_placement {
+                if let Some(pid) = self.selected_placement() {
                     if let Some(block) = self.block(pid) {
                         return RadialTarget::ArrangePlacement {
                             lane_id: block.lane,
@@ -357,7 +357,7 @@ impl App {
                         };
                     }
                 }
-                if let Detail::Orbit(Some(inst_id)) = self.detail {
+                if let Detail::Orbit(Some(inst_id)) = self.detail() {
                     if let Some(p) = self.resolve_placed_section_for_id(inst_id) {
                         return RadialTarget::ArrangeSection {
                             instance_id: p.instance,
@@ -369,7 +369,7 @@ impl App {
                 }
             }
             NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
-                if let Detail::Effect(device_id) = self.detail {
+                if let Detail::Effect(device_id) = self.detail() {
                     if let Some((rack, _)) = self.effect(device_id) {
                         return RadialTarget::Effect { rack, device_id };
                     }
@@ -379,20 +379,20 @@ impl App {
                 }
             }
             NormalScope::Mixer => {
-                if let MixerSlot::Insert(idx) = self.view_state.mixer_slot {
+                if let MixerSlot::Insert(idx) = self.workspace.view().mixer_slot {
                     if let Some(device_id) = self.mixer_focused_insert(idx) {
                         return RadialTarget::Effect {
-                            rack: self.selected_rack,
+                            rack: self.selected_rack(),
                             device_id,
                         };
                     }
                 }
                 RadialTarget::MixerRack {
-                    rack: self.selected_rack,
+                    rack: self.selected_rack(),
                 }
             }
             NormalScope::DetailRackBus => {
-                let rack = self.detail_rack().unwrap_or(self.selected_rack);
+                let rack = self.detail_rack().unwrap_or(self.selected_rack());
                 match self.rack_chain_focus(rack) {
                     crate::RackChainFocus::Effect(device_id) => {
                         return RadialTarget::Effect { rack, device_id };
@@ -422,7 +422,10 @@ impl App {
                             let frames = self.module_sample_frames(rack_id, zone_id, module_id);
                             let (start, end) = effective_sampler_bounds(smp, frames);
                             let regions = cadence_core::dsp::slice_regions(&smp.slices, start, end);
-                            active_slice_index_for_cursor(&regions, self.sample_ui.cursor_frame)
+                            active_slice_index_for_cursor(
+                                &regions,
+                                self.workspace.sample().cursor_frame,
+                            )
                         });
                     return RadialTarget::Sample {
                         rack_id,
@@ -437,35 +440,37 @@ impl App {
             }
             NormalScope::Bank => {
                 if self.bank_target_is_material() {
-                    if let Some(node_id) = self.selected_node.filter(|&id| self.node(id).is_some())
+                    if let Some(node_id) =
+                        self.selected_node().filter(|&id| self.node(id).is_some())
                     {
                         RadialTarget::MaterialNode { node_id }
                     } else {
                         RadialTarget::Bank {
-                            lane_idx: self.view_state.bank_lane_idx,
+                            lane_idx: self.workspace.view().bank_lane_idx,
                             slot_idx: None,
                         }
                     }
                 } else {
                     RadialTarget::Bank {
-                        lane_idx: self.view_state.bank_lane_idx,
-                        slot_idx: Some(self.view_state.bank_launch_idx),
+                        lane_idx: self.workspace.view().bank_lane_idx,
+                        slot_idx: Some(self.workspace.view().bank_launch_idx),
                     }
                 }
             }
             NormalScope::GraphSignal => RadialTarget::GraphNode {
                 is_composition: false,
-                col: self.view_state.graph_col,
-                row: self.view_state.graph_row,
+                col: self.workspace.graph().signal().position().0,
+                row: self.workspace.graph().signal().position().1,
             },
             NormalScope::GraphComposition => RadialTarget::GraphNode {
                 is_composition: true,
-                col: self.view_state.composition_col,
-                row: self.view_state.composition_row,
+                col: self.workspace.graph().composition().position().0,
+                row: self.workspace.graph().composition().position().1,
             },
             NormalScope::Macros => RadialTarget::MacroSlot {
                 index: self
-                    .view_state
+                    .workspace
+                    .view()
                     .macro_cursor
                     .min(MAX_PROJECT_MACROS.saturating_sub(1)) as u8,
             },
@@ -477,9 +482,8 @@ impl App {
             },
             NormalScope::Global => {
                 let deck = self
-                    .workspace
-                    .layout
-                    .deck(self.workspace.layout.focus())
+                    .layout()
+                    .deck(self.layout().focus())
                     .map_or(DeckKind::Arrange, |d| d.kind);
                 RadialTarget::DeckGeneric { deck }
             }
@@ -508,8 +512,8 @@ impl App {
                 .filter(|address| address.is_automatable());
         }
         if self.mixer_canvas_focused() {
-            let rack = self.selected_rack;
-            return match self.view_state.mixer_slot {
+            let rack = self.selected_rack();
+            return match self.workspace.view().mixer_slot {
                 MixerSlot::Fader => Some(ParamRef::Out {
                     rack,
                     param: OutParam::Gain,
@@ -529,7 +533,8 @@ impl App {
             };
         }
         if self.sample_deck_focused() {
-            if self.sample_ui.toolbar_field == crate::state::SampleToolbarField::LoopXfade {
+            if self.workspace.sample().toolbar_field == crate::state::SampleToolbarField::LoopXfade
+            {
                 if let Some((rack, zone, module)) = self
                     .focused_sample_target()
                     .or_else(|| self.resolve_sample_deck_target())
@@ -558,7 +563,7 @@ impl App {
                 }
             }
         }
-        if self.graph_focused() && self.view_state.graph_mode == crate::GraphMode::Composition {
+        if self.graph_focused() && self.workspace.graph().mode() == crate::GraphMode::Composition {
             if let Some(crate::view::CompositionTarget::Node(node_id)) =
                 self.selected_composition_target()
             {
@@ -1854,7 +1859,7 @@ impl App {
                     "Ghost Notes",
                     RadialCommand::TogglePatternGhosts,
                     Some(
-                        if self.view_state.pattern_compose.ghosts_visible {
+                        if self.workspace.view().pattern_compose.ghosts_visible {
                             "ON"
                         } else {
                             "OFF"
@@ -1887,7 +1892,7 @@ impl App {
                 {
                     let (root_midi, scale) = self.editing_key();
                     let voices = crate::editing::step_voices_sorted_in_key(root_midi, scale, evs);
-                    if let Some(v) = voices.get(self.note_voice).or_else(|| voices.first()) {
+                    if let Some(v) = voices.get(self.note_voice()).or_else(|| voices.first()) {
                         let prefers_flats =
                             cadence_core::music::key_prefers_flats(root_midi, scale);
                         let row_name = cadence_core::music::note_name_in_key(v.midi, prefers_flats);
@@ -2017,7 +2022,7 @@ impl App {
                 "Ghost Notes",
                 RadialCommand::TogglePatternGhosts,
                 Some(
-                    if self.view_state.pattern_compose.ghosts_visible {
+                    if self.workspace.view().pattern_compose.ghosts_visible {
                         "ON"
                     } else {
                         "OFF"
@@ -2227,7 +2232,7 @@ impl App {
                 None,
                 false,
             ));
-            if self.selected_lane.is_some() || !self.doc.project().lanes.is_empty() {
+            if self.selected_lane().is_some() || !self.doc.project().lanes.is_empty() {
                 petals.push(RadialPetal::action(
                     'd',
                     "Place Lane",
@@ -3409,7 +3414,7 @@ impl App {
                         zone_id,
                         module_id,
                     },
-                    Some(format!("{}×", self.sample_ui.grid_divisions)),
+                    Some(format!("{}×", self.workspace.sample().grid_divisions)),
                     false,
                 ),
                 RadialPetal::subring('e', "Process WAV", "SAMPLE · PROCESS WAV", edit_wav_petals),
@@ -3654,7 +3659,7 @@ impl App {
                 false,
             ),
         ];
-        if let Some(binding) = self.view_state.macro_binding_cursor {
+        if let Some(binding) = self.workspace.view().macro_binding_cursor {
             let has_binding = self
                 .doc
                 .project()
@@ -3688,6 +3693,7 @@ impl App {
     fn build_deck_generic_ring(&self, deck: DeckKind) -> RadialRing {
         if deck == DeckKind::Output {
             let petals = vec![
+                self.tile_zoom_petal('f'),
                 RadialPetal::action(
                     'c',
                     "Clear Clips",
@@ -3766,17 +3772,7 @@ impl App {
                     ),
                     false,
                 ),
-                RadialPetal::action(
-                    'f',
-                    if self.workspace.layout.zoomed() {
-                        "Restore Split Layout"
-                    } else {
-                        "Maximize Tile"
-                    },
-                    RadialCommand::ToggleDeckZoom,
-                    Some("Z".into()),
-                    false,
-                ),
+                self.tile_zoom_petal('f'),
                 RadialPetal::action(
                     'q',
                     "Action Palette",
@@ -3840,17 +3836,7 @@ impl App {
                     Some("DISK".into()),
                     false,
                 ),
-                RadialPetal::action(
-                    'f',
-                    if self.workspace.layout.zoomed() {
-                        "Restore Split Layout"
-                    } else {
-                        "Maximize Tile"
-                    },
-                    RadialCommand::ToggleDeckZoom,
-                    Some("Z".into()),
-                    false,
-                ),
+                self.tile_zoom_petal('f'),
                 RadialPetal::action(
                     'g',
                     "Open Guide",
@@ -3870,7 +3856,7 @@ impl App {
         }
 
         let mut petals = Vec::new();
-        let is_focused_deck = deck.focusable() && self.focused_deck_kind() == Some(deck);
+        let is_focused_deck = self.focused_deck_kind() == Some(deck);
         if deck == DeckKind::Pattern && self.can_edit_current_node_notes() {
             petals.push(RadialPetal::action(
                 'c',
@@ -3918,19 +3904,7 @@ impl App {
                 ));
             }
         }
-        if deck.focusable() {
-            petals.push(RadialPetal::action(
-                'f',
-                if self.workspace.layout.zoomed() {
-                    "Restore Split Layout"
-                } else {
-                    "Maximize Tile"
-                },
-                RadialCommand::ToggleDeckZoom,
-                Some("Z".into()),
-                false,
-            ));
-        }
+        petals.push(self.tile_zoom_petal('f'));
         petals.push(RadialPetal::action(
             'g',
             "Open Guide",
@@ -3947,14 +3921,12 @@ impl App {
     }
 
     fn build_lens_picker_petals(&self, target_tile: Option<TileId>) -> Vec<RadialPetal> {
-        let current = target_tile.and_then(|t| self.workspace.layout.deck(t).map(|d| d.kind));
+        let current = target_tile.and_then(|t| self.layout().deck(t).map(|d| d.kind));
         let is_open = |kind: DeckKind| {
-            self.workspace.layout.visible().into_iter().any(|id| {
-                self.workspace
-                    .layout
-                    .deck(id)
-                    .is_some_and(|d| d.kind == kind)
-            })
+            self.layout()
+                .visible()
+                .into_iter()
+                .any(|id| self.layout().deck(id).is_some_and(|d| d.kind == kind))
         };
         let make_petal = |tag: char, kind: DeckKind, label: &str| {
             let badge = if target_tile.is_some() {
@@ -3988,7 +3960,7 @@ impl App {
     }
 
     fn build_tile_lens_ring(&self, tile: TileId) -> RadialRing {
-        let current = self.workspace.layout.deck(tile).map(|d| d.kind);
+        let current = self.layout().deck(tile).map(|d| d.kind);
         RadialRing::new(
             "SWITCH TILE LENS",
             current.map(|k| format!("Current: {}", k.label())),

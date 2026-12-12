@@ -3,7 +3,7 @@
 //! Structural project validity is independent of whether its external assets
 //! can be loaded. Keep the score intact while reporting every unavailable part.
 
-use crate::rack::module_sample_key;
+use crate::rack::{module_sample_key, ModuleSampleKey};
 use crate::runtime::{lookup_sample_in_bank, sort_sample_bank, SampleBank};
 use crate::sampler::{load_sample_file, SampleData, SampleLibrary};
 use crate::score::ScoreWindow;
@@ -13,8 +13,7 @@ use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SampleIssue {
-    pub rack_id: u64,
-    pub zone_id: Option<u16>,
+    pub key: ModuleSampleKey,
     pub rack_name: String,
     pub path: Option<String>,
     pub message: String,
@@ -85,13 +84,12 @@ pub fn load_project_samples_with(
         };
         let zone_count = voice.zones.len();
         for (zone_id, zone, mod_id, smp) in voice.sampler_modules() {
+            let key = module_sample_key(sr.id(), zone_id, mod_id);
             let path = smp.path.as_deref();
             let message = match path {
                 Some(path) => match library.load_with(path, &is_file, &canonicalize, &load_file) {
                     Ok(sample) => {
-                        report
-                            .bank
-                            .push((module_sample_key(sr.id(), zone_id, mod_id), sample));
+                        report.bank.push((key, sample));
                         continue;
                     }
                     Err(error) => format!("{error:#}"),
@@ -105,8 +103,7 @@ pub fn load_project_samples_with(
                 }
             };
             report.issues.push(SampleIssue {
-                rack_id: sr.id(),
-                zone_id: Some(zone_id),
+                key,
                 rack_name: issue_label(sr.name(), zone_count, &zone.name),
                 path: path.map(str::to_string),
                 message,
@@ -122,31 +119,29 @@ pub fn load_project_samples_with(
 /// earlier segments' keys (so ringing release tails on removed or replaced instruments continue
 /// smoothly) while overwriting any `(instrument, zone, module)` key whose WAV changed in that
 /// segment.
-pub fn load_schedule_segment_samples<'a>(
-    scores: impl IntoIterator<Item = &'a ScoreWindow>,
-    library: &mut SampleLibrary,
-) -> ScheduleSampleLoadReport {
-    let mut report = ScheduleSampleLoadReport {
-        segments: Vec::new(),
-        issues: Vec::new(),
-    };
-    let mut cumulative: SampleBank = Vec::new();
-    for score in scores {
-        let segment = load_project_samples(score, library);
-        for (key, sample) in segment.bank {
-            match cumulative.binary_search_by_key(&key, |(k, _)| *k) {
-                Ok(idx) => cumulative[idx].1 = sample,
-                Err(idx) => cumulative.insert(idx, (key, sample)),
+impl FromIterator<SampleLoadReport> for ScheduleSampleLoadReport {
+    fn from_iter<T: IntoIterator<Item = SampleLoadReport>>(segments: T) -> Self {
+        let mut report = ScheduleSampleLoadReport {
+            segments: Vec::new(),
+            issues: Vec::new(),
+        };
+        let mut cumulative: SampleBank = Vec::new();
+        for segment in segments {
+            for (key, sample) in segment.bank {
+                match cumulative.binary_search_by_key(&key, |(k, _)| *k) {
+                    Ok(idx) => cumulative[idx].1 = sample,
+                    Err(idx) => cumulative.insert(idx, (key, sample)),
+                }
+            }
+            report.segments.push(cumulative.clone());
+            for issue in segment.issues {
+                if !report.issues.contains(&issue) {
+                    report.issues.push(issue);
+                }
             }
         }
-        report.segments.push(cumulative.clone());
-        for issue in segment.issues {
-            if !report.issues.contains(&issue) {
-                report.issues.push(issue);
-            }
-        }
+        report
     }
-    report
 }
 
 /// Defend public DSP/export APIs against incomplete caller-provided banks.
@@ -182,8 +177,7 @@ pub fn ensure_sample_bank_ready(score: &ScoreWindow, bank: &SampleBank) -> Resul
             };
             if let Some(message) = message {
                 issues.push(SampleIssue {
-                    rack_id: sr.id(),
-                    zone_id: Some(zone_id),
+                    key,
                     rack_name: issue_label(sr.name(), zone_count, &zone.name),
                     path,
                     message: message.to_string(),
@@ -205,7 +199,7 @@ pub fn ensure_samples_ready(issues: &[SampleIssue]) -> Result<()> {
             format!(
                 "{} (rack {}, {}): {}",
                 issue.rack_name,
-                issue.rack_id,
+                issue.key.rack_id,
                 issue.path.as_deref().unwrap_or("unassigned"),
                 issue.message,
             )
@@ -308,7 +302,10 @@ mod tests {
         let score_b = mk_score("./b.wav");
         let mut library =
             SampleLibrary::from_roots_only(&[], Some(&dir.path().join("project.json")));
-        let report = load_schedule_segment_samples([&score_a, &score_b], &mut library);
+        let report: ScheduleSampleLoadReport = [&score_a, &score_b]
+            .into_iter()
+            .map(|s| load_project_samples(s, &mut library))
+            .collect();
         report.ensure_ready().unwrap();
         assert_eq!(report.segments.len(), 2);
         let key = crate::rack::module_sample_key(1, 1, 1);

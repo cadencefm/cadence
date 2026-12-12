@@ -246,9 +246,9 @@ impl Picker {
         query.is_empty() || matches_query(query, &item.1)
     }
 
-    pub(crate) fn set_cursor(&mut self, row: usize) {
+    pub(crate) fn select_row(&mut self, row: usize) -> bool {
         let count = self.list.visible_count(Self::matches);
-        self.list.select_row(row, count);
+        self.list.select_row(row, count)
     }
 
     pub(crate) fn scroll(&mut self, delta: isize) {
@@ -618,8 +618,7 @@ impl App {
     ) -> Result<Outcome> {
         use cadence_core::material::{ArpMode, NodeBody, NodeType, TransformOp, ValueUnit};
 
-        self.workspace
-            .layout
+        self.layout()
             .deck(tile)
             .context("Material Rack closed")?
             .state
@@ -997,8 +996,7 @@ impl App {
         target_node: Id,
         side_index: usize,
     ) -> Result<Outcome> {
-        self.workspace
-            .layout
+        self.layout()
             .deck(tile)
             .context("Material Rack closed")?
             .state
@@ -1964,7 +1962,7 @@ impl App {
         let fi_frames = crate::sample_deck::compute_fade_frames_for_cursor(
             crop_start,
             crop_end,
-            self.sample_ui.cursor_frame,
+            self.workspace.sample().cursor_frame,
             sr,
             None,
             true,
@@ -1972,7 +1970,7 @@ impl App {
         let fo_frames = crate::sample_deck::compute_fade_frames_for_cursor(
             crop_start,
             crop_end,
-            self.sample_ui.cursor_frame,
+            self.workspace.sample().cursor_frame,
             sr,
             None,
             false,
@@ -2344,8 +2342,8 @@ impl App {
             GraphCable::Modulation(id) => self.begin_workflow(WorkflowKind::EditModulation(id)),
             GraphCable::MacroBinding { index, binding } => {
                 self.push_back();
-                self.view_state.macro_cursor = usize::from(index);
-                self.view_state.macro_binding_cursor = Some(binding);
+                self.workspace.view_mut().macro_cursor = usize::from(index);
+                self.workspace.view_mut().macro_binding_cursor = Some(binding);
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
                 Ok(Outcome::default())
             }
@@ -2473,7 +2471,7 @@ impl App {
                 }
                 Purpose::ReplaceLaneRack { lane } => {
                     let node = self
-                        .selected_placement
+                        .selected_placement()
                         .and_then(|pid| self.placement(pid))
                         .filter(|(l, _)| l.id == lane)
                         .map(|(_, p)| p.node)
@@ -2638,17 +2636,17 @@ impl App {
                         ],
                         format!("Created '{name}' and added to {lane_name} launch"),
                     )?;
-                    self.selected_node = Some(node_id);
+                    self.workspace.select_node(Some(node_id));
                     if let Some(lane_idx) =
                         self.doc.project().lanes.iter().position(|l| l.id == lane)
                     {
-                        self.view_state.bank_lane_idx = lane_idx;
+                        self.workspace.view_mut().bank_lane_idx = lane_idx;
                         if let Some(slot_idx) = self.doc.project().lanes[lane_idx]
                             .launch
                             .iter()
                             .position(|e| e.node == node_id)
                         {
-                            self.view_state.bank_launch_idx = slot_idx;
+                            self.workspace.view_mut().bank_launch_idx = slot_idx;
                         }
                     }
                     self.sync_bank_part_selection();
@@ -2658,13 +2656,13 @@ impl App {
                     if let Some(lane_idx) =
                         self.doc.project().lanes.iter().position(|l| l.id == lane)
                     {
-                        self.view_state.bank_lane_idx = lane_idx;
+                        self.workspace.view_mut().bank_lane_idx = lane_idx;
                         if let Some(slot_idx) = self.doc.project().lanes[lane_idx]
                             .launch
                             .iter()
                             .position(|e| e.node == chosen)
                         {
-                            self.view_state.bank_launch_idx = slot_idx;
+                            self.workspace.view_mut().bank_launch_idx = slot_idx;
                         }
                     }
                     self.sync_bank_part_selection();
@@ -2785,8 +2783,8 @@ impl App {
                     .get(chosen as usize)
                     .context("Binding target missing")?;
                 let res = self.apply_bind_macro(slot, target, 0.0, 1.0)?;
-                self.view_state.macro_cursor = usize::from(slot);
-                self.view_state.macro_binding_cursor = self
+                self.workspace.view_mut().macro_cursor = usize::from(slot);
+                self.workspace.view_mut().macro_binding_cursor = self
                     .project()
                     .macro_control(slot)
                     .and_then(|m| m.bindings.iter().position(|b| b.target == target));
@@ -2932,7 +2930,7 @@ impl App {
                 } else {
                     let res = self.apply_move_effect(device_id, target, position)?;
                     self.set_selected_rack(target);
-                    if matches!(self.detail, Detail::Effect(id) if id == device_id) {
+                    if matches!(self.detail(), Detail::Effect(id) if id == device_id) {
                         self.show_detail(Detail::Effect(device_id));
                     }
                     res
@@ -2991,8 +2989,8 @@ impl App {
                 let &(lane_id, placement_id, start_step) = targets
                     .get(chosen as usize)
                     .context("Placement target missing")?;
-                if let Some(arr_tile) = self.workspace.layout.find_kind(DeckKind::Arrange) {
-                    self.workspace.layout.set_focus(arr_tile);
+                if let Some(arr_tile) = self.layout().find_kind(DeckKind::Arrange) {
+                    self.focus_tile(arr_tile);
                 }
                 self.select_arrange_placement(lane_id, placement_id, start_step);
                 self.sync_view();

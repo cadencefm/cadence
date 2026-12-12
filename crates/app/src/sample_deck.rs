@@ -191,22 +191,19 @@ impl App {
 
     /// Currently focused (or visible) `DeckKind::Sample` target, if valid.
     pub(crate) fn focused_sample_target(&self) -> Option<(Id, u16, u16)> {
-        let extract = |deck: &Deck| match deck.target {
+        self.sample_target_at(None)
+    }
+
+    pub(crate) fn sample_target_at(
+        &self,
+        tile: Option<crate::layout::TileId>,
+    ) -> Option<(Id, u16, u16)> {
+        match self.workspace.lens_at(DeckKind::Sample, tile)?.target {
             Target::Sample { rack, zone, module } => self
                 .sampler_module_at(rack, zone, module)
                 .map(|_| (rack, zone, module)),
             _ => None,
-        };
-        if let Some(deck) = self.workspace.layout.focused() {
-            if let Some(t) = extract(deck) {
-                return Some(t);
-            }
         }
-        self.workspace
-            .layout
-            .tiles()
-            .into_iter()
-            .find_map(|t| extract(&t.deck))
     }
 
     /// Resolve the best Sampler module target in the project for opening or acting on the Sample deck.
@@ -252,7 +249,7 @@ impl App {
         module: u16,
     ) -> Option<Arc<SampleData>> {
         self.assets
-            .samples
+            .samples()
             .get(&module_sample_key(rack, zone, module))
             .cloned()
     }
@@ -295,19 +292,14 @@ impl App {
         let frames = self
             .loaded_sample_for(rack, zone, module)
             .map_or(0, |s| s.frames);
-        if self.sample_ui.last_target != Some(target) {
-            self.sample_ui.last_target = Some(target);
-            let start = self
-                .sampler_module_at(rack, zone, module)
-                .map_or(0, |s| s.sample_start);
-            self.sample_ui.cursor_frame = if frames > 0 { start.min(frames - 1) } else { 0 };
-            self.sample_ui.zoom = 1.0;
-            self.sample_ui.view_start_frame = 0;
-        }
+        let start = self
+            .sampler_module_at(rack, zone, module)
+            .map_or(0, |s| s.sample_start);
         self.go_to_deck(Deck::new(
             DeckKind::Sample,
             Target::Sample { rack, zone, module },
         ));
+        self.workspace.open_sample(target, frames, start);
         self.update_sample_deck_status(rack, zone, module);
         Ok(Outcome::default())
     }
@@ -321,7 +313,11 @@ impl App {
             return;
         };
         let frames = sample.frames;
-        let cursor = self.sample_ui.cursor_frame.min(frames.saturating_sub(1));
+        let cursor = self
+            .workspace
+            .sample()
+            .cursor_frame
+            .min(frames.saturating_sub(1));
         let (start, end) = effective_sampler_bounds(&smp, frames);
         let regions = slice_regions(&smp.slices, start, end);
         let time_str = format_sample_time(cursor, sample.sample_rate);
@@ -338,7 +334,7 @@ impl App {
         } else {
             String::new()
         };
-        let snap = if self.sample_ui.snap_zero {
+        let snap = if self.workspace.sample().snap_zero {
             "ZC"
         } else {
             "FREE"
@@ -355,7 +351,7 @@ impl App {
         max_frame: usize,
     ) -> usize {
         let clamped = frame.clamp(min_frame, max_frame);
-        if !self.sample_ui.snap_zero || sample.frames == 0 {
+        if !self.workspace.sample().snap_zero || sample.frames == 0 {
             return clamped;
         }
         let radius = default_zero_snap_radius(sample.sample_rate);
@@ -367,53 +363,6 @@ impl App {
             max_frame,
             radius,
         )
-    }
-
-    /// Horizontal zoom on the Sample deck (`=`/`+`/`-`, `Ctrl+=`/`-`, `z=`/`z-`).
-    pub(crate) fn zoom_sample_deck(&mut self, direction: i8) {
-        let Some((inst, zone, module)) = self.focused_sample_target() else {
-            return;
-        };
-        let frames = self
-            .loaded_sample_for(inst, zone, module)
-            .map_or(0, |s| s.frames);
-        let prev =
-            crate::state::sanitize_zoom(self.sample_ui.zoom, SAMPLE_ZOOM_MIN, SAMPLE_ZOOM_MAX);
-        let next = if direction > 0 {
-            (prev * 1.5).min(SAMPLE_ZOOM_MAX)
-        } else {
-            (prev / 1.5).max(SAMPLE_ZOOM_MIN)
-        };
-        self.sample_ui.zoom = if (next - 1.0).abs() < 0.05 { 1.0 } else { next };
-        if frames > 0 {
-            // Re-center viewport around cursor when zooming in/out.
-            let vis = ((frames as f64) / f64::from(self.sample_ui.zoom))
-                .round()
-                .clamp(SAMPLE_MIN_VISIBLE_FRAMES.min(frames) as f64, frames as f64)
-                as usize;
-            let half = vis / 2;
-            let ideal_start = self
-                .sample_ui
-                .cursor_frame
-                .saturating_sub(half)
-                .min(frames.saturating_sub(vis));
-            let (vs, _) = sample_deck_window(
-                self.sample_ui.cursor_frame,
-                frames,
-                self.sample_ui.zoom,
-                ideal_start,
-            );
-            self.sample_ui.view_start_frame = vs;
-        }
-        self.status = format!("Sample zoom {:.1}×", self.sample_ui.zoom);
-    }
-
-    /// Reset Sample deck horizontal and vertical zoom to 1.0× (full file).
-    pub(crate) fn zoom_sample_deck_reset(&mut self) {
-        self.sample_ui.zoom = 1.0;
-        self.sample_ui.v_zoom = 1.0;
-        self.sample_ui.view_start_frame = 0;
-        self.status = "Sample zoom 1.0× · full waveform".into();
     }
 
     /// Jump Sample deck cursor to start (`0`/`gg`) or end (`$`/`G`/`ge`) of the file/crop.
@@ -428,14 +377,14 @@ impl App {
         if frames == 0 {
             return;
         }
-        self.sample_ui.cursor_frame = if end { frames - 1 } else { 0 };
+        self.workspace.sample_mut().cursor_frame = if end { frames - 1 } else { 0 };
         let (vs, _) = sample_deck_window(
-            self.sample_ui.cursor_frame,
+            self.workspace.sample().cursor_frame,
             frames,
-            self.sample_ui.zoom,
-            self.sample_ui.view_start_frame,
+            self.workspace.sample().zoom,
+            self.workspace.sample().view_start_frame,
         );
-        self.sample_ui.view_start_frame = vs;
+        self.workspace.sample_mut().view_start_frame = vs;
         self.update_sample_deck_status(inst, zone, module);
     }
 
@@ -517,7 +466,7 @@ impl App {
         });
         if update_cursor {
             if let Some(c) = cursor_next {
-                self.sample_ui.cursor_frame = c;
+                self.workspace.sample_mut().cursor_frame = c;
             }
         }
         self.set_sampler_region_with_coalesce(
@@ -605,7 +554,7 @@ impl App {
         });
         if update_cursor {
             if let Some(c) = cursor_next {
-                self.sample_ui.cursor_frame = c;
+                self.workspace.sample_mut().cursor_frame = c;
             }
         }
         let enable_mode = (smp.loop_mode == SampleLoopMode::Off).then_some(SampleLoopMode::Forward);
@@ -641,7 +590,7 @@ impl App {
         let (start, end) = effective_sampler_bounds(&smp, frames);
         let snapped = self.maybe_snap_frame(
             &sample,
-            self.sample_ui.cursor_frame,
+            self.workspace.sample().cursor_frame,
             start,
             end.saturating_sub(1),
         );
@@ -658,7 +607,7 @@ impl App {
             "Maximum of {MAX_SAMPLE_SLICES} slice markers reached"
         );
         slices.push(SampleSlice::new(snapped, None));
-        self.sample_ui.cursor_frame = snapped;
+        self.workspace.sample_mut().cursor_frame = snapped;
         self.apply_set_sampler_slices(inst, zone, module, slices)
     }
 
@@ -676,7 +625,7 @@ impl App {
             self.status = "No slice markers to delete".into();
             return Ok(Outcome::default());
         }
-        let cursor = self.sample_ui.cursor_frame;
+        let cursor = self.workspace.sample().cursor_frame;
         // Prefer exact/nearest marker at or before cursor; else nearest marker overall.
         let idx = smp
             .slices
@@ -734,8 +683,8 @@ impl App {
             sample.sample_rate,
             start,
             end,
-            self.sample_ui.sensitivity,
-            self.sample_ui.min_gap_ms,
+            self.workspace.sample().sensitivity,
+            self.workspace.sample().min_gap_ms,
             MAX_SAMPLE_SLICES,
         );
         let slices: Vec<SampleSlice> = frames
@@ -747,8 +696,8 @@ impl App {
         self.status = format!(
             "Auto-sliced {count} transient{} (sens {:.0}%, gap {:.0}ms) · Q → Kit converts to Rack Kit",
             if count == 1 { "" } else { "s" },
-            self.sample_ui.sensitivity * 100.0,
-            self.sample_ui.min_gap_ms
+            self.workspace.sample().sensitivity * 100.0,
+            self.workspace.sample().min_gap_ms
         );
         Ok(out)
     }
@@ -762,7 +711,7 @@ impl App {
             .loaded_sample_for(inst, zone, module)
             .context("Load a sample first (press Cmd/Ctrl+B)")?;
         let (start, end) = effective_sampler_bounds(&smp, sample.frames);
-        let divs = self.sample_ui.grid_divisions.clamp(2, 32);
+        let divs = self.workspace.sample().grid_divisions.clamp(2, 32);
         let frames = detect_grid_slices(
             start,
             end,
@@ -770,7 +719,7 @@ impl App {
             &sample.left,
             sample.right.as_deref(),
             sample.sample_rate,
-            self.sample_ui.snap_zero,
+            self.workspace.sample().snap_zero,
         );
         let slices: Vec<SampleSlice> = frames
             .into_iter()
@@ -805,7 +754,8 @@ impl App {
         let (start, end) = effective_sampler_bounds(&smp, frames);
         let regions = slice_regions(&smp.slices, start, end);
         let active_region =
-            active_slice_index_for_cursor(&regions, self.sample_ui.cursor_frame).unwrap_or(0);
+            active_slice_index_for_cursor(&regions, self.workspace.sample().cursor_frame)
+                .unwrap_or(0);
         let target_frame = regions[active_region].0;
         let slice_index = smp
             .slices
@@ -832,7 +782,7 @@ impl App {
         let (start, end) = effective_sampler_bounds(&smp, sample.frames);
         let regions = slice_regions(&smp.slices, start, end);
         let (a_start, a_end, label) = if let Some(idx) =
-            active_slice_index_for_cursor(&regions, self.sample_ui.cursor_frame)
+            active_slice_index_for_cursor(&regions, self.workspace.sample().cursor_frame)
         {
             let (s, e, lbl) = regions[idx];
             let name = lbl
@@ -871,12 +821,12 @@ impl App {
                 module_id: Some(module),
             });
         }
-        match self.sample_ui.toolbar_field {
+        match self.workspace.sample().toolbar_field {
             SampleToolbarField::SnapZero => {
-                self.sample_ui.snap_zero = !self.sample_ui.snap_zero;
+                self.workspace.sample_mut().snap_zero = !self.workspace.sample().snap_zero;
                 self.status = format!(
                     "Zero-crossing snap: {}",
-                    if self.sample_ui.snap_zero {
+                    if self.workspace.sample().snap_zero {
                         "ON"
                     } else {
                         "OFF"
@@ -920,38 +870,42 @@ impl App {
             return Ok(Outcome::default());
         };
         let sign = if dir < 0 { -1.0f32 } else { 1.0f32 };
-        match self.sample_ui.toolbar_field {
+        match self.workspace.sample().toolbar_field {
             SampleToolbarField::Sensitivity => {
                 let step = if coarse { 0.15 } else { 0.05 };
-                self.sample_ui.sensitivity =
-                    (self.sample_ui.sensitivity + sign * step).clamp(0.0, 1.0);
+                self.workspace.sample_mut().sensitivity =
+                    (self.workspace.sample().sensitivity + sign * step).clamp(0.0, 1.0);
                 self.status = format!(
                     "Transient sensitivity: {:.0}%",
-                    self.sample_ui.sensitivity * 100.0
+                    self.workspace.sample().sensitivity * 100.0
                 );
                 Ok(Outcome::default())
             }
             SampleToolbarField::MinGap => {
                 let step = if coarse { 50.0 } else { 10.0 };
-                self.sample_ui.min_gap_ms = (self.sample_ui.min_gap_ms + sign * step)
+                self.workspace.sample_mut().min_gap_ms = (self.workspace.sample().min_gap_ms
+                    + sign * step)
                     .clamp(MIN_TRANSIENT_GAP_MS, MAX_TRANSIENT_GAP_MS);
-                self.status = format!("Transient min gap: {:.0}ms", self.sample_ui.min_gap_ms);
+                self.status = format!(
+                    "Transient min gap: {:.0}ms",
+                    self.workspace.sample().min_gap_ms
+                );
                 Ok(Outcome::default())
             }
             SampleToolbarField::GridDivisions => {
                 let step: isize = if coarse { 4 } else { 1 };
                 let delta = if dir < 0 { -step } else { step };
-                self.sample_ui.grid_divisions =
-                    (self.sample_ui.grid_divisions as isize + delta).clamp(2, 32) as usize;
-                self.status = format!("Grid divisions: {}", self.sample_ui.grid_divisions);
+                self.workspace.sample_mut().grid_divisions =
+                    (self.workspace.sample().grid_divisions as isize + delta).clamp(2, 32) as usize;
+                self.status = format!("Grid divisions: {}", self.workspace.sample().grid_divisions);
                 Ok(Outcome::default())
             }
             SampleToolbarField::SnapZero => {
                 if !repeat {
-                    self.sample_ui.snap_zero = !self.sample_ui.snap_zero;
+                    self.workspace.sample_mut().snap_zero = !self.workspace.sample().snap_zero;
                     self.status = format!(
                         "Zero-crossing snap: {}",
-                        if self.sample_ui.snap_zero {
+                        if self.workspace.sample().snap_zero {
                             "ON"
                         } else {
                             "OFF"
@@ -1012,10 +966,10 @@ impl App {
         }
         let frames = sample.frames;
         let (vs, ve) = sample_deck_window(
-            self.sample_ui.cursor_frame,
+            self.workspace.sample().cursor_frame,
             frames,
-            self.sample_ui.zoom,
-            self.sample_ui.view_start_frame,
+            self.workspace.sample().zoom,
+            self.workspace.sample().view_start_frame,
         );
         let vis = ve.saturating_sub(vs).max(1);
         let step = if coarse {
@@ -1023,7 +977,7 @@ impl App {
         } else {
             (vis / 200).max(1)
         };
-        let cursor = self.sample_ui.cursor_frame;
+        let cursor = self.workspace.sample().cursor_frame;
         let idx = smp
             .slices
             .iter()
@@ -1043,7 +997,7 @@ impl App {
             module,
             idx,
             target_frame,
-            self.sample_ui.snap_zero && !repeat,
+            self.workspace.sample().snap_zero && !repeat,
             true,
             Some((
                 CoalesceKey::SampleSliceMove {
@@ -1113,15 +1067,15 @@ impl App {
         if skip_noop && next_frame == smp.slices[index].frame {
             return Ok(Outcome::default());
         }
-        self.sample_ui.cursor_frame = next_frame;
+        self.workspace.sample_mut().cursor_frame = next_frame;
         if frames > 0 {
             let (nvs, _) = sample_deck_window(
                 next_frame,
                 frames,
-                self.sample_ui.zoom,
-                self.sample_ui.view_start_frame,
+                self.workspace.sample().zoom,
+                self.workspace.sample().view_start_frame,
             );
-            self.sample_ui.view_start_frame = nvs;
+            self.workspace.sample_mut().view_start_frame = nvs;
         }
         let time_str = format_sample_time(next_frame, sr);
         let frames_opt = (frames > 0).then_some(frames);
@@ -1145,24 +1099,24 @@ impl App {
         let Some((inst, zone, module)) = self.focused_sample_target() else {
             return Ok(Outcome::default());
         };
-        match self.sample_ui.toolbar_field {
+        match self.workspace.sample().toolbar_field {
             SampleToolbarField::Sensitivity => {
-                self.sample_ui.sensitivity = 0.55;
+                self.workspace.sample_mut().sensitivity = 0.55;
                 self.status = "Transient sensitivity reset → 55%".into();
                 Ok(Outcome::default())
             }
             SampleToolbarField::MinGap => {
-                self.sample_ui.min_gap_ms = 50.0;
+                self.workspace.sample_mut().min_gap_ms = 50.0;
                 self.status = "Transient min gap reset → 50ms".into();
                 Ok(Outcome::default())
             }
             SampleToolbarField::GridDivisions => {
-                self.sample_ui.grid_divisions = 8;
+                self.workspace.sample_mut().grid_divisions = 8;
                 self.status = "Grid divisions reset → 8".into();
                 Ok(Outcome::default())
             }
             SampleToolbarField::SnapZero => {
-                self.sample_ui.snap_zero = true;
+                self.workspace.sample_mut().snap_zero = true;
                 self.status = "Zero-crossing snap reset → ON".into();
                 Ok(Outcome::default())
             }
@@ -1544,7 +1498,7 @@ impl App {
                 None,
             );
             let bar_map = project.bar_map();
-            let start_step = bar_map.snap_bar_down(u64::from(self.arrange_ui.step)) as u32;
+            let start_step = bar_map.snap_bar_down(u64::from(self.workspace.arrange().step)) as u32;
             let bar_spb = bar_map.bar_at_step(u64::from(start_step)).length_steps;
             let length_steps = (pat_len as u32).max(bar_spb).div_ceil(bar_spb) * bar_spb;
             let needed_bars = bar_map.bars_covering(u64::from(start_step + length_steps));
@@ -1605,9 +1559,8 @@ impl App {
         self.sync_loaded_samples();
         out.samples_changed = true;
         if let Some((node_id, lane_id, placement_id, _)) = created_node {
-            self.selected_node = Some(node_id);
-            self.selected_lane = Some(lane_id);
-            self.selected_placement = Some(placement_id);
+            self.workspace
+                .focus_block(lane_id, placement_id, Some(node_id));
         }
         self.set_selected_rack(RackRef::Rack(target_rack_id));
         self.open_rack(RackRef::Rack(target_rack_id))?;
@@ -1817,7 +1770,7 @@ impl App {
                 let fade_frames = compute_fade_frames_for_cursor(
                     crop_start,
                     crop_end,
-                    self.sample_ui.cursor_frame,
+                    self.workspace.sample().cursor_frame,
                     sr,
                     duration_ms,
                     true,
@@ -1837,7 +1790,7 @@ impl App {
                 let fade_frames = compute_fade_frames_for_cursor(
                     crop_start,
                     crop_end,
-                    self.sample_ui.cursor_frame,
+                    self.workspace.sample().cursor_frame,
                     sr,
                     duration_ms,
                     false,
@@ -1891,15 +1844,15 @@ impl App {
             None,
         )?;
         self.assets
-            .samples
-            .insert(module_sample_key(instrument, zone, module), decoded);
+            .install_decoded(module_sample_key(instrument, zone, module), decoded);
         if reset_viewport {
-            self.sample_ui.cursor_frame = 0;
-            self.sample_ui.zoom = 1.0;
-            self.sample_ui.view_start_frame = 0;
+            self.workspace.sample_mut().cursor_frame = 0;
+            self.workspace.sample_mut().zoom = 1.0;
+            self.workspace.sample_mut().view_start_frame = 0;
         } else {
-            self.sample_ui.cursor_frame = self
-                .sample_ui
+            self.workspace.sample_mut().cursor_frame = self
+                .workspace
+                .sample()
                 .cursor_frame
                 .min(new_frames.saturating_sub(1));
         }
@@ -1936,7 +1889,7 @@ mod tests {
         };
         let (_, max) = ModuleParam::LoopXfade.range();
         set(&mut app, max - 1.).unwrap();
-        app.sample_ui.toolbar_field = SampleToolbarField::LoopXfade;
+        app.workspace.sample_mut().toolbar_field = SampleToolbarField::LoopXfade;
         app.nudge_sample_deck(1, true, false).unwrap();
         assert_eq!(
             app.sampler_module_at(rack, zone, module)

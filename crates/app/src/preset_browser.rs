@@ -422,7 +422,7 @@ impl App {
         if !samplers.is_empty() && !has_synth_src {
             let any_loaded = samplers.iter().any(|&mid| {
                 self.assets
-                    .samples
+                    .samples()
                     .contains_key(&module_sample_key(rack_id, zone_id, mid))
             });
             if !any_loaded {

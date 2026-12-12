@@ -12,7 +12,7 @@ impl Click<'_> {
         } = self;
         match target {
             HitTarget::Chrome(ChromeHit::TileHeader(tile)) => {
-                apply_op(app, PointerOp::ToggleTileZoom(tile), outcome, redraw);
+                apply_op(app, WorkspaceOp::ToggleTileZoom(tile), outcome, redraw);
                 return true;
             }
             HitTarget::Arrange(
@@ -21,7 +21,7 @@ impl Click<'_> {
             ) => {
                 apply_op(
                     app,
-                    PointerOp::OpenArrangeSection { instance_id },
+                    ScoreOp::OpenArrangeSection { instance_id },
                     outcome,
                     redraw,
                 );
@@ -35,7 +35,7 @@ impl Click<'_> {
             }) => {
                 apply_op(
                     app,
-                    PointerOp::OpenArrangePlacement {
+                    ScoreOp::OpenArrangePlacement {
                         lane_id,
                         placement_id,
                         start_step: placement_step_at_x(bounds, pos[0], start_step, length_steps),
@@ -46,7 +46,7 @@ impl Click<'_> {
                 return true;
             }
             HitTarget::Arrange(ArrangeHit::LaneHeader { lane_id }) => {
-                apply_op(app, PointerOp::OpenArrangeLane { lane_id }, outcome, redraw);
+                apply_op(app, ScoreOp::OpenArrangeLane { lane_id }, outcome, redraw);
                 return true;
             }
             HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id }) => {
@@ -54,7 +54,7 @@ impl Click<'_> {
                     Some((start_step, Some((placement_id, _)))) => {
                         apply_op(
                             app,
-                            PointerOp::OpenArrangePlacement {
+                            ScoreOp::OpenArrangePlacement {
                                 lane_id,
                                 placement_id,
                                 start_step,
@@ -66,13 +66,13 @@ impl Click<'_> {
                     Some((step, None)) => {
                         apply_op(
                             app,
-                            PointerOp::CreateAndPlacePatternAt { lane_id, step },
+                            ScoreOp::CreateAndPlacePatternAt { lane_id, step },
                             outcome,
                             redraw,
                         );
                     }
                     None => {
-                        apply_op(app, PointerOp::OpenArrangeLane { lane_id }, outcome, redraw);
+                        apply_op(app, ScoreOp::OpenArrangeLane { lane_id }, outcome, redraw);
                     }
                 }
                 return true;
@@ -80,7 +80,7 @@ impl Click<'_> {
             HitTarget::Rack(RackHit::ParamDial(address)) => {
                 apply_op(
                     app,
-                    PointerOp::OpenParamValueInput { address },
+                    ControlOp::OpenParamValueInput { address },
                     outcome,
                     redraw,
                 );
@@ -89,7 +89,7 @@ impl Click<'_> {
             HitTarget::Pattern(PatternHit::PatchbayNode { tile, node_id }) => {
                 apply_op(
                     app,
-                    PointerOp::SelectMaterialStage {
+                    MaterialOp::SelectMaterialStage {
                         tile,
                         node_id,
                         step: None,
@@ -99,7 +99,7 @@ impl Click<'_> {
                 );
                 apply_op(
                     app,
-                    PointerOp::SetMaterialRackTab {
+                    MaterialOp::SetMaterialRackTab {
                         tile,
                         tab: cadence_app::MaterialRackTab::Panel,
                     },
@@ -111,7 +111,7 @@ impl Click<'_> {
             HitTarget::Pattern(PatternHit::TransformDial { node_id, param }) => {
                 apply_op(
                     app,
-                    PointerOp::OpenParamValueInput {
+                    ControlOp::OpenParamValueInput {
                         address: ParamRef::Node {
                             node: node_id,
                             param,
@@ -125,7 +125,7 @@ impl Click<'_> {
             HitTarget::Pattern(PatternHit::NoteBar { step, midi, voice }) => {
                 apply_op(
                     app,
-                    PointerOp::DeletePatternNote { step, midi, voice },
+                    MaterialOp::DeletePatternNote { step, midi, voice },
                     outcome,
                     redraw,
                 );
@@ -139,7 +139,7 @@ impl Click<'_> {
                     {
                         apply_op(
                             app,
-                            PointerOp::TogglePatternNote { step, midi },
+                            MaterialOp::TogglePatternNote { step, midi },
                             outcome,
                             redraw,
                         );
@@ -154,7 +154,7 @@ impl Click<'_> {
                         let value = pattern_value_at_y(bounds, pos[1], *unit, *range);
                         apply_op(
                             app,
-                            PointerOp::SetValuePoint { index: step, value },
+                            DragOp::SetValuePoint { index: step, value },
                             outcome,
                             redraw,
                         );
@@ -165,7 +165,7 @@ impl Click<'_> {
             HitTarget::Rack(RackHit::PatchbayNode { col, row, .. }) => {
                 apply_op(
                     app,
-                    PointerOp::SelectPatchbayNode {
+                    SoundOp::SelectPatchbayNode {
                         col,
                         row,
                         open: true,
@@ -183,7 +183,7 @@ impl Click<'_> {
                     {
                         apply_op(
                             app,
-                            PointerOp::OpenParamValueInput {
+                            ControlOp::OpenParamValueInput {
                                 address: ParamRef::Cable {
                                     rack: rack_id,
                                     zone: r.active_zone_id,
@@ -203,7 +203,7 @@ impl Click<'_> {
                     .is_none_or(|c| !c.steppable || (c.normalized.is_some() && !c.discrete))
                 {
                     let _ = self.select(app, outcome, redraw);
-                    apply_op(app, PointerOp::OpenFocusedControl, outcome, redraw);
+                    apply_op(app, ControlOp::OpenFocusedControl, outcome, redraw);
                     return true;
                 }
             }
@@ -218,7 +218,7 @@ impl Click<'_> {
                         ) {
                             apply_op(
                                 app,
-                                PointerOp::OpenParamValueInput {
+                                ControlOp::OpenParamValueInput {
                                     address: ParamRef::Module {
                                         rack: rack_id,
                                         zone,
@@ -250,7 +250,7 @@ impl Click<'_> {
                             };
                             apply_op(
                                 app,
-                                PointerOp::OpenParamValueInput {
+                                ControlOp::OpenParamValueInput {
                                     address: ParamRef::Module {
                                         rack: rack_id,
                                         zone,
@@ -288,7 +288,7 @@ impl Click<'_> {
                     };
                     apply_op(
                         app,
-                        PointerOp::OpenParamValueInput {
+                        ControlOp::OpenParamValueInput {
                             address: ParamRef::Effect {
                                 device: fx.id,
                                 param,
@@ -301,14 +301,14 @@ impl Click<'_> {
                 }
             }
             HitTarget::Mixer(MixerHit::Strip(rack)) => {
-                apply_op(app, PointerOp::OpenRack(rack), outcome, redraw);
+                apply_op(app, MixerOp::OpenRack(rack), outcome, redraw);
                 return true;
             }
             HitTarget::Mixer(MixerHit::Fader(rack)) => {
                 let _ = self.select(app, outcome, redraw);
                 apply_op(
                     app,
-                    PointerOp::OpenParamValueInput {
+                    ControlOp::OpenParamValueInput {
                         address: ParamRef::Out {
                             rack,
                             param: OutParam::Gain,
@@ -323,7 +323,7 @@ impl Click<'_> {
                 let _ = self.select(app, outcome, redraw);
                 apply_op(
                     app,
-                    PointerOp::OpenParamValueInput {
+                    ControlOp::OpenParamValueInput {
                         address: ParamRef::Out {
                             rack,
                             param: OutParam::Pan,
@@ -341,7 +341,7 @@ impl Click<'_> {
                 let _ = self.select(app, outcome, redraw);
                 apply_op(
                     app,
-                    PointerOp::OpenRackEffect { rack, slot: idx },
+                    MixerOp::OpenRackEffect { rack, slot: idx },
                     outcome,
                     redraw,
                 );
@@ -349,23 +349,23 @@ impl Click<'_> {
             }
             HitTarget::Mixer(MixerHit::DetailRow { .. }) => {
                 let _ = self.select(app, outcome, redraw);
-                apply_op(app, PointerOp::OpenFocusedControl, outcome, redraw);
+                apply_op(app, ControlOp::OpenFocusedControl, outcome, redraw);
                 return true;
             }
             HitTarget::Macros(MacroHit::Dial(_) | MacroHit::BindingRow { .. }) => {
                 let _ = self.select(app, outcome, redraw);
-                apply_op(app, PointerOp::ActivateMacroFocused, outcome, redraw);
+                apply_op(app, PerformanceOp::ActivateMacroFocused, outcome, redraw);
                 return true;
             }
             HitTarget::Take(TakeHit::BarCard(_)) => {
                 let _ = self.select(app, outcome, redraw);
-                apply_op(app, PointerOp::KeepTakeSelection, outcome, redraw);
+                apply_op(app, PerformanceOp::KeepTakeSelection, outcome, redraw);
                 return true;
             }
             HitTarget::Bank(BankHit::SectionPill(index)) => {
                 apply_op(
                     app,
-                    PointerOp::OpenBankSectionDetail { index },
+                    PerformanceOp::OpenBankSectionDetail { index },
                     outcome,
                     redraw,
                 );
@@ -374,7 +374,7 @@ impl Click<'_> {
             HitTarget::Bank(BankHit::MaterialRow(index)) => {
                 apply_op(
                     app,
-                    PointerOp::SelectBankMaterial { index, open: true },
+                    PerformanceOp::SelectBankMaterial { index, open: true },
                     outcome,
                     redraw,
                 );
@@ -383,7 +383,7 @@ impl Click<'_> {
             HitTarget::Sample(SampleHit::ToolbarField(field_idx)) => {
                 apply_op(
                     app,
-                    PointerOp::OpenSampleToolbarValueInput { field_idx },
+                    SampleOp::OpenSampleToolbarValueInput { field_idx },
                     outcome,
                     redraw,
                 );
@@ -396,7 +396,7 @@ impl Click<'_> {
             }) => {
                 apply_op(
                     app,
-                    PointerOp::SelectOrbitPlacement {
+                    ScoreOp::SelectOrbitPlacement {
                         lane_id,
                         placement_id,
                         start_step,
@@ -410,7 +410,7 @@ impl Click<'_> {
             HitTarget::Graph(GraphHit::SignalNode { col, row }) => {
                 apply_op(
                     app,
-                    PointerOp::SelectGraphNode {
+                    GraphOp::SelectGraphNode {
                         col,
                         row,
                         open: true,
@@ -423,7 +423,7 @@ impl Click<'_> {
             HitTarget::Graph(GraphHit::CompNode { col, row }) => {
                 apply_op(
                     app,
-                    PointerOp::SelectCompositionNode {
+                    GraphOp::SelectCompositionNode {
                         col,
                         row,
                         open: true,
@@ -455,7 +455,7 @@ impl Click<'_> {
             HitTarget::Pattern(PatternHit::NoteBar { step, midi, .. }) => {
                 apply_op(
                     app,
-                    PointerOp::ExtendPatternNoteSelection { step, midi },
+                    MaterialOp::ExtendPatternNoteSelection { step, midi },
                     outcome,
                     redraw,
                 );
@@ -469,14 +469,14 @@ impl Click<'_> {
                     {
                         apply_op(
                             app,
-                            PointerOp::ExtendPatternNoteSelection { step, midi },
+                            MaterialOp::ExtendPatternNoteSelection { step, midi },
                             outcome,
                             redraw,
                         );
                     } else {
                         apply_op(
                             app,
-                            PointerOp::ExtendPatternStepSelection { step },
+                            MaterialOp::ExtendPatternStepSelection { step },
                             outcome,
                             redraw,
                         );
@@ -489,7 +489,7 @@ impl Click<'_> {
             ) => {
                 apply_op(
                     app,
-                    PointerOp::ExtendPatternStepSelection { step },
+                    MaterialOp::ExtendPatternStepSelection { step },
                     outcome,
                     redraw,
                 );
@@ -500,7 +500,7 @@ impl Click<'_> {
                     let step = pattern_step_at_x(bounds, pos[0], pat);
                     apply_op(
                         app,
-                        PointerOp::ExtendPatternStepSelection { step },
+                        MaterialOp::ExtendPatternStepSelection { step },
                         outcome,
                         redraw,
                     );
@@ -515,7 +515,7 @@ impl Click<'_> {
             }) => {
                 apply_op(
                     app,
-                    PointerOp::ExtendArrangeSelection {
+                    ScoreOp::ExtendArrangeSelection {
                         lane_id,
                         start_step,
                         end_step: start_step.saturating_add(length_steps).saturating_sub(1),
@@ -541,7 +541,7 @@ impl Click<'_> {
                     };
                     apply_op(
                         app,
-                        PointerOp::ExtendArrangeSelection {
+                        ScoreOp::ExtendArrangeSelection {
                             lane_id,
                             start_step: s0,
                             end_step: s1,
@@ -561,7 +561,7 @@ impl Click<'_> {
                         let step = arrange_step_at_x(bounds, pos[0], arr);
                         apply_op(
                             app,
-                            PointerOp::ExtendArrangeSelection {
+                            ScoreOp::ExtendArrangeSelection {
                                 lane_id,
                                 start_step: step,
                                 end_step: step,

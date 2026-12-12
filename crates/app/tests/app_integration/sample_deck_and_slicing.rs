@@ -5,7 +5,7 @@
 use cadence_app::layout::DeckKind;
 use cadence_app::view::DeckView;
 use cadence_app::workflow::SoundChoice;
-use cadence_app::{Action, App, PointerOp, RackTab, SampleToolbarField};
+use cadence_app::{Action, App, RackTab, SampleToolbarField};
 use cadence_core::material::Project;
 use cadence_core::mixer::RackRole;
 use cadence_core::rack::{ModuleKind, RackTemplate, SampleLoopMode};
@@ -140,12 +140,12 @@ fn riff_cue_slices_import_into_sampler_and_normal_nav_never_mutates() {
     // Non-mutating pointer scroll, zoom, fit (`F`), and slice selection MUST NEVER mutate project!
     let before = app.project().clone();
     let rev = app.revision();
-    app.apply_pointer_op(PointerOp::ZoomDeckHorizontal {
+    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ZoomDeckHorizontal {
         deck: DeckKind::Sample,
         factor: 2.0,
     })
     .unwrap();
-    app.apply_pointer_op(PointerOp::ScrollDeck {
+    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Sample,
         delta_x: 1.0,
         delta_y: 0.0,
@@ -156,7 +156,7 @@ fn riff_cue_slices_import_into_sampler_and_normal_nav_never_mutates() {
     assert_eq!(app.revision(), rev);
 
     // Select slice 3 (`Snare`) via pointer and audition active slice (`a` / `A`)!
-    app.apply_pointer_op(PointerOp::SelectSampleSlice { index: 2 })
+    app.apply_pointer_op(cadence_app::pointer::SampleOp::SelectSampleSlice { index: 2 })
         .unwrap();
     let sv2 = find_sample_view(&app);
     assert_eq!(sv2.active_slice_idx, Some(2));
@@ -209,7 +209,7 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
     assert!(find_sample_view(&app).slices.is_empty());
 
     // Position waveform cursor in middle via pointer, then press `c` — creates 2 regions
-    app.apply_pointer_op(PointerOp::SetSampleCursor { frame: 44_100 })
+    app.apply_pointer_op(cadence_app::pointer::SampleOp::SetSampleCursor { frame: 44_100 })
         .unwrap();
     app.press_keys(["c"]).unwrap();
     let sv_split = find_sample_view(&app);
@@ -226,9 +226,9 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
         Some("Drop")
     );
 
-    // Drag slice marker directly via always-live PointerOp::MoveSampleSlice
+    // Drag slice marker directly via always-live cadence_app::pointer::DragOp::MoveSampleSlice
     let before_frame = find_sample_view(&app).slices[1].frame;
-    app.apply_pointer_op(PointerOp::MoveSampleSlice {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::MoveSampleSlice {
         index: 1,
         frame: before_frame + 512,
     })
@@ -240,20 +240,20 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
     );
 
     // Drag crop and loop flags directly (SetSampleLoop auto-enables Forward loop) + step LoopMode knob/switch
-    app.apply_pointer_op(PointerOp::SetSampleCrop {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::SetSampleCrop {
         start: Some(2_048),
         end: None,
     })
     .unwrap();
     assert!(find_sample_view(&app).sample_start > 0);
-    app.apply_pointer_op(PointerOp::SetSampleLoop {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::SetSampleLoop {
         start: Some(4_096),
         end: None,
     })
     .unwrap();
     assert_eq!(find_sample_view(&app).loop_mode, SampleLoopMode::Forward);
     let rack_id = app.selected_voice_rack_id().unwrap();
-    app.apply_pointer_op(PointerOp::SetParamNormalized {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::SetParamNormalized {
         address: cadence_core::params::ParamRef::Module {
             rack: rack_id,
             zone: 1,
@@ -265,13 +265,13 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
     .unwrap();
     assert_eq!(find_sample_view(&app).loop_mode, SampleLoopMode::PingPong);
 
-    // Toolbar parameter controls: SnapZero switch + Sensitivity rotary knob via PointerOp::NudgeSampleToolbar
+    // Toolbar parameter controls: SnapZero switch + Sensitivity rotary knob via cadence_app::pointer::DragOp::NudgeSampleToolbar
     assert!(app.sample_ui().snap_zero);
     let snap_idx = SampleToolbarField::ALL
         .iter()
         .position(|&f| f == SampleToolbarField::SnapZero)
         .unwrap();
-    app.apply_pointer_op(PointerOp::NudgeSampleToolbar {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::NudgeSampleToolbar {
         field_idx: snap_idx,
         delta: 1,
     })
@@ -281,7 +281,7 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
         .iter()
         .position(|&f| f == SampleToolbarField::Sensitivity)
         .unwrap();
-    app.apply_pointer_op(PointerOp::NudgeSampleToolbar {
+    app.apply_pointer_op(cadence_app::pointer::DragOp::NudgeSampleToolbar {
         field_idx: sens_idx,
         delta: 1,
     })
@@ -621,7 +621,13 @@ fn sample_deck_live_recording_monitor_targets_active_zone_and_lands_back_in_samp
         Arc::clone(&io) as Arc<dyn HostIo>,
     )
     .unwrap();
-    app.config_mut().audio_input_device = Some("Studio Interface".into());
+    app.apply_config(cadence_core::config::UserConfig {
+        audio_input_device: Some("Studio Interface".into()),
+        show_output_monitor: app.monitor_visible(),
+        ..app.config().clone()
+    })
+    .unwrap();
+    app.set_config_persist_on_change(false);
     app.apply(Action::CreateRack {
         name: "VocalSlot".into(),
         role: RackRole::Voice,

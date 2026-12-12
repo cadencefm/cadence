@@ -1,282 +1,65 @@
 //! Modal overlay and line-editor key handlers (`Search`, `Help`, `Settings`, `Inspect`,
 //! `Assets`, `Confirm`) driven by declarative tables in [`crate::keymap`].
 use super::*;
-use crate::commands::{
-    self as keymap, ConfirmVerb, HelpVerb, InspectVerb, OverlaySubMode, PropertyVerb, SettingsVerb,
-};
+use crate::commands::{self as keymap, ConfirmVerb, InspectVerb};
+use crate::state::SettingsAction;
 
 impl App {
     pub(crate) fn open_settings_overlay(&mut self) {
-        self.settings_ui.cursor = 0;
-        self.settings_ui.clear_editing();
-        self.settings_ui.scroll_offset = None;
+        self.open_settings_row(SettingsCoreRow::Theme);
+    }
+
+    pub(crate) fn open_settings_row(&mut self, row: SettingsCoreRow) {
+        self.overlays.settings.open(row);
         self.status = "Settings".into();
         self.open_sheet_overlay(crate::state::ActiveOverlay::Settings);
     }
 
-    pub(super) fn handle_search_overlay(&mut self, key: KeyEvent) -> Result<Outcome> {
-        let Some(mut query) = self.overlays.search_query().map(str::to_owned) else {
-            return Ok(Outcome::default());
-        };
-        match key.code {
-            KeyCode::Enter => {
-                self.query = query;
-                if let Some((_, Some(origin))) = self.overlays.take_search() {
-                    self.workspace.back.push(origin);
-                    if self.workspace.back.len() > 32 {
-                        self.workspace.back.remove(0);
-                    }
-                }
-                return Ok(Outcome::default());
-            }
-            KeyCode::Backspace => {
-                query.pop();
-            }
-            KeyCode::Up => self.move_selection(-1),
-            KeyCode::Down => self.move_selection(1),
-            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => query.clear(),
-            KeyCode::Char(c)
-                if !c.is_control()
-                    && !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                    && query.len() < 80 =>
-            {
-                query.push(c);
-            }
-            _ => {}
-        }
-        if let Some(slot) = self.overlays.search_query_mut() {
-            *slot = query;
-        }
-        self.view_state.bank_material_scroll = 0;
-        self.view_state.bank_material_follow_selection = true;
-        let first = self.visible_nodes().first().map(|n| n.id);
-        if !self
-            .visible_nodes()
-            .iter()
-            .any(|n| Some(n.id) == self.selected_node)
-        {
-            self.select_library_node(first);
-        }
-        Ok(Outcome::default())
-    }
-
     pub(super) fn handle_help_overlay(&mut self, key: KeyEvent) -> Result<Outcome> {
-        let max_scroll = self.help_entry_count().saturating_sub(1);
-        let scroll = self.overlays.card_scroll().unwrap_or_default();
-        if self.help_ui.searching {
-            match key.code {
-                KeyCode::Esc => {
-                    self.help_ui.searching = false;
-                    self.help_ui.query.clear();
-                    self.overlays.scroll_card_to(0);
-                }
-                KeyCode::Enter | KeyCode::Tab => self.help_ui.searching = false,
-                KeyCode::Backspace => {
-                    self.help_ui.query.pop();
-                    self.overlays.scroll_card_to(0);
-                }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    self.help_ui.query.clear();
-                    self.overlays.scroll_card_to(0);
-                }
-                KeyCode::Down => self.overlays.scroll_card_to((scroll + 1).min(max_scroll)),
-                KeyCode::Up => self.overlays.scroll_card_to(scroll.saturating_sub(1)),
-                KeyCode::Char(c)
-                    if !c.is_control()
-                        && !key
-                            .modifiers
-                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                        && self.help_ui.query.len() < 64 =>
-                {
-                    self.help_ui.query.push(c);
-                    self.overlays.scroll_card_to(0);
-                }
-                _ => {}
-            }
-            return Ok(Outcome::default());
-        }
-        let Some(binding) = keymap::resolve_help_binding(key.code) else {
-            return Ok(Outcome::default());
-        };
-        if key.kind == KeyEventKind::Repeat && !binding.repeatable {
-            return Ok(Outcome::default());
-        }
-        let tabs = crate::view::HelpTab::ALL.len();
-        match binding.verb {
-            HelpVerb::Close => {
-                self.help_ui.searching = false;
-                self.help_ui.query.clear();
-                self.overlays.pop();
-            }
-            HelpVerb::StartSearch => {
-                self.help_ui.searching = true;
-                self.overlays.scroll_card_to(0);
-            }
-            HelpVerb::PrevTab => {
-                self.help_ui.tab = (self.help_ui.tab + tabs - 1) % tabs;
-                self.overlays.scroll_card_to(0);
-            }
-            HelpVerb::NextTab => {
-                self.help_ui.tab = (self.help_ui.tab + 1) % tabs;
-                self.overlays.scroll_card_to(0);
-            }
-            HelpVerb::TogglePlay => {
-                return self.apply_play(!self.session.perf.playing);
-            }
-            HelpVerb::ScrollDown => {
-                self.overlays.scroll_card_to((scroll + 1).min(max_scroll));
-            }
-            HelpVerb::ScrollUp => {
-                self.overlays.scroll_card_to(scroll.saturating_sub(1));
-            }
-            HelpVerb::ScrollTop => self.overlays.scroll_card_to(0),
-            HelpVerb::ScrollBottom => self.overlays.scroll_card_to(max_scroll),
-            HelpVerb::PageUp => {
-                self.overlays.scroll_card_to(scroll.saturating_sub(8));
-            }
-            HelpVerb::PageDown => {
-                self.overlays.scroll_card_to((scroll + 8).min(max_scroll));
+        match self.overlays.handle_help_key(key) {
+            crate::state::HelpAction::Handled => Ok(Outcome::default()),
+            crate::state::HelpAction::ToggleTransport => {
+                self.apply_play(!self.session.perf.playing)
             }
         }
-        Ok(Outcome::default())
     }
 
     pub(super) fn handle_settings_overlay(&mut self, key: KeyEvent) -> Result<Outcome> {
-        if let Some((kind, mut buf)) = self.settings_ui.editing.take() {
-            match key.code {
-                KeyCode::Enter => {
-                    if let Err(err) = self.add_config_dir(kind, buf.clone()) {
-                        self.status = format!("{err:#}");
-                        self.settings_ui.editing = Some((kind, buf));
-                        return Ok(Outcome::default());
-                    }
-                    return Ok(Outcome {
-                        samples_changed: kind == SettingsDirKind::SampleDirs,
-                        ..Outcome::default()
-                    });
+        match self.overlays.settings.handle_key(&self.config, key) {
+            SettingsAction::Handled => {}
+            SettingsAction::Submit(kind, path) => {
+                if let Err(error) = self.add_config_dir(kind, path) {
+                    self.status = format!("{error:#}");
+                    return Ok(Outcome::default());
                 }
-                KeyCode::Backspace => {
-                    buf.pop();
-                    self.settings_ui.editing = Some((kind, buf));
-                }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    buf.clear();
-                    self.settings_ui.editing = Some((kind, buf));
-                }
-                KeyCode::Char(c)
-                    if !c.is_control()
-                        && !key
-                            .modifiers
-                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                        && buf.len() < 512 =>
-                {
-                    buf.push(c);
-                    self.settings_ui.editing = Some((kind, buf));
-                }
-                _ => {
-                    self.settings_ui.editing = Some((kind, buf));
-                }
+                self.overlays.settings.clear_editing();
+                return Ok(Outcome {
+                    samples_changed: kind == SettingsDirKind::SampleDirs,
+                    ..Outcome::default()
+                });
             }
-            return Ok(Outcome::default());
-        }
-
-        let targets = self.settings_row_targets();
-        let max_idx = targets.len().saturating_sub(1);
-        self.settings_ui.cursor = self.settings_ui.cursor.min(max_idx);
-        let active = targets[self.settings_ui.cursor];
-        let sub_mode = if self.settings_ui.editing_values {
-            OverlaySubMode::Edit
-        } else {
-            OverlaySubMode::Browse
-        };
-        if let Some(binding) = keymap::resolve_settings_binding(sub_mode, key.code) {
-            if key.kind == KeyEventKind::Repeat && !binding.repeatable {
-                return Ok(Outcome::default());
+            SettingsAction::Remove(kind, index) => {
+                let removed = self.remove_config_dir(kind, index);
+                return Ok(Outcome {
+                    samples_changed: removed && kind == SettingsDirKind::SampleDirs,
+                    ..Outcome::default()
+                });
             }
-            match binding.verb {
-                SettingsVerb::AddDir => {
-                    let kind = match active {
-                        SettingsRowTarget::AddDir(k) | SettingsRowTarget::DirEntry(k, _) => k,
-                        SettingsRowTarget::Core(_) => SettingsDirKind::SampleDirs,
-                    };
-                    self.settings_ui.editing = Some((kind, String::new()));
-                    self.status = match kind {
-                        SettingsDirKind::SampleDirs => {
-                            "Type a sample directory path · Enter adds · Esc cancels".into()
-                        }
-                        SettingsDirKind::PresetDirs => {
-                            "Type a preset directory path · Enter adds · Esc cancels".into()
-                        }
-                    };
-                }
-                SettingsVerb::RemoveDir => {
-                    if let SettingsRowTarget::DirEntry(kind, idx) = active {
-                        let removed = self.remove_config_dir(kind, idx);
-                        return Ok(Outcome {
-                            samples_changed: removed && kind == SettingsDirKind::SampleDirs,
-                            ..Outcome::default()
-                        });
-                    }
-                }
-                SettingsVerb::PickFolderDialog => {
-                    let req = match active {
-                        SettingsRowTarget::AddDir(SettingsDirKind::SampleDirs)
-                        | SettingsRowTarget::DirEntry(SettingsDirKind::SampleDirs, _) => {
-                            Some(FileDialogRequest::PickSampleDir)
-                        }
-                        SettingsRowTarget::AddDir(SettingsDirKind::PresetDirs)
-                        | SettingsRowTarget::DirEntry(SettingsDirKind::PresetDirs, _) => {
-                            Some(FileDialogRequest::PickPresetDir)
-                        }
-                        SettingsRowTarget::Core(_) => None,
-                    };
-                    if let Some(req) = req {
-                        self.status = "Opening native folder picker…".into();
-                        return Ok(Outcome {
-                            file_dialog: Some(req),
-                            ..Outcome::default()
-                        });
-                    }
-                }
-                SettingsVerb::ResetConfig => self.reset_config(),
-                SettingsVerb::SaveConfig => {
-                    self.save_config()?;
-                }
+            SettingsAction::PickFolder(request) => {
+                self.status = "Opening native folder picker…".into();
+                return Ok(Outcome {
+                    file_dialog: Some(request),
+                    ..Outcome::default()
+                });
             }
-            return Ok(Outcome::default());
-        }
-        let Some(binding) = keymap::resolve_property_binding(sub_mode, key.code) else {
-            return Ok(Outcome::default());
-        };
-        if key.kind == KeyEventKind::Repeat && !binding.repeatable {
-            return Ok(Outcome::default());
-        }
-        match binding.verb {
-            PropertyVerb::Navigate(movement) => {
-                let groups: Vec<_> = targets.iter().map(|t| t.group()).collect();
-                PropertySheet::move_cursor(&mut self.settings_ui.cursor, &groups, movement);
+            SettingsAction::ResetConfig => self.reset_config()?,
+            SettingsAction::SaveConfig => self.save_config()?,
+            SettingsAction::PickCycleBoundary => return self.open_cycle_boundary_picker(),
+            SettingsAction::Activate(active) => return self.activate_settings_row(active),
+            SettingsAction::Adjust(direction, coarse) => {
+                return self.adjust_setting(direction, coarse)
             }
-            PropertyVerb::PickCycleBoundary => {
-                if active == SettingsRowTarget::Core(SettingsCoreRow::LaunchQuantize) {
-                    return self.open_cycle_boundary_picker();
-                }
-            }
-            PropertyVerb::ActivateRow => return self.activate_settings_row(active),
-            PropertyVerb::Adjust(direction) => {
-                if matches!(active, SettingsRowTarget::Core(_)) {
-                    return self.adjust_setting(
-                        isize::from(direction),
-                        key.modifiers.contains(KeyModifiers::SHIFT),
-                    );
-                }
-            }
-            PropertyVerb::ResetRow => {
-                if matches!(active, SettingsRowTarget::Core(_)) {
-                    return self.reset_focused_setting();
-                }
-            }
+            SettingsAction::ResetRow => return self.reset_focused_setting(),
         }
         Ok(Outcome::default())
     }
@@ -296,7 +79,7 @@ impl App {
                 return self.adjust_setting(1, false);
             }
             SettingsRowTarget::AddDir(kind) => {
-                self.settings_ui.editing = Some((kind, String::new()));
+                self.overlays.settings.begin_directory(kind);
                 self.status = "Type directory path · Enter adds · Esc cancels".into();
             }
             SettingsRowTarget::DirEntry(_, _) => {
@@ -433,7 +216,7 @@ mod tests {
         assert_eq!(app.status(), "Settings");
         app.press_keys(["a", "x", "Esc"]).unwrap();
         assert!(app.show_settings());
-        assert!(app.settings_ui.editing.is_none());
+        assert!(app.overlays.settings.editing().is_none());
         assert_eq!(app.status(), "Directory entry cancelled");
         app.press_keys(["Esc"]).unwrap();
         assert!(!app.show_settings());
@@ -447,7 +230,8 @@ mod tests {
         assert_eq!(app.overlays.card_scroll(), Some(3));
         app.open_card_overlay(OverlayCard::Inspect, 0);
         assert_eq!(app.overlays.card_scroll(), Some(0));
-        app.apply_pointer_op(PointerOp::DismissOverlay).unwrap();
+        app.apply_pointer_op(crate::pointer::OverlayOp::DismissOverlay)
+            .unwrap();
         assert!(app.status().is_empty());
         assert!(app.overlays.card_scroll().is_none());
     }

@@ -5,8 +5,8 @@ use super::form::{
     validate_printable_name, DraftField,
 };
 use super::workflow::{
-    BounceScopeKind, BounceTargetKind, KitSourceChoice, RefChoice, SamplerSourceChoice,
-    WorkflowDraft,
+    BounceRecordForm, BounceScopeKind, BounceTargetKind, KitSourceChoice, MixerForm, PlacementForm,
+    RefChoice, SamplerSourceChoice, WorkflowDraft,
 };
 use crate::bounce::{parse_bar_range, parse_zone_midi_token, BounceScope, BounceTarget};
 use crate::param_ops::parse_percent;
@@ -285,6 +285,104 @@ fn total_effect_count(project: &Project) -> usize {
     project.all_effects().count()
 }
 
+impl PlacementForm {
+    fn note_steps(&self) -> Result<usize> {
+        let length = self
+            .node_length
+            .trim()
+            .parse()
+            .context("Enter a whole number of note steps")?;
+        ensure!(
+            (1..=MAX_LITERAL_STEPS).contains(&length),
+            "Note length must be 1..{MAX_LITERAL_STEPS} steps"
+        );
+        Ok(length)
+    }
+
+    fn offset_steps(&self) -> Result<i32> {
+        let offset: i32 = self
+            .offset
+            .trim()
+            .parse()
+            .context("Enter a signed step offset")?;
+        ensure!(
+            offset.unsigned_abs() <= 1_048_576,
+            "Offset must be within ±1048576 steps"
+        );
+        Ok(offset)
+    }
+}
+
+impl MixerForm {
+    fn send_level(&self) -> Result<f32> {
+        if self.send_amount.trim().eq_ignore_ascii_case("off") {
+            Ok(0.)
+        } else {
+            parse_percent(&self.send_amount)
+        }
+    }
+
+    fn recovery_ms(&self) -> Result<f32> {
+        use cadence_core::mixer::{DUCK_RECOVERY_MAX_MS, DUCK_RECOVERY_MIN_MS};
+        let ms = crate::param_ops::parse_ms(&self.duck_recovery)?;
+        ensure!(
+            (DUCK_RECOVERY_MIN_MS..=DUCK_RECOVERY_MAX_MS).contains(&ms),
+            "Duck recovery must be {DUCK_RECOVERY_MIN_MS}..{DUCK_RECOVERY_MAX_MS} ms"
+        );
+        Ok(ms)
+    }
+}
+
+fn validate_capture_range(project: &Project, start_bar: usize, end_bar: usize) -> Result<()> {
+    let max_bars = project.bars.get();
+    ensure!(
+        start_bar >= 1 && start_bar <= end_bar && end_bar <= max_bars,
+        "Bar range must satisfy 1 <= start <= end <= {max_bars}"
+    );
+    Ok(())
+}
+
+fn validate_recording_length(bars: usize) -> Result<()> {
+    ensure!(
+        (1..=64).contains(&bars),
+        "Recording length must be 1..=64 bars"
+    );
+    Ok(())
+}
+
+impl BounceRecordForm {
+    fn range_scope(&self, project: &Project) -> Result<BounceScope> {
+        let (start_bar, end_bar, _) = parse_bar_range(&[self.range.trim().to_owned()])?;
+        validate_capture_range(project, start_bar, end_bar)?;
+        Ok(BounceScope::Range { start_bar, end_bar })
+    }
+
+    fn target_midi(&self) -> Result<u8> {
+        parse_zone_midi_token(&self.zone_midi)
+            .context("Enter MIDI note 0..127 or note name (e.g. C5, F#2)")
+    }
+
+    pub(super) fn recording_length(&self) -> Result<Option<usize>> {
+        let raw = self.record_bars.trim();
+        if self.record_mode == RecordingMode::Free
+            || raw.is_empty()
+            || raw.eq_ignore_ascii_case("open")
+            || raw.eq_ignore_ascii_case("auto")
+        {
+            return Ok(None);
+        }
+        let count = raw
+            .strip_suffix("bars")
+            .or_else(|| raw.strip_suffix("bar"))
+            .unwrap_or(raw)
+            .trim()
+            .parse()
+            .context("Enter 1..=64 bars or leave blank for open/loop")?;
+        validate_recording_length(count)?;
+        Ok(Some(count))
+    }
+}
+
 impl WorkflowDraft {
     pub(super) fn validate_field(&self, project: &Project, field: DraftField) -> Result<()> {
         if field == DraftField::Name
@@ -367,15 +465,7 @@ impl WorkflowDraft {
             match field {
                 DraftField::NodeLength => {
                     let placement = self.placement().context("Missing placement form")?;
-                    let n: usize = placement
-                        .node_length
-                        .trim()
-                        .parse()
-                        .context("Enter a whole number of note steps")?;
-                    ensure!(
-                        (1..=MAX_LITERAL_STEPS).contains(&n),
-                        "Note length must be 1..{MAX_LITERAL_STEPS} steps"
-                    );
+                    placement.note_steps()?;
                 }
                 DraftField::VoiceTranspose => {
                     let placement = self.placement().context("Missing placement form")?;
@@ -455,22 +545,11 @@ impl WorkflowDraft {
                 }
                 DraftField::Offset => {
                     let placement = self.placement().context("Missing placement form")?;
-                    let offset: i32 = placement
-                        .offset
-                        .trim()
-                        .parse()
-                        .context("Enter a signed step offset")?;
-                    ensure!(
-                        offset.unsigned_abs() <= 1_048_576,
-                        "Offset must be within ±1048576 steps"
-                    );
+                    placement.offset_steps()?;
                 }
-                DraftField::EffectSlot => {}
                 DraftField::SendAmount => {
                     let mixer = self.mixer().context("Missing mixer form")?;
-                    if !mixer.send_amount.trim().eq_ignore_ascii_case("off") {
-                        parse_percent(&mixer.send_amount)?;
-                    }
+                    mixer.send_level()?;
                 }
                 DraftField::DuckDepth => {
                     let mixer = self.mixer().context("Missing mixer form")?;
@@ -478,26 +557,16 @@ impl WorkflowDraft {
                 }
                 DraftField::DuckRecovery => {
                     let mixer = self.mixer().context("Missing mixer form")?;
-                    let ms = crate::param_ops::parse_ms(&mixer.duck_recovery)?;
-                    ensure!(
-                        (cadence_core::mixer::DUCK_RECOVERY_MIN_MS
-                            ..=cadence_core::mixer::DUCK_RECOVERY_MAX_MS)
-                            .contains(&ms),
-                        "Duck recovery must be {}..{} ms",
-                        cadence_core::mixer::DUCK_RECOVERY_MIN_MS,
-                        cadence_core::mixer::DUCK_RECOVERY_MAX_MS
-                    );
+                    mixer.recovery_ms()?;
                 }
                 DraftField::Sample => {
                     let sound = self.sound().context("Missing sound form")?;
                     if let Some((p, _)) = &sound.sample {
                         ensure!(!p.trim().is_empty(), "Sample path cannot be empty");
                     }
-                    let current = self.selected_choice(DraftField::Sample);
                     ensure!(
-                        self.choices(project, DraftField::Sample)
-                            .iter()
-                            .any(|c| Some(&c.choice) == current.as_ref()),
+                        self.selected_index(field, &self.choices(project, field))
+                            .is_some(),
                         "Choose a visible Sampler source"
                     );
                 }
@@ -510,46 +579,23 @@ impl WorkflowDraft {
                 }
                 DraftField::BounceRange => {
                     let capture = self.capture().context("Missing capture form")?;
-                    let tok = capture.range.trim().to_string();
-                    let (start_bar, end_bar, _) = parse_bar_range(&[tok])?;
-                    let max_bars = project.bars.get();
-                    ensure!(
-                        start_bar >= 1 && start_bar <= end_bar && end_bar <= max_bars,
-                        "Bar range must satisfy 1 <= start <= end <= {max_bars}"
-                    );
+                    capture.range_scope(project)?;
                 }
                 DraftField::BounceZoneMidi => {
-                    let capture = self.capture().context("Missing capture form")?;
-                    parse_zone_midi_token(&capture.zone_midi)
-                        .context("Enter MIDI note 0..127 or note name (e.g. C5, F#2)")?;
+                    self.capture()
+                        .context("Missing capture form")?
+                        .target_midi()?;
                 }
                 DraftField::RecordBars => {
-                    let capture = self.capture().context("Missing capture form")?;
-                    let trimmed = capture.record_bars.trim();
-                    if !trimmed.is_empty()
-                        && !trimmed.eq_ignore_ascii_case("open")
-                        && !trimmed.eq_ignore_ascii_case("auto")
-                    {
-                        let n: usize = trimmed
-                            .trim_end_matches("bars")
-                            .trim_end_matches("bar")
-                            .trim()
-                            .parse()
-                            .context("Enter 1..=64 bars or leave blank for open/loop")?;
-                        ensure!(
-                            (1..=64).contains(&n),
-                            "Recording length must be 1..=64 bars"
-                        );
-                    }
+                    self.capture()
+                        .context("Missing capture form")?
+                        .recording_length()?;
                 }
                 f if is_picker(f) => {
-                    let current = self.selected_choice(f);
                     ensure!(
-                        self.choices(project, f)
-                            .iter()
-                            .any(|c| Some(&c.choice) == current.as_ref()),
+                        self.selected_index(f, &self.choices(project, f)).is_some(),
                         "Choose a visible compatible {}",
-                        f.label().to_lowercase()
+                        self.field_label(f).to_lowercase()
                     );
                 }
                 _ => {}
@@ -572,11 +618,7 @@ impl WorkflowDraft {
                     entry: Launchable {
                         node,
                         phase: placement.phase,
-                        offset_steps: placement
-                            .offset
-                            .trim()
-                            .parse()
-                            .context("Enter a signed step offset")?,
+                        offset_steps: placement.offset_steps()?,
                     },
                 }
             }
@@ -586,11 +628,7 @@ impl WorkflowDraft {
                     node,
                     name: self.name.trim().into(),
                     start: i64::from(parse_position_in(&placement.start, &project.bar_map())?),
-                    length: placement
-                        .node_length
-                        .trim()
-                        .parse()
-                        .context("Enter a whole number of steps to freeze")?,
+                    length: placement.note_steps()?,
                 }
             }
             WorkflowKind::Place => WorkflowPlan::Place(self.placement_spec(project)?),
@@ -659,41 +697,27 @@ impl WorkflowDraft {
                             .into(),
                     },
                 };
-                let amount = if mixer.send_amount.trim().eq_ignore_ascii_case("off") {
-                    0.0
-                } else {
-                    parse_percent(&mixer.send_amount)?
-                };
+                let amount = mixer.send_level()?;
                 WorkflowPlan::Send {
                     source,
                     target,
                     amount,
                 }
             }
-            WorkflowKind::Duck => {
+            WorkflowKind::Duck | WorkflowKind::EditDuck(_) => {
                 let mixer = self.mixer().context("Missing mixer form")?;
                 WorkflowPlan::Duck {
-                    id: None,
+                    id: match self.kind {
+                        WorkflowKind::EditDuck(id) => Some(id),
+                        _ => None,
+                    },
                     name: self.name.trim().into(),
                     source_lane: mixer
                         .duck_source
                         .context("Choose a sidechain trigger lane")?,
                     target: mixer.duck_target,
                     depth: parse_percent(&mixer.duck_depth)?,
-                    recovery_ms: crate::param_ops::parse_ms(&mixer.duck_recovery)?,
-                }
-            }
-            WorkflowKind::EditDuck(id) => {
-                let mixer = self.mixer().context("Missing mixer form")?;
-                WorkflowPlan::Duck {
-                    id: Some(id),
-                    name: self.name.trim().into(),
-                    source_lane: mixer
-                        .duck_source
-                        .context("Choose a sidechain trigger lane")?,
-                    target: mixer.duck_target,
-                    depth: parse_percent(&mixer.duck_depth)?,
-                    recovery_ms: crate::param_ops::parse_ms(&mixer.duck_recovery)?,
+                    recovery_ms: mixer.recovery_ms()?,
                 }
             }
             WorkflowKind::Modulation | WorkflowKind::EditModulation(_) => {
@@ -747,11 +771,7 @@ impl WorkflowDraft {
                         let node_id = capture.node.context("Choose a Notes node to bounce")?;
                         BounceScope::Node(node_id)
                     }
-                    BounceScopeKind::Range => {
-                        let (start_bar, end_bar, _) =
-                            parse_bar_range(&[capture.range.trim().to_string()])?;
-                        BounceScope::Range { start_bar, end_bar }
-                    }
+                    BounceScopeKind::Range => capture.range_scope(project)?,
                 };
                 let name = {
                     let trimmed = self.name.trim();
@@ -771,27 +791,7 @@ impl WorkflowDraft {
                     let trimmed = self.name.trim();
                     (!trimmed.is_empty()).then(|| trimmed.to_string())
                 };
-                let bars = {
-                    let trimmed = capture.record_bars.trim();
-                    if trimmed.is_empty()
-                        || trimmed.eq_ignore_ascii_case("open")
-                        || trimmed.eq_ignore_ascii_case("auto")
-                    {
-                        None
-                    } else {
-                        let n: usize = trimmed
-                            .trim_end_matches("bars")
-                            .trim_end_matches("bar")
-                            .trim()
-                            .parse()
-                            .context("Enter 1..=64 bars or leave blank for open/loop")?;
-                        ensure!(
-                            (1..=64).contains(&n),
-                            "Recording length must be 1..=64 bars"
-                        );
-                        Some(n)
-                    }
-                };
+                let bars = capture.recording_length()?;
                 let target = self.bounce_target_spec(project, name.clone())?;
                 WorkflowPlan::Record {
                     mode: capture.record_mode,
@@ -830,8 +830,7 @@ impl WorkflowDraft {
             }
             BounceTargetKind::NewZoneMidi => {
                 let rack_id = capture.zone_rack.context("Choose a target Sound Rack")?;
-                let midi = parse_zone_midi_token(&capture.zone_midi)
-                    .context("Enter MIDI note 0..127 or note name (e.g. C5)")?;
+                let midi = capture.target_midi()?;
                 BounceTarget::RackZone {
                     rack: rack_id,
                     zone_index: None,
@@ -864,7 +863,7 @@ impl WorkflowDraft {
             RefChoice::New => Ok(NodeChoice::NewNotes {
                 // In-place creation produces an unnamed 1-pointer inline node.
                 name: None,
-                length: placement.node_length.trim().parse()?,
+                length: placement.note_steps()?,
             }),
         }
     }
@@ -872,25 +871,23 @@ impl WorkflowDraft {
     fn rack_spec(&self, project: &Project) -> Result<RackSpec> {
         let sound_form = self.sound().context("Missing sound form")?;
         let sound = match sound_form.rack_template {
-            RackTemplate::Synth => match &sound_form.preset {
+            RackTemplate::Synth | RackTemplate::Modular => match &sound_form.preset {
                 Some(id) => SoundChoice::Preset(id.clone()),
-                None => SoundChoice::Template(RackTemplate::Synth),
-            },
-            RackTemplate::Modular => match &sound_form.preset {
-                Some(id) => SoundChoice::Preset(id.clone()),
-                None => SoundChoice::Template(RackTemplate::Modular),
+                None => SoundChoice::Template(sound_form.rack_template),
             },
             RackTemplate::Sampler => match &sound_form.sampler_source {
-                SamplerSourceChoice::SelectedSample => match &sound_form.sample {
-                    Some((path, label)) => SoundChoice::Sampler {
+                SamplerSourceChoice::SelectedSample => {
+                    let (path, label) = sound_form
+                        .sample
+                        .as_ref()
+                        .context("Select a sample for the Sampler")?;
+                    SoundChoice::Sampler {
                         path: Some(path.clone()),
                         label: Some(label.clone()),
-                    },
-                    None => SoundChoice::Template(RackTemplate::Sampler),
-                },
-                SamplerSourceChoice::Blank | SamplerSourceChoice::Browse => {
-                    SoundChoice::Template(RackTemplate::Sampler)
+                    }
                 }
+                SamplerSourceChoice::Blank => SoundChoice::Template(RackTemplate::Sampler),
+                SamplerSourceChoice::Browse => anyhow::bail!("Choose a sample or a blank Sampler"),
                 SamplerSourceChoice::Preset(id) => SoundChoice::Preset(id.clone()),
             },
             RackTemplate::Kit | RackTemplate::SynthKit => match &sound_form.kit_source {
@@ -958,7 +955,7 @@ impl WorkflowDraft {
             start_step,
             length_steps: parse_bar_duration_steps(&placement.duration, meter)?,
             phase: placement.phase,
-            offset_steps: placement.offset.trim().parse()?,
+            offset_steps: placement.offset_steps()?,
         })
     }
 }
@@ -1342,11 +1339,7 @@ impl WorkflowPlan {
                         );
                     }
                     BounceScope::Range { start_bar, end_bar } => {
-                        let max_bars = project.bars.get();
-                        ensure!(
-                            start_bar >= 1 && start_bar <= end_bar && end_bar <= max_bars,
-                            "Bar range must satisfy 1 <= start <= end <= {max_bars}"
-                        );
+                        validate_capture_range(project, start_bar, end_bar)?;
                     }
                 }
                 if let BounceTarget::RackZone { rack, .. } = target {
@@ -1363,10 +1356,7 @@ impl WorkflowPlan {
                     validate_printable_name("Recording", n, 80)?;
                 }
                 if let Some(b) = *bars {
-                    ensure!(
-                        (1..=64).contains(&b),
-                        "Recording length must be 1..=64 bars"
-                    );
+                    validate_recording_length(b)?;
                 }
                 if let BounceTarget::RackZone { rack, .. } = target {
                     ensure!(

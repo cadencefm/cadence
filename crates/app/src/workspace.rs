@@ -6,12 +6,19 @@ use crate::layout::{
     DeckKind, DeckState, Layout, MaterialEditScope, MaterialRackState, ScoreLensState, Target,
     TileId,
 };
-use crate::state::RackUiState;
-use crate::{App, EditScope, Navigation};
+mod focus;
+mod tiles;
+mod viewport;
+mod zoom;
+use crate::state::{ArrangeUiState, RackUiState, SampleDeckUiState, ViewState};
+use crate::{App, EditScope};
 use cadence_core::material::{Edit, Id, NodeBody};
 use cadence_core::mixer::RackRef;
 use cadence_core::params::{EntityRef, ParamRef};
+pub(crate) use focus::{Navigation, Selection};
 use std::collections::HashSet;
+pub(crate) use viewport::ViewportAnchors;
+pub use zoom::WHEEL_ZOOM_BASE_FACTOR;
 
 /// Uniform semantic focus coordinate reported by the active Lens so `Follow`/`Pin`,
 /// `Uses N` cross-highlighting, `Compare`, and global verbs compose without deck ladders.
@@ -47,26 +54,37 @@ pub struct HoverContext {
 /// `MaterialRackState`, `ScoreLensState`, cursors, zoom, scroll, and local edit scope).
 /// Switching focus changes only `layout.focus` — never stashing or repacking global fields.
 pub(crate) struct Workspace {
-    pub(crate) layout: Layout,
-    pub(crate) back: Vec<Navigation>,
+    layout: Layout,
+    back: Vec<Navigation>,
+    selection: Selection,
+    arrange: ArrangeUiState,
+    fallback_sample: SampleDeckUiState,
+    view: ViewState,
     pub(crate) clipboard: Option<clipboard::Clip>,
     pub(crate) last_edit: Option<Vec<Edit>>,
-    pub(crate) fallback_rack_ui: RackUiState,
-    pub(crate) fallback_pattern_state: DeckState,
-    pub(crate) fallback_score_state: ScoreLensState,
-    pub(crate) fallback_control_cursor: usize,
+    fallback_rack_ui: RackUiState,
+    fallback_pattern_state: DeckState,
+    fallback_score_state: ScoreLensState,
+    fallback_graph: crate::layout::GraphLensState,
+    fallback_control_cursor: usize,
 }
 
 impl Workspace {
-    pub(crate) fn new(layout: Layout) -> Self {
+    pub(crate) fn new(project: &cadence_core::material::Project) -> Self {
+        let selection = Selection::initial(project);
         Self {
-            layout,
+            layout: selection.layout(),
+            arrange: ArrangeUiState::new(selection.lane()),
+            fallback_sample: SampleDeckUiState::default(),
+            view: ViewState::default(),
+            selection,
             back: Vec::new(),
             clipboard: None,
             last_edit: None,
             fallback_rack_ui: RackUiState::default(),
             fallback_pattern_state: DeckState::default(),
             fallback_score_state: ScoreLensState::default(),
+            fallback_graph: Default::default(),
             fallback_control_cursor: 0,
         }
     }
@@ -89,23 +107,70 @@ impl Workspace {
         &mut self.fallback_rack_ui
     }
 
-    /// Authoritative [`RackUiState`] for a Voice Rack ID: checks the focused Rack tile if it
-    /// targets `rack_id`, else any tile targeting `rack_id`, else the active Rack tile.
-    pub(crate) fn rack_ui_for_rack(&self, rack_id: Id) -> &RackUiState {
-        let target = Target::Rack(RackRef::Rack(rack_id));
-        if let Some(deck) = self
+    /// Resolve the addressed lens and its own voice patch together. A stale
+    /// pointer tile cannot redirect a gesture to the focused Rack.
+    pub(crate) fn voice_viewport_mut<'a>(
+        &'a mut self,
+        project: &'a cadence_core::material::Project,
+        tile: Option<TileId>,
+    ) -> Option<(&'a cadence_core::rack::RackPatch, &'a mut RackUiState)> {
+        let id = tile.or_else(|| self.layout.active_tile_id_for_kind(DeckKind::Rack))?;
+        let deck = self
             .layout
+            .deck_mut(id)
+            .filter(|deck| deck.kind == DeckKind::Rack)?;
+        let target = match deck.target {
+            Target::Rack(target) => target,
+            Target::Song => self.selection.rack(),
+            _ => return None,
+        };
+        let RackRef::Rack(rack) = target else {
+            return None;
+        };
+        let patch = project.voice_rack(rack)?.voice_patch()?;
+        Some((patch, &mut deck.state.rack))
+    }
+
+    /// Resolve the focused instance first, then another instance of this rack.
+    /// Never borrow the inline stage of an unrelated tile.
+    pub(crate) fn rack_ui_for_target(&self, rack: RackRef) -> Option<&RackUiState> {
+        let target = Target::Rack(rack);
+        self.layout
             .focused()
-            .filter(|d| d.kind == DeckKind::Rack && d.target == target)
-        {
-            return &deck.state.rack;
-        }
-        if let Some(id) = self.layout.find(DeckKind::Rack, target) {
-            if let Some(deck) = self.layout.deck(id) {
-                return &deck.state.rack;
-            }
-        }
-        self.rack_ui()
+            .filter(|deck| deck.kind == DeckKind::Rack && deck.target == target)
+            .or_else(|| {
+                self.layout
+                    .find(DeckKind::Rack, target)
+                    .and_then(|id| self.layout.deck(id))
+            })
+            .map(|deck| &deck.state.rack)
+    }
+
+    pub(crate) fn rack_ui_for_rack(&self, rack_id: Id) -> &RackUiState {
+        self.rack_ui_for_target(RackRef::Rack(rack_id))
+            .unwrap_or_else(|| self.rack_ui())
+    }
+
+    pub(crate) fn select_rack_chain_stage(
+        &mut self,
+        project: &cadence_core::material::Project,
+        rack: RackRef,
+        stage: crate::RackChainFocus,
+    ) -> bool {
+        let Some(owner) = project.rack_ref(rack) else {
+            return false;
+        };
+        let Some(tile) = self.layout.active_tile_id_for_kind(DeckKind::Rack) else {
+            return false;
+        };
+        self.layout
+            .deck_mut(tile)
+            .filter(|deck| deck.target == Target::Rack(rack))
+            .is_some_and(|deck| deck.state.rack.select_chain_stage(owner, stage))
+    }
+
+    pub(crate) fn repair_rack_chain_focus(&mut self, project: &cadence_core::material::Project) {
+        self.layout.repair_rack_chain_focus(project);
     }
 
     /// Mutable [`RackUiState`] for a specific Voice Rack ID.
@@ -130,32 +195,104 @@ impl Workspace {
         &mut self.fallback_rack_ui
     }
 
-    /// Reset workspace fallback states when replacing the entire document.
-    pub(crate) fn reset_fallbacks(&mut self) {
-        self.fallback_rack_ui = RackUiState::default();
-        self.fallback_pattern_state = DeckState::default();
-        self.fallback_score_state = ScoreLensState::default();
-        self.fallback_control_cursor = 0;
+    /// Drop document-bound cursor identities and cached waveforms together. Geometry
+    /// reported by the host and the user's choice of map and Score mode remain valid.
+    pub(crate) fn reset_for_document(&mut self, project: &cadence_core::material::Project) {
+        let mut next = Self::new(project);
+        next.arrange.view = self.arrange.view;
+        next.fallback_graph.set_mode(self.graph().mode());
+        next.view.mixer_page_size = self.view.mixer_page_size;
+        next.view.mixer_detail_rows = self.view.mixer_detail_rows;
+        next.view.bank_lane_rows = self.view.bank_lane_rows;
+        next.view.bank_material_rows = self.view.bank_material_rows;
+        // Only self-contained material can safely cross documents; placement
+        // references belong to the originating project.
+        if !matches!(
+            self.clipboard.as_ref(),
+            Some(clipboard::Clip::Placement(_) | clipboard::Clip::Placements { .. })
+        ) {
+            next.clipboard = self.clipboard.take();
+        }
+        *self = next;
     }
 
-    /// Authoritative [`DeckState`] for the active Material Rack / Pattern tile.
+    /// Viewport gestures can target an unfocused sibling without changing
+    /// keyboard focus. Non-pointer commands use the active lens.
+    fn lens_id(&self, kind: DeckKind, tile: Option<TileId>) -> Option<TileId> {
+        match tile {
+            Some(id) => self.layout.deck(id).filter(|d| d.kind == kind).map(|_| id),
+            None => self.layout.active_tile_id_for_kind(kind),
+        }
+    }
+    pub(crate) fn lens_at(
+        &self,
+        kind: DeckKind,
+        tile: Option<TileId>,
+    ) -> Option<&crate::layout::Deck> {
+        self.layout.deck(self.lens_id(kind, tile)?)
+    }
+    pub(crate) fn graph(&self) -> &crate::layout::GraphLensState {
+        self.graph_at(None)
+    }
+    pub(crate) fn graph_mut(&mut self) -> &mut crate::layout::GraphLensState {
+        self.graph_at_mut(None)
+    }
+    pub(crate) fn graph_at(&self, tile: Option<TileId>) -> &crate::layout::GraphLensState {
+        self.lens_at(DeckKind::Graph, tile)
+            .map_or(&self.fallback_graph, |deck| &deck.state.graph)
+    }
+    pub(crate) fn graph_at_mut(
+        &mut self,
+        tile: Option<TileId>,
+    ) -> &mut crate::layout::GraphLensState {
+        self.lens_id(DeckKind::Graph, tile)
+            .and_then(|id| self.layout.deck_mut(id))
+            .map_or(&mut self.fallback_graph, |deck| &mut deck.state.graph)
+    }
+    pub(crate) fn sample(&self) -> &SampleDeckUiState {
+        self.sample_at(None)
+    }
+    pub(crate) fn sample_mut(&mut self) -> &mut SampleDeckUiState {
+        self.sample_at_mut(None)
+    }
+    pub(crate) fn sample_at(&self, tile: Option<TileId>) -> &SampleDeckUiState {
+        self.lens_at(DeckKind::Sample, tile)
+            .map_or(&self.fallback_sample, |deck| &deck.state.sample)
+    }
+    pub(crate) fn sample_at_mut(&mut self, tile: Option<TileId>) -> &mut SampleDeckUiState {
+        self.lens_id(DeckKind::Sample, tile)
+            .and_then(|id| self.layout.deck_mut(id))
+            .map_or(&mut self.fallback_sample, |deck| &mut deck.state.sample)
+    }
+    pub(crate) fn arrange(&self) -> &ArrangeUiState {
+        &self.arrange
+    }
+    pub(crate) fn arrange_mut(&mut self) -> &mut ArrangeUiState {
+        &mut self.arrange
+    }
+    pub(crate) fn view(&self) -> &ViewState {
+        &self.view
+    }
+    pub(crate) fn view_mut(&mut self) -> &mut ViewState {
+        &mut self.view
+    }
+
+    /// The material cursor, scope and scroll belong to the active Pattern tile.
     pub(crate) fn pattern_state(&self) -> &DeckState {
-        self.layout
-            .active_tile_id_for_kind(DeckKind::Pattern)
-            .and_then(|id| self.layout.deck(id))
+        self.pattern_at(None)
+    }
+    pub(crate) fn pattern_state_mut(&mut self) -> &mut DeckState {
+        self.pattern_at_mut(None)
+    }
+    pub(crate) fn pattern_at(&self, tile: Option<TileId>) -> &DeckState {
+        self.lens_at(DeckKind::Pattern, tile)
             .map_or(&self.fallback_pattern_state, |d| &d.state)
     }
-
-    /// Mutable [`DeckState`] for the active Material Rack / Pattern tile.
-    pub(crate) fn pattern_state_mut(&mut self) -> &mut DeckState {
-        if let Some(id) = self.layout.active_tile_id_for_kind(DeckKind::Pattern) {
-            if let Some(deck) = self.layout.deck_mut(id) {
-                return &mut deck.state;
-            }
-        }
-        &mut self.fallback_pattern_state
+    pub(crate) fn pattern_at_mut(&mut self, tile: Option<TileId>) -> &mut DeckState {
+        self.lens_id(DeckKind::Pattern, tile)
+            .and_then(|id| self.layout.deck_mut(id))
+            .map_or(&mut self.fallback_pattern_state, |d| &mut d.state)
     }
-
     /// Authoritative [`MaterialRackState`] for the active Material Rack tile.
     pub(crate) fn material_state(&self) -> &MaterialRackState {
         &self.pattern_state().material
@@ -171,25 +308,26 @@ impl Workspace {
         &mut self,
         tile_id: TileId,
     ) -> Option<&mut MaterialRackState> {
-        self.layout.deck_mut(tile_id).map(|d| &mut d.state.material)
-    }
-
-    /// Authoritative [`ScoreLensState`] for the active Score tile.
-    pub(crate) fn score_state(&self) -> &ScoreLensState {
         self.layout
-            .active_tile_id_for_kind(DeckKind::Arrange)
-            .and_then(|id| self.layout.deck(id))
-            .map_or(&self.fallback_score_state, |d| &d.state.score)
+            .deck_mut(tile_id)
+            .filter(|d| d.kind == DeckKind::Pattern)
+            .map(|d| &mut d.state.material)
     }
 
-    /// Mutable [`ScoreLensState`] for the active Score tile.
+    pub(crate) fn score_state(&self) -> &ScoreLensState {
+        self.score_at(None)
+    }
     pub(crate) fn score_state_mut(&mut self) -> &mut ScoreLensState {
-        if let Some(id) = self.layout.active_tile_id_for_kind(DeckKind::Arrange) {
-            if let Some(deck) = self.layout.deck_mut(id) {
-                return &mut deck.state.score;
-            }
-        }
-        &mut self.fallback_score_state
+        self.score_at_mut(None)
+    }
+    pub(crate) fn score_at(&self, tile: Option<TileId>) -> &ScoreLensState {
+        self.lens_at(DeckKind::Arrange, tile)
+            .map_or(&self.fallback_score_state, |deck| &deck.state.score)
+    }
+    pub(crate) fn score_at_mut(&mut self, tile: Option<TileId>) -> &mut ScoreLensState {
+        self.lens_id(DeckKind::Arrange, tile)
+            .and_then(|id| self.layout.deck_mut(id))
+            .map_or(&mut self.fallback_score_state, |deck| &mut deck.state.score)
     }
 
     /// Authoritative [`EditScope`] for the active Material Rack tile.
@@ -201,14 +339,24 @@ impl Workspace {
     }
 
     pub(crate) fn set_pattern_scope(&mut self, scope: EditScope) {
-        let state = self.material_state_mut();
+        let state = self.pattern_state_mut();
         match scope {
-            EditScope::Placement(pid) => state.edit_scope = MaterialEditScope::PlacementLocal(pid),
-            EditScope::Definition if state.edit_scope.local_placement().is_some() => {
-                state.edit_scope = MaterialEditScope::SharedSource
+            EditScope::Placement(pid) => {
+                state.set_material_scope(MaterialEditScope::PlacementLocal(pid))
+            }
+            EditScope::Definition if state.material.edit_scope.local_placement().is_some() => {
+                state.set_material_scope(MaterialEditScope::SharedSource);
             }
             EditScope::Definition => {}
         }
+    }
+
+    pub(crate) fn pattern_selection(&self) -> &crate::selection::PatternSelection {
+        self.pattern_state().pattern_selection()
+    }
+
+    pub(crate) fn pattern_selection_mut(&mut self) -> &mut crate::selection::PatternSelection {
+        self.pattern_state_mut().pattern_selection_mut()
     }
 
     /// Authoritative control-row cursor for the active object/rack tile.
@@ -260,16 +408,16 @@ impl App {
             },
             None => (
                 self.section_at_cursor().map(|s| s.instance),
-                self.selected_lane,
-                self.selected_placement,
+                self.selected_lane(),
+                self.selected_placement(),
             ),
         };
         let entity = match tile.map(|t| (t.deck.kind, t.deck.target)) {
             Some((DeckKind::Pattern, Target::Node(id))) => Some(EntityRef::Node(id)),
-            Some((DeckKind::Pattern, _)) => self.selected_node.map(EntityRef::Node),
+            Some((DeckKind::Pattern, _)) => self.selected_node().map(EntityRef::Node),
             Some((DeckKind::Rack, Target::Rack(r))) => Some(EntityRef::Rack(r)),
             Some((DeckKind::Rack | DeckKind::Mixer, _)) => {
-                Some(EntityRef::Rack(self.selected_rack))
+                Some(EntityRef::Rack(self.selected_rack()))
             }
             Some((DeckKind::Arrange, _)) => placement
                 .map(EntityRef::Placement)
@@ -283,15 +431,15 @@ impl App {
                 })
             }
             Some((DeckKind::Effect, Target::Effect(id))) => Some(EntityRef::Effect(id)),
-            Some((DeckKind::Macros, _)) => {
-                Some(EntityRef::Macro(self.view_state.macro_cursor.min(7) as u8))
-            }
-            _ => self.selected_node.map(EntityRef::Node),
+            Some((DeckKind::Macros, _)) => Some(EntityRef::Macro(
+                self.workspace.view().macro_cursor.min(7) as u8,
+            )),
+            _ => self.selected_node().map(EntityRef::Node),
         };
         let step = match kind {
             Some(DeckKind::Pattern) => material.and_then(|m| m.occurrence).map(|at| at.song_step),
-            Some(DeckKind::Arrange) => Some(self.arrange_ui.step),
-            _ => Some(self.arrange_ui.step),
+            Some(DeckKind::Arrange) => Some(self.workspace.arrange().step),
+            _ => Some(self.workspace.arrange().step),
         };
         let musical_scope = material.map_or_else(MaterialEditScope::default, |m| m.edit_scope);
         let param = self.focused_automatable_control_param();
@@ -335,13 +483,12 @@ impl App {
                 ctx.entity = Some(EntityRef::Placement(placement_id));
                 ctx.step = Some(start_step);
             }
-            Some(HoveredEntity::OrbitPhase { placement_id }) => {
-                ctx.placement = Some(placement_id);
-                ctx.entity = Some(EntityRef::Placement(placement_id));
-                if let Some(block) = self.block(placement_id) {
-                    ctx.lane = Some(block.lane);
-                    ctx.step = Some(block.start_step().max(0) as u32);
-                }
+            Some(HoveredEntity::OrbitPlacement(at)) => {
+                ctx.visit = at.visit;
+                ctx.lane = Some(at.lane);
+                ctx.placement = Some(at.placement);
+                ctx.entity = Some(EntityRef::Placement(at.placement));
+                ctx.step = Some(at.song_step);
             }
             Some(HoveredEntity::ArrangeLane { lane_id }) => {
                 ctx.lane = Some(lane_id);
@@ -497,22 +644,8 @@ impl App {
             .active_tile_id_for_kind(DeckKind::Pattern)?;
         match self.workspace.layout.deck(pat_tile)?.target {
             Target::Node(id) if self.node(id).is_some() => Some(id),
-            _ => self.selected_node.filter(|&id| self.node(id).is_some()),
+            _ => self.selected_node().filter(|&id| self.node(id).is_some()),
         }
-    }
-
-    /// Active transform/variation stage being compared on the Score Lens when `Compare` is enabled.
-    pub(crate) fn active_compare_transform_node(&self) -> Option<Id> {
-        if !self.workspace.score_state().compare_transform {
-            return None;
-        }
-        let node_id = self.active_material_highlight_node()?;
-        let node = self.node(node_id)?;
-        matches!(
-            node.body,
-            NodeBody::Apply { .. } | NodeBody::Variation { .. }
-        )
-        .then_some(node_id)
     }
 }
 
@@ -611,7 +744,7 @@ impl<'a> MaterialUses<'a> {
 mod tests {
     use super::*;
     use crate::layout::{Deck, SplitAxis, WorkspacePreset};
-    use crate::pointer::{HoveredContext, HoveredEntity, PointerOp};
+    use crate::pointer::{HoveredContext, HoveredEntity};
     use crate::RackTab;
     use cadence_core::material::{Edit, Node, NodeBody, Project, TransformOp};
     use cadence_core::runtime::AudioSnapshot;
@@ -621,7 +754,7 @@ mod tests {
     fn same_rack_pinned_siblings_keep_independent_panel_and_patchbay_tabs() {
         let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.cadence")).unwrap();
         let rack_id = app.project().racks[0].id;
-        app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(
+        app.apply_pointer_op(crate::pointer::WorkspaceOp::ApplyWorkspacePreset(
             WorkspacePreset::SoundDesign,
         ))
         .unwrap();
@@ -629,7 +762,7 @@ mod tests {
             .layout()
             .find_kind(DeckKind::Rack)
             .expect("initial rack tile");
-        app.apply_pointer_op(PointerOp::FocusTile(first_tile))
+        app.apply_pointer_op(crate::pointer::WorkspaceOp::FocusTile(first_tile))
             .unwrap();
         app.toggle_deck_pin().unwrap();
         app.set_rack_tab(RackTab::Patchbay);
@@ -644,7 +777,7 @@ mod tests {
                 Deck::new(DeckKind::Rack, Target::Rack(RackRef::Rack(rack_id))),
             )
             .expect("second rack tile");
-        app.apply_pointer_op(PointerOp::FocusTile(second_tile))
+        app.apply_pointer_op(crate::pointer::WorkspaceOp::FocusTile(second_tile))
             .unwrap();
         app.toggle_deck_pin().unwrap();
         app.set_rack_tab(RackTab::Panel);

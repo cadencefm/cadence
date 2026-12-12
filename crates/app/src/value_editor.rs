@@ -782,7 +782,7 @@ impl App {
         );
         let voices = self.current_step_voices();
         let current_offset = voices
-            .get(self.note_voice.min(voices.len().saturating_sub(1)))
+            .get(self.note_voice().min(voices.len().saturating_sub(1)))
             .map_or(events[0].offset, |v| v.properties.offset);
         self.open_value_input_state(
             ValueInputTarget::NoteOffset,
@@ -1136,7 +1136,7 @@ impl App {
                 )
             }
             EntityRef::Macro(index) => {
-                self.view_state.macro_cursor = usize::from(index);
+                self.workspace.view_mut().macro_cursor = usize::from(index);
                 let cur = project
                     .macro_control(index)
                     .map(|m| m.name.clone())
@@ -2069,13 +2069,13 @@ impl App {
             ),
             ParsedValueOp::SettingsDefaultBpm(bpm) => {
                 self.config.default_bpm = bpm;
-                self.settings_ui.config_dirty = true;
+                self.overlays.settings.mark_changed();
                 self.status = format!("Default new-song BPM: {:.0}", self.config.default_bpm);
                 Ok(Outcome::default())
             }
             ParsedValueOp::SettingsDefaultRoot(midi) => {
                 self.config.default_root_midi = midi;
-                self.settings_ui.config_dirty = true;
+                self.overlays.settings.mark_changed();
                 self.status = format!("Default new-song key: {}", note_name(midi));
                 Ok(Outcome::default())
             }
@@ -2139,17 +2139,17 @@ impl App {
                 self.apply_set_sampler_slices(rack, zone, module, slices)
             }
             ParsedValueOp::SampleToolbarSensitivity(norm) => {
-                self.sample_ui.sensitivity = norm;
+                self.workspace.sample_mut().sensitivity = norm;
                 self.status = format!("Transient sensitivity → {:.0}%", norm * 100.0);
                 Ok(Outcome::default())
             }
             ParsedValueOp::SampleToolbarMinGap(v) => {
-                self.sample_ui.min_gap_ms = v;
+                self.workspace.sample_mut().min_gap_ms = v;
                 self.status = format!("Transient min gap → {v:.0}ms");
                 Ok(Outcome::default())
             }
             ParsedValueOp::SampleToolbarGridDivisions(n) => {
-                self.sample_ui.grid_divisions = n;
+                self.workspace.sample_mut().grid_divisions = n;
                 self.status = format!("Grid divisions → {n}");
                 Ok(Outcome::default())
             }
@@ -2224,15 +2224,15 @@ impl App {
     ) -> Result<Outcome> {
         let (current_display, units_hint) = match field {
             SampleToolbarField::Sensitivity => (
-                format!("{:.0}%", self.sample_ui.sensitivity * 100.0),
+                format!("{:.0}%", self.workspace.sample().sensitivity * 100.0),
                 "0–100% (e.g. 60, 60%, or 0.6)".to_owned(),
             ),
             SampleToolbarField::MinGap => (
-                format!("{:.0}ms", self.sample_ui.min_gap_ms),
+                format!("{:.0}ms", self.workspace.sample().min_gap_ms),
                 format!("{MIN_TRANSIENT_GAP_MS}–{MAX_TRANSIENT_GAP_MS} ms (refractory gap)"),
             ),
             SampleToolbarField::GridDivisions => (
-                format!("{}", self.sample_ui.grid_divisions),
+                format!("{}", self.workspace.sample().grid_divisions),
                 "2..32 equal divisions".to_owned(),
             ),
             _ => (String::new(), "Value".to_owned()),
@@ -2272,39 +2272,47 @@ impl App {
         node_id: Id,
         mode: Option<ValueMode>,
     ) -> Result<Outcome> {
-        let mut node = self.node(node_id).context("Select a value source")?.clone();
-        let name = node.display_name();
-        let NodeBody::Values {
-            unit,
-            mode: interpolation,
-            ..
-        } = &mut node.body
-        else {
-            bail!(
-                "Value mode (Hold/Ramp) applies to literal normalized Values nodes; '{}' is {}",
-                name,
-                node.body.label()
-            );
-        };
-        ensure!(
-            *unit == ValueUnit::Normalized,
-            "Degree offsets use Hold; normalized Values support Hold and Ramp"
-        );
-        let next = mode.unwrap_or(match *interpolation {
-            ValueMode::Hold => ValueMode::Ramp,
-            ValueMode::Ramp => ValueMode::Hold,
-        });
-        *interpolation = next;
-        let out = self.commit_material_edit(Edit::PutNode { node })?;
-        self.status = format!(
-            "Value mode for '{name}' → {}",
-            match next {
-                ValueMode::Hold => "Hold",
-                ValueMode::Ramp => "Ramp",
-            }
-        );
-        Ok(out)
+        // PutNode replaces the whole curve. Read its scoped breakpoints before editing.
+        let scope = self
+            .layout()
+            .focused()
+            .filter(|deck| deck.kind == DeckKind::Pattern)
+            .and_then(|deck| deck.state.material.edit_scope.override_scope());
+        let (effective, _) = self.project().resolve_node_override(scope, node_id);
+        let (edit, label) = plan_value_mode(self.project(), effective, mode)?;
+        self.commit_material(vec![edit], label)
     }
+}
+
+pub(super) fn plan_value_mode(
+    project: &Project,
+    node_id: Id,
+    mode: Option<ValueMode>,
+) -> Result<(Edit, String)> {
+    let mut node = project
+        .node(node_id)
+        .context("Select a value source")?
+        .clone();
+    let name = node.display_name();
+    let NodeBody::Values {
+        unit,
+        mode: interpolation,
+        ..
+    } = &mut node.body
+    else {
+        bail!(
+            "Value mode (Hold/Ramp) applies to literal normalized Values nodes; '{}' is {}",
+            name,
+            node.body.label()
+        );
+    };
+    ensure!(
+        *unit == ValueUnit::Normalized,
+        "Degree offsets use Hold; normalized Values support Hold and Ramp"
+    );
+    *interpolation = mode.unwrap_or_else(|| interpolation.toggle());
+    let label = format!("Value mode for '{name}' → {}", interpolation.label());
+    Ok((Edit::PutNode { node }, label))
 }
 
 #[cfg(test)]
@@ -2413,7 +2421,7 @@ mod tests {
             .unwrap();
         app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
             .unwrap();
-        assert!((app.sample_ui.sensitivity - 0.60).abs() < 1e-6);
+        assert!((app.workspace.sample().sensitivity - 0.60).abs() < 1e-6);
     }
 
     #[test]
@@ -2648,15 +2656,15 @@ mod tests {
             })
             .expect("demo placed Values(Degrees) node")
             .id;
-        app.arrange_ui.step = 16;
+        app.workspace.arrange_mut().step = 16;
         app.select_node(val_node_id).unwrap();
         app.press_keys(["g", "p"]).unwrap();
         app.workspace.pattern_state_mut().cursor = 0;
-        app.from_here = true;
+        app.set_from_here(true);
         app.begin_value_input().unwrap();
         app.press_keys([KeyStep::text("3"), KeyStep::stroke("Enter")])
             .unwrap();
-        let forked_id = app.selected_node.expect("selected node after fork");
+        let forked_id = app.selected_node().expect("selected node after fork");
         assert_ne!(
             forked_id, val_node_id,
             "from_here must fork the Values node"

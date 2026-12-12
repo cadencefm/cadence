@@ -5,7 +5,7 @@ use cadence_core::material::{BarMap, Id, Key, NodeBody};
 use cadence_core::music::TimeSignature;
 use cadence_core::params::ConductorSlotParam;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DraftField {
     Kind,
     Name,
@@ -71,7 +71,6 @@ pub enum DraftField {
     RackOutput,
     EffectKind,
     EffectRack,
-    EffectSlot,
     SendSource,
     SendTarget,
     SendAmount,
@@ -99,7 +98,7 @@ pub enum DraftField {
 }
 
 impl DraftField {
-    pub const ALL: [Self; 89] = [
+    pub const ALL: [Self; 88] = [
         Self::Kind,
         Self::Name,
         Self::Period,
@@ -164,7 +163,6 @@ impl DraftField {
         Self::RackOutput,
         Self::EffectKind,
         Self::EffectRack,
-        Self::EffectSlot,
         Self::SendSource,
         Self::SendTarget,
         Self::SendAmount,
@@ -257,7 +255,6 @@ impl DraftField {
             Self::RackOutput => "Output bus",
             Self::EffectKind => "Effect type",
             Self::EffectRack => "Target Rack",
-            Self::EffectSlot => "Chain slot",
             Self::SendSource => "Source Rack",
             Self::SendTarget => "Return Rack",
             Self::SendAmount => "Send level",
@@ -300,51 +297,49 @@ impl DraftField {
         )
     }
 
-    pub(super) fn is_choice(self) -> bool {
-        matches!(
-            self,
-            Self::Kind | Self::Operation | Self::Interpolation | Self::ValueUnit | Self::ArpMode
-        )
-    }
-
     pub(super) fn workflow_input_kind(self) -> DraftInput {
-        if is_picker(self) {
-            if matches!(
-                self,
-                Self::RackTemplate
-                    | Self::Sample
-                    | Self::KitSource
-                    | Self::Phase
-                    | Self::RackRole
-                    | Self::EffectKind
-                    | Self::PresetCategory
-                    | Self::BounceAction
-                    | Self::BounceScope
-                    | Self::BounceTarget
-                    | Self::BounceCreateLane
-                    | Self::RecordAction
-                    | Self::RecordMode
-            ) {
-                DraftInput::Choice
-            } else {
-                DraftInput::Reference
-            }
-        } else if is_name(self)
-            || matches!(
-                self,
-                Self::SampleFolder
-                    | Self::SectionKey
-                    | Self::SectionTempo
-                    | Self::SectionFeel
-                    | Self::SectionTimeSignature
-                    | Self::BounceRange
-                    | Self::BounceZoneMidi
-                    | Self::RecordBars
-            )
-        {
-            DraftInput::Text
-        } else {
-            DraftInput::Number
+        match self {
+            Self::RackTemplate
+            | Self::Sample
+            | Self::KitSource
+            | Self::Phase
+            | Self::RackRole
+            | Self::EffectKind
+            | Self::PresetCategory
+            | Self::BounceAction
+            | Self::BounceScope
+            | Self::BounceTarget
+            | Self::BounceCreateLane
+            | Self::RecordAction
+            | Self::RecordMode => DraftInput::Choice,
+            Self::Node
+            | Self::Rack
+            | Self::Lane
+            | Self::Preset
+            | Self::SectionHarmony
+            | Self::RackOutput
+            | Self::EffectRack
+            | Self::SendSource
+            | Self::SendTarget
+            | Self::DuckSource
+            | Self::DuckTarget
+            | Self::ModNode
+            | Self::ModTarget
+            | Self::ModParam
+            | Self::BounceLane
+            | Self::BounceNode
+            | Self::BounceZoneRack
+            | Self::BounceZone => DraftInput::Reference,
+            Self::SampleFolder
+            | Self::SectionKey
+            | Self::SectionTempo
+            | Self::SectionFeel
+            | Self::SectionTimeSignature
+            | Self::BounceRange
+            | Self::BounceZoneMidi
+            | Self::RecordBars => DraftInput::Text,
+            name if is_name(name) => DraftInput::Text,
+            _ => DraftInput::Number,
         }
     }
 
@@ -373,7 +368,6 @@ pub(super) struct FormInputState {
     pub replace_on_type: bool,
     pub name_edited: bool,
     pub duration_edited: bool,
-    pub slot_edited: bool,
     pub error: Option<String>,
 }
 
@@ -501,38 +495,8 @@ pub enum DraftOutcome {
 
 pub(super) fn is_picker(field: DraftField) -> bool {
     matches!(
-        field,
-        DraftField::Node
-            | DraftField::Rack
-            | DraftField::Lane
-            | DraftField::RackTemplate
-            | DraftField::Preset
-            | DraftField::Sample
-            | DraftField::KitSource
-            | DraftField::SectionHarmony
-            | DraftField::Phase
-            | DraftField::RackRole
-            | DraftField::RackOutput
-            | DraftField::EffectKind
-            | DraftField::EffectRack
-            | DraftField::SendSource
-            | DraftField::SendTarget
-            | DraftField::DuckSource
-            | DraftField::DuckTarget
-            | DraftField::ModNode
-            | DraftField::ModTarget
-            | DraftField::ModParam
-            | DraftField::PresetCategory
-            | DraftField::BounceAction
-            | DraftField::BounceScope
-            | DraftField::BounceLane
-            | DraftField::BounceNode
-            | DraftField::BounceTarget
-            | DraftField::BounceZoneRack
-            | DraftField::BounceZone
-            | DraftField::BounceCreateLane
-            | DraftField::RecordAction
-            | DraftField::RecordMode
+        field.workflow_input_kind(),
+        DraftInput::Choice | DraftInput::Reference
     )
 }
 

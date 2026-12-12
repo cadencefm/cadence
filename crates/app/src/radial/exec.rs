@@ -8,8 +8,8 @@ use crate::document::CoalesceKey;
 use crate::drafts::{Draft, WorkflowKind};
 use crate::state::{ActiveOverlay, OverlayCard};
 use crate::{
-    App, BounceScope, ChainSite, FileHubTab, GraphMode, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers, Outcome, StageChoice, Workspace,
+    App, BounceScope, ChainSite, FileHubTab, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    Outcome, StageChoice, Workspace,
 };
 use anyhow::{ensure, Context, Result};
 use cadence_core::material::{Id, Launchable, Node, NodeBody, TransformOp, MAX_BARS};
@@ -42,7 +42,7 @@ impl App {
     pub fn open_leader_radial(&mut self, leader: RadialLeader) {
         if leader == RadialLeader::Lens {
             if let Some(tile_id) = self.hovered_context().and_then(|h| h.tile) {
-                self.focus_tile_if_focusable(tile_id);
+                self.focus_tile(tile_id);
             }
         }
         let origin =
@@ -81,18 +81,9 @@ impl App {
             .radial()
             .map_or_else(|| self.status.clone(), |r| r.saved_status.clone());
         let prompt = match leader {
-            Some(RadialLeader::Stage) => {
-                "Staged change · F/Enter fire on boundary · X discard · Esc keep staging".into()
-            }
-            Some(_) => {
-                format!("{title} · flick & release or tap [tag] · ← Center / R-Click back · Esc close")
-            }
-            None if has_sculpt => format!(
-                "{title} · drag/←→ scrub · 0 reset · = exact · [tag] action · ← Center / R-Click back · Esc close"
-            ),
-            None => {
-                format!("{title} · flick & release or tap [tag] · ← Center / R-Click back · Esc close")
-            }
+            Some(RadialLeader::Stage) => "Stage · changes pending at launch boundary".into(),
+            None if has_sculpt => format!("{title} · Drag to adjust"),
+            _ => title,
         };
         let state = RadialMenuState {
             target,
@@ -211,8 +202,7 @@ impl App {
                 .radial()
                 .is_some_and(|s| matches!(s.origin, RadialOrigin::Keyboard));
             bind_ring.hover_active = hover_active;
-            let prompt =
-                format!("BIND · {label} · tap [tag] · ← Center / R-Click back · Esc close");
+            let prompt = format!("BIND · {label}");
             if let Some(state) = self.radial_mut() {
                 state.stack.push(bind_ring);
                 state.transient_prompt = prompt.clone();
@@ -542,7 +532,7 @@ impl App {
                 lane_id,
                 placement_id,
                 start_step,
-            } => self.apply_pointer_op(crate::PointerOp::OpenArrangePlacement {
+            } => self.apply_pointer_op(crate::pointer::ScoreOp::OpenArrangePlacement {
                 lane_id,
                 placement_id,
                 start_step,
@@ -577,8 +567,8 @@ impl App {
                 placement_id,
                 start_step,
             } => {
-                self.arrange_ui.step = start_step;
-                self.selected_placement = Some(placement_id);
+                self.workspace.arrange_mut().step = start_step;
+                self.workspace.select_placement(Some(placement_id));
                 self.own_section_block(Some(placement_id))
             }
             RadialCommand::RevertSectionBlock { placement_id } => {
@@ -592,9 +582,8 @@ impl App {
                 placement_id,
                 start_step,
             } => {
-                self.selected_lane = Some(lane_id);
-                self.selected_placement = Some(placement_id);
-                self.arrange_ui.step = start_step;
+                self.workspace.focus_block(lane_id, placement_id, None);
+                self.workspace.arrange_mut().step = start_step;
                 self.duplicate_selected_placement()
             }
             RadialCommand::BounceLane { lane_id } => {
@@ -603,10 +592,10 @@ impl App {
 
             // ── Arrange Lane ──
             RadialCommand::CreateAndPlacePatternOnLane { lane_id } => {
-                self.create_and_place_pattern_on_lane(lane_id, self.arrange_ui.step)
+                self.create_and_place_pattern_on_lane(lane_id, self.workspace.arrange().step)
             }
             RadialCommand::PlaceExistingOnLane { lane_id } => {
-                self.open_place_existing_on_lane_picker(lane_id, self.arrange_ui.step)
+                self.open_place_existing_on_lane_picker(lane_id, self.workspace.arrange().step)
             }
             RadialCommand::AuditionLane { lane_id } => {
                 if let Ok(out) = self.lane_audition(lane_id) {
@@ -648,18 +637,18 @@ impl App {
             }
             RadialCommand::PlaceMaterialOnSelectedLane { node_id } => {
                 let lane_id = self
-                    .selected_lane
+                    .selected_lane()
                     .or_else(|| self.doc.project().lanes.first().map(|l| l.id))
                     .context("No lane available to place material")?;
-                self.place_existing_node_on_lane(lane_id, node_id, self.arrange_ui.step)
+                self.place_existing_node_on_lane(lane_id, node_id, self.workspace.arrange().step)
             }
             RadialCommand::AddMaterialToLaunch { node_id } => {
                 let lane = self
                     .doc
                     .project()
                     .lanes
-                    .get(self.view_state.bank_lane_idx)
-                    .or_else(|| self.selected_lane.and_then(|id| self.lane(id)))
+                    .get(self.workspace.view().bank_lane_idx)
+                    .or_else(|| self.selected_lane().and_then(|id| self.lane(id)))
                     .or_else(|| self.doc.project().lanes.first())
                     .map(|l| l.id)
                     .context("No lane available for launch slot")?;
@@ -732,7 +721,7 @@ impl App {
                 self.delete_selected_voice()
             }
             RadialCommand::ToggleRhythmStep { node_id, step } => {
-                self.selected_node = Some(node_id);
+                self.workspace.select_node(Some(node_id));
                 if let Some(NodeBody::Rhythm { steps }) =
                     self.node(node_id).map(|n| &n.body).cloned()
                 {
@@ -751,7 +740,7 @@ impl App {
                 Ok(Outcome::default())
             }
             RadialCommand::ClearRhythmStep { node_id, step } => {
-                self.selected_node = Some(node_id);
+                self.workspace.select_node(Some(node_id));
                 if let Some(NodeBody::Rhythm { steps }) =
                     self.node(node_id).map(|n| &n.body).cloned()
                 {
@@ -780,7 +769,7 @@ impl App {
                 self.set_value_mode(node_id, Some(mode))
             }
             RadialCommand::DeleteValuePoint { node_id, step } => {
-                self.selected_node = Some(node_id);
+                self.workspace.select_node(Some(node_id));
                 let max_step = self.current_length().saturating_sub(1);
                 self.workspace.pattern_state_mut().cursor = step.min(max_step);
                 self.delete_value_point()
@@ -791,11 +780,11 @@ impl App {
                 self.begin_workflow_with_context(WorkflowKind::Modulation, ctx)
             }
             RadialCommand::FreezeNode { node_id } => {
-                self.selected_node = Some(node_id);
+                self.workspace.select_node(Some(node_id));
                 self.freeze_selected_node()
             }
             RadialCommand::InspectNode { node_id } => {
-                self.selected_node = Some(node_id);
+                self.workspace.select_node(Some(node_id));
                 self.open_card_overlay(OverlayCard::Inspect, 0);
                 Ok(Outcome::default())
             }
@@ -826,8 +815,7 @@ impl App {
                 self.open_groove_browser_for(device_id)
             }
             RadialCommand::ForkGroove { device_id } => {
-                self.detail = crate::Detail::Effect(device_id);
-                self.fork_active_filter_groove()
+                self.fork_filter_groove_to_pattern(device_id)
             }
             RadialCommand::MoveEffect { device_id, delta } => {
                 self.reorder_effect_in_rack(device_id, delta)
@@ -843,7 +831,7 @@ impl App {
                 self.apply_rack_add_modulator(rack, kind, None)
             }
             RadialCommand::CycleRackModulatorTriggerLane { rack, modulator } => self
-                .apply_pointer_op(crate::PointerOp::CycleRackModulatorTriggerLane {
+                .apply_pointer_op(crate::pointer::SoundOp::CycleRackModulatorTriggerLane {
                     rack,
                     modulator,
                 }),
@@ -853,7 +841,7 @@ impl App {
                 target,
             } => self.apply_rack_add_mod_link(rack, from_mod, target, 0.5),
             RadialCommand::FocusRackChain { rack, focus } => {
-                self.apply_pointer_op(crate::PointerOp::FocusRackChain { rack, focus })
+                self.apply_pointer_op(crate::pointer::SoundOp::FocusRackChain { rack, focus })
             }
 
             // ── Mixer Rack ──
@@ -935,11 +923,8 @@ impl App {
                 Ok(Outcome::default())
             }
             RadialCommand::BankAudition { lane_idx, slot_idx } => {
-                self.view_state.bank_material_active = false;
-                self.view_state.bank_lane_idx = lane_idx;
-                if let Some(slot) = slot_idx {
-                    self.view_state.bank_launch_idx = slot;
-                }
+                let slot = slot_idx.unwrap_or(self.workspace.view().bank_launch_idx);
+                self.select_bank_slot(lane_idx, slot);
                 self.bank_parts_audition_part()
             }
 
@@ -949,24 +934,26 @@ impl App {
                 col,
                 row,
             } => {
-                if is_composition {
-                    self.view_state.graph_mode = GraphMode::Composition;
-                    self.view_state.composition_col = col;
-                    self.view_state.composition_row = row;
-                    self.comp_graph_open_target()
-                        .unwrap_or_else(|| Ok(Outcome::default()))
+                use crate::pointer::GraphOp;
+                let op = if is_composition {
+                    GraphOp::SelectCompositionNode {
+                        col,
+                        row,
+                        open: true,
+                    }
                 } else {
-                    self.view_state.graph_mode = GraphMode::Signal;
-                    self.view_state.graph_col = col;
-                    self.view_state.graph_row = row;
-                    self.signal_graph_open_target()
-                        .unwrap_or_else(|| Ok(Outcome::default()))
-                }
+                    GraphOp::SelectGraphNode {
+                        col,
+                        row,
+                        open: true,
+                    }
+                };
+                self.apply_pointer_op(op)
             }
 
             // ── Macros & Per-Parameter Bindings ──
             RadialCommand::MacroAddBinding { index } => {
-                self.view_state.macro_cursor = usize::from(index);
+                self.workspace.view_mut().macro_cursor = usize::from(index);
                 self.open_macro_bind_picker(index)
             }
             RadialCommand::ClearMacro { index } => self.apply_clear_macro(index),
@@ -1033,7 +1020,7 @@ impl App {
                 Ok(Outcome::default())
             }
             RadialCommand::WindowZoomActive => {
-                self.zoom_active();
+                self.toggle_zoom();
                 Ok(Outcome::default())
             }
             RadialCommand::WindowTogglePin => {
@@ -1066,23 +1053,15 @@ impl App {
             }
             RadialCommand::SetArrangeView(view) => self.set_arrange_view(view),
             RadialCommand::SetRackTab(tab) => {
-                self.workspace.rack_ui_mut().tab = tab;
-                self.workspace.set_control_cursor(0);
-                self.status = format!("Rack · {}", tab.label());
+                self.set_rack_tab(tab);
                 Ok(Outcome::default())
             }
             RadialCommand::SetGraphMode(mode) => {
-                self.view_state.graph_mode = mode;
-                self.status = match mode {
-                    GraphMode::Signal => "Graph · Signal Routing".into(),
-                    GraphMode::Composition => "Graph · Material Composition".into(),
-                };
+                self.set_graph_mode(mode);
                 Ok(Outcome::default())
             }
             RadialCommand::SetDevicesTab(tab) => {
-                self.capture.devices.tab = tab;
-                self.workspace.set_control_cursor(0);
-                self.status = format!("Devices · {}", tab.label());
+                self.select_devices_tab(tab);
                 Ok(Outcome::default())
             }
             RadialCommand::TogglePhraseBloom => self.toggle_phrase_bloom_halo(None),
@@ -1093,7 +1072,7 @@ impl App {
                     Ok(Outcome::default())
                 }
                 crate::EditScope::Definition => {
-                    self.apply_open_local_scope(self.selected_placement)
+                    self.apply_open_local_scope(self.selected_placement())
                 }
             },
             RadialCommand::OpenSectionDetail { instance_id } => {
@@ -1102,18 +1081,14 @@ impl App {
             }
             RadialCommand::FinishStaging(choice) => self.finish_staging(choice),
             RadialCommand::SetValueInterpolation(mode) => {
-                let id = self.selected_node.context("Select a value source")?;
+                let id = self.selected_node().context("Select a value source")?;
                 self.set_value_mode(id, mode)
             }
 
             // ── Shared / Generic ──
             RadialCommand::BeginWorkflow(kind) => self.begin_workflow(kind),
             RadialCommand::ResetDeckZoom { deck } => {
-                self.apply_pointer_op(crate::PointerOp::ResetDeckZoom { deck })
-            }
-            RadialCommand::ToggleDeckZoom => {
-                self.zoom_active();
-                Ok(Outcome::default())
+                self.apply_pointer_op(crate::pointer::ViewportOp::ResetDeckZoom { deck })
             }
             RadialCommand::OpenPalette => {
                 self.open_palette(String::new());
@@ -1133,7 +1108,7 @@ impl App {
             }
             RadialCommand::AddTileKind(kind) => {
                 self.split_tile(
-                    self.workspace.layout.focus(),
+                    self.layout().focus(),
                     crate::layout::SplitAxis::Horizontal,
                     Some(kind),
                 )?;
@@ -1515,8 +1490,8 @@ mod tests {
         })
         .unwrap();
         app.press_keys(["2", "c"]).unwrap();
-        assert!(app.view_state.pattern_compose.active);
+        assert!(app.workspace.view().pattern_compose.active);
         app.apply(Action::New { title: None }).unwrap();
-        assert!(!app.view_state.pattern_compose.active);
+        assert!(!app.workspace.view().pattern_compose.active);
     }
 }

@@ -2421,20 +2421,28 @@ mod tests {
         let mut hooks = FailingRecordingHooks;
 
         // Configure a virtual audio input so `ToggleAudioRecord` emits `recording_command`.
-        app.devices_mut().inventory.silent_mode = false;
-        app.devices_mut().inventory.active_input = Some("Virtual Mic".into());
-        app.devices_mut().inventory.active_input_sample_rate = 48_000;
-        app.devices_mut().inventory.active_input_channels = 2;
-        app.devices_mut().inventory.inputs = vec![cadence_core::runtime::AudioDeviceInfo {
-            name: "Virtual Mic".into(),
-            is_default: true,
-            default_sample_rate: 48_000,
-            supported_sample_rates: vec![44_100, 48_000],
-            min_buffer_frames: Some(64),
-            max_buffer_frames: Some(2048),
-            channels: 2,
-        }];
-        app.config_mut().audio_input_device = Some("Virtual Mic".into());
+        app.set_audio_inventory(cadence_core::runtime::AudioInventory {
+            active_input: Some("Virtual Mic".into()),
+            active_input_sample_rate: 48_000,
+            active_input_channels: 2,
+            inputs: vec![cadence_core::runtime::AudioDeviceInfo {
+                name: "Virtual Mic".into(),
+                is_default: true,
+                default_sample_rate: 48_000,
+                supported_sample_rates: vec![44_100, 48_000],
+                min_buffer_frames: Some(64),
+                max_buffer_frames: Some(2048),
+                channels: 2,
+            }],
+            ..Default::default()
+        });
+        app.apply_config(cadence_core::config::UserConfig {
+            audio_input_device: Some("Virtual Mic".into()),
+            show_output_monitor: app.monitor_visible(),
+            ..app.config().clone()
+        })
+        .unwrap();
+        app.set_config_persist_on_change(false);
 
         // 1. Failing `recording_command` via `Action` flips `ok: false` and sets `error`.
         let rec_act = execute_host_request(

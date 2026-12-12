@@ -27,6 +27,8 @@ pub struct ArrangeBarView {
 
 #[derive(Clone, Debug)]
 pub struct ArrangeDeckView {
+    pub vertical_zoom: f32,
+    pub lane_scroll: Option<usize>,
     pub mode: ArrangeView,
     pub zoom: f32,
     pub song_bars: usize,
@@ -300,6 +302,7 @@ pub struct ArrangeEvalNote {
 impl App {
     pub(super) fn build_arrange_view(
         &self,
+        score: &crate::layout::ScoreLensState,
         focused: bool,
         snapshot: &AudioSnapshot,
     ) -> ArrangeDeckView {
@@ -310,9 +313,9 @@ impl App {
         let playhead_step = self.song_position_smooth(snapshot);
         // Base viewport is `song_bars.min(16)` bars at zoom=1.0, scaled cleanly via
         // `arrange_visible_bars()` (1 bar ..= song horizon / MAX_VISIBLE_STEPS).
-        let visible_bars = self.arrange_visible_bars();
+        let visible_bars = score.visible_bars(song_bars, self.arrange_max_visible_bars());
         let observed_step = self.observed_transport_step(snapshot);
-        let page = self.arrange_view_page(observed_step, visible_bars);
+        let page = self.score_page(score, observed_step, visible_bars);
         let page_steps = page.count.min(song_steps).clamp(1, MAX_VISIBLE_STEPS);
         let max_start = song_steps.saturating_sub(page_steps);
         let page_start_step = page.start.min(max_start);
@@ -364,7 +367,7 @@ impl App {
         let form_entries = project.form();
         let cursor_section_id = form_entries.iter().find_map(|(instance, s)| {
             (instance.start_step..instance.start_step + s.length_steps)
-                .contains(&self.arrange_ui.step)
+                .contains(&self.workspace.arrange().step)
                 .then_some(s.id)
         });
         let sp_bar_default = project.time_signature.steps_per_bar().max(1);
@@ -385,7 +388,8 @@ impl App {
                     .and_then(|pos| SECTION_KEYS.get(pos).copied());
                 let (context, conductor_badges) = instance_context_and_badges(project, instance, s);
                 let active = (start..start + len).contains(&heard_step);
-                let under_cursor = (start..start + s.length_steps).contains(&self.arrange_ui.step);
+                let under_cursor =
+                    (start..start + s.length_steps).contains(&self.workspace.arrange().step);
                 let has_inst_override = !instance.overrides.is_empty()
                     || !instance.values.is_empty()
                     || instance.conductor != ConductorSlots::default();
@@ -458,9 +462,9 @@ impl App {
             .active_material_highlight_node()
             .map(|node| crate::workspace::MaterialUses::new(self, node));
         // The section block under the cursor: its other instances are drawn as linked.
-        let item_under_cursor = self.selected_lane.and_then(|lane| {
+        let item_under_cursor = self.selected_lane().and_then(|lane| {
             sheets
-                .at(lane, u64::from(self.arrange_ui.step))
+                .at(lane, u64::from(self.workspace.arrange().step))
                 .filter(|played| played.instance.is_some())
                 .map(cadence_core::material::Played::id)
         });
@@ -522,11 +526,12 @@ impl App {
                             continue;
                         };
                         for played in sheets.lane(lane.id) {
-                            let under_cursor = Some(lane.id) == self.selected_lane
-                                && played.covers(u64::from(self.arrange_ui.step));
+                            let under_cursor = Some(lane.id) == self.selected_lane()
+                                && played.covers(u64::from(self.workspace.arrange().step));
                             let played_id = played.id();
                             let in_multi = self
-                                .view_state
+                                .workspace
+                                .view()
                                 .arrange_selection
                                 .selected_placements
                                 .contains(&played_id);
@@ -555,7 +560,7 @@ impl App {
                                     is_silence: false,
                                     selected: in_multi
                                         || match played.instance {
-                                            None => Some(p.id) == self.selected_placement,
+                                            None => Some(p.id) == self.selected_placement(),
                                             Some(_) => under_cursor,
                                         },
                                     linked: played.sheet == Sheet::Section
@@ -667,7 +672,7 @@ impl App {
                             .is_some_and(|next| group_shares(group, next)),
                         folded_count,
                         selected: self
-                            .selected_lane
+                            .selected_lane()
                             .is_some_and(|sel| group.lane_ids.contains(&sel)),
                         muted: group.lane_ids.iter().all(|&id| self.flags().lane_muted(id)),
                         solo: group.lane_ids.iter().any(|&id| self.flags().lane_solo(id)),
@@ -691,9 +696,9 @@ impl App {
                 })
                 .collect();
 
-        let evaluated = if self.arrange_ui.view != ArrangeView::Placements {
-            let lane_filter = (self.arrange_ui.view == ArrangeView::Roll)
-                .then_some(self.selected_lane)
+        let evaluated = if self.workspace.arrange().view != ArrangeView::Placements {
+            let lane_filter = (self.workspace.arrange().view == ArrangeView::Roll)
+                .then_some(self.selected_lane())
                 .flatten();
             let selected_event = self.selected_arrangement_event().map(|n| n.key);
             let key_step = self.live_query_time(snapshot).max(0.0).floor() as u64;
@@ -714,23 +719,24 @@ impl App {
                 self.arrangement_projection(page_start_step as u32, page_steps, lane_filter)
             {
                 for n in proj.notes {
-                    let (lane_id, lane_index) = if self.arrange_ui.view == ArrangeView::Overview {
-                        lane_to_row.get(&n.lane).copied().unwrap_or_else(|| {
+                    let (lane_id, lane_index) =
+                        if self.workspace.arrange().view == ArrangeView::Overview {
+                            lane_to_row.get(&n.lane).copied().unwrap_or_else(|| {
+                                let idx = project
+                                    .lanes
+                                    .iter()
+                                    .position(|l| l.id == n.lane)
+                                    .unwrap_or(0);
+                                (n.lane, idx)
+                            })
+                        } else {
                             let idx = project
                                 .lanes
                                 .iter()
                                 .position(|l| l.id == n.lane)
                                 .unwrap_or(0);
                             (n.lane, idx)
-                        })
-                    } else {
-                        let idx = project
-                            .lanes
-                            .iter()
-                            .position(|l| l.id == n.lane)
-                            .unwrap_or(0);
-                        (n.lane, idx)
-                    };
+                        };
                     min_midi = min_midi.min(n.midi);
                     max_midi = max_midi.max(n.midi);
                     let is_selected = !marked_selected && Some(n.key) == selected_event;
@@ -774,15 +780,15 @@ impl App {
                 if project.rack(orig_lane.rack).is_none() {
                     continue;
                 }
-                let (row_lane_id, row_lane_index) = if self.arrange_ui.view == ArrangeView::Overview
-                {
-                    lane_to_row
-                        .get(&orig_lane.id)
-                        .copied()
-                        .unwrap_or((orig_lane.id, orig_idx))
-                } else {
-                    (orig_lane.id, orig_idx)
-                };
+                let (row_lane_id, row_lane_index) =
+                    if self.workspace.arrange().view == ArrangeView::Overview {
+                        lane_to_row
+                            .get(&orig_lane.id)
+                            .copied()
+                            .unwrap_or((orig_lane.id, orig_idx))
+                    } else {
+                        (orig_lane.id, orig_idx)
+                    };
                 let rack_muted = self.flags().rack_muted(RackRef::Rack(orig_lane.rack));
                 let ov_start = from_step.max(vis_start);
                 let ov_end = override_end.min(vis_end);
@@ -848,7 +854,8 @@ impl App {
                     .and_then(|l| crate::navigation::kit_zone_layout(project, l.rack))
                     .map(|k| k.center_midi);
                 let center = self
-                    .arrange_ui
+                    .workspace
+                    .arrange()
                     .pitch_anchor
                     .or(kit_center)
                     .unwrap_or(key_root);
@@ -874,12 +881,14 @@ impl App {
         };
 
         let selected_box = self
-            .view_state
+            .workspace
+            .view()
             .arrange_selection
             .box_rows
-            .zip(self.view_state.arrange_selection.box_steps);
+            .zip(self.workspace.view().arrange_selection.box_steps);
         let selected_placements: Vec<Id> = self
-            .view_state
+            .workspace
+            .view()
             .arrange_selection
             .selected_placements
             .iter()
@@ -896,23 +905,30 @@ impl App {
 
         let (compare_available, compare_active, compare_label, compare_overlay) = self
             .build_score_compare(
+                score.compare_transform,
                 &lanes,
                 &sheets,
                 page_start_step as u32..(page_start_step + page_steps) as u32,
             );
-        let inline_bar = self.build_score_inline_bar(&bar_map);
+        let inline_bar = self.build_score_inline_bar(&bar_map, score.inline_focus);
 
         ArrangeDeckView {
-            mode: self.arrange_ui.view,
-            zoom: self.arrange_effective_zoom(),
+            mode: self.workspace.arrange().view,
+            zoom: crate::layout::ScoreLensState::effective_zoom(song_bars, visible_bars),
+            vertical_zoom: crate::state::sanitize_zoom(
+                score.v_zoom,
+                crate::state::ARRANGE_V_ZOOM_MIN,
+                crate::state::ARRANGE_V_ZOOM_MAX,
+            ),
+            lane_scroll: (!score.lane_follow_cursor).then_some(score.lane_scroll),
             song_bars,
             page_start_step,
             page_steps,
             default_steps_per_bar: project.time_signature.steps_per_bar() as u8,
             default_steps_per_beat: project.time_signature.steps_per_beat() as u8,
             bars,
-            cursor_step: self.arrange_ui.step,
-            selected_lane: self.selected_lane,
+            cursor_step: self.workspace.arrange().step,
+            selected_lane: self.selected_lane(),
             playhead_step,
             playhead_clock,
             solo_audition: self.is_solo_auditioning(),
@@ -942,6 +958,7 @@ impl App {
 
     fn build_score_compare(
         &self,
+        compare_active: bool,
         lanes: &[ArrangeLaneRow],
         sheets: &cadence_core::material::Sheets<'_>,
         visible: std::ops::Range<u32>,
@@ -966,7 +983,6 @@ impl App {
             .node(src_id)
             .map_or_else(|| "Source".into(), Node::display_name);
         let compare_label = Some(format!("Compare: {in_name} → {out_name}"));
-        let compare_active = self.active_compare_transform_node() == Some(xform_id);
         if !compare_active {
             return (true, false, compare_label, None);
         }
@@ -985,11 +1001,11 @@ impl App {
                     && pl.start_step.saturating_add(pl.length_steps) > visible.start
             })
             .max_by_key(|(lane, pl)| {
-                let cursor_here = Some(*lane) == self.selected_lane
+                let cursor_here = Some(*lane) == self.selected_lane()
                     && pl
                         .material_ranges
                         .iter()
-                        .any(|span| span.contains(&self.arrange_ui.step));
+                        .any(|span| span.contains(&self.workspace.arrange().step));
                 (cursor_here, pl.selected, std::cmp::Reverse(pl.start_step))
             });
 
@@ -1075,6 +1091,7 @@ impl App {
     fn build_score_inline_bar(
         &self,
         bar_map: &cadence_core::material::BarMap,
+        requested: crate::layout::ScoreInlineFocus,
     ) -> Option<ScoreInlineBarView> {
         use crate::layout::ScoreInlineFocus;
         use cadence_core::material::{BlockKind, Home};
@@ -1083,13 +1100,13 @@ impl App {
         if project.lanes.is_empty() {
             return None;
         }
-        let cursor_step = self.arrange_ui.step;
+        let cursor_step = self.workspace.arrange().step;
         let sel_lane = self
-            .selected_lane
+            .selected_lane()
             .and_then(|id| project.lane(id))
             .or_else(|| project.lanes.first());
         let sel_block = self
-            .selected_placement
+            .selected_placement()
             .and_then(|pid| self.block(pid))
             .or_else(|| {
                 let lid = sel_lane?.id;
@@ -1114,7 +1131,6 @@ impl App {
         let has_section = sel_section.is_some();
         let has_lane = sel_lane.is_some();
 
-        let requested = self.workspace.score_state().inline_focus;
         let resolved = match requested {
             ScoreInlineFocus::Placement(_) if has_placement => {
                 ScoreInlineFocus::Placement(sel_block.as_ref()?.id())
@@ -1325,7 +1341,7 @@ impl App {
         length_steps: u32,
     ) -> PlacementDensityBins {
         let rev = self.revision();
-        if let Ok(mut cache) = self.arrange_ui.density_cache.try_borrow_mut() {
+        if let Ok(mut cache) = self.workspace.arrange().density_cache.try_borrow_mut() {
             if cache.revision != Some(rev) {
                 cache.entries.clear();
                 cache.revision = Some(rev);
@@ -1698,9 +1714,9 @@ mod tests {
             (ArrangeView::Roll, 0.25_f32),
             (ArrangeView::Roll, 0.5_f32),
         ] {
-            app.arrange_ui.view = mode;
-            app.arrange_ui.zoom = zoom;
-            let view = app.build_arrange_view(true, &snap);
+            app.workspace.arrange_mut().view = mode;
+            app.workspace.score_state_mut().zoom = zoom;
+            let view = app.build_arrange_view(app.score_viewport(), true, &snap);
             let eval = view.evaluated.expect("evaluated view");
             assert!(
                 !eval.notes.is_empty(),
@@ -1753,13 +1769,13 @@ mod tests {
         })
         .unwrap();
         app.observe_transport(4, 5, true, false);
-        app.arrange_ui.view = ArrangeView::Roll;
+        app.workspace.arrange_mut().view = ArrangeView::Roll;
         let snap = AudioSnapshot {
             playing: true,
             absolute_step: 4,
             ..AudioSnapshot::default()
         };
-        let view = app.build_arrange_view(true, &snap);
+        let view = app.build_arrange_view(app.score_viewport(), true, &snap);
         let eval = view.evaluated.expect("evaluated roll");
         let live_notes: Vec<_> = eval.notes.iter().filter(|n| n.live_override).collect();
         assert!(
@@ -1818,7 +1834,7 @@ mod tests {
         };
 
         let app = App::new_in_memory(project, "conductor-badges.json".into()).unwrap();
-        let view = app.build_arrange_view(true, &AudioSnapshot::default());
+        let view = app.build_arrange_view(app.score_viewport(), true, &AudioSnapshot::default());
         let ctx = view.sections[0]
             .context
             .as_deref()

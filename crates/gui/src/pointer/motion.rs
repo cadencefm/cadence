@@ -34,10 +34,10 @@ pub(super) fn step_active_drag(
                 for _ in 0..count {
                     let op = match *kind {
                         SteppedControlKind::ControlRow(row) => {
-                            PointerOp::NudgeControlRow { row, delta: dir }
+                            DragOp::NudgeControlRow { row, delta: dir }
                         }
                         SteppedControlKind::SampleToolbar(field_idx) => {
-                            PointerOp::NudgeSampleToolbar {
+                            DragOp::NudgeSampleToolbar {
                                 field_idx,
                                 delta: dir,
                             }
@@ -71,16 +71,14 @@ pub(super) fn step_active_drag(
             }
             *norm = next;
             let op = match *kind {
-                Param1DKind::Fader(rack) => PointerOp::SetRackFader { rack, norm: next },
-                Param1DKind::Pan(rack) => PointerOp::SetRackPan { rack, norm: next },
-                Param1DKind::Macro(index) => PointerOp::SetMacroValue { index, value: next },
-                Param1DKind::Param(address) => PointerOp::SetParamNormalized {
+                Param1DKind::Fader(rack) => DragOp::SetRackFader { rack, norm: next },
+                Param1DKind::Pan(rack) => DragOp::SetRackPan { rack, norm: next },
+                Param1DKind::Macro(index) => DragOp::SetMacroValue { index, value: next },
+                Param1DKind::Param(address) => DragOp::SetParamNormalized {
                     address,
                     norm: next,
                 },
-                Param1DKind::RadialPetal(index) => {
-                    PointerOp::ScrubRadialPetal { index, norm: next }
-                }
+                Param1DKind::RadialPetal(index) => DragOp::ScrubRadialPetal { index, norm: next },
             };
             apply_op(app, op, outcome, redraw);
         }
@@ -109,7 +107,7 @@ pub(super) fn step_active_drag(
             *norm_y = next_y;
             apply_op(
                 app,
-                PointerOp::SetParamPairNormalized {
+                DragOp::SetParamPairNormalized {
                     a: (*addr_x, next_x),
                     b: (*addr_y, next_y),
                 },
@@ -122,7 +120,7 @@ pub(super) fn step_active_drag(
                 let step = arrange_step_at_x(*bounds, pos[0], arrange);
                 if *last_step != Some(step) {
                     *last_step = Some(step);
-                    apply_op(app, PointerOp::SeekArrangeStep { step }, outcome, redraw);
+                    apply_op(app, ScoreOp::SeekArrangeStep { step }, outcome, redraw);
                 }
             }
         }
@@ -173,13 +171,13 @@ pub(super) fn step_active_drag(
                     return;
                 }
                 let op = if *resize {
-                    PointerOp::ResizeArrangePlacement {
+                    DragOp::ResizeArrangePlacement {
                         lane_id: *lane_id,
                         placement_id: *placement_id,
                         new_length_steps: next,
                     }
                 } else {
-                    PointerOp::MoveArrangePlacement {
+                    DragOp::MoveArrangePlacement {
                         lane_id: *lane_id,
                         placement_id: *placement_id,
                         new_start_step: next,
@@ -206,7 +204,7 @@ pub(super) fn step_active_drag(
                     if !*duplicate_on_drop {
                         apply_op(
                             app,
-                            PointerOp::MovePatternNote {
+                            DragOp::MovePatternNote {
                                 from: *source,
                                 to_step,
                                 to_midi,
@@ -236,7 +234,7 @@ pub(super) fn step_active_drag(
                 let step = pattern_step_at_x(*bounds, pos[0], pat);
                 if *last_step != Some(step) {
                     *last_step = Some(step);
-                    apply_op(app, PointerOp::SelectPatternStep { step }, outcome, redraw);
+                    apply_op(app, MaterialOp::SelectPatternStep { step }, outcome, redraw);
                 }
             }
         }
@@ -266,7 +264,7 @@ pub(super) fn step_active_drag(
             *last_emitted_gate = next;
             apply_op(
                 app,
-                PointerOp::SetPatternNoteGate {
+                DragOp::SetPatternNoteGate {
                     step: *step,
                     voice: *voice,
                     gate: next,
@@ -294,7 +292,7 @@ pub(super) fn step_active_drag(
             *velocity = next;
             apply_op(
                 app,
-                PointerOp::SetPatternNoteVelocity {
+                DragOp::SetPatternNoteVelocity {
                     step: *step,
                     voice: *voice,
                     velocity: next,
@@ -335,7 +333,7 @@ pub(super) fn step_active_drag(
             };
             apply_op(
                 app,
-                PointerOp::SetValuePoint {
+                DragOp::SetValuePoint {
                     index: *index,
                     value: quantized,
                 },
@@ -356,7 +354,7 @@ pub(super) fn step_active_drag(
                         *last_painted = Some(key);
                         apply_op(
                             app,
-                            PointerOp::SetValuePoint { index: step, value },
+                            DragOp::SetValuePoint { index: step, value },
                             outcome,
                             redraw,
                         );
@@ -373,12 +371,7 @@ pub(super) fn step_active_drag(
                 let f = sample_frame_at_x(*bounds, pos[0], smp, *full_range);
                 if *last_frame != Some(f) {
                     *last_frame = Some(f);
-                    apply_op(
-                        app,
-                        PointerOp::SetSampleCursor { frame: f },
-                        outcome,
-                        redraw,
-                    );
+                    apply_op(app, SampleOp::SetSampleCursor { frame: f }, outcome, redraw);
                 }
             }
         }
@@ -403,23 +396,23 @@ pub(super) fn step_active_drag(
             }
             *last_sent = next;
             let op = match *kind {
-                SampleMarkerKind::CropStart => PointerOp::SetSampleCrop {
+                SampleMarkerKind::CropStart => DragOp::SetSampleCrop {
                     start: Some(next),
                     end: None,
                 },
-                SampleMarkerKind::CropEnd => PointerOp::SetSampleCrop {
+                SampleMarkerKind::CropEnd => DragOp::SetSampleCrop {
                     start: None,
                     end: Some(next),
                 },
-                SampleMarkerKind::LoopStart => PointerOp::SetSampleLoop {
+                SampleMarkerKind::LoopStart => DragOp::SetSampleLoop {
                     start: Some(next),
                     end: None,
                 },
-                SampleMarkerKind::LoopEnd => PointerOp::SetSampleLoop {
+                SampleMarkerKind::LoopEnd => DragOp::SetSampleLoop {
                     start: None,
                     end: Some(next),
                 },
-                SampleMarkerKind::Slice(index) => PointerOp::MoveSampleSlice { index, frame: next },
+                SampleMarkerKind::Slice(index) => DragOp::MoveSampleSlice { index, frame: next },
             };
             apply_op(app, op, outcome, redraw);
         }
@@ -457,7 +450,7 @@ pub(super) fn step_active_drag(
                 *last_sent = Some(offset_steps);
                 apply_op(
                     app,
-                    PointerOp::SetPlacementOffset {
+                    DragOp::SetPlacementOffset {
                         placement_id: *placement_id,
                         offset_steps,
                     },
@@ -522,7 +515,7 @@ pub(super) fn step_active_drag(
                     if !*duplicate_on_drop {
                         apply_op(
                             app,
-                            PointerOp::MovePatternMultiNotes {
+                            DragOp::MovePatternMultiNotes {
                                 delta_step: inc_ds,
                                 delta_midi: inc_dm,
                             },
@@ -595,7 +588,7 @@ pub(super) fn step_active_drag(
                 } else if delta_changed {
                     apply_op(
                         app,
-                        PointerOp::MoveArrangePlacementsGroup {
+                        DragOp::MoveArrangePlacementsGroup {
                             items: items.clone(),
                             delta_lane: next_dl,
                             delta_steps: next_ds,
@@ -625,7 +618,7 @@ pub(super) fn step_active_drag(
                 *last_gate = gate;
                 apply_op(
                     app,
-                    PointerOp::PaintPatternNote {
+                    DragOp::PaintPatternNote {
                         step: *step,
                         midi: *midi,
                         gate,
@@ -662,7 +655,7 @@ pub(super) fn step_active_drag(
                 *last_ratio = clamped;
                 apply_op(
                     app,
-                    PointerOp::ResizeSplit {
+                    WorkspaceOp::ResizeSplit {
                         split: *split_id,
                         ratio: clamped,
                     },

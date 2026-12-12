@@ -560,7 +560,7 @@ impl App {
             "save preset export patch instrument json",
             PaletteAction::SavePreset,
         );
-        let active_rack_target = match self.detail {
+        let active_rack_target = match self.detail() {
             Detail::Rack(r) => r,
             _ => self.selected_rack(),
         };
@@ -633,7 +633,7 @@ impl App {
         );
 
         // 4. Authoring & Mixing Workflows
-        if let Some(pid) = self.selected_placement {
+        if let Some(pid) = self.selected_placement() {
             push(
                 &mut entries,
                 "AUTHOR",
@@ -690,16 +690,22 @@ impl App {
             PaletteAction::ExtractContour,
         );
         let bar_map = p.bar_map();
-        let silence_detail = self.selected_lane.and_then(|id| self.lane(id)).map_or_else(
-            || "Silence the focused Arrange lane over the highlighted block or section".into(),
-            |lane| {
-                format!(
-                    "Toggle silence on '{}' at bar {}",
-                    lane.name,
-                    bar_map.bar_at_step(u64::from(self.arrange_ui.step)).bar + 1
-                )
-            },
-        );
+        let silence_detail = self
+            .selected_lane()
+            .and_then(|id| self.lane(id))
+            .map_or_else(
+                || "Silence the focused Arrange lane over the highlighted block or section".into(),
+                |lane| {
+                    format!(
+                        "Toggle silence on '{}' at bar {}",
+                        lane.name,
+                        bar_map
+                            .bar_at_step(u64::from(self.workspace.arrange().step))
+                            .bar
+                            + 1
+                    )
+                },
+            );
         push(
             &mut entries,
             "ARRANGE",
@@ -709,14 +715,14 @@ impl App {
             PaletteAction::SilenceLaneAtCursor,
         );
         let fold_detail = self
-            .selected_lane
+            .selected_lane()
             .and_then(|id| self.lane(id))
             .and_then(|lane| {
                 self.lane_racks(lane).into_iter().find_map(|rack_id| {
                     let count = self.shared_rack_lanes(rack_id).len();
                     (count >= 2).then(|| {
                         let rack_name = self.rack(rack_id).map_or("Rack", |r| r.name.as_str());
-                        if self.arrange_ui.folded_racks.contains(&rack_id) {
+                        if self.workspace.arrange().folded_racks.contains(&rack_id) {
                             format!("Unfold {rack_name} ({count} shared lanes)")
                         } else {
                             format!("Fold {count} lanes sharing {rack_name} into one row")
@@ -1044,7 +1050,10 @@ impl App {
                 PaletteAction::LoopSection(sec.id),
             );
             // What can be done with the section at the Arrange cursor's bar.
-            let here = bar_map.bar_at_step(u64::from(self.arrange_ui.step)).bar + 1;
+            let here = bar_map
+                .bar_at_step(u64::from(self.workspace.arrange().step))
+                .bar
+                + 1;
             let placed_here = self
                 .section_at_cursor()
                 .filter(|placed| placed.section == sec.id);
@@ -1432,10 +1441,10 @@ impl App {
                 Ok(Outcome::default())
             }
             Op::RenameEffect => {
-                let id = match self.detail {
+                let id = match self.detail() {
                     Detail::Effect(id) => Some(id),
                     _ => self.focused_effect_for_reorder().or_else(|| {
-                        if let MixerSlot::Insert(idx) = self.view_state.mixer_slot {
+                        if let MixerSlot::Insert(idx) = self.workspace.view().mixer_slot {
                             self.mixer_focused_insert(idx)
                         } else {
                             self.rack_chain(self.selected_rack()).first().map(|d| d.id)
@@ -1446,11 +1455,11 @@ impl App {
                 self.begin_rename_entity(EntityRef::Effect(id))
             }
             Op::RenameNode => {
-                let id = self.selected_node.context("Select a node to rename")?;
+                let id = self.selected_node().context("Select a node to rename")?;
                 self.begin_rename_entity(EntityRef::Node(id))
             }
             Op::RenameLane => {
-                let id = self.selected_lane.context("Select a lane to rename")?;
+                let id = self.selected_lane().context("Select a lane to rename")?;
                 self.begin_rename_entity(EntityRef::Lane(id))
             }
             Op::ReloadSamples => Ok(self.apply_reload_samples()),
@@ -1511,7 +1520,7 @@ impl App {
             Op::AudioPanic => self.apply_audio_panic(),
             Op::RestartAudio => self.apply_restart_audio(),
             Op::RescanAudio => self.apply_rescan_audio(),
-            Op::ToggleOutputMonitor => Ok(self.set_monitor_visible(!self.monitor_visible())),
+            Op::ToggleOutputMonitor => self.set_monitor_visible(!self.monitor_visible()),
             Op::KeepFocusedOverride => {
                 if self.take_focused() {
                     self.keep_take_selection()
@@ -1531,7 +1540,7 @@ impl App {
                 Ok(Outcome::default())
             }
             Op::ToggleZoom => {
-                self.zoom_active();
+                self.toggle_zoom();
                 Ok(Outcome::default())
             }
             Op::ZoomViewIn => {
@@ -1549,26 +1558,26 @@ impl App {
             Op::ToggleLoop => self.toggle_song_loop(),
             Op::DiscardTake => self.request_discard_take(),
             Op::CreateNode => self.begin_create(),
-            Op::DeriveNode => self.begin_authoring(Draft::derive(self.selected_node)),
+            Op::DeriveNode => self.begin_authoring(Draft::derive(self.selected_node())),
             Op::VaryNode => {
                 if self.arrange_canvas_focused() {
-                    if let Some(pid) = self.selected_placement {
+                    if let Some(pid) = self.selected_placement() {
                         return self.vary_for_placement(pid);
                     }
                 }
-                let base = self.selected_node.context("Select a node to vary")?;
+                let base = self.selected_node().context("Select a node to vary")?;
                 self.apply_vary_node(base, None)
             }
             Op::DetachNode => {
                 let node = match self.selected_control().map(|c| c.target) {
                     Some(ControlTarget::Chain { node, .. }) => Some(node),
-                    _ => self.selected_node,
+                    _ => self.selected_node(),
                 }
                 .context("Select a Variation or derived node to detach")?;
                 self.apply_detach_node(node, None)
             }
             Op::ForkNode => {
-                let id = self.selected_node.context("Select a node to fork")?;
+                let id = self.selected_node().context("Select a node to fork")?;
                 let source = self.node(id).context("Node missing")?;
                 let name = source.name_str().map(|orig| {
                     crate::unique_name_in(
@@ -1579,7 +1588,7 @@ impl App {
                 self.apply_fork_node(id, name, None)
             }
             Op::FreezeNode => {
-                let id = self.selected_node.context("Select a node to freeze")?;
+                let id = self.selected_node().context("Select a node to freeze")?;
                 let node = self.node(id).context("Node missing")?;
                 ensure!(
                     !matches!(
@@ -1592,7 +1601,7 @@ impl App {
                 self.begin_workflow(WorkflowKind::FreezeNode(id))
             }
             Op::DeleteNode => {
-                let id = self.selected_node.context("Select a node to delete")?;
+                let id = self.selected_node().context("Select a node to delete")?;
                 self.request_delete_entity(EntityRef::Node(id))
             }
             Op::ToggleTransformBypass => {
@@ -1600,7 +1609,7 @@ impl App {
                     return res;
                 }
                 let id = self
-                    .selected_node
+                    .selected_node()
                     .context("Select a transform stage to bypass")?;
                 self.toggle_entity_bypass(EntityRef::Node(id))
             }
@@ -1641,7 +1650,6 @@ impl App {
             }
             Op::SetTheme(theme) => {
                 self.config.theme = theme;
-                self.settings_ui.config_dirty = true;
                 self.maybe_persist_config();
                 self.status = format!("Theme → {}", theme.label());
                 Ok(Outcome::default())
@@ -1711,10 +1719,7 @@ impl App {
                 self.apply_add_effect(self.selected_rack(), kind.into())
             }
             PaletteAction::OpenSettingsRow(row) => {
-                let max = self.settings_row_targets().len().saturating_sub(1);
-                self.settings_ui.cursor = row.index().min(max);
-                self.settings_ui.editing_values = false;
-                self.open_sheet_overlay(crate::state::ActiveOverlay::Settings);
+                self.open_settings_row(row);
                 Ok(Outcome::default())
             }
             PaletteAction::CycleTopBarMeter => {
@@ -1734,7 +1739,7 @@ impl App {
             }
             PaletteAction::LoopSection(id) => {
                 if let Some(placed) = self.next_instance_of(id) {
-                    self.arrange_ui.step = placed.start_step;
+                    self.workspace.arrange_mut().step = placed.start_step;
                     self.select_at_cursor();
                     return self.loop_section_at_cursor();
                 }
@@ -1745,7 +1750,7 @@ impl App {
                 self.doc
                     .project()
                     .bar_map()
-                    .snap_bar_down(u64::from(self.arrange_ui.step)) as u32,
+                    .snap_bar_down(u64::from(self.workspace.arrange().step)) as u32,
             ),
             PaletteAction::UnplaceSection(instance) => self.apply_unplace_section(instance),
             PaletteAction::CaptureSection(id) => {
@@ -1756,11 +1761,14 @@ impl App {
                     self.doc
                         .project()
                         .bar_map()
-                        .snap_bar_down(u64::from(self.arrange_ui.step)) as u32
+                        .snap_bar_down(u64::from(self.workspace.arrange().step))
+                        as u32
                 });
                 self.capture_section(id, at_step)
             }
-            PaletteAction::DetachSection(id) => self.detach_section(id, Some(self.arrange_ui.step)),
+            PaletteAction::DetachSection(id) => {
+                self.detach_section(id, Some(self.workspace.arrange().step))
+            }
             PaletteAction::OwnSectionBlock => self.own_section_block(None),
             PaletteAction::RevertSectionBlock(placement) => self.revert_section_block(placement),
             PaletteAction::SilenceLaneAtCursor => self.silence_lane_at_cursor(),
@@ -1797,7 +1805,7 @@ impl App {
             PaletteAction::OpenLane(id) => {
                 ensure!(self.lane(id).is_some(), "Lane missing");
                 self.push_back();
-                self.selected_lane = Some(id);
+                self.workspace.select_lane(Some(id));
                 self.go_to_deck(self.workspace_deck(Workspace::Arrange));
                 self.select_at_cursor();
                 Ok(Outcome::default())

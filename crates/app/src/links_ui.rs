@@ -433,8 +433,9 @@ impl App {
             }
             ParamRef::Macro { index } => {
                 self.push_back();
-                self.view_state.macro_cursor = usize::from(index).min(MAX_PROJECT_MACROS - 1);
-                self.view_state.macro_binding_cursor = None;
+                self.workspace.view_mut().macro_cursor =
+                    usize::from(index).min(MAX_PROJECT_MACROS - 1);
+                self.workspace.view_mut().macro_binding_cursor = None;
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
             }
             ParamRef::Node { node, .. } => {
@@ -581,8 +582,8 @@ impl App {
     /// decks when the current focus points at an addressable parameter.
     pub(crate) fn focused_param_address(&self) -> Option<ParamRef> {
         if self.macros_focused() {
-            let slot = self.view_state.macro_cursor as u8;
-            if let Some(b_idx) = self.view_state.macro_binding_cursor {
+            let slot = self.workspace.view().macro_cursor as u8;
+            if let Some(b_idx) = self.workspace.view().macro_binding_cursor {
                 if let Some(target) = self
                     .project()
                     .macro_control(slot)
@@ -595,13 +596,13 @@ impl App {
             return Some(ParamRef::Macro { index: slot });
         }
         if self.mixer_canvas_focused() {
-            return match self.view_state.mixer_slot {
+            return match self.workspace.view().mixer_slot {
                 MixerSlot::Fader => Some(ParamRef::Out {
-                    rack: self.selected_rack,
+                    rack: self.selected_rack(),
                     param: OutParam::Gain,
                 }),
                 MixerSlot::Pan => Some(ParamRef::Out {
-                    rack: self.selected_rack,
+                    rack: self.selected_rack(),
                     param: OutParam::Pan,
                 }),
                 MixerSlot::Send(idx) => {
@@ -615,7 +616,7 @@ impl App {
             };
         }
         if self.deck_focused() {
-            if let Detail::Rack(RackRef::Rack(rack_id)) = self.detail {
+            if let Detail::Rack(RackRef::Rack(rack_id)) = self.detail() {
                 if self.voice_rack(rack_id).is_some()
                     && self.workspace.rack_ui().tab == RackTab::Patchbay
                 {
@@ -660,8 +661,8 @@ impl App {
     pub(crate) fn open_focused_links_menu(&mut self) -> Result<Outcome> {
         if self.macros_focused() {
             self.clamp_macro_binding_cursor();
-            let slot = self.view_state.macro_cursor as u8;
-            if let Some(b_idx) = self.view_state.macro_binding_cursor {
+            let slot = self.workspace.view().macro_cursor as u8;
+            if let Some(b_idx) = self.workspace.view().macro_binding_cursor {
                 if let Some(target) = self
                     .project()
                     .macro_control(slot)
@@ -675,7 +676,7 @@ impl App {
         }
 
         if self.deck_focused() {
-            match self.detail {
+            match self.detail() {
                 Detail::Rack(rack_ref) => {
                     if let RackRef::Rack(rack_id) = rack_ref {
                         if self.voice_rack(rack_id).is_some()
@@ -710,13 +711,13 @@ impl App {
 
         if self.mixer_canvas_focused() {
             self.clamp_mixer_slot();
-            return match self.view_state.mixer_slot {
+            return match self.workspace.view().mixer_slot {
                 MixerSlot::Fader => self.open_param_links_menu(ParamRef::Out {
-                    rack: self.selected_rack,
+                    rack: self.selected_rack(),
                     param: OutParam::Gain,
                 }),
                 MixerSlot::Pan => self.open_param_links_menu(ParamRef::Out {
-                    rack: self.selected_rack,
+                    rack: self.selected_rack(),
                     param: OutParam::Pan,
                 }),
                 MixerSlot::Send(idx) => {
@@ -754,7 +755,7 @@ impl App {
 
         if self.pattern_canvas_focused() || (self.bank_focused() && self.bank_target_is_material())
         {
-            if let Some(node_id) = self.selected_node {
+            if let Some(node_id) = self.selected_node() {
                 if matches!(self.project().node_type(node_id), Ok(NodeType::Values(_))) {
                     return self.open_node_consumers_menu(node_id);
                 }
@@ -1390,8 +1391,8 @@ impl App {
         match action {
             LinkMenuAction::JumpToMacro { index, binding } => {
                 self.push_back();
-                self.view_state.macro_cursor = usize::from(index);
-                self.view_state.macro_binding_cursor = binding;
+                self.workspace.view_mut().macro_cursor = usize::from(index);
+                self.workspace.view_mut().macro_binding_cursor = binding;
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
                 Ok(Outcome::default())
             }
@@ -1735,13 +1736,13 @@ impl App {
     /// Focus the Signal Graph on the cable at `index` (matching `GraphDeckView::edges` order),
     /// lighting its connected signal path and updating status with its source → target summary.
     pub(crate) fn select_signal_graph_cable(&mut self, index: usize) {
-        self.view_state.graph_mode = crate::GraphMode::Signal;
         let topology = self.collect_signal_graph_topology();
         let Some(edge) = topology.edges.get(index) else {
             return;
         };
-        self.view_state.graph_col = edge.from_col;
-        self.view_state.graph_row = edge.from_row;
+        let graph = self.workspace.graph_mut();
+        graph.set_mode(crate::GraphMode::Signal);
+        graph.reveal_signal(edge.from_col, edge.from_row);
         let from_name = self.graph_target_label(edge.from);
         let to_name = self.graph_target_label(edge.to);
         self.status = format!("{} cable · {from_name} → {to_name}", edge.kind.label());
