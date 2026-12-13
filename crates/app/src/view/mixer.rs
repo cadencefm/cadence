@@ -767,8 +767,17 @@ mod tests {
             radial_target: None,
             cursor_pos: [0.0; 2],
         };
+        let pan = |app: &mut App, tile, delta_x, delta_y| {
+            use crate::pointer::{ViewportOp, ViewportTarget};
+            app.apply_pointer_op(ViewportOp::ScrollDeck {
+                target: ViewportTarget::at(&hover(tile)).unwrap(),
+                delta_x,
+                delta_y,
+            })
+            .unwrap();
+        };
         app.set_hovered_context(Some(hover(first)));
-        app.scroll_deck(DeckKind::Mixer, 0.0, 9.0);
+        pan(&mut app, first, 0.0, 9.0);
         let a = mixer(&app, first);
         let b = mixer(&app, second);
         assert_eq!(app.layout().focus(), second);
@@ -782,7 +791,7 @@ mod tests {
         );
         assert_eq!((a.detail_scroll, b.detail_scroll), (3, 0));
         assert_eq!((a.hovered_rack, b.hovered_rack), (Some(strip), None));
-        app.scroll_deck(DeckKind::Mixer, 100.0, 0.0);
+        pan(&mut app, first, 100.0, 0.0);
         assert_eq!(mixer(&app, first).bank_scroll, app.all_racks().len() - 1);
         assert_eq!(mixer(&app, second).bank_scroll, 0);
 
@@ -791,7 +800,7 @@ mod tests {
         assert_eq!(app.mixer_ui().page_size(), 1);
         assert_eq!(app.mixer_ui().slot(), MixerSlot::Pan);
         app.set_hovered_context(Some(hover(second)));
-        app.scroll_deck(DeckKind::Mixer, 0.0, 8.0);
+        pan(&mut app, second, 0.0, 8.0);
         assert_eq!(mixer(&app, second).hovered_chip_scroll, Some((strip, 1)));
         assert_eq!(mixer(&app, first).hovered_chip_scroll, None);
         assert_eq!(mixer(&app, first).detail_scroll, 3);
@@ -802,8 +811,8 @@ mod tests {
         app.apply_pointer_op(WorkspaceOp::CloseTile(second))
             .unwrap();
         let before = *app.mixer_ui();
-        app.set_hovered_context(Some(hover(second)));
-        app.scroll_deck(DeckKind::Mixer, -2.0, -2.0);
+        app.set_hovered_context(Some(hover(first)));
+        pan(&mut app, second, -2.0, -2.0);
         app.set_mixer_viewport(second, super::MixerCapacity::new(8, 8, true));
         assert_eq!(*app.mixer_ui(), before);
     }

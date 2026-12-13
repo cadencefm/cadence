@@ -114,6 +114,8 @@ The full progress module review covers the [three frame consumers](../crates/app
 
 ## Workspace and musical subject
 
+**Focus from 476a8fe1.** [Activation](../crates/app/src/workspace/tiles.rs#L66) resolves a held Material Rack’s instrument immediately. [Repair](../crates/app/src/workspace/focus.rs#L241) consults the focused lens. The normal key dispatcher no longer repairs selection after a view-only action or an unhandled key. In the [two-reader case](../crates/app/tests/app_integration/material_workflow.rs#L1290) the initial Fit correction kept the right note audible while the shared rack selection still changed. Compare the entire selection before and after a viewport action. Switching layouts must also preserve an inspected upstream stage, and closing a rack must preserve the sound selected for reopening.
+
 **Material context from 8d877384.** [Workspace](../crates/app/src/workspace/subject.rs#L154) distinguishes independent, held and expired subjects. [Conductor resolution](../crates/app/src/workspace/subject.rs#L501) respects Own and Follow on pickups. [Audition](../crates/app/src/preview.rs#L770) identifies a definition and its instrument. [Local](../crates/app/src/apply/material.rs#L1569) retains an existing pin. Check [layout rebinding](../crates/app/src/layout.rs#L1545) on move, trim, Undo and Redo. A retained absolute step can slip within a moved placement or fall outside it. Verify the intended local phase and refusal of expired targets before closing.
 
 Workspace owns tile visibility, zoom and hover suppression. Inspect each lens state independently, including same-kind twins and Output. Verify Mixer order and scroll use the same borrowed strips for projection and navigation.
@@ -233,6 +235,8 @@ The top frame owns choice, focus, text capture, cancellation and typed confirmat
 - [ ] [`src/song_props.rs`](../crates/app/src/song_props.rs)
 
 ## Pointer operations
+
+**Viewports from 476a8fe1.** [ViewportTarget](../crates/app/src/pointer/viewport.rs#L32) addresses an active lens or an explicit tile with a scroll surface. [Workspace](../crates/app/src/workspace/viewport.rs#L27) checks explicit addresses before the zoom and pan owners consume them. All pointer consumers, including tests and documentation captures, send typed commands. The [Mixer twins](../crates/app/src/view/mixer.rs#L722) retain distinct chip and bank scroll positions. Verify reused tile IDs after a document replacement and same-kind retargets during a middle drag. Check when programmatic active-lens commands may update a remembered viewport for a closed lens.
 
 A gesture carries its source and target across begin, update, release and cancel. Dispatch semantic intents, including confirmation buttons at `pointer/overlay.rs:393`. Recheck release against current identity. Test tile changes, removed items, duplicate subjects, gesture coalescing and stale overlay stamps. Compare viewport intentions with the GUI adapters.
 

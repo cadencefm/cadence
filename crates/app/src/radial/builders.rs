@@ -1101,15 +1101,7 @@ impl App {
                     Some("WAV".into()),
                     false,
                 ),
-                RadialPetal::action(
-                    'z',
-                    "Reset Zoom",
-                    RadialCommand::ResetDeckZoom {
-                        deck: DeckKind::Arrange,
-                    },
-                    None,
-                    false,
-                ),
+                self.reset_zoom_petal('z', DeckKind::Arrange),
             ];
             if self
                 .placement(placement_id)
@@ -1130,15 +1122,7 @@ impl App {
                 more_actions,
             ));
         } else {
-            petals.push(RadialPetal::action(
-                'z',
-                "Reset Zoom",
-                RadialCommand::ResetDeckZoom {
-                    deck: DeckKind::Arrange,
-                },
-                None,
-                false,
-            ));
+            petals.push(self.reset_zoom_petal('z', DeckKind::Arrange));
         }
 
         petals.push(RadialPetal::action(
@@ -1300,15 +1284,7 @@ impl App {
                 None,
                 false,
             ),
-            RadialPetal::action(
-                'z',
-                "Reset Zoom",
-                RadialCommand::ResetDeckZoom {
-                    deck: DeckKind::Arrange,
-                },
-                None,
-                false,
-            ),
+            self.reset_zoom_petal('z', DeckKind::Arrange),
             RadialPetal::action(
                 'x',
                 "Delete Lane",
@@ -2050,15 +2026,7 @@ impl App {
                 Some("FORM".into()),
                 false,
             ),
-            RadialPetal::action(
-                'z',
-                "Reset Zoom",
-                RadialCommand::ResetDeckZoom {
-                    deck: DeckKind::Pattern,
-                },
-                None,
-                false,
-            ),
+            self.reset_zoom_petal('z', DeckKind::Pattern),
         ];
         if !is_literal {
             node_tools.push(RadialPetal::action(
@@ -3280,15 +3248,7 @@ impl App {
                     None,
                     true,
                 ),
-                RadialPetal::action(
-                    'z',
-                    "Reset Zoom",
-                    RadialCommand::ResetDeckZoom {
-                        deck: DeckKind::Sample,
-                    },
-                    None,
-                    false,
-                ),
+                self.reset_zoom_petal('z', DeckKind::Sample),
             ]);
 
             petals.extend([
@@ -3515,15 +3475,7 @@ impl App {
         if let Some(toggle) = toggle_petal {
             petals.push(toggle);
         }
-        petals.push(RadialPetal::action(
-            'z',
-            "Reset Zoom",
-            RadialCommand::ResetDeckZoom {
-                deck: DeckKind::Graph,
-            },
-            None,
-            false,
-        ));
+        petals.push(self.reset_zoom_petal('z', DeckKind::Graph));
 
         RadialRing::new(title, subtitle, petals)
     }
@@ -3803,13 +3755,7 @@ impl App {
             DeckKind::Arrange | DeckKind::Pattern | DeckKind::Sample | DeckKind::Graph
         ) || (deck == DeckKind::Rack && self.workspace.rack_ui().tab == RackTab::Patchbay)
         {
-            petals.push(RadialPetal::action(
-                'z',
-                "Reset Zoom",
-                RadialCommand::ResetDeckZoom { deck },
-                None,
-                false,
-            ));
+            petals.push(self.reset_zoom_petal('z', deck));
         }
         if is_focused_deck {
             if let Some(address) = self.focused_automatable_control_param() {

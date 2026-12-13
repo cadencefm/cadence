@@ -162,9 +162,16 @@ Choose a reference such as bar, section or source cycle. A ring can follow a pla
 For a 14-step motif in 16-step bars, the motif and bar starts coincide after 112 steps, at bar eight if both start on the first downbeat. A 128-step harmony brings the combined period to 896 steps. If the song restarts after 128 steps, distinguish that restart from the theoretical full cycle. Select, filter and pin rings independently of lane order. Indicate hidden parts and retain Score position when following a ring.
 
 ### 3.2 Trackpad, Scroll & Zoom Ergonomics
+
+Keyboard Fit, zoom and reset act on the focused tile. Fit frames the available content. Reset restores the default scale. A contextual reset stays with the tile that opened the menu. Opening a contextual menu can itself be an explicit selection.
+
+Wheel and pinch use the tile at the event coordinates. A middle-button drag keeps its starting viewport while crossing a divider. Only consecutive deltas on the same surface can combine into a scroll step. A closed, hidden or replaced lens cannot redirect an outstanding gesture to its sibling. An open sheet consumes its own scroll and blocks the tiles behind it.
+
+After keyboard navigation, a stationary pointer may still zoom the view beneath it. The next contextual key keeps using the keyboard selection until the pointer moves or the user explicitly selects a new subject. A repaint or scroll alone cannot restore a suppressed hover.
+
 - **Mixer, Bank and Macros.** The hovered tile owns both zoom axes. Horizontal zoom changes strip or card density. Vertical zoom changes the space for mixer chips, Bank rows or Macro bindings. The chosen text scale remains stable. Reset affects only the addressed tile. A pinned Mixer keeps its selected rack while following siblings track the shared subject. A Bank filter stays with its tile.
 - **Scroll scrolls viewports — never jumps selection cursors.** Wheel and two-finger trackpad deltas scroll the hovered scrollable pane directly (including Patchbay/Map panning when tiled at half width), with axis-lock deadzones preventing diagonal bleed between horizontal strip scrolling and vertical parameter scrolling.
-- **Zoom anchors cleanly under the pointer:** Horizontal and vertical zoom (`Cmd/Ctrl + Wheel`, trackpad pinch, or zoom chords) anchor around the hovered time/pitch coordinate; `F` fits the active viewport cleanly.
+- **Zoom anchors.** Use the time or pitch under a pointer gesture as its spatial anchor. A keyboard zoom retains the active lens and its own reference point.
 - **Material time axis.** At 100% the span is one bar in the inspected meter, with a minimum of 16 steps when available. Horizontal zoom ranges from one step through the entire authored source or placement. Combined periods can exceed a song, so a single window spans at most `MAX_SONG_STEPS`. `F` toggles between fit and 100% at any starting scale. Wheel and pinch preserve the time under the pointer to the nearest step within the available range. Active Follow retains the playhead. Keep ruler labels legible at every scale, preserve authored breakpoints and Hold transitions, and resolve overlapping point handles by proximity within the same canvas. Drawing size and the logical time occupied by an event are independent.
 - **Fine precision & reset:** Holding `Shift` during any continuous drag engages `0.1×` fine precision; `Alt+Click` (or `0` on hover) resets any parameter to its `ParamSpec` default or releases a live value.
 

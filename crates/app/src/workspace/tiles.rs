@@ -64,22 +64,20 @@ impl DeckKind {
 
 impl TileWorkspace {
     fn activate_focused_lens(&mut self, project: &Project) -> Option<EditScope> {
-        self.activate_score(project);
         let deck = self.layout.focused()?;
-        if deck.kind == DeckKind::Bank {
-            self.activate_bank(project);
-            return None;
+        match (deck.kind, deck.target) {
+            (DeckKind::Arrange, _) => self.activate_score(project),
+            (DeckKind::Bank, _) => self.activate_bank(project),
+            (DeckKind::Mixer, Target::Rack(rack)) => self.select_rack(rack),
+            (DeckKind::Pattern, Target::Node(id)) => {
+                let scope = deck.state.material.step_scope();
+                self.select_node(Some(id));
+                self.reconcile_focus(project);
+                return Some(scope);
+            }
+            _ => {}
         }
-        if let (DeckKind::Mixer, Target::Rack(rack)) = (deck.kind, deck.target) {
-            self.select_rack(rack);
-            return None;
-        }
-        let (DeckKind::Pattern, Target::Node(id)) = (deck.kind, deck.target) else {
-            return None;
-        };
-        let scope = deck.state.material.step_scope();
-        self.select_node(Some(id));
-        Some(scope)
+        None
     }
 
     /// Drop decks whose objects were deleted.

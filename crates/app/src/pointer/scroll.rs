@@ -23,39 +23,21 @@ fn step_clamped(cur: usize, delta: isize, len: usize) -> usize {
 }
 
 impl App {
-    /// Smoothly pan the active modal overlay viewport (when open) or the specified `deck`'s
-    /// viewport along horizontal (`delta_x`) and vertical (`delta_y`) axes without mutating
-    /// selection cursors or triggering live audio previews.
-    pub fn scroll_deck(&mut self, deck: DeckKind, delta_x: f32, delta_y: f32) {
-        let tile = self.hovered_context().and_then(|h| h.tile);
-        self.scroll_at(deck, tile, delta_x, delta_y, None);
-    }
-
     pub(super) fn scroll_at(
         &mut self,
-        deck: DeckKind,
-        tile: Option<TileId>,
+        target: ViewportTarget,
         delta_x: f32,
         delta_y: f32,
         window: Option<crate::layout::GraphWindow>,
     ) {
-        // Open Capsule Radials absorb wheel/trackpad scroll 100% as a no-op.
-        if matches!(self.overlays.top(), Some(state::ActiveOverlay::Radial(_))) {
+        let Some((deck, tile)) = self.workspace.resolve_viewport(target) else {
             return;
-        }
+        };
 
         // Smooth fractional frame panning on the Sample waveform deck when no modal sheet is open.
-        if !self.has_blocking_overlay() && deck == DeckKind::Sample {
-            self.scroll_sample_viewport(delta_x, delta_y);
-            return;
-        }
-
         let dx = trunc_scroll_steps(delta_x);
         let dy = trunc_scroll_steps(delta_y);
-        if dx == 0 && dy == 0 {
-            return;
-        }
-        if self.scroll_active_overlay(dx, dy) || self.has_blocking_overlay() {
+        if deck != DeckKind::Sample && dx == 0 && dy == 0 {
             return;
         }
 
@@ -129,14 +111,18 @@ impl App {
                 }
             }
             DeckKind::Sample => {
-                self.scroll_sample_viewport(delta_x, delta_y);
+                self.scroll_sample_viewport(tile, delta_x, delta_y);
             }
             DeckKind::Mixer => {
-                self.workspace.pan_mixer(self.doc.project(), tile, dx, dy);
+                self.workspace
+                    .pan_mixer(self.doc.project(), tile, target.mixer_strip(), dx, dy);
             }
             DeckKind::Bank => {
                 let delta = if dy != 0 { dy } else { dx };
-                match self.workspace.bank_pane_at(tile) {
+                match target
+                    .bank_pane()
+                    .unwrap_or_else(|| self.workspace.active_bank_pane(tile))
+                {
                     BankPane::Sections => self.workspace.pan_bank_sections(
                         tile,
                         self.effective_bank_sections().len(),
@@ -169,7 +155,10 @@ impl App {
                 self.workspace
                     .pan_rack(self.doc.project(), tile, dx, dy, window);
             }
-            DeckKind::Macros => self.workspace.pan_macros(self.doc.project(), dx, dy),
+            DeckKind::Macros => {
+                self.workspace
+                    .pan_macros(self.doc.project(), tile, target.macro_strip(), dx, dy)
+            }
             DeckKind::Take => {
                 let delta = if dx != 0 { dx } else { dy };
                 let total = self.take_bar_count();
@@ -199,8 +188,7 @@ impl App {
         }
     }
 
-    fn scroll_sample_viewport(&mut self, delta_x: f32, delta_y: f32) {
-        let tile = self.hovered_context().and_then(|h| h.tile);
+    fn scroll_sample_viewport(&mut self, tile: Option<TileId>, delta_x: f32, delta_y: f32) {
         let Some((rack, zone, module)) = self.sample_target_at(tile) else {
             return;
         };
@@ -210,11 +198,13 @@ impl App {
         }
     }
 
-    fn scroll_active_overlay(&mut self, dx: isize, dy: isize) -> bool {
+    pub(super) fn scroll_overlay(&mut self, delta: isize) {
+        if delta == 0 {
+            return;
+        }
         let Some(top) = self.overlays.top() else {
-            return false;
+            return;
         };
-        let delta = if dy != 0 { dy } else { dx };
         match top {
             ActiveOverlay::Radial(_) => {
                 // Open Capsule Radials absorb wheel/trackpad scroll 100% as a no-op.
@@ -295,6 +285,5 @@ impl App {
             | ActiveOverlay::ValueInput(_)
             | ActiveOverlay::Search { .. } => {}
         }
-        true
     }
 }

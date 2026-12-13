@@ -854,7 +854,7 @@ mod tests {
     fn inspect_keys_wheel_and_custom_capture_reach_the_same_final_row() {
         use crate::layout::apply_pane_metrics;
         use crate::metrics::UiMetrics;
-        use cadence_app::layout::DeckKind;
+        use cadence_app::pointer::SheetOp;
         use cadence_app::view::{OverlayView, ThemeId};
         use cadence_app::{Action, App};
         use cadence_core::material::Project;
@@ -918,11 +918,13 @@ mod tests {
             assert_eq!(offset(&app), end);
             app.press_keys(["Up"]).unwrap();
             assert_eq!(offset(&app), end - 1);
-            app.scroll_deck(DeckKind::Arrange, 0., 1.);
+            app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(1)))
+                .unwrap();
             assert_eq!(offset(&app), end);
             app.press_keys(["0"]).unwrap();
             assert_eq!(offset(&app), 0);
-            app.scroll_deck(DeckKind::Arrange, 0., 1000.);
+            app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(1000)))
+                .unwrap();
             assert_eq!(offset(&app), end);
             apply_pane_metrics(&mut app, wide);
             assert_tail(&app, wide);

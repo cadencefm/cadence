@@ -1,4 +1,5 @@
 use super::common::empty_app;
+use cadence_app::pointer::{ViewportOp, ViewportTarget};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{
     authoring::{DraftField, DraftInput},
@@ -390,8 +391,8 @@ fn mixer_strip_keys_use_decibels_and_viewport_pages_without_muting() {
 
     let revision = a.revision();
     let r_before = a.selected_rack();
-    a.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Mixer,
+    a.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Mixer),
         delta_x: 2.0,
         delta_y: 0.0,
     })

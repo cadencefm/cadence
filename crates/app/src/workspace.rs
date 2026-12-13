@@ -43,6 +43,7 @@ pub(crate) use focus::{Navigation, Selection};
 use std::collections::HashSet;
 pub(crate) use viewport::ViewportAnchors;
 pub use zoom::{ListZoom, WHEEL_ZOOM_BASE_FACTOR};
+pub(crate) use zoom::{Zoom, ZoomChange};
 
 /// Uniform semantic focus coordinate reported by the active Lens so `Follow`/`Pin`,
 /// `Uses N` cross-highlighting, `Compare`, and global verbs compose without deck ladders.

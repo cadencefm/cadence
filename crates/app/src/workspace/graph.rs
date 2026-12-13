@@ -440,7 +440,7 @@ mod tests {
     use super::*;
     use crate::layout::SplitAxis;
     use crate::{
-        pointer::{GraphOp, WorkspaceOp},
+        pointer::{GraphOp, ViewportOp, ViewportTarget, WorkspaceOp},
         view::{AudioSnapshot, DeckView},
         App,
     };
@@ -459,7 +459,13 @@ mod tests {
                 .graph(GraphOp::SetGraphMode(GraphMode::Composition)),
         )
         .unwrap();
-        app.zoom_horizontal_at(DeckKind::Graph, Some(signal), 1.25, None);
+        let target = ViewportTarget::tile(signal, DeckKind::Graph);
+        app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+            target,
+            factor: 1.25,
+            anchor: None,
+        })
+        .unwrap();
         app.workspace
             .pan_graph(app.doc.project(), Some(signal), 2, 0, None);
         let frame = app.frame_view(&AudioSnapshot::default(), "");
@@ -489,7 +495,12 @@ mod tests {
             .unwrap();
         let fallback = app.workspace.fallback_graph;
         let before = *app.workspace.graph();
-        app.zoom_horizontal_at(DeckKind::Graph, Some(signal), 1.5, None);
+        app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+            target,
+            factor: 1.5,
+            anchor: None,
+        })
+        .unwrap();
         app.workspace
             .pan_graph(app.doc.project(), Some(signal), 2, 1, None);
         assert_eq!(app.workspace.graph(), &before);

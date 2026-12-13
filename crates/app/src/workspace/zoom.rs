@@ -1,7 +1,7 @@
 //! Shared scale and framing policy for keyboard, pointer and palette navigation.
 use crate::{
     layout::{self, DeckKind, TileId},
-    pointer::TimeAnchor,
+    pointer::{TimeAnchor, ViewportTarget},
     state, App, EditScope,
 };
 use cadence_core::material::Id;
@@ -13,7 +13,7 @@ const ZOOM_TARGETS: &str =
     "Zoom applies to Arrange, Pattern, Sample, Graph, Mixer, Bank, Macros, or Patchbay";
 
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Zoom {
+pub(crate) enum Zoom {
     In,
     Out,
     Scale(f32, Option<TimeAnchor>),
@@ -56,16 +56,16 @@ impl ListZoom {
         self.vertical
     }
 
-    pub(super) fn apply(&mut self, change: ListZoomChange) -> f32 {
+    pub(super) fn apply(&mut self, change: ZoomChange) -> f32 {
         // Smallest labels and single-line controls must still fit their cards.
         const MIN: f32 = 0.8;
         const MAX: f32 = 2.5;
         match change {
-            ListZoomChange::Horizontal(Zoom::Fit | Zoom::Reset) => {
+            ZoomChange::Horizontal(Zoom::Fit | Zoom::Reset) => {
                 *self = Self::default();
                 self.horizontal
             }
-            ListZoomChange::Horizontal(change) => {
+            ZoomChange::Horizontal(change) => {
                 self.horizontal = state::scaled_zoom(
                     self.horizontal,
                     change.factor(KEYBOARD_ZOOM_FACTOR),
@@ -74,7 +74,7 @@ impl ListZoom {
                 );
                 self.horizontal
             }
-            ListZoomChange::Vertical(factor) => {
+            ZoomChange::Vertical(factor) => {
                 self.vertical = state::scaled_zoom(self.vertical, factor, MIN, MAX);
                 self.vertical
             }
@@ -83,9 +83,15 @@ impl ListZoom {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum ListZoomChange {
+pub(crate) enum ZoomChange {
     Horizontal(Zoom),
     Vertical(f32),
+}
+
+impl ZoomChange {
+    pub(super) fn fits(self) -> bool {
+        matches!(self, Self::Horizontal(Zoom::Fit))
+    }
 }
 
 /// Keyboard increments move at least one visible division. Continuous
@@ -226,10 +232,6 @@ impl App {
         (visible, span.base as f32 / visible as f32)
     }
 
-    pub(crate) fn fit_time_view(&mut self, deck: DeckKind) {
-        self.change_zoom(deck, None, Zoom::Fit);
-    }
-
     pub fn pattern_visible_steps_for_zoom(&self, length: usize, raw_zoom: f32) -> usize {
         self.pattern_span(length).visible(raw_zoom)
     }
@@ -238,24 +240,35 @@ impl App {
         self.pattern_span(length).base as f32 / self.pattern_visible_steps(length) as f32
     }
 
-    pub fn zoom_view(&mut self, direction: i8) {
+    fn change_focused_zoom(&mut self, change: Zoom) {
         if let Some(kind) = self.focused_deck_kind() {
-            self.change_zoom(kind, None, if direction > 0 { Zoom::In } else { Zoom::Out });
+            let target = ViewportTarget::tile(self.layout().focus(), kind);
+            self.zoom_at(target, ZoomChange::Horizontal(change));
         }
+    }
+
+    pub(crate) fn fit_view(&mut self) {
+        self.change_focused_zoom(Zoom::Fit);
+    }
+
+    pub fn zoom_view(&mut self, direction: i8) {
+        self.change_focused_zoom(if direction > 0 { Zoom::In } else { Zoom::Out });
     }
 
     pub fn zoom_view_reset(&mut self) {
-        if let Some(kind) = self.focused_deck_kind() {
-            self.reset_deck_zoom(kind);
+        self.change_focused_zoom(Zoom::Reset);
+    }
+
+    pub(crate) fn zoom_at(&mut self, target: ViewportTarget, change: ZoomChange) {
+        let Some((deck, tile)) = self.workspace.resolve_viewport(target) else {
+            return;
+        };
+        match change {
+            ZoomChange::Horizontal(Zoom::Scale(factor, _)) | ZoomChange::Vertical(factor)
+                if !factor.is_finite() || factor <= 0.0 => {}
+            ZoomChange::Horizontal(zoom) => self.change_zoom(deck, tile, zoom),
+            ZoomChange::Vertical(factor) => self.zoom_vertical_at(deck, tile, factor),
         }
-    }
-
-    pub fn reset_deck_zoom(&mut self, deck: DeckKind) {
-        self.reset_zoom_at(deck, None);
-    }
-
-    pub(crate) fn reset_zoom_at(&mut self, deck: DeckKind, tile: Option<TileId>) {
-        self.change_zoom(deck, tile, Zoom::Reset);
     }
 
     pub(crate) fn pattern_viewport_context(
@@ -285,24 +298,6 @@ impl App {
             context.length().max(1),
             context.meter_at(state.position.step()),
         )
-    }
-    /// Multiply horizontal zoom on a scalable deck
-    /// by `factor`, clamping to the deck's valid zoom bounds and updating status.
-    pub fn zoom_deck_horizontal(&mut self, deck: DeckKind, factor: f32) {
-        self.zoom_horizontal_at(deck, None, factor, None);
-    }
-
-    pub(crate) fn zoom_horizontal_at(
-        &mut self,
-        deck: DeckKind,
-        tile: Option<layout::TileId>,
-        factor: f32,
-        anchor: Option<TimeAnchor>,
-    ) {
-        if !factor.is_finite() || factor <= 0.0 {
-            return;
-        }
-        self.change_zoom(deck, tile, Zoom::Scale(factor, anchor));
     }
 
     fn change_zoom(&mut self, deck: DeckKind, tile: Option<TileId>, change: Zoom) {
@@ -411,18 +406,18 @@ impl App {
                 {
                     self.feedback
                         .show(format!("Patchbay horizontal zoom {:.0}%", zoom * 100.0));
-                } else if tile.is_none() {
+                } else if tile.is_none_or(|id| id == self.layout().focus()) {
                     self.feedback.show(ZOOM_TARGETS.into());
                 }
             }
             DeckKind::Mixer | DeckKind::Bank | DeckKind::Macros => {
-                self.zoom_list(deck, tile, ListZoomChange::Horizontal(change))
+                self.zoom_list(deck, tile, ZoomChange::Horizontal(change))
             }
             _ => self.feedback.show(ZOOM_TARGETS.into()),
         }
     }
 
-    fn zoom_list(&mut self, deck: DeckKind, tile: Option<TileId>, change: ListZoomChange) {
+    fn zoom_list(&mut self, deck: DeckKind, tile: Option<TileId>, change: ZoomChange) {
         let next = match deck {
             DeckKind::Mixer => self.workspace.zoom_mixer(tile, change),
             DeckKind::Bank => self.workspace.zoom_bank(tile, change),
@@ -431,8 +426,8 @@ impl App {
         };
         if let Some(next) = next {
             let axis = match change {
-                ListZoomChange::Horizontal(_) => "horizontal",
-                ListZoomChange::Vertical(_) => "vertical",
+                ZoomChange::Horizontal(_) => "horizontal",
+                ZoomChange::Vertical(_) => "vertical",
             };
             self.feedback.show(format!(
                 "{} {axis} zoom {:.0}%",
@@ -442,21 +437,7 @@ impl App {
         }
     }
 
-    /// Multiply vertical zoom on a scalable deck
-    /// by `factor`, clamping cleanly to the deck's valid vertical range and updating status.
-    pub fn zoom_deck_vertical(&mut self, deck: DeckKind, factor: f32) {
-        self.zoom_vertical_at(deck, None, factor);
-    }
-
-    pub(crate) fn zoom_vertical_at(
-        &mut self,
-        deck: DeckKind,
-        tile: Option<layout::TileId>,
-        factor: f32,
-    ) {
-        if !factor.is_finite() || factor <= 0.0 {
-            return;
-        }
+    fn zoom_vertical_at(&mut self, deck: DeckKind, tile: Option<layout::TileId>, factor: f32) {
         match deck {
             DeckKind::Arrange => {
                 let Some(viewport) = self.workspace.score_at_mut(tile) else {
@@ -532,7 +513,7 @@ impl App {
                 }
             }
             DeckKind::Mixer | DeckKind::Bank | DeckKind::Macros => {
-                self.zoom_list(deck, tile, ListZoomChange::Vertical(factor))
+                self.zoom_list(deck, tile, ZoomChange::Vertical(factor))
             }
             _ => self.feedback.show(ZOOM_TARGETS.into()),
         }

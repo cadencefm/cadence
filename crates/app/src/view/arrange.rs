@@ -1650,6 +1650,8 @@ mod tests {
 
     #[test]
     fn zoomed_out_overview_and_roll_project_all_notes_and_sub_step_offsets() {
+        use crate::pointer::{ViewportOp, ViewportTarget};
+
         let mut project = Project::demo();
         project.bars = cadence_core::domain::BarCount::new(64).unwrap();
         let bell_rack_id = project.max_id() + 1;
@@ -1695,6 +1697,7 @@ mod tests {
             App::new_in_memory(project, "zoom-overview-test.json".into()).expect("create App");
         let snap = AudioSnapshot::default();
 
+        let target = ViewportTarget::active(crate::DeckKind::Arrange);
         for (mode, zoom) in [
             (ArrangeView::Overview, 0.25_f32),
             (ArrangeView::Overview, 0.5_f32),
@@ -1702,8 +1705,14 @@ mod tests {
             (ArrangeView::Roll, 0.5_f32),
         ] {
             app.workspace.set_score_view(mode, None);
-            app.reset_deck_zoom(crate::DeckKind::Arrange);
-            app.zoom_deck_horizontal(crate::DeckKind::Arrange, zoom);
+            app.apply_pointer_op(ViewportOp::ResetDeckZoom { target })
+                .unwrap();
+            app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+                target,
+                factor: zoom,
+                anchor: None,
+            })
+            .unwrap();
             let view = app.build_arrange_view(app.score_viewport(), true, &snap);
             let eval = view.evaluated.expect("evaluated view");
             assert!(

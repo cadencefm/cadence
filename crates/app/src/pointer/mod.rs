@@ -109,9 +109,8 @@ pub enum HoveredEntity {
     OrbitPlacement(crate::layout::MaterialOccurrence),
 }
 
-/// Frontend-neutral live pointer hover snapshot synced on pointer motion so single-key
-/// left-hand verbs (`W`, `S`, `E`, `0`, `R`, `A`, `D`, `F`, `X`, `Q`, `V`, `C`, `Space`)
-/// act hover-first on whatever the cursor points at before falling back to deck selection.
+/// Pointer motion supplies a subject for contextual entity commands.
+/// Viewport gestures capture their own address independently of keyboard focus.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HoveredContext {
     pub cursor_pos: [f32; 2],
@@ -148,7 +147,7 @@ mod sample;
 mod score;
 mod sound;
 mod viewport;
-pub use viewport::TimeAnchor;
+pub use viewport::{TimeAnchor, ViewportTarget};
 mod workspace;
 
 // One declaration connects each typed command to the shared dispatch

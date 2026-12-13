@@ -1,4 +1,5 @@
 use super::*;
+use crate::workspace::{Zoom, ZoomChange};
 
 /// Position on a displayed time axis. The editor owns step rounding and clipping.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,59 +26,151 @@ impl TimeAnchor {
     }
 }
 
+/// The gesture captures the addressed tile and the part of its viewport
+/// under the pointer. An active-lens command deliberately omits the tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewportTarget {
+    deck: DeckKind,
+    tile: Option<TileId>,
+    area: ScrollArea,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScrollArea {
+    Body,
+    MixerStrip(RackRef),
+    MacroStrip,
+    Bank(BankPane),
+}
+
+impl HoveredEntity {
+    pub(crate) fn bank_pane(&self) -> Option<BankPane> {
+        match self {
+            Self::BankPane(pane) => Some(*pane),
+            Self::BankSection { .. } => Some(BankPane::Sections),
+            Self::BankSlot { .. } => Some(BankPane::Launch),
+            Self::BankMaterial { .. } => Some(BankPane::Material),
+            _ => None,
+        }
+    }
+}
+
+impl ViewportTarget {
+    pub fn active(deck: DeckKind) -> Self {
+        Self {
+            deck,
+            tile: None,
+            area: ScrollArea::Body,
+        }
+    }
+
+    pub fn tile(id: TileId, deck: DeckKind) -> Self {
+        Self {
+            tile: Some(id),
+            ..Self::active(deck)
+        }
+    }
+
+    pub fn at(hover: &HoveredContext) -> Option<Self> {
+        let mut target = Self::tile(hover.tile?, hover.deck?);
+        target.area = match (target.deck, hover.entity.as_ref()) {
+            (DeckKind::Mixer, Some(HoveredEntity::MixerRack { rack, .. })) => {
+                ScrollArea::MixerStrip(*rack)
+            }
+            (DeckKind::Macros, Some(HoveredEntity::MacroSlot { binding: None, .. })) => {
+                ScrollArea::MacroStrip
+            }
+            (DeckKind::Bank, Some(entity)) => entity
+                .bank_pane()
+                .map_or(ScrollArea::Body, ScrollArea::Bank),
+            _ => ScrollArea::Body,
+        };
+        Some(target)
+    }
+
+    pub fn tile_id(self) -> Option<TileId> {
+        self.tile
+    }
+
+    pub fn deck(self) -> DeckKind {
+        self.deck
+    }
+
+    pub(super) fn mixer_strip(self) -> Option<RackRef> {
+        match self.area {
+            ScrollArea::MixerStrip(rack) => Some(rack),
+            _ => None,
+        }
+    }
+
+    pub(super) fn macro_strip(self) -> bool {
+        self.area == ScrollArea::MacroStrip
+    }
+
+    pub(super) fn bank_pane(self) -> Option<BankPane> {
+        match self.area {
+            ScrollArea::Bank(pane) => Some(pane),
+            _ => None,
+        }
+    }
+}
+
 /// Viewport commands dispatched through [`App::apply_pointer_op`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewportOp {
     ScrollDeck {
-        deck: DeckKind,
+        target: ViewportTarget,
         delta_x: f32,
         delta_y: f32,
     },
     ScrollGraph {
-        tile: TileId,
-        deck: DeckKind,
+        target: ViewportTarget,
         window: crate::layout::GraphWindow,
         delta_x: f32,
         delta_y: f32,
     },
     ZoomDeckHorizontal {
-        deck: DeckKind,
+        target: ViewportTarget,
         factor: f32,
         anchor: Option<TimeAnchor>,
     },
     ZoomDeckVertical {
-        deck: DeckKind,
+        target: ViewportTarget,
         factor: f32,
     },
     ResetDeckZoom {
-        deck: DeckKind,
+        target: ViewportTarget,
     },
 }
 
 impl ViewportOp {
     pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
-        let tile = app.hovered_context().and_then(|hit| hit.tile);
+        if app.has_blocking_overlay() {
+            return Ok(Outcome::default());
+        }
         match self {
             Self::ScrollDeck {
-                deck,
+                target,
                 delta_x,
                 delta_y,
-            } => app.scroll_deck(deck, delta_x, delta_y),
-            _ if app.has_blocking_overlay() => {}
+            } => app.scroll_at(target, delta_x, delta_y, None),
             Self::ScrollGraph {
-                tile,
-                deck,
+                target,
                 window,
                 delta_x,
                 delta_y,
-            } => app.scroll_at(deck, Some(tile), delta_x, delta_y, Some(window)),
+            } => app.scroll_at(target, delta_x, delta_y, Some(window)),
             Self::ZoomDeckHorizontal {
-                deck,
+                target,
                 factor,
                 anchor,
-            } => app.zoom_horizontal_at(deck, tile, factor, anchor),
-            Self::ZoomDeckVertical { deck, factor } => app.zoom_vertical_at(deck, tile, factor),
-            Self::ResetDeckZoom { deck } => app.reset_zoom_at(deck, tile),
+            } => app.zoom_at(target, ZoomChange::Horizontal(Zoom::Scale(factor, anchor))),
+            Self::ZoomDeckVertical { target, factor } => {
+                app.zoom_at(target, ZoomChange::Vertical(factor))
+            }
+            Self::ResetDeckZoom { target } => {
+                app.zoom_at(target, ZoomChange::Horizontal(Zoom::Reset))
+            }
         }
         Ok(Outcome::default())
     }

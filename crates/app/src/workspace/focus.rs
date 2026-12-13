@@ -236,26 +236,29 @@ impl Workspace {
         }
     }
 
+    /// Activation and repair agree on the reader. The edit scope of a
+    /// background Material Rack has no authority over the current selection.
     pub(super) fn reconcile_focus(&mut self, project: &Project) {
-        let score_focused = self
-            .layout
-            .focused()
-            .is_some_and(|d| d.kind == DeckKind::Arrange);
-        let target = match self.pattern_scope() {
-            EditScope::Placement(id) => Some(id),
-            EditScope::Definition if score_focused => self.arrange().placement,
-            EditScope::Definition => None,
+        let lane = match self.layout.focused().map(|deck| deck.kind) {
+            Some(DeckKind::Arrange) => {
+                let score = self.arrange();
+                let block = score.placement.and_then(|id| score.block(project, id));
+                let lane = block.as_ref().map(|b| b.lane).or(score.lane);
+                if let Some(place) = block.as_ref().and_then(|b| b.as_play()) {
+                    self.select_node(Some(place.node));
+                }
+                lane
+            }
+            Some(DeckKind::Pattern) => self.material_context(project).lane_id(),
+            Some(DeckKind::Mixer) => {
+                if let Some(rack) = self.focused_mixer_strip() {
+                    self.select_rack(rack);
+                }
+                return;
+            }
+            _ => return,
         };
-        let block = target.and_then(|id| self.arrange().block(project, id));
-        if let Some(place) = block.as_ref().and_then(|b| b.as_play()) {
-            self.select_node(Some(place.node));
-        }
-        let lane = block
-            .map(|b| b.lane)
-            .or_else(|| score_focused.then_some(self.arrange().lane).flatten());
-        if let Some(rack) = self.focused_mixer_strip() {
-            self.select_rack(rack);
-        } else if let Some(lane) = lane.and_then(|id| project.lane(id)) {
+        if let Some(lane) = lane.and_then(|id| project.lane(id)) {
             self.select_rack(RackRef::Rack(lane.rack));
         }
     }

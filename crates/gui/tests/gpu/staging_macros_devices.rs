@@ -450,8 +450,7 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
 
 #[test]
 fn gpu_renders_independently_zoomed_bank_and_macros_across_ui_scales() {
-    use cadence_app::pointer::PerformanceOp;
-    use cadence_app::pointer::WorkspaceOp;
+    use cadence_app::pointer::{PerformanceOp, ViewportOp, ViewportTarget, WorkspaceOp};
     use cadence_gui::decks::build_display_list;
     use cadence_gui::display::Rect;
     use cadence_gui::hit::{HitTarget, MacroHit};
@@ -476,10 +475,22 @@ fn gpu_renders_independently_zoomed_bank_and_macros_across_ui_scales() {
                 app.apply_pointer_op(WorkspaceOp::SetTileKind { tile, kind })
                     .unwrap();
             }
-            app.zoom_deck_horizontal(DeckKind::Bank, 1.25);
-            app.zoom_deck_vertical(DeckKind::Bank, 1.25);
-            app.zoom_deck_horizontal(DeckKind::Macros, 1.5);
-            app.zoom_deck_vertical(DeckKind::Macros, 1.15);
+            for (kind, horizontal, vertical) in
+                [(DeckKind::Bank, 1.25, 1.25), (DeckKind::Macros, 1.5, 1.15)]
+            {
+                let target = ViewportTarget::active(kind);
+                app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+                    target,
+                    factor: horizontal,
+                    anchor: None,
+                })
+                .unwrap();
+                app.apply_pointer_op(ViewportOp::ZoomDeckVertical {
+                    target,
+                    factor: vertical,
+                })
+                .unwrap();
+            }
             app.apply_pointer_op(PerformanceOp::SelectMacroBinding {
                 index: 0,
                 binding: 2,

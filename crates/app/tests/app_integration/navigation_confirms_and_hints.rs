@@ -6,6 +6,7 @@ use super::common::demo_app;
 use cadence_app::drafts::{
     Draft, DraftField, DraftOutcome, WorkflowContext, WorkflowDraft, WorkflowKind, WorkflowOutcome,
 };
+use cadence_app::pointer::{ViewportOp, ViewportTarget};
 use cadence_app::view::OverlayView;
 use cadence_app::{
     Action, App, DeckKind, Detail, FileHubTab, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
@@ -112,8 +113,8 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     app.press_keys(["g", "e", "2"]).unwrap();
     assert!(app.graph_focused());
     let row0 = app.graph_position().1;
-    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Graph,
+    app.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Graph),
         delta_x: 0.0,
         delta_y: 20.0,
     })
@@ -154,8 +155,8 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     })
     .unwrap();
     assert_eq!(app.takes().cursor_bar, 0);
-    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Take,
+    app.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Take),
         delta_x: 4.0,
         delta_y: 0.0,
     })
@@ -201,8 +202,8 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     })
     .unwrap();
     assert_eq!(app.macro_ui().binding(), Some(2));
-    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Macros,
+    app.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Macros),
         delta_x: 0.0,
         delta_y: -1.0,
     })

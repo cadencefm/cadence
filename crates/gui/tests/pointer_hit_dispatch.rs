@@ -13,6 +13,7 @@ mod sample_markers;
 
 use cadence_app::drafts::SoundChoice;
 use cadence_app::layout::DeckKind;
+use cadence_app::pointer::{ViewportOp, ViewportTarget};
 use cadence_app::view::{
     ArrangeDeckView, DeckView, EffectDeckView, FrameView, MixerDeckView, MixerSlot, OverlayView,
     PatternContentView, PatternDeckView, RackLensVisualView, RackTab, SampleDeckView,
@@ -705,8 +706,8 @@ fn arrange_ruler_mute_solo_placement_move_resize_open_and_zoom_dispatch() {
     let (after_v, _) = render_frame(&app);
     assert!(find_arrange_view(&after_v).vertical_zoom > v_before);
 
-    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ResetDeckZoom {
-        deck: DeckKind::Arrange,
+    app.apply_pointer_op(ViewportOp::ResetDeckZoom {
+        target: ViewportTarget::active(DeckKind::Arrange),
     })
     .unwrap();
     let (after_reset, dl_reset) = render_frame(&app);
@@ -1217,7 +1218,12 @@ fn material_patchbay_gestures_preserve_pinned_siblings_and_the_panel() {
     let centered = graph(&selected, first).viewport;
     assert_eq!((centered.column, centered.row), (None, None));
     assert_eq!(centered.horizontal, viewport.horizontal);
-    app.scroll_deck(DeckKind::Pattern, 1.0, -4.0);
+    app.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::tile(first, DeckKind::Pattern),
+        delta_x: 1.0,
+        delta_y: -4.0,
+    })
+    .unwrap();
     app.apply_pointer_op(MaterialOp::SetMaterialEditScope {
         tile: first,
         scope: MaterialEditScope::SharedSection(26),
@@ -2899,10 +2905,12 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
 
     // 1. Fractional wheel accumulator + 2.2:1 dominant-axis trackpad deadzone on zoomed Arrange.
     app.open_deck(DeckKind::Arrange).unwrap();
-    app.zoom_deck_horizontal(
-        cadence_app::layout::DeckKind::Arrange,
-        4.0 / app.score_viewport().zoom,
-    ); // 4 visible bars on 16-bar demo song
+    app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+        target: ViewportTarget::active(DeckKind::Arrange),
+        factor: 4.0 / app.score_viewport().zoom,
+        anchor: None,
+    })
+    .unwrap(); // 4 visible bars on 16-bar demo song
     let (frame_arr, dl_arr) = render_frame(&app);
     let [ax, ay] = visible_hit_point(&dl_arr, HitTarget::Arrange(ArrangeHit::TimelineBody));
     let cursor_step0 = app.arrange_ui().step;
@@ -4126,8 +4134,8 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
             && app.arrange_selection().ids().any(|id| id == pid_b)
     );
     // Scroll Arrange to bar 16 (step 256) so `pid_a` is visible on the folded row, then drag +1 bar!
-    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Arrange,
+    app.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Arrange),
         delta_x: 16.0,
         delta_y: 0.0,
     })
@@ -4838,7 +4846,13 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
             start_step: 0,
         })
         .unwrap();
-    pitch_app.scroll_deck(DeckKind::Pattern, 0.0, 15.0);
+    pitch_app
+        .apply_pointer_op(ViewportOp::ScrollDeck {
+            target: ViewportTarget::active(DeckKind::Pattern),
+            delta_x: 0.0,
+            delta_y: 15.0,
+        })
+        .unwrap();
     assert_eq!(
         pitch_app
             .frame_view(&cadence_core::runtime::AudioSnapshot::default(), "")

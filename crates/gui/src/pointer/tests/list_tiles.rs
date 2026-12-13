@@ -138,7 +138,8 @@ fn mixer_zoom_and_reset_target_the_hovered_pinned_twin() {
             &frame,
             hits,
         );
-        app.apply_pointer_op(ViewportOp::ResetDeckZoom { deck: kind })
+        let target = ViewportTarget::at(&app.hovered_context().unwrap()).unwrap();
+        app.apply_pointer_op(ViewportOp::ResetDeckZoom { target })
             .unwrap();
         assert_eq!(app.layout().focus(), right);
         assert_eq!(app.mixer_ui().zoom(), right_zoom);
@@ -147,6 +148,99 @@ fn mixer_zoom_and_reset_target_the_hovered_pinned_twin() {
             Default::default()
         );
     }
+}
+
+#[test]
+fn stationary_mixer_gestures_zoom_the_sibling_without_retargeting_mute_or_fit() {
+    let (mut app, left, right) = twins(DeckKind::Mixer, 1.0);
+    let viewport = Rect::new(0.0, 0.0, 1600.0, 1000.0);
+    crate::layout::apply_pane_metrics(&mut app, viewport);
+    let scene = |app: &App| {
+        let frame = snapshot_frame(app);
+        let dl = build_display_list(&frame, viewport.w, viewport.h, 1.0, &Theme::cadence_dark());
+        (frame, dl)
+    };
+    let zoom = |app: &App, tile| app.mixer_viewport_context(tile).unwrap().0;
+    let mut pointer = PointerController::new();
+    let mods = PointerMods::default();
+    app.zoom_view(-1);
+    let right_zoom = zoom(&app, right);
+    assert_ne!(right_zoom, Default::default());
+    app.apply_pointer_op(WorkspaceOp::FocusTile(left)).unwrap();
+    let (frame, dl) = scene(&app);
+    let [x, y] = dl
+        .hits()
+        .entries()
+        .iter()
+        .find(|hit| {
+            let [x, y] = hit.bounds.center();
+            hit.target == HitTarget::Mixer(MixerHit::Fader(RackRef::Master))
+                && resolve_tile_at(x, y, hit.target, &frame, dl.hits()) == Some(left)
+        })
+        .unwrap()
+        .bounds
+        .center();
+    pointer.handle_event(
+        PointerEvent::Move { x, y, mods },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    assert_eq!(app.hovered_context().unwrap().tile, Some(left));
+    app.press_key("Tab").unwrap();
+    assert_eq!(app.layout().focus(), right);
+    let selected = app.selected_rack();
+    assert_ne!(selected, RackRef::Master);
+
+    for event in [
+        PointerEvent::Wheel {
+            x,
+            y,
+            delta_x: 0.0,
+            delta_y: 1.0,
+            mods: PointerMods { ctrl: true, ..mods },
+        },
+        PointerEvent::Pinch {
+            x,
+            y,
+            delta: 0.25,
+            mods,
+        },
+    ] {
+        let before = zoom(&app, left);
+        let (frame, dl) = scene(&app);
+        pointer.sync_hover_with_app(&mut app, &frame, dl.hits());
+        assert!(app.is_hover_suppressed_until_move());
+        pointer.handle_event(event, &mut app, &frame, dl.hits());
+        assert!(zoom(&app, left).horizontal() > before.horizontal());
+        assert_eq!(zoom(&app, right), right_zoom);
+        assert_eq!(app.layout().focus(), right);
+        assert!(app.is_hover_suppressed_until_move());
+        assert!(app.hovered_context().is_none());
+        let muted = app.flags().rack_muted(selected);
+        app.press_key("w").unwrap();
+        assert_ne!(app.flags().rack_muted(selected), muted);
+        assert!(!app.flags().rack_muted(RackRef::Master));
+    }
+
+    // Real movement restores hover, but keyboard Fit still belongs to focus.
+    let left_zoom = zoom(&app, left);
+    let (frame, dl) = scene(&app);
+    pointer.handle_event(
+        PointerEvent::Move {
+            x,
+            y: y + 1.0,
+            mods,
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    assert_eq!(app.hovered_context().unwrap().tile, Some(left));
+    app.press_key("f").unwrap();
+    assert_eq!(app.layout().focus(), right);
+    assert_eq!(zoom(&app, left), left_zoom);
+    assert_eq!(zoom(&app, right), Default::default());
 }
 
 #[test]
@@ -210,9 +304,9 @@ fn bank_filter_and_list_position_belong_to_the_targeted_tile() {
 
 #[test]
 fn a_replaced_pane_cannot_redirect_an_old_gesture_to_its_sibling() {
-    use cadence_app::pointer::HoveredContext;
     for deck in [DeckKind::Bank, DeckKind::Macros, DeckKind::Mixer] {
         let (mut app, old, sibling) = twins(deck, 1.0);
+        let target = ViewportTarget::tile(old, deck);
         app.apply_pointer_op(WorkspaceOp::SetTileKind {
             tile: old,
             kind: DeckKind::Pattern,
@@ -220,26 +314,21 @@ fn a_replaced_pane_cannot_redirect_an_old_gesture_to_its_sibling() {
         .unwrap();
         app.apply_pointer_op(WorkspaceOp::FocusTile(sibling))
             .unwrap();
-        app.set_hovered_context(Some(HoveredContext {
-            cursor_pos: [24.0, 24.0],
-            tile: Some(old),
-            deck: Some(deck),
-            entity: None,
-            param: None,
-            radial_target: None,
-        }));
         let bank = app.bank_ui().clone();
         let macros = *app.macro_ui();
         let mixer = *app.mixer_ui();
         for op in [
             ViewportOp::ZoomDeckHorizontal {
-                deck,
+                target,
                 factor: 2.0,
                 anchor: None,
             },
-            ViewportOp::ZoomDeckVertical { deck, factor: 1.5 },
+            ViewportOp::ZoomDeckVertical {
+                target,
+                factor: 1.5,
+            },
             ViewportOp::ScrollDeck {
-                deck,
+                target,
                 delta_x: 1.0,
                 delta_y: 1.0,
             },
@@ -265,8 +354,18 @@ fn pinned_viewports_move_with_their_lens_across_resize_swap_and_song_undo() {
         };
         let original = zoom(&app);
         app.apply_pointer_op(WorkspaceOp::FocusTile(left)).unwrap();
-        app.zoom_deck_horizontal(kind, 1.5);
-        app.zoom_deck_vertical(kind, 1.25);
+        let target = ViewportTarget::tile(left, kind);
+        app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+            target,
+            factor: 1.5,
+            anchor: None,
+        })
+        .unwrap();
+        app.apply_pointer_op(ViewportOp::ZoomDeckVertical {
+            target,
+            factor: 1.25,
+        })
+        .unwrap();
         let pinned = zoom(&app);
         assert_ne!(original, pinned);
         app.apply(Action::SetTempo { bpm: 131.0 }).unwrap();

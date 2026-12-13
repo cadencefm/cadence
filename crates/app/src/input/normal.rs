@@ -310,7 +310,8 @@ impl App {
             }
         }
 
-        self.normalize_focus();
+        // Navigation and edits reconcile their own subjects. An unhandled
+        // key or a view-only command cannot reselect a musical object.
         Ok(Outcome::default())
     }
 
@@ -386,7 +387,7 @@ impl App {
             NormalVerb::DuplicateOrDerive => self.execute_hover_duplicate_or_derive(false),
             NormalVerb::DeriveTransform => self.execute_hover_duplicate_or_derive(true),
             NormalVerb::FitFrameZoom => {
-                self.execute_hover_fit_frame_zoom();
+                self.fit_view();
                 None
             }
             NormalVerb::DeleteOrClear => {
@@ -1011,32 +1012,6 @@ impl App {
             }
             NormalScope::DetailFilterEffect => Some(self.fork_active_filter_groove()),
             _ => None,
-        }
-    }
-
-    fn execute_hover_fit_frame_zoom(&mut self) {
-        self.focus_hovered_spot_for_action();
-        match self.focused_deck_kind() {
-            Some(deck @ (layout::DeckKind::Arrange | layout::DeckKind::Pattern)) => {
-                self.fit_time_view(deck)
-            }
-            Some(
-                deck @ (layout::DeckKind::Rack
-                | layout::DeckKind::Sample
-                | layout::DeckKind::Graph
-                | layout::DeckKind::Macros),
-            ) => self.reset_deck_zoom(deck),
-            Some(layout::DeckKind::Mixer) => {
-                self.workspace.reset_mixer_scroll();
-                self.reset_deck_zoom(layout::DeckKind::Mixer);
-            }
-            Some(layout::DeckKind::Bank) => {
-                self.workspace.reset_bank_pan();
-                self.reset_deck_zoom(layout::DeckKind::Bank);
-            }
-            _ => {
-                self.feedback.show("Zoom fit · 100%".into());
-            }
         }
     }
 

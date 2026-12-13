@@ -18,6 +18,7 @@
 //!   `cargo run --no-default-features --features gui --example render-docs-screenshots -- --check`
 use cadence::host::FormatsHostIo;
 use cadence_app::layout::{DeckKind, MaterialRackTab, WorkspacePreset};
+use cadence_app::pointer::{ViewportOp, ViewportTarget};
 use cadence_app::view::{
     DeckView, DevicesTab, EffectVisualView, FrameView, GraphTarget, ModuleVisualView, OverlayView,
     PatternContentView, RackLensVisualView, RackTab, UiModeKind,
@@ -410,9 +411,9 @@ fn main() {
         .unwrap();
         app.apply_pointer_op(cadence_app::pointer::MaterialOp::TogglePatternGhosts)
             .unwrap();
-        app.apply_pointer_op(cadence_app::pointer::ViewportOp::ZoomDeckHorizontal {
+        app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
             anchor: None,
-            deck: DeckKind::Pattern,
+            target: ViewportTarget::active(DeckKind::Pattern),
             factor: 0.5,
         })
         .unwrap();
@@ -1186,8 +1187,8 @@ fn main() {
         )
         .unwrap();
         app.apply(Action::SetFollow { enabled: true }).unwrap();
-        app.apply_pointer_op(cadence_app::pointer::ViewportOp::ZoomDeckVertical {
-            deck: DeckKind::Rack,
+        app.apply_pointer_op(ViewportOp::ZoomDeckVertical {
+            target: ViewportTarget::active(DeckKind::Rack),
             factor: 1.6,
         })
         .unwrap();

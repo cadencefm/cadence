@@ -4133,6 +4133,7 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
 
 #[test]
 fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
+    use cadence_app::pointer::{ViewportOp, ViewportTarget};
     use cadence_app::view::DeckView;
     use cadence_core::runtime::AudioSnapshot;
     use std::path::PathBuf;
@@ -4158,7 +4159,12 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
         .unwrap();
         app.open_deck(DeckKind::Arrange).unwrap();
         app.set_arrange_cursor(Some(lane), 144 * 16);
-        app.zoom_deck_horizontal(DeckKind::Arrange, 1.5 / app.score_viewport().zoom);
+        app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+            target: ViewportTarget::active(DeckKind::Arrange),
+            factor: 1.5 / app.score_viewport().zoom,
+            anchor: None,
+        })
+        .unwrap();
         app.toggle_fold_shared_lanes().unwrap();
         assert!(app.arrange_ui().folded_racks.contains(&rack));
     };

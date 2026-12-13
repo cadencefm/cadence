@@ -120,9 +120,11 @@ Follow the [entire binding review](bindings.md) for overlays, including split br
 
 ## Pointer routing
 
-**Material gestures from 8d877384.** [The projected step](../crates/app/src/view/pattern.rs#L493) supplies the velocity stem's voice, gate and value for drawing and hit testing. [Pointer tests](../crates/gui/src/pointer/tests/material_gestures.rs#L10) edit a root above its lower chord tone and then the selected tone. [Changing the occurrence](../crates/gui/src/pointer/tests/material_gestures.rs#L88) ends the drag while retaining Undo for accepted movement. Test native pointer capture and grouped selections over subdivided onsets. The [subdivision path](../crates/gui/src/decks/pattern.rs#L2058) still draws one primary stem per onset.
+**Material gestures from 8d877384.** [The projected step](../crates/app/src/view/pattern.rs#L493) supplies the velocity stem's voice, gate and value for drawing and hit testing. Codex reviewed the complete [gesture test module](../crates/gui/src/pointer/tests/material_gestures.rs#L10) at 476a8fe1. Its two synthetic projects exercise a root above its lower chord tone, the selected tone, a [change of occurrence](../crates/gui/src/pointer/tests/material_gestures.rs#L88) during a drag and exact restoration by Undo. The separate renderer and event handlers remain open for native pointer capture and grouped selections over subdivided onsets. The [subdivision path](../crates/gui/src/decks/pattern.rs#L2058) still draws one primary stem per onset.
 
-Keep click, drag, viewport, wheel, pinch, marking and double-click subject resolution consistent. Compare `pointer/scroll.rs:106,285` with workspace suppression. At `pointer/mod.rs:775` a synthetic second click fabricates a default snapshot. Refresh via the host with the actual frame. Check overlays, capture loss and stale targets with native events and the bridge.
+**Viewports from 476a8fe1.** [Wheel and pinch](../crates/gui/src/pointer/scroll.rs#L175) resolve the actual hit independently of hover. Middle drag holds its original address. [Fractional deltas](../crates/gui/src/pointer/scroll.rs#L114) stay with the surface that received them. The control socket no longer supplies a synthetic Move before zoom. Verify native momentum crossing splitters and same-kind retargets during a pan.
+
+Keep click, drag, viewport, wheel, pinch, marking and double-click subject resolution consistent. At [the synthetic second click](../crates/gui/src/pointer/mod.rs#L778) a default audio snapshot replaces the live one. Refresh via the host with the actual frame. Check overlays, capture loss and stale targets with native events and the bridge.
 
 - [ ] [`src/pointer/binding.rs`](../crates/gui/src/pointer/binding.rs)
 - [ ] [`src/pointer/click.rs`](../crates/gui/src/pointer/click.rs)
@@ -148,7 +150,7 @@ Keep click, drag, viewport, wheel, pinch, marking and double-click subject resol
 - [ ] [`src/pointer/scroll.rs`](../crates/gui/src/pointer/scroll.rs)
 - [ ] [`src/pointer/tests.rs`](../crates/gui/src/pointer/tests.rs)
 - [ ] [`src/pointer/tests/list_tiles.rs`](../crates/gui/src/pointer/tests/list_tiles.rs)
-- [ ] [`src/pointer/tests/material_gestures.rs`](../crates/gui/src/pointer/tests/material_gestures.rs)
+- [x] [`src/pointer/tests/material_gestures.rs`](../crates/gui/src/pointer/tests/material_gestures.rs)
 - [ ] [`src/pointer/tests/patch_cable.rs`](../crates/gui/src/pointer/tests/patch_cable.rs)
 - [ ] [`src/pointer/tests/sheet_gestures.rs`](../crates/gui/src/pointer/tests/sheet_gestures.rs)
 

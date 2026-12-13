@@ -20,6 +20,8 @@ use cadence_gui::theme::Theme;
 
 #[test]
 fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
+    use cadence_app::pointer::{ViewportOp, ViewportTarget};
+
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
         let neon = Theme::midnight_neon();
@@ -35,10 +37,15 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         })
         .unwrap();
         app.set_zoomed(true);
-        app.zoom_deck_horizontal(
-            cadence_app::layout::DeckKind::Arrange,
-            0.25 / app.score_viewport().zoom,
-        );
+        let set_score_zoom = |app: &mut App, zoom: f32| {
+            app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+                target: ViewportTarget::active(DeckKind::Arrange),
+                factor: zoom / app.score_viewport().zoom,
+                anchor: None,
+            })
+            .unwrap();
+        };
+        set_score_zoom(&mut app, 0.25);
         let px_over_25 = render_checked(
             gpu,
             "arrange-01-overview-25pct.png",
@@ -47,10 +54,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             0.20,
         );
 
-        app.zoom_deck_horizontal(
-            cadence_app::layout::DeckKind::Arrange,
-            0.5 / app.score_viewport().zoom,
-        );
+        set_score_zoom(&mut app, 0.5);
         app.observe_transport(128, 129, true, false);
         if let Some(lane0) = app.project().lanes.first().cloned() {
             if let Some(&entry) = lane0.launch.last() {
@@ -171,10 +175,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
                 view: ArrangeView::Roll,
             })
             .unwrap();
-        roll_app.zoom_deck_horizontal(
-            cadence_app::layout::DeckKind::Arrange,
-            4.0 / roll_app.score_viewport().zoom,
-        );
+        set_score_zoom(&mut roll_app, 4.0);
         roll_app.set_zoomed(true);
         roll_app.observe_transport(32, 33, true, false);
         roll_app

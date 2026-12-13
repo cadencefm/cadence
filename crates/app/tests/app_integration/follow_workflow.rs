@@ -1,4 +1,5 @@
 use crate::common::demo_app;
+use cadence_app::pointer::{ViewportOp, ViewportTarget};
 use cadence_app::{Action, App, ArrangeView, DeckKind, EditScope};
 use cadence_core::{
     follow::{FollowMode, PageOrigin},
@@ -59,15 +60,15 @@ fn follow_queries_and_toggles_do_not_move_editors_or_create_undo_entries() {
 
 #[test]
 fn manual_navigation_returns_to_saved_editing_page_and_tw_resumes() {
-    use cadence_app::pointer::{MaterialOp, PointerOp, ViewportOp};
+    use cadence_app::pointer::{MaterialOp, PointerOp};
     for op in [
         PointerOp::Viewport(ViewportOp::ScrollDeck {
-            deck: DeckKind::Pattern,
+            target: ViewportTarget::active(DeckKind::Pattern),
             delta_x: 1.0,
             delta_y: 0.0,
         }),
         PointerOp::Viewport(ViewportOp::ScrollDeck {
-            deck: DeckKind::Pattern,
+            target: ViewportTarget::active(DeckKind::Pattern),
             delta_x: 16.0,
             delta_y: 0.0,
         }),
@@ -103,13 +104,13 @@ fn manual_navigation_returns_to_saved_editing_page_and_tw_resumes() {
         assert_eq!(a.revision(), 0);
     }
     for op in [
-        cadence_app::pointer::ViewportOp::ScrollDeck {
-            deck: DeckKind::Pattern,
+        ViewportOp::ScrollDeck {
+            target: ViewportTarget::active(DeckKind::Pattern),
             delta_x: 0.0,
             delta_y: 1.0,
         },
-        cadence_app::pointer::ViewportOp::ScrollDeck {
-            deck: DeckKind::Pattern,
+        ViewportOp::ScrollDeck {
+            target: ViewportTarget::active(DeckKind::Pattern),
             delta_x: 0.0,
             delta_y: -1.0,
         },
@@ -123,17 +124,19 @@ fn manual_navigation_returns_to_saved_editing_page_and_tw_resumes() {
     }
     let mut a = app(4);
     a.open_deck(DeckKind::Arrange).unwrap();
-    a.zoom_deck_horizontal(
-        cadence_app::layout::DeckKind::Arrange,
-        4.0 / a.score_viewport().zoom,
-    );
+    a.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+        target: ViewportTarget::active(DeckKind::Arrange),
+        factor: 4.0 / a.score_viewport().zoom,
+        anchor: None,
+    })
+    .unwrap();
     a.set_arrange_cursor(None, 16);
     follow(&mut a);
     a.observe_transport(200, 200 + 1, true, false);
     // Playhead-seeded handoff: horizontal scroll (+1 bar) in Arrange Placements pans +1 bar from the live
     // Follow viewport (176 -> 192) while keeping `arrange_ui.step` parked at 16!
-    a.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Arrange,
+    a.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Arrange),
         delta_x: 1.0,
         delta_y: 0.0,
     })
@@ -163,8 +166,8 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.observe_transport(135, 136, true, false); // bar 9 (bar start = 128)
     let follow_start = a.arrange_view_page(135, a.arrange_visible_bars()).start;
-    a.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Arrange,
+    a.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Arrange),
         delta_x: -1.0,
         delta_y: 0.0,
     })
@@ -185,8 +188,8 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     a.press_keys(["t", "w"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.observe_transport(165, 166, true, false);
-    a.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Arrange,
+    a.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Arrange),
         delta_x: 0.0,
         delta_y: 1.0,
     })
@@ -207,8 +210,8 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     a.press_keys(["t", "w"]).unwrap();
     a.observe_transport(98, 99, true, false);
     let ov_follow_start = a.arrange_view_page(98, a.arrange_visible_bars()).start;
-    a.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Arrange,
+    a.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Arrange),
         delta_x: 1.0,
         delta_y: 0.0,
     })
@@ -225,8 +228,8 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     a.press_keys(["t", "w"]).unwrap();
     a.observe_transport(100, 101, true, false);
     let roll_follow_start = a.arrange_view_page(100, a.arrange_visible_bars()).start;
-    a.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Arrange,
+    a.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Arrange),
         delta_x: 1.0,
         delta_y: 0.0,
     })
@@ -240,8 +243,8 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     p.set_cursor(2);
     p.press_keys(["t", "w"]).unwrap();
     p.observe_transport(83, 84, true, false);
-    p.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Pattern,
+    p.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Pattern),
         delta_x: 1.0,
         delta_y: 0.0,
     })
@@ -251,8 +254,8 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     assert!(p.pattern_view_page(83).unwrap().start >= 80);
     p.press_keys(["t", "w"]).unwrap();
     assert_eq!(p.follow_mode(), FollowMode::Active);
-    p.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Pattern,
+    p.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Pattern),
         delta_x: -1.0,
         delta_y: 0.0,
     })
@@ -333,8 +336,8 @@ fn sound_deck_mixer_and_performance_toggles_keep_follow_active() {
         rack: RackRef::Rack(1),
     })
     .unwrap();
-    a.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Rack,
+    a.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Rack),
         delta_x: 1.0,
         delta_y: 1.0,
     })
@@ -356,8 +359,8 @@ fn sound_deck_mixer_and_performance_toggles_keep_follow_active() {
         RackRef::Rack(1),
     ))
     .unwrap();
-    a.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Mixer,
+    a.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Mixer),
         delta_x: 1.0,
         delta_y: 1.0,
     })
@@ -400,8 +403,8 @@ fn source_local_navigation_and_back_do_not_restore_old_follow_mode() {
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     a.open_deck(DeckKind::Bank).unwrap();
     a.apply(Action::SetFollow { enabled: true }).unwrap();
-    a.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Bank,
+    a.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Bank),
         delta_x: 0.0,
         delta_y: 1.0,
     })

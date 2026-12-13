@@ -1,4 +1,5 @@
 //! Performing over the arrangement through the real application session.
+use cadence_app::pointer::{ViewportOp, ViewportTarget};
 use cadence_app::{Action, App, KeyStep, StageChoice};
 use cadence_core::domain::Velocity;
 use cadence_core::{
@@ -975,8 +976,8 @@ fn an_edit_from_jam_or_palette_keeps_the_view_following_the_performance() {
 
     keys(&mut app, ["Esc"]);
     assert!(!app.is_jam());
-    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: cadence_app::DeckKind::Arrange,
+    app.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(cadence_app::DeckKind::Arrange),
         delta_x: 16.0,
         delta_y: 0.0,
     })

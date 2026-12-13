@@ -1,7 +1,8 @@
 //! Cursor-follow policy for workspace views. Explicit navigation re-engages only
 //! the viewport it moves; scrolling other views leaves their panned windows intact.
 use super::{Selection, Workspace};
-use crate::pointer::HoveredContext;
+use crate::layout::{DeckKind, TileId};
+use crate::pointer::{HoveredContext, ViewportTarget};
 
 /// Hovered musical context and the latch that blocks incidental cross-tile
 /// retargeting until the pointer moves after a keyboard focus change.
@@ -21,6 +22,23 @@ pub(crate) struct ViewportAnchors {
 }
 
 impl Workspace {
+    /// An explicit pointer address cannot fall through to a visible sibling
+    /// after a tile closes, changes kind or is hidden by maximization.
+    pub(crate) fn resolve_viewport(
+        &self,
+        target: ViewportTarget,
+    ) -> Option<(DeckKind, Option<TileId>)> {
+        let kind = target.deck();
+        let tile = target.tile_id();
+        if let Some(id) = tile {
+            if self.layout.zoomed() && self.layout.focus() != id {
+                return None;
+            }
+            self.lens_at(kind, tile)?;
+        }
+        Some((kind, tile))
+    }
+
     pub(crate) fn viewport_anchors(&self) -> ViewportAnchors {
         ViewportAnchors {
             selection: self.selection(),

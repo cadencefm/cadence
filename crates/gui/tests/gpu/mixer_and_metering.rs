@@ -16,6 +16,8 @@ use cadence_gui::theme::Theme;
 
 #[test]
 fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
+    use cadence_app::pointer::{ViewportOp, ViewportTarget};
+
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
@@ -237,7 +239,12 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             &mut app,
             cadence_gui::display::Rect::new(0.0, 0.0, gpu.width() as f32, gpu.height() as f32),
         );
-        app.scroll_deck(cadence_app::DeckKind::Mixer, 2.0, 0.0);
+        app.apply_pointer_op(ViewportOp::ScrollDeck {
+            target: ViewportTarget::active(DeckKind::Mixer),
+            delta_x: 2.0,
+            delta_y: 0.0,
+        })
+        .unwrap();
         let fv_scrolled = app.frame_view(&snap_hot, STATUS);
         assert!(fv_scrolled.decks.iter().any(|deck| {
             deck.focused

@@ -416,12 +416,7 @@ impl Workspace {
 
     pub(super) fn activate_score(&mut self, project: &Project) {
         let tile = self.layout.focus();
-        if self.score_tile == Some(tile)
-            || !self
-                .layout
-                .focused()
-                .is_some_and(|deck| deck.kind == DeckKind::Arrange)
-        {
+        if self.score_tile == Some(tile) {
             return;
         }
         self.score_tile = Some(tile);

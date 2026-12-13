@@ -20,6 +20,7 @@ pub enum OverlayOp {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SheetOp {
     Ring(RingOp),
+    Scroll(isize),
     Dismiss,
     BrowserAction(crate::BrowserAction),
     SelectRow(usize),
@@ -155,6 +156,10 @@ impl SheetOp {
     fn dispatch(self, app: &mut App) -> Result<Outcome> {
         match self {
             Self::Ring(action) => action.dispatch(app),
+            Self::Scroll(delta) => {
+                app.scroll_overlay(delta);
+                Ok(Outcome::default())
+            }
             Self::Dismiss => app.dismiss_active_overlay(),
             Self::BrowserAction(action) => app.activate_browser_action(action),
             Self::SelectRow(row) => Self::select_overlay_row(app, row, RowIntent::Select),
@@ -457,6 +462,29 @@ mod tests {
 
     fn demo() -> App {
         App::new_in_memory(Project::demo(), "pointer-overlays.json".into()).unwrap()
+    }
+
+    #[test]
+    fn a_scroll_belongs_to_the_sheet_that_received_it() {
+        let mut app = demo();
+        app.open_help_view(None, 0);
+        let first = app.overlay_stamp().unwrap();
+        let scroll = first.respond(SheetOp::Scroll(3));
+        app.apply_pointer_op(first.respond(SheetOp::Dismiss))
+            .unwrap();
+        app.open_help_view(None, 0);
+        let top = app.overlays.card_scroll().unwrap();
+        app.apply_pointer_op(scroll).unwrap();
+        app.apply_pointer_op(ViewportOp::ScrollDeck {
+            target: ViewportTarget::active(DeckKind::Arrange),
+            delta_x: 0.0,
+            delta_y: 3.0,
+        })
+        .unwrap();
+        assert_eq!(app.overlays.card_scroll(), Some(top));
+        app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(3)))
+            .unwrap();
+        assert!(app.overlays.card_scroll().unwrap() > top);
     }
 
     fn reject_row(app: &mut App, row: usize) {

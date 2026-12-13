@@ -980,8 +980,8 @@ impl App {
 
             // ── Shared / Generic ──
             RadialCommand::BeginWorkflow(kind) => self.begin_workflow(kind),
-            RadialCommand::ResetDeckZoom { deck } => {
-                self.apply_pointer_op(crate::pointer::ViewportOp::ResetDeckZoom { deck })
+            RadialCommand::ResetDeckZoom { target } => {
+                self.apply_pointer_op(crate::pointer::ViewportOp::ResetDeckZoom { target })
             }
             RadialCommand::OpenPalette => {
                 self.open_palette(String::new());

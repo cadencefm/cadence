@@ -4,6 +4,7 @@ mod patch_cable;
 mod sheet_gestures;
 
 use super::*;
+use cadence_app::pointer::ViewportTarget;
 use cadence_app::view::RackTab;
 use cadence_app::Action;
 use cadence_core::material::Project;
@@ -1106,10 +1107,12 @@ fn non_destructive_radial_petal_click_piano_roll_zoom_hit_shift_wheel_and_hover_
     assert!(right_res.radial.is_none());
 
     // 4. `Shift+Wheel` remaps 1D vertical wheel delta_y into horizontal Arrange scroll.
-    app.zoom_deck_horizontal(
-        cadence_app::layout::DeckKind::Arrange,
-        2.0 / app.score_viewport().zoom,
-    );
+    app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+        target: ViewportTarget::active(DeckKind::Arrange),
+        factor: 2.0 / app.score_viewport().zoom,
+        anchor: None,
+    })
+    .unwrap();
     let base_frame = snapshot_frame(&app);
     let base_dl = build_display_list(&base_frame, 1280.0, 800.0, 1.0, &theme);
     let arrange_hit = base_dl
@@ -1433,10 +1436,12 @@ fn middle_click_toggles_phrase_bloom_or_target_pie_middle_drag_grab_pans_and_thr
 
     // 3. Middle-Drag (>= 4px) on Arrange grab-pans the canvas with `PointerCursorKind::Grabbing`!
     app.open_deck(DeckKind::Arrange).unwrap();
-    app.zoom_deck_horizontal(
-        cadence_app::layout::DeckKind::Arrange,
-        2.0 / app.score_viewport().zoom,
-    );
+    app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+        target: ViewportTarget::active(DeckKind::Arrange),
+        factor: 2.0 / app.score_viewport().zoom,
+        anchor: None,
+    })
+    .unwrap();
     let frame = snapshot_frame(&app);
     let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &theme);
     let [tx2, ty2] = dl
@@ -4242,7 +4247,7 @@ fn piano_roll_drag_uses_the_pressed_tile_when_two_pattern_lenses_are_visible() {
     .unwrap();
     app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
         anchor: None,
-        deck: DeckKind::Pattern,
+        target: ViewportTarget::tile(sibling, DeckKind::Pattern),
         factor: 2.0,
     })
     .unwrap();

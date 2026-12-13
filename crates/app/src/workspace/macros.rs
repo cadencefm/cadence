@@ -1,5 +1,5 @@
 //! Selection and scroll rules for the project macro controls.
-use super::{zoom::ListZoomChange, ListZoom, Workspace};
+use super::{ListZoom, Workspace, ZoomChange};
 use crate::{
     layout::{DeckKind, TileId},
     App, Project,
@@ -120,11 +120,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn zoom_macros(
-        &mut self,
-        tile: Option<TileId>,
-        change: ListZoomChange,
-    ) -> Option<f32> {
+    pub(super) fn zoom_macros(&mut self, tile: Option<TileId>, change: ZoomChange) -> Option<f32> {
         Some(self.macros_at_mut(tile)?.zoom.apply(change))
     }
 
@@ -147,13 +143,15 @@ impl Workspace {
         self.macros_mut().scroll_strip(first);
     }
 
-    pub(crate) fn pan_macros(&mut self, project: &Project, dx: isize, dy: isize) {
-        let hovered = self.hovered_context();
-        let strip = matches!(
-            hovered.as_ref().and_then(|h| h.entity.as_ref()),
-            Some(crate::pointer::HoveredEntity::MacroSlot { binding: None, .. })
-        );
-        let Some(m) = self.macros_at_mut(hovered.and_then(|h| h.tile)) else {
+    pub(crate) fn pan_macros(
+        &mut self,
+        project: &Project,
+        tile: Option<TileId>,
+        strip: bool,
+        dx: isize,
+        dy: isize,
+    ) {
+        let Some(m) = self.macros_at_mut(tile) else {
             return;
         };
         if dx != 0 || strip {

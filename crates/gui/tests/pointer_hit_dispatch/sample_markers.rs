@@ -31,7 +31,12 @@ fn sample_twins(tmp: &TempDirGuard) -> (App, TileId, TileId, SplitId) {
     app.apply_pointer_op(WorkspaceOp::ResizeSplit { split, ratio: 0.35 })
         .unwrap();
     app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
-    app.zoom_deck_horizontal(DeckKind::Sample, 1.5);
+    app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+        target: ViewportTarget::tile(first, DeckKind::Sample),
+        factor: 1.5,
+        anchor: None,
+    })
+    .unwrap();
     (app, first, second, split)
 }
 

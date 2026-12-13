@@ -21,7 +21,7 @@ use cadence_app::layout::{DeckKind, DropZone, SplitAxis, SplitId, TileId};
 use cadence_app::pointer::{
     BindingSource, ChainOp, ControlOp, DragOp, GraphOp, MaterialOp, MixerOp, OverlayOp,
     PatternNoteSource, PerformanceOp, PointerOp, SampleOp, ScoreOp, SoundOp, ViewportOp,
-    WorkspaceOp,
+    ViewportTarget, WorkspaceOp,
 };
 use cadence_app::pointer::{OverlayStamp, RingOp, SheetOp};
 use cadence_app::view::{
@@ -365,13 +365,11 @@ enum MiddleGesture {
     /// Middle button is pressed within [`MIDDLE_PAN_SLOP_PX`]; stationary release toggles `Phrase Bloom` on Pattern `Notes` or opens Target Pie.
     Pending {
         origin: [f32; 2],
-        tile: Option<TileId>,
-        deck: DeckKind,
+        target: Option<ViewportTarget>,
     },
     /// Promoted (`>= 4.0 px`) into 2D canvas grab-panning across the hovered deck.
     Panning {
-        deck: DeckKind,
-        tile: Option<TileId>,
+        target: ViewportTarget,
         last_pos: [f32; 2],
         accum: [f32; 2],
     },
@@ -645,8 +643,7 @@ pub struct PointerController {
     drag_highlight_target: Option<HitTarget>,
     middle_gesture: Option<MiddleGesture>,
     right_ray: Option<RadialRayGesture>,
-    wheel_accum: [f32; 2],
-    last_wheel_at: Option<Instant>,
+    wheel_accum: Option<scroll::WheelCarry>,
     last_click: Option<RecentClick>,
     last_radial_request: Option<RadialRequest>,
     /// Each newly opened ring starts with the cursor at rest.
@@ -712,8 +709,7 @@ impl PointerController {
     /// Clear any accumulated fractional trackpad/wheel scroll remainder (e.g. on `TouchPhase::Started`/`Ended`).
     #[inline]
     pub fn reset_wheel_accum(&mut self) {
-        self.wheel_accum = [0.0, 0.0];
-        self.last_wheel_at = None;
+        self.wheel_accum = None;
     }
 
     /// Cancel any in-progress press, drag, or radial ray (e.g. on window focus loss or `Esc`)
@@ -870,7 +866,6 @@ impl PointerController {
                 delta_y,
                 mods,
             } => {
-                run(self, PointerEvent::Move { x, y, mods });
                 run(
                     self,
                     PointerEvent::Wheel {
@@ -883,7 +878,6 @@ impl PointerController {
                 );
             }
             SyntheticPointerGesture::Pinch { x, y, delta, mods } => {
-                run(self, PointerEvent::Move { x, y, mods });
                 run(self, PointerEvent::Pinch { x, y, delta, mods });
             }
         }
@@ -1268,6 +1262,7 @@ impl PointerController {
     ) -> PointerResult {
         match event {
             PointerEvent::Leave => {
+                self.reset_wheel_accum();
                 let had_hover = self
                     .hovered
                     .take()
@@ -1440,16 +1435,18 @@ impl PointerController {
                 if !x.is_finite() || !y.is_finite() {
                     return self.idle_result(frame, false);
                 }
-                self.cursor_pos = Some([x, y]);
-                let _ = self.update_hover(x, y, hits);
-                self.handle_wheel(now, x, y, delta_x, delta_y, mods, app, frame, hits)
+                let input = scroll::WheelInput {
+                    now,
+                    pos: [x, y],
+                    delta: [delta_x, delta_y],
+                    mods,
+                };
+                self.handle_wheel(input, app, frame, hits)
             }
             PointerEvent::Pinch { x, y, delta, mods } => {
                 if !x.is_finite() || !y.is_finite() || !delta.is_finite() {
                     return self.idle_result(frame, false);
                 }
-                self.cursor_pos = Some([x, y]);
-                let _ = self.update_hover(x, y, hits);
                 self.handle_pinch([x, y], delta, mods, app, frame, hits)
             }
         }
@@ -1473,15 +1470,13 @@ impl PointerController {
         frame: &FrameView,
         hits: &HitMap,
     ) -> PointerResult {
-        let tile = self
-            .hovered
-            .and_then(|h| resolve_tile_at(x, y, h.target, frame, hits));
-        let deck = resolve_deck_at(x, y, frame, hits);
-        self.middle_gesture = Some(MiddleGesture::Pending {
-            origin: [x, y],
-            tile,
-            deck,
-        });
+        let origin = [x, y];
+        let target = if frame.overlay.is_some() || frame.interaction.blocking_overlay {
+            None
+        } else {
+            scroll::target_at(origin, frame, hits)
+        };
+        self.middle_gesture = Some(MiddleGesture::Pending { origin, target });
         self.idle_result(frame, hover_changed)
     }
 
@@ -1497,26 +1492,28 @@ impl PointerController {
         let mut outcome = Outcome::default();
         let mut redraw = hover_changed;
 
-        if let Some(MiddleGesture::Pending { origin, deck, tile }) = self.middle_gesture {
+        if let Some(MiddleGesture::Pending { origin, target }) = self.middle_gesture {
             let dist = (x - origin[0]).hypot(y - origin[1]);
             if dist < MIDDLE_PAN_SLOP_PX * frame.chrome.ui_scale {
                 return self.idle_result(frame, redraw);
             }
-            if frame.overlay.is_some() {
+            let Some(target) = target else {
                 self.middle_gesture = None;
                 return self.idle_result(frame, redraw);
-            }
+            };
             self.middle_gesture = Some(MiddleGesture::Panning {
-                deck,
-                tile,
+                target,
                 last_pos: origin,
                 accum: [0.0, 0.0],
             });
         }
 
+        if frame.overlay.is_some() || frame.interaction.blocking_overlay {
+            self.middle_gesture = None;
+            return self.idle_result(frame, redraw);
+        }
         if let Some(MiddleGesture::Panning {
-            deck,
-            tile,
+            target,
             ref mut last_pos,
             ref mut accum,
         }) = self.middle_gesture
@@ -1534,7 +1531,7 @@ impl PointerController {
             if sx.abs() >= 1.0 || sy.abs() >= 1.0 {
                 apply_op(
                     app,
-                    scroll::pan_op(hits, tile, deck, sx, sy),
+                    scroll::pan_op(hits, target, sx, sy),
                     &mut outcome,
                     &mut redraw,
                 );
@@ -1562,14 +1559,21 @@ impl PointerController {
         let mut outcome = Outcome::default();
         let mut redraw = hover_changed;
         let mut radial = None;
-        if let Some(MiddleGesture::Pending {
-            origin, tile, deck, ..
-        }) = self.middle_gesture.take()
-        {
-            if (x - origin[0]).hypot(y - origin[1]) < MIDDLE_PAN_SLOP_PX * frame.chrome.ui_scale {
-                let on_editable_pattern_notes = deck == DeckKind::Pattern
-                    && find_pattern_view(frame).is_some_and(pattern_view_can_edit_notes)
-                    && frame.overlay.is_none();
+        if let Some(MiddleGesture::Pending { origin, target }) = self.middle_gesture.take() {
+            let overlay = frame.overlay.is_some() || frame.interaction.blocking_overlay;
+            let released = if overlay {
+                None
+            } else {
+                scroll::target_at([x, y], frame, hits)
+            };
+            if released == target
+                && (x - origin[0]).hypot(y - origin[1]) < MIDDLE_PAN_SLOP_PX * frame.chrome.ui_scale
+            {
+                let tile = target.and_then(ViewportTarget::tile_id);
+                let on_editable_pattern_notes = target
+                    .is_some_and(|at| at.deck() == DeckKind::Pattern)
+                    && find_pattern_view_for_tile(frame, tile)
+                        .is_some_and(pattern_view_can_edit_notes);
                 if on_editable_pattern_notes {
                     apply_op(
                         app,

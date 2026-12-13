@@ -685,7 +685,7 @@ pub enum RadialCommand {
     // ── Shared / Generic ──
     BeginWorkflow(WorkflowKind),
     ResetDeckZoom {
-        deck: DeckKind,
+        target: crate::pointer::ViewportTarget,
     },
     OpenPalette,
     OpenHelp,

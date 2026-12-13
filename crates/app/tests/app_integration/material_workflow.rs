@@ -1287,6 +1287,48 @@ fn local_scope_uses_the_focused_visit_even_when_score_selects_another_reader() {
 }
 
 #[test]
+fn fitting_either_reader_preserves_the_rack_chosen_on_focus() {
+    use cadence_app::pointer::{MaterialOp, WorkspaceOp};
+    let mut app = shared_visit_app(deg_events(&[1]));
+    let lead = pin_second_visit(&mut app);
+    app.apply_pointer_op(MaterialOp::SetMaterialEditScope {
+        tile: lead,
+        scope: cadence_app::MaterialEditScope::PlacementLocal(100),
+    })
+    .unwrap();
+    let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
+    app.apply_pointer_op(WorkspaceOp::FocusTile(score)).unwrap();
+    app.press_key("Enter").unwrap();
+    let pad = app.layout().focus();
+    assert_ne!(lead, pad);
+    for (tile, rack) in [(lead, 10), (pad, 11), (score, 11), (lead, 10)] {
+        app.apply_pointer_op(WorkspaceOp::FocusTile(tile)).unwrap();
+        let before = app.focus_context();
+        let selected = app.selected_rack();
+        app.press_key("f").unwrap();
+        assert_eq!(app.focus_context(), before);
+        assert_eq!(app.selected_rack(), selected);
+        assert_eq!(selected, RackRef::Rack(rack));
+        assert_eq!(app.selected_placement(), Some(101));
+    }
+    app.apply_pointer_op(WorkspaceOp::FocusTile(score)).unwrap();
+    let before = (
+        app.focus_context(),
+        app.selected_rack(),
+        app.selected_node(),
+    );
+    app.press_key("f").unwrap();
+    assert_eq!(
+        (
+            app.focus_context(),
+            app.selected_rack(),
+            app.selected_node()
+        ),
+        before
+    );
+}
+
+#[test]
 fn pinned_visit_audition_and_local_edits_cannot_fall_through_to_a_surviving_reader() {
     use cadence_app::pointer::{DragOp, MaterialOp};
     let mut app = shared_visit_app(deg_events(&[1]));

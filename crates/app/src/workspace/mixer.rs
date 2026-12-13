@@ -1,5 +1,5 @@
 //! The same strip order and row list drive selection, panning and frame projection.
-use super::{zoom::ListZoomChange, DeckKind, ListZoom, Target, TileId, Workspace};
+use super::{DeckKind, ListZoom, Target, TileId, Workspace, ZoomChange};
 use crate::layout::Tile;
 use crate::view::{mixer_bank_scroll_window, mixer_detail_scroll_window, MixerCapacity};
 use crate::{Id, MixerSlot, ParamRef, Project, RackRef, RackRole};
@@ -247,13 +247,15 @@ impl Workspace {
             .map_or(&mut self.fallback_mixer, |deck| &mut deck.state.mixer)
     }
 
-    pub(super) fn zoom_mixer(
-        &mut self,
-        tile: Option<TileId>,
-        change: ListZoomChange,
-    ) -> Option<f32> {
+    pub(super) fn zoom_mixer(&mut self, tile: Option<TileId>, change: ZoomChange) -> Option<f32> {
         let id = self.lens_id(DeckKind::Mixer, tile)?;
-        Some(self.layout.deck_mut(id)?.state.mixer.zoom.apply(change))
+        let mixer = &mut self.layout.deck_mut(id)?.state.mixer;
+        if change.fits() {
+            mixer.bank_scroll = 0;
+            mixer.detail_scroll = 0;
+            mixer.hovered_chip_scroll = None;
+        }
+        Some(mixer.zoom.apply(change))
     }
 
     pub(crate) fn update_mixer_viewport(&mut self, tile: TileId, capacity: MixerCapacity) {
@@ -324,13 +326,6 @@ impl Workspace {
         });
     }
 
-    pub(crate) fn reset_mixer_scroll(&mut self) {
-        let state = self.mixer_mut();
-        state.bank_scroll = 0;
-        state.detail_scroll = 0;
-        state.hovered_chip_scroll = None;
-    }
-
     pub(crate) fn hovered_mixer_rack(&self, id: TileId) -> Option<RackRef> {
         let hover = self.hovered_context()?;
         if self.lens_id(DeckKind::Mixer, hover.tile) != Some(id) {
@@ -346,16 +341,16 @@ impl Workspace {
         &mut self,
         project: &Project,
         tile: Option<TileId>,
+        strip: Option<RackRef>,
         dx: isize,
         dy: isize,
     ) {
         let Some(id) = self.lens_id(DeckKind::Mixer, tile) else {
             return;
         };
-        let hovered = self.hovered_mixer_rack(id);
         if let Some(tile) = self.layout.tile_mut(id) {
             let (_, _, mut state) = window(tile, self.subject.rack(), project);
-            state.pan(project, hovered, dx, dy);
+            state.pan(project, strip, dx, dy);
             tile.deck.state.mixer = state;
         }
     }

@@ -1,5 +1,7 @@
 use crate::common::{demo_app, snap_view};
-use cadence_app::pointer::{BankPane, HoveredContext, HoveredEntity};
+use cadence_app::pointer::{
+    BankPane, HoveredContext, HoveredEntity, SheetOp, ViewportOp, ViewportTarget,
+};
 use cadence_app::view::{DeckView, OverlayView, RackLensVisualView, RackTab, VoiceRackView};
 use cadence_app::{Action, DeckKind};
 use cadence_core::domain::{NoteGate, Velocity};
@@ -30,16 +32,19 @@ fn rack_view_of(app: &cadence_app::App) -> VoiceRackView {
         .expect("VoiceRackView in active frame")
 }
 
-fn hover_bank_pane(app: &mut cadence_app::App, pane: BankPane) {
+fn hover_bank_pane(app: &mut cadence_app::App, pane: BankPane) -> ViewportTarget {
     let tile = app.layout().find_kind(DeckKind::Bank);
-    app.set_hovered_context(Some(HoveredContext {
+    let hit = HoveredContext {
         cursor_pos: [0.0, 0.0],
         tile,
         deck: Some(DeckKind::Bank),
         entity: Some(HoveredEntity::BankPane(pane)),
         param: None,
         radial_target: None,
-    }));
+    };
+    let target = ViewportTarget::at(&hit).unwrap();
+    app.set_hovered_context(Some(hit));
+    target
 }
 
 #[test]
@@ -336,9 +341,9 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
     let sel_lane_before = app.selected_lane();
 
     // Hover `Sections` sub-pane and scroll -> advances `bank_section_scroll` only.
-    hover_bank_pane(&mut app, BankPane::Sections);
-    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Bank,
+    let target = hover_bank_pane(&mut app, BankPane::Sections);
+    app.apply_pointer_op(ViewportOp::ScrollDeck {
+        target,
         delta_x: 0.0,
         delta_y: 2.0,
     })
@@ -348,9 +353,9 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
     assert_eq!(app.bank_ui().material_scroll(), 0);
 
     // Hover `Launch` sub-pane and scroll vertically + horizontally -> advances `bank_lane_scroll` & `bank_part_scroll`.
-    hover_bank_pane(&mut app, BankPane::Launch);
-    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Bank,
+    let target = hover_bank_pane(&mut app, BankPane::Launch);
+    app.apply_pointer_op(ViewportOp::ScrollDeck {
+        target,
         delta_x: 2.0,
         delta_y: 1.0,
     })
@@ -360,9 +365,9 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
     assert_eq!(app.bank_ui().material_scroll(), 0);
 
     // Hover `Material` sub-pane and scroll -> advances `bank_material_scroll` without changing `selected_node` or `FollowMode`!
-    hover_bank_pane(&mut app, BankPane::Material);
-    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Bank,
+    let target = hover_bank_pane(&mut app, BankPane::Material);
+    app.apply_pointer_op(ViewportOp::ScrollDeck {
+        target,
         delta_x: 0.0,
         delta_y: 3.0,
     })
@@ -383,12 +388,8 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
         Some(OverlayView::PresetBrowser(pb)) => pb.cursor,
         other => panic!("expected PresetBrowser, got {other:?}"),
     };
-    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Rack,
-        delta_x: 0.0,
-        delta_y: 4.0,
-    })
-    .unwrap();
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(4)))
+        .unwrap();
     let pb_after_scroll = match snap_view(&app).overlay {
         Some(OverlayView::PresetBrowser(pb)) => pb,
         other => panic!("expected PresetBrowser after scroll, got {other:?}"),
@@ -417,12 +418,8 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
         .active_ring()
         .unwrap()
         .cursor;
-    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Rack,
-        delta_x: 0.0,
-        delta_y: 3.0,
-    })
-    .unwrap();
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(3)))
+        .unwrap();
     assert_eq!(
         app.radial().unwrap().active_ring().unwrap().cursor,
         rad_cursor_before

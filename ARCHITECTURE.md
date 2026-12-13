@@ -256,7 +256,9 @@ A placement retains its identity across the audible segments created by Silence,
 
 Workspace resolves the addressed Material Rack once for each operation. A held occurrence supplies the reader, conductor and instrument for projection, audition and input. Only a definition opened independently can choose among readers. A lost occurrence cannot silently change the write scope or redirect sound. Core owns the musical clock and pitch calculations shared by playback and recording. Capture owns the identity and lifetime of each attack.
 
-Every viewport operation resolves a concrete tile before changing its state. The GUI reports capacity for each visible tile using the same scaled geometry as painting and hit testing. Hidden siblings retain their position. Mixer pins hold the addressed rack, Bank tiles keep their own filter and launch cursor, and each Macros tile owns its dial and binding selection. Transport and authored controls remain shared.
+Every viewport operation resolves a concrete tile before changing its state. Keyboard framing follows focus. Pointer gestures carry the hit tile, lens and relevant subarea directly. Neither route may transfer focus to deliver a viewport change. A gesture on a sheet belongs to that opening of the sheet. Pointer motion alone restores hover targeting after keyboard navigation.
+
+The GUI reports capacity for each visible tile using the same scaled geometry as painting and hit testing. Hidden siblings retain their position. Mixer pins hold the addressed rack, Bank tiles keep their own filter and launch cursor, and each Macros tile owns its dial and binding selection. Transport and authored controls remain shared.
 
 A step query borrows the song and the musical context of the addressed Lens. Copying, transposing or moving a phrase resolves source and destination pitches at their respective steps, including across a conductor change. Reading an arbitrary step never moves the editing cursor. The Lens owns the bounded cursor, voice, source, marquee and pitch range locked for an edit. A change of subject or edit scope invalidates incompatible selection state.
 

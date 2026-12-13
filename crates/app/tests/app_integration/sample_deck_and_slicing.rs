@@ -3,6 +3,7 @@
 //! active-slice region audition, and atomic Slice-to-Rack-Kit conversion.
 
 use cadence_app::layout::DeckKind;
+use cadence_app::pointer::{ViewportOp, ViewportTarget};
 use cadence_app::view::DeckView;
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{Action, App, RackTab, SampleToolbarField};
@@ -140,14 +141,14 @@ fn riff_cue_slices_import_into_sampler_and_normal_nav_never_mutates() {
     // Non-mutating pointer scroll, zoom, fit (`F`), and slice selection MUST NEVER mutate project!
     let before = app.project().clone();
     let rev = app.revision();
-    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ZoomDeckHorizontal {
+    app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
         anchor: None,
-        deck: DeckKind::Sample,
+        target: ViewportTarget::active(DeckKind::Sample),
         factor: 2.0,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Sample,
+    app.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Sample),
         delta_x: 1.0,
         delta_y: 0.0,
     })

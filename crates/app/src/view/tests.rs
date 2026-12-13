@@ -1,6 +1,7 @@
 use super::*;
 use crate::keys::{KeyCode, KeyEvent, KeyModifiers};
 use crate::layout::DeckKind;
+use crate::pointer::{ViewportOp, ViewportTarget};
 use crate::Detail;
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::Project;
@@ -2043,8 +2044,17 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     let rack_id = app.selected_voice_rack_id().expect("selected voice rack");
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
     app.toggle_tile_pin(tile).unwrap();
-    app.zoom_deck_horizontal(DeckKind::Arrange, 2.0);
-    app.zoom_deck_horizontal(DeckKind::Pattern, 2.0);
+    for target in [
+        ViewportTarget::active(DeckKind::Arrange),
+        ViewportTarget::tile(tile, DeckKind::Pattern),
+    ] {
+        app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+            target,
+            factor: 2.0,
+            anchor: None,
+        })
+        .unwrap();
+    }
     for deck in [
         DeckKind::Mixer,
         DeckKind::Bank,
@@ -2083,7 +2093,11 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
 
     // Graph and Rack Patchbay zoom independently on Ctrl+=/−/0 without mutating Arrange/Pattern.
     app.open_deck(DeckKind::Graph).unwrap();
-    app.zoom_deck_vertical(DeckKind::Graph, 1.4);
+    app.apply_pointer_op(ViewportOp::ZoomDeckVertical {
+        target: ViewportTarget::active(DeckKind::Graph),
+        factor: 1.4,
+    })
+    .unwrap();
     app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
     assert!(app.workspace.graph().current().viewport().horizontal > 1.0);
@@ -2096,7 +2110,11 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
 
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
     app.set_rack_tab(crate::RackTab::Patchbay);
-    app.zoom_deck_vertical(DeckKind::Rack, 1.4);
+    app.apply_pointer_op(ViewportOp::ZoomDeckVertical {
+        target: ViewportTarget::active(DeckKind::Rack),
+        factor: 1.4,
+    })
+    .unwrap();
     app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
     assert!(app.workspace.rack_ui().patchbay_viewport().horizontal > 1.0);
@@ -2136,16 +2154,16 @@ fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
     })
     .unwrap();
     app.set_arrange_cursor(None, 0);
-    app.apply_pointer_op(crate::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Arrange,
+    app.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Arrange),
         delta_x: 100.0,
         delta_y: 0.0,
     })
     .unwrap();
     assert_eq!(app.workspace.arrange().step, 0);
     assert_eq!(app.workspace.score_state().viewport_start_step, 32);
-    app.apply_pointer_op(crate::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Arrange,
+    app.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Arrange),
         delta_x: -100.0,
         delta_y: 0.0,
     })
@@ -2161,7 +2179,12 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
     let mut app = App::new_in_memory(proj, "scrolloff.json".into()).unwrap();
     app.open_deck(DeckKind::Arrange).unwrap();
     // Zoom in from 16 bars -> 8 bars (scrolloff = 2 bars).
-    app.zoom_deck_horizontal(DeckKind::Arrange, 2.0);
+    app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+        target: ViewportTarget::active(DeckKind::Arrange),
+        factor: 2.0,
+        anchor: None,
+    })
+    .unwrap();
     assert_eq!(app.arrange_visible_bars(), 8);
 
     // 1. Walk cursor forward bar-by-bar from bar 1 (idx 0): viewport holds at 0 through bar 6 (idx 5),
@@ -2227,8 +2250,8 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
         last_start = arr.page_start_step;
     }
     // Scrolling left 1 bar suspends Follow and pans viewport `-1` bar from `last_start` without moving `cursor_step`.
-    app.apply_pointer_op(crate::pointer::ViewportOp::ScrollDeck {
-        deck: DeckKind::Arrange,
+    app.apply_pointer_op(ViewportOp::ScrollDeck {
+        target: ViewportTarget::active(DeckKind::Arrange),
         delta_x: -1.0,
         delta_y: 0.0,
     })
@@ -3304,27 +3327,28 @@ fn sample_exact_entry_expires_when_equal_length_audio_is_redecoded() {
 #[test]
 fn pinned_sample_twins_keep_zoom_cursor_and_free_scroll_independent() {
     use crate::layout::{DeckKind, SplitAxis};
-    use crate::pointer::{SampleOp, ViewportOp, WorkspaceOp};
+    use crate::pointer::{SampleOp, WorkspaceOp};
     let (mut app, _) = sample_window_app();
     let first = app.layout().focus();
-    let configure = |app: &mut App, frame, horizontal, vertical, pan| {
+    let configure = |app: &mut App, tile, frame, horizontal, vertical, pan| {
+        let target = ViewportTarget::tile(tile, DeckKind::Sample);
         app.apply_pointer_op(
             crate::pointer::focused_test_source(app).sample(SampleOp::SetSampleCursor { frame }),
         )
         .unwrap();
         app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
             anchor: None,
-            deck: DeckKind::Sample,
+            target,
             factor: horizontal,
         })
         .unwrap();
         app.apply_pointer_op(ViewportOp::ZoomDeckVertical {
-            deck: DeckKind::Sample,
+            target,
             factor: vertical,
         })
         .unwrap();
         app.apply_pointer_op(ViewportOp::ScrollDeck {
-            deck: DeckKind::Sample,
+            target,
             delta_x: pan,
             delta_y: 0.0,
         })
@@ -3352,7 +3376,7 @@ fn pinned_sample_twins_keep_zoom_cursor_and_free_scroll_independent() {
     };
     app.apply_pointer_op(WorkspaceOp::ToggleTilePin(first))
         .unwrap();
-    configure(&mut app, 200, 4.0, 2.0, 2.0);
+    configure(&mut app, first, 200, 4.0, 2.0, 2.0);
     let left = window(&app, first);
     assert_eq!((left.0, left.1, left.2), (200, 4.0, 2.0));
     assert!(
@@ -3368,7 +3392,7 @@ fn pinned_sample_twins_keep_zoom_cursor_and_free_scroll_independent() {
     let second = app.layout().focus();
     app.apply_pointer_op(WorkspaceOp::ToggleTilePin(second))
         .unwrap();
-    configure(&mut app, 700, 2.0, 0.75, 1.0);
+    configure(&mut app, second, 700, 2.0, 0.75, 1.0);
     let right = window(&app, second);
     assert_eq!((right.0, right.1, right.2), (700, 2.0, 0.75));
     assert_ne!(left.4, right.4);
@@ -3382,7 +3406,7 @@ fn pinned_sample_twins_keep_zoom_cursor_and_free_scroll_independent() {
         }
     }
     app.apply_pointer_op(ViewportOp::ResetDeckZoom {
-        deck: DeckKind::Sample,
+        target: ViewportTarget::tile(first, DeckKind::Sample),
     })
     .unwrap();
     let reset = window(&app, first);

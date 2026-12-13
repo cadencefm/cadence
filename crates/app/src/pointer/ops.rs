@@ -6,8 +6,9 @@ impl App {
     pub fn apply_pointer_op(&mut self, op: impl Into<PointerOp>) -> Result<Outcome> {
         let op = op.into();
         let is_scroll = matches!(
-            op,
+            &op,
             PointerOp::Viewport(ViewportOp::ScrollDeck { .. } | ViewportOp::ScrollGraph { .. })
+                | PointerOp::Overlay(OverlayOp::Sheet(_, SheetOp::Scroll(_)))
         );
         let before = (!is_scroll).then(|| self.capture_cursor_follow_snapshot());
         // Typed continuous writes may share an address key even when a

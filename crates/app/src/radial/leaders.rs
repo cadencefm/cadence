@@ -13,6 +13,17 @@ use cadence_core::material::NodeType;
 use cadence_core::params::ValueMode;
 
 impl App {
+    pub(super) fn reset_zoom_petal(&self, key: char, deck: DeckKind) -> RadialPetal {
+        let target = crate::pointer::ViewportTarget::tile(self.layout().focus(), deck);
+        RadialPetal::action(
+            key,
+            "Reset Zoom",
+            RadialCommand::ResetDeckZoom { target },
+            None,
+            false,
+        )
+    }
+
     pub(super) fn tile_zoom_petal(&self, key: char) -> RadialPetal {
         let label = if self.layout().zoomed() {
             "Restore Split Tiles"
@@ -332,7 +343,7 @@ impl App {
             ),
             RadialPetal::action(
                 'f',
-                "Fit / Reset Zoom",
+                "Reset View Zoom",
                 RadialCommand::WindowZoomViewReset,
                 None,
                 false,
@@ -540,13 +551,7 @@ impl App {
             DeckKind::Pattern => self.build_pattern_leader_ring(),
             other => {
                 let petals = vec![
-                    RadialPetal::action(
-                        'w',
-                        "Fit / Frame Zoom",
-                        RadialCommand::ResetDeckZoom { deck: other },
-                        None,
-                        false,
-                    ),
+                    self.reset_zoom_petal('w', other),
                     self.tile_zoom_petal('e'),
                     RadialPetal::action(
                         'r',
@@ -611,15 +616,7 @@ impl App {
             }
         }
         if petals.is_empty() {
-            petals.push(RadialPetal::action(
-                'z',
-                "Reset Zoom",
-                RadialCommand::ResetDeckZoom {
-                    deck: DeckKind::Pattern,
-                },
-                None,
-                false,
-            ));
+            petals.push(self.reset_zoom_petal('z', DeckKind::Pattern));
             petals.push(self.tile_zoom_petal('f'));
         }
         RadialRing::new(

@@ -1058,7 +1058,7 @@ mod tests {
         assert!(!has_text(&dl_default, "V 2.5×"));
 
         app.apply_pointer_op(cadence_app::pointer::ViewportOp::ZoomDeckVertical {
-            deck: DeckKind::Sample,
+            target: cadence_app::pointer::ViewportTarget::active(DeckKind::Sample),
             factor: 2.5,
         })
         .unwrap();
@@ -1161,6 +1161,8 @@ mod tests {
 
     #[test]
     fn signal_and_composition_graphs_emit_hits_and_scale_zoom() {
+        use cadence_app::pointer::{ViewportOp, ViewportTarget};
+
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("graph_hits.json")).unwrap();
         app.set_zoomed(true);
@@ -1191,8 +1193,21 @@ mod tests {
         assert!(matches!(sig_cable.shape, HitShape::CubicBezier { .. }));
         assert!(!has_text(&dl_sig, "H 160%"));
 
-        app.zoom_deck_horizontal(DeckKind::Graph, 1.6);
-        app.zoom_deck_vertical(DeckKind::Graph, 1.5);
+        let zoom_graph = |app: &mut App, horizontal, vertical| {
+            let target = ViewportTarget::active(DeckKind::Graph);
+            app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+                target,
+                factor: horizontal,
+                anchor: None,
+            })
+            .unwrap();
+            app.apply_pointer_op(ViewportOp::ZoomDeckVertical {
+                target,
+                factor: vertical,
+            })
+            .unwrap();
+        };
+        zoom_graph(&mut app, 1.6, 1.5);
         let frame = app.frame_view(&snap, STATUS);
         let dl_sig_zoomed = build_dl(&frame);
         let zoomed_node = dl_sig_zoomed
@@ -1225,8 +1240,7 @@ mod tests {
             .expect("CompNode hit");
         assert_target_topmost(&dl_comp, comp_node.target);
 
-        app.zoom_deck_horizontal(DeckKind::Graph, 1.5);
-        app.zoom_deck_vertical(DeckKind::Graph, 1.4);
+        zoom_graph(&mut app, 1.5, 1.4);
         let comp_frame = app.frame_view(&snap, STATUS);
         let dl_comp_zoomed = build_dl(&comp_frame);
         assert!(has_text(&dl_comp_zoomed, "H 150%"));

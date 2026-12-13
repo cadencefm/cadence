@@ -1,6 +1,6 @@
 //! Bank focus, launch selection and scrolling. The launch grid and Material
 //! list remain independently pannable while sharing the song's transport.
-use super::{zoom::ListZoomChange, ListZoom, Workspace};
+use super::{ListZoom, Workspace, ZoomChange};
 use crate::input::MaterialQuery;
 use crate::layout::{DeckKind, TileId};
 use crate::pointer::{BankPane, HoveredEntity};
@@ -408,27 +408,22 @@ impl Workspace {
     }
 
     pub(crate) fn bank_pane(&self) -> BankPane {
-        self.bank_pane_at(None)
+        let id = self.lens_id(DeckKind::Bank, None);
+        self.hovered_context()
+            .filter(|h| h.tile.is_none() || h.tile == id)
+            .and_then(|h| h.entity.as_ref().and_then(HoveredEntity::bank_pane))
+            .unwrap_or_else(|| self.active_bank_pane(None))
     }
 
-    pub(crate) fn bank_pane_at(&self, tile: Option<TileId>) -> BankPane {
-        let id = self.lens_id(DeckKind::Bank, tile);
-        let hovered = self
-            .hovered_context()
-            .filter(|h| h.tile.is_none() || h.tile == id);
-        match hovered.and_then(|h| h.entity) {
-            Some(HoveredEntity::BankPane(pane)) => pane,
-            Some(HoveredEntity::BankSection { .. }) => BankPane::Sections,
-            Some(HoveredEntity::BankSlot { .. }) => BankPane::Launch,
-            Some(HoveredEntity::BankMaterial { .. }) => BankPane::Material,
-            _ if self
-                .lens_at(DeckKind::Bank, tile)
-                .map_or(&self.fallback_bank, |d| &d.state.bank)
-                .material_active =>
-            {
-                BankPane::Material
-            }
-            _ => BankPane::Launch,
+    pub(crate) fn active_bank_pane(&self, tile: Option<TileId>) -> BankPane {
+        if self
+            .lens_at(DeckKind::Bank, tile)
+            .map_or(&self.fallback_bank, |d| &d.state.bank)
+            .material_active
+        {
+            BankPane::Material
+        } else {
+            BankPane::Launch
         }
     }
 
@@ -441,24 +436,19 @@ impl Workspace {
         self.bank_mut().material.panned = true;
     }
 
-    pub(crate) fn reset_bank_pan(&mut self) {
-        let bank = self.bank_mut();
-        bank.sections = Window::default();
-        bank.lanes = Window::default();
-        bank.parts = Window::default();
-        bank.material = Window::default();
-    }
-
     pub(crate) fn reset_bank_filter(&mut self) {
         self.bank_mut().material = Window::default();
     }
 
-    pub(super) fn zoom_bank(
-        &mut self,
-        tile: Option<TileId>,
-        change: ListZoomChange,
-    ) -> Option<f32> {
-        Some(self.bank_at_mut(tile)?.zoom.apply(change))
+    pub(super) fn zoom_bank(&mut self, tile: Option<TileId>, change: ZoomChange) -> Option<f32> {
+        let bank = self.bank_at_mut(tile)?;
+        if change.fits() {
+            bank.sections = Window::default();
+            bank.lanes = Window::default();
+            bank.parts = Window::default();
+            bank.material = Window::default();
+        }
+        Some(bank.zoom.apply(change))
     }
 
     pub(super) fn update_bank_viewport(&mut self, tile: Option<TileId>, capacity: BankCapacity) {
