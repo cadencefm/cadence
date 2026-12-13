@@ -114,10 +114,15 @@ impl App {
         let asset_base = assets.current().base().to_owned();
         let groove_bank = assets.current().compiled_bank();
         let groove_presets = assets.current().grooves().to_vec();
+        let disk_identity = match &destination {
+            DocumentPath::Opened(path) => io.file_identity(path).ok(),
+            DocumentPath::Suggested(_) => None,
+        };
         let doc = Document::new(
             project,
             flags,
             destination,
+            disk_identity,
             asset_base,
             Arc::clone(&groove_bank),
         )?;
@@ -1919,8 +1924,10 @@ impl App {
 
     /// Save a self-contained portable project bundle (`project.json` + copied `samples/`).
     fn save_bundle(&mut self, target_dir: &Path) -> Result<cadence_core::store::BundleReport> {
-        let bundle = self.durable_document().portable_bundle()?;
-        let report = self.io.save_portable_bundle(&bundle, target_dir)?;
+        let durable = self.durable_document();
+        let target_dir = durable.resolve_output_path(target_dir)?;
+        let bundle = durable.portable_bundle()?;
+        let report = self.io.save_portable_bundle(&bundle, &target_dir)?;
         let missing_note = if report.missing_samples.is_empty() {
             String::new()
         } else {
@@ -2823,10 +2830,10 @@ impl App {
                 self.editor.open_file_hub(hub);
                 self.feedback.show(label);
             }
-            SavePlan::Confirm(path) => {
+            SavePlan::Confirm(pending) => {
                 self.editor
                     .open_confirm_overlay(ConfirmAction::ReplaceProject(
-                        path,
+                        Arc::new(pending),
                         self.durable_document().stamp(),
                     ));
             }

@@ -394,7 +394,9 @@ fn render_write_mode(path: Option<&Path>) -> Result<WriteMode> {
         "Expected an output file: {}",
         path.display()
     );
-    Ok(WriteMode::Replace)
+    Ok(WriteMode::ReplaceMatching(
+        cadence_core::store::file_identity(path)?,
+    ))
 }
 
 fn write_render_report(

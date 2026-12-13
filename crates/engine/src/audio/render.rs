@@ -15,7 +15,7 @@ use cadence_core::runtime::{
     MIN_AUDIO_SAMPLE_RATE,
 };
 use cadence_core::score::ScoreWindow;
-use cadence_core::store::{publish_directory, WriteMode};
+use cadence_core::store::{publish_directory, publish_named_temp_file, WriteMode};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -399,16 +399,6 @@ fn ensure_riff_wav_stereo_size(frames: u64, bits_per_sample: u16) -> Result<()> 
     Ok(())
 }
 
-#[cfg(unix)]
-fn sync_parent_dir(dir: &Path) {
-    if let Ok(handle) = std::fs::File::open(dir) {
-        let _ = handle.sync_all();
-    }
-}
-
-#[cfg(not(unix))]
-fn sync_parent_dir(_dir: &Path) {}
-
 /// Hold the destination and its write authority together through finalization.
 #[derive(Clone, Copy)]
 struct WavDestination<'a> {
@@ -422,14 +412,8 @@ impl<'a> WavDestination<'a> {
     }
 
     fn publish(self, file: tempfile::NamedTempFile) -> Result<()> {
-        match self.mode {
-            WriteMode::Replace => file.persist(self.path),
-            WriteMode::CreateNew => file.persist_noclobber(self.path),
-        }
-        // Release the temporary file immediately, even if the host keeps the error.
-        .map_err(|err| err.error)
-        .with_context(|| format!("Saving WAV {}", self.path.display()))?;
-        Ok(())
+        publish_named_temp_file(file, self.path, self.mode)
+            .with_context(|| format!("Saving WAV {}", self.path.display()))
     }
 }
 
@@ -488,7 +472,6 @@ fn write_stereo_wav_atomic<T>(
         .sync_all()
         .with_context(|| format!("Syncing WAV {}", dest.display()))?;
     destination.publish(temp)?;
-    sync_parent_dir(parent);
     Ok(value)
 }
 
@@ -1263,6 +1246,32 @@ mod tests {
             std::io::ErrorKind::AlreadyExists
         );
         assert_eq!(std::fs::read(&dest).unwrap(), b"another recording");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn explicit_wav_replace_aborts_if_destination_changes_mid_render() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("export.wav");
+        std::fs::write(&dest, b"original wav").unwrap();
+        let expected = cadence_core::store::file_identity(&dest).unwrap();
+
+        let err = write_stereo_wav_atomic(
+            WavDestination::new(&dest, WriteMode::ReplaceMatching(expected)),
+            8_000,
+            16,
+            1,
+            |writer| {
+                writer.write_sample(1_i16)?;
+                writer.write_sample(-1_i16)?;
+                // Competing writer mutates destination while render is in progress.
+                std::fs::write(&dest, b"competing export")?;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("Saving WAV"));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"competing export");
         assert_eq!(dir.path().read_dir().unwrap().count(), 1);
     }
 

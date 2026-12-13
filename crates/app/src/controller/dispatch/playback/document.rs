@@ -13,7 +13,7 @@ pub(in crate::controller::dispatch) use persistence::{
     AfterSave, ProjectWrite, SavePlan, SaveRequest,
 };
 pub use persistence::{DocumentPath, DurableDocument, PersistenceStamp};
-pub(crate) use persistence::{GrooveExport, GrooveSave};
+pub(crate) use persistence::{GrooveExport, GrooveSave, PendingProjectReplace};
 pub(in crate::controller::dispatch) use persistence::{GrooveRequest, GrooveResult};
 pub(super) use preview::SuspendedTrial;
 
@@ -56,6 +56,7 @@ pub(crate) struct History {
     retired: Vec<Retirement>,
     asset_base: PathBuf,
     destination: DocumentPath,
+    disk_identity: Option<cadence_core::store::FileIdentity>,
     identity: u64,
     selection: Option<Selection>,
 }
@@ -154,6 +155,7 @@ pub struct Document {
     revision: u64,
     persistence_stamp: crate::generation::Generation,
     destination: DocumentPath,
+    disk_identity: Option<cadence_core::store::FileIdentity>,
     save_point: SavePoint,
     asset_base: PathBuf,
     /// Distinguishes documents across New and Open; undo can cross them.
@@ -484,6 +486,7 @@ impl Document {
         project: Project,
         mut flags: LiveFlags,
         destination: DocumentPath,
+        disk_identity: Option<cadence_core::store::FileIdentity>,
         asset_base: PathBuf,
         filter_grooves_bank: Arc<[cadence_core::filter_patterns::CompiledFilterPattern]>,
     ) -> Result<Self> {
@@ -494,6 +497,7 @@ impl Document {
             identities: Identities::new(&project),
             save_point: SavePoint::new(0, &project, &flags, &asset_base),
             destination,
+            disk_identity,
             project,
             flags,
             compiled,
@@ -832,6 +836,7 @@ impl Document {
         self.asset_base = entry.asset_base;
         if entry.identity != self.identity {
             self.destination = entry.destination;
+            self.disk_identity = entry.disk_identity;
         }
         self.identity = entry.identity;
         self.revision += 1;
@@ -889,6 +894,7 @@ impl Document {
         // Session recovery can refer to a different song after New, Open or
         // Save As. The launch path alone cannot authorize replacing that file.
         self.destination = DocumentPath::Suggested(self.save_path().clone());
+        self.disk_identity = None;
         previous
     }
 
@@ -899,6 +905,7 @@ impl Document {
         identity: u64,
         base: PathBuf,
         destination: DocumentPath,
+        disk_identity: Option<cadence_core::store::FileIdentity>,
     ) {
         self.install_snapshot(project, prepared, identity);
         self.asset_base = base;
@@ -907,6 +914,7 @@ impl Document {
                 SavePoint::new(identity, &self.project, &self.flags, &self.asset_base);
         }
         self.destination = destination;
+        self.disk_identity = disk_identity;
         self.identity_high_water = identity;
         self.identity = identity;
     }
@@ -918,6 +926,7 @@ impl Document {
             retired: Vec::new(),
             asset_base: self.asset_base.clone(),
             destination: self.destination.clone(),
+            disk_identity: self.disk_identity,
             identity: self.identity,
             selection,
         }

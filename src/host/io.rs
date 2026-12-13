@@ -93,10 +93,31 @@ impl FileLookup for FormatsHostIo {
         }
     }
 
+    fn is_symlink(&self, path: &Path) -> bool {
+        match &self.backend {
+            StorageBackend::Os => store::is_symlink(path),
+            StorageBackend::Virtual(inner) => inner.is_symlink(path),
+        }
+    }
+
+    fn is_case_insensitive_fs(&self, path: &Path) -> bool {
+        match &self.backend {
+            StorageBackend::Os => store::is_case_insensitive_path(path),
+            StorageBackend::Virtual(inner) => inner.is_case_insensitive_fs(path),
+        }
+    }
+
     fn file_len(&self, path: &Path) -> Result<u64> {
         match &self.backend {
             StorageBackend::Os => store::file_len(path),
             StorageBackend::Virtual(inner) => inner.file_len(path),
+        }
+    }
+
+    fn file_identity(&self, path: &Path) -> Result<store::FileIdentity> {
+        match &self.backend {
+            StorageBackend::Os => store::file_identity(path),
+            StorageBackend::Virtual(inner) => inner.file_identity(path),
         }
     }
 

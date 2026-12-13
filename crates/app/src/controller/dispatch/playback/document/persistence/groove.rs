@@ -11,7 +11,7 @@ use cadence_core::filter_patterns::{
     FILTER_ENV_PATTERN_COUNT,
 };
 use cadence_core::mixer::EffectKind;
-use cadence_core::store::WriteMode;
+use cadence_core::store::{FileIdentity, WriteMode};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -35,7 +35,7 @@ pub(crate) struct GrooveSave {
     bank: Generation,
     compiled: CompiledFilterPattern,
     destination: Destination,
-    existing: Option<Vec<FilterEnvPreset>>,
+    existing: Option<(Vec<FilterEnvPreset>, FileIdentity)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -54,7 +54,9 @@ impl GrooveSave {
     }
 
     fn slots(&self) -> &[FilterEnvPreset] {
-        self.existing.as_deref().unwrap_or_default()
+        self.existing
+            .as_ref()
+            .map_or(&[], |(grooves, _)| grooves.as_slice())
     }
 
     pub(crate) fn hint(&self) -> String {
@@ -201,7 +203,9 @@ impl DurableDocument<'_> {
         let destination = self.destination()?;
         let path = destination.path();
         let existing = if self.io.exists(&path) {
-            Some(self.io.load_filter_grooves_file(&path)?.grooves().to_vec())
+            let identity = self.io.file_identity(&path)?;
+            let grooves = self.io.load_filter_grooves_file(&path)?.grooves().to_vec();
+            Some((grooves, identity))
         } else {
             None
         };
@@ -284,13 +288,8 @@ impl DurableDocument<'_> {
             (Some(_), GrooveRequest::Submit(plan)) => {
                 return Ok(GrooveResult::Confirm(Arc::clone(plan)))
             }
-            (Some(expected), GrooveRequest::Replace(_)) => {
-                let current = self.io.load_filter_grooves_file(&path)?;
-                ensure!(
-                    current.grooves() == expected,
-                    "Groove bank changed. Review the destination again."
-                );
-                (WriteMode::Replace, expected.clone())
+            (Some((expected, identity)), GrooveRequest::Replace(_)) => {
+                (WriteMode::ReplaceMatching(*identity), expected.clone())
             }
             (None, GrooveRequest::Submit(_)) => (WriteMode::CreateNew, Vec::new()),
             (None, GrooveRequest::Replace(_)) => {

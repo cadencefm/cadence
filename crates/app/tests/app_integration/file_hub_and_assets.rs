@@ -1613,6 +1613,9 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         fn file_len(&self, path: &Path) -> anyhow::Result<u64> {
             self.0.file_len(path)
         }
+        fn file_identity(&self, path: &Path) -> anyhow::Result<cadence_core::store::FileIdentity> {
+            self.0.file_identity(path)
+        }
         fn canonicalize(&self, path: &Path) -> anyhow::Result<PathBuf> {
             self.0.canonicalize(path)
         }
@@ -2005,4 +2008,601 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     };
     assert_eq!(wf_text, sample_folder.display().to_string());
     app.press_keys(["Esc"]).unwrap();
+}
+
+type WriteRaceHook = Box<dyn FnOnce(&Path) + Send>;
+
+struct RaceHostIo {
+    inner: Arc<dyn HostIo>,
+    config_root: PathBuf,
+    bundled: Option<PathBuf>,
+    on_write: std::sync::Mutex<Option<WriteRaceHook>>,
+}
+
+impl RaceHostIo {
+    fn new(inner: Arc<dyn HostIo>, config_root: PathBuf, bundled: Option<PathBuf>) -> Self {
+        Self {
+            inner,
+            config_root,
+            bundled,
+            on_write: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn arm_once(&self, hook: impl FnOnce(&Path) + Send + 'static) {
+        *self.on_write.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    fn fire(&self, path: &Path) {
+        if let Some(hook) = self.on_write.lock().unwrap().take() {
+            hook(path);
+        }
+    }
+}
+
+impl cadence_app::FileLookup for RaceHostIo {
+    fn current_dir(&self) -> anyhow::Result<PathBuf> {
+        self.inner.current_dir()
+    }
+    fn bundled_root(&self) -> Option<PathBuf> {
+        self.bundled.clone().or_else(|| self.inner.bundled_root())
+    }
+    fn home_dir(&self) -> Option<PathBuf> {
+        self.inner.home_dir()
+    }
+    fn exists(&self, path: &Path) -> bool {
+        self.inner.exists(path)
+    }
+    fn is_dir(&self, path: &Path) -> bool {
+        self.inner.is_dir(path)
+    }
+    fn is_file(&self, path: &Path) -> bool {
+        self.inner.is_file(path)
+    }
+    fn is_symlink(&self, path: &Path) -> bool {
+        self.inner.is_symlink(path)
+    }
+    fn is_case_insensitive_fs(&self, path: &Path) -> bool {
+        self.inner.is_case_insensitive_fs(path)
+    }
+    fn file_len(&self, path: &Path) -> anyhow::Result<u64> {
+        self.inner.file_len(path)
+    }
+    fn file_identity(&self, path: &Path) -> anyhow::Result<cadence_core::store::FileIdentity> {
+        self.inner.file_identity(path)
+    }
+    fn canonicalize(&self, path: &Path) -> anyhow::Result<PathBuf> {
+        self.inner.canonicalize(path)
+    }
+    fn read_dir(&self, path: &Path) -> anyhow::Result<Vec<cadence_app::DirEntryInfo>> {
+        self.inner.read_dir(path)
+    }
+    fn read_bounded(&self, path: &Path, max_bytes: u64) -> anyhow::Result<Vec<u8>> {
+        self.inner.read_bounded(path, max_bytes)
+    }
+    fn load_take(&self, path: &Path, recover: bool) -> anyhow::Result<cadence_core::take::Take> {
+        self.inner.load_take(path, recover)
+    }
+    fn peek_file_summary(&self, path: &Path) -> Option<cadence_app::FileMetadataSummary> {
+        self.inner.peek_file_summary(path)
+    }
+}
+
+impl HostIo for RaceHostIo {
+    fn write_atomic(
+        &self,
+        path: &Path,
+        max_bytes: u64,
+        payload: &[u8],
+        mode: cadence_core::store::WriteMode,
+    ) -> anyhow::Result<()> {
+        self.fire(path);
+        self.inner.write_atomic(path, max_bytes, payload, mode)
+    }
+    fn create_dir_all(&self, path: &Path) -> anyhow::Result<()> {
+        self.inner.create_dir_all(path)
+    }
+    fn discard_take_journal(&self, path: &Path) -> anyhow::Result<()> {
+        self.inner.discard_take_journal(path)
+    }
+    fn config_path(&self) -> PathBuf {
+        self.config_root.join("config.json")
+    }
+    fn save_user_config(
+        &self,
+        config: &cadence_core::config::UserConfig,
+    ) -> anyhow::Result<PathBuf> {
+        self.inner.save_user_config(config)
+    }
+    fn load_document(
+        &self,
+        path: &Path,
+    ) -> anyhow::Result<(Project, cadence_core::mixer::LiveFlags)> {
+        self.inner.load_document(path)
+    }
+    fn save_document(
+        &self,
+        path: &Path,
+        project: &Project,
+        flags: &cadence_core::mixer::LiveFlags,
+        mode: cadence_core::store::WriteMode,
+    ) -> anyhow::Result<()> {
+        self.fire(path);
+        self.inner.save_document(path, project, flags, mode)
+    }
+    fn load_preset(&self, path: &Path) -> anyhow::Result<cadence_core::presets::RackPreset> {
+        self.inner.load_preset(path)
+    }
+    fn save_preset(
+        &self,
+        path: &Path,
+        preset: &cadence_core::presets::RackPreset,
+        mode: cadence_core::store::WriteMode,
+    ) -> anyhow::Result<()> {
+        self.fire(path);
+        self.inner.save_preset(path, preset, mode)
+    }
+    fn discover_presets(
+        &self,
+        extra_dirs: &[PathBuf],
+        project_path: Option<&Path>,
+        config: &cadence_core::config::UserConfig,
+    ) -> cadence_core::presets::PresetCatalog {
+        self.inner
+            .discover_presets(extra_dirs, project_path, config)
+    }
+    fn discover_samples(
+        &self,
+        extra_dirs: &[PathBuf],
+        project_path: Option<&Path>,
+        config: &cadence_core::config::UserConfig,
+    ) -> cadence_core::sampler::SampleLibrary {
+        self.inner
+            .discover_samples(extra_dirs, project_path, config)
+    }
+    fn load_filter_grooves(
+        &self,
+        bank_ref: Option<&cadence_core::filter_patterns::GrooveBankRef>,
+        asset_base: &Path,
+        roots: &[PathBuf],
+    ) -> cadence_core::filter_patterns::FilterGrooveCatalog {
+        self.inner.load_filter_grooves(bank_ref, asset_base, roots)
+    }
+    fn load_filter_grooves_file(
+        &self,
+        path: &Path,
+    ) -> anyhow::Result<cadence_core::filter_patterns::FilterGrooveCatalog> {
+        self.inner.load_filter_grooves_file(path)
+    }
+    fn save_filter_grooves_file(
+        &self,
+        path: &Path,
+        grooves: &[cadence_core::filter_patterns::FilterEnvPreset],
+        mode: cadence_core::store::WriteMode,
+    ) -> anyhow::Result<cadence_core::filter_patterns::FilterGrooveCatalog> {
+        self.fire(path);
+        self.inner.save_filter_grooves_file(path, grooves, mode)
+    }
+    fn load_midi_profile(
+        &self,
+        path: &Path,
+    ) -> anyhow::Result<cadence_core::midi_map::MidiProfile> {
+        self.inner.load_midi_profile(path)
+    }
+    fn save_midi_profile(
+        &self,
+        path: &Path,
+        profile: &cadence_core::midi_map::MidiProfile,
+        mode: cadence_core::store::WriteMode,
+    ) -> anyhow::Result<()> {
+        self.fire(path);
+        self.inner.save_midi_profile(path, profile, mode)
+    }
+    fn save_portable_bundle(
+        &self,
+        bundle: &cadence_core::assets::PortableBundle,
+        target_dir: &Path,
+    ) -> anyhow::Result<cadence_core::store::BundleReport> {
+        self.inner.save_portable_bundle(bundle, target_dir)
+    }
+    fn create_take_sink(
+        &self,
+        takes_dir: &Path,
+    ) -> anyhow::Result<(PathBuf, Box<dyn cadence_core::take::TakeJournalSink>)> {
+        self.inner.create_take_sink(takes_dir)
+    }
+    fn save_take(
+        &self,
+        path: &Path,
+        take: &cadence_core::take::Take,
+        mode: cadence_core::store::WriteMode,
+    ) -> anyhow::Result<()> {
+        self.fire(path);
+        self.inner.save_take(path, take, mode)
+    }
+    fn prune_take_journals(&self, latest: &Path, max_keep: usize) -> anyhow::Result<usize> {
+        self.inner.prune_take_journals(latest, max_keep)
+    }
+    fn load_sample_file(
+        &self,
+        path: &Path,
+        label: Option<String>,
+    ) -> anyhow::Result<Arc<cadence_core::sampler::SampleData>> {
+        self.inner.load_sample_file(path, label)
+    }
+}
+
+#[test]
+fn toctou_replacement_guards_projects_presets_profiles_grooves_and_riff_writeback() {
+    use cadence_core::config::UserConfig;
+    use cadence_core::filter_patterns::FilterEnvPreset;
+    use cadence_core::midi_map::MidiProfile;
+    use cadence_core::mixer::LiveFlags;
+    use cadence_core::mixer::{EffectKindTag, RackRef};
+    use cadence_core::presets::RackPreset;
+    use cadence_core::rack::RackPatch;
+    use cadence_core::sampler::{encode_wav_with_metadata_bytes, SampleMetadata};
+    use cadence_core::store::WriteMode;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let bundled = root.join("bundled");
+    std::fs::create_dir_all(bundled.join("presets")).unwrap();
+    let disk_io = common::test_os_host_io();
+    let race_io = Arc::new(RaceHostIo::new(
+        disk_io,
+        root.clone(),
+        Some(bundled.clone()),
+    ));
+
+    let song_path = root.join("song.json");
+    let other_song = root.join("other.json");
+    let preset_path = root.join("presets/lead.preset.json");
+    let profile_path = root.join("profiles/pad.midi.json");
+    let groove_path = root.join("presets/filter_grooves.json");
+    let sample_path = root.join("samples/hit.wav");
+    let bundled_sample = bundled.join("presets/factory_hit.wav");
+
+    let mut project = Project::demo();
+    project
+        .master
+        .chain
+        .push(cadence_core::mixer::EffectDevice::filter(
+            project.max_id() + 1,
+        ));
+    let wav_bytes =
+        encode_wav_with_metadata_bytes(&[0.25_f32; 64], None, 24_000, &SampleMetadata::default())
+            .unwrap();
+    std::fs::create_dir_all(sample_path.parent().unwrap()).unwrap();
+    std::fs::write(&sample_path, &wav_bytes).unwrap();
+    std::fs::write(&bundled_sample, &wav_bytes).unwrap();
+    cadence_formats::project::save_document(&song_path, &project, &LiveFlags::default()).unwrap();
+    std::fs::write(&other_song, b"initial other song").unwrap();
+    cadence_formats::presets::save_preset(
+        &preset_path,
+        &RackPreset::new("Original", None, RackPatch::default_synth()),
+    )
+    .unwrap();
+    cadence_formats::midi_profile::save_midi_profile(&profile_path, &MidiProfile::generic())
+        .unwrap();
+    cadence_formats::filter_grooves::save_filter_grooves_file(
+        &groove_path,
+        &[FilterEnvPreset::neutral(0)],
+        WriteMode::CreateNew,
+    )
+    .unwrap();
+
+    let mut app = App::start_session(
+        cadence_app::SessionSource::Open(song_path.clone()),
+        race_io.clone(),
+        &UserConfig::default(),
+        Vec::new(),
+        cadence_app::SampleRoots::Only(vec![root.join("samples"), bundled.join("presets")]),
+    )
+    .unwrap();
+
+    // 1a. Quick Save (SaveRequest::Current) aborts if another writer modified song.json before publish.
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 133.0 })
+        .unwrap();
+    let song_target = song_path.clone();
+    race_io.arm_once(move |_| {
+        std::fs::write(&song_target, b"competing current save").unwrap();
+    });
+    assert!(app.press_key("Ctrl+s").is_err());
+    assert_eq!(
+        std::fs::read(&song_path).unwrap(),
+        b"competing current save"
+    );
+
+    // 1b. File Hub Save confirm-replace aborts if another writer mutates destination right before publish.
+    app.studio(StudioCommand::FileHub(cadence_app::FileHubTarget::Tab(
+        FileHubTab::Save,
+    )))
+    .unwrap();
+    app.press_keys(["Down", "e", "Ctrl+u"]).unwrap();
+    for ch in other_song.to_string_lossy().chars() {
+        app.key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+            .unwrap();
+    }
+    app.press_keys(["Enter", "Enter"]).unwrap();
+    assert!(app.bindings().confirming());
+    let other_target = other_song.clone();
+    race_io.arm_once(move |_| {
+        std::fs::write(&other_target, b"competing hub save").unwrap();
+    });
+    assert!(app.press_key("y").is_err());
+    assert_eq!(std::fs::read(&other_song).unwrap(), b"competing hub save");
+    app.press_key("Esc").unwrap();
+
+    // 2. Preset & MIDI profile confirm-replace abort when destination changes right before publish.
+    app.studio(StudioCommand::FileHub(cadence_app::FileHubTarget::Tab(
+        FileHubTab::Save,
+    )))
+    .unwrap();
+    app.press_keys(["Down", "Down", "Down", "e", "Ctrl+u"])
+        .unwrap();
+    for ch in preset_path.to_string_lossy().chars() {
+        app.key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+            .unwrap();
+    }
+    app.press_keys(["Enter", "Enter"]).unwrap();
+    assert!(app.bindings().confirming());
+    let preset_target = preset_path.clone();
+    race_io.arm_once(move |_| {
+        std::fs::write(&preset_target, b"competing preset").unwrap();
+    });
+    assert!(app.press_key("y").is_err());
+    assert_eq!(std::fs::read(&preset_path).unwrap(), b"competing preset");
+    app.press_key("Esc").unwrap();
+
+    app.studio(StudioCommand::FileHub(cadence_app::FileHubTarget::Tab(
+        FileHubTab::Save,
+    )))
+    .unwrap();
+    app.press_keys(["Down", "Down", "Down", "Down", "e", "Ctrl+u"])
+        .unwrap();
+    for ch in profile_path.to_string_lossy().chars() {
+        app.key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+            .unwrap();
+    }
+    app.press_keys(["Enter", "Enter"]).unwrap();
+    assert!(app.bindings().confirming());
+    let profile_target = profile_path.clone();
+    race_io.arm_once(move |_| {
+        std::fs::write(&profile_target, b"competing profile").unwrap();
+    });
+    assert!(app.press_key("y").is_err());
+    assert_eq!(std::fs::read(&profile_path).unwrap(), b"competing profile");
+    app.press_key("Esc").unwrap();
+
+    // 3. Groove bank confirm-replace aborts if destination mutates right before publish.
+    let filter_id = app.document().project().master.chain.last().unwrap().id;
+    app.studio(StudioCommand::OpenEffect(filter_id)).unwrap();
+    app.studio(StudioCommand::SaveFilterGroove).unwrap();
+    app.press_key("Ctrl+u").unwrap();
+    for ch in "12 Racing".chars() {
+        app.key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+            .unwrap();
+    }
+    app.press_key("Enter").unwrap();
+    assert!(app.bindings().confirming());
+    let groove_target = groove_path.clone();
+    race_io.arm_once(move |_| {
+        std::fs::write(&groove_target, b"competing groove bank").unwrap();
+    });
+    assert!(app.press_key("y").is_err());
+    assert_eq!(
+        std::fs::read(&groove_path).unwrap(),
+        b"competing groove bank"
+    );
+    app.press_key("Esc").unwrap();
+    app.press_key("Esc").unwrap();
+
+    // 4. RIFF metadata writeback guards concurrent write, shortened WAVs, bundled roots, and symlinks.
+    app.author(cadence_app::RackOp::CreateRack {
+        name: "Smp".into(),
+        role: cadence_core::mixer::RackRole::Voice,
+        sound: Some(cadence_app::workflow::SoundChoice::Template(
+            cadence_core::rack::RackTemplate::Sampler,
+        )),
+    })
+    .unwrap();
+    let smp_rack = app
+        .editor()
+        .workspace()
+        .selection()
+        .voice_rack(app.document().project())
+        .unwrap();
+    app.author(cadence_app::RackOp::ZoneSetSample {
+        rack: Some(smp_rack),
+        path: "./samples/hit.wav".into(),
+    })
+    .unwrap();
+    let (zone, module) = app
+        .document()
+        .project()
+        .voice_rack(smp_rack)
+        .unwrap()
+        .voice_patch()
+        .unwrap()
+        .sampler_modules()
+        .next()
+        .map(|(z, _, m, _)| (z, m))
+        .unwrap();
+
+    // 4a. Concurrent mutation between read/decode and write_atomic aborts and preserves competing bytes.
+    let wav_target = sample_path.clone();
+    race_io.arm_once(move |_| {
+        std::fs::write(&wav_target, b"competing wav").unwrap();
+    });
+    assert!(app
+        .session(cadence_app::SessionOp::WriteSampleRiffMetadata {
+            rack: smp_rack,
+            zone,
+            module,
+        })
+        .is_err());
+    assert_eq!(std::fs::read(&sample_path).unwrap(), b"competing wav");
+
+    // 4b. Externally shortened WAV refuses stale cached frame/meta splice.
+    let shorter_wav =
+        encode_wav_with_metadata_bytes(&[0.5_f32; 16], None, 24_000, &SampleMetadata::default())
+            .unwrap();
+    std::fs::write(&sample_path, &shorter_wav).unwrap();
+    assert!(app
+        .session(cadence_app::SessionOp::WriteSampleRiffMetadata {
+            rack: smp_rack,
+            zone,
+            module,
+        })
+        .is_err());
+    assert_eq!(std::fs::read(&sample_path).unwrap(), shorter_wav);
+
+    // 4c. Sample inside bundled presets directory is refused by resolve_output_path.
+    app.author(cadence_app::RackOp::ZoneSetSample {
+        rack: Some(smp_rack),
+        path: "./bundled/presets/factory_hit.wav".into(),
+    })
+    .unwrap();
+    assert!(app
+        .session(cadence_app::SessionOp::WriteSampleRiffMetadata {
+            rack: smp_rack,
+            zone,
+            module,
+        })
+        .is_err());
+
+    // 4d. SaveBundle rejects bundled_presets_dir and symlinked parent directories.
+    assert!(app
+        .session(cadence_app::SessionOp::SaveBundle {
+            dir: bundled.join("presets/exported"),
+        })
+        .is_err());
+    #[cfg(unix)]
+    {
+        let linked_parent = root.join("linked_out");
+        let real_other = root.join("real_other");
+        std::fs::create_dir(&real_other).unwrap();
+        std::os::unix::fs::symlink(&real_other, &linked_parent).unwrap();
+        assert!(app
+            .session(cadence_app::SessionOp::SaveBundle {
+                dir: linked_parent.join("bundle"),
+            })
+            .is_err());
+        assert_eq!(std::fs::read_dir(&real_other).unwrap().count(), 0);
+
+        let linked_wav = root.join("samples/linked_hit.wav");
+        std::fs::write(&sample_path, &wav_bytes).unwrap();
+        std::os::unix::fs::symlink(&sample_path, &linked_wav).unwrap();
+        app.author(cadence_app::RackOp::ZoneSetSample {
+            rack: Some(smp_rack),
+            path: "./samples/linked_hit.wav".into(),
+        })
+        .unwrap();
+        assert!(app
+            .session(cadence_app::SessionOp::WriteSampleRiffMetadata {
+                rack: smp_rack,
+                zone,
+                module,
+            })
+            .is_err());
+        assert!(linked_wav.is_symlink());
+    }
+    let _ = EffectKindTag::Filter;
+    let _ = RackRef::Master;
+}
+
+#[test]
+fn case_insensitive_aliases_protect_config_open_project_and_bundled_presets() {
+    use cadence_core::config::UserConfig;
+    use cadence_core::mixer::LiveFlags;
+
+    // 1. Virtual case-insensitive filesystem mode (exercises logic identically on Linux & macOS).
+    let io = Arc::new(MemoryHostIo::new("/Studio"));
+    io.set_case_insensitive(true);
+    io.set_bundled_root("/Studio/Bundled");
+    io.insert_document("/Studio/song.json", Project::demo(), LiveFlags::default());
+
+    let mut app = App::start_session(
+        cadence_app::SessionSource::Open("/Studio/song.json".into()),
+        io.clone(),
+        &UserConfig::default(),
+        Vec::new(),
+        cadence_app::SampleRoots::Only(Vec::new()),
+    )
+    .unwrap();
+
+    // Non-existent CONFIG.JSON collides with config.json on case-insensitive storage.
+    assert!(app
+        .durable_document()
+        .resolve_output_path(Path::new("/Studio/CONFIG.JSON"))
+        .is_err());
+    // Open project SONG.JSON is refused as non-project output.
+    assert!(app
+        .durable_document()
+        .resolve_output_path(Path::new("/Studio/SONG.JSON"))
+        .is_err());
+    // Bundled presets subtree with mixed case (even pending subdirectories) is refused.
+    assert!(app
+        .durable_document()
+        .resolve_output_path(Path::new("/Studio/BUNDLED/PRESETS/NewPack/lead.json"))
+        .is_err());
+    assert!(app
+        .session(cadence_app::SessionOp::SaveBundle {
+            dir: PathBuf::from("/Studio/bundled/PRESETS/exported"),
+        })
+        .is_err());
+    // File Hub Save with SONG.JSON recognizes it as the open project rather than prompting Replace.
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 121.0 })
+        .unwrap();
+    app.studio(StudioCommand::FileHub(cadence_app::FileHubTarget::Tab(
+        FileHubTab::Save,
+    )))
+    .unwrap();
+    app.press_keys(["Down", "e", "Ctrl+u"]).unwrap();
+    for ch in "/Studio/SONG.JSON".chars() {
+        app.key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+            .unwrap();
+    }
+    app.press_keys(["Enter", "Enter"]).unwrap();
+    assert!(
+        !app.bindings().confirming(),
+        "Saving to SONG.JSON on case-insensitive FS must recognize the open project"
+    );
+    assert!(!app.document().dirty());
+
+    // 2. Real OS tempdir check (verifies live APFS / NTFS behavior when host volume is case-insensitive).
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    if cadence_core::store::is_case_insensitive_path(&root) {
+        let bundled = root.join("bundled");
+        let song = root.join("song.json");
+        cadence_formats::project::save_document(&song, &Project::demo(), &LiveFlags::default())
+            .unwrap();
+        let disk_io = Arc::new(RaceHostIo::new(
+            common::test_os_host_io(),
+            root.clone(),
+            Some(bundled.clone()),
+        ));
+        let disk_app = App::start_session(
+            cadence_app::SessionSource::Open(song),
+            disk_io,
+            &UserConfig::default(),
+            Vec::new(),
+            cadence_app::SampleRoots::Only(Vec::new()),
+        )
+        .unwrap();
+        assert!(disk_app
+            .durable_document()
+            .resolve_output_path(&root.join("CONFIG.JSON"))
+            .is_err());
+        assert!(disk_app
+            .durable_document()
+            .resolve_output_path(&root.join("SONG.JSON"))
+            .is_err());
+        assert!(disk_app
+            .durable_document()
+            .resolve_output_path(&bundled.join("PRESETS/Pending/evil.json"))
+            .is_err());
+    }
 }

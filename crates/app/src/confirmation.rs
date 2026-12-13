@@ -3,7 +3,7 @@
 use crate::commands::ConfirmVerb;
 use crate::controller::dispatch::playback::assets::publication::PendingAsset;
 use crate::controller::hardware::MappingReview;
-use crate::document::GrooveExport;
+use crate::document::{GrooveExport, PendingProjectReplace};
 use crate::{Document, Id, MaterialEdit, RackOp, ScoreEdit, SessionOp, SongOp, TakeSession};
 use anyhow::{Context, Result};
 use std::path::PathBuf;
@@ -31,7 +31,7 @@ impl<T> ApprovedReplacement<T> {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ConfirmAction {
     Quit,
-    ReplaceProject(PathBuf, crate::PersistenceStamp),
+    ReplaceProject(Arc<PendingProjectReplace>, crate::PersistenceStamp),
     ReplaceGrooveBank(Arc<GrooveExport>),
     ReplaceAsset(Arc<PendingAsset>),
     New(Option<String>),
@@ -218,7 +218,7 @@ pub(crate) enum Decision {
     Session(SessionOp),
     Author(SongOp),
     Quit,
-    ReplaceProject(ApprovedReplacement<PathBuf>),
+    ReplaceProject(ApprovedReplacement<PendingProjectReplace>),
     ReplaceGrooves(ApprovedGrooveExport),
     ReplaceAsset(ApprovedReplacement<PendingAsset>),
     Take(
@@ -285,12 +285,12 @@ impl ConfirmAction {
             Self::RecoverRecording(ticket) => {
                 Decision::DiscardRecording(ApprovedReplacement(Arc::new(ticket)))
             }
-            Self::ReplaceProject(path, expected) => {
+            Self::ReplaceProject(pending, expected) => {
                 anyhow::ensure!(
                     durable.stamp() == expected,
                     "Project changed. Review the save destination again."
                 );
-                Decision::ReplaceProject(ApprovedReplacement(Arc::new(path)))
+                Decision::ReplaceProject(ApprovedReplacement(pending))
             }
             Self::Quit => Decision::Quit,
             Self::New(title) => Decision::Session(SessionOp::New { title }),
@@ -340,9 +340,9 @@ impl ConfirmAction {
             ConfirmAction::Quit => project("quitting", ("QUIT CADENCE", "Quit Cadence now?".into())),
             ConfirmAction::ReplaceGrooveBank(plan) => ("REPLACE GROOVE BANK FILE", plan.prompt()),
             ConfirmAction::ReplaceAsset(plan) => plan.prompt(),
-            ConfirmAction::ReplaceProject(path, _) => (
+            ConfirmAction::ReplaceProject(pending, _) => (
                 "REPLACE PROJECT FILE",
-                format!("Replace the existing file?\n{}", path.display()),
+                format!("Replace the existing file?\n{}", pending.path.display()),
             ),
             ConfirmAction::New(_) => project(
                 "starting a new project", ("NEW PROJECT", "Start a fresh blank project?".into()),

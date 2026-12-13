@@ -16,7 +16,7 @@ use cadence_core::mixer::LiveFlags;
 use cadence_core::presets::{PresetCatalog, RackPreset};
 use cadence_core::sampler::{SampleData, SampleLibrary};
 use cadence_core::store::BundleReport;
-use cadence_core::store::WriteMode;
+use cadence_core::store::{FileIdentity, WriteMode};
 use cadence_core::take::{MemoryJournalSink, Take, TakeJournalSink};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -92,7 +92,14 @@ pub trait FileLookup: Send + Sync {
     fn exists(&self, path: &Path) -> bool;
     fn is_dir(&self, path: &Path) -> bool;
     fn is_file(&self, path: &Path) -> bool;
+    fn is_symlink(&self, _path: &Path) -> bool {
+        false
+    }
+    fn is_case_insensitive_fs(&self, _path: &Path) -> bool {
+        false
+    }
     fn file_len(&self, path: &Path) -> Result<u64>;
+    fn file_identity(&self, path: &Path) -> Result<FileIdentity>;
     fn canonicalize(&self, path: &Path) -> Result<PathBuf>;
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntryInfo>>;
     fn read_bounded(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>>;
@@ -224,6 +231,31 @@ impl dyn HostIo + '_ {
         Ok(())
     }
 
+    pub(crate) fn paths_equivalent(&self, a: &Path, b: &Path) -> bool {
+        let ra = self.resolve_for_compare(a);
+        let rb = self.resolve_for_compare(b);
+        let ci = self.is_case_insensitive_fs(&ra) || self.is_case_insensitive_fs(&rb);
+        path_components_equal(&ra, &rb, ci)
+    }
+
+    pub(crate) fn path_within(&self, child: &Path, ancestor: &Path) -> bool {
+        let rc = self.resolve_for_compare(child);
+        let ra = self.resolve_for_compare(ancestor);
+        let ci = self.is_case_insensitive_fs(&rc) || self.is_case_insensitive_fs(&ra);
+        path_components_starts_with(&rc, &ra, ci)
+    }
+
+    fn resolve_for_compare(&self, path: &Path) -> PathBuf {
+        let abs = if path.is_absolute() {
+            path.to_owned()
+        } else {
+            self.current_dir()
+                .map(|cwd| cwd.join(path))
+                .unwrap_or_else(|_| path.to_owned())
+        };
+        canonical_or_pending(self, &abs)
+    }
+
     /// Canonical output for a single file or directory. Retain the requested leaf
     /// and reject paths which would overwrite resources owned by the session.
     pub(crate) fn resolve_output_path(
@@ -232,37 +264,52 @@ impl dyn HostIo + '_ {
         project: Option<&Path>,
     ) -> Result<PathBuf> {
         let name = requested.file_name().context("Choose an output filename")?;
-        let parent = crate::absolute_parent_with_io(self, requested)?;
+        let raw_parent = requested
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let abs_parent = if raw_parent.is_absolute() {
+            raw_parent.to_path_buf()
+        } else {
+            self.current_dir()?.join(raw_parent)
+        };
+        ensure!(
+            !self.is_symlink(&abs_parent),
+            "Choose an output without redirection: {}",
+            requested.display()
+        );
         // A pending parent can contain ".." that exposes a second existing alias.
-        let target = canonical_or_pending(self, &parent).join(name);
-        if self.exists(&target) {
+        let parent = canonical_or_pending(self, &abs_parent);
+        let raw_target = parent.join(name);
+        ensure!(
+            !self.is_symlink(&raw_target),
+            "Choose an output without redirection: {}",
+            raw_target.display()
+        );
+        let target = if self.exists(&raw_target) {
+            let canon = self.canonicalize(&raw_target)?;
             ensure!(
-                self.canonicalize(&target)? == target,
+                self.paths_equivalent(&canon, &raw_target),
                 "Choose an output without redirection: {}",
-                target.display()
+                raw_target.display()
             );
-        }
-        let resolved = |path: &Path| -> Result<PathBuf> {
-            let path = if path.is_absolute() {
-                path.to_owned()
-            } else {
-                self.current_dir()?.join(path)
-            };
-            Ok(canonical_or_pending(self, &path))
+            canon
+        } else {
+            raw_target
         };
         if let Some(root) = self.bundled_presets_dir() {
             ensure!(
-                !target.starts_with(resolved(&root)?),
+                !self.path_within(&target, &root),
                 "Bundled presets are read-only. Choose a different output directory."
             );
         }
         ensure!(
-            target != resolved(&self.config_path())?,
+            !self.paths_equivalent(&target, &self.config_path()),
             "Cannot replace the settings file with an output"
         );
         if let Some(project) = project {
             ensure!(
-                target != resolved(project)?,
+                !self.paths_equivalent(&target, project),
                 "Cannot replace the open project with an output"
             );
         }
@@ -284,6 +331,7 @@ struct MemoryFs {
     cwd: PathBuf,
     bundled_root: Option<PathBuf>,
     home_dir: Option<PathBuf>,
+    case_insensitive: bool,
     dirs: BTreeSet<PathBuf>,
     files: BTreeMap<PathBuf, Vec<u8>>,
     documents: BTreeMap<PathBuf, (Project, LiveFlags)>,
@@ -291,6 +339,8 @@ struct MemoryFs {
     midi_profiles: BTreeMap<PathBuf, MidiProfile>,
     filter_grooves_by_path: BTreeMap<PathBuf, FilterGrooveCatalog>,
     takes: BTreeMap<PathBuf, Take>,
+    identities: BTreeMap<PathBuf, FileIdentity>,
+    next_inode: u64,
     journals: BTreeSet<PathBuf>,
     samples: HashMap<PathBuf, Arc<SampleData>>,
     saved_config: Option<UserConfig>,
@@ -302,6 +352,46 @@ struct MemoryFs {
 }
 
 impl MemoryFs {
+    fn resolve_key(&self, raw: &Path) -> PathBuf {
+        let norm = normalize_path(&self.cwd, raw);
+        if !self.case_insensitive {
+            return norm;
+        }
+        if let Some(existing) = self
+            .paths()
+            .chain(self.dirs.iter())
+            .find(|p| path_components_equal(p, &norm, true))
+        {
+            return existing.clone();
+        }
+        // Rewrite any existing ancestor prefix to its stored canonical casing.
+        for ancestor in norm.ancestors().skip(1) {
+            if let Some(existing) = self
+                .dirs
+                .iter()
+                .find(|d| path_components_equal(d, ancestor, true))
+            {
+                if let Ok(tail) = norm.strip_prefix(ancestor) {
+                    return normalize_path(existing, tail);
+                }
+            }
+        }
+        norm
+    }
+
+    fn stamp_identity(&mut self, key: &Path, len: u64, content_hash: u64) -> FileIdentity {
+        self.next_inode = self.next_inode.wrapping_add(1).max(1);
+        let id = FileIdentity {
+            device: 1,
+            inode: self.next_inode,
+            len,
+            modified_nanos: u128::from(self.next_inode),
+            content_hash,
+        };
+        self.identities.insert(key.to_path_buf(), id);
+        id
+    }
+
     fn has_file(&self, norm: &Path) -> bool {
         self.files.contains_key(norm)
             || self.documents.contains_key(norm)
@@ -326,13 +416,16 @@ impl MemoryFs {
     }
 
     fn empty_destination(&self, dir: &Path) -> bool {
-        !dir.ancestors().any(|path| self.has_file(path))
-            && (!self.dirs.contains(dir)
-                || (!self
-                    .dirs
-                    .iter()
-                    .any(|path| path != dir && path.starts_with(dir))
-                    && !self.paths().any(|path| path.starts_with(dir))))
+        let ci = self.case_insensitive;
+        !dir.ancestors()
+            .any(|path| self.paths().any(|p| path_components_equal(p, path, ci)))
+            && (!self.dirs.iter().any(|d| path_components_equal(d, dir, ci))
+                || (!self.dirs.iter().any(|path| {
+                    !path_components_equal(path, dir, ci)
+                        && path_components_starts_with(path, dir, ci)
+                }) && !self
+                    .paths()
+                    .any(|path| path_components_starts_with(path, dir, ci))))
     }
 
     fn remove_all_at(&mut self, norm: &Path) {
@@ -342,6 +435,7 @@ impl MemoryFs {
         self.midi_profiles.remove(norm);
         self.filter_grooves_by_path.remove(norm);
         self.takes.remove(norm);
+        self.identities.remove(norm);
         self.journals.remove(norm);
         self.samples.remove(norm);
     }
@@ -352,11 +446,25 @@ impl MemoryFs {
             "{} is a directory",
             norm.display()
         );
-        ensure!(
-            mode == WriteMode::Replace || !self.has_file(norm),
-            "{} already exists",
-            norm.display()
-        );
+        match mode {
+            WriteMode::CreateNew => {
+                ensure!(!self.has_file(norm), "{} already exists", norm.display())
+            }
+            WriteMode::Replace => {}
+            WriteMode::ReplaceMatching(expected) => {
+                let actual = self.identities.get(norm).copied().with_context(|| {
+                    format!(
+                        "Destination disappeared before replacement: {}",
+                        norm.display()
+                    )
+                })?;
+                ensure!(
+                    actual == expected,
+                    "Destination {} changed since review; preserving competing file",
+                    norm.display()
+                );
+            }
+        }
         ensure!(
             !norm.ancestors().skip(1).any(|parent| self.has_file(parent)),
             "Invalid parent for {}",
@@ -434,7 +542,7 @@ impl MemoryHostIo {
             "Bundled filter grooves exceed {MAX_FILTER_GROOVES_BYTES} bytes"
         );
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let dir = normalize_path(&fs.cwd, target);
+        let dir = fs.resolve_key(target);
         ensure!(
             fs.empty_destination(&dir),
             "Choose a new or empty folder for the bundle: {}",
@@ -443,40 +551,56 @@ impl MemoryHostIo {
         let report = bundle.report(&dir);
         let mut copies = Vec::with_capacity(bundle.files().len());
         for (source, name) in bundle.files() {
+            let source_key = fs.resolve_key(source);
             let bytes = fs
                 .files
-                .get(source)
+                .get(&source_key)
                 .with_context(|| format!("Reading bundle source {}", source.display()))?;
             PortableBundle::validate_sample_size(bytes.len() as u64)
                 .with_context(|| format!("Bundling sample {}", source.display()))?;
             copies.push((report.samples_dir.join(name), bytes.clone()));
         }
         insert_ancestors(&mut fs.dirs, &report.samples_dir);
-        fs.files.extend(copies);
+        for (dest, bytes) in copies {
+            let len = bytes.len() as u64;
+            let hash = hash_bytes(&bytes);
+            fs.files.insert(dest.clone(), bytes);
+            fs.stamp_identity(&dest, len, hash);
+        }
         if !bundle.grooves().is_empty() {
             let presets_dir = PortableBundle::presets_dir(&dir);
             let grooves_path = PortableBundle::grooves_path(&dir);
             insert_ancestors(&mut fs.dirs, &presets_dir);
             match groove_bytes {
                 Some(bytes) => {
-                    fs.files.insert(grooves_path, bytes);
+                    let len = bytes.len() as u64;
+                    let hash = hash_bytes(&bytes);
+                    fs.files.insert(grooves_path.clone(), bytes);
+                    fs.stamp_identity(&grooves_path, len, hash);
                 }
                 None => {
                     let catalog = FilterGrooveCatalog::from_grooves(bundle.grooves().to_vec())?
                         .with_source_path(grooves_path.clone());
-                    fs.filter_grooves_by_path.insert(grooves_path, catalog);
+                    let hash = hash_bytes(catalog.fingerprint().as_bytes());
+                    fs.filter_grooves_by_path
+                        .insert(grooves_path.clone(), catalog);
+                    fs.stamp_identity(&grooves_path, 1, hash);
                 }
             }
         }
         match document {
             Some(bytes) => {
+                let len = bytes.len() as u64;
+                let hash = hash_bytes(&bytes);
                 fs.files.insert(report.project_path.clone(), bytes);
+                fs.stamp_identity(&report.project_path, len, hash);
             }
             None => {
                 fs.documents.insert(
                     report.project_path.clone(),
                     (bundle.project().clone(), bundle.flags().clone()),
                 );
+                fs.stamp_identity(&report.project_path, 1, 0);
             }
         }
         Ok(report)
@@ -495,102 +619,117 @@ impl MemoryHostIo {
         }
     }
 
+    pub fn set_case_insensitive(&self, enabled: bool) {
+        let mut fs = self.state.write().expect("MemoryHostIo lock");
+        fs.case_insensitive = enabled;
+    }
+
     pub fn set_bundled_root(&self, path: impl AsRef<Path>) {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        fs.bundled_root = Some(normalize_path(&fs.cwd, path.as_ref()));
+        fs.bundled_root = Some(fs.resolve_key(path.as_ref()));
     }
 
     pub fn insert_file(&self, path: impl AsRef<Path>, bytes: impl Into<Vec<u8>>) {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path.as_ref());
+        let norm = fs.resolve_key(path.as_ref());
+        let bytes = bytes.into();
+        let len = bytes.len() as u64;
+        let hash = hash_bytes(&bytes);
         fs.ensure_parent_dirs(&norm);
         fs.remove_all_at(&norm);
-        fs.files.insert(norm, bytes.into());
+        fs.files.insert(norm.clone(), bytes);
+        fs.stamp_identity(&norm, len, hash);
     }
 
     pub fn insert_document(&self, path: impl AsRef<Path>, project: Project, flags: LiveFlags) {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path.as_ref());
+        let norm = fs.resolve_key(path.as_ref());
         fs.ensure_parent_dirs(&norm);
-        fs.documents.insert(norm, (project, flags));
+        fs.documents.insert(norm.clone(), (project, flags));
+        fs.stamp_identity(&norm, 1, 0);
     }
 
     pub fn saved_document(&self, path: impl AsRef<Path>) -> Option<(Project, LiveFlags)> {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path.as_ref());
+        let norm = fs.resolve_key(path.as_ref());
         fs.documents.get(&norm).cloned()
     }
 
     pub fn insert_preset(&self, path: impl AsRef<Path>, preset: RackPreset) {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path.as_ref());
+        let norm = fs.resolve_key(path.as_ref());
         fs.ensure_parent_dirs(&norm);
-        fs.presets_by_path.insert(norm, preset);
+        fs.presets_by_path.insert(norm.clone(), preset);
+        fs.stamp_identity(&norm, 1, 0);
     }
 
     pub fn saved_preset(&self, path: impl AsRef<Path>) -> Option<RackPreset> {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path.as_ref());
+        let norm = fs.resolve_key(path.as_ref());
         fs.presets_by_path.get(&norm).cloned()
     }
 
     pub fn insert_midi_profile(&self, path: impl AsRef<Path>, profile: MidiProfile) {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path.as_ref());
+        let norm = fs.resolve_key(path.as_ref());
         fs.ensure_parent_dirs(&norm);
-        fs.midi_profiles.insert(norm, profile);
+        fs.midi_profiles.insert(norm.clone(), profile);
+        fs.stamp_identity(&norm, 1, 0);
     }
 
     pub fn saved_midi_profile(&self, path: impl AsRef<Path>) -> Option<MidiProfile> {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path.as_ref());
+        let norm = fs.resolve_key(path.as_ref());
         fs.midi_profiles.get(&norm).cloned()
     }
 
     pub fn insert_filter_grooves_file(&self, path: impl AsRef<Path>, catalog: FilterGrooveCatalog) {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path.as_ref());
+        let norm = fs.resolve_key(path.as_ref());
+        let hash = hash_bytes(catalog.fingerprint().as_bytes());
         fs.ensure_parent_dirs(&norm);
         fs.filter_grooves_by_path
-            .insert(norm.clone(), catalog.with_source_path(norm));
+            .insert(norm.clone(), catalog.with_source_path(norm.clone()));
+        fs.stamp_identity(&norm, 1, hash);
     }
 
     pub fn saved_filter_grooves(&self, path: impl AsRef<Path>) -> Option<FilterGrooveCatalog> {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path.as_ref());
+        let norm = fs.resolve_key(path.as_ref());
         fs.filter_grooves_by_path.get(&norm).cloned()
     }
 
     pub fn insert_take(&self, path: impl AsRef<Path>, take: Take) {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path.as_ref());
+        let norm = fs.resolve_key(path.as_ref());
         fs.ensure_parent_dirs(&norm);
         fs.remove_all_at(&norm);
-        fs.takes.insert(norm, take);
+        fs.takes.insert(norm.clone(), take);
+        fs.stamp_identity(&norm, 1, 0);
     }
 
     pub fn saved_take(&self, path: impl AsRef<Path>) -> Option<Take> {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path.as_ref());
+        let norm = fs.resolve_key(path.as_ref());
         fs.takes.get(&norm).cloned()
     }
 
     pub fn create_dir(&self, path: impl AsRef<Path>) {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path.as_ref());
+        let norm = fs.resolve_key(path.as_ref());
         insert_ancestors(&mut fs.dirs, &norm);
     }
 
     pub fn set_home_dir(&self, path: impl AsRef<Path>) {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path.as_ref());
+        let norm = fs.resolve_key(path.as_ref());
         insert_ancestors(&mut fs.dirs, &norm);
         fs.home_dir = Some(norm);
     }
 
     pub fn read_file(&self, path: impl AsRef<Path>) -> Option<Vec<u8>> {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path.as_ref());
+        let norm = fs.resolve_key(path.as_ref());
         fs.files.get(&norm).cloned()
     }
 
@@ -616,10 +755,11 @@ impl MemoryHostIo {
 
     pub fn insert_sample(&self, path: impl AsRef<Path>, sample: Arc<SampleData>) {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path.as_ref());
+        let norm = fs.resolve_key(path.as_ref());
         fs.ensure_parent_dirs(&norm);
         fs.files.entry(norm.clone()).or_default();
-        fs.samples.insert(norm, sample);
+        fs.samples.insert(norm.clone(), sample);
+        fs.stamp_identity(&norm, 1, 0);
     }
 }
 
@@ -644,25 +784,32 @@ impl FileLookup for MemoryHostIo {
 
     fn exists(&self, path: &Path) -> bool {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         fs.has_file(&norm) || fs.dirs.contains(&norm)
     }
 
     fn is_dir(&self, path: &Path) -> bool {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         fs.dirs.contains(&norm)
     }
 
     fn is_file(&self, path: &Path) -> bool {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         fs.has_file(&norm)
+    }
+
+    fn is_case_insensitive_fs(&self, _path: &Path) -> bool {
+        self.state
+            .read()
+            .expect("MemoryHostIo lock")
+            .case_insensitive
     }
 
     fn file_len(&self, path: &Path) -> Result<u64> {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         if let Some(bytes) = fs.files.get(&norm) {
             return Ok(bytes.len() as u64);
         }
@@ -674,14 +821,23 @@ impl FileLookup for MemoryHostIo {
         Ok(1)
     }
 
+    fn file_identity(&self, path: &Path) -> Result<FileIdentity> {
+        let fs = self.state.read().expect("MemoryHostIo lock");
+        let norm = fs.resolve_key(path);
+        fs.identities
+            .get(&norm)
+            .copied()
+            .with_context(|| format!("Missing virtual file {}", path.display()))
+    }
+
     fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        Ok(normalize_path(&fs.cwd, path))
+        Ok(fs.resolve_key(path))
     }
 
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntryInfo>> {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let dir = normalize_path(&fs.cwd, path);
+        let dir = fs.resolve_key(path);
         ensure!(
             fs.dirs.contains(&dir),
             "Virtual directory does not exist: {}",
@@ -718,7 +874,7 @@ impl FileLookup for MemoryHostIo {
 
     fn read_bounded(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         let bytes = fs
             .files
             .get(&norm)
@@ -733,7 +889,7 @@ impl FileLookup for MemoryHostIo {
 
     fn load_take(&self, path: &Path, _recover: bool) -> Result<Take> {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         fs.takes
             .get(&norm)
             .cloned()
@@ -742,7 +898,7 @@ impl FileLookup for MemoryHostIo {
 
     fn peek_file_summary(&self, path: &Path) -> Option<FileMetadataSummary> {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         if let Some((proj, _)) = fs.documents.get(&norm) {
             return Some(FileMetadataSummary::Project {
                 title: proj.title.to_string(),
@@ -787,28 +943,32 @@ impl HostIo for MemoryHostIo {
             payload.len()
         );
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         fs.prepare_write(&norm, mode)?;
-        fs.files.insert(norm, payload.to_vec());
+        let len = payload.len() as u64;
+        let hash = hash_bytes(payload);
+        fs.files.insert(norm.clone(), payload.to_vec());
+        fs.stamp_identity(&norm, len, hash);
         Ok(())
     }
 
     fn create_dir_all(&self, path: &Path) -> Result<()> {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         insert_ancestors(&mut fs.dirs, &norm);
         Ok(())
     }
 
     fn discard_take_journal(&self, path: &Path) -> Result<()> {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         ensure!(
             fs.journals.remove(&norm),
             "Journal identity changed, preserved {}",
             norm.display()
         );
         fs.takes.remove(&norm);
+        fs.identities.remove(&norm);
         Ok(())
     }
 
@@ -827,7 +987,7 @@ impl HostIo for MemoryHostIo {
 
     fn load_document(&self, path: &Path) -> Result<(Project, LiveFlags)> {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         let (project, flags) = fs
             .documents
             .get(&norm)
@@ -849,15 +1009,16 @@ impl HostIo for MemoryHostIo {
         let mut pruned = flags.clone();
         project.prune_flags(&mut pruned);
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         fs.prepare_write(&norm, mode)?;
-        fs.documents.insert(norm, (project.clone(), pruned));
+        fs.documents.insert(norm.clone(), (project.clone(), pruned));
+        fs.stamp_identity(&norm, 1, 0);
         Ok(())
     }
 
     fn load_preset(&self, path: &Path) -> Result<RackPreset> {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         let preset = fs
             .presets_by_path
             .get(&norm)
@@ -870,9 +1031,10 @@ impl HostIo for MemoryHostIo {
     fn save_preset(&self, path: &Path, preset: &RackPreset, mode: WriteMode) -> Result<()> {
         preset.validate()?;
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         fs.prepare_write(&norm, mode)?;
-        fs.presets_by_path.insert(norm, preset.clone());
+        fs.presets_by_path.insert(norm.clone(), preset.clone());
+        fs.stamp_identity(&norm, 1, 0);
         Ok(())
     }
 
@@ -1019,7 +1181,7 @@ impl HostIo for MemoryHostIo {
 
     fn load_filter_grooves_file(&self, path: &Path) -> Result<FilterGrooveCatalog> {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         fs.filter_grooves_by_path
             .get(&norm)
             .cloned()
@@ -1034,16 +1196,19 @@ impl HostIo for MemoryHostIo {
     ) -> Result<FilterGrooveCatalog> {
         let catalog = FilterGrooveCatalog::from_grooves(grooves.to_vec())?;
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         fs.prepare_write(&norm, mode)?;
+        let hash = hash_bytes(catalog.fingerprint().as_bytes());
         let stored = catalog.with_source_path(norm.clone());
-        fs.filter_grooves_by_path.insert(norm, stored.clone());
+        fs.filter_grooves_by_path
+            .insert(norm.clone(), stored.clone());
+        fs.stamp_identity(&norm, 1, hash);
         Ok(stored)
     }
 
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile> {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         let profile = fs
             .midi_profiles
             .get(&norm)
@@ -1056,9 +1221,10 @@ impl HostIo for MemoryHostIo {
     fn save_midi_profile(&self, path: &Path, profile: &MidiProfile, mode: WriteMode) -> Result<()> {
         profile.validate()?;
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         fs.prepare_write(&norm, mode)?;
-        fs.midi_profiles.insert(norm, profile.clone());
+        fs.midi_profiles.insert(norm.clone(), profile.clone());
+        fs.stamp_identity(&norm, 1, 0);
         Ok(())
     }
 
@@ -1072,7 +1238,7 @@ impl HostIo for MemoryHostIo {
 
     fn create_take_sink(&self, takes_dir: &Path) -> Result<(PathBuf, Box<dyn TakeJournalSink>)> {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let dir = cadence_core::store::journal_directory(&normalize_path(&fs.cwd, takes_dir));
+        let dir = cadence_core::store::journal_directory(&fs.resolve_key(takes_dir));
         ensure!(
             !dir.ancestors().any(|p| fs.has_file(p)),
             "Invalid journal directory {}",
@@ -1099,7 +1265,8 @@ impl HostIo for MemoryHostIo {
             }
             fs.prepare_write(&target, WriteMode::CreateNew)?;
             fs.journals.insert(target.clone());
-            fs.takes.insert(target, take);
+            fs.takes.insert(target.clone(), take);
+            fs.stamp_identity(&target, 1, 0);
             Ok(())
         });
         Ok((path, Box::new(sink)))
@@ -1107,16 +1274,17 @@ impl HostIo for MemoryHostIo {
 
     fn save_take(&self, path: &Path, take: &Take, mode: WriteMode) -> Result<()> {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         cadence_core::store::validate_take_destination(&norm)?;
         fs.prepare_write(&norm, mode)?;
-        fs.takes.insert(norm, take.clone());
+        fs.takes.insert(norm.clone(), take.clone());
+        fs.stamp_identity(&norm, 1, 0);
         Ok(())
     }
 
     fn prune_take_journals(&self, latest: &Path, max_keep: usize) -> Result<usize> {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let latest = normalize_path(&fs.cwd, latest);
+        let latest = fs.resolve_key(latest);
         ensure!(
             fs.journals.contains(&latest),
             "Missing sealed journal {}",
@@ -1128,13 +1296,14 @@ impl HostIo for MemoryHostIo {
         for path in expired {
             fs.journals.remove(&path);
             fs.takes.remove(&path);
+            fs.identities.remove(&path);
         }
         Ok(count)
     }
 
     fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>> {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
+        let norm = fs.resolve_key(path);
         if let Some(sample) = fs.samples.get(&norm) {
             return Ok(Arc::clone(sample));
         }
@@ -1148,6 +1317,60 @@ impl HostIo for MemoryHostIo {
         }
         bail!("Virtual sample not found: {}", path.display())
     }
+}
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn component_eq(a: Component<'_>, b: Component<'_>, case_insensitive: bool) -> bool {
+    if !case_insensitive {
+        return a == b;
+    }
+    match (a, b) {
+        (Component::Normal(x), Component::Normal(y)) => x
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&y.to_string_lossy()),
+        (Component::Prefix(x), Component::Prefix(y)) => x
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&y.as_os_str().to_string_lossy()),
+        (x, y) => x == y,
+    }
+}
+
+fn path_components_equal(a: &Path, b: &Path, case_insensitive: bool) -> bool {
+    let mut ia = a.components();
+    let mut ib = b.components();
+    loop {
+        match (ia.next(), ib.next()) {
+            (Some(ca), Some(cb)) => {
+                if !component_eq(ca, cb, case_insensitive) {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+fn path_components_starts_with(child: &Path, ancestor: &Path, case_insensitive: bool) -> bool {
+    let mut ic = child.components();
+    for ca in ancestor.components() {
+        let Some(cc) = ic.next() else {
+            return false;
+        };
+        if !component_eq(cc, ca, case_insensitive) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Resolve existing aliases before appending the part of a destination that

@@ -7,9 +7,9 @@ use crate::generation::Generation;
 use crate::App;
 use crate::{DurableDocument, FileHubTab, Hardware, HostIo, Id, OverlayStack, PersistenceStamp};
 use anyhow::{bail, ensure, Context, Result};
-use cadence_core::midi_map::{MidiProfile, MAX_MIDI_PROFILE_BYTES};
-use cadence_core::presets::{RackPreset, MAX_PRESET_BYTES};
-use cadence_core::store::WriteMode;
+use cadence_core::midi_map::MidiProfile;
+use cadence_core::presets::RackPreset;
+use cadence_core::store::{FileIdentity, WriteMode};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -46,17 +46,10 @@ enum Sheet {
 }
 
 #[derive(Debug, PartialEq)]
-enum Previous {
-    Bytes(Vec<u8>),
-    Preset(RackPreset),
-    Profile(MidiProfile),
-}
-
-#[derive(Debug, PartialEq)]
 pub(crate) struct PendingAsset {
     origin: Sheet,
     save: Save,
-    previous: Previous,
+    identity: FileIdentity,
 }
 
 impl PendingAsset {
@@ -96,24 +89,6 @@ pub(in crate::controller::dispatch) enum Publication {
 }
 
 impl Save {
-    fn previous(&self, io: &dyn HostIo) -> Result<Previous> {
-        let limit = match self.content {
-            Content::Preset { .. } => MAX_PRESET_BYTES,
-            Content::Profile { .. } => MAX_MIDI_PROFILE_BYTES,
-        };
-        // A domain-only host can keep typed fixtures without serializing bytes.
-        match io.read_bounded(&self.target, limit) {
-            Ok(bytes) => Ok(Previous::Bytes(bytes)),
-            Err(error) => match self.content {
-                Content::Preset { .. } => io.load_preset(&self.target).map(Previous::Preset),
-                Content::Profile { .. } => {
-                    io.load_midi_profile(&self.target).map(Previous::Profile)
-                }
-            }
-            .map_err(|_| error),
-        }
-    }
-
     fn publish(self, io: &dyn HostIo, authority: Authority) -> Result<Publication> {
         let exists = io.exists(&self.target);
         ensure!(
@@ -124,11 +99,11 @@ impl Save {
             Authority::Chosen if exists => (WriteMode::Replace, None),
             Authority::Chosen => (WriteMode::CreateNew, None),
             Authority::Proposed(origin) if exists => {
-                let previous = self.previous(io)?;
+                let identity = io.file_identity(&self.target)?;
                 return Ok(Publication::Confirm(Arc::new(PendingAsset {
                     origin,
                     save: self,
-                    previous,
+                    identity,
                 })));
             }
             Authority::Proposed(origin) => (WriteMode::CreateNew, Some(origin)),
@@ -138,11 +113,10 @@ impl Save {
                     pending.save == self,
                     "The source or destination changed. Review the save again."
                 );
-                ensure!(
-                    exists && self.previous(io)? == pending.previous,
-                    "The destination changed. Review the save again."
-                );
-                (WriteMode::Replace, Some(pending.origin))
+                (
+                    WriteMode::ReplaceMatching(pending.identity),
+                    Some(pending.origin),
+                )
             }
         };
         let target = self.target;

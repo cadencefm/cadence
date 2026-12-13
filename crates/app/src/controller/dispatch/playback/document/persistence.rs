@@ -9,7 +9,7 @@ use anyhow::{bail, ensure, Context, Result};
 use cadence_core::assets::PortableBundle;
 use cadence_core::rack::ModuleSampleKey;
 use cadence_core::sampler::GeneratedSample;
-use cadence_core::store::WriteMode;
+use cadence_core::store::{FileIdentity, WriteMode};
 pub(crate) use groove::{GrooveExport, GrooveSave};
 pub(in crate::controller::dispatch) use groove::{GrooveRequest, GrooveResult};
 use std::path::{Path, PathBuf};
@@ -56,6 +56,13 @@ impl SavePoint {
     }
 }
 
+/// Snapshot of an existing project file awaiting overwrite confirmation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingProjectReplace {
+    pub(crate) path: PathBuf,
+    pub(crate) identity: FileIdentity,
+}
+
 impl Document {
     /// Ordinary Save, the suggested path and an edited path all pass through
     /// the same authority decision. A new file is claimed only on publication.
@@ -64,32 +71,39 @@ impl Document {
         io: &dyn HostIo,
         request: SaveRequest,
     ) -> Result<SavePlan> {
+        let current_mode = || {
+            self.disk_identity
+                .map_or(WriteMode::CreateNew, WriteMode::ReplaceMatching)
+        };
         let (path, mode, after) = match request {
             SaveRequest::Current(after) => match self.current_save_path() {
                 None => return Ok(SavePlan::Choose(after)),
-                Some(path) => (
-                    path.to_owned(),
-                    WriteMode::Replace,
-                    AfterSave::Direct(after),
-                ),
+                Some(path) => (path.to_owned(), current_mode(), AfterSave::Direct(after)),
             },
             SaveRequest::Hub(path) => {
                 ensure!(
                     path.file_name().is_some() && !io.is_dir(&path),
                     "Choose a project filename"
                 );
-                let mode = if self.current_save_path() == Some(path.as_path()) {
-                    WriteMode::Replace
+                let mode = if self
+                    .current_save_path()
+                    .is_some_and(|cur| io.paths_equivalent(cur, &path))
+                {
+                    current_mode()
                 } else if io.exists(&path) {
-                    return Ok(SavePlan::Confirm(path));
+                    let target = io.resolve_output_path(&path, None)?;
+                    let identity = io.file_identity(&target)?;
+                    return Ok(SavePlan::Confirm(PendingProjectReplace { path, identity }));
                 } else {
                     WriteMode::CreateNew
                 };
                 (path, mode, AfterSave::Hub)
             }
-            SaveRequest::Approved(approval) => {
-                (approval.plan().clone(), WriteMode::Replace, AfterSave::Hub)
-            }
+            SaveRequest::Approved(approval) => (
+                approval.plan().path.clone(),
+                WriteMode::ReplaceMatching(approval.plan().identity),
+                AfterSave::Hub,
+            ),
             SaveRequest::Chosen(file) => (file.into_path(), WriteMode::Replace, AfterSave::Hub),
             SaveRequest::Copy(path) => {
                 return Ok(SavePlan::Copy(ProjectWrite {
@@ -148,6 +162,7 @@ impl Document {
         self.project = written.project;
         self.asset_base = written.parent;
         self.destination = DocumentPath::Opened(written.path);
+        self.disk_identity = written.identity;
         self.save_point =
             SavePoint::new(self.identity, &self.project, &self.flags, &self.asset_base);
         self.persistence_stamp.invalidate();
@@ -194,7 +209,7 @@ impl<'a> DurableDocument<'a> {
                 "Choose an unused WAV name or use the file dialog to replace {}",
                 path.display()
             );
-            WriteMode::Replace
+            WriteMode::ReplaceMatching(self.io.file_identity(&path)?)
         } else {
             WriteMode::CreateNew
         };
@@ -376,10 +391,9 @@ impl<'a> DurableDocument<'a> {
         if parent != *self.document.asset_base() {
             recording.require_released()?;
         }
-        let mode = if self.io.exists(&target) {
-            mode
-        } else {
-            WriteMode::CreateNew
+        let mode = match mode {
+            WriteMode::Replace if !self.io.exists(&target) => WriteMode::CreateNew,
+            other => other,
         };
         let mut project = self
             .project()
@@ -394,11 +408,13 @@ impl<'a> DurableDocument<'a> {
             .transpose()?;
         self.io
             .save_document(&target, &project, self.flags(), mode)?;
+        let identity = self.io.file_identity(&target).ok();
         Ok(WrittenDocument {
             project,
             rebased_score,
             parent,
             path,
+            identity,
         })
     }
 }
@@ -424,12 +440,13 @@ struct WrittenDocument {
     rebased_score: Option<cadence_core::score::ScoreWindow>,
     parent: PathBuf,
     path: PathBuf,
+    identity: Option<FileIdentity>,
 }
 
 pub(in crate::controller::dispatch) enum SaveRequest {
     Current(Option<AfterProjectSave>),
     Hub(PathBuf),
-    Approved(crate::confirmation::ApprovedReplacement<PathBuf>),
+    Approved(crate::confirmation::ApprovedReplacement<PendingProjectReplace>),
     Chosen(crate::file_hub::ChosenFile<crate::file_hub::ProjectFile>),
     Explicit(PathBuf),
     Copy(PathBuf),
@@ -442,7 +459,7 @@ pub(in crate::controller::dispatch) enum AfterSave {
 
 pub(in crate::controller::dispatch) enum SavePlan {
     Choose(Option<AfterProjectSave>),
-    Confirm(PathBuf),
+    Confirm(PendingProjectReplace),
     Write(ProjectWrite, AfterSave),
     Copy(ProjectWrite),
 }
@@ -507,7 +524,8 @@ impl DurableDocument<'_> {
         key: ModuleSampleKey,
     ) -> Result<String> {
         use cadence_core::sampler::{
-            update_wav_riff_metadata_bytes, SampleMetadata, MAX_SAMPLE_FILE_BYTES,
+            decode_sample_bytes, update_wav_riff_metadata_bytes, SampleMetadata,
+            MAX_SAMPLE_FILE_BYTES,
         };
         let smp = crate::param_ops::sampler_module(self.project(), key)
             .context("Sampler module missing")?;
@@ -529,24 +547,57 @@ impl DurableDocument<'_> {
                 .and_then(|n| n.to_str())
                 .unwrap_or(locator)
         );
+        let requested_path = if explicit_relative(locator) {
+            self.asset_base().join(locator)
+        } else if Path::new(locator).is_absolute() {
+            PathBuf::from(locator)
+        } else {
+            resolved.clone()
+        };
+        let target = self
+            .io
+            .resolve_output_path(&requested_path, self.document.current_save_path())?;
+        ensure!(
+            self.io.paths_equivalent(&target, &resolved),
+            "Choose a sample file without redirection: {}",
+            requested_path.display()
+        );
+        let identity = self
+            .io
+            .file_identity(&target)
+            .with_context(|| format!("Inspecting WAV '{}'", target.display()))?;
         let existing = self
             .io
-            .read_bounded(&resolved, MAX_SAMPLE_FILE_BYTES)
-            .with_context(|| format!("Failed reading WAV '{}'", resolved.display()))?;
-        let base_meta = Some(&sample.meta);
-        let meta: SampleMetadata = smp.to_riff_metadata(sample.frames, base_meta);
+            .read_bounded(&target, MAX_SAMPLE_FILE_BYTES)
+            .with_context(|| format!("Failed reading WAV '{}'", target.display()))?;
+        let decoded = decode_sample_bytes(
+            &existing,
+            sample.name.clone(),
+            sample.path_label.clone(),
+            target.clone(),
+        )
+        .with_context(|| format!("Inspecting WAV audio frames in '{}'", target.display()))?;
+        ensure!(
+            decoded.sample_rate == sample.sample_rate
+                && decoded.frames == sample.frames
+                && decoded.left == sample.left
+                && decoded.right == sample.right,
+            "Sample '{}' changed on disk since loading; reload samples before writing RIFF metadata",
+            target.display()
+        );
+        let meta: SampleMetadata = smp.to_riff_metadata(decoded.frames, Some(&decoded.meta));
         let updated =
-            update_wav_riff_metadata_bytes(&existing, sample.sample_rate, sample.frames, &meta)?;
+            update_wav_riff_metadata_bytes(&existing, decoded.sample_rate, decoded.frames, &meta)?;
         self.io
             .write_atomic(
-                &resolved,
+                &target,
                 MAX_SAMPLE_FILE_BYTES,
                 &updated,
-                cadence_core::store::WriteMode::Replace,
+                WriteMode::ReplaceMatching(identity),
             )
-            .with_context(|| format!("Failed writing WAV metadata to '{}'", resolved.display()))?;
+            .with_context(|| format!("Failed writing WAV metadata to '{}'", target.display()))?;
 
-        let fname = resolved
+        let fname = target
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(locator);

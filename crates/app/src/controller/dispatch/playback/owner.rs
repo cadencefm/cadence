@@ -422,12 +422,17 @@ impl Playback {
             .session
             .prepare_new_document(prepared.compiled_song(&project), prepared.flags())?;
         self.finish_active_take(io)?;
+        let disk_identity = match &destination {
+            DocumentPath::Opened(path) => io.file_identity(path).ok(),
+            DocumentPath::Suggested(_) => None,
+        };
         self.doc.adopt(
             project,
             prepared,
             identity,
             catalogs.base().to_owned(),
             destination,
+            disk_identity,
         );
         self.session.reset_document_context(live);
         self.session

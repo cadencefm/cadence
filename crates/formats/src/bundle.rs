@@ -4,7 +4,7 @@ use crate::filter_grooves::write_filter_grooves_json;
 use crate::project::write_document_json;
 use anyhow::{ensure, Context, Result};
 use cadence_core::assets::PortableBundle;
-use cadence_core::store::{publish_directory, BundleReport, MAX_PROJECT_BYTES};
+use cadence_core::store::{publish_directory, sync_directory, BundleReport, MAX_PROJECT_BYTES};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -48,12 +48,14 @@ pub fn save_portable_bundle(bundle: &PortableBundle, target_dir: &Path) -> Resul
             stage_sample(source, &samples.join(name))
                 .with_context(|| format!("Bundling sample {}", source.display()))?;
         }
+        sync_directory(&samples);
         if let Some(ref grooves) = groove_bytes {
             let presets = PortableBundle::presets_dir(stage);
             fs::create_dir(&presets)?;
             let mut file = File::create_new(PortableBundle::grooves_path(stage))?;
             file.write_all(grooves)?;
             file.sync_all()?;
+            sync_directory(&presets);
         }
         let mut project = File::create_new(PortableBundle::project_path(stage))?;
         project.write_all(&bytes)?;

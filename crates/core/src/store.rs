@@ -134,6 +134,139 @@ pub fn is_file(path: &Path) -> bool {
     path.is_file()
 }
 
+pub fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+/// Detect whether the filesystem hosting `path` (or its nearest existing ancestor)
+/// folds ASCII filename case (e.g. default APFS / NTFS).
+pub fn is_case_insensitive_path(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        for ancestor in path.ancestors() {
+            let Some(name) = ancestor.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !name.bytes().any(|b| b.is_ascii_alphabetic()) {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(ancestor) else {
+                continue;
+            };
+            let Some(parent) = ancestor.parent() else {
+                continue;
+            };
+            let swapped: String = name
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_lowercase() {
+                        c.to_ascii_uppercase()
+                    } else if c.is_ascii_uppercase() {
+                        c.to_ascii_lowercase()
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            if swapped == name {
+                continue;
+            }
+            return fs::symlink_metadata(parent.join(swapped))
+                .is_ok_and(|alt| alt.dev() == meta.dev() && alt.ino() == meta.ino());
+        }
+        cfg!(target_os = "macos")
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        cfg!(windows)
+    }
+}
+
+/// Snapshot identity of an existing regular file, used to guard replacements
+/// against concurrent modification or file swapping between review and publication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FileIdentity {
+    pub device: u64,
+    pub inode: u64,
+    pub len: u64,
+    pub modified_nanos: u128,
+    pub content_hash: u64,
+}
+
+fn metadata_dev_ino(meta: &fs::Metadata) -> (u64, u64) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        (0, 0)
+    }
+}
+
+fn metadata_modified_nanos(meta: &fs::Metadata) -> u128 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos())
+}
+
+fn identity_from_open_file(file: &mut File, meta: &fs::Metadata) -> Result<FileIdentity> {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut buf = [0u8; 16 * 1024];
+    let mut read_len = 0u64;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        read_len = read_len.saturating_add(n as u64);
+        for &b in &buf[..n] {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    let (device, inode) = metadata_dev_ino(meta);
+    Ok(FileIdentity {
+        device,
+        inode,
+        len: read_len,
+        modified_nanos: metadata_modified_nanos(meta),
+        content_hash: hash,
+    })
+}
+
+/// Inspect an existing regular file (refusing symlinks and directories) and return its
+/// [`FileIdentity`] token for [`WriteMode::ReplaceMatching`].
+pub fn file_identity(path: &Path) -> Result<FileIdentity> {
+    let lstat =
+        fs::symlink_metadata(path).with_context(|| format!("Inspecting {}", path.display()))?;
+    ensure!(
+        !lstat.file_type().is_symlink(),
+        "Refusing to address symlink {}",
+        path.display()
+    );
+    ensure!(
+        lstat.file_type().is_file(),
+        "Expected regular file: {}",
+        path.display()
+    );
+    let mut file = File::open(path).with_context(|| format!("Opening {}", path.display()))?;
+    let fstat = file
+        .metadata()
+        .with_context(|| format!("Reading metadata for {}", path.display()))?;
+    ensure!(
+        metadata_dev_ino(&lstat) == metadata_dev_ino(&fstat),
+        "File changed while inspecting {}",
+        path.display()
+    );
+    identity_from_open_file(&mut file, &fstat)
+}
+
 pub fn file_len(path: &Path) -> Result<u64> {
     Ok(fs::metadata(path)
         .with_context(|| format!("Reading metadata for {}", path.display()))?
@@ -263,6 +396,116 @@ impl BoundedFileWalker {
 pub enum WriteMode {
     CreateNew,
     Replace,
+    /// Replace an existing regular file only if its live storage identity still matches
+    /// the snapshot reviewed at authorization time (refusing concurrent modifications or symlinks).
+    ReplaceMatching(FileIdentity),
+}
+
+fn check_leaf_regular_or_missing(path: &Path) -> Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            ensure!(
+                !meta.file_type().is_symlink(),
+                "Refusing to overwrite symlink {}",
+                path.display()
+            );
+            ensure!(
+                meta.file_type().is_file(),
+                "Destination is not a regular file: {}",
+                path.display()
+            );
+            Ok(Some(meta))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("Inspecting {}", path.display())),
+    }
+}
+
+/// Atomically publish a staged sibling file at `temp` into `path` under `mode`.
+/// Returns `true` when `temp` was moved (`rename`), `false` when `temp` was linked (`CreateNew`).
+fn publish_staged_path(temp: &Path, path: &Path, mode: WriteMode) -> Result<bool> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let moved = match mode {
+        WriteMode::CreateNew => {
+            fs::hard_link(temp, path)?;
+            false
+        }
+        WriteMode::Replace => {
+            let _ = check_leaf_regular_or_missing(path)?;
+            fs::rename(temp, path)?;
+            true
+        }
+        WriteMode::ReplaceMatching(expected) => {
+            let Some(lstat) = check_leaf_regular_or_missing(path)? else {
+                bail!(
+                    "Destination disappeared before replacement: {}",
+                    path.display()
+                );
+            };
+            let mut existing =
+                File::open(path).with_context(|| format!("Opening {}", path.display()))?;
+            #[cfg(unix)]
+            existing
+                .lock()
+                .with_context(|| format!("Locking {}", path.display()))?;
+            let verify_and_rename = (|| -> Result<()> {
+                let Some(lstat2) = check_leaf_regular_or_missing(path)? else {
+                    bail!(
+                        "Destination disappeared before replacement: {}",
+                        path.display()
+                    );
+                };
+                let fstat = existing.metadata()?;
+                ensure!(
+                    metadata_dev_ino(&lstat) == metadata_dev_ino(&fstat)
+                        && metadata_dev_ino(&lstat2) == metadata_dev_ino(&fstat),
+                    "Destination {} was replaced by another writer; preserving competing file",
+                    path.display()
+                );
+                let actual = identity_from_open_file(&mut existing, &fstat)?;
+                ensure!(
+                    actual == expected,
+                    "Destination {} changed since review; preserving competing file",
+                    path.display()
+                );
+                #[cfg(not(unix))]
+                drop(existing);
+                fs::rename(temp, path)?;
+                Ok(())
+            })();
+            #[cfg(unix)]
+            let _ = existing.unlock();
+            verify_and_rename?;
+            true
+        }
+    };
+    sync_directory(parent);
+    Ok(moved)
+}
+
+/// Publish a finalized sibling [`tempfile::NamedTempFile`] under `mode`, enforcing
+/// symlink-leaf refusal, [`WriteMode::ReplaceMatching`] verification, and parent directory sync.
+pub fn publish_named_temp_file(
+    file: tempfile::NamedTempFile,
+    path: &Path,
+    mode: WriteMode,
+) -> Result<()> {
+    let temp_path = file.into_temp_path();
+    match publish_staged_path(&temp_path, path, mode) {
+        Ok(true) => {
+            let _ = temp_path.keep();
+            Ok(())
+        }
+        Ok(false) => {
+            // Publication succeeded even if removing the temporary link fails.
+            let _ = temp_path.close();
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// Atomically replace a file with bounded, fully written bytes.
@@ -313,15 +556,11 @@ pub fn publish_atomic_bytes(
         }
         file.sync_all()?;
         drop(file);
-        match mode {
-            WriteMode::Replace => fs::rename(&temp, path)?,
-            WriteMode::CreateNew => {
-                fs::hard_link(&temp, path)?;
-                // Publication has succeeded even if the temporary name cannot be removed.
-                let _ = fs::remove_file(&temp);
-            }
+        let moved = publish_staged_path(&temp, path, mode)?;
+        if !moved {
+            // Publication has succeeded even if the temporary name cannot be removed.
+            let _ = fs::remove_file(&temp);
         }
-        sync_directory(parent);
         Ok(())
     })();
     if result.is_err() {
@@ -343,14 +582,14 @@ pub fn write_atomic(
 }
 
 #[cfg(unix)]
-fn sync_directory(dir: &Path) {
+pub fn sync_directory(dir: &Path) {
     if let Ok(handle) = File::open(dir) {
         let _ = handle.sync_all();
     }
 }
 
 #[cfg(not(unix))]
-fn sync_directory(_dir: &Path) {}
+pub fn sync_directory(_dir: &Path) {}
 
 /// Build a complete export beside its destination on the same volume.
 /// A native chooser can supply an existing empty directory. Never merge
@@ -1009,5 +1248,54 @@ mod tests {
         drop(lock);
         let reacquired = session.acquire_lock().unwrap();
         drop(reacquired);
+    }
+
+    #[test]
+    fn replace_matching_guards_concurrent_modification_and_refuses_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("target.json");
+        publish_atomic_bytes(&file, 1024, b"version-1", WriteMode::CreateNew).unwrap();
+        let id1 = file_identity(&file).unwrap();
+
+        // Matching identity replaces cleanly.
+        publish_atomic_bytes(&file, 1024, b"version-2", WriteMode::ReplaceMatching(id1)).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"version-2");
+
+        // Stale identity aborts and preserves competing bytes.
+        assert!(
+            publish_atomic_bytes(&file, 1024, b"stale-write", WriteMode::ReplaceMatching(id1))
+                .is_err()
+        );
+        assert_eq!(fs::read(&file).unwrap(), b"version-2");
+
+        // Same-length in-place mutation still changes content hash and aborts replacement.
+        let id2 = file_identity(&file).unwrap();
+        fs::write(&file, b"version-X").unwrap();
+        assert!(
+            publish_atomic_bytes(&file, 1024, b"stale-write", WriteMode::ReplaceMatching(id2))
+                .is_err()
+        );
+        assert_eq!(fs::read(&file).unwrap(), b"version-X");
+
+        // Missing file fails ReplaceMatching instead of silently creating.
+        fs::remove_file(&file).unwrap();
+        assert!(
+            publish_atomic_bytes(&file, 1024, b"recreate", WriteMode::ReplaceMatching(id2))
+                .is_err()
+        );
+        assert!(!file.exists());
+
+        #[cfg(unix)]
+        {
+            let real = dir.path().join("real.json");
+            let link = dir.path().join("link.json");
+            fs::write(&real, b"protected").unwrap();
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert!(file_identity(&link).is_err());
+            assert!(publish_atomic_bytes(&link, 1024, b"hijack", WriteMode::Replace).is_err());
+            assert!(publish_atomic_bytes(&link, 1024, b"hijack", WriteMode::CreateNew).is_err());
+            assert!(link.is_symlink());
+            assert_eq!(fs::read(&real).unwrap(), b"protected");
+        }
     }
 }

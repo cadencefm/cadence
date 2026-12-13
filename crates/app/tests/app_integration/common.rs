@@ -44,8 +44,17 @@ impl FileLookup for TestOsHostIo {
     fn is_file(&self, path: &Path) -> bool {
         path.is_file()
     }
+    fn is_symlink(&self, path: &Path) -> bool {
+        store::is_symlink(path)
+    }
+    fn is_case_insensitive_fs(&self, path: &Path) -> bool {
+        store::is_case_insensitive_path(path)
+    }
     fn file_len(&self, path: &Path) -> Result<u64> {
         Ok(std::fs::metadata(path)?.len())
+    }
+    fn file_identity(&self, path: &Path) -> Result<store::FileIdentity> {
+        store::file_identity(path)
     }
     fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
         Ok(std::fs::canonicalize(path)?)
