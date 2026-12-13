@@ -17,7 +17,7 @@ use cadence_app::view::{
     ArrangeDeckView, DeckView, EffectDeckView, FrameView, MixerDeckView, MixerSlot, OverlayView,
     PatternContentView, PatternDeckView, RackLensVisualView, RackTab, SampleDeckView,
 };
-use cadence_app::{Action, App, FileDialogRequest, FileHubTab, GraphMode};
+use cadence_app::{Action, App, FileDialogKind, FileHubTab, GraphMode};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{Edit, Node, NodeBody, Project, ValuePoint, ValueUnit};
 use cadence_core::mixer::{
@@ -2344,8 +2344,8 @@ fn overlays_preset_browser_tabs_backdrop_isolation_file_hub_finder_and_confirm()
         HitTarget::Overlay(OverlayHit::ActionButton(0)),
     );
     assert_eq!(
-        finder_res.outcome.file_dialog,
-        Some(FileDialogRequest::OpenProject)
+        finder_res.outcome.file_dialog.unwrap().description(),
+        &FileDialogKind::OpenProject
     );
     let (still_open, _) = render_frame(&app);
     assert!(

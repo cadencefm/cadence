@@ -1,0 +1,343 @@
+//! Publication and replacement consent for standalone instruments and profiles.
+use super::{ApprovedReplacement, ConfirmAction};
+use crate::drafts::WorkflowPlan;
+use crate::file_hub::{ChosenFile, MidiProfileFile, RackPresetFile, SaveRow};
+use crate::generation::Generation;
+use crate::{App, FileHubTab, HostIo, Id, Outcome, PersistenceStamp};
+use anyhow::{bail, ensure, Context, Result};
+use cadence_core::midi_map::{MidiProfile, MAX_MIDI_PROFILE_BYTES};
+use cadence_core::presets::{RackPreset, MAX_PRESET_BYTES};
+use cadence_core::store::WriteMode;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+impl App {
+    /// Resolve an asset or render destination without granting permission to replace it.
+    /// The final name belongs to the output. A link at that name is never followed.
+    pub fn resolve_output_path(&self, requested: &Path) -> Result<PathBuf> {
+        self.io
+            .as_ref()
+            .resolve_output_path(requested, self.doc.current_save_path())
+    }
+}
+
+/// SavePreset and File Hub offer the same default destination for a named rack.
+pub(crate) fn preset_destination(base: &Path, name: &str) -> PathBuf {
+    let slug = crate::slugify(name, "rack", None);
+    base.join("presets").join(format!("{slug}.preset.json"))
+}
+
+#[derive(Debug, PartialEq)]
+enum Content {
+    Preset {
+        rack: Id,
+        preset: RackPreset,
+    },
+    Profile {
+        generation: Generation,
+        profile: MidiProfile,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+struct Save {
+    requested: PathBuf,
+    target: PathBuf,
+    stamp: PersistenceStamp,
+    content: Content,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sheet {
+    Hub,
+    Draft,
+}
+
+#[derive(Debug, PartialEq)]
+enum Previous {
+    Bytes(Vec<u8>),
+    Preset(RackPreset),
+    Profile(MidiProfile),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct PendingAsset {
+    origin: Sheet,
+    save: Save,
+    previous: Previous,
+}
+
+impl PendingAsset {
+    pub(super) fn prompt(&self) -> (&'static str, String) {
+        let (title, name) = match &self.save.content {
+            Content::Preset { preset, .. } => ("REPLACE RACK PRESET FILE", &preset.name),
+            Content::Profile { profile, .. } => ("REPLACE MIDI PROFILE FILE", &profile.name),
+        };
+        let target = &self.save.target;
+        let file = target.file_name().unwrap_or_default().to_string_lossy();
+        let folder = target.parent().unwrap_or(target).display();
+        (
+            title,
+            format!("Replace {file}?\nFolder: {folder}\nCannot undo · writing '{name}'"),
+        )
+    }
+}
+
+enum Authority {
+    /// An explicitly addressed host action or a completed native Save dialog.
+    Chosen,
+    Proposed(Sheet),
+    Confirmed(ApprovedReplacement<PendingAsset>),
+}
+
+enum Publication {
+    Confirm(Arc<PendingAsset>),
+    Preset {
+        name: String,
+        target: PathBuf,
+        finished_draft: bool,
+    },
+    Profile {
+        profile: MidiProfile,
+        target: PathBuf,
+    },
+}
+
+impl Save {
+    fn previous(&self, io: &dyn HostIo) -> Result<Previous> {
+        let limit = match self.content {
+            Content::Preset { .. } => MAX_PRESET_BYTES,
+            Content::Profile { .. } => MAX_MIDI_PROFILE_BYTES,
+        };
+        // A domain-only host can keep typed fixtures without serializing bytes.
+        match io.read_bounded(&self.target, limit) {
+            Ok(bytes) => Ok(Previous::Bytes(bytes)),
+            Err(error) => match self.content {
+                Content::Preset { .. } => io.load_preset(&self.target).map(Previous::Preset),
+                Content::Profile { .. } => {
+                    io.load_midi_profile(&self.target).map(Previous::Profile)
+                }
+            }
+            .map_err(|_| error),
+        }
+    }
+
+    fn publish(self, io: &dyn HostIo, authority: Authority) -> Result<Publication> {
+        let exists = io.exists(&self.target);
+        ensure!(
+            !exists || io.is_file(&self.target),
+            "Choose a regular output file"
+        );
+        let (mode, origin) = match authority {
+            Authority::Chosen if exists => (WriteMode::Replace, None),
+            Authority::Chosen => (WriteMode::CreateNew, None),
+            Authority::Proposed(origin) if exists => {
+                let previous = self.previous(io)?;
+                return Ok(Publication::Confirm(Arc::new(PendingAsset {
+                    origin,
+                    save: self,
+                    previous,
+                })));
+            }
+            Authority::Proposed(origin) => (WriteMode::CreateNew, Some(origin)),
+            Authority::Confirmed(approval) => {
+                let pending = approval.plan();
+                ensure!(
+                    pending.save == self,
+                    "The source or destination changed. Review the save again."
+                );
+                ensure!(
+                    exists && self.previous(io)? == pending.previous,
+                    "The destination changed. Review the save again."
+                );
+                (WriteMode::Replace, Some(pending.origin))
+            }
+        };
+        let target = self.target;
+        let message = || format!("Saving {}", target.display());
+        match self.content {
+            Content::Preset { preset, .. } => {
+                io.save_preset(&target, &preset, mode)
+                    .with_context(message)?;
+                Ok(Publication::Preset {
+                    name: preset.name,
+                    target,
+                    finished_draft: origin == Some(Sheet::Draft),
+                })
+            }
+            Content::Profile { profile, .. } => {
+                io.save_midi_profile(&target, &profile, mode)
+                    .with_context(message)?;
+                Ok(Publication::Profile { profile, target })
+            }
+        }
+    }
+}
+
+impl App {
+    fn preset_save(&self, rack: Id, label: Option<(&str, &str)>, path: &Path) -> Result<Save> {
+        let target = self.resolve_output_path(path)?;
+        let snapshot = self.durable_document();
+        let preset = snapshot.rack_preset(
+            rack,
+            label,
+            target.parent().context("Preset directory missing")?,
+        )?;
+        Ok(Save {
+            requested: path.to_owned(),
+            target,
+            stamp: snapshot.stamp(),
+            content: Content::Preset { rack, preset },
+        })
+    }
+
+    fn active_preset_save(&self, path: &Path) -> Result<Save> {
+        let rack = self
+            .active_voice_rack_id()
+            .context("Select a Voice Rack to save a preset")?;
+        self.preset_save(rack, None, path)
+    }
+
+    fn profile_save(&self, path: &Path) -> Result<Save> {
+        let target = self.resolve_output_path(path)?;
+        let profile = self
+            .preferences
+            .profile_for_save(self.active_midi_profile());
+        profile.validate()?;
+        Ok(Save {
+            requested: path.to_owned(),
+            target,
+            stamp: self.durable_document().stamp(),
+            content: Content::Profile {
+                generation: self.preferences.midi_generation(),
+                profile,
+            },
+        })
+    }
+
+    fn draft_save(&self, rack: Id, name: &str, category: &str) -> Result<Save> {
+        let path = preset_destination(self.doc.asset_base(), name);
+        self.preset_save(rack, Some((name, category)), &path)
+    }
+
+    pub(crate) fn save_explicit_preset(
+        &mut self,
+        action: crate::apply::ExplicitPreset,
+    ) -> Result<Outcome> {
+        let (rack, path) = action.into_parts();
+        let save = self.preset_save(rack, None, &path)?;
+        self.publish_asset(save, Authority::Chosen)
+    }
+
+    pub(crate) fn save_chosen_rack_preset(
+        &mut self,
+        file: ChosenFile<RackPresetFile>,
+    ) -> Result<Outcome> {
+        self.publish_asset(
+            self.active_preset_save(&file.into_path())?,
+            Authority::Chosen,
+        )
+    }
+
+    pub(crate) fn save_chosen_midi_profile(
+        &mut self,
+        file: ChosenFile<MidiProfileFile>,
+    ) -> Result<Outcome> {
+        self.publish_asset(self.profile_save(&file.into_path())?, Authority::Chosen)
+    }
+
+    pub(crate) fn request_rack_preset_save(&mut self, path: &Path) -> Result<Outcome> {
+        self.publish_asset(
+            self.active_preset_save(path)?,
+            Authority::Proposed(Sheet::Hub),
+        )
+    }
+
+    pub(crate) fn request_midi_profile_save(&mut self, path: &Path) -> Result<Outcome> {
+        self.publish_asset(self.profile_save(path)?, Authority::Proposed(Sheet::Hub))
+    }
+
+    pub(crate) fn request_draft_preset_save(
+        &mut self,
+        rack: Id,
+        name: &str,
+        category: &str,
+    ) -> Result<Outcome> {
+        self.publish_asset(
+            self.draft_save(rack, name, category)?,
+            Authority::Proposed(Sheet::Draft),
+        )
+    }
+
+    pub(super) fn replace_asset(
+        &mut self,
+        approved: ApprovedReplacement<PendingAsset>,
+    ) -> Result<Outcome> {
+        let save = match approved.plan().origin {
+            Sheet::Hub => {
+                let hub = self
+                    .overlays
+                    .file_hub()
+                    .filter(|hub| hub.tab == FileHubTab::Save)
+                    .context("Return to File Hub to review this destination")?;
+                match (&approved.plan().save.content, hub.save_row()) {
+                    (Content::Preset { .. }, Some(SaveRow::Preset)) => {
+                        self.active_preset_save(hub.path_for(SaveRow::Preset, &self.doc))?
+                    }
+                    (Content::Profile { .. }, Some(SaveRow::MidiProfile)) => {
+                        self.profile_save(hub.path_for(SaveRow::MidiProfile, &self.doc))?
+                    }
+                    _ => bail!("Save selection changed. Review the destination again."),
+                }
+            }
+            Sheet::Draft => {
+                let draft = self.overlays.workflow().context("Preset draft closed")?;
+                let WorkflowPlan::SavePreset {
+                    rack,
+                    name,
+                    category,
+                } = draft.plan(self.durable_document().project())?
+                else {
+                    bail!("Preset draft changed");
+                };
+                self.draft_save(rack, &name, &category)?
+            }
+        };
+        self.publish_asset(save, Authority::Confirmed(approved))
+    }
+
+    fn publish_asset(&mut self, save: Save, authority: Authority) -> Result<Outcome> {
+        match save.publish(self.io.as_ref(), authority)? {
+            Publication::Confirm(plan) => {
+                self.open_confirm_overlay(ConfirmAction::ReplaceAsset(plan))
+            }
+            Publication::Preset {
+                name,
+                target,
+                finished_draft,
+            } => {
+                self.refresh_catalogs(crate::state::CatalogRefresh::PresetSaved);
+                let mut message = format!("Saved Rack preset '{name}' → {}", target.display());
+                let outcome = if finished_draft {
+                    self.finish_saved_preset(&mut message)
+                } else {
+                    Outcome::default()
+                };
+                self.feedback.show(message);
+                return Ok(outcome);
+            }
+            Publication::Profile { profile, target } => {
+                let message = self.install_midi_profile(
+                    profile,
+                    &target,
+                    format!("Saved MIDI profile → {}", target.display()),
+                );
+                self.feedback.show(message);
+            }
+        }
+        Ok(Outcome::default())
+    }
+}
+
+#[cfg(test)]
+mod tests;

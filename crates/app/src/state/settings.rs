@@ -3,7 +3,7 @@
 use crate::commands::{
     resolve_property_binding, resolve_settings_binding, OverlaySubMode, PropertyVerb, SettingsVerb,
 };
-use crate::{FileDialogRequest, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, PropertySheet};
+use crate::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, PropertySheet};
 use cadence_core::config::UserConfig;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,7 +99,7 @@ pub(crate) enum SettingsAction {
     Handled,
     Submit(SettingsDirKind, String),
     Remove(SettingsDirKind, usize),
-    PickFolder(FileDialogRequest),
+    PickFolder(SettingsDirKind),
     ResetConfig,
     SaveConfig,
     Activate(SettingsRowTarget),
@@ -122,13 +122,6 @@ impl SettingsDirKind {
         match self {
             Self::SampleDirs => &mut config.sample_dirs,
             Self::PresetDirs => &mut config.preset_dirs,
-        }
-    }
-
-    fn request(self) -> FileDialogRequest {
-        match self {
-            Self::SampleDirs => FileDialogRequest::PickSampleDir,
-            Self::PresetDirs => FileDialogRequest::PickPresetDir,
         }
     }
 }
@@ -306,7 +299,7 @@ impl SettingsUiState {
                 }
                 (SettingsVerb::RemoveDir, DirEntry(kind, index)) => Action::Remove(kind, index),
                 (SettingsVerb::PickFolderDialog, AddDir(kind) | DirEntry(kind, _)) => {
-                    Action::PickFolder(kind.request())
+                    Action::PickFolder(kind)
                 }
                 (SettingsVerb::ResetConfig, _) => Action::ResetConfig,
                 (SettingsVerb::SaveConfig, _) => Action::SaveConfig,

@@ -199,6 +199,7 @@ impl Set {
             bank,
             path.join("audio.wav"),
             SAMPLE_RATE,
+            cadence_core::store::WriteMode::CreateNew,
         )?;
         let file = fs::File::create(path.join("report.json"))?;
         serde_json::to_writer_pretty(file, &RenderReportDto::from(&report))?;

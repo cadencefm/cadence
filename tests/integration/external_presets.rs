@@ -7,7 +7,7 @@ use cadence_core::domain::{NoteGate, Velocity};
 use cadence_app::{
     authoring::DraftField,
     workflow::{SoundChoice, WorkflowContext, WorkflowDraft, WorkflowKind, WorkflowPlan},
-    Action, App, FileDialogRequest, KeyCode, KeyEvent, KeyModifiers,
+    Action, App, FileDialogKind, FileHubTab, KeyCode, KeyEvent, KeyModifiers,
 };
 use cadence_core::{
     assets::load_project_samples,
@@ -90,7 +90,11 @@ fn incoming_catalogs_follow_the_asset_base_and_retain_session_roots() -> anyhow:
         );
     };
     check(&app, "original", 1);
-    app.apply_file_dialog_result(FileDialogRequest::PickSampleDir, "extra".into())?;
+    app.press_keys(["Ctrl+,", "End", "Up", "Up"])?;
+    let request = app.press_key("F")?.file_dialog.unwrap();
+    assert_eq!(request.description(), &FileDialogKind::PickSampleDir);
+    app.finish_file_dialog(&request, Some("extra".into()))?;
+    app.press_key("Esc")?;
     check(&app, "original", 1);
     app.apply(Action::LoadGrooveBank {
         path: "trial.grooves.json".into(),
@@ -385,7 +389,9 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
     })
     .unwrap();
     app.open_rack(RackRef::Rack(synth_id)).unwrap();
-    app.apply_file_dialog_result(FileDialogRequest::ImportAsset, synth_path.clone())
+    app.open_file_hub(FileHubTab::Import);
+    let request = app.press_key("F").unwrap().file_dialog.unwrap();
+    app.finish_file_dialog(&request, Some(synth_path.clone()))
         .unwrap();
 
     app.apply(Action::LoadPreset {
@@ -394,7 +400,9 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
     })
     .unwrap();
     app.open_rack(RackRef::Rack(sampler_id)).unwrap();
-    app.apply_file_dialog_result(FileDialogRequest::ImportAsset, sampler_path.clone())
+    app.open_file_hub(FileHubTab::Import);
+    let request = app.press_key("F").unwrap().file_dialog.unwrap();
+    app.finish_file_dialog(&request, Some(sampler_path.clone()))
         .unwrap();
 
     app.apply(Action::LoadPreset {
@@ -403,7 +411,9 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
     })
     .unwrap();
     app.open_rack(RackRef::Rack(kit_id)).unwrap();
-    app.apply_file_dialog_result(FileDialogRequest::ImportAsset, kit_path.clone())
+    app.open_file_hub(FileHubTab::Import);
+    let request = app.press_key("F").unwrap().file_dialog.unwrap();
+    app.finish_file_dialog(&request, Some(kit_path.clone()))
         .unwrap();
 
     // 3. Structural invariants: unknown preset names, invalid empty-zone Racks, and duplicate
@@ -1537,16 +1547,15 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.voice_patch(samp_id).unwrap(), &before_load);
 
-    // 3. Save via native FileDialogRequest::SaveRackPreset.
+    // 3. Save a preset through the native chooser.
     app.open_rack(RackRef::Rack(synth_id)).unwrap();
     let saved_out = dir.path().join("saved-synth.preset.json");
-    app.apply_file_dialog_result(
-        FileDialogRequest::SaveRackPreset {
-            default_name: "saved-synth.preset.json".into(),
-        },
-        saved_out.clone(),
-    )
-    .unwrap();
+    app.open_file_hub(FileHubTab::Save);
+    app.press_keys(["Down", "Down", "Down"]).unwrap();
+    let request = app.press_key("F").unwrap().file_dialog.unwrap();
+    app.finish_file_dialog(&request, Some(saved_out.clone()))
+        .unwrap();
+    app.press_key("Esc").unwrap();
     assert!(saved_out.is_file());
 
     // 4. Rack sample readiness in Jam rejects unassigned & missing sample paths, and plays once loaded.

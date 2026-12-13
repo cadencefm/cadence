@@ -198,6 +198,10 @@ Preview leaves the authored project, history and saved takes intact. A change of
 
 `Document` retains the authored graph and compiled score during a trial. A durable read pairs them with the matching media and current persistable flags. Save, recovery, project inspection over the wire and arrangement export consume this read. Live audition, meters and focused inspection can follow the trial. Changes to saved flags or resolved media can invalidate a persistence snapshot without advancing musical history. The host owns scheduling, atomic publication and retry. Only a successful save establishes the next save destination.
 
+Resolve an edit against the authored song before reading its targets. While the edit is pending, retain the browser, its selection, the sounding window and the matching decoded samples. Rejection returns to the same trial. Acceptance publishes the new sound and retires the trial together. Rewinding during a trial preserves the authored starting point of the next take.
+
+An external operation carries its subject and its authority together. The session issues one native chooser request for the current interaction. The host can display it and return a selection or cancellation once. The session checks the originating sheet, source and destination again before publication. The [persistence contracts](docs/spec/protocols.md#file-choices-and-output-authority) define which writers can replace files.
+
 A location for resolving media carries no implicit permission to replace a file. Document distinguishes an opened destination from a suggested one. An overlay holds the action that a successful save may resume. The active confirmation supplies the same eligible choices to input, hint lookup and button projection. See [project persistence](docs/spec/protocols.md#project-saves-and-recovery).
 
 #### Resource ownership and publication

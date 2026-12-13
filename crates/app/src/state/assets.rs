@@ -235,6 +235,10 @@ impl AssetCatalogs {
         &self.resolved
     }
 
+    pub(crate) fn swap_resolved(&mut self, other: &mut ResolvedSamples) {
+        std::mem::swap(&mut self.resolved, other);
+    }
+
     pub(crate) fn new(
         library: SampleLibrary,
         catalogs: ProjectCatalogs,

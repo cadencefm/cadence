@@ -290,7 +290,7 @@ fn slice_rms_lr(pcm: &[[i16; 2]], start_frac: f64, end_frac: f64) -> (f32, f32) 
 
 #[test]
 fn import_uses_the_incoming_kits_samples_and_automated_filter_bank() -> anyhow::Result<()> {
-    use cadence_app::{Action, App, FileDialogRequest, FileHubTab, SampleRoots, SessionSource};
+    use cadence_app::{Action, App, FileHubTab, SampleRoots, SessionSource};
     use cadence_core::{
         filter_patterns::FilterEnvPreset,
         presets::RackPreset,
@@ -400,7 +400,8 @@ fn import_uses_the_incoming_kits_samples_and_automated_filter_bank() -> anyhow::
     assert_eq!(before.len(), pcm.len());
     assert!(before != pcm);
     app.open_file_hub(FileHubTab::Import);
-    app.apply_file_dialog_result(FileDialogRequest::ImportAsset, target.clone())?;
+    let request = app.press_key("F")?.file_dialog.unwrap();
+    app.finish_file_dialog(&request, Some(target.clone()))?;
     assert!(app.in_confirm_mode());
     app.press_key("Esc")?;
     assert_eq!(app.mode_name(), "FILES");
@@ -414,7 +415,8 @@ fn import_uses_the_incoming_kits_samples_and_automated_filter_bank() -> anyhow::
     );
     assert!(render(&app)? == before);
 
-    app.apply_file_dialog_result(FileDialogRequest::ImportAsset, target.clone())?;
+    let request = app.press_key("F")?.file_dialog.unwrap();
+    app.finish_file_dialog(&request, Some(target.clone()))?;
     app.press_key("y")?;
     assert!(render(&app)? == pcm);
     app.apply(Action::Undo)?;

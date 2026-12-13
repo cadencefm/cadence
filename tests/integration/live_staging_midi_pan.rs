@@ -1244,13 +1244,11 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
 
     // 6. Save custom `.midi.json` profile, persist `midi_profile_path` in UserConfig, and reload cleanly!
     let custom_path = dir.path().join("my-rig.midi.json");
-    app.apply_file_dialog_result(
-        cadence_app::FileDialogRequest::SaveMidiProfile {
-            default_name: "my-rig.midi.json".into(),
-        },
-        custom_path.clone(),
-    )
-    .unwrap();
+    app.open_file_hub_for_midi_profile_save();
+    let request = app.press_key("F").unwrap().file_dialog.unwrap();
+    app.finish_file_dialog(&request, Some(custom_path.clone()))
+        .unwrap();
+    app.press_key("Esc").unwrap();
     assert!(io.exists(&custom_path));
     assert_eq!(
         app.config().midi_profile_path.as_deref(),

@@ -56,6 +56,29 @@ fn enter_name(app: &mut App, name: &str) {
 }
 
 #[test]
+fn rejected_edit_preserves_the_heard_groove_and_load_is_one_undo() {
+    let io = Arc::new(MemoryHostIo::new(SONG));
+    io.insert_filter_grooves_file(LOCAL, bank(&[(7, 77), (19, 103)]));
+    let mut app = session(&io, SONG);
+    let original = app.project().clone();
+    app.open_groove_browser_view(FILTER).unwrap();
+    app.press_key("Down").unwrap();
+    let trial = app.project().clone();
+    let window = app.audio_project().clone();
+    assert_ne!(trial, original);
+    assert!(app.apply(Action::DeleteEffect { device: 999 }).is_err());
+    assert_eq!(app.project(), &trial);
+    assert_eq!(app.audio_project(), &window);
+    assert_eq!(app.durable_document().project(), &original);
+    app.press_key("Enter").unwrap();
+    assert_eq!(app.project(), &trial);
+    assert_eq!(app.revision(), 1);
+    assert!(!app.has_preview_browser());
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.project(), &original);
+}
+
+#[test]
 fn exporting_an_imported_groove_does_not_copy_or_activate_a_bank() {
     let io = Arc::new(MemoryHostIo::new(SONG));
     let local = bank(&[(7, 77)]);

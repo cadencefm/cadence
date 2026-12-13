@@ -1065,8 +1065,9 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
     app.apply(Action::SetTempo { bpm: 132.0 }).unwrap();
     app.advance(1);
     app.apply(Action::Play { playing: false }).unwrap();
-    app.apply_file_dialog_result(cadence_app::FileDialogRequest::OpenProject, saved_take)
-        .unwrap();
+    app.open_file_hub_for_take_load();
+    let request = app.press_key("F").unwrap().file_dialog.unwrap();
+    app.finish_file_dialog(&request, Some(saved_take)).unwrap();
     assert_eq!(
         app.mode_name(),
         "CONFIRM",

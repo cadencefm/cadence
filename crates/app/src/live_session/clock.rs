@@ -66,11 +66,12 @@ impl LiveSession {
         let mut performance = self.perf.clone();
         performance.land_due();
         let mut flags = performance.heard_flags().clone();
-        doc.project().prune_flags(&mut flags);
+        let song = doc.authored_project();
+        song.prune_flags(&mut flags);
         performance.clear_active();
-        performance.reset_heard(doc.project(), &flags);
+        performance.reset_heard(song, &flags);
         performance.audition = None;
-        performance.set_segment(Segment::new(0, 0, None, doc.project().end));
+        performance.set_segment(Segment::new(0, 0, None, song.end));
         performance.next_step = 0;
         performance.playing = false;
         let mix = self.prepare_mix(doc, doc.prepare_flags(flags)?, performance, Vec::new())?;

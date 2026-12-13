@@ -3,7 +3,7 @@
 use crate::dto::config::MidiProfileDto;
 use anyhow::{Context, Result};
 use cadence_core::midi_map::{MidiProfile, MAX_MIDI_PROFILE_BYTES};
-use cadence_core::store::{read_bounded, write_atomic};
+use cadence_core::store::{read_bounded, write_atomic_bytes};
 use std::path::Path;
 
 /// Validate and serialize a [`MidiProfile`] to pretty JSON bytes with a trailing newline.
@@ -23,13 +23,10 @@ pub fn parse_midi_profile_json(bytes: &[u8]) -> Result<MidiProfile> {
     Ok(profile)
 }
 
-/// Validate and atomically save a [`MidiProfile`] to disk.
+/// Validate and atomically replace an explicitly selected MIDI profile file.
 pub fn save_midi_profile(path: &Path, profile: &MidiProfile) -> Result<()> {
     let bytes = write_midi_profile_json(profile)?;
-    write_atomic(path, MAX_MIDI_PROFILE_BYTES, |buf| {
-        buf.extend_from_slice(&bytes);
-        Ok(())
-    })
+    write_atomic_bytes(path, MAX_MIDI_PROFILE_BYTES, &bytes)
 }
 
 /// Read, parse, and validate a [`MidiProfile`] from disk with bounded size limits.

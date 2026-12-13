@@ -5,6 +5,10 @@
 //! `FileDialogRequest`).
 mod actions;
 mod browse;
+mod dialog;
+pub(crate) use dialog::{ChosenFile, MidiProfileFile, ProjectFile, RackPresetFile, TakeFile};
+pub use dialog::{FileDialogKind, FileDialogRequest};
+pub(crate) mod export;
 
 use crate::preview_browser::{FilterCommand, FilterInput, FilterListKeyOutcome};
 use crate::*;
@@ -120,23 +124,6 @@ impl ExportScopeKind {
     }
 }
 
-/// Request from `cadence-app` for the GUI host to open a native OS Finder / file dialog.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FileDialogRequest {
-    OpenProject,
-    SaveProjectAs { default_name: String },
-    SaveBundleDir,
-    SaveRackPreset { default_name: String },
-    SaveMidiProfile { default_name: String },
-    SaveTake { default_name: String },
-    ImportAsset,
-    ExportWav { default_name: String },
-    ExportStemsDir,
-    PickSampleDir,
-    PickPresetDir,
-    PickWorkflowSampleFolder,
-}
-
 /// Post-export telemetry surfaced inside the File Hub's Export Audio tab.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExportSummary {
@@ -244,11 +231,11 @@ pub(crate) struct FileHubState {
     pub input: FilterInput,
     pub editing_field: Option<String>,
     pub editing_export: bool,
-    pub save_as_path: String,
-    pub bundle_dir: String,
-    pub preset_path: String,
-    pub midi_profile_path: String,
-    pub take_path: String,
+    save_as_path: String,
+    bundle_dir: String,
+    preset_path: String,
+    midi_profile_path: String,
+    take_path: String,
     arrangement_mode: ExportMode,
     pub export_scope: ExportScopeKind,
     pub export_custom_bars: u32,
@@ -258,6 +245,28 @@ pub(crate) struct FileHubState {
     take_wav: String,
     json_index: browse::JsonIndex,
     pub preview_cache: HashMap<PathBuf, String>,
+}
+
+/// File Hub display, inline edits, row actions and native choosers share this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SaveRow {
+    Project,
+    ProjectAs,
+    Bundle,
+    Preset,
+    MidiProfile,
+    Take,
+}
+
+impl SaveRow {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Project,
+        Self::ProjectAs,
+        Self::Bundle,
+        Self::Preset,
+        Self::MidiProfile,
+        Self::Take,
+    ];
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -311,24 +320,48 @@ impl FileHubState {
         self.after_save.take()
     }
 
-    pub(crate) fn quick_save_path<'a>(&'a self, document: &'a Document) -> &'a Path {
-        document
-            .current_save_path()
-            .unwrap_or_else(|| Path::new(&self.save_as_path))
+    pub(crate) fn save_row(&self) -> Option<SaveRow> {
+        if self.tab != FileHubTab::Save || self.pending.is_some() {
+            return None;
+        }
+        SaveRow::ALL.get(self.cursor).copied()
     }
 
-    fn project_destination<'a>(&'a self, document: &'a Document) -> &'a Path {
-        if self.cursor == 0 {
-            self.quick_save_path(document)
-        } else {
-            Path::new(&self.save_as_path)
+    pub(crate) fn focus_save_row(&mut self, row: SaveRow) {
+        if let Some(index) = SaveRow::ALL.iter().position(|&candidate| candidate == row) {
+            self.cursor = index;
+        }
+    }
+
+    pub(crate) fn path_for<'a>(&'a self, row: SaveRow, document: &'a Document) -> &'a Path {
+        match row {
+            SaveRow::Project => document
+                .current_save_path()
+                .unwrap_or_else(|| Path::new(&self.save_as_path)),
+            SaveRow::ProjectAs => Path::new(&self.save_as_path),
+            SaveRow::Bundle => Path::new(&self.bundle_dir),
+            SaveRow::Preset => Path::new(&self.preset_path),
+            SaveRow::MidiProfile => Path::new(&self.midi_profile_path),
+            SaveRow::Take => Path::new(&self.take_path),
+        }
+    }
+
+    fn set_save_path(&mut self, path: String) {
+        self.editing_field = None;
+        match self.save_row() {
+            Some(SaveRow::ProjectAs) => self.save_as_path = path,
+            Some(SaveRow::Bundle) => self.bundle_dir = path,
+            Some(SaveRow::Preset) => self.preset_path = path,
+            Some(SaveRow::MidiProfile) => self.midi_profile_path = path,
+            Some(SaveRow::Take) => self.take_path = path,
+            Some(SaveRow::Project) | None => {}
         }
     }
 
     pub(crate) fn row_count(&self) -> usize {
         match self.tab {
             FileHubTab::Quick | FileHubTab::Browse | FileHubTab::Import => self.entries.len(),
-            FileHubTab::Save => 6,
+            FileHubTab::Save => SaveRow::ALL.len(),
             FileHubTab::Export => 5,
         }
     }
@@ -354,6 +387,7 @@ impl FileHubState {
     }
 
     fn set_export_dest(&mut self, path: String) {
+        self.editing_field = None;
         match self.export_scope {
             ExportScopeKind::ActiveTake => self.take_wav = path,
             _ => match self.arrangement_mode {
@@ -401,11 +435,8 @@ impl App {
         let preset_name = self
             .active_voice_rack_id()
             .and_then(|id| self.rack(id))
-            .map(|r| slugify(&r.name))
-            .unwrap_or_else(|| "rack".into());
-        let preset_path = dir
-            .join("presets")
-            .join(format!("{preset_name}.preset.json"))
+            .map_or("rack", |rack| rack.name.as_str());
+        let preset_path = crate::confirmation::preset_destination(&dir, preset_name)
             .display()
             .to_string();
         let midi_profile_path = self
@@ -508,7 +539,7 @@ impl App {
         let suggested = self.suggested_take_path();
         self.open_file_hub(FileHubTab::Save);
         if let Some(hub) = self.overlays.file_hub_mut() {
-            hub.cursor = 5;
+            hub.focus_save_row(SaveRow::Take);
             hub.take_path = suggested
                 .map(|path| path.display().to_string())
                 .unwrap_or_default();
@@ -557,7 +588,7 @@ impl App {
     pub fn open_file_hub_for_midi_profile_save(&mut self) {
         self.open_file_hub(FileHubTab::Save);
         if let Some(hub) = self.overlays.file_hub_mut() {
-            hub.cursor = 4;
+            hub.focus_save_row(SaveRow::MidiProfile);
         }
         self.feedback
             .show("File Hub · Save Active MIDI Profile · Click or Enter write · F Finder".into());
@@ -568,6 +599,24 @@ impl App {
     }
 
     pub(crate) fn handle_file_hub(&mut self, key: KeyEvent) -> Result<Outcome> {
+        // A native chooser belongs to the live sheet, never the placeholder
+        // used while dispatching a command that may replace that sheet.
+        if key.code == crate::commands::browser::SYSTEM_DIALOG
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && !self.top_overlay_captures_text()
+            && !self
+                .overlays
+                .file_hub()
+                .is_some_and(|hub| hub.editing_export)
+        {
+            return if key.kind == KeyEventKind::Repeat {
+                Ok(Outcome::default())
+            } else {
+                self.request_file_hub_dialog()
+            };
+        }
         let Some(mut dispatch) = self
             .overlays
             .file_hub_mut()
@@ -589,11 +638,7 @@ impl App {
                 }
                 KeyCode::Enter => {
                     match (hub.tab, hub.cursor) {
-                        (FileHubTab::Save, 1) => hub.save_as_path = buf,
-                        (FileHubTab::Save, 2) => hub.bundle_dir = buf,
-                        (FileHubTab::Save, 3) => hub.preset_path = buf,
-                        (FileHubTab::Save, 4) => hub.midi_profile_path = buf,
-                        (FileHubTab::Save, 5) => hub.take_path = buf,
+                        (FileHubTab::Save, _) => hub.set_save_path(buf),
                         (FileHubTab::Export, 3) => hub.set_export_dest(buf),
                         _ => {}
                     }
@@ -733,9 +778,6 @@ impl App {
                     return Ok(Outcome::default());
                 }
             }
-            crate::commands::browser::SYSTEM_DIALOG => {
-                return Ok(self.request_file_hub_dialog(hub));
-            }
             _ => {}
         }
 
@@ -811,7 +853,10 @@ mod tests {
         let stems = app.build_file_hub_view().unwrap();
         assert!(stems.rows[3].is_dir);
         assert!(stems.rows[3].value.ends_with("-stems"));
-        app.press_keys(["Down", "Left", "Up", "Right", "Esc"])
+        app.press_key("Esc").unwrap();
+        let stems_request = app.press_key("F").unwrap().file_dialog.unwrap();
+        assert_eq!(stems_request.description(), &FileDialogKind::ExportStemsDir);
+        app.press_keys(["e", "Down", "Left", "Up", "Right", "Esc"])
             .unwrap();
         let take = app.build_file_hub_view().unwrap();
         assert_eq!(take.rows[0].value, ExportMode::MasterWav.label());
@@ -824,10 +869,10 @@ mod tests {
             .unwrap()
             .file_dialog;
         assert!(
-            matches!(dialog,Some(FileDialogRequest::ExportWav{default_name}) if default_name.ends_with("-take.wav"))
+            matches!(dialog.as_ref().unwrap().description(), FileDialogKind::ExportWav{default_name} if default_name.ends_with("-take.wav"))
         );
         assert!(app
-            .apply_file_dialog_result(FileDialogRequest::ExportStemsDir, "/virtual/export".into())
+            .finish_file_dialog(&stems_request, Some("/virtual/export".into()))
             .is_err());
         assert!(app
             .build_export_request(
@@ -835,7 +880,7 @@ mod tests {
                 ExportMode::MasterAndStems,
                 ExportScopeKind::ActiveTake,
                 1,
-                48_000
+                48_000,
             )
             .is_err());
         app.press_keys(["End"]).unwrap();
@@ -844,8 +889,11 @@ mod tests {
             .unwrap()
             .export
             .unwrap();
-        assert_eq!(export.source, ExportSource::ActiveTake);
-        assert_eq!(export.path, PathBuf::from(&take.rows[3].value));
+        assert!(matches!(
+            export.source(&app).unwrap(),
+            ExportSource::ActiveTake { .. }
+        ));
+        assert_eq!(export.path(), Path::new(&take.rows[3].value));
         app.press_keys(["0", "Down", "e", "Right"]).unwrap();
         let restored = app.build_file_hub_view().unwrap();
         assert_eq!(restored.rows[0].value, stems.rows[0].value);
@@ -870,7 +918,10 @@ mod tests {
         let dlg_out = app
             .handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
             .unwrap();
-        assert_eq!(dlg_out.file_dialog, Some(FileDialogRequest::OpenProject));
+        assert_eq!(
+            dlg_out.file_dialog.unwrap().description(),
+            &FileDialogKind::OpenProject
+        );
 
         // 2. Switch to Export Audio tab with `5`, enter Export edit mode (`e`), toggle Master+Stems, cycle rate to 96k, render!
         app.press_keys(["5"]).unwrap();
@@ -889,13 +940,13 @@ mod tests {
             .unwrap();
         let req = exp_out.export.expect("expected ExportRequest");
         assert!(matches!(
-            req.source,
+            req.source(&app).unwrap(),
             ExportSource::Arrangement {
                 mode: ExportMode::MasterAndStems,
                 ..
             }
         ));
-        assert_eq!(req.sample_rate, 96_000);
+        assert_eq!(req.sample_rate(), 96_000);
 
         // 3. Action::SaveBundle creates portable bundle directory + records recent project!
         let bundle_dir = PathBuf::from("/virtual/studio/export-bundle");
@@ -908,13 +959,10 @@ mod tests {
 
         // 4. Native Finder SaveProjectAs callback saves project and closes modal!
         let save_target = PathBuf::from("/virtual/studio/saved-via-finder.json");
-        app.apply_file_dialog_result(
-            FileDialogRequest::SaveProjectAs {
-                default_name: "demo.json".into(),
-            },
-            save_target.clone(),
-        )
-        .unwrap();
+        app.open_file_hub(FileHubTab::Save);
+        let request = app.press_key("F").unwrap().file_dialog.unwrap();
+        app.finish_file_dialog(&request, Some(save_target.clone()))
+            .unwrap();
         assert!(io.saved_document(&save_target).is_some());
         assert_eq!(app.mode_name(), "STUDIO");
     }
@@ -1041,12 +1089,14 @@ mod tests {
         assert!(app.overlays.file_hub().is_some());
 
         // 3. Native Finder `ImportAsset` with corrupt `.preset.json` or `.json` while dirty stays in FileHub.
-        let err = app.apply_file_dialog_result(FileDialogRequest::ImportAsset, corrupt_preset);
+        let request = app.press_key("F").unwrap().file_dialog.unwrap();
+        let err = app.finish_file_dialog(&request, Some(corrupt_preset));
         assert!(err.is_err());
         assert_eq!(app.mode_name(), "FILES");
         assert!(app.overlays.file_hub().is_some());
 
-        let err = app.apply_file_dialog_result(FileDialogRequest::ImportAsset, corrupt_generic);
+        let request = app.press_key("F").unwrap().file_dialog.unwrap();
+        let err = app.finish_file_dialog(&request, Some(corrupt_generic));
         assert!(err.is_err());
         assert_eq!(app.mode_name(), "FILES");
         assert!(app.overlays.file_hub().is_some());
@@ -1110,7 +1160,8 @@ mod tests {
 
         // 3. Ambiguously named `.json` containing a valid MidiProfile via Finder also auto-closes FileHub.
         app.open_file_hub(FileHubTab::Quick);
-        app.apply_file_dialog_result(FileDialogRequest::OpenProject, ambig_midi)
+        let request = app.press_key("F").unwrap().file_dialog.unwrap();
+        app.finish_file_dialog(&request, Some(ambig_midi))
             .expect("valid MidiProfile .json via Finder must load cleanly");
         assert_eq!(app.mode_name(), "STUDIO");
         assert!(app.overlays.file_hub().is_none());
@@ -1425,9 +1476,10 @@ mod tests {
 
         // 5. Ambiguously named `.json` groove bank via Finder (`OpenProject` & `ImportAsset`) loads & closes cleanly.
         app.open_file_hub(FileHubTab::Import);
-        app.apply_file_dialog_result(
-            FileDialogRequest::ImportAsset,
-            PathBuf::from("/virtual/studio/custom_grooves.json"),
+        let request = app.press_key("F").unwrap().file_dialog.unwrap();
+        app.finish_file_dialog(
+            &request,
+            Some(PathBuf::from("/virtual/studio/custom_grooves.json")),
         )
         .unwrap();
         assert_eq!(app.mode_name(), "STUDIO");

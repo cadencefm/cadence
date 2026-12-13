@@ -38,7 +38,7 @@ pub fn load_preset(path: &Path) -> Result<RackPreset> {
     parse_preset_json(&bytes)
 }
 
-/// Validate and atomically save a [`RackPreset`] to disk.
+/// Validate and atomically replace an explicitly selected Rack preset file.
 pub fn save_preset(path: &Path, preset: &RackPreset) -> Result<()> {
     let bytes = write_preset_json(preset)?;
     store::write_atomic_bytes(path, MAX_PRESET_BYTES, &bytes)

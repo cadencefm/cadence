@@ -2,6 +2,7 @@
 //! ValueInput, Picker, Event Provenance, Confirm, Tabbed & Searchable Help, Settings,
 //! File Hub, and Inspect/Assets).
 use crate::authoring::DraftView;
+use crate::file_hub::{FileHubState, SaveRow};
 use crate::radial::{RadialOrigin, RadialPetalKind};
 use crate::state::{ActiveOverlay, OverlayCard};
 use crate::{
@@ -255,6 +256,80 @@ pub struct FileHubRowView {
     pub selected: bool,
     pub is_action: bool,
     pub is_dir: bool,
+}
+
+impl SaveRow {
+    fn view(self, hub: &FileHubState, doc: &crate::Document, selected: Self) -> FileHubRowView {
+        use FileHubBadgeTone::{Audition, Focus, Modulation, Routing};
+        let (section, badge, badge_tone, label, detail) = match self {
+            Self::Project => (
+                "PROJECT FILE",
+                "SAVE",
+                Focus,
+                "Save Current Project",
+                "Atomic write of nodes, lanes, sections, placements & mixer",
+            ),
+            Self::ProjectAs => (
+                "PROJECT FILE",
+                "PATH",
+                Routing,
+                "Save Project As",
+                "Save a copy of the project as JSON",
+            ),
+            Self::Bundle => (
+                "PORTABLE PACKAGE",
+                "BUNDLE",
+                Focus,
+                "Export Portable Bundle",
+                "Copies all Rack Sampler audio into ./samples/ + project.json (F pick folder)",
+            ),
+            Self::Preset => (
+                "REUSABLE ASSETS",
+                "PRESET",
+                Modulation,
+                "Save Active Instrument Preset",
+                "Export selected Rack instrument as .preset.json",
+            ),
+            Self::MidiProfile => (
+                "REUSABLE ASSETS",
+                "MIDI",
+                Modulation,
+                "Save Active MIDI Profile",
+                "Export active device profile + user MIDI Learn mappings",
+            ),
+            Self::Take => (
+                "LIVE TAKE",
+                "TAKE",
+                Audition,
+                "Save Active Live Take",
+                "Export active or most recent take (.take.jsonl)",
+            ),
+        };
+        let destination = hub.path_for(self, doc).display();
+        let value = match self {
+            Self::Project if doc.is_untitled() => format!("Save ({destination})"),
+            Self::Project => format!(
+                "Quick Save ({destination}{})",
+                if doc.dirty() {
+                    " · modified"
+                } else {
+                    " · clean"
+                }
+            ),
+            _ => destination.to_string(),
+        };
+        FileHubRowView {
+            section,
+            badge,
+            badge_tone,
+            label: label.into(),
+            value,
+            detail: detail.into(),
+            selected: self == selected,
+            is_action: matches!(self, Self::Project | Self::Bundle),
+            is_dir: self == Self::Bundle,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -572,98 +647,20 @@ impl App {
                 (rows, preview)
             }
             crate::FileHubTab::Save => {
-                let destination = hub.quick_save_path(&self.doc).display();
-                let save_label = if self.doc.is_untitled() {
-                    format!("Save ({destination})")
-                } else {
-                    format!(
-                        "Quick Save ({destination}{})",
-                        if self.dirty() {
-                            " · modified"
-                        } else {
-                            " · clean"
-                        }
-                    )
-                };
-                let rows = vec![
-                    FileHubRowView {
-                        section: "PROJECT FILE",
-                        badge: "SAVE",
-                        badge_tone: FileHubBadgeTone::Focus,
-                        label: "Save Current Project".into(),
-                        value: save_label,
-                        detail: "Atomic write of nodes, lanes, sections, placements & mixer".into(),
-                        selected: hub.cursor == 0,
-                        is_action: true,
-                        is_dir: false,
-                    },
-                    FileHubRowView {
-                        section: "PROJECT FILE",
-                        badge: "PATH",
-                        badge_tone: FileHubBadgeTone::Routing,
-                        label: "Save Project As".into(),
-                        value: hub.save_as_path.clone(),
-                        detail: "Save a copy of the project as JSON".into(),
-                        selected: hub.cursor == 1,
-                        is_action: false,
-                        is_dir: false,
-                    },
-                    FileHubRowView {
-                        section: "PORTABLE PACKAGE",
-                        badge: "BUNDLE",
-                        badge_tone: FileHubBadgeTone::Focus,
-                        label: "Export Portable Bundle".into(),
-                        value: hub.bundle_dir.clone(),
-                        detail: "Copies all Rack Sampler audio into ./samples/ + project.json (F pick folder)".into(),
-                        selected: hub.cursor == 2,
-                        is_action: true,
-                        is_dir: true,
-                    },
-                    FileHubRowView {
-                        section: "REUSABLE ASSETS",
-                        badge: "PRESET",
-                        badge_tone: FileHubBadgeTone::Modulation,
-                        label: "Save Active Instrument Preset".into(),
-                        value: hub.preset_path.clone(),
-                        detail: "Export selected Rack instrument as .preset.json"
-                            .into(),
-                        selected: hub.cursor == 3,
-                        is_action: false,
-                        is_dir: false,
-                    },
-                    FileHubRowView {
-                        section: "REUSABLE ASSETS",
-                        badge: "MIDI",
-                        badge_tone: FileHubBadgeTone::Modulation,
-                        label: "Save Active MIDI Profile".into(),
-                        value: hub.midi_profile_path.clone(),
-                        detail: "Export active device profile + user MIDI Learn mappings".into(),
-                        selected: hub.cursor == 4,
-                        is_action: false,
-                        is_dir: false,
-                    },
-                    FileHubRowView {
-                        section: "LIVE TAKE",
-                        badge: "TAKE",
-                        badge_tone: FileHubBadgeTone::Audition,
-                        label: "Save Active Live Take".into(),
-                        value: hub.take_path.clone(),
-                        detail: "Export active or most recent take (.take.jsonl)"
-                            .into(),
-                        selected: hub.cursor == 5,
-                        is_action: false,
-                        is_dir: false,
-                    },
-                ];
-                let preview = match hub.cursor {
-                    2 => "Portable Bundle gathers every referenced audio sample into <dir>/samples/ with relative links for easy sharing.".into(),
-                    3 => "Saves the active Rack instrument to a standalone reusable JSON preset.".into(),
-                    4 => "Saves your active controller profile and custom MIDI Learn mappings as a portable JSON file.".into(),
-                    5 => match self.takes().event_count() {
+                let selected = hub.save_row()?;
+                let rows = SaveRow::ALL
+                    .into_iter()
+                    .map(|row| row.view(hub, &self.doc, selected))
+                    .collect();
+                let preview = match selected {
+                    SaveRow::Bundle => "Portable Bundle gathers every referenced audio sample into <dir>/samples/ with relative links for easy sharing.".into(),
+                    SaveRow::Preset => "Saves the active Rack instrument to a standalone reusable JSON preset.".into(),
+                    SaveRow::MidiProfile => "Saves your active controller profile and custom MIDI Learn mappings as a portable JSON file.".into(),
+                    SaveRow::Take => match self.takes().event_count() {
                         Some(changes) => format!("Saves live take ({}) as portable .take.jsonl", super::take_description(self.take_bar_count(), changes)),
                         None => "Record a live take or load a .take.jsonl file before exporting.".into(),
                     },
-                    _ => format!("Active project: \"{}\" · {} bars @ {:.1} BPM · {} racks", self.doc.project().title, self.doc.project().bars.get(), self.doc.project().bpm.as_f64(), self.doc.project().racks.len()),
+                    SaveRow::Project | SaveRow::ProjectAs => format!("Active project: \"{}\" · {} bars @ {:.1} BPM · {} racks", self.doc.project().title, self.doc.project().bars.get(), self.doc.project().bpm.as_f64(), self.doc.project().racks.len()),
                 };
                 (rows, preview)
             }

@@ -46,7 +46,48 @@ pub(crate) struct PreparedPlayback {
     landed: Vec<Landed>,
 }
 
+/// The ring on the audio thread stays in use until the host accepts an outcome.
+/// Retain it intact while the controller tries an operation on the authored song.
+pub(crate) struct SuspendedPlayback {
+    audio: ScoreWindow,
+    base: u64,
+    voice: Option<crate::preview::PreviewAuditionState>,
+}
+
+impl SuspendedPlayback {
+    pub(crate) fn restore(self, session: &mut LiveSession) {
+        session.audio_score = self.audio;
+        session.perf.base = self.base;
+        if let Some(voice) = self.voice {
+            session.audition.preview = Some(voice);
+        }
+    }
+
+    pub(crate) fn had_voice(&self) -> bool {
+        self.voice.is_some()
+    }
+}
+
 impl LiveSession {
+    pub(crate) fn switch_preview_window(
+        &mut self,
+        doc: &Document,
+        song: &Project,
+        rack: Option<cadence_core::material::Id>,
+    ) -> Result<Box<SuspendedPlayback>> {
+        let base = self.perf.base;
+        let audio = self.compile_window(doc, song)?;
+        let voice = self.audition.preview.take_if(|voice| matches!(
+            voice.target,
+            crate::preview::PreviewAuditionTarget::RackVoiceNote { rack_id, .. } if Some(rack_id) == rack
+        ));
+        Ok(Box::new(SuspendedPlayback {
+            audio: std::mem::replace(&mut self.audio_score, audio),
+            base,
+            voice,
+        }))
+    }
+
     pub(super) fn prepare_playback(
         &self,
         grooves: Arc<[cadence_core::filter_patterns::CompiledFilterPattern]>,

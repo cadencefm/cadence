@@ -521,13 +521,7 @@ impl App {
                 Ok(self.stop_preview_audition_silent())
             }
             WorkflowOutcome::ChooseSample => self.begin_sample_browser(BrowserTarget::Workflow),
-            WorkflowOutcome::BrowseFolder => {
-                self.feedback.show("Opening native folder picker…".into());
-                Ok(Outcome {
-                    file_dialog: Some(FileDialogRequest::PickWorkflowSampleFolder),
-                    ..Outcome::default()
-                })
-            }
+            WorkflowOutcome::BrowseFolder => self.request_workflow_folder(),
             WorkflowOutcome::AuditionPreset(preset_id) => {
                 let (name, rack) = match &preset_id {
                     Some(id) => {
@@ -577,7 +571,7 @@ impl App {
 
     /// Populate `DraftField::SampleFolder` on an active `Workflow` draft from a native OS
     /// folder dialog selection.
-    pub fn apply_workflow_sample_folder(&mut self, path: PathBuf) -> Result<Outcome> {
+    pub(crate) fn apply_workflow_sample_folder(&mut self, path: PathBuf) -> Result<Outcome> {
         let draft = self
             .overlays
             .workflow_mut()
@@ -592,6 +586,19 @@ impl App {
             "Selected sample folder: {display} · ready to import"
         ));
         Ok(Outcome::default())
+    }
+
+    pub(crate) fn finish_saved_preset(&mut self, message: &mut String) -> Outcome {
+        if let Some(origin) = self.overlays.take_top_origin() {
+            self.restore_navigation(origin);
+        }
+        // The preset is already on disk. A later audition error cannot roll it back.
+        self.finish_workflow_action(Outcome::default())
+            .unwrap_or_else(|error| {
+                self.overlays.close_properties();
+                message.push_str(&format!(" · could not stop audition: {error:#}"));
+                Outcome::default()
+            })
     }
 
     fn finish_workflow_action(&mut self, mut outcome: Outcome) -> Result<Outcome> {
@@ -672,17 +679,7 @@ impl App {
                 name,
                 category,
             } => {
-                if let Some(origin) = self.overlays.take_top_origin() {
-                    self.restore_navigation(origin);
-                }
-                let slug = crate::bounce::slugify_bounce(name);
-                let path = self
-                    .doc
-                    .asset_base()
-                    .join("presets")
-                    .join(format!("{slug}.preset.json"));
-                self.save_rack_preset_to_path(*rack, name, Some(category.clone()), &path)?;
-                return self.finish_workflow_action(Outcome::default());
+                return self.request_draft_preset_save(*rack, name, category);
             }
             WorkflowPlan::Bounce {
                 scope,

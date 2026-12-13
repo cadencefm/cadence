@@ -109,16 +109,57 @@ pub(crate) enum ActiveOverlay {
     Settings,
 }
 
+pub(crate) enum ProjectBrowser<'a> {
+    Preset(&'a preset_browser::PresetBrowserState),
+    Groove(&'a groove_browser::GrooveBrowserState),
+}
+
 impl ActiveOverlay {
-    fn has_project_preview(&self) -> bool {
-        matches!(self, Self::PresetBrowser(_) | Self::GrooveBrowser(_))
+    pub(crate) fn project_browser(&self) -> Option<ProjectBrowser<'_>> {
+        match self {
+            Self::PresetBrowser(browser) => Some(ProjectBrowser::Preset(browser)),
+            Self::GrooveBrowser(browser) => Some(ProjectBrowser::Groove(browser)),
+            _ => None,
+        }
     }
 }
 
+/// A preview may sit below Help or another sheet. A rejected command returns
+/// it to the same depth and preserves outstanding hits on unchanged rows.
+pub(crate) struct SuspendedBrowser {
+    index: usize,
+    frame: ActiveOverlay,
+    rows: Generation,
+    during: Generation,
+    rack_view: Option<crate::workspace::RackCheckpoint>,
+    message: String,
+}
+
+impl SuspendedBrowser {
+    pub(crate) fn rack_view(&self) -> Option<crate::workspace::RackCheckpoint> {
+        self.rack_view
+    }
+
+    pub(crate) fn take_message(&mut self) -> String {
+        std::mem::take(&mut self.message)
+    }
+
+    pub(crate) fn resume(self, stack: &mut OverlayStack) {
+        stack
+            .stack
+            .insert(self.index.min(stack.stack.len()), self.frame);
+        if stack.rows == self.during {
+            stack.rows = self.rows;
+        } else {
+            stack.rows.invalidate();
+        }
+    }
+}
 /// Hierarchical stack of open overlays (`Radial -> ValueInput`, `Workflow -> Browser`,
 /// `SongProperties -> Picker`, `FileHub -> Confirm`, `Tutorial -> Palette -> Inspect`, etc.).
 #[derive(Default)]
 pub(crate) struct OverlayStack {
+    pending_dialog: Option<Generation>,
     stack: Vec<ActiveOverlay>,
     rows: Generation,
     keyboard_session: Generation,
@@ -130,7 +171,7 @@ pub(crate) struct OverlayStack {
 /// Modal handlers may only borrow or consume their own topmost frame.
 /// Suspended sheets stay on the stack when a different handler is queried.
 macro_rules! boxed_overlay {
-    ($variant:ident, $state:ty, $get:ident, $get_mut:ident, $take:ident) => {
+    ($variant:ident, $state:ty, $get:ident, $get_mut:ident $(, $take:ident)?) => {
         pub(crate) fn $get(&self) -> Option<&$state> {
             match self.top()? {
                 ActiveOverlay::$variant(value) => Some(value),
@@ -148,12 +189,12 @@ macro_rules! boxed_overlay {
             }
         }
 
-        pub(crate) fn $take(&mut self) -> Option<Box<$state>> {
+        $(pub(crate) fn $take(&mut self) -> Option<Box<$state>> {
             match self.pop_if(|top| matches!(top, ActiveOverlay::$variant(_)))? {
                 ActiveOverlay::$variant(value) => Some(value),
                 _ => None,
             }
-        }
+        })?
     };
 }
 
@@ -271,15 +312,13 @@ impl OverlayStack {
         PresetBrowser,
         preset_browser::PresetBrowserState,
         preset_browser,
-        preset_browser_mut,
-        take_preset_browser
+        preset_browser_mut
     );
     boxed_overlay!(
         GrooveBrowser,
         groove_browser::GrooveBrowserState,
         groove_browser,
-        groove_browser_mut,
-        take_groove_browser
+        groove_browser_mut
     );
     boxed_overlay!(
         Palette,
@@ -449,7 +488,7 @@ impl OverlayStack {
     /// without restoring its project would silently accept a temporary patch.
     pub(crate) fn clear_sheets(&mut self) {
         self.rows.invalidate();
-        self.stack.retain(ActiveOverlay::has_project_preview);
+        self.stack.retain(|frame| frame.project_browser().is_some());
     }
 
     pub(crate) fn open_sheet(&mut self, sheet: ActiveOverlay) {
@@ -457,19 +496,50 @@ impl OverlayStack {
         self.push(sheet);
     }
 
-    pub(crate) fn is_preview_browser(&self) -> bool {
-        self.stack.iter().any(ActiveOverlay::has_project_preview)
-    }
-
-    pub(crate) fn take_preview(&mut self) -> Option<ActiveOverlay> {
-        let index = self
-            .stack
+    fn project_browser(&self) -> Option<(usize, ProjectBrowser<'_>)> {
+        self.stack
             .iter()
-            .rposition(ActiveOverlay::has_project_preview)?;
-        self.rows.invalidate();
-        Some(self.stack.remove(index))
+            .enumerate()
+            .rev()
+            .find_map(|(index, frame)| Some((index, frame.project_browser()?)))
     }
 
+    pub(crate) fn is_preview_browser(&self) -> bool {
+        self.project_browser().is_some()
+    }
+
+    pub(crate) fn suspend_browser(
+        &mut self,
+        doc: &crate::Document,
+    ) -> anyhow::Result<Option<SuspendedBrowser>> {
+        let Some((index, browser)) = self.project_browser() else {
+            return Ok(None);
+        };
+        let (rack_view, message) = match browser {
+            ProjectBrowser::Preset(browser) => (
+                Some(browser.session.checked_original(doc)?.rack_ui),
+                format!("Preset preview cancelled · restored {}", browser.rack_name),
+            ),
+            ProjectBrowser::Groove(browser) => {
+                browser.session.checked_original(doc)?;
+                (
+                    None,
+                    format!(
+                        "Groove preview cancelled · restored {}",
+                        browser.device_name
+                    ),
+                )
+            }
+        };
+        Ok(Some(SuspendedBrowser {
+            index,
+            frame: self.stack.remove(index),
+            rows: std::mem::take(&mut self.rows),
+            during: self.rows.clone(),
+            rack_view,
+            message,
+        }))
+    }
     pub(crate) fn confirm(&self) -> Option<&ConfirmAction> {
         match self.top() {
             Some(ActiveOverlay::Confirm(c)) => Some(c),

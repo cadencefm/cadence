@@ -111,6 +111,20 @@ impl OverlayStamp {
 }
 
 impl OverlayStack {
+    pub(crate) fn start_dialog(&mut self) -> Generation {
+        self.pending_dialog.insert(Generation::default()).clone()
+    }
+
+    pub(crate) fn dialog_pending(&self, id: &Generation) -> bool {
+        self.pending_dialog.as_ref() == Some(id)
+    }
+
+    pub(crate) fn consume_dialog(&mut self, id: &Generation) -> bool {
+        self.pending_dialog
+            .take_if(|pending| pending == id)
+            .is_some()
+    }
+
     pub(crate) fn begin_keyboard_session(&mut self) {
         self.keyboard_session.invalidate();
     }
@@ -163,6 +177,11 @@ impl OverlayStack {
         let Some(ActiveOverlay::FileHub(hub)) = self.stack.last_mut() else {
             return None;
         };
-        hub.select_row(row, preview)
+        let previous = hub.cursor;
+        let selected = hub.select_row(row, preview)?;
+        if hub.cursor != previous {
+            self.pending_dialog = None;
+        }
+        Some(selected)
     }
 }

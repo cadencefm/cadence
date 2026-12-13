@@ -1,5 +1,6 @@
 //! Validated preferences and save policy. Writes use the injected host.
 use super::{Adjustment, Effect, Timing};
+use crate::generation::Generation;
 use crate::layout::WorkspacePreset;
 use crate::state::{SettingsCoreRow as Row, SettingsDirKind};
 use anyhow::{ensure, Context, Result};
@@ -24,6 +25,7 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Preferences {
     config: UserConfig,
     policy: SavePolicy,
+    midi_generation: Generation,
 }
 
 /// Failed writes keep the pending edit available for a manual retry.
@@ -55,6 +57,7 @@ impl TryFrom<UserConfig> for Preferences {
         config.validate()?;
         Ok(Self {
             config,
+            midi_generation: Generation::default(),
             policy: SavePolicy {
                 dirty: false,
                 automatic: true,
@@ -80,6 +83,7 @@ impl Preferences {
     pub(super) fn defaults_for_reset(&self) -> Self {
         Self {
             config: UserConfig::default(),
+            midi_generation: Generation::default(),
             policy: SavePolicy {
                 dirty: true,
                 automatic: self.policy.automatic,
@@ -419,11 +423,17 @@ impl Preferences {
     pub(crate) fn pickup(&mut self, value: bool) {
         self.config.midi_pickup = value;
     }
+    /// A pending profile export belongs to one profile and set of learned mappings.
+    pub(crate) fn midi_generation(&self) -> Generation {
+        self.midi_generation.clone()
+    }
     pub(crate) fn profile_path(&mut self, path: &Path) {
+        self.midi_generation.invalidate();
         self.config.midi_profile_path = Some(path.to_owned());
     }
     pub(crate) fn builtin_profile(&mut self, id: &str, clear: bool) -> MidiProfile {
         let profile = MidiProfile::by_id(id);
+        self.midi_generation.invalidate();
         self.config.midi_profile_path = None;
         self.config.midi_profile.clone_from(&profile.id);
         if clear {
@@ -434,22 +444,33 @@ impl Preferences {
 
     pub(crate) fn clear_mappings(&mut self) -> usize {
         let count = self.config.midi_mappings.len();
-        self.config.midi_mappings.clear();
+        if count > 0 {
+            self.config.midi_mappings.clear();
+            self.midi_generation.invalidate();
+        }
         count
     }
     pub(crate) fn reset_mapping(&mut self, id: u64) {
         if let Some(mapping) = self.config.midi_mappings.iter_mut().find(|m| m.id == id) {
+            self.midi_generation.invalidate();
             mapping.mode = MidiValueMode::Absolute;
             mapping.invert = false;
         }
     }
     pub(crate) fn remove_mapping(&mut self, id: u64) {
-        self.config.midi_mappings.retain(|m| m.id != id);
+        self.retain_mappings(|m| m.id != id);
     }
     pub(crate) fn unlearn(&mut self, target: MidiTarget) -> bool {
+        self.retain_mappings(|m| m.target != target)
+    }
+    fn retain_mappings(&mut self, keep: impl FnMut(&MidiMapping) -> bool) -> bool {
         let len = self.config.midi_mappings.len();
-        self.config.midi_mappings.retain(|m| m.target != target);
-        self.config.midi_mappings.len() != len
+        self.config.midi_mappings.retain(keep);
+        let changed = self.config.midi_mappings.len() != len;
+        if changed {
+            self.midi_generation.invalidate();
+        }
+        changed
     }
 
     pub(crate) fn invert_mapping(&mut self, mut mapping: MidiMapping, user: bool) -> Result<bool> {
@@ -461,6 +482,7 @@ impl Preferences {
                 .find(|m| m.id == mapping.id)
                 .context("No such MIDI mapping")?;
             stored.invert = !stored.invert;
+            self.midi_generation.invalidate();
             return Ok(stored.invert);
         }
         mapping.invert = !mapping.invert;
@@ -497,19 +519,29 @@ impl Preferences {
         a.target == b.target || a.source == b.source
     }
 
-    pub(crate) fn effective_mappings(&self, profile: MidiProfile) -> Vec<(MidiMapping, bool)> {
+    fn merged_mappings(
+        &self,
+        defaults: Vec<MidiMapping>,
+    ) -> impl Iterator<Item = (MidiMapping, bool)> + '_ {
         let user = &self.config.midi_mappings;
-        user.iter()
-            .cloned()
-            .map(|m| (m, true))
-            .chain(
-                profile
-                    .mappings
-                    .into_iter()
-                    .filter(|m| !user.iter().any(|other| Self::overlaps(other, m)))
-                    .map(|m| (m, false)),
-            )
-            .collect()
+        user.iter().cloned().map(|m| (m, true)).chain(
+            defaults
+                .into_iter()
+                .filter(move |m| !user.iter().any(|other| Self::overlaps(other, m)))
+                .map(|m| (m, false)),
+        )
+    }
+
+    pub(crate) fn effective_mappings(&self, profile: MidiProfile) -> Vec<(MidiMapping, bool)> {
+        self.merged_mappings(profile.mappings).collect()
+    }
+
+    pub(crate) fn profile_for_save(&self, mut profile: MidiProfile) -> MidiProfile {
+        profile.mappings = self
+            .merged_mappings(profile.mappings)
+            .map(|(mapping, _)| mapping)
+            .collect();
+        profile
     }
 
     fn replace_mapping(&mut self, mapping: MidiMapping) -> Result<()> {
@@ -517,6 +549,7 @@ impl Preferences {
         next.midi_mappings.retain(|m| !Self::overlaps(m, &mapping));
         next.midi_mappings.push(mapping);
         next.validate()?;
+        self.midi_generation.invalidate();
         self.config = next;
         Ok(())
     }

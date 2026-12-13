@@ -6,6 +6,7 @@ mod clock;
 mod song;
 pub(crate) use song::{PreparedPlayback, Ride};
 mod takes;
+pub(crate) use takes::PendingTake;
 pub use takes::{TakeEventMarker, TakeSession};
 #[cfg(test)]
 mod tests;
@@ -185,14 +186,18 @@ impl LiveSession {
     }
 
     pub(crate) fn refresh_audio(&mut self, doc: &crate::Document) -> anyhow::Result<()> {
-        let patch = self.preview_patch();
-        self.audio_score = self.perf.compile_with_grooves(
-            doc.project(),
-            doc.flags(),
-            Some(patch),
-            doc.filter_grooves_bank(),
-        )?;
+        self.audio_score = self.compile_window(doc, doc.project())?;
         Ok(())
+    }
+
+    fn compile_window(
+        &mut self,
+        doc: &crate::Document,
+        song: &crate::Project,
+    ) -> anyhow::Result<ScoreWindow> {
+        let patch = self.preview_patch();
+        self.perf
+            .compile_with_grooves(song, doc.flags(), Some(patch), doc.filter_grooves_bank())
     }
 
     #[inline]

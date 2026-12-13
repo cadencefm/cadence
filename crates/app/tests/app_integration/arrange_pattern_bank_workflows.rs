@@ -3,9 +3,7 @@
 //! Take deck file flows, and File Hub project/import/export semantics.
 use super::common::{hermetic_app, snap_view};
 use cadence_app::view::{DeckView, OverlayView};
-use cadence_app::{
-    Action, EditScope, FileDialogRequest, FileHubTab, KeyCode, KeyEvent, KeyModifiers,
-};
+use cadence_app::{Action, EditScope, FileDialogKind, FileHubTab, KeyCode, KeyEvent, KeyModifiers};
 use cadence_core::follow::FollowMode;
 use cadence_core::material::{NodeBody, PhaseMode, Project};
 use cadence_core::music::StepCondition;
@@ -698,12 +696,15 @@ fn take_deck_save_load_shortcuts_and_file_hub_new_project_and_export_copy() {
     assert_eq!(app.mode_name(), "STUDIO");
     assert!(app.project().nodes.is_empty());
 
-    // File Hub Import tab `F` always emits unified `FileDialogRequest::ImportAsset`.
+    // File Hub Import tab `F` always emits unified `FileDialogKind::ImportAsset`.
     app.open_file_hub(FileHubTab::Import);
     let dlg = app
         .handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
         .unwrap();
-    assert_eq!(dlg.file_dialog, Some(FileDialogRequest::ImportAsset));
+    assert_eq!(
+        dlg.file_dialog.unwrap().description(),
+        &FileDialogKind::ImportAsset
+    );
     app.press_keys(["Esc"]).unwrap();
 
     // Export Palette entry advertises 16-bit PCM WAV (never 24-bit or 32-bit float WAV output).
@@ -797,7 +798,7 @@ fn dirty_confirm_save_and_continue_supports_named_save_and_untitled_save_as() {
     );
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
     let outcome = app
-        .apply_file_dialog_result(request, untitled_target.clone())
+        .finish_file_dialog(&request, Some(untitled_target.clone()))
         .unwrap();
     assert!(untitled_target.exists());
     assert!(

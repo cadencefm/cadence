@@ -943,7 +943,10 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
                 .respond(SheetOp::ActivateButton(0)),
         )
         .unwrap();
-    assert_eq!(dlg_out.file_dialog, Some(FileDialogRequest::OpenProject));
+    let request = dlg_out.file_dialog.unwrap();
+    assert_eq!(request.description(), &FileDialogKind::OpenProject);
+    assert!(app.is_file_dialog_current(&request));
+    app.finish_file_dialog(&request, None).unwrap();
     app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::SelectTab(2)))
         .unwrap();
     assert_eq!(

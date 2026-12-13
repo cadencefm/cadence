@@ -177,7 +177,7 @@ impl App {
                     return Ok(Outcome::default());
                 }
                 if self.take_focused() {
-                    return self.save_take_action(None);
+                    return self.quick_save_take();
                 }
                 self.request_save(None)
             }

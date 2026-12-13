@@ -1,21 +1,30 @@
 //! The active confirmation owns its available responses. The keyboard and
 //! pointer select a response without reproducing its save or discard policy.
+mod asset;
 use crate::commands::ConfirmVerb;
 use crate::groove_browser::GrooveExport;
 use crate::{find_import_format_for_path, App, Document, Id, Outcome, TakeSession};
 use anyhow::Result;
+pub(crate) use asset::preset_destination;
+use asset::PendingAsset;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+pub(crate) enum TakeDisposition {
+    Save,
+    Discard,
+}
 
 /// A single-use continuation issued only by an accepted Save and Continue choice.
 #[derive(Debug)]
 pub(crate) struct AfterProjectSave(ConfirmAction);
 
-/// Only the active confirmation can authorize replacing a groove bank.
-pub(crate) struct ApprovedGrooveExport(Arc<GrooveExport>);
+/// A single-use approval tied to the plan presented in the active confirmation.
+pub(crate) struct ApprovedReplacement<T>(Arc<T>);
+pub(crate) type ApprovedGrooveExport = ApprovedReplacement<GrooveExport>;
 
-impl ApprovedGrooveExport {
-    pub(crate) fn plan(&self) -> &GrooveExport {
+impl<T> ApprovedReplacement<T> {
+    pub(crate) fn plan(&self) -> &T {
         &self.0
     }
 }
@@ -25,16 +34,16 @@ pub(crate) enum ConfirmAction {
     Quit,
     ReplaceProject(PathBuf, crate::PersistenceStamp),
     ReplaceGrooveBank(Arc<GrooveExport>),
+    ReplaceAsset(Arc<PendingAsset>),
     New(Option<String>),
     Open(PathBuf),
     ImportExternal(PathBuf),
-    LoadTake(PathBuf),
+    Take(Arc<crate::live_session::PendingTake>),
     DeleteRack(Id),
     DeleteEffect(Id),
     DeleteNode(Id),
     DeleteLane(Id),
     DeleteSection(Id),
-    DiscardTake,
     ClearMidiMappings,
     SwitchMidiProfile(String),
 }
@@ -108,18 +117,20 @@ impl ConfirmAction {
             Self::New(_) => project("New Project", "Discard & New", "Save & New"),
             Self::Open(_) => project("Open", "Discard & Open", "Save & Open"),
             Self::ImportExternal(_) => project("Import", "Discard & Import", "Save & Import"),
-            Self::ReplaceProject(..) | Self::ReplaceGrooveBank(_) => single("Replace"),
-            Self::LoadTake(_) if takes.needs_confirmation() => Choices {
+            Self::ReplaceProject(..) | Self::ReplaceGrooveBank(_) | Self::ReplaceAsset(_) => {
+                single("Replace")
+            }
+            Self::Take(pending) if !pending.loading() => single("Discard Take"),
+            Self::Take(_) if takes.needs_confirmation() => Choices {
                 confirm: "Discard Take & Load",
                 save: Some(Response::SaveTake),
             },
-            Self::LoadTake(_) => single("Load Take"),
+            Self::Take(_) => single("Load Take"),
             Self::DeleteRack(_)
             | Self::DeleteEffect(_)
             | Self::DeleteNode(_)
             | Self::DeleteLane(_)
             | Self::DeleteSection(_) => single("Delete"),
-            Self::DiscardTake => single("Discard Take"),
             Self::ClearMidiMappings => single("Clear All"),
             Self::SwitchMidiProfile(_) => single("Switch"),
         }
@@ -150,10 +161,10 @@ impl App {
                 self.request_save(Some(AfterProjectSave(action)))
             }
             Response::SaveTake => {
-                self.finish_active_take()?;
-                let mut out = self.save_take_action(None)?;
-                out.merge(self.execute_confirmed_action(action)?);
-                Ok(out)
+                let ConfirmAction::Take(pending) = action else {
+                    anyhow::bail!("Take confirmation expired");
+                };
+                self.confirm_take_change(ApprovedReplacement(pending), TakeDisposition::Save)
             }
             Response::Proceed(_) => self.execute_confirmed_action(action),
             Response::Cancel => {
@@ -173,14 +184,15 @@ impl App {
     fn execute_confirmed_action(&mut self, action: ConfirmAction) -> Result<Outcome> {
         match action {
             ConfirmAction::ReplaceGrooveBank(plan) => {
-                self.replace_groove_bank(ApprovedGrooveExport(plan))
+                self.replace_groove_bank(ApprovedReplacement(plan))
             }
+            ConfirmAction::ReplaceAsset(plan) => self.replace_asset(ApprovedReplacement(plan)),
             ConfirmAction::ReplaceProject(path, expected) => {
                 anyhow::ensure!(
                     self.durable_document().stamp() == expected,
                     "Project changed. Review the save destination again."
                 );
-                self.save_chosen_project(path)
+                self.save_confirmed_project(ApprovedReplacement(Arc::new(path)))
             }
             ConfirmAction::Quit => {
                 self.finish_take_for_exit()?;
@@ -193,17 +205,14 @@ impl App {
             ConfirmAction::New(title) => self.apply_new(title),
             ConfirmAction::Open(path) => self.apply_load(path),
             ConfirmAction::ImportExternal(path) => self.apply_import_external(path),
-            ConfirmAction::LoadTake(path) => {
-                let out = self.load_take_action(path)?;
-                self.overlays.take_file_hub();
-                Ok(out)
+            ConfirmAction::Take(pending) => {
+                self.confirm_take_change(ApprovedReplacement(pending), TakeDisposition::Discard)
             }
             ConfirmAction::DeleteRack(rack) => self.delete_rack_safe(rack),
             ConfirmAction::DeleteEffect(device) => self.apply_delete_effect(device),
             ConfirmAction::DeleteNode(node) => self.delete_node_safe(node),
             ConfirmAction::DeleteLane(lane) => self.delete_lane_safe(lane),
             ConfirmAction::DeleteSection(section) => self.delete_section_confirmed(section),
-            ConfirmAction::DiscardTake => self.discard_take_action(),
             ConfirmAction::ClearMidiMappings => Ok(self.clear_user_midi_mappings()),
             ConfirmAction::SwitchMidiProfile(target_id) => {
                 Ok(self.apply_builtin_midi_profile(&target_id, true))
@@ -229,6 +238,7 @@ impl App {
         Some(match action {
             ConfirmAction::Quit => project("quitting", ("QUIT CADENCE", "Quit Cadence now?".into())),
             ConfirmAction::ReplaceGrooveBank(plan) => ("REPLACE GROOVE BANK FILE", plan.prompt()),
+            ConfirmAction::ReplaceAsset(plan) => plan.prompt(),
             ConfirmAction::ReplaceProject(path, _) => (
                 "REPLACE PROJECT FILE",
                 format!("Replace the existing file?\n{}", path.display()),
@@ -244,12 +254,16 @@ impl App {
                     .map_or("external song", |spec| spec.label);
                 project(&format!("importing {label}"), ("IMPORT", format!("Import {label} into a new project?")))
             }
-            ConfirmAction::LoadTake(_) if matches!(choices.save, Some(Response::SaveTake)) => (
+            ConfirmAction::Take(pending) if !pending.loading() => (
+                "DISCARD TAKE",
+                "Discard this unsaved take and its marks?".into(),
+            ),
+            ConfirmAction::Take(_) if matches!(choices.save, Some(Response::SaveTake)) => (
                 "UNSAVED TAKE",
                 "The current take has not been saved.\nSave the take before loading, or discard it and load?"
                     .into(),
             ),
-            ConfirmAction::LoadTake(_) => ("LOAD TAKE", "Load the selected take?".into()),
+            ConfirmAction::Take(_) => ("LOAD TAKE", "Load the selected take?".into()),
             ConfirmAction::DeleteRack(id) => (
                 "DELETE RACK",
                 self.rack_delete_summary(*id).unwrap_or_else(|_| "Rack missing".into()),
@@ -273,10 +287,6 @@ impl App {
                 "DELETE SECTION",
                 self.section_delete_summary(*id)
                     .unwrap_or_else(|_| "Delete section?".into()),
-            ),
-            ConfirmAction::DiscardTake => (
-                "DISCARD TAKE",
-                "Discard this unsaved take and its marks?".into(),
             ),
             ConfirmAction::ClearMidiMappings => {
                 let count = self.config().midi_mappings.len();

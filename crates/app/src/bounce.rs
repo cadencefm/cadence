@@ -213,10 +213,6 @@ pub(crate) struct SampleLandingSpec {
     pub status_summary: String,
 }
 
-pub(crate) fn slugify_bounce(name: &str) -> String {
-    crate::slugify(name, "bounce", Some(48))
-}
-
 pub(crate) fn parse_bar_range(args: &[String]) -> Result<(usize, usize, usize)> {
     ensure!(!args.is_empty(), "Bar range expects START..END (e.g. 1..2)");
     let token = args[0].trim();
@@ -759,7 +755,10 @@ impl App {
             "Project directory changed. WAV saved at {}",
             spec.output_path.display()
         );
-        let mut out = self.cancel_active_preview_browser()?;
+        self.on_authored_song(|app| app.install_recorded_sample(spec))
+    }
+
+    fn install_recorded_sample(&mut self, spec: SampleLandingSpec) -> Result<Outcome> {
         let landing = spec.destination.target().resolve(self.doc.project())?;
         let stay_on_sample_deck = self.sample_deck_focused();
         let sample = self
@@ -824,10 +823,10 @@ impl App {
             let zone = &mut voice.zones[z_idx];
             configure_recorded_zone(zone, mod_id);
             let z_id = zone.id;
-            out.merge(self.commit(
+            let mut out = self.commit(
                 vec![Edit::UpdateRackVoice { id: rack_id, voice }],
                 spec.status_summary.clone(),
-            )?);
+            )?;
             self.assets
                 .install_decoded(module_sample_key(rack_id, z_id, mod_id), sample);
 
@@ -950,7 +949,7 @@ impl App {
             created_lane = Some(lane_id);
         }
 
-        out.merge(self.commit(edits, spec.status_summary.clone())?);
+        let mut out = self.commit(edits, spec.status_summary.clone())?;
         self.assets
             .install_decoded(module_sample_key(rack_id, z_id, mod_id), sample);
         if let Some(node_id) = created_node {

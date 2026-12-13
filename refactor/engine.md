@@ -39,6 +39,8 @@ Scheduled events and live audition enter one voice lifecycle. Inspect allocation
 
 ## Mixer and offline rendering
 
+Codex from 2ba2a728 checked [WAV publication](../crates/engine/src/audio/render.rs#L424) and [stem staging](../crates/engine/src/audio/render.rs#L915). [Failure cases](../crates/engine/src/audio/render.rs#L1186) exercise a missing sample after the master completes, a competing file and temporary file cleanup. Review the remaining generated sample and capture destinations, including failed host publication after successful rendering.
+
 Trace graph scheduling, sidechains, buses, PDC, monitors, mute, solo, bypass and float headroom. Verify final output conversion for master, stems, bounce and capture. Compare repeated builds with identical inputs, the live path and soloed stems. Keep meter measurements explicit about tap point and units.
 
 - [ ] [`src/mix_engine.rs`](../crates/engine/src/mix_engine.rs)

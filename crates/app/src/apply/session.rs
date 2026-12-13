@@ -271,27 +271,6 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_export(&mut self, path: PathBuf, bars: Option<u32>) -> Result<Outcome> {
-        let scope = if bars.is_some() {
-            ExportScopeKind::CustomBars
-        } else {
-            ExportScopeKind::FullSong
-        };
-        let export = self.build_export_request(
-            path,
-            ExportMode::MasterWav,
-            scope,
-            bars.unwrap_or_default(),
-            self.effective_audio_sample_rate(0),
-        )?;
-        self.feedback
-            .show(format!("Exporting {}...", export.path.display()));
-        Ok(Outcome {
-            export: Some(export),
-            ..Outcome::default()
-        })
-    }
-
     /// Apply an [`Action`] after verifying an optional expected document revision.
     pub fn apply_checked(
         &mut self,

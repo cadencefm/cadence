@@ -378,16 +378,16 @@ impl App {
             category_idx: 0,
             list: FilterPicker::new(all_entries, initial_cursor),
         })));
-        out.merge(self.apply_preset_browser_preview()?);
+        out.merge(self.preview_browser_selection()?);
         self.feedback.show(format!("Presets · {rack_name}"));
         Ok(out)
     }
 
-    /// Open the File Hub Save tab pre-focused on row 3 (`Save Active Rack Preset`).
+    /// Open File Hub focused on the active instrument preset.
     pub(crate) fn open_save_preset_flow(&mut self) {
         self.open_file_hub(FileHubTab::Save);
         if let Some(hub) = self.overlays.file_hub_mut() {
-            hub.cursor = 3;
+            hub.focus_save_row(crate::file_hub::SaveRow::Preset);
         }
         self.feedback
             .show("Save Rack Preset · choose a destination".into());
@@ -432,146 +432,26 @@ impl App {
         self.toggle_rack_voice_preview(rack_id, Some(zone_id), preset_id, midi, 0.88, label)
     }
 
-    /// Apply the currently highlighted preset non-destructively to the live audio engine,
-    /// always branching from the untouched `original_project` snapshot so zone/module
-    /// pruning during preview never leaks across previews or mutates the real document.
-    pub(crate) fn apply_preset_browser_preview(&mut self) -> Result<Outcome> {
-        let Some((rack_id, session, chosen)) = self.overlays.preset_browser().map(|pb| {
-            (
-                pb.rack_id,
-                pb.session.clone(),
-                pb.selected_item()
-                    .map(|i| (i.name.clone(), i.preset.patch.clone())),
-            )
-        }) else {
-            return Ok(Outcome::default());
-        };
-        let base = session.checked_original(&self.doc)?;
-        let original_patch = &base.patch;
-        let (target_name, target_patch) = match chosen {
-            Some((name, patch)) => (Some(name), patch),
-            None => (None, original_patch.clone()),
-        };
-
-        let previous = self.doc.project().clone();
-        let is_original = target_patch == *original_patch;
-        let preview_res = if is_original {
-            session.restore_into(&mut self.doc)
-        } else {
-            self.doc.preview_edit(
-                &self.assets,
-                Edit::UpdateRackVoice {
-                    id: rack_id,
-                    voice: target_patch.clone(),
-                },
-            )
-        };
-        match preview_res {
-            Ok(()) => {
-                let samples_changed =
-                    document::sample_bindings_changed(&previous, self.doc.project());
-                if samples_changed {
-                    self.sync_loaded_samples();
-                }
-                self.workspace
-                    .preview_rack_patch(base.rack_ui, &target_patch);
-                self.refresh_audio()?;
-                self.overlays
-                    .record_preview(is_original, target_name.clone());
-                if let Some(name) = target_name {
-                    self.feedback.show(format!("Previewing '{name}'"));
-                }
-                let mut out = Outcome {
-                    changed: true,
-                    samples_changed,
-                    ..Outcome::default()
-                };
-                if self.has_preview_audition() {
-                    out.merge(self.stop_preview_audition_silent());
-                }
-                Ok(out)
-            }
-            Err(err) => {
-                let msg = format!("{err:#}");
-                self.overlays.record_preview_error(msg.clone());
-                self.feedback.show(format!("Preview unavailable: {msg}"));
-                Ok(Outcome::default())
-            }
-        }
-    }
-
-    /// Cancel the Preset Browser, restoring the exact original `Project` (including all
-    /// zone/module/cable modulations, parameter links, and macro bindings) + audio/sample state
-    /// with ZERO undo stack entries and unchanged `dirty()` / `revision()`.
-    pub(crate) fn restore_preset_preview(&mut self, pb: PresetBrowserState) -> Result<Outcome> {
-        let previous = self.doc.project().clone();
-        let orig = pb.session.consume_restore_into(&mut self.doc)?;
-        self.workspace.restore_rack_preview(orig.rack_ui);
-        let samples_changed = document::sample_bindings_changed(&previous, self.doc.project());
-        if samples_changed {
-            self.sync_loaded_samples();
-        }
-        self.refresh_audio()?;
-        self.feedback.show(format!(
-            "Preset preview cancelled · restored {}",
-            pb.rack_name
-        ));
-        let mut out = Outcome {
-            changed: true,
-            samples_changed,
-            ..Outcome::default()
-        };
-        if self.has_preview_audition() {
-            out.merge(self.stop_preview_audition_silent());
-        }
-        Ok(out)
-    }
-
-    /// Commit the highlighted preset as ONE single clean undoable transaction.
+    /// Accept one selection through the same authored edit as a direct preset load.
     pub(crate) fn commit_preset_browser(&mut self) -> Result<Outcome> {
-        let Some(pb) = self.overlays.take_preset_browser() else {
+        let Some(browser) = self.overlays.preset_browser() else {
             return Ok(Outcome::default());
         };
-        let Some(selected) = pb.selected_item().cloned() else {
-            self.open_sheet_overlay(ActiveOverlay::PresetBrowser(pb));
+        let Some(item) = browser.selected_item() else {
             self.feedback
                 .show("No matching preset · try a different filter".into());
             return Ok(Outcome::default());
         };
-        let prev_preview = self.doc.project().clone();
-        let orig = pb.session.consume_restore_into(&mut self.doc)?;
-        self.workspace.restore_rack_preview(orig.rack_ui);
-
-        if selected.preset.patch == orig.patch {
-            let samples_changed =
-                document::sample_bindings_changed(&prev_preview, self.doc.project());
-            if samples_changed {
-                self.sync_loaded_samples();
-            }
-            self.refresh_audio()?;
-            self.feedback
-                .show(format!("Kept current patch on {}", pb.rack_name));
-            let mut out = Outcome {
-                changed: true,
-                samples_changed,
-                ..Outcome::default()
-            };
-            if self.has_preview_audition() {
-                out.merge(self.stop_preview_audition_silent());
-            }
+        let rack = browser.rack_id;
+        if item.preset.patch == browser.session.original().patch {
+            let name = browser.rack_name.clone();
+            let out = self.cancel_active_preview_browser()?;
+            self.feedback.show(format!("Kept current patch on {name}"));
             return Ok(out);
         }
-
-        let mut out = self.apply_loaded_rack_preset(pb.rack_id, selected.preset)?;
-        if document::sample_bindings_changed(&prev_preview, self.doc.project()) {
-            out.samples_changed = true;
-        }
-        if self.has_preview_audition() {
-            out.merge(self.stop_preview_audition_silent());
-        }
-        Ok(out)
+        let preset = item.preset.clone();
+        self.on_authored_song(|app| app.apply_loaded_rack_preset(rack, preset))
     }
-
     pub(super) fn handle_preset_browser(&mut self, key: KeyEvent) -> Result<Outcome> {
         let list_outcome = if let Some(pb) = self.overlays.preset_browser_mut() {
             pb.list.handle_key(key, pb.filter())
@@ -585,7 +465,7 @@ impl App {
                 self.feedback.show("Filtering presets".into());
                 return Ok(Outcome::default());
             }
-            FilterListKeyOutcome::PreviewChanged => return self.apply_preset_browser_preview(),
+            FilterListKeyOutcome::PreviewChanged => return self.preview_browser_selection(),
             FilterListKeyOutcome::ToggleTransport => return self.toggle_play_or_stop_preview(),
             FilterListKeyOutcome::CommitBrowser => {
                 return self.activate_browser_action(BrowserAction::Load)
@@ -608,7 +488,7 @@ impl App {
                     pb.list.cursor = 0;
                     pb.clamp_cursor();
                 }
-                self.apply_preset_browser_preview()
+                self.preview_browser_selection()
             }
             Some(PresetVerb::Reload) => {
                 let prev_selected_id = self
@@ -630,7 +510,7 @@ impl App {
                     }
                     pb.clamp_cursor();
                 }
-                let out = self.apply_preset_browser_preview()?;
+                let out = self.preview_browser_selection()?;
                 self.feedback.show(format!("Reloaded {count} presets"));
                 Ok(out)
             }

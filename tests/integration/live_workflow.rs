@@ -424,6 +424,7 @@ fn a_take_replays_its_changes_and_renders_identically() {
             Vec::new(),
             &out,
             48_000,
+            cadence_core::store::WriteMode::CreateNew,
         )
         .unwrap();
         (std::fs::read(out).unwrap(), report)
@@ -605,6 +606,7 @@ fn scripted_live_performance_lands_on_planned_bars_and_replays_deterministically
         Vec::new(),
         &wav_path,
         8_000,
+        cadence_core::store::WriteMode::CreateNew,
     )
     .unwrap();
     assert!(report.output.peak[0] > 0.01, "recorded take is audible");

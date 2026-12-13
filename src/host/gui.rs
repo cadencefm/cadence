@@ -8,7 +8,7 @@ use super::protocol::{
 };
 use super::{apply_outcome_with_hooks, HostRecorder, OutcomeHooks, RecoverySync};
 use anyhow::Result;
-use cadence_app::{App, FileDialogRequest, Outcome, RackNoteOff, RecordingHostCommand};
+use cadence_app::{App, FileDialogKind, Outcome, RackNoteOff, RecordingHostCommand};
 #[cfg(feature = "midi")]
 use cadence_app::{MidiConnectRequest, MidiPort};
 use cadence_core::runtime::{AudioSnapshot, AudioStreamRequest, MidiInputEvent};
@@ -114,6 +114,7 @@ struct RetiringInput {
 }
 
 struct GuiOutcomeHooks {
+    dialog_quit: bool,
     #[cfg(feature = "midi")]
     last_midi_change: Instant,
 
@@ -348,12 +349,12 @@ impl OutcomeHooks for GuiOutcomeHooks {
         self.recorder.handle_command(cmd, audio)
     }
 
-    fn supports_file_dialogs(&self) -> bool {
-        true
+    fn on_dialog_quit(&mut self) {
+        self.dialog_quit = true;
     }
 
-    fn open_file_dialog(&mut self, req: &FileDialogRequest) -> Option<PathBuf> {
-        run_native_file_dialog(req)
+    fn open_file_dialog(&mut self, req: &FileDialogKind) -> Result<Option<PathBuf>> {
+        Ok(run_native_file_dialog(req))
     }
 
     fn recovery(&mut self) -> Option<&mut RecoverySync> {
@@ -598,6 +599,9 @@ impl HostBridge for EngineBridge<'_> {
         self.engine
             .set_rack_activity_watch(app.active_patchbay_target());
         let mut redraw = false;
+        if std::mem::take(&mut self.hooks.dialog_quit) {
+            return HostPollResult { redraw, quit: true };
+        }
         let mut quit = false;
         if let Some(ctl) = &self.ctl {
             let mut live_capture = LiveCapture {
@@ -612,7 +616,7 @@ impl HostBridge for EngineBridge<'_> {
                 self.last_device_change_notice = None;
             }
             redraw |= summary.mutated;
-            quit |= summary.quit;
+            quit = std::mem::take(&mut self.hooks.dialog_quit) || summary.quit;
         }
         #[cfg(feature = "midi")]
         {
@@ -771,6 +775,7 @@ pub fn run_gui(
 
     let audio_status = EngineBridge::format_audio_status(engine, ctl.is_some());
     let hooks = GuiOutcomeHooks {
+        dialog_quit: false,
         #[cfg(feature = "midi")]
         last_midi_change: Instant::now(),
         #[cfg(feature = "midi")]
@@ -876,60 +881,60 @@ fn import_asset_dialog_spec() -> (String, String, Vec<&'static str>) {
     (title, filter_label, exts)
 }
 
-fn run_native_file_dialog(req: &FileDialogRequest) -> Option<PathBuf> {
+fn run_native_file_dialog(req: &FileDialogKind) -> Option<PathBuf> {
     match req {
-        FileDialogRequest::OpenProject => {
+        FileDialogKind::OpenProject => {
             let (title, filter_label, exts) = open_project_dialog_spec();
             rfd::FileDialog::new()
                 .set_title(&title)
                 .add_filter(&filter_label, &exts)
                 .pick_file()
         }
-        FileDialogRequest::SaveProjectAs { default_name } => rfd::FileDialog::new()
+        FileDialogKind::SaveProjectAs { default_name } => rfd::FileDialog::new()
             .set_title("Save Cadence Project As")
             .set_file_name(default_name)
             .add_filter("Cadence Project", &["json"])
             .save_file(),
-        FileDialogRequest::SaveBundleDir => rfd::FileDialog::new()
+        FileDialogKind::SaveBundleDir => rfd::FileDialog::new()
             .set_title("Choose Folder for Portable Project Bundle")
             .pick_folder(),
-        FileDialogRequest::SaveRackPreset { default_name } => rfd::FileDialog::new()
+        FileDialogKind::SaveRackPreset { default_name } => rfd::FileDialog::new()
             .set_title("Save Instrument Preset As")
             .set_file_name(default_name)
             .add_filter("Cadence Instrument Preset", &["json"])
             .save_file(),
-        FileDialogRequest::SaveMidiProfile { default_name } => rfd::FileDialog::new()
+        FileDialogKind::SaveMidiProfile { default_name } => rfd::FileDialog::new()
             .set_title("Save MIDI Profile As")
             .set_file_name(default_name)
             .add_filter("Cadence MIDI Profile", &["json"])
             .save_file(),
-        FileDialogRequest::SaveTake { default_name } => rfd::FileDialog::new()
+        FileDialogKind::SaveTake { default_name } => rfd::FileDialog::new()
             .set_title("Save Live Take As")
             .set_file_name(default_name)
             .add_filter("Cadence Live Take", &["jsonl"])
             .save_file(),
-        FileDialogRequest::ImportAsset => {
+        FileDialogKind::ImportAsset => {
             let (title, filter_label, exts) = import_asset_dialog_spec();
             rfd::FileDialog::new()
                 .set_title(&title)
                 .add_filter(&filter_label, &exts)
                 .pick_file()
         }
-        FileDialogRequest::ExportWav { default_name } => rfd::FileDialog::new()
+        FileDialogKind::ExportWav { default_name } => rfd::FileDialog::new()
             .set_title("Export Stereo WAV")
             .set_file_name(default_name)
             .add_filter("WAV Audio", &["wav"])
             .save_file(),
-        FileDialogRequest::ExportStemsDir => rfd::FileDialog::new()
+        FileDialogKind::ExportStemsDir => rfd::FileDialog::new()
             .set_title("Choose Folder for Master + Voice Rack Stems")
             .pick_folder(),
-        FileDialogRequest::PickSampleDir => rfd::FileDialog::new()
+        FileDialogKind::PickSampleDir => rfd::FileDialog::new()
             .set_title("Add Sample Library Directory")
             .pick_folder(),
-        FileDialogRequest::PickPresetDir => rfd::FileDialog::new()
+        FileDialogKind::PickPresetDir => rfd::FileDialog::new()
             .set_title("Add External Preset Directory")
             .pick_folder(),
-        FileDialogRequest::PickWorkflowSampleFolder => rfd::FileDialog::new()
+        FileDialogKind::PickWorkflowSampleFolder => rfd::FileDialog::new()
             .set_title("Choose Sample Folder to Import")
             .pick_folder(),
     }
@@ -971,6 +976,7 @@ mod tests {
         let gap = |n| MidiInputEvent::Lost(NonZeroU64::new(n).unwrap());
         app.handle_midi(note(60)).unwrap();
         let mut hooks = GuiOutcomeHooks {
+            dialog_quit: false,
             last_midi_change: Instant::now(),
             midi_in: None,
             midi_out: None,

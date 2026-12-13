@@ -24,15 +24,19 @@ Keep `App` as the public coordinator of publication across owners. At `src/lib.r
 - [ ] [`src/document.rs`](../crates/app/src/document.rs)
 - [ ] [`src/document/identity.rs`](../crates/app/src/document/identity.rs)
 - [ ] [`src/document/persistence.rs`](../crates/app/src/document/persistence.rs)
+- [ ] [`src/document/preview.rs`](../crates/app/src/document/preview.rs)
 - [ ] [`src/confirmation.rs`](../crates/app/src/confirmation.rs)
+- [ ] [`src/confirmation/asset.rs`](../crates/app/src/confirmation/asset.rs)
+- [ ] [`src/confirmation/asset/tests.rs`](../crates/app/src/confirmation/asset/tests.rs)
 - [ ] [`src/file_hub/actions.rs`](../crates/app/src/file_hub/actions.rs)
 - [ ] [`src/file_hub/browse.rs`](../crates/app/src/file_hub/browse.rs)
+- [ ] [`src/file_hub/dialog.rs`](../crates/app/src/file_hub/dialog.rs)
+- [ ] [`src/file_hub/export.rs`](../crates/app/src/file_hub/export.rs)
 - [ ] [`src/file_hub/mod.rs`](../crates/app/src/file_hub/mod.rs)
 
 ## Typed actions
 
-Keep serialization at the host. The [file rejection case](../crates/app/src/preview_browser.rs#L312) now preserves the audible trial on failed project, external-song and bank loads. The [preview allowlist](../crates/app/src/apply/mod.rs#L45) remains a second classification of the Action surface. **Open** — move selection of the authored or working context into the operation family and remove that list. Check every rejected operation that cancels a trial for a lost restoration outcome. Compare interactive and unattended authority, especially direct take discard.
-
+Keep serialization at the host. Codex from 2ba2a728 consolidated preview routing in [the exhaustive dispatch](../crates/app/src/apply/mod.rs#L139). The shared [authored operation](../crates/app/src/document/preview.rs#L110) also covers direct commits, history, browser acceptance, sample landing and automatic growth. [Rejection](../crates/app/src/preview_browser.rs#L304) preserves the trial and its decoded media. [Rewind](../crates/app/src/live_session/clock.rs#L61) keeps the next take free of the trial. **Open** — split the remaining broad command surface by actual owners. Review edits created before commit outside typed dispatch, particularly [parameter plans](../crates/app/src/document.rs#L1270) that inspect sampler controls. Verify rejected plans cannot copy a control from a temporary voice or publish a stale selection.
 - [ ] [`src/action.rs`](../crates/app/src/action.rs)
 - [ ] [`src/apply/material.rs`](../crates/app/src/apply/material.rs)
 - [ ] [`src/apply/mixer.rs`](../crates/app/src/apply/mixer.rs)
@@ -51,6 +55,7 @@ Keep serialization at the host. The [file rejection case](../crates/app/src/prev
 - [ ] [`src/live_session/clock.rs`](../crates/app/src/live_session/clock.rs)
 - [ ] [`src/live_session/song.rs`](../crates/app/src/live_session/song.rs)
 - [ ] [`src/live_session/takes.rs`](../crates/app/src/live_session/takes.rs)
+- [ ] [`src/live_session/takes/files.rs`](../crates/app/src/live_session/takes/files.rs)
 - [ ] [`src/live_session/takes/summary.rs`](../crates/app/src/live_session/takes/summary.rs)
 - [ ] [`src/live_session/tests.rs`](../crates/app/src/live_session/tests.rs)
 - [ ] [`src/transport.rs`](../crates/app/src/transport.rs)

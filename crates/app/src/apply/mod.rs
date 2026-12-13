@@ -9,9 +9,19 @@ mod transport;
 
 pub(crate) use material::{push_modulation, UpdatePlacementSpec};
 pub(crate) use mixer::push_rack_send;
+pub(crate) use rack::ExplicitPreset;
 
 #[cfg(test)]
 mod tests;
+
+/// Only a typed host request can supply an explicit take output.
+pub(crate) struct ExplicitTake(PathBuf);
+
+impl ExplicitTake {
+    pub(crate) fn into_path(self) -> PathBuf {
+        self.0
+    }
+}
 
 /// Single point of truth for resolving an explicit preset file path directly or relative to `asset_base`.
 pub(crate) fn resolve_preset_file_path_with(
@@ -43,53 +53,10 @@ pub(crate) fn load_preset_via_io(io: &dyn HostIo, path: &Path) -> Result<RackPre
 
 impl App {
     pub fn apply(&mut self, action: Action) -> Result<Outcome> {
-        // Read-modify-write edits must see the authored patch. File operations
-        // own their transition after a successful decode or publication.
-        let preview = if self.has_preview_browser()
-            && !matches!(
-                action,
-                Action::GetState
-                    | Action::Save { .. }
-                    | Action::SaveBundle { .. }
-                    | Action::New { .. }
-                    | Action::Load { .. }
-                    | Action::ImportExternal { .. }
-                    | Action::LoadGrooveBank { .. }
-                    | Action::ReloadGrooveBank
-                    | Action::Export { .. }
-                    | Action::Inspect { .. }
-                    | Action::InspectAssets
-                    | Action::InspectArrangementEvent { .. }
-                    | Action::Play { .. }
-                    | Action::Stop
-                    | Action::AudioPanic
-                    | Action::Advance { .. }
-                    | Action::CueBar { .. }
-                    | Action::CueSong { .. }
-                    | Action::CueSelection { .. }
-                    | Action::SetLaneMuted { .. }
-                    | Action::SetLaneSolo { .. }
-                    | Action::SetRackMuted { .. }
-                    | Action::SetRackSolo { .. }
-                    | Action::ClearMeters { .. }
-                    | Action::SetFollow { .. }
-                    | Action::ToggleFollow
-            ) {
-            Some(self.cancel_active_preview_browser()?)
-        } else {
-            None
-        };
-        let res = self.apply_inner(action);
+        let result = self.apply_inner(action);
         self.sync_viewports();
-        match preview {
-            Some(mut before) => {
-                before.merge(res?);
-                Ok(before)
-            }
-            None => res,
-        }
+        result
     }
-
     pub(crate) fn commit_edit(&mut self, edit: Edit) -> Result<Outcome> {
         let label = self.describe_edit(&edit);
         self.commit(vec![edit], label)
@@ -171,23 +138,51 @@ impl App {
 
     fn apply_inner(&mut self, action: Action) -> Result<Outcome> {
         match action {
+            // Transport, live mix and inspection can follow a trial. File
+            // operations decide when to adopt a successfully prepared result.
             Action::GetState => Ok(Outcome::default()),
-            Action::SetArrangeView { view } => self.set_arrange_view(view),
-            Action::SelectArrangementEvent { event } => self.select_arrangement_event(event),
             Action::InspectArrangementEvent { event } => {
                 self.apply_inspect_arrangement_event(event)
             }
             Action::InspectAssets => Ok(self.apply_inspect_assets()),
-            Action::ReloadSamples => Ok(self.apply_reload_samples()),
-            Action::ReloadPresets => Ok(self.apply_reload_presets()),
             Action::LoadGrooveBank { path } => self.load_filter_groove_bank_from_path(&path),
             Action::ReloadGrooveBank => self.reload_filter_groove_bank(),
             Action::SaveBundle { dir } => self.apply_save_bundle(dir),
-            Action::SavePreset { rack, path } => self.apply_save_preset(rack, path),
             Action::Inspect { node } => Ok(Outcome {
                 inspection: Some(InspectionReport::Node(Box::new(self.inspect(node)))),
                 ..Outcome::default()
             }),
+            Action::SetLaneMuted { lane, muted } => self.set_lane_muted(lane, muted),
+            Action::SetLaneSolo { lane, solo } => self.set_lane_solo(lane, solo),
+            Action::SetRackMuted { rack, muted } => self.set_rack_muted(rack, muted),
+            Action::SetRackSolo { rack, solo } => self.set_rack_solo(rack, solo),
+            Action::ClearMeters { rack } => Ok(self.clear_meters(rack)),
+            Action::Play { playing } => self.apply_play(playing),
+            Action::Stop => self.apply_stop(),
+            Action::AudioPanic => self.apply_audio_panic(),
+            Action::Advance { steps } => Ok(self.advance(steps)),
+            Action::CueSelection { play } => self.cue_selection(play),
+            Action::CueSong { step, play } => self.cue_song(step, play),
+            Action::CueBar { bar } => self.apply_cue_bar(bar),
+            Action::SetFollow { enabled } => Ok(self.set_follow_enabled(enabled)),
+            Action::ToggleFollow => Ok(self.toggle_follow()),
+            Action::Save { path } => self.apply_save(path),
+            Action::SaveTake { path: None } => self.quick_save_take(),
+            Action::SaveTake { path: Some(path) } => self.save_explicit_take(ExplicitTake(path)),
+            Action::DiscardTake => self.request_discard_take(),
+            Action::Load { path } => self.apply_load(path),
+            Action::ImportExternal { path } => self.apply_import_external(path),
+            Action::New { title } => self.apply_new(title),
+            Action::Export { path, bars } => self.apply_export(path, bars),
+
+            // Resolve targets and build edits only after suspending the trial.
+            // The guard keeps the match exhaustive for every action below.
+            _ if self.has_preview_browser() => self.on_authored_song(|app| app.apply_inner(action)),
+            Action::SetArrangeView { view } => self.set_arrange_view(view),
+            Action::SelectArrangementEvent { event } => self.select_arrangement_event(event),
+            Action::ReloadSamples => Ok(self.apply_reload_samples()),
+            Action::ReloadPresets => Ok(self.apply_reload_presets()),
+            Action::SavePreset { rack, path } => self.apply_save_preset(rack, path),
             Action::SelectNode { node } => {
                 self.select_node(node)?;
                 Ok(Outcome::default())
@@ -403,10 +398,6 @@ impl App {
                 self.apply_set_effect_bypass(device, bypassed)
             }
             Action::RenameEffect { device, name } => self.apply_rename_effect(device, name),
-            Action::SetLaneMuted { lane, muted } => self.set_lane_muted(lane, muted),
-            Action::SetLaneSolo { lane, solo } => self.set_lane_solo(lane, solo),
-            Action::SetRackMuted { rack, muted } => self.set_rack_muted(rack, muted),
-            Action::SetRackSolo { rack, solo } => self.set_rack_solo(rack, solo),
             Action::AddLaunchable { lane, entry } => self.add_launchable(lane, entry),
             Action::DropLaunchable { lane, node } => self.drop_launchable(lane, node),
             Action::Launch { lane, entry, at } => self.launch(lane, entry, at),
@@ -414,11 +405,8 @@ impl App {
             Action::ReleaseAll { at } => self.release_all(at),
             Action::ToggleLane { lane, at } => self.toggle_lane(lane, at),
             Action::CancelPending { all } => self.cancel_pending(all),
-            Action::Advance { steps } => Ok(self.advance(steps)),
             Action::SetTakeArmed { armed } => self.set_take_armed(armed),
             Action::ToggleTakeArmed => self.toggle_take_armed(),
-            Action::DiscardTake => self.discard_take_action(),
-            Action::SaveTake { path } => self.save_take_action(path),
             Action::LoadTake { path } => self.load_or_confirm_take(path),
             Action::KeepOverride { lane } => match lane {
                 Some(lane) => self.keep_override(lane),
@@ -559,15 +547,9 @@ impl App {
                 depth,
                 recovery_ms,
             } => self.apply_add_duck(name, source_lane, target, depth, recovery_ms),
-            Action::ClearMeters { rack } => Ok(self.clear_meters(rack)),
-            Action::Play { playing } => self.apply_play(playing),
-            Action::Stop => self.apply_stop(),
-            Action::AudioPanic => self.apply_audio_panic(),
             Action::RestartAudio => self.apply_restart_audio(),
             Action::RescanAudio => self.apply_rescan_audio(),
             Action::RestartLoop => self.apply_restart_loop(),
-            Action::CueSelection { play } => self.cue_selection(play),
-            Action::CueSong { step, play } => self.cue_song(step, play),
             Action::SetDeck { visible } => {
                 self.set_deck_visible(visible)?;
                 Ok(Outcome::default())
@@ -577,18 +559,10 @@ impl App {
                 Ok(Outcome::default())
             }
             Action::SetMonitor { visible } => self.set_monitor_visible(visible),
-            Action::SetFollow { enabled } => Ok(self.set_follow_enabled(enabled)),
-            Action::ToggleFollow => Ok(self.toggle_follow()),
-            Action::CueBar { bar } => self.apply_cue_bar(bar),
             Action::Audition { node, length } => self.start_audition(node, length),
             Action::StopAudition => self.stop_audition(),
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),
-            Action::Save { path } => self.apply_save(path),
-            Action::Load { path } => self.apply_load(path),
-            Action::ImportExternal { path } => self.apply_import_external(path),
-            Action::New { title } => self.apply_new(title),
-            Action::Export { path, bars } => self.apply_export(path, bars),
             Action::ZoneSelect { rack, zone } => self.apply_zone_select(rack, &zone),
             Action::ZoneStep { rack, delta } => self.apply_zone_step(rack, delta),
             Action::ZoneAdd {

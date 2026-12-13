@@ -27,9 +27,10 @@ Review workspace dependency directions, feature edges, shipped binaries and actu
 - [ ] [`src/host/io.rs`](../src/host/io.rs)
 - [ ] [`src/host/gui.rs`](../src/host/gui.rs)
 
-**Next write-authority checks.** [Native dialog results](../crates/app/src/file_hub/actions.rs#L159) must stay bound to the initiating sheet, document and asset. Trace paths for [Rack presets](../src/host/io.rs#L197) and [MIDI profiles](../src/host/io.rs#L289) through explicit actions, auto-generated names and user choices. Both host writers currently replace by default. Exercise delayed results, source aliases, a competing writer and cancellation. Apply the same review to master WAV, stems and generated sample paths.
-
+**Dialog and write authority from 2ba2a728.** [Native replies](../crates/app/src/file_hub/dialog.rs#L208) check the session, initiating sheet and subject and consume the request on every result. [Host hooks](../src/host/mod.rs#L774) exercise Save and Quit, cancellation, duplicate results and an unavailable chooser. Disk checks cover aliasing through a redirected parent, refusal of redirected leaf names and reserved destinations. [Output resolution](../crates/app/src/host_io.rs#L206) cannot identify every case alias of a future file. Test on both case-sensitive and case-insensitive volumes. [Existing assets](../crates/app/src/confirmation/asset.rs#L125) are compared before replacement. Verify a late competing change cannot be lost between comparison and rename. Include project, groove and native replacement routes.
 ## Audio, MIDI and export
+
+**Audio export from 2ba2a728.** [Host rendering](../src/host/mod.rs#L122) checks the bound source before reading it. [Tests](../src/host/mod.rs#L651) cover a late master collision, stale selection and exact replacement through the chooser. [CLI output](../src/main.rs#L942) rejects aliases among inputs and outputs. The optional report is published after its WAV. Check that a failed report clearly identifies the valid WAV and permits a safe retry. Compare authorization and collision handling for generated audio, control-socket Listen and factory outputs.
 
 **Bundle and import evidence.** The release editor published Afterglow with nine original sample files. Repeating the operation refused the occupied destination and every file hash was unchanged. Reopened the relocated directory with explicit-only roots. Both eight-bar renders at 48 kHz matched byte for byte. The [synthetic import comparison](../tests/rbs_import.rs#L292) exercises different preceding drum kits, sample contents and filter slot automation at 12 kHz. Check the same paths on other host platforms and filesystems.
 
@@ -38,6 +39,15 @@ Preserve capture and performance identity across hardware teardown and reconnect
 - [ ] [`src/bin/cadence-midi.rs`](../src/bin/cadence-midi.rs)
 - [ ] [`src/host/recording.rs`](../src/host/recording.rs)
 - [ ] [`src/host/kit_render.rs`](../src/host/kit_render.rs)
+
+### Live release checks
+
+Codex from 2ba2a728 ran the release editor in a separate session with normal audio and explicit-only sample roots. These checks used a disposable Material Sketch project.
+
+- Auditioned Reese over Saw and submitted a rename for a missing lane. The browser stayed on the trial at revision zero. Load advanced revision once. Undo returned the complete starting graph and cleared dirty state.
+- Cancel preserved a competing preset. Replace wrote the named Saw patch. The next profile save prompted and cancellation preserved the checksum. The native file chooser itself was covered through simulated host callbacks. The local app driver could not address the standalone executable.
+- File Hub refused an occupied WAV. A new output at 48 kHz rendered 28.2 seconds with zero clips. The stem folder held the master and three instruments. Its master matched the single-file render byte for byte. A second export failed and all four checksums matched.
+- Rewound under Brass Pad, played a two-bar take and muted Lead. The trial stayed active across Stop. After cancelling the preview and declining a typed discard, the saved journal started from the exact project saved to disk and recorded one mute at step 16. Retrying the same short name failed without changing the bytes. Wire floats still use different decimal precision from disk. See [issue 90](https://github.com/cadencefm/cadence/issues/90).
 
 ## Remote adapters
 

@@ -1207,6 +1207,7 @@ fn cli_renders_take_stems_and_atomic_render_report() {
 
     let take_wav = dir.path().join("exports/take.wav");
     let take_report = dir.path().join("reports/take-report.json");
+    fs::write(&take_wav, b"previous explicit take render").unwrap();
     let take_out = cadence(dir.path())
         .arg("--project")
         .arg(&project_path)
@@ -1254,6 +1255,53 @@ fn cli_renders_take_stems_and_atomic_render_report() {
     assert_eq!(master_reader.spec().channels, 2);
     assert_eq!(master_reader.spec().sample_rate, 8_000);
     assert!(master_reader.samples::<i16>().any(|s| s.unwrap() != 0));
+}
+
+#[test]
+fn cli_renders_replace_only_individually_named_outputs() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("song.json");
+    save(&exported_demo(), &project);
+    let original = fs::read(&project).unwrap();
+    let render = |args: &[&str]| {
+        cadence(dir.path())
+            .arg("--project")
+            .arg(&project)
+            .args([
+                "--bars",
+                "1",
+                "--sample-rate",
+                "8000",
+                "--sample-roots-only",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let named = dir.path().join("mix.wav");
+    fs::write(&named, b"previous mix").unwrap();
+    for args in [
+        &["--render", "song.json"][..],
+        &["--render", "mix.wav", "--render-report", "./mix.wav"],
+        &["--render", "mix.wav", "--output", "mix.wav"],
+        &["--stems", "prints", "--render", "prints/00-Master.wav"],
+    ] {
+        assert!(!render(args).status.success(), "{args:?}");
+        assert_eq!(fs::read(&project).unwrap(), original);
+        assert_eq!(fs::read(&named).unwrap(), b"previous mix");
+    }
+    let prints = dir.path().join("prints");
+    assert!(!prints.exists());
+    fs::create_dir(&prints).unwrap();
+    fs::write(prints.join("00-Master.wav"), b"other session").unwrap();
+    assert!(!render(&["--stems", "prints"]).status.success());
+    assert_eq!(fs::read_dir(&prints).unwrap().count(), 1);
+    assert_eq!(
+        fs::read(prints.join("00-Master.wav")).unwrap(),
+        b"other session"
+    );
+    assert_success(&render(&["--render", "mix.wav"]));
+    assert!(hound::WavReader::open(named).unwrap().duration() > 0);
 }
 
 #[test]

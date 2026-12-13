@@ -2110,7 +2110,7 @@ mod tests {
             dup_id
         );
 
-        // 4. Import Sample Folder via option 7 + `apply_workflow_sample_folder` + `Ctrl+f` shortcut.
+        // 4. Import Sample Folder via option 7 + `Ctrl+f` shortcut.
         app.press_keys(["c", "7"]).unwrap();
         assert_eq!(app.mode_name(), "WORKFLOW");
         // Bare 'F' types cleanly into the folder path (e.g. `Funk/`), while `Ctrl+f` opens Finder.
@@ -2119,11 +2119,12 @@ mod tests {
         let dlg_out = app
             .handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL))
             .unwrap();
+        let request = dlg_out.file_dialog.unwrap();
         assert_eq!(
-            dlg_out.file_dialog,
-            Some(FileDialogRequest::PickWorkflowSampleFolder)
+            request.description(),
+            &FileDialogKind::PickWorkflowSampleFolder
         );
-        app.apply_workflow_sample_folder(samples_dir.clone())
+        app.finish_file_dialog(&request, Some(samples_dir.clone()))
             .unwrap();
         assert_eq!(
             app.authoring_view().unwrap().text,

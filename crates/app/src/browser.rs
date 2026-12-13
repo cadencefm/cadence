@@ -94,9 +94,7 @@ impl App {
             }
             (Some(ActiveOverlay::PresetBrowser(browser)), BrowserAction::Save) => {
                 let rack = browser.rack_id;
-                let mut out = self.cancel_active_preview_browser()?;
-                out.merge(self.begin_workflow(WorkflowKind::SavePreset(rack))?);
-                Ok(out)
+                self.on_authored_song(|app| app.begin_workflow(WorkflowKind::SavePreset(rack)))
             }
             (Some(ActiveOverlay::GrooveBrowser(_)), BrowserAction::Load) => {
                 self.commit_groove_browser()
@@ -106,9 +104,7 @@ impl App {
             }
             (Some(ActiveOverlay::GrooveBrowser(browser)), BrowserAction::Save) => {
                 let device = browser.device_id;
-                let mut out = self.cancel_active_preview_browser()?;
-                out.merge(self.begin_save_filter_groove(device)?);
-                Ok(out)
+                self.on_authored_song(|app| app.begin_save_filter_groove(device))
             }
             _ => Ok(Outcome::default()),
         }
@@ -252,6 +248,10 @@ impl App {
         })
     }
     pub(super) fn browse_samples(&mut self) -> Result<Outcome> {
+        self.on_authored_song(Self::browse_authored_samples)
+    }
+
+    fn browse_authored_samples(&mut self) -> Result<Outcome> {
         if let Some(target) = self.focused_sample_target() {
             return self.sample_deck_browse_assign(target);
         }
@@ -290,7 +290,10 @@ impl App {
         self.begin_sample_browser(target)
     }
     pub(super) fn begin_sample_browser(&mut self, target: BrowserTarget) -> Result<Outcome> {
-        let mut out = self.cancel_active_preview_browser()?;
+        self.on_authored_song(|app| app.request_sample_library(target))
+    }
+
+    fn request_sample_library(&mut self, target: BrowserTarget) -> Result<Outcome> {
         let preferred = match target {
             BrowserTarget::AssignModule {
                 rack,
@@ -329,7 +332,7 @@ impl App {
             scroll_offset: None,
             error: None,
         }));
-        out.merge(self.release_held());
+        let mut out = self.release_held();
         out.merge(self.stop_preview_audition_silent());
         Ok(out)
     }

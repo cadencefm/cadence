@@ -200,6 +200,12 @@ pub(crate) struct RackCheckpoint {
     ui: RackUiState,
 }
 
+impl RackCheckpoint {
+    pub(crate) fn rack(&self) -> Id {
+        self.rack
+    }
+}
+
 pub(crate) enum ZoneChoice {
     Index(usize),
     Inspect(usize),
@@ -360,10 +366,9 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn restore_rack_preview(&mut self, at: RackCheckpoint) {
-        if let Some(ui) = self.preview_rack(at) {
-            *ui = at.ui;
-        }
+    pub(crate) fn swap_rack_preview(&mut self, mut at: RackCheckpoint) -> Option<RackCheckpoint> {
+        std::mem::swap(self.preview_rack(at)?, &mut at.ui);
+        Some(at)
     }
 
     pub(crate) fn select_zone(

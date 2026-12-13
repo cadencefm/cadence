@@ -731,7 +731,7 @@ pub enum Action {
     },
     /// Toggle live take recording arm state (`tr`).
     ToggleTakeArmed,
-    /// Discard the active or loaded take and clear Take deck marks.
+    /// Request discard of the displayed take. Unsaved work requires confirmation.
     DiscardTake,
     /// Save the active (or most recently sealed) take to a file.
     SaveTake {

@@ -12,9 +12,8 @@ use cadence::host::protocol::{
 };
 use cadence::host::HeadlessOutcomeHooks;
 use cadence_app::{
-    load_project_with_io, workflow::SoundChoice, Action, App, ExportMode, ExportRequest,
-    ExportSource, FileDialogRequest, FileHubTab, HostIo, MemoryHostIo, MidiConnectRequest,
-    MidiPort, Outcome,
+    load_project_with_io, workflow::SoundChoice, Action, App, ExportMode, ExportScopeKind,
+    FileDialogKind, FileHubTab, HostIo, MemoryHostIo, MidiConnectRequest, MidiPort, Outcome,
 };
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::StereoSignalMeter;
@@ -176,19 +175,18 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
 
     // Save & load MIDI profile purely in memory.
     let midi_path = Path::new("/virtual/studio/controller.midi.json");
-    app.apply_file_dialog_result(
-        FileDialogRequest::SaveMidiProfile {
-            default_name: "controller.midi.json".into(),
-        },
-        midi_path.to_path_buf(),
-    )
-    .unwrap();
+    app.open_file_hub_for_midi_profile_save();
+    let request = app.press_key("F").unwrap().file_dialog.unwrap();
+    app.finish_file_dialog(&request, Some(midi_path.to_path_buf()))
+        .unwrap();
     let midi_bytes = io
         .read_file(midi_path)
         .expect("midi profile saved into MemoryHostIo");
     let parsed_midi = cadence_formats::midi_profile::parse_midi_profile_json(&midi_bytes).unwrap();
     assert!(!parsed_midi.name.is_empty());
-    app.apply_file_dialog_result(FileDialogRequest::ImportAsset, midi_path.to_path_buf())
+    app.open_file_hub(FileHubTab::Import);
+    let request = app.press_key("F").unwrap().file_dialog.unwrap();
+    app.finish_file_dialog(&request, Some(midi_path.to_path_buf()))
         .unwrap();
 
     // Save portable bundle purely in memory.
@@ -397,22 +395,24 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
         clear_mixer_meters: Some(None),
         ..Outcome::default()
     };
+    app.open_file_hub(FileHubTab::Quick);
     let src = Outcome {
         changed: true,
         samples_changed: true,
         project_boundary: true,
         audition: Some(cadence_app::AuditionCommand::Stop),
         bounce: bounce_out.bounce.clone(),
-        export: Some(ExportRequest {
-            path: "out.wav".into(),
-            sample_rate: 24_000,
-            source: ExportSource::Arrangement {
-                mode: ExportMode::MasterWav,
-                start_step: 0,
-                steps: 16,
-            },
-        }),
-        file_dialog: Some(FileDialogRequest::OpenProject),
+        export: Some(
+            app.build_export_request(
+                "out.wav".into(),
+                ExportMode::MasterWav,
+                ExportScopeKind::CustomBars,
+                1,
+                24_000,
+            )
+            .unwrap(),
+        ),
+        file_dialog: app.press_key("F").unwrap().file_dialog,
         midi_feedback: vec![MidiFeedback::InitDawMode(true)],
         midi_connect: MidiConnectRequest {
             input: None,
@@ -432,7 +432,10 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
     );
     assert!(dst.bounce.is_some(), "Outcome::merge must preserve bounce");
     assert!(dst.export.is_some(), "Outcome::merge must preserve export");
-    assert_eq!(dst.file_dialog, Some(FileDialogRequest::OpenProject));
+    assert_eq!(
+        dst.file_dialog.unwrap().description(),
+        &FileDialogKind::OpenProject
+    );
     assert_eq!(dst.midi_feedback.len(), 1);
     assert!(dst.midi_rescan);
     assert!(dst.quit);
@@ -543,15 +546,17 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
     let mut stem_app =
         crate::common::app_with_os_io(build_loud_synth_project().0, proj_path, stem_lib);
     let stem_outcome = Outcome {
-        export: Some(ExportRequest {
-            path: stems_dir.clone(),
-            sample_rate: 24_000,
-            source: ExportSource::Arrangement {
-                mode: ExportMode::MasterAndStems,
-                start_step: 0,
-                steps: 16,
-            },
-        }),
+        export: Some(
+            stem_app
+                .build_export_request(
+                    stems_dir.clone(),
+                    ExportMode::MasterAndStems,
+                    ExportScopeKind::CustomBars,
+                    1,
+                    24_000,
+                )
+                .unwrap(),
+        ),
         ..Outcome::default()
     };
     cadence::host::apply_outcome(&mut stem_app, None, &stem_outcome).unwrap();
@@ -580,7 +585,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
         .build_export_request(
             without_bass.clone(),
             ExportMode::MasterAndStems,
-            cadence_app::ExportScopeKind::CustomBars,
+            ExportScopeKind::CustomBars,
             1,
             24_000,
         )

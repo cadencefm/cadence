@@ -3499,25 +3499,13 @@ fn sample_deck_projects_rms_envelope_labels_and_caches_waveform() {
 
 #[test]
 fn take_deck_caches_summary_replay_across_frames() {
-    use cadence_core::take::{Take, TakeHeader};
+    use crate::Action;
 
     let mut app = demo_app();
-    app.session.load_take(
-        Take {
-            header: TakeHeader {
-                take: 1,
-                title: "Cache Take".into(),
-                start_step: 0,
-                active: Vec::new(),
-                project: Box::new(app.project().clone()),
-                flags: Default::default(),
-                segment: None,
-            },
-            events: Vec::new(),
-            end_step: 32,
-        },
-        None,
-    );
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.advance(32);
+    app.apply(Action::Stop).unwrap();
     app.open_deck(DeckKind::Take).unwrap();
 
     let snap = AudioSnapshot::default();

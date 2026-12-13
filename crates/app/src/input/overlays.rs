@@ -46,13 +46,7 @@ impl App {
                     ..Outcome::default()
                 });
             }
-            SettingsAction::PickFolder(request) => {
-                self.feedback.show("Opening native folder picker…".into());
-                return Ok(Outcome {
-                    file_dialog: Some(request),
-                    ..Outcome::default()
-                });
-            }
+            SettingsAction::PickFolder(kind) => return self.request_settings_directory(kind),
             SettingsAction::ResetConfig => self.reset_config()?,
             SettingsAction::SaveConfig => self.save_config()?,
             SettingsAction::PickCycleBoundary => return self.open_cycle_boundary_picker(),

@@ -236,17 +236,6 @@ impl GrooveContext<'_> {
                 "Use a project presets directory without redirection"
             );
         }
-        if let Some(factory) = io.bundled_presets_dir() {
-            let factory = if io.exists(&factory) {
-                io.canonicalize(&factory)?
-            } else {
-                factory
-            };
-            ensure!(
-                !dir.starts_with(&factory),
-                "Bundled presets are read-only. Save the project elsewhere first."
-            );
-        }
         let standard = dir.join(DEFAULT_GROOVE_BANK_FILE);
         let local = self.project_file.is_some()
             && io.is_file(&standard)
@@ -268,13 +257,12 @@ impl GrooveContext<'_> {
             relative: presets.join(file),
         };
         let path = destination.path();
-        if io.exists(&path) {
-            ensure!(
-                io.is_file(&path) && io.canonicalize(&path)? == path,
-                "Choose a regular project groove bank at {}",
-                path.display()
-            );
-        }
+        ensure!(
+            io.resolve_output_path(&path, self.project_file)? == path
+                && (!io.exists(&path) || io.is_file(&path)),
+            "Choose a regular project groove bank at {}",
+            path.display()
+        );
         Ok(destination)
     }
 

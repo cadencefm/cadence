@@ -8,6 +8,53 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 #[test]
+fn discard_confirmation_belongs_to_the_reviewed_performance() {
+    let mut app = App::new_in_memory(Project::demo(), "takes.json".into()).unwrap();
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.apply(Action::SetTempo { bpm: 141.0 }).unwrap();
+    app.advance(16);
+    app.apply(Action::DiscardTake).unwrap();
+    assert!(app.in_confirm_mode());
+    app.apply(Action::SetTempo { bpm: 145.0 }).unwrap();
+    app.advance(16);
+    assert!(app.press_key("y").is_err());
+    assert_eq!(app.current_take().unwrap().events.len(), 2);
+
+    app.apply(Action::DiscardTake).unwrap();
+    assert!(app.in_confirm_mode());
+    app.apply(Action::Stop).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.advance(8);
+    assert!(app.press_key("y").is_err());
+    assert_eq!(app.current_take().unwrap().end_step, 8);
+    assert!(app.playing());
+}
+
+#[test]
+fn a_take_stem_does_not_authorize_replacing_the_expanded_path() {
+    let io = Arc::new(MemoryHostIo::new("/studio"));
+    let mut app = App::new_with_host_io(Project::demo(), "song.json".into(), io.clone()).unwrap();
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.advance(16);
+    app.apply(Action::Stop).unwrap();
+    let path = std::path::Path::new("/studio/takes/lead.take.jsonl");
+    io.insert_file(path, b"other recording");
+    assert!(app
+        .apply(Action::SaveTake {
+            path: Some("lead".into())
+        })
+        .is_err());
+    assert_eq!(io.read_file(path).unwrap(), b"other recording");
+    app.apply(Action::SaveTake {
+        path: Some(path.into()),
+    })
+    .unwrap();
+    assert_eq!(io.saved_take(path).unwrap().end_step, 16);
+}
+
+#[test]
 fn unarmed_play_loop_mix_and_undo_redo_never_record_a_take() {
     let dir = tempfile::tempdir().unwrap();
     let takes_dir = dir.path().join("session-takes");
@@ -383,11 +430,10 @@ fn confirm_load_take_save_and_continue_saves_current_take_without_touching_proje
     );
 
     // Request loading target take via file dialog -> Confirm must guard the unsaved take.
-    app.apply_file_dialog_result(
-        cadence_app::FileDialogRequest::OpenProject,
-        target_take_path.clone(),
-    )
-    .unwrap();
+    app.open_file_hub_for_take_load();
+    let request = app.press_key("F").unwrap().file_dialog.unwrap();
+    app.finish_file_dialog(&request, Some(target_take_path.clone()))
+        .unwrap();
     match snap_view(&app).overlay {
         Some(OverlayView::Confirm {
             title,
@@ -450,11 +496,10 @@ fn confirm_load_take_save_and_continue_saves_current_take_without_touching_proje
     })
     .unwrap();
     app.advance(12);
-    app.apply_file_dialog_result(
-        cadence_app::FileDialogRequest::OpenProject,
-        target_take_path.clone(),
-    )
-    .unwrap();
+    app.open_file_hub_for_take_load();
+    let request = app.press_key("F").unwrap().file_dialog.unwrap();
+    app.finish_file_dialog(&request, Some(target_take_path.clone()))
+        .unwrap();
     app.press_keys(["s"]).unwrap();
     assert_eq!(
         app.mode_name(),
@@ -545,7 +590,11 @@ fn failed_take_saves_can_be_retried_after_stop_without_overwriting_the_performan
     let blocked = dir.path().join("blocked");
     std::fs::write(&blocked, b"not a directory").unwrap();
     let invalid = blocked.join("take.jsonl");
-    assert!(app.save_take(&invalid).is_err());
+    assert!(app
+        .apply(Action::SaveTake {
+            path: Some(invalid.clone())
+        })
+        .is_err());
     app.apply(Action::SetTempo { bpm: 155.0 }).unwrap();
     app.advance(32);
     app.apply(Action::Stop).unwrap();
@@ -632,7 +681,11 @@ fn shared_directory_retention(root: &std::path::Path, io: Arc<dyn cadence_app::H
     let expected = io.load_take(&saved, false).unwrap();
     assert_eq!(expected.end_step, 16);
     // An explicit Save As must never turn into another rolling journal.
-    assert!(app.save_take(&first).is_err());
+    assert!(app
+        .apply(Action::SaveTake {
+            path: Some(first.clone())
+        })
+        .is_err());
     assert_eq!(io.load_take(&first, false).unwrap().end_step, 16);
 
     drop(app);
@@ -747,7 +800,10 @@ fn read_only_journal_cleanup_reports_a_warning_without_losing_a_sealed_take() {
         assert!(snap_view(&app).chrome.status_alert);
     }
     let copy = root.path().join("retained.take.jsonl");
-    app.save_take(&copy).unwrap();
+    app.apply(Action::SaveTake {
+        path: Some(copy.clone()),
+    })
+    .unwrap();
     assert_eq!(app.host_io().load_take(&copy, false).unwrap().end_step, 16);
     record_pass(&mut app);
     assert_eq!(app.takes().cleanup_warning().is_none(), automatic_cleanup);
@@ -785,13 +841,10 @@ fn suggested_take_destination_cannot_overwrite_a_file_created_during_selection()
         b"other recording"
     );
     // The native Save As dialog can grant replacement authority.
-    app.apply_file_dialog_result(
-        cadence_app::FileDialogRequest::SaveTake {
-            default_name: "take".into(),
-        },
-        path.clone(),
-    )
-    .unwrap();
+    app.open_file_hub_for_take_save();
+    let request = app.press_key("F").unwrap().file_dialog.unwrap();
+    app.finish_file_dialog(&request, Some(path.clone()))
+        .unwrap();
     assert_eq!(app.host_io().load_take(&path, false).unwrap().end_step, 16);
 }
 
@@ -821,7 +874,10 @@ fn memory_take_creation_respects_file_identity_at_publication() {
     io.insert_file(dest, b"other recording");
     assert!(io.save_take(dest, &take, WriteMode::CreateNew).is_err());
     assert_eq!(io.read_bounded(dest, 64).unwrap(), b"other recording");
-    app.save_take(dest).unwrap();
+    app.apply(Action::SaveTake {
+        path: Some(dest.into()),
+    })
+    .unwrap();
     assert_eq!(io.load_take(dest, false).unwrap().end_step, 16);
 
     let managed = record_pass(&mut app);

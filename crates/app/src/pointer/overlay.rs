@@ -209,24 +209,14 @@ impl SheetOp {
                 }
             }
             ActiveOverlay::Browser(_) => app.select_browser_row(row, accept_preview),
-            ActiveOverlay::PresetBrowser(_) => {
+            ActiveOverlay::PresetBrowser(_) | ActiveOverlay::GrooveBrowser(_) => {
                 if !app.overlays.select_preview_row(row) {
                     return Ok(Outcome::default());
                 }
                 if accept_preview {
-                    app.commit_preset_browser()
+                    app.activate_browser_action(crate::BrowserAction::Load)
                 } else {
-                    app.apply_preset_browser_preview()
-                }
-            }
-            ActiveOverlay::GrooveBrowser(_) => {
-                if !app.overlays.select_preview_row(row) {
-                    return Ok(Outcome::default());
-                }
-                if accept_preview {
-                    app.commit_groove_browser()
-                } else {
-                    app.apply_groove_browser_preview()
+                    app.preview_browser_selection()
                 }
             }
             ActiveOverlay::Settings => {
@@ -420,14 +410,7 @@ impl SheetOp {
                     app.dismiss_active_overlay()
                 }
             }
-            Some(ActiveOverlay::FileHub(_)) if index == 0 => {
-                if let Some(hub) = app.overlays.take_file_hub() {
-                    let out = app.request_file_hub_dialog(&hub);
-                    app.open_sheet_overlay(ActiveOverlay::FileHub(hub));
-                    return Ok(out);
-                }
-                Ok(Outcome::default())
-            }
+            Some(ActiveOverlay::FileHub(_)) if index == 0 => app.request_file_hub_dialog(),
             _ => Ok(Outcome::default()),
         }
     }
@@ -461,7 +444,7 @@ impl SheetOp {
                     pb.list.cursor = 0;
                     pb.clamp_cursor();
                 }
-                app.apply_preset_browser_preview()
+                app.preview_browser_selection()
             }
             _ => Ok(Outcome::default()),
         }

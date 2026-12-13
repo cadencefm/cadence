@@ -2,7 +2,54 @@
 use super::{load_preset_via_io, resolve_preset_file_path_with};
 use crate::*;
 
+/// An explicit SavePreset action carries the target rack and destination together.
+pub(crate) struct ExplicitPreset {
+    rack: Id,
+    path: PathBuf,
+}
+
+impl ExplicitPreset {
+    pub(crate) fn into_parts(self) -> (Id, PathBuf) {
+        (self.rack, self.path)
+    }
+}
+
+impl DurableDocument<'_> {
+    pub(crate) fn rack_preset(
+        &self,
+        rack: Id,
+        label: Option<(&str, &str)>,
+        parent: &Path,
+    ) -> Result<RackPreset> {
+        let voice = self
+            .project()
+            .voice_rack(rack)
+            .context("Selected Voice Rack is missing")?;
+        let patch = voice.voice_patch().context("Selected Rack has no voice")?;
+        let (name, category) = label.unwrap_or((&voice.name, ""));
+        let category = match category.trim() {
+            "" => App::default_preset_category(patch),
+            category => category,
+        };
+        let mut preset = RackPreset::new(name.trim(), Some(category.to_owned()), patch.clone());
+        for (zone, module, sampler) in preset.patch.sampler_modules_mut() {
+            if let Some(locator) = sampler.path.as_deref() {
+                let key = cadence_core::rack::module_sample_key(rack, zone, module);
+                if let Some(next) = self.relativize_sample_locator(key, locator, parent) {
+                    sampler.path = Some(next);
+                }
+            }
+        }
+        preset.validate()?;
+        Ok(preset)
+    }
+}
+
 impl App {
+    pub(super) fn apply_save_preset(&mut self, rack: Id, path: PathBuf) -> Result<Outcome> {
+        self.save_explicit_preset(ExplicitPreset { rack, path })
+    }
+
     /// Ensure `zone` has a `Sampler` module (returning `preferred` if it is a `Sampler`, else
     /// the first existing `Sampler`, else adding a new `Sampler` wired `Sampler -> Out.In`).
     pub(crate) fn ensure_zone_sampler_module(
@@ -255,69 +302,6 @@ impl App {
         } else {
             "Synth"
         }
-    }
-
-    pub(crate) fn save_rack_preset_to_path(
-        &mut self,
-        rack_id: Id,
-        preset_name: &str,
-        category: Option<String>,
-        path: &Path,
-    ) -> Result<()> {
-        let clean_name = drafts::form::validate_printable_name("Preset", preset_name, 80)?;
-        let snapshot = self.durable_document();
-        let patch_ref = snapshot
-            .project()
-            .voice_patch(rack_id)
-            .context("Selected Voice Rack is missing")?;
-        let resolved_category = category
-            .map(|c| c.trim().to_string())
-            .filter(|c| !c.is_empty())
-            .or_else(|| Some(Self::default_preset_category(patch_ref).into()));
-        let parent = absolute_parent_with_io(self.io.as_ref(), path)?;
-        let mut patch = patch_ref.clone();
-        for (zone_id, mod_id, smp) in patch.sampler_modules_mut() {
-            if let Some(locator) = smp.path.as_deref() {
-                let key = cadence_core::rack::module_sample_key(rack_id, zone_id, mod_id);
-                if let Some(next) = snapshot.relativize_sample_locator(key, locator, &parent) {
-                    smp.path = Some(next);
-                }
-            }
-        }
-        let preset = RackPreset {
-            version: RACK_PRESET_VERSION,
-            name: clean_name.clone(),
-            category: resolved_category,
-            patch,
-        };
-        self.io
-            .save_preset(path, &preset)
-            .with_context(|| format!("Saving preset {}", path.display()))?;
-        self.refresh_catalogs(state::CatalogRefresh::PresetSaved);
-        self.feedback.show(format!(
-            "Saved Rack preset '{clean_name}' → {}",
-            path.display()
-        ));
-        Ok(())
-    }
-
-    /// Save the active/focused Voice Rack as a standalone unified `RackPreset` JSON file.
-    pub(crate) fn save_active_rack_preset(&mut self, path: &Path) -> Result<()> {
-        let rack_id = self
-            .active_voice_rack_id()
-            .context("Select a Voice Rack to save an RackPreset")?;
-        let _ = self.apply_save_preset(rack_id, path.to_path_buf())?;
-        Ok(())
-    }
-
-    pub(crate) fn apply_save_preset(&mut self, rack: Id, path: PathBuf) -> Result<Outcome> {
-        let name = self
-            .voice_rack(rack)
-            .context("Voice Rack missing")?
-            .name
-            .clone();
-        self.save_rack_preset_to_path(rack, &name, None, &path)?;
-        Ok(Outcome::default())
     }
 
     /// Single source of truth materializing any `SoundChoice` into a validated `RackPatch`.

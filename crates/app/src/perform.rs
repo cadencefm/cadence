@@ -9,7 +9,6 @@ use cadence_core::material::{
 };
 use cadence_core::mixer::{LiveFlags, RackRef};
 use cadence_core::params::ParamRef;
-use cadence_core::store::WriteMode;
 use std::path::PathBuf;
 
 /// Pending quantized live change summary projected by [`App::live_state`].
@@ -1118,129 +1117,11 @@ impl App {
         self.session.takes().require_saved_recovery()
     }
 
-    /// Interactive `X` in Take deck: confirm before discarding an unsaved take with events.
-    pub(crate) fn request_discard_take(&mut self) -> Result<Outcome> {
-        let Some(events) = self.session.takes().event_count() else {
-            self.feedback.show("No take to discard".into());
-            return Ok(Outcome::default());
-        };
-        if self.session.takes().needs_confirmation() {
-            self.open_confirm_overlay(super::ConfirmAction::DiscardTake);
-            self.feedback.show(format!(
-                "Discard unsaved take ({events} event{})?",
-                if events == 1 { "" } else { "s" }
-            ));
-            return Ok(Outcome::default());
-        }
-        self.discard_take_action()
-    }
-
-    /// Clear the displayed take and report any failure to remove its journal.
-    pub(crate) fn discard_take_action(&mut self) -> Result<Outcome> {
-        self.feedback
-            .show(if self.session.discard_take(self.io.as_ref()) {
-                self.session
-                    .takes()
-                    .cleanup_warning()
-                    .unwrap_or("Discarded take")
-                    .into()
-            } else {
-                "No take to discard".into()
-            });
-        Ok(Outcome::default())
-    }
-
     /// Open a take journal when playback starts and take recording is armed.
     pub(super) fn ensure_take_open(&mut self) -> Result<()> {
         let landed = self.session.open_take(self.io.as_ref())?;
         self.describe_landed(landed);
         Ok(())
-    }
-
-    /// Choose an unused path for both quick save and the Take recovery sheet.
-    pub(crate) fn suggested_take_path(&self) -> Option<PathBuf> {
-        const MAX_CANDIDATES: usize = 10_000;
-        let folder = self.doc.asset_base().join("takes");
-        let stem = crate::slugify(&self.doc.project().title, "take", Some(64));
-        (1..=MAX_CANDIDATES)
-            .map(|n| folder.join(format!("{stem}-{n:03}.take.jsonl")))
-            .find(|p| !self.io.exists(p))
-    }
-
-    /// Save the active (or most recently sealed) take to the project's `takes/`
-    /// folder or an explicit path.
-    pub(super) fn save_take_action(&mut self, path: Option<std::path::PathBuf>) -> Result<Outcome> {
-        let (path, mode) = match path {
-            Some(path) => (path, WriteMode::Replace),
-            None => (
-                self.suggested_take_path()
-                    .context("Choose a different filename in Save Take As")?,
-                WriteMode::CreateNew,
-            ),
-        };
-        self.write_take_to(path, mode)
-    }
-
-    pub(crate) fn write_take_to(&mut self, path: PathBuf, mode: WriteMode) -> Result<Outcome> {
-        let target = match path {
-            p if p.components().count() == 1 && !p.to_string_lossy().ends_with(".jsonl") => {
-                let stem = p.to_string_lossy();
-                self.doc
-                    .asset_base()
-                    .join("takes")
-                    .join(format!("{stem}.take.jsonl"))
-            }
-            p => p,
-        };
-        let take = self.session.save_take(self.io.as_ref(), &target, mode)?;
-        self.feedback.show(format!(
-            "Saved take: {} → {}",
-            crate::view::take_description(self.take_bar_count(), take.events.len()),
-            target.display()
-        ));
-        Ok(Outcome::default())
-    }
-
-    /// Guard interactive take loading behind `Confirm` whenever an unsaved take has
-    /// recorded events, stacking above any open FileHub modal cleanly.
-    pub(crate) fn load_or_confirm_take(&mut self, path: std::path::PathBuf) -> Result<Outcome> {
-        if self.session.takes().needs_confirmation() {
-            self.open_confirm_overlay(super::ConfirmAction::LoadTake(path));
-            self.feedback
-                .show("Save or discard the current take before loading another".into());
-            return Ok(Outcome::default());
-        }
-        let out = self.load_take_action(path)?;
-        self.overlays.take_file_hub();
-        Ok(out)
-    }
-
-    /// Load a `.take.jsonl` performance file via `self.io` into the Take deck
-    /// so the user can inspect, mark bar ranges, keep into the arrangement, or export it.
-    pub(super) fn load_take_action(&mut self, path: std::path::PathBuf) -> Result<Outcome> {
-        let resolved = if path.is_relative() && !self.io.is_file(&path) {
-            let rel = self.doc.asset_base().join(&path);
-            if self.io.is_file(&rel) {
-                rel
-            } else {
-                path
-            }
-        } else {
-            path
-        };
-        let take = self.io.load_take(&resolved, true)?;
-        let bars = take.review()?.bars().len();
-        // Seal any active take journal only after the replacement is reviewable.
-        self.finish_active_take()?;
-        let events = take.events.len();
-        self.go_to_deck(crate::layout::Deck::song(crate::layout::DeckKind::Take))?;
-        self.session.load_take(take, Some(resolved.clone()));
-        self.feedback.show(format!(
-            "Loaded take · {} ← {} · mark a range to keep",
-            crate::view::take_description(bars, events),
-            resolved.display()
-        ));
-        Ok(Outcome::default())
     }
 
     /// Pure Rust snapshot of live performance, pending changes, audition, and take recording state.

@@ -214,7 +214,7 @@ impl<T> FilterPicker<T> {
 /// A browser may only restore state captured from this exact document revision.
 #[derive(Clone, Debug)]
 pub(crate) struct PreviewSession<T> {
-    document: u64,
+    document: crate::generation::Generation,
     original_revision: u64,
     pub original: T,
 }
@@ -222,14 +222,14 @@ pub(crate) struct PreviewSession<T> {
 impl<T> PreviewSession<T> {
     pub(crate) fn capture(doc: &Document, original: T) -> Self {
         Self {
-            document: doc.identity(),
+            document: doc.generation(),
             original_revision: doc.revision(),
             original,
         }
     }
 
     pub(crate) fn is_current(&self, doc: &Document) -> bool {
-        self.document == doc.identity() && self.original_revision == doc.revision()
+        self.document == doc.generation() && self.original_revision == doc.revision()
     }
 
     pub(crate) fn check(&self, doc: &Document) -> Result<()> {
@@ -268,17 +268,6 @@ impl<T: Clone> ProjectPreview<T> {
         Ok(self.original())
     }
 
-    pub(crate) fn restore_into(&self, doc: &mut Document) -> Result<()> {
-        self.session.check(doc)?;
-        doc.clear_preview();
-        Ok(())
-    }
-
-    pub(crate) fn consume_restore_into(self, doc: &mut Document) -> Result<T> {
-        self.restore_into(doc)?;
-        Ok(Arc::unwrap_or_clone(self.session.original))
-    }
-
     pub(crate) fn record_preview(&mut self, is_original: bool, name: Option<String>) {
         self.preview_error = None;
         self.previewed_name = if is_original { None } else { name };
@@ -307,17 +296,20 @@ mod tests {
             .iter()
             .position(|entry| entry.preset.patch != *original)
             .unwrap();
-        app.apply_preset_browser_preview().unwrap();
+        app.preview_browser_selection().unwrap();
         assert!(!app.dirty());
     }
 
     #[test]
-    fn rejected_file_operations_leave_the_same_trial_available_to_cancel() {
+    fn rejected_commands_leave_the_same_trial_available_to_cancel() {
         let original = Project::demo();
         let mut app = App::new_in_memory(original.clone(), "song.json".into()).unwrap();
         preview_replacement(&mut app);
         let trial = app.project().clone();
         let audio = app.audio_project().clone();
+        let source = app.durable_document().stamp();
+        let rows = app.overlay_stamp().unwrap();
+        assert_ne!(trial, original);
         for action in [
             Action::Load {
                 path: "missing.json".into(),
@@ -328,15 +320,97 @@ mod tests {
             Action::LoadGrooveBank {
                 path: "missing.grooves.json".into(),
             },
+            Action::RenameLane {
+                lane: 999,
+                name: "Missing".into(),
+            },
+            Action::LoadPreset {
+                rack: original.lanes[0].rack,
+                preset: "missing.json".into(),
+            },
+            Action::Transaction {
+                edits: vec![crate::Edit::SetNodeBypass {
+                    node: 999,
+                    bypassed: true,
+                }],
+            },
         ] {
             assert!(app.apply(action).is_err());
             assert!(app.preset_browser_view().is_some());
             assert_eq!(app.project(), &trial);
             assert_eq!(app.audio_project(), &audio);
             assert_eq!(app.durable_document().project(), &original);
+            assert_eq!(app.durable_document().stamp(), source);
+            assert_eq!(app.overlay_stamp().as_ref(), Some(&rows));
         }
+        app.open_help_view(None, 0);
+        let help = app.overlay_stamp().unwrap();
+        assert!(app.apply(Action::SelectNode { node: 999 }).is_err());
+        assert_eq!(app.overlay_stamp().as_ref(), Some(&help));
+        app.press_key("Esc").unwrap();
+        assert!(app.preset_browser_view().is_some());
+        assert_eq!(app.project(), &trial);
         app.press_key("Esc").unwrap();
         assert_eq!(app.project(), &original);
+    }
+
+    #[test]
+    fn rejected_edit_leaves_the_audition_playing_until_acceptance() {
+        let mut app = App::new_in_memory(Project::demo(), "demo.json".into()).unwrap();
+        preview_replacement(&mut app);
+        app.press_key("A").unwrap();
+        assert!(app.has_preview_audition(), "{}", app.status());
+        assert!(app.apply(Action::DeleteEffect { device: 999 }).is_err());
+        assert!(app.has_preview_audition());
+        let out = app.press_key("Enter").unwrap();
+        assert!(matches!(out.audition, Some(crate::AuditionCommand::Stop)));
+        assert!(!app.has_preview_audition());
+        assert_eq!(app.revision(), 1);
+        app.apply(Action::Undo).unwrap();
+        assert_eq!(app.project(), &Project::demo());
+    }
+
+    #[test]
+    fn invalid_live_window_leaves_the_trial_and_save_destination_untouched() {
+        let original = Project::demo();
+        let mut app = App::new_in_memory(original, "song.json".into()).unwrap();
+        preview_replacement(&mut app);
+        let trial = app.project().clone();
+        let score = app.audio_project().clone();
+        let path = PathBuf::from("/virtual/session.json");
+        let next = u64::MAX - 256;
+        app.session.set_clock(next - 1, next, true);
+        app.press_key("Down").unwrap();
+        assert!(app.preset_browser_view().unwrap().preview_error.is_some());
+        assert!(app.apply(Action::Save { path: path.clone() }).is_err());
+        assert!(!app.host_io().exists(&path));
+        assert_eq!(app.project(), &trial);
+        assert_eq!(app.audio_project(), &score);
+        assert!(app.has_preview_browser());
+        app.session.set_clock(0, 0, false);
+        app.apply(Action::Save { path: path.clone() }).unwrap();
+        assert!(app.host_io().is_file(&path));
+        assert!(!app.has_preview_browser());
+    }
+
+    #[test]
+    fn rewinding_during_a_trial_keeps_the_authored_take_source() {
+        let original = Project::demo();
+        let mut app = App::new_in_memory(original.clone(), "song.json".into()).unwrap();
+        app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+        preview_replacement(&mut app);
+        app.apply(Action::Stop).unwrap();
+        assert_ne!(app.project(), &original);
+        assert_eq!(app.live().heard(), &original);
+        app.apply(Action::Play { playing: true }).unwrap();
+        app.advance(4);
+        let take = app.current_take().unwrap();
+        assert_eq!(*take.header.project, original);
+        assert_eq!(app.revision(), 0);
+        assert!(app.has_preview_browser());
+        app.press_key("Esc").unwrap();
+        assert_eq!(app.project(), &original);
+        assert!(app.playing());
     }
 
     #[test]
@@ -412,14 +486,15 @@ mod tests {
     fn a_preview_cannot_restore_a_different_revision() {
         let mut app = App::new_in_memory(Project::demo(), "demo.json".into()).unwrap();
         let preview = ProjectPreview::capture(&app.doc, ());
+        let other = App::new_in_memory(Project::demo(), "demo.json".into()).unwrap();
+        assert!(preview.checked_original(&other.doc).is_err());
         app.apply(Action::RenameLane {
             lane: 1,
             name: "New lead".into(),
         })
         .unwrap();
         let expected = app.project().clone();
-        assert!(preview.restore_into(&mut app.doc).is_err());
-        assert!(preview.consume_restore_into(&mut app.doc).is_err());
+        assert!(preview.checked_original(&app.doc).is_err());
         assert_eq!(app.project(), &expected);
     }
 }

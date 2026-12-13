@@ -194,9 +194,9 @@ impl HostIo for FormatsHostIo {
         cadence_formats::presets::parse_preset_json(&bytes)
     }
 
-    fn save_preset(&self, path: &Path, preset: &RackPreset) -> Result<()> {
+    fn save_preset(&self, path: &Path, preset: &RackPreset, mode: store::WriteMode) -> Result<()> {
         let bytes = cadence_formats::presets::write_preset_json(preset)?;
-        self.write_atomic(path, MAX_PRESET_BYTES, &bytes, store::WriteMode::Replace)
+        self.write_atomic(path, MAX_PRESET_BYTES, &bytes, mode)
     }
 
     fn discover_presets(
@@ -286,14 +286,14 @@ impl HostIo for FormatsHostIo {
         cadence_formats::midi_profile::parse_midi_profile_json(&bytes)
     }
 
-    fn save_midi_profile(&self, path: &Path, profile: &MidiProfile) -> Result<()> {
+    fn save_midi_profile(
+        &self,
+        path: &Path,
+        profile: &MidiProfile,
+        mode: store::WriteMode,
+    ) -> Result<()> {
         let bytes = cadence_formats::midi_profile::write_midi_profile_json(profile)?;
-        self.write_atomic(
-            path,
-            MAX_MIDI_PROFILE_BYTES,
-            &bytes,
-            store::WriteMode::Replace,
-        )
+        self.write_atomic(path, MAX_MIDI_PROFILE_BYTES, &bytes, mode)
     }
 
     fn save_portable_bundle(

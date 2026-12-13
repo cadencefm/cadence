@@ -120,9 +120,10 @@ impl GrowingKeeps {
         {
             return Ok(None);
         }
-        let bar_map = doc.project().bar_map();
+        let project = doc.authored_project();
+        let bar_map = project.bar_map();
         let max_steps = bar_map.bar_start(MAX_BARS).min(u64::from(u32::MAX)) as u32;
-        let song_len = doc.project().arrangement_steps().max(1) as u64;
+        let song_len = project.arrangement_steps().max(1) as u64;
         let song_len_u32 = song_len.min(u64::from(max_steps)) as u32;
         let target_end_for = |keep: &GrowingKeep| -> u32 {
             match seg.end {
@@ -156,7 +157,7 @@ impl GrowingKeeps {
         let mut edits = Vec::new();
         let mut max_end = song_len_u32;
         let mut updated = Vec::new();
-        let mut instances = doc.project().instances.clone();
+        let mut instances = project.instances.clone();
 
         for keep in &self.spans {
             let now_end = target_end_for(keep);
@@ -166,7 +167,7 @@ impl GrowingKeeps {
             }
             let mut grown = keep.clone();
             grown.end_step = now_end;
-            let (lane, _) = grown.write(doc.project(), &mut instances, &mut ids)?;
+            let (lane, _) = grown.write(project, &mut instances, &mut ids)?;
             edits.push(Edit::PutLane { lane });
             max_end = max_end.max(now_end);
             updated.push(grown);
@@ -175,7 +176,7 @@ impl GrowingKeeps {
         if edits.is_empty() {
             return Ok(None);
         }
-        edits.extend(crate::sections::changed_instances(doc.project(), instances));
+        edits.extend(crate::sections::changed_instances(project, instances));
         if u64::from(max_end) > song_len {
             edits.insert(
                 0,

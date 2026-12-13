@@ -8,7 +8,7 @@ use cadence::host::{
     },
 };
 use cadence_app::{Action, App, DocumentPath, KeySequence, KeyStep, SampleRoots, SessionSource};
-use cadence_core::{material::Project, mixer::LiveFlags, sampler::SampleLibrary};
+use cadence_core::{material::Project, mixer::LiveFlags, sampler::SampleLibrary, store::WriteMode};
 use cadence_engine::audio;
 use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 use std::{
@@ -89,7 +89,7 @@ struct Args {
     /// Export the current project to a WAV file and exit (no window/device needed).
     #[arg(long, conflicts_with_all = ["stdio", "write_demo", "render_kit", "list_midi", "ctl", "midi_in", "midi_out"])]
     render: Option<PathBuf>,
-    /// Export Master + isolated per-channel stereo WAV stems into DIR and exit.
+    /// Export Master + isolated stereo WAV stems into a new or empty directory.
     #[arg(long, conflicts_with_all = ["stdio", "write_demo", "render_kit", "list_midi", "ctl", "take", "midi_in", "midi_out"])]
     stems: Option<PathBuf>,
     /// Save channel overload and PCM/tail measurements for the offline render.
@@ -102,7 +102,7 @@ struct Args {
     #[arg(long, requires = "render", conflicts_with = "stems")]
     take: Option<PathBuf>,
     /// Bars of release after a take's last step.
-    #[arg(long, default_value_t = 2, requires = "take")]
+    #[arg(long, default_value_t = host::DEFAULT_TAKE_TAIL_BARS, requires = "take")]
     take_tail_bars: u32,
     /// Output sample rate for offline rendering.
     #[arg(long, default_value_t = 48_000)]
@@ -380,16 +380,32 @@ enum CtlCommand {
 
 const MAX_RENDER_REPORT_BYTES: u64 = 16 * 1024 * 1024;
 
+/// An explicit CLI destination authorizes replacement of an existing file.
+/// If the name is free now, it must remain free through publication.
+fn render_write_mode(path: Option<&Path>) -> Result<WriteMode> {
+    let Some(path) = path else {
+        return Ok(WriteMode::CreateNew);
+    };
+    if !path.try_exists()? {
+        return Ok(WriteMode::CreateNew);
+    }
+    ensure!(
+        path.is_file(),
+        "Expected an output file: {}",
+        path.display()
+    );
+    Ok(WriteMode::Replace)
+}
+
 fn write_render_report(
     report_path: &Path,
     report: &cadence_engine::audio::RenderReport,
+    mode: WriteMode,
 ) -> Result<()> {
     let dto = host::RenderReportDto::from(report);
-    cadence_core::store::write_atomic(report_path, MAX_RENDER_REPORT_BYTES, |buf| {
-        serde_json::to_writer_pretty(&mut *buf, &dto).context("Serializing render report JSON")?;
-        buf.push(b'\n');
-        Ok(())
-    })
+    let mut bytes = serde_json::to_vec_pretty(&dto).context("Serializing render report JSON")?;
+    bytes.push(b'\n');
+    cadence_core::store::publish_atomic_bytes(report_path, MAX_RENDER_REPORT_BYTES, &bytes, mode)
 }
 
 fn has_top_level_session_flags(args: &Args) -> bool {
@@ -413,7 +429,7 @@ fn has_top_level_session_flags(args: &Args) -> bool {
         || args.render_report.is_some()
         || args.bars.is_some()
         || args.take.is_some()
-        || args.take_tail_bars != 2
+        || args.take_tail_bars != host::DEFAULT_TAKE_TAIL_BARS
         || args.sample_rate != 48_000
         || args.write_demo.is_some()
         || args.script.is_some()
@@ -886,26 +902,60 @@ fn run() -> Result<()> {
         );
         ready?;
     }
+    // Resolve aliases before the first output can replace another requested
+    // artifact or a source the batch still needs.
+    if args.render.is_some() || args.stems.is_some() {
+        let mut reserved = Vec::new();
+        for source in [
+            &args.project,
+            &args.import,
+            &args.take,
+            &args.key_script,
+            &args.script,
+            &args.output,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            reserved.push(if source.exists() {
+                source.canonicalize()?
+            } else {
+                app.resolve_output_path(source)?
+            });
+        }
+        for path in [&mut args.render, &mut args.render_report, &mut args.stems]
+            .into_iter()
+            .flatten()
+        {
+            let target = app.resolve_output_path(path)?;
+            ensure!(
+                reserved
+                    .iter()
+                    .all(|prior| !target.starts_with(prior) && !prior.starts_with(&target)),
+                "Render destination overlaps another input or output: {}",
+                path.display()
+            );
+            *path = target.clone();
+            reserved.push(target);
+        }
+    }
+    let wav_mode = render_write_mode(args.render.as_deref())?;
+    let report_mode = render_write_mode(args.render_report.as_deref())?;
     if let Some(path) = &args.output {
         app.save_project(path)?;
     }
     if let (Some(path), Some(take_path)) = (&args.render, &args.take) {
         let take = cadence_formats::take::load_take(take_path)?;
-        let grooves = app.filter_grooves().compiled_bank();
-        let scores = take.compile_with_grooves(args.take_tail_bars, grooves)?;
-        let segment_banks = app.prepare_take_samples(&scores)?;
-        let schedule: Vec<_> = scores.iter().map(|(at, c)| (*at, c)).collect();
-        let (start_step, steps) = take.render_step_span(args.take_tail_bars)?;
-        let report = audio::render_schedule_segments_report(
-            &schedule,
-            segment_banks,
-            start_step,
-            steps,
+        let report = host::render_take(
+            &mut app,
+            &take,
+            args.take_tail_bars,
             path,
             args.sample_rate,
+            wav_mode,
         )?;
         if let Some(report_path) = &args.render_report {
-            write_render_report(report_path, &report)?;
+            write_render_report(report_path, &report, report_mode)?;
         }
         eprintln!(
             "Rendered take ({} frames including tail) at {} Hz to {}",
@@ -917,15 +967,17 @@ fn run() -> Result<()> {
         let document = app.durable_document();
         document.ensure_samples_ready()?;
         let bars = args.bars.unwrap_or(document.project().bars.get() as u32);
-        let report = audio::render_wav_with_samples_report(
-            document.score(),
+        let report = audio::render_schedule_report(
+            &[(0, document.score())],
+            0,
+            document.project().bar_map().bar_start(bars as usize),
             document.sample_bank(),
             path,
-            bars,
             args.sample_rate,
+            wav_mode,
         )?;
         if let Some(report_path) = &args.render_report {
-            write_render_report(report_path, &report)?;
+            write_render_report(report_path, &report, report_mode)?;
         }
         eprintln!(
             "Rendered {} bars at {} Hz to {}",

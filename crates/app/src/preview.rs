@@ -306,7 +306,7 @@ impl App {
         let mut out = Outcome::default();
         if playing {
             match self.grow_active_keeps() {
-                Ok(grew) => out.changed |= grew,
+                Ok(growth) => out.merge(growth),
                 Err(error) => self
                     .feedback
                     .show(format!("Could not extend kept passage · {error:#}")),
@@ -1109,7 +1109,11 @@ mod tests {
             end_step: 0,
         };
         assert_eq!(take.bars(), 1);
-        app.session.load_take(take, None);
+        let path = PathBuf::from("empty.take.jsonl");
+        app.host_io()
+            .save_take(&path, &take, cadence_core::store::WriteMode::CreateNew)
+            .unwrap();
+        app.apply(Action::LoadTake { path }).unwrap();
         app.session.select_take_range(0, 2, 3);
         app.open_deck(DeckKind::Take).unwrap();
         let snap = cadence_core::runtime::AudioSnapshot {

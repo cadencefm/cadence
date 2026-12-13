@@ -26,9 +26,7 @@ pub use recording::HostRecorder;
 pub use script::{replay_key_script, replay_key_script_str, ScriptStep};
 
 use anyhow::{anyhow, Result};
-use cadence_app::{
-    App, FileDialogRequest, KeySequence, LiveNoteEvent, Outcome, RecordingHostCommand,
-};
+use cadence_app::{App, FileDialogKind, KeySequence, LiveNoteEvent, Outcome, RecordingHostCommand};
 use cadence_core::runtime::{AudioStreamRequest, TransportIntent};
 #[cfg(test)]
 use cadence_core::store::SessionDir;
@@ -94,32 +92,47 @@ pub fn start_audio_with_config(
     }
 }
 
+/// Tail of the performance, in bars of its final meter.
+pub const DEFAULT_TAKE_TAIL_BARS: u32 = 2;
+
+pub fn render_take(
+    app: &mut App,
+    take: &cadence_core::take::Take,
+    tail_bars: u32,
+    path: &std::path::Path,
+    sample_rate: u32,
+    mode: cadence_core::store::WriteMode,
+) -> Result<cadence_engine::audio::RenderReport> {
+    let scores = take.compile_with_grooves(tail_bars, app.filter_grooves().compiled_bank())?;
+    let (start_step, steps) = take.render_step_span(tail_bars)?;
+    let segment_banks = app.prepare_take_samples(&scores)?;
+    let schedule: Vec<_> = scores.iter().map(|(at, c)| (*at, c)).collect();
+    cadence_engine::audio::render_schedule_segments_report(
+        &schedule,
+        segment_banks,
+        start_step,
+        steps,
+        path,
+        sample_rate,
+        mode,
+    )
+}
+
 /// Execute a WAV or Master+Stems `ExportRequest` and return rich post-export telemetry.
 pub fn execute_export_request(
     app: &mut App,
     export: &cadence_app::ExportRequest,
 ) -> Result<cadence_app::ExportSummary> {
     use cadence_app::ExportSource;
-    let (report, files_written) = match export.source {
-        ExportSource::ActiveTake => {
-            let (scores, start_step, steps) = {
-                let take = app
-                    .current_take()
-                    .ok_or_else(|| anyhow!("No recorded take available to export"))?;
-                let grooves = app.filter_grooves().compiled_bank();
-                let scores = take.compile_with_grooves(2, grooves)?;
-                let (start_step, steps) = take.render_step_span(2)?;
-                (scores, start_step, steps)
-            };
-            let segment_banks = app.prepare_take_samples(&scores)?;
-            let schedule: Vec<_> = scores.iter().map(|(at, c)| (*at, c)).collect();
-            let report = cadence_engine::audio::render_schedule_segments_report(
-                &schedule,
-                segment_banks,
-                start_step,
-                steps,
-                &export.path,
-                export.sample_rate,
+    let (report, files_written) = match export.source(app)? {
+        ExportSource::ActiveTake { take, .. } => {
+            let report = render_take(
+                app,
+                take,
+                DEFAULT_TAKE_TAIL_BARS,
+                export.path(),
+                export.sample_rate(),
+                export.write_mode(),
             )?;
             (report, 1usize)
         }
@@ -129,21 +142,16 @@ pub fn execute_export_request(
             steps,
         } => {
             let document = app.durable_document();
-            document.ensure_samples_ready()?;
-            let min_steps = document
-                .project()
-                .time_signature_at(start_step)
-                .steps_per_bar()
-                .max(1) as u64;
             match mode {
                 cadence_app::ExportMode::MasterWav => {
                     let report = cadence_engine::audio::render_schedule_report(
                         &[(0, document.score())],
-                        start_step,
-                        steps.max(min_steps),
+                        *start_step,
+                        *steps,
                         document.sample_bank(),
-                        &export.path,
-                        export.sample_rate,
+                        export.path(),
+                        export.sample_rate(),
+                        export.write_mode(),
                     )?;
                     (report, 1usize)
                 }
@@ -154,10 +162,10 @@ pub fn execute_export_request(
                             document.flags(),
                             &document.score().mixer.filter_grooves,
                             document.sample_bank(),
-                            &export.path,
-                            start_step,
-                            steps.max(min_steps),
-                            export.sample_rate,
+                            export.path(),
+                            *start_step,
+                            *steps,
+                            export.sample_rate(),
                         )?;
                     let count = 1 + stems.stem_paths.len();
                     (stems.master_report, count)
@@ -167,7 +175,7 @@ pub fn execute_export_request(
     };
     let duration_sec = report.frames as f64 / f64::from(report.sample_rate.max(1));
     Ok(cadence_app::ExportSummary {
-        target: export.path.display().to_string(),
+        target: export.path().display().to_string(),
         files_written,
         duration_sec,
         peak_left_db: cadence_core::dsp::lin_to_db_f64(report.output.peak[0]),
@@ -232,11 +240,10 @@ pub trait OutcomeHooks {
             }
         }
     }
-    fn supports_file_dialogs(&self) -> bool {
-        false
-    }
-    fn open_file_dialog(&mut self, _req: &FileDialogRequest) -> Option<PathBuf> {
-        None
+    /// A Save As reply can complete a pending Save and Quit.
+    fn on_dialog_quit(&mut self) {}
+    fn open_file_dialog(&mut self, _req: &FileDialogKind) -> Result<Option<PathBuf>> {
+        anyhow::bail!("Interactive file dialog is unavailable in headless mode")
     }
     fn recovery(&mut self) -> Option<&mut RecoverySync> {
         None
@@ -526,29 +533,25 @@ fn apply_outcome_inner(
         }
     }
 
-    if let Some(dialog_req) = &out.file_dialog {
-        if hooks.supports_file_dialogs() {
-            if let Some(path) = hooks.open_file_dialog(dialog_req) {
-                match app.apply_file_dialog_result(dialog_req.clone(), path) {
-                    Ok(follow_up) => {
-                        if let Err(err) =
-                            apply_outcome_inner(app, audio, &follow_up, hooks, depth + 1)
-                        {
-                            app.set_status(format!("File action error: {err:#}"));
-                            record_err(err);
-                        }
-                    }
-                    Err(err) => {
-                        app.set_status(format!("File error: {err:#}"));
-                        record_err(err);
-                    }
-                }
-            } else {
-                app.set_status("File dialog cancelled");
-            }
+    if let Some(request) = &out.file_dialog {
+        let selection = if app.is_file_dialog_current(request) {
+            hooks.open_file_dialog(request.description())
         } else {
-            let err = anyhow!("Interactive file dialog is unavailable in headless mode");
-            app.set_status(format!("{err:#}"));
+            Ok(None)
+        };
+        let result = match selection {
+            Ok(path) => app.finish_file_dialog(request, path),
+            Err(error) => app.finish_file_dialog(request, None).and(Err(error)),
+        }
+        .and_then(|follow_up| {
+            apply_outcome_inner(app, audio, &follow_up, hooks, depth + 1)?;
+            if follow_up.quit {
+                hooks.on_dialog_quit();
+            }
+            Ok(())
+        });
+        if let Err(err) = result {
+            app.set_status(format!("File error: {err:#}"));
             record_err(err);
         }
     }
@@ -636,13 +639,186 @@ pub(crate) fn replay_view_keys(app: &mut App, keys: &KeySequence) -> Result<bool
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadence_app::{Action, ExportRequest, ExportSource};
+    use cadence_app::{Action, ExportMode, ExportScopeKind};
     use cadence_core::domain::{NoteGate, Velocity};
     use cadence_core::material::{Edit, Lane, Node, NodeBody, Placement, Project};
     use cadence_core::mixer::Rack;
     use cadence_core::music::NoteEvent;
     use cadence_core::rack::RackPatch;
     use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
+
+    #[test]
+    fn file_hub_exports_require_a_free_name_until_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new_with_host_io(
+            Project::demo(),
+            dir.path().join("song.json"),
+            FormatsHostIo::default_os(),
+        )
+        .unwrap();
+        app.open_file_hub(cadence_app::FileHubTab::Export);
+        app.press_key("End").unwrap();
+        let request = app.press_key("Enter").unwrap().export.unwrap();
+        let path = request.path();
+        std::fs::write(path, b"other recording").unwrap();
+        let err = execute_export_request(&mut app, &request).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(app.press_key("Enter").is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"other recording");
+
+        let explicit = app
+            .apply(Action::Export {
+                path: path.to_owned(),
+                bars: Some(1),
+            })
+            .unwrap()
+            .export
+            .unwrap();
+        execute_export_request(&mut app, &explicit).unwrap();
+        assert!(hound::WavReader::open(path).unwrap().duration() > 0);
+    }
+
+    #[test]
+    fn native_wav_replacement_applies_only_to_the_chosen_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new_with_host_io(
+            Project::empty(),
+            dir.path().join("song.json"),
+            FormatsHostIo::default_os(),
+        )
+        .unwrap();
+        let chosen = dir.path().join("Mix");
+        let sibling = chosen.with_extension("wav");
+        std::fs::write(&chosen, b"prior mix").unwrap();
+        std::fs::write(&sibling, b"another file").unwrap();
+        app.open_file_hub(cadence_app::FileHubTab::Export);
+        let dialog = app.press_key("F").unwrap().file_dialog.unwrap();
+        let export = app
+            .finish_file_dialog(&dialog, Some(chosen.clone()))
+            .unwrap()
+            .export
+            .unwrap();
+        assert_eq!(export.path(), chosen.canonicalize().unwrap());
+        execute_export_request(&mut app, &export).unwrap();
+        assert!(hound::WavReader::open(chosen).unwrap().duration() > 0);
+        assert_eq!(std::fs::read(sibling).unwrap(), b"another file");
+        app.press_key("End").unwrap();
+        assert!(app.press_key("Enter").is_err());
+    }
+
+    #[test]
+    fn stale_exports_cannot_switch_flags_or_take_subjects() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new_with_host_io(
+            Project::demo(),
+            dir.path().join("song.json"),
+            FormatsHostIo::default_os(),
+        )
+        .unwrap();
+        let request = |app: &App, scope| {
+            app.build_export_request(
+                dir.path().join("mix.wav"),
+                ExportMode::MasterWav,
+                scope,
+                1,
+                8_000,
+            )
+            .unwrap()
+        };
+        let render = request(&app, ExportScopeKind::CustomBars);
+        let revision = app.revision();
+        app.apply(Action::SetLaneMuted {
+            lane: app.project().lanes[0].id,
+            muted: true,
+        })
+        .unwrap();
+        assert_eq!(app.revision(), revision);
+        assert!(execute_export_request(&mut app, &render).is_err());
+        assert!(!render.path().exists());
+
+        let stems = app
+            .build_export_request(
+                dir.path().join("stems"),
+                ExportMode::MasterAndStems,
+                ExportScopeKind::CustomBars,
+                1,
+                8_000,
+            )
+            .unwrap();
+        app.set_filter_grooves(cadence_core::filter_patterns::FilterGrooveCatalog::empty());
+        assert!(execute_export_request(&mut app, &stems).is_err());
+        assert!(!stems.path().exists());
+
+        app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+        app.apply(Action::Play { playing: true }).unwrap();
+        app.advance(8);
+        let take = request(&app, ExportScopeKind::ActiveTake);
+        app.advance(8);
+        let cadence_app::ExportSource::ActiveTake { take: captured, .. } =
+            take.source(&app).unwrap()
+        else {
+            panic!("Expected a take");
+        };
+        assert!(captured.end_step < app.current_take().unwrap().end_step);
+        app.apply(Action::Stop).unwrap();
+        app.apply(Action::Play { playing: true }).unwrap();
+        app.advance(8);
+        assert!(execute_export_request(&mut app, &take).is_err());
+        assert!(!take.path().exists());
+    }
+
+    #[test]
+    fn native_save_before_quit_requires_one_current_chooser_reply() {
+        #[derive(Default)]
+        struct Chooser {
+            path: Option<PathBuf>,
+            opened: usize,
+            quit: bool,
+        }
+        impl OutcomeHooks for Chooser {
+            fn open_file_dialog(&mut self, kind: &FileDialogKind) -> Result<Option<PathBuf>> {
+                assert!(matches!(kind, FileDialogKind::SaveProjectAs { .. }));
+                self.opened += 1;
+                Ok(self.path.take())
+            }
+            fn on_dialog_quit(&mut self) {
+                self.quit = true;
+            }
+        }
+
+        let io = std::sync::Arc::new(cadence_app::MemoryHostIo::new("/studio"));
+        let mut app =
+            App::new_with_host_io(Project::demo(), "/studio/base.json".into(), io.clone()).unwrap();
+        app.apply(Action::New {
+            title: Some("Finale".into()),
+        })
+        .unwrap();
+        app.press_keys(["Ctrl+q", "s"]).unwrap();
+        let mut chooser = Chooser::default();
+        let headless = app.press_key("F").unwrap();
+        assert!(apply_outcome(&mut app, None, &headless).is_err());
+        assert!(apply_outcome_with_hooks(&mut app, None, &headless, &mut chooser).is_err());
+        assert_eq!(chooser.opened, 0);
+
+        let cancelled = app.press_key("F").unwrap();
+        apply_outcome_with_hooks(&mut app, None, &cancelled, &mut chooser).unwrap();
+        assert!(!chooser.quit && app.dirty());
+        let path = PathBuf::from("/studio/finale.json");
+        chooser.path = Some(path.clone());
+        assert!(apply_outcome_with_hooks(&mut app, None, &cancelled, &mut chooser).is_err());
+        assert_eq!(chooser.opened, 1);
+        assert!(io.saved_document(&path).is_none());
+
+        let approved = app.press_key("F").unwrap();
+        apply_outcome_with_hooks(&mut app, None, &approved, &mut chooser).unwrap();
+        assert!(chooser.quit);
+        assert_eq!(io.saved_document(&path).unwrap().0.title.as_str(), "Finale");
+        assert!(apply_outcome_with_hooks(&mut app, None, &approved, &mut chooser).is_err());
+        assert_eq!(chooser.opened, 2);
+    }
 
     #[test]
     fn gui_take_export_loads_samples_from_earlier_segments_after_sampler_removal() {
@@ -716,15 +892,16 @@ mod tests {
 
         // Interactive GUI Take Export must load the removed sampler from segment 0 cleanly!
         let export_wav = dir.path().join("exports/take-export.wav");
-        let summary = execute_export_request(
-            &mut app,
-            &ExportRequest {
-                path: export_wav.clone(),
-                source: ExportSource::ActiveTake,
-                sample_rate: 8_000,
-            },
-        )
-        .unwrap();
+        let request = app
+            .build_export_request(
+                export_wav.clone(),
+                ExportMode::MasterWav,
+                ExportScopeKind::ActiveTake,
+                1,
+                8_000,
+            )
+            .unwrap();
+        let summary = execute_export_request(&mut app, &request).unwrap();
         assert_eq!(summary.files_written, 1);
         assert!(export_wav.is_file());
         let mut reader = hound::WavReader::open(&export_wav).unwrap();
@@ -1009,7 +1186,6 @@ mod tests {
 
     #[test]
     fn mixed_meter_take_export_and_discard_quit_recovery_cleanup() {
-        use cadence_app::{Action, ExportRequest, ExportSource};
         use cadence_core::material::{ConductorSlots, Project, Section, SectionInstance};
         use cadence_core::music::TimeSignature;
 
@@ -1056,15 +1232,16 @@ mod tests {
         );
 
         let export_wav = dir.path().join("take_export.wav");
-        let summary = execute_export_request(
-            &mut app,
-            &ExportRequest {
-                path: export_wav.clone(),
-                source: ExportSource::ActiveTake,
-                sample_rate: 8_000,
-            },
-        )
-        .unwrap();
+        let request = app
+            .build_export_request(
+                export_wav.clone(),
+                ExportMode::MasterWav,
+                ExportScopeKind::ActiveTake,
+                1,
+                8_000,
+            )
+            .unwrap();
+        let summary = execute_export_request(&mut app, &request).unwrap();
         assert!(export_wav.exists());
         // 52 steps @ 120 BPM (0.125 s/step) = 6.5 s.
         assert!(

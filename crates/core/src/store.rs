@@ -352,6 +352,46 @@ fn sync_directory(dir: &Path) {
 #[cfg(not(unix))]
 fn sync_directory(_dir: &Path) {}
 
+/// Build a complete export beside its destination on the same volume.
+/// A native chooser can supply an existing empty directory. Never merge
+/// with its contents or follow a directory link at the destination.
+pub fn publish_directory<T>(
+    destination: &Path,
+    build: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
+    let name = destination
+        .file_name()
+        .context("Choose a new or empty folder")?;
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let parent = parent.canonicalize()?;
+    let target = parent.join(name);
+    match fs::symlink_metadata(&target) {
+        Ok(meta) => ensure!(
+            meta.is_dir() && fs::read_dir(&target)?.next().is_none(),
+            "Choose a new or empty folder: {}",
+            target.display()
+        ),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    let stage = tempfile::Builder::new()
+        .prefix(".cadence-")
+        .tempdir_in(&parent)?;
+    let result = build(stage.path())?;
+    sync_directory(stage.path());
+    // Directory rename cannot replace a file, symlink or nonempty directory,
+    // including one created by another writer while the export was running.
+    fs::rename(stage.path(), &target)
+        .with_context(|| format!("Publishing folder at {}", target.display()))?;
+    let _ = stage.keep();
+    sync_directory(&parent);
+    Ok(result)
+}
+
 /// Per-project session state directory holding an exclusive instance lock,
 /// crash-recovery autosave (`recovery.json`), and auto-recorded session takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -769,6 +809,45 @@ fn read_lock_pid(path: &Path) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publishing_a_folder_preserves_late_siblings_and_cleans_failed_stages() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("tracks");
+        let result: Result<()> = publish_directory(&target, |stage| {
+            fs::write(stage.join("first"), b"ready")?;
+            bail!("second file failed")
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+
+        fs::create_dir(&target).unwrap();
+        let result = publish_directory(&target, |stage| {
+            fs::write(stage.join("mix"), b"rendered")?;
+            fs::write(target.join("mix"), b"other writer")?;
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(target.join("mix")).unwrap(), b"other writer");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publishing_a_folder_does_not_replace_a_late_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("tracks");
+        let other = root.path().join("other");
+        fs::create_dir(&other).unwrap();
+        let result = publish_directory(&target, |stage| {
+            fs::write(stage.join("mix"), b"audio")?;
+            std::os::unix::fs::symlink(&other, &target)?;
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_link(&target).unwrap(), other);
+        assert_eq!(fs::read_dir(other).unwrap().count(), 0);
+    }
 
     #[test]
     fn write_atomic_enforces_size_limit_and_preserves_existing_file() {

@@ -36,6 +36,14 @@ The formats crate checks the bounded input's format identity before interpreting
 | **User Config** (`config.json`) | Bounded | Persistent theme, font family, `ui_scale`, audio/MIDI device preferences, asset directories, and workspace defaults. |
 | **Session Recovery** (`<session>/recovery.json`) | `16 MiB` | Periodic atomic autosave inside an exclusive PID-locked `SessionDir`, restored non-destructively via `--recover`. |
 
+### File choices and output authority
+
+The same Save row supplies its displayed destination, path editor, native chooser and action. A chooser belongs to the requesting session, sheet and subject. Changing the source, replacing the sheet or issuing a new request invalidates the previous result. A successful reply, a cancellation or a failed attempt consumes the request. A completed Save and Quit reaches the host through the original continuation.
+
+Suggested names use exclusive creation through final publication. An existing Rack preset or MIDI profile requires approval of the exact destination and source. Recheck the reviewed contents before replacing them. An explicit file argument or a confirmed native filename can authorize replacement of that file only. Protect the open project, preferences and installed presets from unrelated outputs. Keep the draft and the previous active catalog or profile on failure.
+
+An audio export binds the range, rate, destination and matching project, media and filter bank. An active take export captures the requested performance even if recording continues. A replaced take invalidates that request. Publish a WAV only after encoding succeeds. Stage the master and stems together in a sibling folder and publish the completed set to a new or empty directory. A failed stem cannot expose an incomplete set.
+
 ### Project saves and recovery
 
 Ordinary Save can replace a deliberately opened native project or the destination established by a successful Save As. New, demo, imported and recovered songs begin with a suggested location. Confirm replacement of a different existing file. For an unused name, publish exclusively so a competing writer keeps its file. Cancelling or failing a save leaves the previous destination and unsaved changes intact. Undo within a song retains its save destination. Undo across Open restores the earlier song's own destination and media context.
@@ -67,6 +75,8 @@ Sealing a nonempty journal has two outcomes. A successful seal publishes the tak
 Settings activation prepares layout and monitor visibility before changing take arming. A failed open or seal leaves the previous configuration and layout in force. The recovery state remains visible independently of transient prompts.
 
 Automatic retention may remove only verified journals created in the managed session directory. Named saves, unrelated files and replacements survive retention even when the project and session share a directory. If ownership cannot be established, keep the file. Report cleanup failures independently from the success of the recording.
+
+The typed `discard_take` command and interactive discard use one confirmation policy. An unsaved take with events or a failed save requires explicit confirmation. A different performance or additional events invalidate the pending choice. Check the incoming take before sealing the current one for Save and Load. Short names expanded into the project's `takes/` directory require a free filename.
 
 ---
 

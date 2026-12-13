@@ -8,8 +8,8 @@ description = "Pure musical domain model, composable DSP, evaluation, timeline, 
 [dependencies]
 anyhow.workspace = true
 symphonia.workspace = true
+tempfile.workspace = true
 wavicle.workspace = true
 
 [dev-dependencies]
 hound.workspace = true
-tempfile.workspace = true

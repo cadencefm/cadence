@@ -7,7 +7,7 @@ use cadence_core::material::{self, Audition, Block, BlockKind, Home, AUDITION_RA
 use cadence_core::mixer::{
     Duck, EffectDevice, EffectParam, LiveFlags, OutParam, Rack, RackRef, RackRole, RackSend,
 };
-use cadence_core::presets::{PresetCatalog, RackPreset, RACK_PRESET_VERSION};
+use cadence_core::presets::{PresetCatalog, RackPreset};
 use cadence_core::rack::{
     module_sample_key, InPort, ModuleKind, ModuleKindTag, ModuleParam, PanelPin, PatchCable,
     RackModule, RackParam, RackPatch, RackTemplate, RackZone, ZoneParam,
@@ -108,8 +108,10 @@ pub use document::{load_document_with_io, load_project_with_io};
 pub use drafts::pattern as authoring;
 pub use drafts::workflow;
 pub use editing::snap_note_gate;
+pub use file_hub::export::{ExportRequest, ExportSource};
 pub use file_hub::{
-    ExportMode, ExportScopeKind, ExportSummary, FileDialogRequest, FileEntryKind, FileHubTab,
+    ExportMode, ExportScopeKind, ExportSummary, FileDialogKind, FileDialogRequest, FileEntryKind,
+    FileHubTab,
 };
 pub use groove_browser::{GrooveBrowserItemView, GrooveBrowserPreview, GrooveBrowserView};
 pub use host_io::{
@@ -238,23 +240,7 @@ pub struct RackNoteOff {
     pub rack_id: Id,
     pub midi: u8,
 }
-/// Arrangement exports may produce stems. A take replays one stereo performance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExportSource {
-    Arrangement {
-        mode: ExportMode,
-        start_step: u64,
-        steps: u64,
-    },
-    ActiveTake,
-}
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExportRequest {
-    pub path: PathBuf,
-    pub sample_rate: u32,
-    pub source: ExportSource,
-}
 /// Unified off-timeline audition/preview command emitted by `App` for the audio engine.
 ///
 /// Using a single last-write-wins field on [`Outcome`] guarantees that merging a later
@@ -794,14 +780,6 @@ impl App {
         }
     }
 
-    /// Export the current (or most recently sealed) take to `path`.
-    pub fn save_take(&mut self, path: &Path) -> Result<cadence_core::take::Take> {
-        self.session.save_take(
-            self.io.as_ref(),
-            path,
-            cadence_core::store::WriteMode::Replace,
-        )
-    }
     /// The working project including the audible browser trial.
     /// Use [`Self::durable_document`] to read what a project save will contain.
     pub fn project(&self) -> &Project {
@@ -912,13 +890,6 @@ impl App {
     }
     pub(crate) fn has_preview_browser(&self) -> bool {
         self.overlays.is_preview_browser()
-    }
-    pub(crate) fn cancel_active_preview_browser(&mut self) -> Result<Outcome> {
-        match self.overlays.take_preview() {
-            Some(ActiveOverlay::PresetBrowser(pb)) => self.restore_preset_preview(*pb),
-            Some(ActiveOverlay::GrooveBrowser(gb)) => self.restore_groove_preview(*gb),
-            _ => Ok(Outcome::default()),
-        }
     }
     pub fn command_line(&self) -> Option<&str> {
         self.overlays.palette().map(|p| p.list.query.as_str())
@@ -1197,10 +1168,13 @@ impl App {
     /// Single authoritative dirty-checked quit flow shared by Action Palette,
     /// OS window close (`CloseRequested`), and macOS `Cmd+Q` / `Cmd+W`.
     pub fn request_quit(&mut self) -> Outcome {
-        let mut out = if self.has_preview_browser() {
-            self.cancel_active_preview_browser().unwrap_or_default()
-        } else {
-            Outcome::default()
+        let mut out = match self.cancel_active_preview_browser() {
+            Ok(out) => out,
+            Err(error) => {
+                self.feedback
+                    .show(format!("Cannot close preview: {error:#}"));
+                return Outcome::default();
+            }
         };
         self.dismiss_transient_modals();
         out.merge(self.release_held());

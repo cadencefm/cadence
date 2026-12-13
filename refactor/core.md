@@ -118,6 +118,8 @@ Each processor or numeric conversion owns its units, bounds, coefficient updates
 
 ## Persistence primitives and takes
 
+[Folder publication](../crates/core/src/store.rs#L358) now stages both portable bundles and sets of stems. [Late arrivals](../crates/core/src/store.rs#L814) cover a competing writer, symlink and interrupted build. Verify a preexisting empty directory on Windows and directory durability where syncing metadata is unsupported.
+
 Byte limits, atomic publication and journal ownership protect unrelated files. [CreateNew](../crates/core/src/store.rs#L275) claims an unused name at publication. [Journal cleanup](../crates/core/src/store.rs#L661) verifies directory and file identity before deletion. Verify unsupported filesystems and capacity limits, partial records, stale handles, write failure and editable keep ranges. If stable identity or hard links are unavailable, recording remains readable and cleanup is skipped with a warning. Review concurrent replacement between filesystem identity checks and unlink.
 
 - [ ] [`src/store.rs`](../crates/core/src/store.rs)

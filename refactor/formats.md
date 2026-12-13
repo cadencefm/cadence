@@ -25,8 +25,10 @@ Use one bounded decode and validation path for projects, configuration, profiles
 
 ## Assets and classification
 
-The [bundle planner](../crates/core/src/assets/bundle.rs#L62) supplies one validated graph and unique media list to disk and virtual storage. [Disk publication](../crates/formats/src/bundle.rs#L51) stages a sibling directory. The [failure and race cases](../crates/formats/tests/persistence_codecs.rs#L480) verify refusal of a nonempty or linked directory, a source vanishing mid-export, oversize input, retry and two writers. Verify behavior on filesystems that cannot rename over an empty folder. Review source replacement during copying and directory durability on power loss.
+The [bundle planner](../crates/core/src/assets/bundle.rs#L62) supplies one validated graph and unique media list to disk and virtual storage. [Disk publication](../crates/formats/src/bundle.rs#L36) uses the same [staged folder](../crates/core/src/store.rs#L358) as stems. The [failure and race cases](../crates/formats/tests/persistence_codecs.rs#L480) verify refusal of a nonempty or linked directory, a source vanishing mid-export, oversize input, retry and two writers. Verify behavior on filesystems that cannot rename over an empty folder. Review source replacement during copying and directory durability on power loss.
 
+
+Rack and MIDI codecs accept explicit exclusive creation or authorized replacement. Verify closure across writer failures, including content modified after review and a library rescan following a successful save.
 Content-based [metadata inspection](../crates/formats/src/preview.rs#L40) serves File Hub and [preset discovery](../crates/formats/src/presets.rs#L130). Verify deferred files past the listing budget, rejected formats and stale cached preset identity. Preserve relative paths, RIFF metadata, duplicate names, missing resources and relocation.
 
 - [ ] [`src/bundle.rs`](../crates/formats/src/bundle.rs)

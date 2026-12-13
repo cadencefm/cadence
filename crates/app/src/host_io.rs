@@ -120,7 +120,7 @@ pub trait HostIo: Send + Sync {
     ) -> Result<()>;
 
     fn load_preset(&self, path: &Path) -> Result<RackPreset>;
-    fn save_preset(&self, path: &Path, preset: &RackPreset) -> Result<()>;
+    fn save_preset(&self, path: &Path, preset: &RackPreset, mode: WriteMode) -> Result<()>;
     fn discover_presets(
         &self,
         extra_dirs: &[PathBuf],
@@ -145,7 +145,7 @@ pub trait HostIo: Send + Sync {
     ) -> Result<FilterGrooveCatalog>;
 
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile>;
-    fn save_midi_profile(&self, path: &Path, profile: &MidiProfile) -> Result<()>;
+    fn save_midi_profile(&self, path: &Path, profile: &MidiProfile, mode: WriteMode) -> Result<()>;
 
     fn save_portable_bundle(
         &self,
@@ -201,6 +201,51 @@ pub trait HostIo: Send + Sync {
 }
 
 impl dyn HostIo + '_ {
+    /// Canonical output for a single file or directory. Retain the requested leaf
+    /// and reject paths which would overwrite resources owned by the session.
+    pub(crate) fn resolve_output_path(
+        &self,
+        requested: &Path,
+        project: Option<&Path>,
+    ) -> Result<PathBuf> {
+        let name = requested.file_name().context("Choose an output filename")?;
+        let parent = crate::absolute_parent_with_io(self, requested)?;
+        // A pending parent can contain ".." that exposes a second existing alias.
+        let target = canonical_or_pending(self, &parent).join(name);
+        if self.exists(&target) {
+            ensure!(
+                self.canonicalize(&target)? == target,
+                "Choose an output without redirection: {}",
+                target.display()
+            );
+        }
+        let resolved = |path: &Path| -> Result<PathBuf> {
+            let path = if path.is_absolute() {
+                path.to_owned()
+            } else {
+                self.current_dir()?.join(path)
+            };
+            Ok(canonical_or_pending(self, &path))
+        };
+        if let Some(root) = self.bundled_presets_dir() {
+            ensure!(
+                !target.starts_with(resolved(&root)?),
+                "Bundled presets are read-only. Choose a different output directory."
+            );
+        }
+        ensure!(
+            target != resolved(&self.config_path())?,
+            "Cannot replace the settings file with an output"
+        );
+        if let Some(project) = project {
+            ensure!(
+                target != resolved(project)?,
+                "Cannot replace the open project with an output"
+            );
+        }
+        Ok(target)
+    }
+
     /// Keep known but disabled formats on the import path for their diagnostic.
     pub(crate) fn is_external_song(&self, path: &Path) -> bool {
         self.is_known_import_path(path) || find_import_format_for_path(self, path).is_some()
@@ -282,8 +327,8 @@ impl<T: HostIo + ?Sized> HostIo for Arc<T> {
     fn load_preset(&self, path: &Path) -> Result<RackPreset> {
         (**self).load_preset(path)
     }
-    fn save_preset(&self, path: &Path, preset: &RackPreset) -> Result<()> {
-        (**self).save_preset(path, preset)
+    fn save_preset(&self, path: &Path, preset: &RackPreset, mode: WriteMode) -> Result<()> {
+        (**self).save_preset(path, preset, mode)
     }
     fn discover_presets(
         &self,
@@ -318,8 +363,8 @@ impl<T: HostIo + ?Sized> HostIo for Arc<T> {
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile> {
         (**self).load_midi_profile(path)
     }
-    fn save_midi_profile(&self, path: &Path, profile: &MidiProfile) -> Result<()> {
-        (**self).save_midi_profile(path, profile)
+    fn save_midi_profile(&self, path: &Path, profile: &MidiProfile, mode: WriteMode) -> Result<()> {
+        (**self).save_midi_profile(path, profile, mode)
     }
     fn save_portable_bundle(
         &self,
@@ -882,11 +927,11 @@ impl HostIo for MemoryHostIo {
         Ok(preset)
     }
 
-    fn save_preset(&self, path: &Path, preset: &RackPreset) -> Result<()> {
+    fn save_preset(&self, path: &Path, preset: &RackPreset, mode: WriteMode) -> Result<()> {
         preset.validate()?;
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let norm = normalize_path(&fs.cwd, path);
-        fs.ensure_parent_dirs(&norm);
+        fs.prepare_write(&norm, mode)?;
         fs.presets_by_path.insert(norm, preset.clone());
         Ok(())
     }
@@ -1061,11 +1106,11 @@ impl HostIo for MemoryHostIo {
         Ok(profile)
     }
 
-    fn save_midi_profile(&self, path: &Path, profile: &MidiProfile) -> Result<()> {
+    fn save_midi_profile(&self, path: &Path, profile: &MidiProfile, mode: WriteMode) -> Result<()> {
         profile.validate()?;
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let norm = normalize_path(&fs.cwd, path);
-        fs.ensure_parent_dirs(&norm);
+        fs.prepare_write(&norm, mode)?;
         fs.midi_profiles.insert(norm, profile.clone());
         Ok(())
     }

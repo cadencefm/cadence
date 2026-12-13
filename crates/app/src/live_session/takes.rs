@@ -1,4 +1,6 @@
 //! Take journals, selection and the lifetime of a rolling performance.
+mod files;
+pub(crate) use files::PendingTake;
 mod summary;
 pub use summary::TakeEventMarker;
 use summary::TakeSummaryCache;
@@ -126,6 +128,11 @@ impl TakeSession {
 
     pub(crate) fn last_sealed_path(&self) -> Option<&Path> {
         self.last_sealed_path.as_deref()
+    }
+
+    /// Identifies the current recording or retained take across delayed file operations.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     fn bump_generation(&mut self) {
@@ -366,15 +373,6 @@ impl LiveSession {
     pub(crate) fn set_takes_dir(&mut self, dir: PathBuf) {
         self.takes.session_dir = Some(dir);
     }
-    pub(crate) fn save_take(
-        &mut self,
-        io: &dyn HostIo,
-        path: &Path,
-        mode: cadence_core::store::WriteMode,
-    ) -> Result<Take> {
-        self.takes.save(io, path, mode, self.perf.next_step)
-    }
-
     pub(crate) fn current_take(&self) -> Option<Take> {
         self.takes.snapshot(self.perf.next_step)
     }
@@ -397,10 +395,6 @@ impl LiveSession {
         Ok(())
     }
 
-    pub(crate) fn discard_take(&mut self, io: &dyn HostIo) -> bool {
-        self.takes.discard(io, self.perf.playing)
-    }
-
     pub(crate) fn open_take(&mut self, io: &dyn HostIo) -> Result<Vec<Landed>> {
         if self.takes.armed {
             self.start_take(io)
@@ -420,10 +414,6 @@ impl LiveSession {
         self.takes.open_journal(io, &performance)?;
         self.perf = performance;
         Ok(landed)
-    }
-
-    pub(crate) fn load_take(&mut self, take: Take, path: Option<PathBuf>) {
-        self.takes.load(take, path);
     }
 
     pub(crate) fn select_take_range(
@@ -546,16 +536,16 @@ mod tests {
         assert!(app.in_confirm_mode());
         app.press_keys(["Esc"]).unwrap();
         let path = Path::new("rescued.take.jsonl");
-        let saved = app.save_take(path).unwrap();
+        app.apply(Action::SaveTake {
+            path: Some(path.into()),
+        })
+        .unwrap();
+        let saved = app.host_io().load_take(path, false).unwrap();
         assert_eq!(saved.end_step, 12);
         assert_eq!(saved.events.len(), 1);
         assert_eq!(
             (saved.events[0].at, saved.events[0].label.as_str()),
             (8, "release")
-        );
-        assert_eq!(
-            app.host_io().load_take(path, false).unwrap().events.len(),
-            1
         );
         app.apply(Action::Play { playing: true }).unwrap();
         assert_eq!(app.take_recording(), Some((0, 0)));

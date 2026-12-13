@@ -4,7 +4,7 @@ use crate::confirmation::AfterProjectSave;
 use crate::generation::Generation;
 use crate::state::ResolvedSamples;
 use crate::{App, AssetCatalogs, ConfirmAction, FileHubTab, HostIo, LiveFlags, Outcome, Project};
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use cadence_core::assets::PortableBundle;
 use cadence_core::rack::ModuleSampleKey;
 use cadence_core::store::WriteMode;
@@ -240,7 +240,16 @@ impl<'a> DurableDocument<'a> {
     }
 
     fn write(&self, path: &Path, mode: WriteMode) -> Result<WrittenDocument> {
-        let parent = absolute_parent_with_io(self.io, path)?;
+        let target = self.io.resolve_output_path(path, None)?;
+        let parent = target
+            .parent()
+            .context("Missing project directory")?
+            .to_owned();
+        let mode = if self.io.exists(&target) {
+            mode
+        } else {
+            WriteMode::CreateNew
+        };
         let project = self
             .project()
             .clone()
@@ -251,7 +260,8 @@ impl<'a> DurableDocument<'a> {
         let rebased_score = sample_bindings_changed(self.project(), &project)
             .then(|| self.document.compile_candidate(&project))
             .transpose()?;
-        self.io.save_document(path, &project, self.flags(), mode)?;
+        self.io
+            .save_document(&target, &project, self.flags(), mode)?;
         Ok(WrittenDocument {
             project,
             rebased_score,
@@ -329,9 +339,18 @@ impl App {
         self.save_document(SaveRequest::Hub(path))
     }
 
-    /// A confirmed replacement or an approved native Save As result.
-    pub(crate) fn save_chosen_project(&mut self, path: PathBuf) -> Result<Outcome> {
-        self.save_document(SaveRequest::Approved(path))
+    pub(crate) fn save_chosen_project(
+        &mut self,
+        chosen: crate::file_hub::ChosenFile<crate::file_hub::ProjectFile>,
+    ) -> Result<Outcome> {
+        self.save_document(SaveRequest::Approved(chosen.into_path()))
+    }
+
+    pub(crate) fn save_confirmed_project(
+        &mut self,
+        approved: crate::confirmation::ApprovedReplacement<PathBuf>,
+    ) -> Result<Outcome> {
+        self.save_document(SaveRequest::Approved(approved.plan().clone()))
     }
 
     /// Explicitly addressed host saves never consume a sheet's continuation.
@@ -359,18 +378,23 @@ impl App {
                 Ok(Outcome::default())
             }
             SavePlan::Write { path, mode, after } => {
-                let written = self.durable_document().write(&path, mode)?;
-                let mut out = self.cancel_active_preview_browser()?;
-                let change = self.doc.acknowledge_save(written);
-                if change.base {
-                    self.refresh_catalogs(crate::state::CatalogRefresh::Project);
-                }
-                if change.base || change.samples {
-                    self.sync_loaded_samples();
-                    out.samples_changed = true;
-                }
-                self.feedback.show(format!("Saved {}", path.display()));
-                self.note_project_success(&path);
+                let mut out = self.on_authored_song(|app| {
+                    let written = app.durable_document().write(&path, mode)?;
+                    let change = app.doc.acknowledge_save(written);
+                    if change.base {
+                        app.refresh_catalogs(crate::state::CatalogRefresh::Project);
+                    }
+                    let samples_changed = change.base || change.samples;
+                    if samples_changed {
+                        app.sync_loaded_samples();
+                    }
+                    app.feedback.show(format!("Saved {}", path.display()));
+                    app.note_project_success(&path);
+                    Ok(Outcome {
+                        samples_changed,
+                        ..Outcome::default()
+                    })
+                })?;
                 let next = match after {
                     AfterSave::Hub => self
                         .overlays
@@ -379,7 +403,12 @@ impl App {
                     AfterSave::Direct(action) => action,
                 };
                 if let Some(action) = next {
-                    out.merge(self.resume_after_project_save(action)?);
+                    match self.resume_after_project_save(action) {
+                        Ok(next) => out.merge(next),
+                        Err(error) => self
+                            .feedback
+                            .append(&format!(" · Could not continue: {error:#}")),
+                    }
                 }
                 Ok(out)
             }

@@ -3,6 +3,7 @@ use super::*;
 use cadence_core::filter_patterns::CompiledFilterPattern;
 mod identity;
 mod persistence;
+mod preview;
 pub(crate) use identity::ZoneIdentity;
 use identity::{Identities, Retirement, ZoneHistory};
 use persistence::SavePoint;
@@ -269,7 +270,12 @@ impl Document {
     ) -> Arc<[cadence_core::filter_patterns::CompiledFilterPattern]> {
         Arc::clone(&self.compiled.mixer.filter_grooves)
     }
-    /// Working graph for editing and playback, including an audible browser trial.
+    /// Transport resets and take journals always start from the authored song.
+    pub(crate) fn authored_project(&self) -> &Project {
+        &self.project
+    }
+
+    /// The graph displayed and heard, including an audible browser trial.
     pub fn project(&self) -> &Project {
         self.preview
             .as_ref()
@@ -515,26 +521,6 @@ impl Document {
     pub(super) fn break_coalesce(&mut self) {
         self.coalesce_key = None;
     }
-    /// A trial always starts from the authored graph. Its media may be replaced
-    /// by the browser, so retain the source paths before publishing the first trial.
-    pub(super) fn preview_edit(&mut self, assets: &AssetCatalogs, edit: Edit) -> Result<()> {
-        let prepared = self.prepare(&[edit])?;
-        let original_samples = self.preview.take().map_or_else(
-            || assets.resolved().clone(),
-            |previous| previous.original_samples,
-        );
-        self.preview = Some(Box::new(AudiblePreview {
-            project: prepared.project,
-            compiled: prepared.compiled,
-            original_samples,
-        }));
-        Ok(())
-    }
-
-    pub(super) fn clear_preview(&mut self) {
-        self.preview = None;
-    }
-
     /// Snapshot the current project as an undo entry and clear redo.
     fn push_undo(&mut self, selection: Option<Selection>) {
         if self.undo.len() >= HISTORY_LIMIT {
@@ -1474,15 +1460,25 @@ impl App {
         live_boundary: Option<cadence_core::material::Boundary>,
         rides: Vec<Ride>,
     ) -> Result<Outcome> {
-        // A concurrent editor command must branch from the last authored
-        // document, never carry a transient patch into history or persistence.
-        let preview = self.cancel_active_preview_browser()?;
+        self.on_authored_song(|app| {
+            app.publish_edits(edits, label, coalesce_key, live_boundary, rides)
+        })
+    }
+
+    fn publish_edits(
+        &mut self,
+        edits: Vec<Edit>,
+        label: String,
+        coalesce_key: Option<(CoalesceKey, bool)>,
+        live_boundary: Option<cadence_core::material::Boundary>,
+        rides: Vec<Ride>,
+    ) -> Result<Outcome> {
         let prepared = self.doc.prepare(&edits)?;
         let next = &prepared.project;
         let suspend =
             follow::material_changed(self.doc.project(), next) || follow::points_edited(&edits);
         if next == self.doc.project() {
-            let mut out = preview;
+            let mut out = Outcome::default();
             if !rides.is_empty() {
                 out.changed |= self.session.apply_rides(&self.doc, rides)?;
             }
@@ -1524,22 +1520,24 @@ impl App {
             samples_changed,
             ..Outcome::default()
         };
-        out.merge(preview);
         self.validate_active_audition(&mut out)?;
         Ok(out)
     }
-    pub(super) fn grow_active_keeps(&mut self) -> Result<bool> {
+    pub(super) fn grow_active_keeps(&mut self) -> Result<Outcome> {
         let Some(extension) = self.session.plan_growth(&self.doc)? else {
-            return Ok(false);
+            return Ok(Outcome::default());
         };
-        let (edit, edits, next) = self.doc.prepare_extension(extension)?;
-        let live = self
-            .session
-            .prepare_growth(&self.doc, &edit.project, edits)?;
-        self.doc.install(edit, None);
-        self.session.publish(live);
-        self.session.begin_growth(next);
-        Ok(true)
+        self.on_authored_song(|app| {
+            let (edit, edits, next) = app.doc.prepare_extension(extension)?;
+            let live = app.session.prepare_growth(&app.doc, &edit.project, edits)?;
+            app.doc.install(edit, None);
+            app.session.publish(live);
+            app.session.begin_growth(next);
+            Ok(Outcome {
+                changed: true,
+                ..Outcome::default()
+            })
+        })
     }
 
     /// Seal any active take journal before switching documents, stopping cleanly, or exiting.
@@ -1588,7 +1586,10 @@ impl App {
 
     /// Undo or redo one transaction.
     pub(super) fn step_history(&mut self, step: HistoryStep) -> Result<Outcome> {
-        let mut preview = self.cancel_active_preview_browser()?;
+        self.on_authored_song(|app| app.publish_history(step))
+    }
+
+    fn publish_history(&mut self, step: HistoryStep) -> Result<Outcome> {
         let Some(entry) = self.doc.peek_step(step) else {
             self.feedback.show(
                 match step {
@@ -1597,7 +1598,7 @@ impl App {
                 }
                 .into(),
             );
-            return Ok(preview);
+            return Ok(Outcome::default());
         };
         let boundary = entry.identity() != self.doc.identity();
         let base_changed = entry.asset_base != *self.doc.asset_base();
@@ -1683,8 +1684,7 @@ impl App {
             .into(),
         );
         self.validate_active_audition(&mut out)?;
-        preview.merge(out);
-        Ok(preview)
+        Ok(out)
     }
 
     /// Save the previous document for undo only after both scores are ready.
