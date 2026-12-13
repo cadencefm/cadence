@@ -38,6 +38,31 @@ impl Editor {
         }
     }
 
+    pub(super) fn close_help(&mut self) {
+        self.overlays.close_help();
+    }
+
+    pub(super) fn inspect_definition(&mut self) {
+        self.workspace.begin_definition();
+        self.workspace.clear_material_query();
+    }
+
+    pub(super) fn repair_score_event(&mut self, doc: &Document) {
+        self.workspace.repair_score_event(doc);
+    }
+
+    pub(super) fn show_rack_tab(&mut self, project: &Project, tab: RackTab) {
+        self.workspace.show_rack_tab(project, tab);
+    }
+
+    pub(super) fn change_graph_mode(&mut self, mode: GraphMode) {
+        self.workspace.change_graph_mode(mode);
+    }
+
+    pub(super) fn focus_macro(&mut self, project: &Project, index: u8, binding: Option<usize>) {
+        self.workspace.focus_macro(project, index.into(), binding);
+    }
+
     pub(super) fn reveal_trial(&mut self, at: workspace::RackCheckpoint, patch: &RackPatch) {
         self.workspace.preview_rack_patch(at, patch);
     }
@@ -103,14 +128,6 @@ impl Editor {
 }
 
 impl App {
-    pub(crate) fn toggle_help(&mut self) {
-        if self.show_help() {
-            self.editor.overlays.close_help();
-        } else {
-            self.open_help_overlay();
-        }
-    }
-
     pub(crate) fn choose_node(&mut self, node: Option<Id>) {
         self.editor.workspace.select_node(node);
     }
@@ -178,14 +195,6 @@ impl App {
 
     pub(crate) fn restart_sample_viewport(&mut self) {
         self.editor.workspace.restart_sample();
-    }
-
-    pub(crate) fn open_macro_binding(&mut self, index: u8, binding: Option<usize>) -> Result<()> {
-        self.push_back();
-        self.editor
-            .workspace
-            .focus_macro(self.playback.project(), usize::from(index), binding);
-        self.go_to_deck(layout::Deck::song(DeckKind::Macros))
     }
 
     pub(crate) fn select_zone_by_id(
@@ -467,12 +476,6 @@ impl App {
     pub(crate) fn has_preview_browser(&self) -> bool {
         self.editor.overlays.is_preview_browser()
     }
-    pub(crate) fn open_palette(&mut self, query: String) {
-        let palette = commands::open_palette(self, query);
-        self.clear_status();
-        self.editor.overlays.open_palette(Box::new(palette));
-    }
-
     pub fn palette_view(&self) -> Option<PaletteView> {
         self.overlays().palette().map(palette::PaletteState::view)
     }
@@ -712,8 +715,10 @@ impl App {
         self.open_sheet_overlay(ActiveOverlay::Card { kind, scroll });
     }
 
-    pub(crate) fn open_help_overlay(&mut self) {
-        self.open_help_view(None, 0);
+    pub(in crate::controller) fn open_help_overlay(&mut self, tab: Option<HelpTab>, scroll: usize) {
+        let entries = self.studio_shortcuts().help_entries();
+        let scroll = self.editor.overlays.prepare_help(entries, tab, scroll);
+        self.open_card_overlay(OverlayCard::Help, scroll);
     }
 }
 

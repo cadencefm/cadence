@@ -32,8 +32,8 @@ pub use catalog::{Replacement, StudioCommand};
 
 use crate::{App, KeyCode, KeyEvent, KeyModifiers, Workspace};
 
-pub(crate) fn open_palette(app: &App, query: String) -> palette::PaletteState {
-    palette::PaletteState::new(available::Catalog::entries(app), query)
+pub(crate) fn open_palette(app: &App) -> palette::PaletteState {
+    palette::PaletteState::new(available::Catalog::entries(app))
 }
 
 /// Musical transport intents shared by the palette and the marking menus.

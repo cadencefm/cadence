@@ -4,6 +4,7 @@
 //! (`flatten: false` vs `flatten: true`) and `KeepAllLiveValues`.
 use super::common::{demo_app, empty_app, snap_view};
 use cadence_app::workflow::SoundChoice;
+use cadence_app::StudioCommand;
 use cadence_app::{Action, ChainSite};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
@@ -851,7 +852,7 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
     .unwrap();
 
     // Verify Material Rack stage chips and side-input pills surface side-input names cleanly.
-    app.open_placement(p1).unwrap();
+    app.apply(StudioCommand::OpenPlacement(p1)).unwrap();
     let view = snap_view(&app);
     let mr = view
         .decks
@@ -945,7 +946,7 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
 
     // Inspecting a lane updates the status line cleanly.
     app.set_status("Stale status");
-    app.open_lane(lane_id).unwrap();
+    app.apply(StudioCommand::InspectLane(lane_id)).unwrap();
     let lane_name = app.lane(lane_id).unwrap().name.clone();
     let rack_name = app.rack(rack_id).unwrap().name.clone();
     assert!(

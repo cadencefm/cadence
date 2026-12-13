@@ -105,22 +105,13 @@ impl OverlayOp {
                 app.open_leader_radial(crate::RadialLeader::Go);
                 Ok(Outcome::default())
             }
-            Self::SongProperties => {
-                app.open_song_properties_view(crate::SongPropRow::Tempo, false);
-                Ok(Outcome::default())
-            }
-            Self::FileHub => {
-                app.open_file_hub(crate::FileHubTab::Quick);
-                Ok(Outcome::default())
-            }
-            Self::Palette => {
-                app.open_palette_view("");
-                Ok(Outcome::default())
-            }
-            Self::Help => {
-                app.open_help_view(None, 0);
-                Ok(Outcome::default())
-            }
+            Self::SongProperties => app.apply(StudioCommand::SongProperties {
+                row: SongPropRow::Tempo,
+                edit: false,
+            }),
+            Self::FileHub => app.apply(FileHubTarget::Tab(FileHubTab::Quick)),
+            Self::Palette => app.apply(StudioCommand::OpenPalette),
+            Self::Help => app.apply(StudioCommand::HELP),
             Self::Sheet(stamp, action) => {
                 if app.overlay_stamp().as_ref() != Some(&stamp) {
                     return Ok(Outcome::default());
@@ -465,12 +456,12 @@ mod tests {
     #[test]
     fn a_scroll_belongs_to_the_sheet_that_received_it() {
         let mut app = demo();
-        app.open_help_view(None, 0);
+        app.apply(crate::StudioCommand::HELP).unwrap();
         let first = app.overlay_stamp().unwrap();
         let scroll = first.respond(SheetOp::Scroll(3));
         app.apply_pointer_op(first.respond(SheetOp::Dismiss))
             .unwrap();
-        app.open_help_view(None, 0);
+        app.apply(crate::StudioCommand::HELP).unwrap();
         let top = app.overlays().card_scroll().unwrap();
         app.apply_pointer_op(scroll).unwrap();
         app.apply_pointer_op(ViewportOp::ScrollDeck {
@@ -502,7 +493,8 @@ mod tests {
     #[test]
     fn a_filtered_palette_and_module_picker_reject_rows_past_the_end() {
         let mut app = demo();
-        app.open_palette_view("mix");
+        app.apply(crate::StudioCommand::OpenPalette).unwrap();
+        app.type_text("mix").unwrap();
         let palette = app.palette_view().unwrap();
         assert!(!palette.items.is_empty());
         reject_row(&mut app, palette.items.len());
@@ -521,7 +513,8 @@ mod tests {
     #[test]
     fn stale_file_hub_rows_cannot_select_the_render_command() {
         let mut app = demo();
-        app.open_file_hub(FileHubTab::Export);
+        app.apply(crate::FileHubTarget::Tab(FileHubTab::Export))
+            .unwrap();
         let hub = app.overlays().file_hub().unwrap();
         let before = hub.cursor;
         let count = hub.row_count();
@@ -537,8 +530,10 @@ mod tests {
     fn stale_preview_rows_and_categories_leave_the_preview_open_and_unchanged() {
         let mut app = demo();
         let rack = app.project().voice_racks().next().unwrap().id;
-        app.open_rack(RackRef::Rack(rack)).unwrap();
-        app.open_preset_browser_view().unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+            .unwrap();
+        app.apply(crate::StudioCommand::browse_presets(&app))
+            .unwrap();
         let presets = app.preset_browser_view().unwrap();
         reject_row(&mut app, presets.items.len());
         app.apply_pointer_op(
@@ -560,7 +555,8 @@ mod tests {
         })
         .unwrap();
         let filter = app.rack(rack).unwrap().chain.last().unwrap().id;
-        app.open_groove_browser_view(filter).unwrap();
+        app.apply(crate::StudioCommand::BrowseFilterGrooves(Some(filter)))
+            .unwrap();
         let grooves = app.groove_browser_view().unwrap();
         reject_row(&mut app, grooves.items.len());
         let after = app.groove_browser_view().unwrap();
@@ -581,7 +577,11 @@ mod tests {
     #[test]
     fn invalid_reset_and_confirmation_hits_do_not_change_the_active_overlay() {
         let mut app = demo();
-        app.open_song_properties_view(SongPropRow::Tempo, false);
+        app.apply(crate::StudioCommand::SongProperties {
+            row: SongPropRow::Tempo,
+            edit: false,
+        })
+        .unwrap();
         let before = app.overlays().song_props().unwrap().cursor;
         reject_row(&mut app, SongPropRow::ALL.len());
         app.apply_pointer_op(
@@ -623,7 +623,7 @@ mod tests {
     #[test]
     fn palette_and_picker_only_dispatch_the_projection_that_received_the_click() {
         let mut app = demo();
-        app.open_palette_view("");
+        app.apply(crate::StudioCommand::OpenPalette).unwrap();
         let hit = app.overlay_stamp().unwrap().respond(SheetOp::ClickRow(0));
         app.press_keys(["m", "i", "x"]).unwrap();
         let visible = app.palette_view().unwrap();
@@ -655,7 +655,8 @@ mod tests {
         }
         let mut app =
             App::new_with_host_io(Project::demo(), "/virtual/current.json".into(), io).unwrap();
-        app.open_file_hub(FileHubTab::Browse);
+        app.apply(crate::FileHubTarget::Tab(FileHubTab::Browse))
+            .unwrap();
         let hub = app.editor.overlays.file_hub_mut().unwrap();
         hub.entries = paths
             .map(|path| crate::file_hub::FileHubEntry {
@@ -695,8 +696,10 @@ mod tests {
     fn preview_load_belongs_to_the_displayed_selection_and_activation_to_the_ordered_list() {
         let mut app = demo();
         let rack = app.project().voice_racks().next().unwrap().id;
-        app.open_rack(RackRef::Rack(rack)).unwrap();
-        app.open_preset_browser_view().unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+            .unwrap();
+        app.apply(crate::StudioCommand::browse_presets(&app))
+            .unwrap();
         let revision = app.revision();
         let first = app.overlay_stamp().unwrap();
         let other = usize::from(app.preset_browser_view().unwrap().cursor == 0);
@@ -735,7 +738,8 @@ mod tests {
             ])
             .unwrap(),
         );
-        app.open_groove_browser_view(device).unwrap();
+        app.apply(crate::StudioCommand::BrowseFilterGrooves(Some(device)))
+            .unwrap();
         let revision = app.revision();
         let selected = app.overlay_stamp().unwrap();
         app.editor

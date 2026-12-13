@@ -23,6 +23,7 @@ use cadence_app::view::{
     DeckView, DevicesTab, EffectVisualView, FrameView, GraphTarget, ModuleVisualView, OverlayView,
     PatternContentView, RackLensVisualView, RackTab, UiModeKind,
 };
+use cadence_app::StudioCommand;
 use cadence_app::{Action, App, GraphMode};
 use cadence_core::assets::load_project_samples;
 use cadence_core::config::ThemeId;
@@ -91,7 +92,7 @@ fn open_rack_by_name(app: &mut App, name: &str) {
         .find(|r| r.name == name)
         .unwrap_or_else(|| panic!("rack '{name}' missing"))
         .id;
-    app.open_rack(RackRef::Rack(id))
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(id)))
         .unwrap_or_else(|e| panic!("failed to open rack '{name}': {e:#}"));
 }
 
@@ -403,7 +404,7 @@ fn main() {
         app.apply(Action::SetMonitor { visible: true }).unwrap();
         let step = 400; // Lead downbeat in Drop 1
         app.set_arrange_cursor(None, step as u32);
-        app.open_deck(DeckKind::Pattern).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternNote {
             step: 16,
             voice: 0,
@@ -460,8 +461,9 @@ fn main() {
         app.observe_transport(step, step + 1, true, false);
         let snap =
             snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.35, &iron_scopes);
-        app.open_deck(DeckKind::Graph).unwrap();
-        app.set_graph_mode(GraphMode::Signal);
+        app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+        app.apply(StudioCommand::SetGraphMode(GraphMode::Signal))
+            .unwrap();
         app.set_zoomed(true);
 
         // Select the `Rhythm` Group bus in MIXER / FX so TR-808, TR-909, nested
@@ -620,7 +622,7 @@ fn main() {
             0.35,
             &afterglow_scopes,
         );
-        app.open_deck(DeckKind::Mixer).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
         app.set_zoomed(true);
         let drums = app
             .project()
@@ -674,7 +676,8 @@ fn main() {
             zone: "CH".into(),
         })
         .unwrap();
-        app.set_rack_tab(RackTab::Zones);
+        app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+            .unwrap();
         app.set_zoomed(true);
         // Focus the ZONE Choke Group / Zone Gain inspector row cleanly.
         let zone_row = app
@@ -728,7 +731,8 @@ fn main() {
             &afterglow_scopes,
         );
         open_rack_by_name(&mut app, "Anthem Lead");
-        app.set_rack_tab(RackTab::Panel);
+        app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+            .unwrap();
         app.set_rack_panel_slot(0);
         app.set_zoomed(true);
         // Highlight the live-modulated Cutoff row in the balanced 2-column Overview layout.
@@ -791,7 +795,7 @@ fn main() {
             .find(|d| d.name == "Pad Gate")
             .expect("Pad Gate rhythmic Filter effect in Iron Circuit")
             .id;
-        app.open_effect(pad_gate_id).unwrap();
+        app.apply(StudioCommand::OpenEffect(pad_gate_id)).unwrap();
         if !app.layout().zoomed() {
             app.set_zoomed(true);
         }
@@ -836,7 +840,7 @@ fn main() {
         let snap =
             snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.30, &iron_scopes);
         // Select M6 Pad Gate — M6 has Hz->kHz, oct, ms, INV badge + live MOD sweep!
-        app.open_deck(DeckKind::Macros).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
         app.set_macro_slot(5);
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
@@ -875,7 +879,7 @@ fn main() {
             &afterglow_scopes,
         );
         open_node_by_name(&mut app, "Bell Shimmer");
-        app.open_deck(DeckKind::Pattern).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         app.set_zoomed(true);
         app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternNote {
             step: 3,
@@ -1178,7 +1182,8 @@ fn main() {
         .unwrap();
         app.observe_transport(step, step + 1, true, false);
         open_rack_by_name(&mut app, "Acid 303");
-        app.set_rack_tab(RackTab::Patchbay);
+        app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
+            .unwrap();
         app.apply_pointer_op(
             app.frame_view(&AudioSnapshot::default(), AUDIO_STATUS)
                 .focused_lens_source()
@@ -1300,7 +1305,8 @@ fn main() {
         })
         .unwrap();
         app.set_config_persist_on_change(false);
-        app.open_devices_tab(DevicesTab::Audio);
+        app.apply(StudioCommand::GoDevices(DevicesTab::Audio))
+            .unwrap();
         app.set_zoomed(true);
         app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
             row: cadence_app::AudioDeckRow::ALL
@@ -1427,7 +1433,8 @@ fn main() {
             velocity: 108,
         })
         .unwrap();
-        app.open_devices_tab(DevicesTab::Midi);
+        app.apply(StudioCommand::GoDevices(DevicesTab::Midi))
+            .unwrap();
         app.set_zoomed(true);
 
         let snap = snapshot_from_telemetry(
@@ -1462,9 +1469,10 @@ fn main() {
         let step = 404;
         app.observe_transport(step, step + 1, true, false);
         open_rack_by_name(&mut app, "Acid 303");
-        app.set_rack_tab(RackTab::Panel);
+        app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+            .unwrap();
         app.set_zoomed(true);
-        app.open_preset_browser_view().unwrap();
+        app.apply(StudioCommand::browse_presets(&app)).unwrap();
         app.apply_pointer_op(
             app.overlay_stamp()
                 .unwrap()
@@ -1492,7 +1500,7 @@ fn main() {
         app.set_arrange_cursor(None, step as u32);
         app.apply(Action::SetFollow { enabled: true }).unwrap();
         app.observe_transport(step, step + 1, false, false);
-        app.open_deck(DeckKind::Take).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
         app.apply_pointer_op(cadence_app::pointer::PerformanceOp::MarqueeSelectTakeBars {
             start_bar: 13,
             end_bar: 16,
@@ -1524,7 +1532,8 @@ fn main() {
         app.set_arrange_cursor(None, step as u32);
         app.apply(Action::SetFollow { enabled: true }).unwrap();
         app.observe_transport(step, step + 1, true, false);
-        app.open_palette_view("filter");
+        app.apply(StudioCommand::OpenPalette).unwrap();
+        app.type_text("filter").unwrap();
 
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -1558,7 +1567,7 @@ fn main() {
         app.set_arrange_cursor(None, step as u32);
         app.apply(Action::SetFollow { enabled: true }).unwrap();
         app.observe_transport(step, step + 1, true, false);
-        app.open_settings_view();
+        app.apply(StudioCommand::OpenSettings).unwrap();
 
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
@@ -1625,9 +1634,10 @@ fn main() {
 
         let step = 404;
         app.observe_transport(step, step + 1, true, false);
-        app.open_rack(RackRef::Rack(rack_id)).unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+            .unwrap();
         // Open Sample / Waveform & Slicer Deck full-screen and focus slice 2 ('Swell').
-        app.open_deck(cadence_app::layout::DeckKind::Sample)
+        app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
             .unwrap();
         app.set_zoomed(true);
         app.apply_pointer_op(
@@ -1682,8 +1692,9 @@ fn main() {
             0.35,
             &afterglow_scopes,
         );
-        app.open_deck(DeckKind::Graph).unwrap();
-        app.set_graph_mode(GraphMode::Composition);
+        app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+        app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+            .unwrap();
         app.set_zoomed(true);
 
         // Select the harmony so every chain that follows it lights up across the lanes.

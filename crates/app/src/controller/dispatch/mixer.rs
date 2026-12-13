@@ -109,7 +109,7 @@ impl App {
                     }],
                     format!("Created Bus Rack {id}"),
                 )?;
-                self.open_rack(RackRef::Rack(id))?;
+                self.apply(StudioCommand::OpenRack(RackRef::Rack(id)))?;
                 Ok(out)
             }
             RackRole::Return => {
@@ -120,7 +120,7 @@ impl App {
                     }],
                     format!("Created Return Rack {id}"),
                 )?;
-                self.open_rack(RackRef::Rack(id))?;
+                self.apply(StudioCommand::OpenRack(RackRef::Rack(id)))?;
                 Ok(out)
             }
             RackRole::Master => unreachable!(),

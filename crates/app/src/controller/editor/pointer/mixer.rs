@@ -26,12 +26,7 @@ impl MixerOp {
                 }
                 Ok(Outcome::default())
             }
-            Self::OpenRack(rack) => {
-                if app.rack_ref(rack).is_some() {
-                    app.open_rack(rack)?;
-                }
-                Ok(Outcome::default())
-            }
+            Self::OpenRack(rack) => app.apply(StudioCommand::OpenRack(rack)),
             Self::SelectMixerSlot(slot) => {
                 app.set_mixer_slot(slot);
                 app.set_status(app.mixer_slot_status());
@@ -41,7 +36,7 @@ impl MixerOp {
             Self::ToggleRackSolo(rack) => app.apply(MixTarget::Rack(rack).toggle(MixFlag::Solo)),
             Self::OpenRackEffect { rack, slot } => {
                 if let Some(device) = app.rack_chain(rack).get(slot).map(|d| d.id) {
-                    app.open_effect(device)?;
+                    app.apply(StudioCommand::OpenEffect(device))?;
                 }
                 Ok(Outcome::default())
             }

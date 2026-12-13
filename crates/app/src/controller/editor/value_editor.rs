@@ -2450,7 +2450,7 @@ mod tests {
             patch: RackPatch::default_sampler(),
         })
         .unwrap();
-        app.open_deck(DeckKind::Sample).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Sample)).unwrap();
         app.begin_sample_toolbar_value_input(SampleToolbarField::Sensitivity)
             .unwrap();
         app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
@@ -2689,7 +2689,7 @@ mod tests {
             .expect("demo placed Values(Degrees) node")
             .id;
         app.set_arrange_cursor(None, 16);
-        app.select_node(val_node_id).unwrap();
+        app.apply(StudioCommand::OpenNode(val_node_id)).unwrap();
         app.press_keys(["g", "p"]).unwrap();
         app.set_cursor(0);
         app.set_from_here(true);

@@ -2,6 +2,7 @@ use super::common::{demo_app, empty_app};
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_app::pointer::{HoveredContext, HoveredEntity};
 use cadence_app::workflow::SoundChoice;
+use cadence_app::StudioCommand;
 use cadence_app::{
     Action, App, ControlTarget, Detail, EditScope, Focus, PlacedSound, RackTab, Workspace,
 };
@@ -168,7 +169,8 @@ fn end_and_start_navigation_follow_focus_without_seeking_transport() {
         .unwrap();
     assert_eq!(a.selected_rack(), first_rack);
     let one = rack(&a, "One");
-    a.open_rack(RackRef::Rack(one)).unwrap();
+    a.apply(StudioCommand::OpenRack(RackRef::Rack(one)))
+        .unwrap();
     let last_ctrl = a.control_descriptors().len() - 1;
     a.apply_pointer_op(cadence_app::pointer::ControlOp::SelectControlRow(last_ctrl))
         .unwrap();
@@ -188,7 +190,8 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
     let before = a.project().clone();
     let revision = a.revision();
     let one = rack(&a, "One");
-    a.open_rack(RackRef::Rack(one)).unwrap();
+    a.apply(StudioCommand::OpenRack(RackRef::Rack(one)))
+        .unwrap();
     let target = a.detail();
     assert!(matches!(target, Detail::Rack(_)));
     assert_eq!(a.focus(), Focus::Inspector);
@@ -379,7 +382,7 @@ fn nested_back_restores_complete_canvas_and_control_context() {
     );
     a.press_keys([cadence_app::KeyStep::text("zzzz")]).unwrap();
     assert!(!a.deck_zoomed());
-    a.set_rack_tab(RackTab::Panel);
+    a.apply(StudioCommand::SetRackTab(RackTab::Panel)).unwrap();
     a.apply_pointer_op(
         crate::common::focused_source(&a).sound(cadence_app::pointer::SoundOp::SelectRackModule(1)),
     )

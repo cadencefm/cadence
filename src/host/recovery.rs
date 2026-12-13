@@ -155,9 +155,12 @@ mod tests {
         let original = Project::demo();
         let path = dir.path().join("saved.json");
         let mut app = app_at(original.clone(), &path);
-        app.open_rack(SoundRackRef::Rack(original.lanes[0].rack))
+        app.apply(cadence_app::StudioCommand::OpenRack(SoundRackRef::Rack(
+            original.lanes[0].rack,
+        )))
+        .unwrap();
+        app.apply(cadence_app::StudioCommand::browse_presets(&app))
             .unwrap();
-        app.open_preset_browser_view().unwrap();
         if app.project() == &original {
             app.press_key("Down").unwrap();
         }
@@ -285,8 +288,14 @@ mod tests {
         *project.rack_mut(rack_id).unwrap() = Rack::voice(rack_id, "Original", patch);
         let mut original = app_at(project, &source.join("source.json"));
         let expected = source.join("pulse.wav").canonicalize().unwrap();
-        original.open_rack(SoundRackRef::Rack(rack_id)).unwrap();
-        original.open_preset_browser_view().unwrap();
+        original
+            .apply(cadence_app::StudioCommand::OpenRack(SoundRackRef::Rack(
+                rack_id,
+            )))
+            .unwrap();
+        original
+            .apply(cadence_app::StudioCommand::browse_presets(&original))
+            .unwrap();
         if !original.durable_document().preview_active() {
             original.press_key("Down").unwrap();
         }

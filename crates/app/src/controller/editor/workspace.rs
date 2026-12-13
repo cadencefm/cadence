@@ -558,6 +558,7 @@ mod tests {
     use crate::layout::{Deck, SplitAxis, WorkspacePreset};
     use crate::pointer::{HoveredContext, HoveredEntity};
     use crate::RackTab;
+    use crate::StudioCommand;
     use cadence_core::material::{Edit, Node, NodeBody, Project, TransformOp};
     use cadence_core::runtime::AudioSnapshot;
     use std::path::PathBuf;
@@ -577,7 +578,8 @@ mod tests {
         app.apply_pointer_op(crate::pointer::WorkspaceOp::FocusTile(first_tile))
             .unwrap();
         app.toggle_deck_pin().unwrap();
-        app.set_rack_tab(RackTab::Patchbay);
+        app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
+            .unwrap();
 
         // Open a second sibling tile targeting the exact same Voice Rack.
         let second_tile = app
@@ -593,7 +595,8 @@ mod tests {
         app.apply_pointer_op(crate::pointer::WorkspaceOp::FocusTile(second_tile))
             .unwrap();
         app.toggle_deck_pin().unwrap();
-        app.set_rack_tab(RackTab::Panel);
+        app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+            .unwrap();
 
         // Both tiles project simultaneously with independent tabs and zero stashing.
         let snap = AudioSnapshot::default();

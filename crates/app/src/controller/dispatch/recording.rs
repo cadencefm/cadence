@@ -524,7 +524,7 @@ mod tests {
             "quantized armed status must report song position 018.1.1, got: {}",
             app.status()
         );
-        app.open_deck(DeckKind::Sample).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Sample)).unwrap();
         let frame = app.frame_view(&AudioSnapshot::default(), "ready");
         let punch_label = frame.decks.iter().find_map(|d| match &d.view {
             crate::view::DeckView::Sample(v) => v

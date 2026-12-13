@@ -1,4 +1,5 @@
 //! Resolve workspace-relative commands at invocation.
+use super::navigation;
 use crate::*;
 
 impl StudioCommand {
@@ -8,8 +9,13 @@ impl StudioCommand {
             DismissOverlay => return app.dismiss_active_overlay(),
             LeaveJam => return app.set_performance_mode(false),
             ToggleJam => return app.set_performance_mode(app.input().mode() != WorkspaceMode::Jam),
-            OpenPalette => app.open_palette(String::new()),
-            ToggleHelp => app.toggle_help(),
+            OpenPalette => {
+                let state = commands::open_palette(app);
+                app.clear_status();
+                app.open_sheet_overlay(crate::state::ActiveOverlay::Palette(Box::new(state)));
+            }
+            ToggleHelp if app.show_help() => app.editor.close_help(),
+            ToggleHelp => return Self::HELP.execute(app),
             Cut => return app.cut_selection(),
             Copy => return app.copy_selection(),
             Paste => return app.paste_selection(),
@@ -19,7 +25,6 @@ impl StudioCommand {
             PlayOrStopPreview => return app.playback_toggle().execute(app),
             SongProperties { row, edit } => app.open_song_properties(row, edit),
             BrowsePresets(rack) => return app.open_preset_browser_for(rack),
-            SavePreset => app.open_save_preset_flow(),
             BrowseFilterGrooves(device) => return app.browse_filter_grooves(device),
             RenameEntity(entity) => return app.begin_rename_entity(entity),
             DeleteEntity(entity) => return app.request_delete_entity(entity),
@@ -102,12 +107,19 @@ impl StudioCommand {
                     name: None,
                 })
             }
+            OpenPlacement(placement) => return Action::SelectPlacement { placement }.execute(app),
+            OpenMacro { index, binding } => {
+                app.visit_deck(layout::Deck::song(DeckKind::Macros), |app| {
+                    app.editor
+                        .focus_macro(app.playback.project(), index, binding);
+                })?;
+            }
             OpenSection(id) => app.open_section_detail(id, true),
-            OpenNode(node) => return app.apply(Action::SelectNode { node }),
-            OpenRack(rack) => return app.apply(Action::SelectRack { rack }),
-            OpenEffect(device) => return app.apply(Action::SelectEffect { device }),
-            OpenLane(lane) => return app.open_lane_in_score(lane),
-            InspectLane(lane) => return app.apply(Action::SelectLane { lane }),
+            OpenNode(node) => return Action::SelectNode { node }.execute(app),
+            OpenRack(rack) => return Action::SelectRack { rack }.execute(app),
+            OpenEffect(device) => return Action::SelectEffect { device }.execute(app),
+            OpenLane(lane) => return navigation::open_lane_in_score(app, lane),
+            InspectLane(lane) => return Action::SelectLane { lane }.execute(app),
             ReplacePlacement(id, what) => return app.open_replace(id, what),
             SaveActive if app.devices_focused() => {
                 app.save_config()?;
@@ -123,7 +135,6 @@ impl StudioCommand {
             ToggleMidiRecord => return Ok(app.toggle_midi_record()),
             ForkFilterGroove => return app.fork_active_filter_groove(),
             SaveFilterGroove => return app.begin_save_active_filter_groove(),
-            LoadFilterGrooveBank => app.open_file_hub_for_groove_bank_load(),
             RenameEffect => {
                 let id = match app.detail() {
                     Detail::Effect(id) => Some(id),
@@ -156,14 +167,39 @@ impl StudioCommand {
             Transport(command) => return command.execute(app),
             ToggleForm => {
                 if app.layout().find_kind(DeckKind::Arrange).is_none() {
-                    app.open_deck(DeckKind::Arrange)?;
+                    navigation::open_deck(app, DeckKind::Arrange)?;
                 }
                 if let Some(tile) = app.layout().active_tile_id_for_kind(DeckKind::Arrange) {
                     app.toggle_tile_form(tile);
                 }
             }
-            GoDeck(kind) => return app.open_deck(kind),
-            GoDevices(tab) => app.open_devices_tab(tab),
+            GoDeck(kind) => return navigation::open_deck(app, kind),
+            GoDevices(tab) => {
+                app.go_to_deck(layout::Deck::song(DeckKind::Midi))?;
+                app.normalize_focus();
+                return SetDevicesTab(tab).execute(app);
+            }
+            SetDevicesTab(tab) => {
+                app.hardware.select_devices_tab(tab);
+                app.set_control_cursor(0);
+                app.set_status(format!("Devices · {}", tab.label()));
+            }
+            SetRackTab(tab) => {
+                app.editor.show_rack_tab(app.playback.project(), tab);
+                app.reset_midi_pickup();
+                app.set_status(match tab {
+                    RackTab::Patchbay => "Rack · Patchbay · Drag between ports to connect",
+                    RackTab::Panel => "Rack · Panel",
+                    RackTab::Zones => "Rack · Zones",
+                });
+            }
+            SetGraphMode(mode) => {
+                app.editor.change_graph_mode(mode);
+                app.set_status(match mode {
+                    GraphMode::Signal => "Signal Graph · sound routing",
+                    GraphMode::Composition => "Composition Graph · material relationships",
+                });
+            }
             AudioPanic => return app.apply(Action::AudioPanic),
             RestartAudio => return app.apply(Action::RestartAudio),
             RescanAudio => return app.apply(Action::RescanAudio),
@@ -253,13 +289,14 @@ impl StudioCommand {
             OpenInspect => app.open_card_overlay(OverlayCard::Inspect, 0),
             NewProject => return app.request_new_project(),
             Workflow(kind) => return app.begin_workflow(kind),
-            OpenFileHub(tab) => app.open_file_hub(tab),
-            SaveTakeHub => app.open_file_hub_for_take_save(),
-            SaveMidiProfileHub => app.open_file_hub_for_midi_profile_save(),
-            LoadMidiProfileHub => app.open_file_hub_for_midi_profile_load(),
-            OpenSettings => app.open_settings_overlay(),
+            FileHub(target) => {
+                let (hub, status) = target.prepare(app);
+                app.open_sheet_overlay(crate::state::ActiveOverlay::FileHub(Box::new(hub)));
+                app.set_status(status);
+            }
+            OpenSettings => app.open_settings_row(SettingsCoreRow::Theme),
             SetTheme(theme) => return Ok(app.choose_theme(theme)),
-            OpenHelp => app.open_help_overlay(),
+            OpenHelp { tab, scroll } => app.open_help_overlay(tab, scroll),
             OpenAssets => app.open_card_overlay(OverlayCard::Assets, 0),
             Quit => return Ok(app.request_quit()),
             Undo => return app.apply(Action::Undo),

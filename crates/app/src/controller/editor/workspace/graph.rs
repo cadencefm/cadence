@@ -439,6 +439,7 @@ impl Workspace {
 mod tests {
     use super::*;
     use crate::layout::SplitAxis;
+    use crate::StudioCommand;
     use crate::{
         pointer::{GraphOp, ViewportOp, ViewportTarget, WorkspaceOp},
         view::{AudioSnapshot, DeckView},
@@ -448,7 +449,7 @@ mod tests {
     #[test]
     fn panning_an_unfocused_map_is_page_local_and_stale_gestures_are_inert() {
         let mut app = App::new_in_memory(Project::demo(), "maps.json".into()).unwrap();
-        app.open_deck(DeckKind::Graph).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
         let signal = app.layout().focus();
         app.toggle_tile_pin(signal).unwrap();
         app.split_tile(signal, SplitAxis::Vertical, Some(DeckKind::Graph))

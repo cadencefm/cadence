@@ -296,7 +296,8 @@ fn drag_slop_promotion_shift_fine_precision_and_single_undo() {
 fn magnetic_patchbay_port_snapping_and_overlay_rendering() {
     let mut app = demo_app();
     let rack_id = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
     app.apply_pointer_op(
         app.frame_view(&Default::default(), "test")
             .focused_lens_source()
@@ -609,7 +610,8 @@ fn effect_2d_eq_handle_drag_updates_freq_and_gain_atomically() {
     })
     .unwrap();
     let eq_id = app.project().racks[0].chain.last().unwrap().id;
-    app.open_effect(eq_id).unwrap();
+    app.apply(cadence_app::StudioCommand::OpenEffect(eq_id))
+        .unwrap();
     let frame = snapshot_frame(&app);
 
     let addr_freq = ParamRef::Effect {
@@ -664,7 +666,8 @@ fn effect_2d_eq_handle_drag_updates_freq_and_gain_atomically() {
 fn patchbay_node_double_click_opens_module_in_panel_tab() {
     let mut app = demo_app();
     let rack_id = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
     app.apply_pointer_op(
         app.frame_view(&Default::default(), "test")
             .focused_lens_source()
@@ -967,7 +970,7 @@ fn chrome_click_and_overlay_backdrop_dismiss_and_non_finite_rect_guard() {
     assert!(app.playing());
 
     // Open Help overlay and dismiss by clicking Backdrop.
-    app.open_help_view(None, 0);
+    app.apply(cadence_app::StudioCommand::HELP).unwrap();
     let help_frame = snapshot_frame(&app);
     assert!(help_frame.overlay.is_some());
     let help = build_display_list(&help_frame, full.w, full.h, 1.0, &Theme::cadence_dark());
@@ -1394,7 +1397,8 @@ fn middle_click_toggles_phrase_bloom_or_target_pie_middle_drag_grab_pans_and_thr
         .unwrap()
         .id;
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
-    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Pattern))
+        .unwrap();
     let pat_frame = snapshot_frame(&app);
     let pat_dl = build_display_list(&pat_frame, 1440.0, 900.0, 1.0, &theme);
     let roll = pat_dl
@@ -1435,7 +1439,8 @@ fn middle_click_toggles_phrase_bloom_or_target_pie_middle_drag_grab_pans_and_thr
     assert_eq!(app.mode_name(), "STUDIO");
 
     // 3. Middle-Drag (>= 4px) on Arrange grab-pans the canvas with `PointerCursorKind::Grabbing`!
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
     app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
         target: ViewportTarget::active(DeckKind::Arrange),
         factor: 2.0 / app.score_viewport().zoom,
@@ -1582,7 +1587,8 @@ fn key_hold_cursor_pie_flick_tap_park_alt_reset_alt_duplicate_and_conductor_orbi
     assert!(app.radial().is_none());
 
     // Hold `G`, flick >= 18px straight up (sector 0 = Arrange / first petal), and release `G` -> fires & closes!
-    app.open_deck(DeckKind::Mixer).unwrap();
+    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Mixer))
+        .unwrap();
     let mix_frame = snapshot_frame(&app);
     let mix_dl = build_display_list(&mix_frame, 1440.0, 900.0, 1.0, &theme);
     ctrl.begin_key_pie(
@@ -1612,7 +1618,8 @@ fn key_hold_cursor_pie_flick_tap_park_alt_reset_alt_duplicate_and_conductor_orbi
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Arrange));
 
     // 2. Hover-first `HoveredContext` + `Alt+Left-Click` reset on Mixer Fader.
-    app.open_deck(DeckKind::Mixer).unwrap();
+    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Mixer))
+        .unwrap();
     let ch0 = RackRef::Rack(app.project().racks[0].id);
     let gain_addr = ParamRef::Out {
         rack: ch0,
@@ -1656,7 +1663,8 @@ fn key_hold_cursor_pie_flick_tap_park_alt_reset_alt_duplicate_and_conductor_orbi
 
     // 3. Standalone `Orbit` Lens phase handle circular angular drag rotates `offset_steps` and `Alt+Click` resets to 0.
     let placement_id = app.project().lanes[0].placements[0].id;
-    app.open_placement(placement_id).unwrap();
+    app.apply(cadence_app::StudioCommand::OpenPlacement(placement_id))
+        .unwrap();
     app.apply_pointer_op(ScoreOp::OpenOrbitLens { instance_id: None })
         .unwrap();
     let of = snapshot_frame(&app);
@@ -2037,7 +2045,8 @@ fn pie_key_ray_ignores_stray_right_release_and_macro_dial_hover_q_matches_right_
 
     // 2. On `DeckKind::Macros`, hovering `MacroHit::Dial(2)` and pressing `Q` opens
     //    `RadialTarget::MacroSlot { index: 2 }` — matching `Right-Click`!
-    app.open_deck(DeckKind::Macros).unwrap();
+    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Macros))
+        .unwrap();
     let fm = snapshot_frame(&app);
     let dlm = build_display_list(&fm, 1440.0, 900.0, 1.0, &theme);
     let dial2 = dlm
@@ -2079,7 +2088,8 @@ fn piano_roll_ruler_enharmonics_orbit_leader_lines_and_radial_badges_render_clea
         .unwrap()
         .id;
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
-    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Pattern))
+        .unwrap();
     app.press_keys(["z", "s"]).unwrap(); // Only Pattern pane so Base texts come purely from Chrome + Pattern
 
     app.apply(Action::SetKey {
@@ -2128,7 +2138,8 @@ fn piano_roll_ruler_enharmonics_orbit_leader_lines_and_radial_badges_render_clea
     // 2. `LENS · SOUND RACK` renders full `"ACTIVE"` badge without `"ACTI…"` ellipsis truncation,
     //    and Rack VCO discrete `Wave` sculpt petal omits redundant `"STEP"` badge!
     let rack_id = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
     app.press_keys(["v"]).unwrap();
     let f_lens = snapshot_frame(&app);
     let dl_lens = build_display_list(&f_lens, 1440.0, 900.0, 1.0, &theme);
@@ -2905,7 +2916,8 @@ fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
     .unwrap();
 
     // 3. Clicking `+ New` in Pattern Material Tree opens the `NewMaterial` radial (never a giant form).
-    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Pattern))
+        .unwrap();
     app.set_zoomed(true);
     let f2 = snapshot_frame(&app);
     let pat_tile = f2.focused;
@@ -3106,7 +3118,8 @@ fn arrange_form_rail_sibling_pass_fork_and_mixer_routing_gutter() {
     }
 
     let mut app = App::new_in_memory(project, "form-and-routing.json".into()).unwrap();
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
     app.set_zoomed(true);
     let theme = Theme::cadence_dark();
     let mut ctrl = PointerController::new();
@@ -3267,7 +3280,8 @@ fn arrange_form_rail_sibling_pass_fork_and_mixer_routing_gutter() {
     assert!(snapshot_frame(&app).decks[0].show_form);
 
     // 5. Mixer routing gutter renders bus/send cables and clickable output pins.
-    app.open_deck(DeckKind::Mixer).unwrap();
+    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Mixer))
+        .unwrap();
     app.set_zoomed(true);
     let fm = snapshot_frame(&app);
     let dlm = build_display_list(&fm, 1440.0, 900.0, 1.0, &theme);
@@ -3545,7 +3559,8 @@ fn deck_controls_preserve_follow_exit_kit_grid_sync_mixer_slot_and_target_hovere
 
     // 2. Clicking a Rack zone bar pill exits Kit Grid back into that zone's circuit view.
     let rack_id = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
     app.apply_pointer_op(
         app.frame_view(&Default::default(), "test")
             .focused_lens_source()
@@ -3825,7 +3840,8 @@ fn mixer_bus_and_master_double_click_opens_sound_rack_chain_and_add_effect_radia
             .id;
 
         // (a) Double-clicking a Bus/Master Mixer strip opens its unified Sound Rack (`Detail::Rack`).
-        app.open_deck(DeckKind::Mixer).unwrap();
+        app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Mixer))
+            .unwrap();
         app.set_zoomed(true);
         let f_mix = snapshot_frame(&app);
         let dl_mix = build_display_list(&f_mix, 1440.0, 900.0, 1.0, &theme);
@@ -4120,7 +4136,8 @@ fn note_drag_project() -> (App, u64) {
     .unwrap();
     let id = app.selected_node().unwrap();
     app.apply(Action::SelectNode { node: id }).unwrap();
-    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Pattern))
+        .unwrap();
     (app, id)
 }
 

@@ -44,8 +44,10 @@ fn click_at(
 fn presets() -> App {
     let mut app = demo_app();
     let rack = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(rack)).unwrap();
-    app.open_preset_browser_view().unwrap();
+    app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack)))
+        .unwrap();
+    app.apply(cadence_app::StudioCommand::browse_presets(&app))
+        .unwrap();
     app
 }
 
@@ -84,7 +86,8 @@ fn changing_the_filter_or_reopening_identical_presets_interrupts_a_double_click(
         click_at(&mut ctrl, &mut app, start, &first, &dl, pos);
         let original = app.preset_browser_view().unwrap();
         if reopen {
-            app.open_preset_browser_view().unwrap();
+            app.apply(cadence_app::StudioCommand::browse_presets(&app))
+                .unwrap();
         } else {
             app.press_keys(["/", "s"]).unwrap();
         }
@@ -120,7 +123,8 @@ fn stale_palette_clicks_are_rejected_at_paint_press_and_release() {
     let mut app = demo_app();
     let mut ctrl = PointerController::new();
     let start = Instant::now();
-    app.open_palette_view("mix");
+    app.apply(cadence_app::StudioCommand::OpenPalette).unwrap();
+    app.type_text("mix").unwrap();
     let (first, dl) = scene(&app);
     let [x, y] = center(&dl, OverlayHit::Row(0));
     let button = PointerButtonKind::Left;
@@ -132,7 +136,8 @@ fn stale_palette_clicks_are_rejected_at_paint_press_and_release() {
         &first,
         dl.hits(),
     );
-    app.open_palette_view("mix");
+    app.apply(cadence_app::StudioCommand::OpenPalette).unwrap();
+    app.type_text("mix").unwrap();
     let (second, fresh) = scene(&app);
     ctrl.handle_event_at(
         start,
@@ -187,7 +192,8 @@ fn a_keyboard_launched_sheet_starts_a_new_click_sequence() {
 fn a_held_ray_cannot_fire_on_a_different_ring_or_reopened_menu() {
     for reopen in [true, false] {
         let mut app = demo_app();
-        app.open_deck(DeckKind::Mixer).unwrap();
+        app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Mixer))
+            .unwrap();
         let mut ctrl = PointerController::new();
         let (frame, dl) = scene(&app);
         ctrl.begin_key_pie(

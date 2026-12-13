@@ -1,5 +1,6 @@
 use crate::common::demo_app;
 use cadence_app::pointer::{ViewportOp, ViewportTarget};
+use cadence_app::StudioCommand;
 use cadence_app::{Action, App, ArrangeView, DeckKind, EditScope};
 use cadence_core::{
     follow::{FollowMode, PageOrigin},
@@ -123,7 +124,7 @@ fn manual_navigation_returns_to_saved_editing_page_and_tw_resumes() {
         assert_eq!(a.pattern_view_page(83).unwrap().origin, PageOrigin::Editing);
     }
     let mut a = app(4);
-    a.open_deck(DeckKind::Arrange).unwrap();
+    a.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     a.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
         target: ViewportTarget::active(DeckKind::Arrange),
         factor: 4.0 / a.score_viewport().zoom,
@@ -159,7 +160,7 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     // 1. Arrange Placements: horizontal/vertical scroll suspends Follow and pans from the live Follow viewport
     //    without mutating `arrange_ui.step` or `selected_lane`.
     let mut a = app(4);
-    a.open_deck(DeckKind::Arrange).unwrap();
+    a.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     a.set_arrange_cursor(None, 0);
     let lane0 = a.selected_lane();
     a.press_keys(["t", "w"]).unwrap();
@@ -265,7 +266,7 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
 
     // 4. Jam mode must not suspend follow or overwrite parked arrange step.
     let mut j = app(4);
-    j.open_deck(DeckKind::Arrange).unwrap();
+    j.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     j.set_arrange_cursor(None, 16);
     j.press_keys(["t", "w"]).unwrap();
     j.observe_transport(144, 145, true, false);
@@ -354,7 +355,7 @@ fn sound_deck_mixer_and_performance_toggles_keep_follow_active() {
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.apply(Action::Undo).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
-    a.open_deck(DeckKind::Mixer).unwrap();
+    a.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     a.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Rack(1),
     ))
@@ -401,7 +402,7 @@ fn source_local_navigation_and_back_do_not_restore_old_follow_mode() {
     a.apply(Action::SetFollow { enabled: true }).unwrap();
     a.apply(Action::SelectNode { node: 2 }).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
-    a.open_deck(DeckKind::Bank).unwrap();
+    a.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
     a.apply(Action::SetFollow { enabled: true }).unwrap();
     a.apply_pointer_op(ViewportOp::ScrollDeck {
         target: ViewportTarget::active(DeckKind::Bank),
@@ -462,7 +463,7 @@ fn off_mixer_and_hidden_pattern_views_do_not_record_invisible_clocks() {
             follow(&mut a);
         }
         if hidden == "mixer" {
-            a.open_deck(DeckKind::Mixer).unwrap();
+            a.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
         }
         if hidden == "deck" {
             a.apply(Action::SelectRack {
@@ -472,7 +473,7 @@ fn off_mixer_and_hidden_pattern_views_do_not_record_invisible_clocks() {
             a.set_zoomed(true);
         }
         a.observe_transport(83, 83 + 1, true, false);
-        a.open_deck(DeckKind::Pattern).unwrap();
+        a.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         follow(&mut a);
         assert_eq!(
             a.pattern_view_page(20).unwrap().origin,

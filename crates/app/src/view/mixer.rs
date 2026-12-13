@@ -437,6 +437,7 @@ impl crate::view::FrameProjection<'_> {
 mod tests {
     use crate::view::DeckView;
     use crate::App;
+    use crate::StudioCommand;
     use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
     use cadence_core::mixer::{OutParam, Rack, RackRef};
     use cadence_core::params::{ParamRef, ValueMode};
@@ -533,7 +534,8 @@ mod tests {
         });
 
         let mut app = App::new_in_memory(project, "demo.json".into()).unwrap();
-        app.open_deck(crate::layout::DeckKind::Mixer).unwrap();
+        app.apply(StudioCommand::GoDeck(crate::layout::DeckKind::Mixer))
+            .unwrap();
 
         let snap_mid = AudioSnapshot {
             playing: true,
@@ -628,7 +630,8 @@ mod tests {
         });
 
         let mut app = App::new_in_memory(project, "headroom.json".into()).unwrap();
-        app.open_deck(crate::layout::DeckKind::Mixer).unwrap();
+        app.apply(StudioCommand::GoDeck(crate::layout::DeckKind::Mixer))
+            .unwrap();
         let snap = AudioSnapshot {
             playing: true,
             absolute_step: 2,
@@ -720,7 +723,7 @@ mod tests {
         use crate::MixerSlot;
 
         let mut app = App::new_in_memory(mixer_project(), "mixers.json".into()).unwrap();
-        app.open_deck(DeckKind::Mixer).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
         let first = app.layout().focus();
         let strip = app.all_racks()[0];
         app.apply_pointer_op(MixerOp::SelectMixerRack(strip))
@@ -817,7 +820,8 @@ mod tests {
         let project = mixer_project();
         let r0_id = project.racks[0].id;
         let mut app = App::new_in_memory(project, "scroll.json".into()).unwrap();
-        app.open_deck(crate::layout::DeckKind::Mixer).unwrap();
+        app.apply(StudioCommand::GoDeck(crate::layout::DeckKind::Mixer))
+            .unwrap();
         app.set_mixer_viewport(app.layout().focus(), super::MixerCapacity::new(5, 3, true));
         app.sync_viewport_metrics();
         assert_eq!(app.mixer_ui().page_size(), 5);

@@ -97,6 +97,8 @@ Exercise public behavior with temporary files, isolated configuration, real sock
 
 ## Tools and factory content
 
+**Navigation from c64ec17e.** The [screenshot tool](../tools/render_docs_screenshots.rs#L87), script and recovery fixtures now use public commands to open subjects. Palette queries use text input. The control protocol retains its named selection actions.
+
 Use the same public project, preset and engine paths as musicians. Inspect catalog resolution, calibrated pads, recipe ownership, deterministic seeds, media metadata and tap points. Pair [factory sources](../factory-sources/), [presets](../presets/) and [renders](../factory-samples/) with their generating code. Evaluate repeated builds on identical inputs. Avoid fixed historic output targets.
 
 - [ ] [`tools/audition.rs`](../tools/audition.rs)

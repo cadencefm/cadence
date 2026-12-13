@@ -68,13 +68,13 @@ impl App {
             RadialPetal::action(
                 'f',
                 "File Hub",
-                StudioCommand::OpenFileHub(crate::FileHubTab::Quick),
+                StudioCommand::file_tab(crate::FileHubTab::Quick),
             ),
             RadialPetal::action('s', "Sample Browser", StudioCommand::BrowseSamples),
             RadialPetal::action('r', "Song Properties", StudioCommand::SONG_PROPERTIES),
             RadialPetal::action('c', "Settings", StudioCommand::OpenSettings),
             RadialPetal::action('d', "Links & Modulation", RadialCommand::OpenLinksMenu),
-            RadialPetal::action('q', "Help Guide", StudioCommand::OpenHelp),
+            RadialPetal::action('q', "Help Guide", StudioCommand::HELP),
         ];
 
         let mut petals: Vec<_> = crate::commands::direct_lenses()
@@ -189,19 +189,19 @@ impl App {
                     RadialPetal::action_with_badge(
                         'w',
                         "Panel",
-                        RadialCommand::SetRackTab(RackTab::Panel),
+                        StudioCommand::SetRackTab(RackTab::Panel),
                         (cur == RackTab::Panel).then(|| "ACTIVE".into()),
                     ),
                     RadialPetal::action_with_badge(
                         'e',
                         "Patchbay",
-                        RadialCommand::SetRackTab(RackTab::Patchbay),
+                        StudioCommand::SetRackTab(RackTab::Patchbay),
                         (cur == RackTab::Patchbay).then(|| "ACTIVE".into()),
                     ),
                     RadialPetal::action_with_badge(
                         'r',
                         "Zones",
-                        RadialCommand::SetRackTab(RackTab::Zones),
+                        StudioCommand::SetRackTab(RackTab::Zones),
                         (cur == RackTab::Zones).then(|| "ACTIVE".into()),
                     ),
                 ];
@@ -245,13 +245,13 @@ impl App {
                     RadialPetal::action_with_badge(
                         'w',
                         "Signal Graph",
-                        RadialCommand::SetGraphMode(GraphMode::Signal),
+                        StudioCommand::SetGraphMode(GraphMode::Signal),
                         (cur == GraphMode::Signal).then(|| "ACTIVE".into()),
                     ),
                     RadialPetal::action_with_badge(
                         'e',
                         "Composition Graph",
-                        RadialCommand::SetGraphMode(GraphMode::Composition),
+                        StudioCommand::SetGraphMode(GraphMode::Composition),
                         (cur == GraphMode::Composition).then(|| "ACTIVE".into()),
                     ),
                 ];
@@ -289,13 +289,13 @@ impl App {
                     RadialPetal::action_with_badge(
                         'w',
                         "Audio I/O",
-                        RadialCommand::SetDevicesTab(DevicesTab::Audio),
+                        StudioCommand::SetDevicesTab(DevicesTab::Audio),
                         (cur == DevicesTab::Audio).then(|| "ACTIVE".into()),
                     ),
                     RadialPetal::action_with_badge(
                         'e',
                         "MIDI Setup",
-                        RadialCommand::SetDevicesTab(DevicesTab::Midi),
+                        StudioCommand::SetDevicesTab(DevicesTab::Midi),
                         (cur == DevicesTab::Midi).then(|| "ACTIVE".into()),
                     ),
                 ];
@@ -438,7 +438,7 @@ mod tests {
             body,
         })
         .unwrap();
-        app.open_deck(DeckKind::Pattern).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         app
     }
 

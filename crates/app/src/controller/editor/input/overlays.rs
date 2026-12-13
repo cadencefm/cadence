@@ -4,11 +4,7 @@ use crate::commands::{self as keymap, InspectVerb};
 use crate::state::{CardMove, SettingsAction};
 
 impl App {
-    pub(crate) fn open_settings_overlay(&mut self) {
-        self.open_settings_row(SettingsCoreRow::Theme);
-    }
-
-    pub(crate) fn open_settings_row(&mut self, row: SettingsCoreRow) {
+    pub(in crate::controller) fn open_settings_row(&mut self, row: SettingsCoreRow) {
         self.editor.overlays.open_settings(row);
         self.set_status("Settings");
     }
@@ -126,7 +122,7 @@ mod tests {
     fn escape_cancels_directory_entry_before_dismissing_the_settings_sheet() {
         let mut app = App::new_in_memory(Project::demo(), "settings.json".into()).unwrap();
         app.set_status("Previous inspection");
-        app.open_settings_view();
+        app.apply(crate::StudioCommand::OpenSettings).unwrap();
         assert_eq!(app.status(), "Settings");
         app.press_keys(["a", "x", "Esc"]).unwrap();
         assert!(app.show_settings());
@@ -140,7 +136,11 @@ mod tests {
     #[test]
     fn cards_start_at_their_own_position_and_dismiss_without_stale_prompts() {
         let mut app = App::new_in_memory(Project::demo(), "cards.json".into()).unwrap();
-        app.open_help_view(None, 3);
+        app.apply(crate::StudioCommand::OpenHelp {
+            tab: None,
+            scroll: 3,
+        })
+        .unwrap();
         assert_eq!(app.overlays().card_scroll(), Some(3));
         app.open_card_overlay(OverlayCard::Inspect, 0);
         assert_eq!(app.overlays().card_scroll(), Some(0));

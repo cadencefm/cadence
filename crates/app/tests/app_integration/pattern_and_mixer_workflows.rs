@@ -4,6 +4,7 @@
 use super::common::{demo_app, empty_app};
 use cadence_app::view::{DeckView, OverlayView, PatternContentView, PatternDeckView};
 use cadence_app::workflow::SoundChoice;
+use cadence_app::StudioCommand;
 use cadence_app::{
     Action, App, ControlTarget, Detail, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, PlacedSound,
 };
@@ -1394,7 +1395,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .any(|d| d.id == fx0));
 
     // Open Detail::Effect(fx0) and cycle `ControlTarget::EffectRack` directly via modeless nudge + delete via `Shift+X`.
-    app.open_effect(fx0).unwrap();
+    app.apply(StudioCommand::OpenEffect(fx0)).unwrap();
     assert_eq!(app.detail(), Detail::Effect(fx0));
     let rack_ctrl = app
         .control_descriptors()
@@ -2186,7 +2187,7 @@ fn effect_rename_action_shortcuts_and_commands() {
         .is_err());
 
     // 2. `r` in Detail::Effect renames that effect.
-    app.open_effect(fx_id).unwrap();
+    app.apply(StudioCommand::OpenEffect(fx_id)).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("rWarm EQ"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -2213,7 +2214,7 @@ fn effect_rename_action_shortcuts_and_commands() {
     assert_eq!(app.effect(fx_id).unwrap().1.name, "Punch EQ");
 
     // 4. `r` on focused ControlTarget::Effect in Detail::Rack renames that effect.
-    app.open_rack(bus_ref).unwrap();
+    app.apply(StudioCommand::OpenRack(bus_ref)).unwrap();
     let fx_row = app
         .control_descriptors()
         .iter()
@@ -2271,7 +2272,7 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_rack_detail() {
 
     // 2. Detail::Rack (Bus): `w` toggles bypass on focused ControlTarget::Effect, `q -> c -> r` opens MoveEffect picker,
     //    and `w` toggles rack mute on non-Effect rows!
-    app.open_rack(bus_ref).unwrap();
+    app.apply(StudioCommand::OpenRack(bus_ref)).unwrap();
     assert_eq!(app.detail(), Detail::Rack(bus_ref));
     let fx_row = app
         .control_descriptors()
@@ -2420,7 +2421,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     );
 
     // 4. Open Detail::Rack: synthetic Macro-only send is visible, MIDI-learnable, and materializes via Enter!
-    app.open_rack(r0_ref).unwrap();
+    app.apply(StudioCommand::OpenRack(r0_ref)).unwrap();
     let macro_send_addr = ParamRef::Send {
         rack: r0_ref,
         target: ret_macro_id,
@@ -2576,7 +2577,7 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
     // 1. `Enter` on Detail::Rack Output opens the bus route picker directly.
     app.press_keys(["4"]).unwrap();
     app.apply(Action::SelectRack { rack: r0_ref }).unwrap();
-    app.open_rack(r0_ref).unwrap();
+    app.apply(StudioCommand::OpenRack(r0_ref)).unwrap();
     let out_row = app
         .control_descriptors()
         .iter()

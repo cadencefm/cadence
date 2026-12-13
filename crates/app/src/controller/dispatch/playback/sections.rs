@@ -1026,7 +1026,7 @@ mod tests {
 
         // Bank 1: Arrange badges 1..10 with '1'..='0', 11..12 with None; Bank/Jam HUD show 1..10.
         // Open Bank deck so Bank 1/2 sections are projected alongside Arrange, then enter Jam.
-        app.open_deck(DeckKind::Bank).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
         let frame1 = app.frame_view(&snap, "");
         let arr1 = frame1
             .decks
@@ -1181,7 +1181,7 @@ mod tests {
         app.select_bank_slot(11, 0);
         assert_eq!(app.bank_ui().lane_index(), 11);
         // Open Bank deck so Bank 1/2 sections are projected alongside Arrange, then enter Jam.
-        app.open_deck(DeckKind::Bank).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
         let frame1 = app.frame_view(&snap, "");
         let bank1 = frame1
             .decks
@@ -1323,7 +1323,7 @@ mod tests {
 
         // Slide the captured Chorus block 4 steps earlier into pickup territory (bar 8.4, step 124).
         let sec_item_id = captured.id;
-        app.open_deck(DeckKind::Arrange).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
         app.set_arrange_cursor(Some(lead_lane), 128);
         assert_eq!(app.selected_placement(), Some(sec_item_id));
         app.apply_pointer_op(crate::pointer::DragOp::MoveArrangePlacement {

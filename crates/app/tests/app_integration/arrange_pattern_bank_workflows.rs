@@ -286,7 +286,8 @@ fn literal_node_metadata_form_rename_commands_freeze_fork_and_inspect() {
     app.apply(Action::SelectNode { node: motif_id }).unwrap();
     app.press_keys(["2", "d"]).unwrap();
     assert_eq!(app.project().nodes.len(), node_count + 1);
-    app.open_palette_view("Inspect Node Dependencies");
+    app.apply(cadence_app::StudioCommand::OpenPalette).unwrap();
+    app.type_text("Inspect Node Dependencies").unwrap();
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "INSPECT");
     assert!(matches!(
@@ -698,7 +699,8 @@ fn take_deck_save_load_shortcuts_and_file_hub_new_project_and_export_copy() {
     assert!(app.project().nodes.is_empty());
 
     // File Hub Import tab `F` always emits unified `FileDialogKind::ImportAsset`.
-    app.open_file_hub(FileHubTab::Import);
+    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Import))
+        .unwrap();
     let dlg = app
         .handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
         .unwrap();
@@ -741,7 +743,8 @@ fn dirty_confirm_save_and_continue_supports_named_save_and_untitled_save_as() {
     assert!(app.dirty());
 
     // 1. Trigger dirty New from FileHub Quick tab: Cancel restores FileHub underneath.
-    app.open_file_hub(FileHubTab::Quick);
+    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Quick))
+        .unwrap();
     app.press_keys(["Enter"]).unwrap();
     match snap_view(&app).overlay {
         Some(OverlayView::Confirm {
@@ -809,7 +812,8 @@ fn dirty_confirm_save_and_continue_supports_named_save_and_untitled_save_as() {
 
     // 4. Esc out of FileHub Save clears pending confirm action so a later Save does not Quit.
     let mut app2 = hermetic_app(Project::demo(), dir.path().join("song2.json"));
-    app2.open_file_hub(FileHubTab::Quick);
+    app2.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Quick))
+        .unwrap();
     app2.press_keys(["Enter"]).unwrap(); // fresh untitled blank project (not dirty, starts immediately)
     app2.apply(Action::SetTempo { bpm: 125.0 }).unwrap();
     let _ = app2.request_quit();

@@ -652,13 +652,15 @@ mod tests {
     use crate::layout::SplitAxis;
     use crate::pointer::SoundOp;
     use crate::view::{AudioSnapshot, DeckView};
+    use crate::StudioCommand;
     use crate::{Action, App, EntityRef, ParamRef};
 
     #[test]
     fn a_missing_zone_cannot_delete_the_current_selection() {
         let mut app = App::new_in_memory(Project::demo(), "zone.json".into()).unwrap();
         let rack = app.selected_voice_rack_id().unwrap();
-        app.open_rack(RackRef::Rack(rack)).unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+            .unwrap();
         app.apply(Action::ZoneDuplicate {
             rack: Some(rack),
             name: Some("Spare".into()),
@@ -681,14 +683,16 @@ mod tests {
     fn same_rack_twins_project_controls_for_their_own_zone() {
         let mut app = App::new_in_memory(Project::demo(), "twins.json".into()).unwrap();
         let rack = app.selected_voice_rack_id().unwrap();
-        app.open_rack(RackRef::Rack(rack)).unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+            .unwrap();
         app.apply(Action::ZoneDuplicate {
             rack: Some(rack),
             name: Some("Spare".into()),
         })
         .unwrap();
         let first = app.layout().focus();
-        app.set_rack_tab(RackTab::Zones);
+        app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+            .unwrap();
         app.apply_pointer_op(
             crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackZone(0)),
         )
@@ -697,7 +701,8 @@ mod tests {
         app.split_tile(first, SplitAxis::Vertical, Some(DeckKind::Rack))
             .unwrap();
         let second = app.layout().focus();
-        app.set_rack_tab(RackTab::Zones);
+        app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+            .unwrap();
         app.apply_pointer_op(
             crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackZone(1)),
         )
@@ -727,8 +732,10 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), "rack.json".into()).unwrap();
         let rack = app.project().voice_racks().next().unwrap().id;
         let other = app.project().voice_racks().nth(1).unwrap().id;
-        app.open_rack(RackRef::Rack(rack)).unwrap();
-        app.set_rack_tab(RackTab::Patchbay);
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+            .unwrap();
+        app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
+            .unwrap();
         let cable = app.voice_patch(rack).unwrap().zones[0].cables[0].id;
         app.apply_pointer_op(
             crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackCable(cable)),

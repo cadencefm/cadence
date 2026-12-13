@@ -50,7 +50,7 @@ impl WorkspaceOp {
                 app.focus_tile(tile_id);
                 Ok(Outcome::default())
             }
-            Self::OpenDeck(kind) => app.open_deck(kind),
+            Self::OpenDeck(kind) => app.apply(StudioCommand::GoDeck(kind)),
             Self::OpenSoundRack { tile, lane, rack } => {
                 if app.has_blocking_overlay()
                     || !app
@@ -63,7 +63,7 @@ impl WorkspaceOp {
                 if !app.focus_tile(tile) {
                     return Ok(Outcome::default());
                 }
-                app.open_deck(DeckKind::Rack)
+                app.apply(StudioCommand::GoDeck(DeckKind::Rack))
             }
             Self::ApplyWorkspacePreset(preset) => {
                 app.apply_workspace_preset(preset);

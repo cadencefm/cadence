@@ -252,20 +252,6 @@ impl App {
         sizes
     }
 
-    pub(crate) fn select_devices_tab(&mut self, tab: DevicesTab) {
-        self.hardware.capture.select_devices_tab(tab);
-        self.set_control_cursor(0);
-        self.set_status(format!("Devices · {}", tab.label()));
-    }
-
-    /// Open the unified Devices deck directly on `tab`.
-    pub(crate) fn open_devices_deck(&mut self, tab: DevicesTab) {
-        match self.go_to_deck(layout::Deck::song(layout::DeckKind::Midi)) {
-            Ok(()) => self.hardware.capture.select_devices_tab(tab),
-            Err(error) => self.set_status(error.to_string()),
-        }
-    }
-
     pub(crate) fn configure_audio_output(&mut self, edit: OutputEdit) -> Result<Outcome> {
         self.hardware
             .preferences

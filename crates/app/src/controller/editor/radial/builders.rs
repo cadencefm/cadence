@@ -710,7 +710,7 @@ impl App {
         petals.push(RadialPetal::action_with_badge(
             'e',
             "Open Material",
-            RadialCommand::OpenChainStage { node_id: open_id },
+            StudioCommand::OpenNode(open_id),
             Some("EDIT".into()),
         ));
 
@@ -991,7 +991,7 @@ impl App {
         petals.push(RadialPetal::action_with_badge(
             'g',
             "Inspect",
-            RadialCommand::InspectPlacement { placement_id },
+            StudioCommand::OpenPlacement(placement_id),
             Some("DECK".into()),
         ));
 
@@ -3060,7 +3060,7 @@ impl App {
             petals.push(RadialPetal::action_with_badge(
                 'e',
                 "Open Node",
-                RadialCommand::GraphOpenNode(target),
+                StudioCommand::from(target),
                 Some("ENTER".into()),
             ));
         }
@@ -3153,7 +3153,7 @@ impl App {
                 RadialPetal::action_with_badge(
                     'g',
                     "Open Guide",
-                    StudioCommand::OpenHelp,
+                    StudioCommand::HELP,
                     Some("HELP".into()),
                 ),
             ];
@@ -3210,7 +3210,7 @@ impl App {
                 RadialPetal::action_with_badge(
                     'g',
                     "Open Guide",
-                    StudioCommand::OpenHelp,
+                    StudioCommand::HELP,
                     Some("HELP".into()),
                 ),
             ]);
@@ -3223,13 +3223,13 @@ impl App {
                 RadialPetal::action_with_badge(
                     '1',
                     "Audio I/O",
-                    RadialCommand::SetDevicesTab(DevicesTab::Audio),
+                    StudioCommand::SetDevicesTab(DevicesTab::Audio),
                     (cur == DevicesTab::Audio).then(|| "ACTIVE".into()),
                 ),
                 RadialPetal::action_with_badge(
                     '2',
                     "MIDI Setup",
-                    RadialCommand::SetDevicesTab(DevicesTab::Midi),
+                    StudioCommand::SetDevicesTab(DevicesTab::Midi),
                     (cur == DevicesTab::Midi).then(|| "ACTIVE".into()),
                 ),
                 RadialPetal::action_with_badge(
@@ -3260,7 +3260,7 @@ impl App {
                 RadialPetal::action_with_badge(
                     'g',
                     "Open Guide",
-                    StudioCommand::OpenHelp,
+                    StudioCommand::HELP,
                     Some("HELP".into()),
                 ),
             ];
@@ -3318,7 +3318,7 @@ impl App {
         petals.push(RadialPetal::action_with_badge(
             'g',
             "Open Guide",
-            StudioCommand::OpenHelp,
+            StudioCommand::HELP,
             Some("HELP".into()),
         ));
 

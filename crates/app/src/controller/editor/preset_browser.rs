@@ -386,15 +386,6 @@ impl App {
         Ok(out)
     }
 
-    /// Open File Hub focused on the active instrument preset.
-    pub(crate) fn open_save_preset_flow(&mut self) {
-        self.open_file_hub(FileHubTab::Save);
-        if let Some(hub) = self.editor.overlays.file_hub_mut() {
-            hub.focus_save_row(crate::file_hub::SaveRow::Preset);
-        }
-        self.set_status("Save Rack Preset · choose a destination");
-    }
-
     /// Accept one selection through the same authored edit as a direct preset load.
     pub(crate) fn commit_preset_browser(&mut self) -> Result<Outcome> {
         let Some(browser) = self.overlays().preset_browser() else {

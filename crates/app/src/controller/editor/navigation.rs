@@ -15,7 +15,7 @@ impl App {
             self.editor.workspace.detach_material(Some(tile), id)?;
             self.select_material_stage_in_tile(tile, id, None, true)
         } else {
-            self.select_node(id)?;
+            self.apply(StudioCommand::OpenNode(id))?;
             self.editor.workspace.detach_material(None, id)
         }
     }
@@ -49,7 +49,6 @@ impl App {
             )?;
             self.editor.workspace.push_navigation(origin);
         } else {
-            self.push_back();
             self.set_placement_context(id)?;
             self.show_workspace(Workspace::Pattern);
             self.editor
@@ -279,26 +278,6 @@ impl App {
             self.sync_kit_octave_for_node(id, scope, true);
         }
     }
-    pub(crate) fn select_node(&mut self, id: Id) -> Result<()> {
-        ensure!(self.node(id).is_some(), "Node missing");
-        let prev_node = self.selected_node();
-        self.suspend_follow();
-        self.push_back();
-        self.choose_node(Some(id));
-        self.show_workspace(Workspace::Pattern);
-        self.editor.workspace.begin_definition();
-        self.editor.workspace.clear_material_query();
-        self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Definition);
-        Ok(())
-    }
-    pub(crate) fn select_placement(&mut self, id: Id) -> Result<()> {
-        let block = self.block(id).context("Placement missing")?;
-        self.push_back();
-        self.set_placement_context(id)?;
-        self.set_score_inline(crate::layout::ScoreInlineFocus::Placement(id));
-        self.focus_score_material(block.lane, self.arrange_ui().step)
-    }
-
     pub(crate) fn open_score_material(&mut self, lane: Id, step: u32) -> Result<()> {
         let origin = self.navigation();
         self.focus_score_material(lane, step)?;
@@ -306,7 +285,11 @@ impl App {
         Ok(())
     }
 
-    fn focus_score_material(&mut self, lane: Id, step: u32) -> Result<()> {
+    pub(in crate::controller) fn focus_score_material(
+        &mut self,
+        lane: Id,
+        step: u32,
+    ) -> Result<()> {
         let Some((at, output, cursor)) =
             crate::workspace::Workspace::score_material_at(self.project(), lane, step)
         else {
@@ -316,102 +299,16 @@ impl App {
         self.focus_material_occurrence(at, output, cursor)
     }
 
-    pub(crate) fn set_placement_context(&mut self, id: Id) -> Result<()> {
+    pub(in crate::controller) fn set_placement_context(&mut self, id: Id) -> Result<Id> {
         let block = self.block(id).context("Placement missing")?;
+        self.push_back();
         let prev_node = self.selected_node();
         self.suspend_follow();
         self.focus_score_block(id, block.start_step().max(0) as u32)?;
         if block.as_play().is_some() {
             self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Placement(id));
         }
-        Ok(())
-    }
-    pub fn open_rack(&mut self, rack: RackRef) -> Result<()> {
-        let rack_obj = self.rack_ref(rack).context("Rack missing")?;
-        let name = rack_obj.name.clone();
-        let is_voice = rack_obj.role().is_voice();
-        let role_label = rack_obj.role().label();
-        let prev = match self.detail() {
-            Detail::Rack(cur) => Some(cur),
-            _ => Some(self.selected_rack()),
-        };
-        let switched = prev != Some(rack);
-        self.push_back();
-        self.set_selected_rack(rack);
-        self.show_detail(Detail::Rack(rack));
-        self.set_rack_chain_focus(rack, RackChainFocus::Overview);
-        if switched {
-            self.set_control_cursor(0);
-        }
-        self.set_status(if is_voice {
-            format!("Rack '{name}'")
-        } else {
-            format!("{role_label} Rack '{name}'")
-        });
-        Ok(())
-    }
-    pub fn open_effect(&mut self, device: Id) -> Result<()> {
-        let (owner, eff) = self.effect(device).context("Effect missing")?;
-        let name = eff.name.clone();
-        self.push_back();
-        self.set_selected_rack(owner);
-        self.show_detail(Detail::Effect(device));
-        self.set_control_cursor(0);
-        self.set_status(format!("Effect '{name}'"));
-        Ok(())
-    }
-    pub(in crate::controller) fn open_lane_in_score(&mut self, lane: Id) -> Result<Outcome> {
-        self.lane(lane).context("Lane missing")?;
-        self.push_back();
-        self.select_lane(Some(lane));
-        self.go_to_deck(self.workspace_deck(Workspace::Arrange))?;
-        self.select_at_cursor();
-        Ok(Outcome::default())
-    }
-
-    pub fn open_lane(&mut self, id: Id) -> Result<()> {
-        let (lane_name, rack_id, rack_name, first_node) = {
-            let lane = self.lane(id).context("Lane missing")?;
-            let node = lane
-                .launch
-                .first()
-                .map(|l| l.node)
-                .or_else(|| lane.placements.first().map(|p| p.node));
-            let rack_name = self
-                .rack(lane.rack)
-                .map_or_else(|| "Unassigned".to_string(), |r| r.name.clone());
-            (lane.name.clone(), lane.rack, rack_name, node)
-        };
-        let prev_node = self.selected_node();
-        self.suspend_follow();
-        self.push_back();
-        self.select_lane(Some(id));
-        self.set_selected_rack(RackRef::Rack(rack_id));
-        if let Some(node) = first_node {
-            self.choose_node(Some(node));
-            self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Definition);
-        }
-        self.editor
-            .workspace
-            .repair_score_event(self.playback.document());
-        self.set_score_inline(crate::layout::ScoreInlineFocus::Lane(id));
-        self.show_detail(Detail::Rack(RackRef::Rack(rack_id)));
-        self.set_control_cursor(0);
-        self.set_status(format!("Lane '{lane_name}' · Sound Rack '{rack_name}'"));
-        Ok(())
-    }
-    pub fn open_placement(&mut self, id: Id) -> Result<()> {
-        self.select_placement(id)
-    }
-
-    // ── Public Deck, Focus, Mode & Overlay View Helpers ──
-
-    pub fn set_rack_tab(&mut self, tab: RackTab) {
-        self.editor
-            .workspace
-            .show_rack_tab(self.playback.project(), tab);
-        self.reset_midi_pickup();
-        self.set_status(format!("Rack tab: {}", tab.label()));
+        Ok(block.lane)
     }
 
     pub fn set_rack_panel_slot(&mut self, slot: usize) {
@@ -440,65 +337,6 @@ impl App {
 
     pub fn graph_position(&self) -> (usize, usize) {
         self.lenses().graph().current().position()
-    }
-
-    pub fn set_graph_mode(&mut self, mode: GraphMode) {
-        self.editor.workspace.change_graph_mode(mode);
-        self.set_status(match mode {
-            GraphMode::Signal => "Signal Graph · sound routing",
-            GraphMode::Composition => "Composition Graph · material relationships",
-        });
-    }
-
-    pub fn open_devices_tab(&mut self, tab: DevicesTab) {
-        self.open_devices_deck(tab);
-        self.normalize_focus();
-    }
-
-    pub fn open_settings_view(&mut self) {
-        self.open_settings_overlay();
-    }
-
-    pub fn open_help_view(&mut self, tab: Option<HelpTab>, scroll: usize) {
-        let entries = self.studio_shortcuts().help_entries();
-        let scroll = self.editor.overlays.prepare_help(entries, tab, scroll);
-        self.open_card_overlay(OverlayCard::Help, scroll);
-    }
-
-    pub fn open_song_properties_view(&mut self, row: SongPropRow, edit_title: bool) {
-        self.open_song_properties(row, edit_title);
-    }
-
-    pub fn open_preset_browser_view(&mut self) -> Result<Outcome> {
-        self.apply(StudioCommand::BrowsePresets(self.active_voice_rack_id()))
-    }
-
-    pub fn open_groove_browser_view(&mut self, device: Id) -> Result<Outcome> {
-        self.apply(StudioCommand::BrowseFilterGrooves(Some(device)))
-    }
-
-    pub fn open_palette_view(&mut self, query: impl Into<String>) {
-        self.open_palette(query.into());
-    }
-
-    pub fn open_sample_edit_picker_view(&mut self) -> Result<Outcome> {
-        let (rack, zone, module) = self
-            .focused_sample_target()
-            .or_else(|| {
-                self.active_voice_rack_id()
-                    .and_then(|id| self.sampler_target_for_rack(id))
-            })
-            .context("Select a Voice Rack with a Sampler module first")?;
-        self.open_sample_edit_picker(rack, zone, module)
-    }
-
-    pub fn set_compose_halo_active(&mut self, enabled: bool) -> Result<Outcome> {
-        if enabled {
-            self.toggle_phrase_bloom_halo(Some(true))
-        } else {
-            self.editor.workspace.set_bloom_active(false);
-            Ok(Outcome::default())
-        }
     }
 
     pub fn set_mixer_slot(&mut self, slot: MixerSlot) {
@@ -586,9 +424,7 @@ impl App {
         if self.selected_node() != prev_node {
             self.sync_pattern_pitch_for_switched_node(prev_node, self.scope());
         }
-        self.editor
-            .workspace
-            .repair_score_event(self.playback.document());
+        self.editor.repair_score_event(self.playback.document());
         if !self.session().follow().active() {
             self.sync_arrange_viewport();
         }
@@ -617,8 +453,9 @@ impl App {
 
     pub(crate) fn open_current(&mut self) -> Result<Outcome> {
         if self.bank_focused() {
-            self.select_node(self.selected_node().context("Create a node first")?)?;
-            return Ok(Outcome::default());
+            return self.apply(StudioCommand::OpenNode(
+                self.selected_node().context("Create a node first")?,
+            ));
         }
         if self.deck_focused() {
             let Some(control) = self
@@ -633,31 +470,29 @@ impl App {
                 | ControlTarget::SongHarmony(id)
                 | ControlTarget::Chain { node: id, .. }
                 | ControlTarget::ModulationLink { node: id, .. }
-                | ControlTarget::ControlStage { curve: id, .. } => self.select_node(id)?,
+                | ControlTarget::ControlStage { curve: id, .. } => {
+                    return self.apply(StudioCommand::OpenNode(id))
+                }
                 ControlTarget::Macro(index) => {
-                    self.push_back();
-                    self.editor.workspace.focus_macro(
-                        self.playback.project(),
-                        usize::from(index),
-                        None,
-                    );
-                    self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros))?;
+                    return self.apply(StudioCommand::OpenMacro {
+                        index,
+                        binding: None,
+                    });
                 }
                 ControlTarget::MacroBinding { index, binding } => {
-                    self.push_back();
-                    self.editor.workspace.focus_macro(
-                        self.playback.project(),
-                        usize::from(index),
-                        Some(binding),
-                    );
-                    self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros))?;
+                    return self.apply(StudioCommand::OpenMacro {
+                        index,
+                        binding: Some(binding),
+                    });
                 }
-                ControlTarget::Rack(rack_ref) => self.open_rack(rack_ref)?,
-                ControlTarget::Effect(id) => self.open_effect(id)?,
+                ControlTarget::Rack(rack_ref) => {
+                    return self.apply(StudioCommand::OpenRack(rack_ref))
+                }
+                ControlTarget::Effect(id) => return self.apply(StudioCommand::OpenEffect(id)),
                 ControlTarget::EffectRack(id) => {
                     return self.open_move_effect_rack_picker(id);
                 }
-                ControlTarget::Lane(id) => self.open_lane(id)?,
+                ControlTarget::Lane(id) => return self.apply(StudioCommand::InspectLane(id)),
                 ControlTarget::Placement(id) => {
                     return self.apply(Action::OpenLocalScope {
                         placement: Some(id),
@@ -747,7 +582,7 @@ impl App {
             }
             Some(layout::DeckKind::Arrange) => {
                 if let Some(id) = self.selected_placement() {
-                    self.select_placement(id)?;
+                    self.apply(StudioCommand::OpenPlacement(id))?;
                     if let Some(reach) = self.block(id).and_then(|b| self.block_reach(b.home)) {
                         self.set_status(reach);
                     }
@@ -766,8 +601,7 @@ impl App {
                             if !sources.is_empty() {
                                 let idx = self.source_cursor().min(sources.len() - 1);
                                 self.set_source_cursor(idx);
-                                self.select_node(sources[idx])?;
-                                return Ok(Outcome::default());
+                                return self.apply(StudioCommand::OpenNode(sources[idx]));
                             }
                         }
                     }
@@ -787,7 +621,7 @@ impl App {
                 match self.mixer_ui().slot() {
                     MixerSlot::Insert(idx) => {
                         if let Some(dev_id) = self.mixer_focused_insert(idx) {
-                            self.open_effect(dev_id)?;
+                            self.apply(StudioCommand::OpenEffect(dev_id))?;
                         }
                         Ok(Outcome::default())
                     }

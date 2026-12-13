@@ -12,6 +12,7 @@
 //!    entries), unmatched query status handling, and Jam mode clean return.
 
 use crate::common::{self, demo_app, hermetic_app};
+use cadence_app::StudioCommand;
 
 use cadence_app::view::OverlayView;
 use cadence_app::workflow::SoundChoice;
@@ -130,7 +131,8 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
     let synth_id = app.project().voice_racks().next().unwrap().id;
     let orig_patch = app.voice_patch(synth_id).unwrap().clone();
     let orig_name = app.rack(synth_id).unwrap().name.clone();
-    app.open_rack(RackRef::Rack(synth_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(synth_id)))
+        .unwrap();
 
     // 1. Open Preset Browser via `Q → f → e` on Instrument deck -> unified `RACK` catalog with category tabs!
     app.press_keys(["q", "f", "e"]).unwrap();
@@ -285,7 +287,8 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
     app.press_keys(["Esc"]).unwrap();
 
     // 7. `Ctrl+Shift+s` opens FileHub Save tab; row 3 is Save Active Rack Preset!
-    app.open_rack(RackRef::Rack(synth_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(synth_id)))
+        .unwrap();
     app.press_keys(["Ctrl+Shift+S", "Down", "Down", "Down"])
         .unwrap();
     assert_eq!(app.mode_name(), "FILES");
@@ -469,7 +472,8 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_section_valu
     app.set_preset_catalog(cadence_formats::presets::discover_from_roots(&[
         presets_dir,
     ]));
-    app.open_rack(RackRef::Rack(kit_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(kit_id)))
+        .unwrap();
     assert!(!app.dirty());
     let rev0 = app.revision();
     let orig_project = app.project().clone();
@@ -778,7 +782,8 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
 
     // 1. Rack Filter `Cutoff` via digit entry & exact units ("1.75khz") + live parse validation!
     let rack_id = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
     let cutoff_idx = app
         .control_descriptors()
         .iter()

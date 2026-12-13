@@ -4,6 +4,7 @@
 use super::common::empty_app;
 use cadence_app::view::DeckView;
 use cadence_app::workflow::SoundChoice;
+use cadence_app::StudioCommand;
 use cadence_app::{Action, ChainSite, EditScope, KeyStep, PlacedSound};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
@@ -86,7 +87,7 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
 
     // 4. Wrapping `TransformOp::Control` via the authoring form with "+ New inline control curve"
     //    creates BOTH an unnamed Control stage AND an unnamed inline 1-pointer side curve.
-    app.open_placement(pl_id).unwrap();
+    app.apply(StudioCommand::OpenPlacement(pl_id)).unwrap();
     app.press_keys([
         KeyStep::text("`Add Control Transform"),
         KeyStep::stroke("Enter"),
@@ -622,7 +623,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
     );
 
     // FrameView projects the Material Rack cleanly with the active chain stages + Score inline bar.
-    app.open_placement(pl_id).unwrap();
+    app.apply(StudioCommand::OpenPlacement(pl_id)).unwrap();
     let view = app.frame_view(&AudioSnapshot::default(), "test");
     let mr = view
         .decks

@@ -7,6 +7,7 @@ mod macros;
 mod material;
 mod menu;
 mod mixer;
+mod navigation;
 pub use mixer::{BypassTarget, MixTarget};
 pub(crate) mod playback;
 mod rack;
@@ -115,6 +116,12 @@ impl From<TimingChange> for SessionCommand {
 impl From<StudioCommand> for SessionCommand {
     fn from(command: StudioCommand) -> Self {
         Self(Request::Studio(command))
+    }
+}
+
+impl From<FileHubTarget> for SessionCommand {
+    fn from(target: FileHubTarget) -> Self {
+        StudioCommand::FileHub(target).into()
     }
 }
 
@@ -305,26 +312,11 @@ impl Action {
             Action::ReloadSamples => Ok(app.apply_reload_samples()),
             Action::ReloadPresets => Ok(app.apply_reload_presets()),
             Action::SavePreset { rack, path } => app.apply_save_preset(rack, path),
-            Action::SelectNode { node } => {
-                app.select_node(node)?;
-                Ok(Outcome::default())
-            }
-            Action::SelectLane { lane } => {
-                app.open_lane(lane)?;
-                Ok(Outcome::default())
-            }
-            Action::SelectPlacement { placement } => {
-                app.select_placement(placement)?;
-                Ok(Outcome::default())
-            }
-            Action::SelectRack { rack } => {
-                app.open_rack(rack)?;
-                Ok(Outcome::default())
-            }
-            Action::SelectEffect { device } => {
-                app.open_effect(device)?;
-                Ok(Outcome::default())
-            }
+            Action::SelectNode { node } => navigation::select_node(app, node),
+            Action::SelectLane { lane } => navigation::open_lane(app, lane),
+            Action::SelectPlacement { placement } => navigation::select_placement(app, placement),
+            Action::SelectRack { rack } => navigation::open_rack(app, rack),
+            Action::SelectEffect { device } => navigation::open_effect(app, device),
             Action::Edit { edit } => app.commit_edit(edit),
             Action::Transaction { edits } => app.commit_transaction(edits),
             Action::CreateNode { name, body } => app.apply_create_node(name, body, None),

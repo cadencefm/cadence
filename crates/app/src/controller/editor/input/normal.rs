@@ -827,10 +827,7 @@ impl App {
             NormalScope::GraphComposition => self.comp_graph_edit_node(),
             NormalScope::DevicesAudio => Some(self.apply(Action::RescanAudio)),
             NormalScope::DevicesMidi => Some(Ok(self.rescan_midi_ports())),
-            _ => {
-                self.open_song_properties(song_props::SongPropRow::Title, false);
-                Some(Ok(Outcome::default()))
-            }
+            _ => Some(self.apply(StudioCommand::SONG_PROPERTIES)),
         }
     }
 
@@ -1039,7 +1036,7 @@ impl App {
             NormalScope::Take => Some(self.apply(Request::KeepSelectedTake)),
             NormalScope::GraphSignal | NormalScope::GraphComposition => {
                 let target = self.focused_graph_entity()?;
-                Some(self.open_graph_target(target))
+                Some(self.apply(StudioCommand::from(target)))
             }
             NormalScope::DevicesAudio => Some(self.activate_audio_deck_row()),
             NormalScope::DevicesMidi => Some(self.activate_midi_deck_row()),
@@ -1332,7 +1329,7 @@ mod tests {
     #[test]
     fn rename_prefers_the_hovered_lane_to_the_section_at_the_cursor() {
         let mut app = App::new_in_memory(Project::demo(), "rename.json".into()).unwrap();
-        app.open_deck(DeckKind::Arrange).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
         let lane_id = app.project().lanes[0].id;
         let sections = app.project().sections.clone();
         app.set_hovered_context(Some(crate::pointer::HoveredContext {
@@ -1375,7 +1372,7 @@ mod tests {
         assert!(app.midi().learn_target().is_none());
 
         app.set_hovered_context(None);
-        app.open_deck(DeckKind::Macros).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
         app.press_keys(["m"]).unwrap();
         assert!(app.is_macro_learning(0));
         app.press_keys(["Esc"]).unwrap();
@@ -1387,7 +1384,8 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), "midi-record.json".into()).unwrap();
         let armed = app.takes().armed;
         for expected in [true, false] {
-            app.open_palette_view("Toggle MIDI Note + CC Recording");
+            app.apply(crate::StudioCommand::OpenPalette).unwrap();
+            app.type_text("Toggle MIDI Note + CC Recording").unwrap();
             app.press_keys(["Enter"]).unwrap();
             assert_eq!(app.midi().recording(), expected);
             assert_eq!(app.takes().armed, armed);
@@ -1538,13 +1536,16 @@ mod tests {
         // 12-13. GraphSignal & GraphComposition
         app.go_to_deck(layout::Deck::song(layout::DeckKind::Graph))
             .unwrap();
-        app.set_graph_mode(GraphMode::Signal);
+        app.apply(StudioCommand::SetGraphMode(GraphMode::Signal))
+            .unwrap();
         record(&app, NormalScope::GraphSignal);
-        app.set_graph_mode(GraphMode::Composition);
+        app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+            .unwrap();
         record(&app, NormalScope::GraphComposition);
 
         // 14. Sample
-        app.open_rack(RackRef::Rack(scope_kit)).unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(scope_kit)))
+            .unwrap();
         app.go_to_deck(layout::Deck::song(layout::DeckKind::Sample))
             .unwrap();
         record(&app, NormalScope::Sample);
@@ -1555,13 +1556,15 @@ mod tests {
         record(&app, NormalScope::Macros);
 
         // 16-17. DevicesAudio & DevicesMidi
-        app.open_devices_deck(DevicesTab::Audio);
+        app.apply(StudioCommand::GoDevices(DevicesTab::Audio))
+            .unwrap();
         record(&app, NormalScope::DevicesAudio);
-        app.open_devices_deck(DevicesTab::Midi);
+        app.apply(StudioCommand::GoDevices(DevicesTab::Midi))
+            .unwrap();
         record(&app, NormalScope::DevicesMidi);
 
         // 18. DetailRackBus
-        app.open_rack(RackRef::Master).unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Master)).unwrap();
         record(&app, NormalScope::DetailRackBus);
 
         // 22-23. DetailEffect & DetailFilterEffect
@@ -1596,12 +1599,16 @@ mod tests {
             .find(|r| r.is_voice())
             .unwrap()
             .id;
-        app.open_rack(RackRef::Rack(voice_rack_id)).unwrap();
-        app.set_rack_tab(RackTab::Panel);
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(voice_rack_id)))
+            .unwrap();
+        app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+            .unwrap();
         record(&app, NormalScope::DetailRackPanel);
-        app.set_rack_tab(RackTab::Patchbay);
+        app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
+            .unwrap();
         record(&app, NormalScope::DetailRackPatchbay);
-        app.set_rack_tab(RackTab::Zones);
+        app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+            .unwrap();
         record(&app, NormalScope::DetailRackZones);
 
         // Orbit Lens (opened by activating a section)

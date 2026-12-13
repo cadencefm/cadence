@@ -1,6 +1,7 @@
 //! End-to-end tests for universal `/` search semantics across overlays,
 //! Help overlay formatting/scroll/search behavior, and live hints accuracy.
 use crate::common::{self, demo_app, hermetic_app_with_roots, snap_view};
+use cadence_app::StudioCommand;
 
 use cadence_app::view::{HelpEntry, OverlayView};
 use cadence_app::workflow::SoundChoice;
@@ -477,7 +478,8 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
         .find(|r| r.voice_patch().is_some_and(|p| !p.has_samplers()))
         .unwrap()
         .id;
-    app.open_rack(RackRef::Rack(synth_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(synth_id)))
+        .unwrap();
     app.set_control_cursor(5);
     app.press_keys(["?", "Down", "Down", "Down", "Esc"])
         .unwrap();
@@ -486,7 +488,8 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
         5,
         "Scrolling Help overlay must not clobber control_cursor"
     );
-    app.open_palette_view("Inspect Pattern Dependencies");
+    app.apply(StudioCommand::OpenPalette).unwrap();
+    app.type_text("Inspect Pattern Dependencies").unwrap();
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "INSPECT");
     app.press_keys(["Down", "Down", "Down", "Down", "Esc"])

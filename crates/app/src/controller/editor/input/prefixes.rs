@@ -14,7 +14,7 @@ impl App {
                 .get(self.control_cursor())
                 .map(|c| &c.target)
             {
-                self.select_node(nid)?;
+                self.apply(StudioCommand::OpenNode(nid))?;
                 self.normalize_focus();
                 return Ok(Outcome::default());
             }
@@ -22,7 +22,7 @@ impl App {
                 if let Some((_, dev)) = self.effect(dev_id) {
                     if let cadence_core::mixer::EffectKind::Filter(fp) = dev.kind {
                         if let Some(nid) = fp.env_node_id {
-                            self.select_node(nid)?;
+                            self.apply(StudioCommand::OpenNode(nid))?;
                             self.normalize_focus();
                             return Ok(Outcome::default());
                         }
@@ -57,7 +57,7 @@ impl App {
                 }
             });
         let id = source.or(self.selected_node()).context("Select material")?;
-        self.select_node(id)?;
+        self.apply(StudioCommand::OpenNode(id))?;
         self.normalize_focus();
         Ok(Outcome::default())
     }

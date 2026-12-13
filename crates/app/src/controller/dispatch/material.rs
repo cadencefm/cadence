@@ -311,7 +311,7 @@ impl App {
             }],
             format!("Created variation '{resolved_name}' over '{base_name}'"),
         )?;
-        self.select_node(id)?;
+        self.apply(StudioCommand::OpenNode(id))?;
         Ok(out)
     }
 
@@ -362,7 +362,7 @@ impl App {
             vec![edit],
             format!("Detached '{source_name}' → '{resolved_name}'"),
         )?;
-        self.select_node(id)?;
+        self.apply(StudioCommand::OpenNode(id))?;
         Ok(out)
     }
 
@@ -469,7 +469,7 @@ impl App {
             ),
         )?;
         self.show_workspace(Workspace::Arrange);
-        self.select_placement(id)?;
+        self.apply(StudioCommand::OpenPlacement(id))?;
         Ok(out)
     }
 
@@ -592,7 +592,7 @@ impl App {
         }
         let out = self.commit(edits, format!("Created lane {name}"))?;
         self.show_workspace(Workspace::Arrange);
-        self.select_placement(placement_id)?;
+        self.apply(StudioCommand::OpenPlacement(placement_id))?;
         Ok(out)
     }
 
@@ -965,7 +965,7 @@ impl App {
             .extract_rhythm(source, id, Some(resolved_name.clone()))?;
         let label = format!("Extracted rhythm '{resolved_name}' from '{source_name}'");
         let out = self.commit(vec![Edit::PutNode { node: extracted }], label)?;
-        self.select_node(id)?;
+        self.apply(StudioCommand::OpenNode(id))?;
         Ok(out)
     }
 
@@ -983,7 +983,7 @@ impl App {
             .extract_contour(source, id, Some(resolved_name.clone()))?;
         let label = format!("Extracted contour '{resolved_name}' from '{source_name}'");
         let out = self.commit(vec![Edit::PutNode { node: extracted }], label)?;
-        self.select_node(id)?;
+        self.apply(StudioCommand::OpenNode(id))?;
         Ok(out)
     }
 
@@ -1042,7 +1042,7 @@ impl App {
             }],
             "Froze finite range; generating dependencies removed".into(),
         )?;
-        self.select_node(id)?;
+        self.apply(StudioCommand::OpenNode(id))?;
         Ok(out)
     }
 
@@ -2565,8 +2565,10 @@ mod tests {
             .unwrap()
             .id;
 
-        app.open_deck(layout::DeckKind::Graph).unwrap();
-        app.set_graph_mode(GraphMode::Composition);
+        app.apply(StudioCommand::GoDeck(layout::DeckKind::Graph))
+            .unwrap();
+        app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+            .unwrap();
         app.focus_composition_target(CompositionTarget::Node(swing_id));
         assert_eq!(
             app.selected_composition_target(),

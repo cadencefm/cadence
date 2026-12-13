@@ -5,6 +5,7 @@ use crate::common::{
 };
 use cadence_app::view::{CompositionEdgeKind, DeckView, GraphTarget};
 use cadence_app::workflow::SoundChoice;
+use cadence_app::StudioCommand;
 use cadence_app::{Action, App, ArrangeView, ChainSite, DeckKind, GraphMode, PlacedSound};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
@@ -202,7 +203,9 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
 
         // 3. Arrange user cursor scrolloff + Section Conductor badges + lane voice hints across Dark, Neon, Light
         let mut cur_app = App::new_in_memory(project.clone(), demo_path.clone()).unwrap();
-        cur_app.open_deck(DeckKind::Arrange).unwrap();
+        cur_app
+            .apply(StudioCommand::GoDeck(DeckKind::Arrange))
+            .unwrap();
         cur_app.set_arrange_cursor(None, 14 * 16);
         let snap_split = AudioSnapshot {
             playing: true,
@@ -311,7 +314,9 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             graph_project.lanes.push(lane);
         }
         let mut graph_app = App::new_in_memory(graph_project, demo_path).unwrap();
-        graph_app.open_deck(DeckKind::Graph).unwrap();
+        graph_app
+            .apply(StudioCommand::GoDeck(DeckKind::Graph))
+            .unwrap();
         graph_app.set_zoomed(true);
         let (inst_col, lanes_col, lanes_count) = {
             let fv_init = graph_app.frame_view(&snap, STATUS);
@@ -451,7 +456,9 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             .unwrap();
 
         let fx_snap = build_snapshot(fx_app.project(), 8);
-        fx_app.open_deck(DeckKind::Graph).unwrap();
+        fx_app
+            .apply(StudioCommand::GoDeck(DeckKind::Graph))
+            .unwrap();
         fx_app.set_zoomed(true);
         let (ch_pos, macro_col) = {
             let probe = fx_app.frame_view(&fx_snap, STATUS);
@@ -572,7 +579,7 @@ fn gpu_renders_a_bracket_joining_lanes_that_share_a_rack() {
         })
         .unwrap();
         let snap = build_snapshot(app.project(), 4);
-        app.open_deck(DeckKind::Arrange).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
         let frame = app.frame_view(&snap, STATUS);
         let lanes: Vec<_> = frame
             .decks
@@ -772,8 +779,9 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
         .unwrap();
 
         let snap = build_snapshot(app.project(), 4);
-        app.open_deck(DeckKind::Graph).unwrap();
-        app.set_graph_mode(GraphMode::Composition);
+        app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+        app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+            .unwrap();
         app.set_zoomed(true);
 
         let view = |app: &mut App| {
@@ -910,8 +918,9 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
         // 2. Full synthetic showcase song in Composition Graph.
         let (project, demo_path) = build_showcase_project();
         let mut song = App::new_in_memory(project.clone(), demo_path).unwrap();
-        song.open_deck(DeckKind::Graph).unwrap();
-        song.set_graph_mode(GraphMode::Composition);
+        song.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+        song.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+            .unwrap();
         song.set_zoomed(true);
         let song_snap = build_snapshot(&project, 324);
         render_checked(
@@ -973,7 +982,7 @@ fn gpu_renders_a_section_placed_twice_as_two_bands_with_conductor_badges() {
         .unwrap();
 
         let snap = build_snapshot(app.project(), 9 * 16 + 2);
-        app.open_deck(DeckKind::Arrange).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
         let frame = app.frame_view(&snap, STATUS);
         let arrange = frame
             .decks
@@ -1000,7 +1009,7 @@ fn gpu_renders_a_section_placed_twice_as_two_bands_with_conductor_badges() {
         assert!(motion_ctx.contains("straight"));
         assert!(motion_ctx.contains("1 value"));
 
-        app.open_deck(DeckKind::Bank).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
         let frame = app.frame_view(&snap, STATUS);
         let bank = frame
             .decks
@@ -1343,7 +1352,7 @@ fn gpu_renders_shared_ground_form_in_arrange_and_the_composition_graph() {
         app.observe_transport(8 * 16 + 4, 8 * 16 + 5, true, false);
 
         // Arrange: bracketed kit lanes, Chorus Conductor badges, linked Verse blocks, voice hints.
-        app.open_deck(DeckKind::Arrange).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
         app.set_zoomed(true);
         app.zoom_view(-1);
         let frame = app.frame_view(&snap, STATUS);
@@ -1391,8 +1400,9 @@ fn gpu_renders_shared_ground_form_in_arrange_and_the_composition_graph() {
 
         // Composition Graph: song & chorus harmonies reach pitched lanes, 3 lanes meet at the Kit.
         app.set_zoomed(false);
-        app.open_deck(DeckKind::Graph).unwrap();
-        app.set_graph_mode(GraphMode::Composition);
+        app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+        app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+            .unwrap();
         app.set_zoomed(true);
         let frame = app.frame_view(&snap, STATUS);
         let graph = frame
@@ -1726,7 +1736,7 @@ fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
 
         // Open Bridge7 pattern focused on the 2nd sub-step triplet pill (offset 1/3).
         app.apply(Action::SelectNode { node: 2 }).unwrap();
-        app.open_deck(DeckKind::Pattern).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         app.set_note_voice(1);
         let fv_pat = app.frame_view(&snap_bridge, STATUS);
         assert_eq!(fv_pat.chrome.mode_kind, UiModeKind::Normal);
@@ -1760,7 +1770,11 @@ fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
         assert_ne!(px_pat_neon, px_pat_light);
 
         // Also render Song Properties overlay highlighting the Time Signature row.
-        app.open_song_properties_view(SongPropRow::TimeSignature, false);
+        app.apply(StudioCommand::SongProperties {
+            row: SongPropRow::TimeSignature,
+            edit: false,
+        })
+        .unwrap();
         let fv_props = app.frame_view(&snap_bridge, STATUS);
         assert!(matches!(
             fv_props.overlay,
@@ -2052,7 +2066,7 @@ fn gpu_renders_arrange_form_rail_and_return_arcs_dark_and_light() {
         ];
 
         let mut app = App::new_in_memory(project, path).unwrap();
-        app.open_deck(DeckKind::Arrange).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
         app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectFormSection {
             section_id: s_chorus,
         })

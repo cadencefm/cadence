@@ -42,10 +42,7 @@ pub enum SoundOp {
 impl SoundOp {
     pub(super) fn dispatch(self, app: &mut App, rack: Id, zone: u16) -> Result<Outcome> {
         match self {
-            Self::SelectRackTab(tab) => {
-                app.set_rack_tab(tab);
-                Ok(Outcome::default())
-            }
+            Self::SelectRackTab(tab) => app.apply(StudioCommand::SetRackTab(tab)),
             Self::SelectRackModule(slot) | Self::BrowseRackModule(slot) => {
                 app.set_rack_panel_slot(slot);
                 if matches!(self, Self::BrowseRackModule(_)) {
@@ -294,7 +291,7 @@ impl ChainOp {
             }
             Self::OpenEffectDevice(device_id) => {
                 if app.effect(device_id).is_some() {
-                    app.open_effect(device_id)?;
+                    app.apply(StudioCommand::OpenEffect(device_id))?;
                 }
                 Ok(Outcome::default())
             }

@@ -1,3 +1,4 @@
+use cadence_app::StudioCommand;
 use cadence_app::{
     layout::{DeckKind, WorkspacePreset},
     view::DeckView,
@@ -290,7 +291,7 @@ fn score_focus_is_independent_of_pinned_material_rack() {
     );
     app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::FocusTile(tile))
         .unwrap();
-    app.open_deck(DeckKind::Mixer).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     assert_eq!(app.selected_rack(), cadence_core::mixer::RackRef::Rack(11));
 }
 #[test]
@@ -449,7 +450,7 @@ fn palette_opens_orbit_on_the_selected_repeat() {
 #[test]
 fn reopening_material_from_score_after_orbit_restores_the_clicked_step() {
     let mut app = two_visit_app();
-    app.open_deck(DeckKind::Orbit).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Orbit)).unwrap();
     assert!(app.layout().find_kind(DeckKind::Pattern).is_none());
     app.press_keys(["1"]).unwrap();
     app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectArrangePlacement {
@@ -1065,7 +1066,8 @@ fn inline_material_rename_is_scoped_while_an_explicit_action_names_the_requested
     .unwrap();
     let source = material_rack(&app).focused_stage_id;
     let original = app.node(source).unwrap().clone();
-    app.open_palette_view("Rename Node");
+    app.apply(StudioCommand::OpenPalette).unwrap();
+    app.type_text("Rename Node").unwrap();
     app.press_keys(["Enter"]).unwrap();
     assert!(app.value_input_view().unwrap().select_all);
     app.press_keys([

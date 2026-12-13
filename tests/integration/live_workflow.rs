@@ -1,5 +1,6 @@
 //! Performing over the arrangement through the real application session.
 use cadence_app::pointer::{ViewportOp, ViewportTarget};
+use cadence_app::StudioCommand;
 use cadence_app::{Action, App, KeyStep, StageChoice};
 use cadence_core::domain::Velocity;
 use cadence_core::{
@@ -815,7 +816,8 @@ fn arrange_draws_overrides_what_they_cover_and_what_waits_to_land() {
     );
 
     advance(&mut app, 16);
-    app.open_deck(cadence_app::layout::DeckKind::Bank).unwrap();
+    app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Bank))
+        .unwrap();
     let playing = frame(&app);
     assert_eq!(playing.chrome.override_count, 1);
     let arr_play = playing

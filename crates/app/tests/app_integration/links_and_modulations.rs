@@ -3,6 +3,7 @@
 use super::common::demo_app;
 use cadence_app::drafts::{DraftField, WorkflowContext, WorkflowDraft, WorkflowKind};
 use cadence_app::view::{ControlView, DeckView, OverlayView, PatternDeckView};
+use cadence_app::StudioCommand;
 use cadence_app::{Action, App, ChainSite, ControlTarget, Detail, MixerSlot, RackTab};
 use cadence_core::material::{NodeBody, NodeType, TransformOp, ValueUnit};
 use cadence_core::mixer::{EffectKind, EffectParam, OutParam, RackRef};
@@ -158,7 +159,8 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         .is_some_and(|m| m.bindings.is_empty()));
 
     // 5. Verify `G → f → d` works on Rack Patchbay cable and Rack Zones (`ZoneParam::Gain`).
-    app.set_rack_tab(RackTab::Patchbay);
+    app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
+        .unwrap();
     let first_cab = app.voice_patch(saw_id).unwrap().zones[0].cables[0].id;
     app.apply_pointer_op(
         crate::common::focused_source(&app)
@@ -169,7 +171,8 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
-    app.set_rack_tab(RackTab::Zones);
+    app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+        .unwrap();
     let zone_gain_idx = app
         .control_descriptors()
         .iter()
@@ -223,7 +226,7 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
     );
 
     // 7. Verify `&` from Detail::Effect (Delay Mix) -> binds to M4 and shows `M4` pill!
-    app.open_effect(delay_id).unwrap();
+    app.apply(StudioCommand::OpenEffect(delay_id)).unwrap();
     assert_eq!(app.detail(), Detail::Effect(delay_id));
     let mix_idx = app
         .control_descriptors()
@@ -296,7 +299,8 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
     // 1. Open Detail::Rack(Saw), focus Filter Cutoff, press `&` ->
     //    `+ Add per-note Control 'cutoff'…` -> choose `Lead · B1 Motif` -> `+ New inline Values curve`
     //    (atomic 1-transaction creation of inline curve + unnamed Control stage!).
-    app.open_rack(RackRef::Rack(saw_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(saw_id)))
+        .unwrap();
     assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(saw_id)));
     let cutoff_idx = app
         .control_descriptors()
@@ -361,7 +365,8 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
     assert_eq!(app.selected_node(), Some(curve_id));
 
     // Unified `param_is_controlled` + driver pills must mark Cutoff controlled by `Ctrl:Lead`!
-    app.open_rack(RackRef::Rack(saw_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(saw_id)))
+        .unwrap();
     let saw_controls = deck_controls(&app);
     let cutoff = saw_controls
         .iter()
@@ -394,7 +399,8 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
     assert_eq!(app.selected_node(), Some(curve_id));
 
     // Re-open Detail::Rack, focus ControlStage, `G → f → d` -> Bypass Control cutoff.
-    app.open_rack(RackRef::Rack(saw_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(saw_id)))
+        .unwrap();
     app.set_control_cursor(ctrl_row);
     app.press_keys([
         cadence_app::KeyStep::text("gfd/Bypass Control"),
@@ -627,7 +633,7 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
     .unwrap();
 
     // 1. Inspect Detail::Effect LINKS rows: must emit typed ModulationLink and MacroBinding targets.
-    app.open_effect(delay_id).unwrap();
+    app.apply(StudioCommand::OpenEffect(delay_id)).unwrap();
     assert_eq!(app.detail(), Detail::Effect(delay_id));
     let mod_idx = app
         .control_descriptors()
@@ -672,20 +678,20 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
     assert_eq!(app.macro_ui().binding(), Some(0));
 
     // `G → e → s` and `Enter` on Effect ModulationLink jump cleanly to the driving Values node!
-    app.open_effect(delay_id).unwrap();
+    app.apply(StudioCommand::OpenEffect(delay_id)).unwrap();
     app.set_control_cursor(mod_idx);
     app.press_keys(["g", "e", "s"]).unwrap();
     assert!(app.pattern_canvas_focused());
     assert_eq!(app.selected_node(), Some(val_node));
 
-    app.open_effect(delay_id).unwrap();
+    app.apply(StudioCommand::OpenEffect(delay_id)).unwrap();
     app.set_control_cursor(mod_idx);
     app.press_keys(["Enter"]).unwrap();
     assert!(app.pattern_canvas_focused());
     assert_eq!(app.selected_node(), Some(val_node));
 
     // `x` unlinks both ModulationLink and MacroBinding cleanly on Detail::Effect.
-    app.open_effect(delay_id).unwrap();
+    app.apply(StudioCommand::OpenEffect(delay_id)).unwrap();
     let mod_idx = app
         .control_descriptors()
         .iter()
@@ -846,7 +852,7 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
         .last()
         .expect("Filter on master")
         .id;
-    app.open_effect(filter_id).unwrap();
+    app.apply(StudioCommand::OpenEffect(filter_id)).unwrap();
     let env_src_idx = app
         .control_descriptors()
         .iter()
@@ -890,7 +896,7 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
     );
 
     // Direct `x` on FilterEnvSource unlinks cleanly back to Groove Bank!
-    app.open_effect(filter_id).unwrap();
+    app.apply(StudioCommand::OpenEffect(filter_id)).unwrap();
     app.set_control_cursor(env_src_idx);
     app.press_keys(["x"]).unwrap();
     assert!(matches!(
@@ -910,7 +916,8 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
     let second_pl_id = lead_lane.placements[1].id;
     let second_pl_bar = lead_lane.placements[1].start_step / 16 + 1;
 
-    app.open_rack(RackRef::Rack(saw_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(saw_id)))
+        .unwrap();
     let cutoff_idx = app
         .control_descriptors()
         .iter()
@@ -956,8 +963,10 @@ fn rack_zones_x_unlinks_focused_link_row_without_deleting_active_zone() {
     let mut app = demo_app();
     let saw_id = app.project().voice_racks().next().unwrap().id;
     // Duplicate zone so Saw has 2 zones (making zone deletion otherwise possible via `x`).
-    app.open_rack(RackRef::Rack(saw_id)).unwrap();
-    app.set_rack_tab(RackTab::Zones);
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(saw_id)))
+        .unwrap();
+    app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+        .unwrap();
     app.press_keys(["d"]).unwrap();
     let zones_before = app.voice_patch(saw_id).unwrap().zones.len();
     assert_eq!(zones_before, 2);
@@ -979,7 +988,8 @@ fn rack_zones_x_unlinks_focused_link_row_without_deleting_active_zone() {
     assert_eq!(app.project().macro_control(3).unwrap().bindings.len(), 1);
 
     // Focus the MacroBinding LINKS row inside Zones tab and press `x`.
-    app.set_rack_tab(RackTab::Zones);
+    app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+        .unwrap();
     let link_idx = app
         .control_descriptors()
         .iter()

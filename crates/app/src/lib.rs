@@ -95,7 +95,7 @@ pub use editing::snap_note_gate;
 pub use file_hub::export::{ExportRequest, ExportSource};
 pub use file_hub::{
     ExportMode, ExportScopeKind, ExportSummary, FileDialogKind, FileDialogRequest, FileEntryKind,
-    FileHubTab,
+    FileHubTab, FileHubTarget,
 };
 pub use groove_browser::{GrooveBrowserItemView, GrooveBrowserPreview, GrooveBrowserView};
 pub use host_io::{

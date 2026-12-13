@@ -308,7 +308,7 @@ impl ShortcutIndex {
             let command = match verb {
                 NormalVerb::Studio(StudioCommand::PlayOrStopPreview) => Jam::Play,
                 NormalVerb::Studio(StudioCommand::ToggleLoop) => Jam::ToggleLoop,
-                NormalVerb::Studio(StudioCommand::OpenHelp) => Jam::Help,
+                NormalVerb::Studio(StudioCommand::HELP) => Jam::Help,
                 NormalVerb::Studio(StudioCommand::OpenPalette) => Jam::Palette,
                 _ => return None,
             };
@@ -520,7 +520,7 @@ mod tests {
             .unwrap()
             .id;
         app.apply(crate::Action::SelectNode { node }).unwrap();
-        app.open_deck(DeckKind::Pattern).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         let links = RadialCommand::OpenLinksMenu;
         let route = app.shortcut_hint(links.clone()).unwrap();
         app.press_keys(["c"]).unwrap();

@@ -6,16 +6,14 @@ use crate::live_session::MixFlag;
 impl App {
     pub(crate) fn save_as_command(&self) -> StudioCommand {
         if self.take_focused() {
-            StudioCommand::SaveTakeHub
+            StudioCommand::FileHub(crate::FileHubTarget::SaveTake)
         } else if self.devices_focused() && self.devices().tab == DevicesTab::Midi {
-            StudioCommand::SaveMidiProfileHub
+            StudioCommand::FileHub(crate::FileHubTarget::SaveMidiProfile)
         } else {
-            StudioCommand::OpenFileHub(FileHubTab::Save)
+            StudioCommand::file_tab(FileHubTab::Save)
         }
     }
-}
 
-impl App {
     /// Unified entity-addressed deletion SPOT across radial menus, command palette, and shortcuts.
     /// Entities with downstream dependencies route through confirmation overlays; leaf entities
     /// delete directly with single-step Undo.

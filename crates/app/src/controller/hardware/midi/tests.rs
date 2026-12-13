@@ -7,7 +7,8 @@ use cadence_core::runtime::MidiMessage;
 fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.json")).unwrap();
     let rack_id = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
     // Focus Cutoff or first parameter on the Sound Rack deck.
     app.set_control_cursor(0);
     let target_addr = match app.control_descriptors()[0].target {
@@ -168,7 +169,7 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
         .find(|n| matches!(n.body, NodeBody::Notes { .. }))
         .unwrap()
         .id;
-    app.select_node(note_node_id).unwrap();
+    app.apply(StudioCommand::OpenNode(note_node_id)).unwrap();
     app.set_cursor(0);
 
     // Enable MIDI record.
@@ -526,7 +527,7 @@ fn live_midi_preserves_a_quiet_attack_without_borrowing_an_unrelated_lanes_trans
     project.lanes[0].voice.transpose = Some(12);
     project.lanes[1].launch.push(Launchable::new(1));
     let mut app = App::new_in_memory(project, "/studio/lead.json".into()).unwrap();
-    app.select_node(1).unwrap();
+    app.apply(StudioCommand::OpenNode(1)).unwrap();
     assert_eq!(app.selected_lane(), Some(20));
     app.toggle_midi_record();
     app.apply(Action::CueSong {
@@ -577,8 +578,8 @@ fn midi_recording_outside_material_uses_a_playable_lane_definition() {
         NodeBody::Rhythm { steps: vec![true] },
     ));
     let mut app = App::new_in_memory(project, "/studio/controller.json".into()).unwrap();
-    app.select_node(2).unwrap();
-    app.open_deck(DeckKind::Midi).unwrap();
+    app.apply(StudioCommand::OpenNode(2)).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Midi)).unwrap();
     app.toggle_midi_record();
     assert_eq!(app.selected_node(), Some(2));
     assert!(play_recorded_note(&mut app, 64).changed, "{}", app.status());
@@ -608,7 +609,7 @@ fn recorded_chord_survives_midi_loss_reattack_and_reconnection_on_the_same_step(
         .find(|n| matches!(n.body, NodeBody::Notes { .. }))
         .unwrap()
         .id;
-    app.select_node(node).unwrap();
+    app.apply(StudioCommand::OpenNode(node)).unwrap();
     app.toggle_midi_record();
     app.apply(Action::Play { playing: true }).unwrap();
     let press = |note, velocity| MidiMessage::NoteOn {
@@ -979,7 +980,7 @@ fn midi_note_recording_supports_variation_and_surfaces_errors_on_non_note_nodes(
         },
     })
     .unwrap();
-    app.select_node(var_id).unwrap();
+    app.apply(StudioCommand::OpenNode(var_id)).unwrap();
     app.set_cursor(2);
     app.toggle_midi_record();
 
@@ -1008,7 +1009,7 @@ fn midi_note_recording_supports_variation_and_surfaces_errors_on_non_note_nodes(
         .find(|n| matches!(n.body, NodeBody::Rhythm { .. }))
         .expect("demo Rhythm node")
         .id;
-    app.select_node(rhythm_id).unwrap();
+    app.apply(StudioCommand::OpenNode(rhythm_id)).unwrap();
     app.show_workspace(Workspace::Pattern);
     let rev_before = app.revision();
     app.handle_midi(MidiMessage::NoteOn {
@@ -1078,8 +1079,10 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
     );
 
     // 3. 1-key MIDI Learn covers Patchbay Cable, Pattern Node, and SongProperties Song targets.
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
-    app.set_rack_tab(RackTab::Patchbay);
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
+    app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
+        .unwrap();
     let cable_id = app.voice_patch(rack_id).unwrap().zones[0].cables[0].id;
     app.apply_pointer_op(
         crate::pointer::focused_test_source(&app)
@@ -1110,7 +1113,7 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
         .body
         .primary_node_param()
         .unwrap();
-    app.select_node(derived_id).unwrap();
+    app.apply(StudioCommand::OpenNode(derived_id)).unwrap();
     app.show_workspace(Workspace::Pattern);
     assert_eq!(
         app.learn_target_from_focus().map(|(t, _)| t),
@@ -1349,7 +1352,7 @@ fn midi_loss_releases_the_original_notes_and_marks_the_recording_incomplete() {
         .find(|n| matches!(n.body, NodeBody::Notes { .. }))
         .unwrap()
         .id;
-    app.select_node(node).unwrap();
+    app.apply(StudioCommand::OpenNode(node)).unwrap();
     assert!(app
         .replace_midi_input(MidiPort::Connected("Keys".into()))
         .is_empty());
@@ -1461,7 +1464,8 @@ fn performance() -> App {
         ));
     }
     let mut app = App::new_in_memory(project, "held-keys.json".into()).unwrap();
-    app.open_rack(RackRef::Rack(1)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(1)))
+        .unwrap();
     app
 }
 
@@ -1514,7 +1518,8 @@ fn each_midi_channel_keeps_its_rack_until_release_or_reattack() {
     use LiveNoteEvent::{Off, On};
     let mut app = performance();
     app.handle_midi(note_on(0)).unwrap();
-    app.open_rack(RackRef::Rack(2)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(2)))
+        .unwrap();
     let attack = app.handle_midi(note_on(1)).unwrap();
     assert!(matches!(attack.live_notes.as_slice(), [On(note)] if note.rack_id == 2));
     assert_eq!(
@@ -1524,13 +1529,15 @@ fn each_midi_channel_keeps_its_rack_until_release_or_reattack() {
             midi: 60
         })]
     );
-    app.open_rack(RackRef::Rack(1)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(1)))
+        .unwrap();
     let moved = app.handle_midi(note_on(1)).unwrap();
     assert!(
         matches!(moved.live_notes.as_slice(), [Off(old), On(new)] if old.rack_id==2 && new.rack_id==1)
     );
     app.handle_midi(note_on(0)).unwrap();
-    app.open_rack(RackRef::Rack(2)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(2)))
+        .unwrap();
     let shared = app.handle_midi(note_on(0)).unwrap();
     assert!(matches!(shared.live_notes.as_slice(), [On(note)] if note.rack_id==2));
     assert_eq!(

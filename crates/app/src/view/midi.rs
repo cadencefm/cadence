@@ -1018,13 +1018,14 @@ impl crate::view::FrameProjection<'_> {
 mod tests {
     use super::*;
     use crate::App;
+    use crate::StudioCommand;
     use cadence_core::material::Project;
 
     #[test]
     fn smart_macro_tiles_format_non_project_macros_with_native_parameter_units() {
         let mut app = App::new_in_memory(Project::demo(), "midi-unit.json".into()).unwrap();
         let rack_ref = app.selected_rack();
-        app.open_rack(rack_ref).unwrap();
+        app.apply(StudioCommand::OpenRack(rack_ref)).unwrap();
         let view = app.projection(&AudioSnapshot::default()).build_midi_view();
         let cutoff_tile = view
             .macros

@@ -362,10 +362,11 @@ impl App {
         match self.playback.doc.save_plan(self.io.as_ref(), request)? {
             SavePlan::Choose(after) => {
                 if let Some(action) = after {
-                    self.open_save_for(action);
+                    let hub = crate::file_hub::FileHubState::project_save(self, action);
+                    self.open_sheet_overlay(crate::state::ActiveOverlay::FileHub(Box::new(hub)));
                     self.set_status("Choose a save path before continuing");
                 } else {
-                    self.open_file_hub(FileHubTab::Save);
+                    return self.apply(crate::FileHubTarget::Tab(FileHubTab::Save));
                 }
                 Ok(Outcome::default())
             }

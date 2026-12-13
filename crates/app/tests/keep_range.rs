@@ -1,4 +1,5 @@
 //! Replay and Keep agree at every heard lane boundary.
+use cadence_app::StudioCommand;
 use cadence_app::{layout::DeckKind, pointer::PerformanceOp, view::DeckView, Action, App};
 use cadence_core::{
     domain::BarCount,
@@ -97,7 +98,7 @@ fn two_phrases_in_one_unedited_take_bar_survive_enter_without_history() {
     let before = app.project().clone();
     let revision = app.revision();
     assert!(app.current_take().unwrap().events.is_empty());
-    app.open_deck(DeckKind::Take).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
     app.apply_pointer_op(PerformanceOp::SelectTakeBar {
         bar_index: 0,
         extend_mark: false,
@@ -184,7 +185,7 @@ fn mixed_meter_cards_write_exactly_the_marked_passage() {
     let take = app.current_take().unwrap();
     assert_eq!(take.bars(), 3);
     assert_eq!(take.review().unwrap().selection(2, 2).unwrap(), 16..28);
-    app.open_deck(DeckKind::Take).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
     let view = app
         .frame_view(&AudioSnapshot::default(), "ready")
         .decks

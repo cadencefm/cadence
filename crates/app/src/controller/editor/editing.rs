@@ -2326,7 +2326,8 @@ mod tests {
         app.apply(Action::SelectNode { node: node_id }).unwrap();
         assert_eq!(app.cursor(), 0);
 
-        app.open_deck(crate::layout::DeckKind::Pattern).unwrap();
+        app.apply(StudioCommand::GoDeck(crate::layout::DeckKind::Pattern))
+            .unwrap();
 
         // Split step 0 into 2 sub-steps via Note Radial (`Q -> S -> 2`) to add a hit at +0.50.
         app.press_keys(["q", "s", "2"]).unwrap();

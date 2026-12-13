@@ -1,6 +1,7 @@
 //! End-to-end integration tests for the Interactive Rack Zone Editor
 //! and Resampling / Bounce-to-Sampler (`Action::Zone*`, `Action::Bounce`, `execute_bounce_request`).
 use crate::common;
+use cadence_app::StudioCommand;
 use cadence_core::domain::{NoteGate, Velocity};
 
 use cadence::host::execute_bounce_request;
@@ -54,7 +55,8 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     let kit_id = app.selected_voice_rack_id().expect("created kit selected");
     assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(kit_id)));
     assert_eq!(app.rack_ui().zone_cursor, 0);
-    app.set_rack_tab(RackTab::Zones);
+    app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+        .unwrap();
     assert_eq!(app.rack_ui().tab, RackTab::Zones);
 
     // Verify RACK and ZONE control groups are exposed for sampled TR-808 zone 0 (BD).
@@ -169,7 +171,8 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     .unwrap();
 
     // Switch to Panel tab, select Zone 0 VCO pill (1), and adjust Tune (+1 st)!
-    app.set_rack_tab(RackTab::Panel);
+    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+        .unwrap();
     app.set_rack_panel_slot(1);
     let tune_addr = app
         .control_descriptors()
@@ -189,7 +192,8 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
         value: 1.0,
     })
     .unwrap();
-    app.set_rack_tab(RackTab::Zones);
+    app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+        .unwrap();
 
     {
         let kit = app.voice_patch(kit_id).unwrap();
@@ -279,7 +283,9 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     let kit_path = dir.path().join("kit_audio.json");
     let lib = common::factory_sample_library(Some(&kit_path), false);
     let mut audio_app = common::app_with_os_io(project, kit_path, lib);
-    audio_app.open_rack(RackRef::Rack(2)).unwrap();
+    audio_app
+        .apply(StudioCommand::OpenRack(RackRef::Rack(2)))
+        .unwrap();
     let (base_report, base_pcm) = render_schedule_pcm(
         &[(0, audio_app.compiled_project())],
         0,
@@ -365,7 +371,9 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     );
 
     // Focus the BD zone Sampler module (pill 1 after Rack overview pill 0) and verify CoarseTune & LoopMode exposure.
-    audio_app.set_rack_tab(RackTab::Panel);
+    audio_app
+        .apply(StudioCommand::SetRackTab(RackTab::Panel))
+        .unwrap();
     audio_app.set_rack_panel_slot(1);
     let smp_controls = audio_app.control_descriptors();
     assert!(smp_controls.iter().any(|c| matches!(
@@ -724,7 +732,7 @@ fn bounce_lane_node_and_bars_to_playable_sampler_end_to_end() {
     );
 
     // 4. Test bounce_selection() helper defaults cleanly.
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     let sel_out = app.bounce_selection().unwrap();
     assert!(sel_out.bounce.is_some());
 }
@@ -758,7 +766,8 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     })
     .unwrap();
     let samp_id = app.selected_voice_rack_id().unwrap();
-    app.open_rack(RackRef::Rack(samp_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(samp_id)))
+        .unwrap();
     assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(samp_id)));
     assert_eq!(app.rack_ui().tab, RackTab::Panel);
 
@@ -831,10 +840,12 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
         value: 0.25,
     })
     .unwrap();
-    app.open_rack(RackRef::Rack(kit_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(kit_id)))
+        .unwrap();
     assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(kit_id)));
 
-    app.set_rack_tab(RackTab::Zones);
+    app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+        .unwrap();
     assert_eq!(app.rack_ui().tab, RackTab::Zones);
 
     let path_idx = find_control_index(&app, ZoneControl::SamplePath);
@@ -925,8 +936,10 @@ fn rack_zone_repeat_nudges_coalesce_without_sample_resync() {
         .unwrap()
         .id;
     let init_gain = app.voice_patch(kit_id).unwrap().zones[0].gain_db;
-    app.open_rack(RackRef::Rack(kit_id)).unwrap();
-    app.set_rack_tab(RackTab::Zones);
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(kit_id)))
+        .unwrap();
+    app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+        .unwrap();
     let gain_row = app
         .control_descriptors()
         .iter()
@@ -1102,7 +1115,8 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
 
     // 3. Focusing the multi-zone Rack deck and pressing `t r d` opens pre-filled Bounce dialog;
     //    pressing `Enter` immediately commits targeting the active zone!
-    app.open_rack(RackRef::Rack(kit_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(kit_id)))
+        .unwrap();
     app.apply_pointer_op(
         app.frame_view(&Default::default(), "test")
             .focused_lens_source()
@@ -1154,7 +1168,8 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
         rack: RackRef::Rack(rack_id),
     })
     .unwrap();
-    app.set_rack_tab(RackTab::Zones);
+    app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+        .unwrap();
     assert_eq!(app.rack_ui().tab, RackTab::Zones);
     app.press_keys(["t", "r", "d"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
@@ -1261,7 +1276,8 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
     assert_eq!(parsed.patch, orig_patch);
 
     // 4. Assets overlay `r` triggers Action::ReloadSamples!
-    app.open_palette_view("Inspect Sample Assets");
+    app.apply(StudioCommand::OpenPalette).unwrap();
+    app.type_text("Inspect Sample Assets").unwrap();
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "ASSETS");
     let reload_outs = app.press_keys(["r"]).unwrap();

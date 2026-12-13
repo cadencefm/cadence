@@ -4,6 +4,7 @@ use crate::common::{
 };
 use cadence_app::view::{DeckView, ModuleVisualView, OverlayView, RackLensVisualView, RackTab};
 use cadence_app::workflow::SoundChoice;
+use cadence_app::StudioCommand;
 use cadence_app::{Action, App};
 use cadence_core::config::ThemeId;
 use cadence_core::dsp::EnvMode;
@@ -334,9 +335,11 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
         let mut app = crate::common::app_with_sample_library(project, save_path.clone(), lib);
 
         // 1. PinnedOverview (Dark & Light) + clean H/L Rack hints (no redundant `-/=`).
-        app.open_rack(RackRef::Rack(rack0_id)).unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack0_id)))
+            .unwrap();
         app.set_zoomed(true);
-        app.set_rack_tab(RackTab::Panel);
+        app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+            .unwrap();
         app.set_rack_panel_slot(0);
 
         let fv_pinned = app.frame_view(&snap, STATUS);
@@ -450,7 +453,8 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
         }
 
         // 3. Eurorack Patchbay with live module/cable activity + selected dashed `z-1` feedback cable (Dark & Light).
-        app.set_rack_tab(RackTab::Patchbay);
+        app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
+            .unwrap();
         app.apply_pointer_op(
             crate::common::focused_source(&app)
                 .sound(cadence_app::pointer::SoundOp::SelectRackCable(13)),
@@ -545,7 +549,9 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
             value: 74,
         });
         let anthem_id = rack_id_named(&midi_app, "Anthem Lead");
-        midi_app.open_rack(RackRef::Rack(anthem_id)).unwrap();
+        midi_app
+            .apply(StudioCommand::OpenRack(RackRef::Rack(anthem_id)))
+            .unwrap();
         midi_app.toggle_midi_learn();
         render_checked(
             gpu,
@@ -583,8 +589,10 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
         })
         .unwrap();
         let kit_id = rack_id_named(&app, "Kit909");
-        app.open_rack(RackRef::Rack(kit_id)).unwrap();
-        app.set_rack_tab(RackTab::Zones);
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(kit_id)))
+            .unwrap();
+        app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+            .unwrap();
         app.apply(Action::ZoneSelect {
             rack: Some(kit_id),
             zone: "CH".into(),
@@ -639,7 +647,8 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
         })
         .unwrap();
         let fk_id = rack_id_named(&app, "FullKeys");
-        app.set_rack_tab(RackTab::Zones);
+        app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+            .unwrap();
         app.apply(Action::ZoneRename {
             rack: Some(fk_id),
             name: "WarmPad".into(),
@@ -742,7 +751,8 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
         assert_ne!(px_full_dark, px_full_light);
 
         // 2b. Multi-zone Kit on `Panel`: Zone Bar + Kit Zone Macro Card Grid (with M/S states) -> 1-click Zone Circuit (with BYP module).
-        app.set_rack_tab(RackTab::Panel);
+        app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+            .unwrap();
         app.apply_pointer_op(
             crate::common::focused_source(&app)
                 .sound(cadence_app::pointer::SoundOp::ToggleRackKitGrid),
@@ -823,7 +833,7 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
         .unwrap();
 
         // 3. Preset Browser with all 6 category filter pills (`All..Modular`, Dark & Light).
-        app.open_preset_browser_view().unwrap();
+        app.apply(StudioCommand::browse_presets(&app)).unwrap();
         app.press_keys(["Right"]).unwrap();
         let fv_pres = app.frame_view(&kit_snap, STATUS);
         match &fv_pres.overlay {
@@ -856,7 +866,9 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
         let mut empty_app =
             App::new_in_memory(Project::empty(), tmp.path().join("empty_studio.json")).unwrap();
         let empty_snap = cadence_core::runtime::AudioSnapshot::default();
-        empty_app.open_deck(cadence_app::DeckKind::Arrange).unwrap();
+        empty_app
+            .apply(StudioCommand::GoDeck(cadence_app::DeckKind::Arrange))
+            .unwrap();
         let fv_empty = empty_app.frame_view(&empty_snap, STATUS);
         let _ = render_checked(
             gpu,
@@ -886,8 +898,12 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
                 patch: smp_rack,
             })
             .unwrap();
-        empty_app.open_rack(RackRef::Rack(smp_rack_id)).unwrap();
-        empty_app.set_rack_tab(RackTab::Panel);
+        empty_app
+            .apply(StudioCommand::OpenRack(RackRef::Rack(smp_rack_id)))
+            .unwrap();
+        empty_app
+            .apply(StudioCommand::SetRackTab(RackTab::Panel))
+            .unwrap();
         empty_app.set_rack_panel_slot(0);
         let fv_smp_split = empty_app.frame_view(&empty_snap, STATUS);
         let _ = render_checked(
@@ -1047,7 +1063,8 @@ fn gpu_renders_bus_and_master_sound_rack_chain_meter_and_controls() {
         let mut app = App::new_in_memory(project, path).expect("init bus/master rack app");
 
         // 1. Bus Sound Rack (`BusRackView`: incoming sources, 3-FX chain with bypassed card, live meter + GR, Out/Sends/Duck pods).
-        app.open_rack(RackRef::Rack(bus_id)).unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(bus_id)))
+            .unwrap();
         app.set_zoomed(true);
         let fv_bus = app.frame_view(&snap, STATUS);
         let bus_lens = fv_bus
@@ -1157,7 +1174,7 @@ fn gpu_renders_bus_and_master_sound_rack_chain_meter_and_controls() {
         assert_ne!(px_bus_out, px_bus_dark);
 
         // 2. Master Sound Rack (Dark, Studio Light, and 85%/150% UI scale sweep).
-        app.open_rack(RackRef::Master).unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Master)).unwrap();
         app.set_zoomed(true);
         let fv_master = app.frame_view(&snap, STATUS);
         let master_lens = fv_master

@@ -204,7 +204,7 @@ impl MaterialOp {
             }
             Self::OpenSourceNode { node_id } => {
                 if app.node(node_id).is_some() {
-                    app.select_node(node_id)?;
+                    app.apply(StudioCommand::OpenNode(node_id))?;
                 }
                 Ok(Outcome::default())
             }

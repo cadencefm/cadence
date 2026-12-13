@@ -156,6 +156,8 @@ Keep click, drag, viewport, wheel, pinch, marking and double-click subject resol
 
 ## Display and interaction evidence
 
+**Command setup from c64ec17e.** Codex migrated GPU and pointer fixtures to public typed navigation. [The Sample GPU workflow](../crates/gui/tests/gpu/sample_deck.rs#L343) opens Process WAV through the focused Sample radial. It used to render a duplicate picker reachable only through setup code.
+
 Verify scene and hit behavior together. Use real GPU captures in both polarities at 85%, 100% and 150%. Inspect readable actions and actual state after activation. Document whether a physical device or a synthetic event drove the workflow.
 
 - [ ] [`tests/gpu.rs`](../crates/gui/tests/gpu.rs)

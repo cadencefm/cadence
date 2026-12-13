@@ -2,6 +2,7 @@
 //! marking in the Take deck, discard confirmation, and in-memory take recording.
 use crate::common::{hermetic_app, snap_view};
 use cadence_app::view::{DeckView, OverlayView};
+use cadence_app::StudioCommand;
 use cadence_app::{Action, App, DeckKind, MemoryHostIo};
 use cadence_core::material::Project;
 use std::path::PathBuf;
@@ -104,7 +105,7 @@ fn unarmed_play_loop_mix_and_undo_redo_never_record_a_take() {
     assert_eq!(fv.chrome.take_recording, None);
 
     // Take deck reports clean unarmed empty state.
-    app.open_deck(DeckKind::Take).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
     let fv_take = snap_view(&app);
     let take_view = fv_take
         .decks
@@ -179,7 +180,7 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
     app.apply(Action::Stop).unwrap();
 
     // Open Take deck and press `X` (Discard Take): must confirm for unsaved take with events!
-    app.open_deck(DeckKind::Take).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     // Cancel with Esc preserves the take.
@@ -264,7 +265,7 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
     app.apply(Action::Advance { steps: 80 }).unwrap(); // 6 bars total
     app.apply(Action::SetTakeArmed { armed: false }).unwrap();
     app.apply(Action::Stop).unwrap();
-    app.open_deck(DeckKind::Take).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
 
     // Select bar 2 (0-based index 2 = B03) via PointerOp and extend mark across B03–B05 (indices 2..=4).
     app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectTakeBar {
@@ -436,7 +437,7 @@ fn confirm_load_take_save_and_continue_saves_current_take_without_touching_proje
     );
 
     // Request loading target take via file dialog -> Confirm must guard the unsaved take.
-    app.open_file_hub_for_take_load();
+    app.apply(cadence_app::FileHubTarget::LoadTake).unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
     app.finish_file_dialog(&request, Some(target_take_path.clone()))
         .unwrap();
@@ -503,7 +504,7 @@ fn confirm_load_take_save_and_continue_saves_current_take_without_touching_proje
     .unwrap();
     app.apply(cadence_app::Action::Advance { steps: 12 })
         .unwrap();
-    app.open_file_hub_for_take_load();
+    app.apply(cadence_app::FileHubTarget::LoadTake).unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
     app.finish_file_dialog(&request, Some(target_take_path.clone()))
         .unwrap();
@@ -620,7 +621,7 @@ fn failed_take_saves_can_be_retried_after_stop_without_overwriting_the_performan
         assert!(!app.request_quit().quit);
         assert_eq!(app.current_take().unwrap().events.len(), 2);
     }
-    app.open_deck(DeckKind::Take).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
     let recovery_required = |app: &App| {
         snap_view(app)
             .decks
@@ -830,7 +831,7 @@ fn suggested_take_destination_cannot_overwrite_a_file_created_during_selection()
     let mut app = hermetic_app(Project::demo(), root.path().join("song.json"));
     app.set_session_takes_dir(root.path().join("takes"));
     record_pass(&mut app);
-    app.open_file_hub_for_take_save();
+    app.apply(cadence_app::FileHubTarget::SaveTake).unwrap();
     let Some(OverlayView::FileHub(hub)) = snap_view(&app).overlay else {
         panic!("Choose a destination for the take");
     };
@@ -854,7 +855,7 @@ fn suggested_take_destination_cannot_overwrite_a_file_created_during_selection()
         b"other recording"
     );
     // The native Save As dialog can grant replacement authority.
-    app.open_file_hub_for_take_save();
+    app.apply(cadence_app::FileHubTarget::SaveTake).unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
     app.finish_file_dialog(&request, Some(path.clone()))
         .unwrap();

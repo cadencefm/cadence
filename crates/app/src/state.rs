@@ -480,10 +480,6 @@ impl OverlayStack {
         }
     }
 
-    pub(crate) fn open_palette(&mut self, state: Box<palette::PaletteState>) {
-        self.open_sheet(ActiveOverlay::Palette(state));
-    }
-
     /// Retain any live project preview as a parent frame. Replacing its UI
     /// without restoring its project would silently accept a temporary patch.
     pub(crate) fn clear_sheets(&mut self) {

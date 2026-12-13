@@ -874,7 +874,8 @@ mod tests {
             })
             .unwrap();
             app.apply(Action::SelectNode { node: 4 }).unwrap();
-            app.open_palette_view("Inspect Node Dependencies");
+            app.apply(cadence_app::StudioCommand::OpenPalette).unwrap();
+            app.type_text("Inspect Node Dependencies").unwrap();
             app.press_keys(["Enter"]).unwrap();
             let frame = |app: &App| app.frame_view(&Default::default(), "test").overlay.unwrap();
             let offset = |app: &App| {

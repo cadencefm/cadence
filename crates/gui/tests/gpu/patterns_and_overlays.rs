@@ -5,6 +5,7 @@ use crate::common::{
 use cadence_app::host_io::{HostIo, MemoryHostIo};
 use cadence_app::view::{DeckView, HelpTab, OverlayView, PatternContentView, UiModeKind};
 use cadence_app::workflow::SoundChoice;
+use cadence_app::StudioCommand;
 use cadence_app::{
     Action, App, ChainSite, ControlTarget, DeckKind, ExportSummary, FileHubTab, PlacedSound,
     SongPropRow,
@@ -125,7 +126,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         .unwrap();
         let chord_id = node_id_named(&app, "ChordVisual");
         app.apply(Action::SelectNode { node: chord_id }).unwrap();
-        app.open_deck(DeckKind::Pattern).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         app.set_note_voice(1);
         app.press_keys(["c"]).unwrap();
         let fv_edit = app.frame_view(&snap, STATUS);
@@ -204,7 +205,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         .unwrap();
         let sweep_id = node_id_named(&app, "SweepCurve");
         app.apply(Action::SelectNode { node: sweep_id }).unwrap();
-        app.open_deck(DeckKind::Pattern).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         app.set_zoomed(true);
         let fv_val_lit = app.frame_view(&snap, STATUS);
         assert!(fv_val_lit.decks.iter().any(|d| matches!(
@@ -247,7 +248,11 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         app.apply(cadence_app::SessionCommand::jam(false)).unwrap();
 
         // 4. Song Properties modal: browse vs Edit sub-mode Scale update (Dark & Light)
-        app.open_song_properties_view(SongPropRow::Title, false);
+        app.apply(StudioCommand::SongProperties {
+            row: SongPropRow::Title,
+            edit: false,
+        })
+        .unwrap();
         assert!(matches!(
             app.frame_view(&snap, STATUS).overlay,
             Some(OverlayView::SongProperties(_))
@@ -260,7 +265,11 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
             &dark,
             0.15,
         );
-        app.open_song_properties_view(SongPropRow::Scale, false);
+        app.apply(StudioCommand::SongProperties {
+            row: SongPropRow::Scale,
+            edit: false,
+        })
+        .unwrap();
         let next_scale = cycle_scale(&scale_before, 1).intervals.to_vec();
         app.apply(Action::SetKey {
             root_midi: app.project().root_midi,
@@ -296,7 +305,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         // First Esc exits Song Properties edit mode; second Esc closes the overlay.
         app.press_keys(["Esc", "Esc"]).unwrap();
         app.apply(Action::SelectNode { node: sparse_id }).unwrap();
-        app.open_deck(DeckKind::Pattern).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         app.set_zoomed(true);
         let fv_sparse = app.frame_view(&snap, STATUS);
         assert!(
@@ -355,7 +364,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         .unwrap();
         let var_id = node_id_named(&app, "ChordVar");
         app.apply(Action::SelectNode { node: var_id }).unwrap();
-        app.open_deck(DeckKind::Pattern).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         app.set_zoomed(true);
         let fv_var = app.frame_view(&snap, STATUS);
         assert!(
@@ -383,7 +392,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         app.set_zoomed(false);
 
         // 6. Fuzzy Action Palette: empty, fuzzy filtered (Dark & Light), CMD passthrough
-        app.open_palette_view("");
+        app.apply(StudioCommand::OpenPalette).unwrap();
         let px_pal_empty = render_checked(
             gpu,
             "ov-07-palette-empty.png",
@@ -391,7 +400,8 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
             &dark,
             0.15,
         );
-        app.open_palette_view("song key");
+        app.apply(StudioCommand::OpenPalette).unwrap();
+        app.type_text("song key").unwrap();
         let fv_pal_fuzzy = app.frame_view(&snap, STATUS);
         let px_pal_fuzzy = render_checked(
             gpu,
@@ -407,7 +417,8 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
             &light,
             0.15,
         );
-        app.open_palette_view("bpm 136");
+        app.apply(StudioCommand::OpenPalette).unwrap();
+        app.type_text("bpm 136").unwrap();
         let px_pal_cmd = render_checked(
             gpu,
             "ov-10-palette-cmd.png",
@@ -421,8 +432,10 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
 
         // 7. Rack Panel Rotary Knob Grid + ValueInput popover on Cutoff with live preview (Dark & Light)
         let rack_id = app.project().voice_racks().next().unwrap().id;
-        app.open_rack(cadence_core::mixer::RackRef::Rack(rack_id))
-            .unwrap();
+        app.apply(StudioCommand::OpenRack(cadence_core::mixer::RackRef::Rack(
+            rack_id,
+        )))
+        .unwrap();
         let cutoff_idx = app
             .control_descriptors()
             .iter()
@@ -509,7 +522,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         );
 
         // 9. Pattern Derive 16-ops overlay (with Cycle pill active in Chrome)
-        app.open_deck(DeckKind::Pattern).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         app.press_keys([
             cadence_app::KeyStep::text("dDeriveTest"),
             cadence_app::KeyStep::stroke("Enter"),
@@ -550,7 +563,9 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         take_app
             .apply(Action::SetTakeArmed { armed: true })
             .unwrap();
-        take_app.open_deck(DeckKind::Take).unwrap();
+        take_app
+            .apply(StudioCommand::GoDeck(DeckKind::Take))
+            .unwrap();
         render_checked(
             gpu,
             "ov-16-take-arm-empty.png",
@@ -569,7 +584,9 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         take_app.apply(Action::Advance { steps: 16 }).unwrap();
         take_app.apply(Action::SetTempo { bpm: 142.0 }).unwrap();
         take_app.apply(Action::Advance { steps: 64 }).unwrap();
-        take_app.open_deck(DeckKind::Take).unwrap();
+        take_app
+            .apply(StudioCommand::GoDeck(DeckKind::Take))
+            .unwrap();
         for (bar_index, extend_mark) in [(1, false), (3, true)] {
             take_app
                 .apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectTakeBar {
@@ -673,7 +690,8 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         app.set_config_persist_on_change(false);
         let snap = build_snapshot(app.project(), 24);
 
-        app.open_file_hub(FileHubTab::Quick);
+        app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Quick))
+            .unwrap();
         render_checked(
             gpu,
             "ov-19-filehub-quick.png",
@@ -682,7 +700,8 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             0.20,
         );
 
-        app.open_file_hub(FileHubTab::Browse);
+        app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Browse))
+            .unwrap();
         let fv_browse = app.frame_view(&snap, STATUS);
         render_checked(
             gpu,
@@ -712,7 +731,8 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             0.15,
         );
 
-        app.open_file_hub(FileHubTab::Import);
+        app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Import))
+            .unwrap();
         render_checked(
             gpu,
             "ov-23-filehub-import-presets.png",
@@ -721,7 +741,8 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             0.20,
         );
 
-        app.open_file_hub(FileHubTab::Export);
+        app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Export))
+            .unwrap();
         app.press_keys(["e", "Right", "Esc"]).unwrap();
         app.record_export_summary(ExportSummary {
             target: "afterglow-stems/".into(),
@@ -750,7 +771,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         })
         .unwrap();
         app.set_config_persist_on_change(false);
-        app.open_settings_view();
+        app.apply(StudioCommand::OpenSettings).unwrap();
         app.apply_pointer_op(
             app.overlay_stamp()
                 .unwrap()
@@ -821,7 +842,10 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
 
         // 5. Wrapped Sample Assets Inspect overlay on a narrow `1024×680` viewport
         gpu.resize(1024, 680);
-        take_app.open_palette_view("Inspect Sample Assets & Readiness");
+        take_app.apply(StudioCommand::OpenPalette).unwrap();
+        take_app
+            .type_text("Inspect Sample Assets & Readiness")
+            .unwrap();
         take_app.press_keys(["Enter"]).unwrap();
         let fv_inspect = take_app.frame_view(&snap, STATUS);
         assert!(matches!(
@@ -839,7 +863,11 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         // 6. Help overlay: zero-ellipsis & zero-missing-glyph across ALL tabs at 1440×860 & 1100×720
         gpu.resize(DEFAULT_W, DEFAULT_H);
         for (tab_idx, tab) in HelpTab::ALL.iter().copied().enumerate() {
-            app.open_help_view(Some(tab), 0);
+            app.apply(StudioCommand::OpenHelp {
+                tab: Some(tab),
+                scroll: 0,
+            })
+            .unwrap();
             let fv = app.frame_view(&snap, STATUS);
             assert!(
                 matches!(fv.overlay, Some(OverlayView::Help(_))),
@@ -863,7 +891,11 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         }
 
         // Scroll `All` tab to confirm variable-height scroll window changes frame
-        app.open_help_view(Some(HelpTab::All), 0);
+        app.apply(StudioCommand::OpenHelp {
+            tab: Some(HelpTab::All),
+            scroll: 0,
+        })
+        .unwrap();
         let px_all_top = render_checked(
             gpu,
             "ov-30-help-all-top.png",
@@ -871,7 +903,11 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             &dark,
             0.25,
         );
-        app.open_help_view(Some(HelpTab::All), 30);
+        app.apply(StudioCommand::OpenHelp {
+            tab: Some(HelpTab::All),
+            scroll: 30,
+        })
+        .unwrap();
         let px_all_scrolled = render_checked(
             gpu,
             "ov-31-help-all-scrolled.png",
@@ -882,7 +918,11 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         assert_ne!(px_all_top, px_all_scrolled);
 
         // `Navigate` tab (Dark & Light)
-        app.open_help_view(Some(HelpTab::Navigate), 0);
+        app.apply(StudioCommand::OpenHelp {
+            tab: Some(HelpTab::Navigate),
+            scroll: 0,
+        })
+        .unwrap();
         let fv_nav = app.frame_view(&snap, STATUS);
         let px_nav_dark = render_checked(gpu, "ov-32-help-navigate-dark.png", &fv_nav, &dark, 0.25);
         let px_nav_light =
@@ -890,7 +930,11 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         assert_ne!(px_nav_dark, px_nav_light);
 
         // `Sound & FX` tab at `1100×720` (Dark & Light via HeadlessGpu::resize)
-        app.open_help_view(Some(HelpTab::SoundFx), 0);
+        app.apply(StudioCommand::OpenHelp {
+            tab: Some(HelpTab::SoundFx),
+            scroll: 0,
+        })
+        .unwrap();
         gpu.resize(1100, 720);
         let fv_sfx = app.frame_view(&snap, STATUS);
         let px_sfx_dark = render_checked(
@@ -1025,7 +1069,8 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
 
         // 1. Material Rack (`Panel`) + Score inline Placement bar + `Compare` overlay + `Trace step`:
         //    multi-stage chain (`TripletDrive` ×2, bypassed `VelDip`, `BadCtrl` ← side curve).
-        app.open_placement(hats_placement).unwrap();
+        app.apply(StudioCommand::OpenPlacement(hats_placement))
+            .unwrap();
         let pat_tile = app
             .frame_view(&snap, STATUS)
             .decks
@@ -1144,7 +1189,7 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
         .unwrap();
 
         // 3. Lane focus opens Sound Rack + Score inline `Lane` bar.
-        app.open_lane(hats_lane).unwrap();
+        app.apply(StudioCommand::InspectLane(hats_lane)).unwrap();
         let fv_lane = app.frame_view(&snap, STATUS);
         let px_lane = render_checked(
             gpu,
@@ -1213,7 +1258,7 @@ fn gpu_renders_capsule_radial_tether_sculpt_petals_bind_subring_and_leaders() {
 
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("radial_overlays.json")).unwrap();
-        app.open_deck(DeckKind::Mixer).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
         app.set_zoomed(true);
 
         let rack_id = app.project().racks[0].id;
@@ -1338,7 +1383,7 @@ fn gpu_renders_arrange_and_pattern_multi_selection_highlights() {
             .unwrap()
             .id;
         app.apply(Action::SelectNode { node: notes_id }).unwrap();
-        app.open_deck(DeckKind::Pattern).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
 
         let fv_base = app.frame_view(&snap, STATUS);
         let px_base = render_checked(gpu, "pat-multi-select-00-base.png", &fv_base, &dark, 0.15);
@@ -1532,7 +1577,8 @@ fn gpu_inspect_last_page_fits_narrow_cards_across_text_scales() {
                 })
                 .unwrap();
                 app.apply(Action::SelectNode { node: 4 }).unwrap();
-                app.open_palette_view("Inspect Node Dependencies");
+                app.apply(StudioCommand::OpenPalette).unwrap();
+                app.type_text("Inspect Node Dependencies").unwrap();
                 app.press_keys(["Enter"]).unwrap();
                 cadence_gui::layout::apply_pane_metrics(&mut app, viewport);
                 app.press_keys(["End"]).unwrap();

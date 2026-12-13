@@ -56,29 +56,6 @@ impl App {
         })
     }
 
-    /// A graph hit already resolves its target against the displayed page.
-    pub(crate) fn open_graph_target(
-        &mut self,
-        target: crate::view::GraphTarget,
-    ) -> Result<Outcome> {
-        use crate::view::GraphTarget;
-        match target {
-            GraphTarget::Node(id) => self.select_node(id)?,
-            GraphTarget::Lane(id) => self.open_lane(id)?,
-            GraphTarget::Macro(index) => {
-                self.editor.workspace.focus_macro(
-                    self.playback.project(),
-                    usize::from(index),
-                    None,
-                );
-                self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros))?;
-            }
-            GraphTarget::Rack(rack) => self.open_rack(rack)?,
-            GraphTarget::Effect(id) => self.open_effect(id)?,
-        }
-        Ok(Outcome::default())
-    }
-
     /// Route output of the focused Signal Graph node (`o` / `r`).
     pub(super) fn signal_graph_route_output(&mut self) -> Option<Result<Outcome>> {
         let target = self.selected_graph_target()?;

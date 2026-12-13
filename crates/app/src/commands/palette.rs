@@ -60,12 +60,11 @@ pub(crate) struct PaletteState {
 }
 
 impl PaletteState {
-    pub(super) fn new(entries: Vec<Entry>, query: String) -> Self {
+    pub(super) fn new(entries: Vec<Entry>) -> Self {
         let mut state = Self {
             list: FilterPicker::new(entries, 0),
             matches: Vec::new(),
         };
-        state.list.query = query;
         state.rank();
         state
     }
@@ -306,7 +305,8 @@ mod ranking_tests {
         let mut app = App::new_in_memory(Project::demo(), "palette.json".into()).unwrap();
         let rack = app.selected_rack();
         let before = app.project().clone();
-        app.open_palette("distortion".into());
+        app.apply(crate::StudioCommand::OpenPalette).unwrap();
+        app.type_text("distortion").unwrap();
         let row = app
             .palette_view()
             .unwrap()

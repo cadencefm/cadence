@@ -3,6 +3,7 @@ use cadence_app::pointer::{
     BankPane, HoveredContext, HoveredEntity, SheetOp, ViewportOp, ViewportTarget,
 };
 use cadence_app::view::{DeckView, OverlayView, RackLensVisualView, RackTab, VoiceRackView};
+use cadence_app::StudioCommand;
 use cadence_app::{Action, DeckKind};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::follow::FollowMode;
@@ -140,8 +141,10 @@ fn rack_quick_cards_focused_module_semantic_pods_routing_pod_and_all_effect_pods
     })
     .unwrap();
 
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
-    app.set_rack_tab(RackTab::Panel);
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
+    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+        .unwrap();
     app.set_rack_panel_slot(0);
 
     // 1. Quick Strip (`slot == 0`): side-by-side self-contained module cards in signal-flow order,
@@ -243,7 +246,7 @@ fn rack_quick_cards_focused_module_semantic_pods_routing_pod_and_all_effect_pods
             },
         })
         .unwrap();
-        app.open_effect(fx_id).unwrap();
+        app.apply(StudioCommand::OpenEffect(fx_id)).unwrap();
         let fv = snap_view(&app);
         let ev = fv
             .decks
@@ -335,7 +338,7 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
         .unwrap();
     }
 
-    app.open_deck(DeckKind::Bank).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
     app.apply(Action::SetFollow { enabled: true }).unwrap();
     let sel_node_before = app.selected_node();
     let sel_lane_before = app.selected_lane();
@@ -381,8 +384,9 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
     // 3. `PresetBrowser` wheel scroll pans `scroll_offset` WITHOUT moving `cursor` and WITHOUT
     //    hot-swapping the live Voice Rack preview until a row is explicitly clicked!
     let rack_id = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
-    app.open_preset_browser_view().unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
+    app.apply(StudioCommand::browse_presets(&app)).unwrap();
     let rack_on_open = app.project().voice_patch(rack_id).unwrap().clone();
     let cursor_on_open = match snap_view(&app).overlay {
         Some(OverlayView::PresetBrowser(pb)) => pb.cursor,
@@ -477,7 +481,7 @@ fn pattern_notes_2d_box_copy_transposing_paste_chord_safe_cut_delete_duplicate_a
     })
     .unwrap();
     let node_id = app.selected_node().unwrap();
-    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
 
     let midis_at = |app: &cadence_app::App, step: u32| -> Vec<u8> {
         let NodeBody::Notes { events, .. } = &app.project().node(node_id).unwrap().body else {
@@ -647,7 +651,7 @@ fn pattern_notes_2d_box_copy_transposing_paste_chord_safe_cut_delete_duplicate_a
 #[test]
 fn pattern_rhythm_and_values_1d_span_copy_cut_paste_delete_and_duplicate_commit_atomically() {
     let mut app = demo_app();
-    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
 
     // 1. Rhythm 1D span `[true, false, true, true, false, ...]`
     let mut steps = vec![false; 16];
@@ -751,7 +755,7 @@ fn pattern_rhythm_and_values_1d_span_copy_cut_paste_delete_and_duplicate_commit_
 fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplicate_and_section_group_move(
 ) {
     let mut app = demo_app();
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
 
     // 1. Verify multi-placement group move inside a placed `Section` (`Motion` at steps 64..192,
     //    which has concurrent Lead, Bass, and Drums placements across rows 0..=2) updates ALL
@@ -968,7 +972,8 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
 fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_overlay_reset() {
     let mut app = demo_app();
     let rack_id = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
 
     // 1. `RackTab::Zones` partitions all non-chain voice Zone / Voice / Rack / Routing controls into
     //    `ZONE RANGE & SAMPLE` | `VOICE & FILTER` | `OUTPUT` bottom semantic pods.
@@ -1012,7 +1017,7 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
 
     // 2. Idle `Macros` and `Devices · Audio` views expose zero passive `active_edit` focus rings,
     //    and `Devices · Audio` action rows use clean pointer-first button labels.
-    app.open_deck(DeckKind::Macros).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
     let fv_mac = snap_view(&app);
     let mv = fv_mac
         .decks
@@ -1027,7 +1032,7 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
         "idle Macros deck must have zero active_edit focus borders"
     );
 
-    app.open_deck(DeckKind::Midi).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Midi)).unwrap();
     app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesTab(
         cadence_app::view::DevicesTab::Audio,
     ))
@@ -1095,7 +1100,7 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
     })
     .unwrap();
     let deg_node = app.selected_node().unwrap();
-    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
     app.apply_pointer_op(
         cadence_app::pointer::MaterialOp::MarqueeSelectPatternNotes {
             start_step: 0,
@@ -1143,7 +1148,7 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
         },
     })
     .unwrap();
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.apply_pointer_op(cadence_app::pointer::ScoreOp::MarqueeSelectArrange {
         start_row: 0,
         end_row: 0,
@@ -1191,7 +1196,7 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
     assert!((app.project().bpm.as_f64() - default_bpm).abs() < 1e-3);
     app.press_keys(["Esc"]).unwrap();
 
-    app.open_settings_view();
+    app.apply(StudioCommand::OpenSettings).unwrap();
     // Adjust UI Scale row (index 2) upward, then Alt-reset it back to 100% (1.0).
     app.apply_pointer_op(
         app.overlay_stamp()
@@ -1210,7 +1215,10 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
     app.press_keys(["Esc"]).unwrap();
 
     // Open FileHub Save tab, enter `/` search mode, then 1-click row 0 -> clears search & activates row!
-    app.open_file_hub(cadence_app::FileHubTab::Save);
+    app.apply(cadence_app::FileHubTarget::Tab(
+        cadence_app::FileHubTab::Save,
+    ))
+    .unwrap();
     app.press_keys(["/"]).unwrap();
     app.apply_pointer_op(
         app.overlay_stamp()

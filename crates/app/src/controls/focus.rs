@@ -268,7 +268,7 @@ mod tests {
             .racks
             .push(Rack::voice(7, "Sampler", RackPatch::default_sampler()));
         let mut app = App::new_in_memory(project, "sample-focus.json".into()).unwrap();
-        app.open_deck(DeckKind::Sample).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Sample)).unwrap();
         let (rack, zone, module) = app.focused_sample_target().unwrap();
         assert_eq!(
             app.learn_target_from_focus().map(|(target, _)| target),

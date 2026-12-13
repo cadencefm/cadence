@@ -3,6 +3,7 @@
 use super::common::hermetic_app;
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_app::workflow::SoundChoice;
+use cadence_app::StudioCommand;
 use cadence_app::{Action, App, RackTab};
 use cadence_core::material::{Edit, NodeBody, NodeValue, Project};
 use cadence_core::mixer::{RackRef, RackRole};
@@ -450,9 +451,11 @@ fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
     let rack_id = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
     let initial_patch = app.project().voice_patch(rack_id).unwrap().clone();
-    app.set_rack_tab(RackTab::Panel);
+    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+        .unwrap();
     let cutoff_param = InstrumentParam::parse_for_rack("cutoff", &initial_patch, false).unwrap();
     let cutoff_addr = cadence_core::params::ParamRef::from_voice(rack_id, cutoff_param);
     let base_norm = app.read_param_normalized(cutoff_addr).unwrap();

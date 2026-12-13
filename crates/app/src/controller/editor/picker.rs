@@ -134,10 +134,6 @@ pub(crate) enum Purpose {
         zone: u16,
         module: u16,
     },
-    SampleEdit {
-        target: cadence_core::rack::ModuleSampleKey,
-        edits: Vec<SampleEditOp>,
-    },
     MoveEffectToRack {
         device_id: Id,
     },
@@ -188,7 +184,6 @@ impl Purpose {
             | Self::AudioBufferSize { .. } => "Audio device settings unchanged",
             Self::RackAddZone { .. } | Self::RackZonePreset { .. } => "Zones unchanged",
             Self::SliceToKit { .. } => "Slice to Rack Kit cancelled",
-            Self::SampleEdit { .. } => "Sample edit cancelled",
             Self::MoveEffectToRack { .. } => "Effect rack unchanged",
             Self::PlaceExistingOnLane { .. } => "Nothing placed",
             Self::MaterialAddStage { .. } => "No stage added",
@@ -1721,77 +1716,6 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn open_sample_edit_picker(
-        &mut self,
-        rack: Id,
-        zone: u16,
-        module: u16,
-    ) -> Result<Outcome> {
-        let smp = self
-            .sampler_module_at(rack, zone, module)
-            .context("Sampler module missing")?;
-        let sample = self
-            .loaded_sample_for(rack, zone, module)
-            .with_context(|| self.sample_required())?;
-        let total = sample.frames;
-        let sr = sample.sample_rate.max(8_000);
-        let (crop_start, crop_end) = smp.crop_bounds(total);
-        let has_crop = crop_start > 0 || crop_end < total;
-        let trim_desc = if has_crop {
-            let dur = crate::sample_deck::format_sample_time(crop_end - crop_start, sr);
-            format!("Crop ({dur}) → new WAV")
-        } else {
-            "Set crop bounds before trimming".into()
-        };
-        let fade = |fade_in| {
-            let frames = crate::sample_deck::compute_fade_frames_for_cursor(
-                crop_start,
-                crop_end,
-                self.sample_ui().cursor_frame(),
-                sr,
-                None,
-                fade_in,
-            );
-            crate::sample_deck::format_sample_time(frames, sr)
-        };
-        let normalize = SampleEditOp::DEFAULT_NORMALIZE;
-        let rows = [
-            (SampleEditOp::Trim, "Trim Crop → New WAV".into(), trim_desc),
-            (
-                normalize,
-                normalize.command_label("Normalize Peak"),
-                "Stereo-linked peak norm → new WAV".into(),
-            ),
-            (
-                SampleEditOp::Reverse,
-                "Reverse Audio & Slices".into(),
-                "Reverse audio, bounds & slices → WAV".into(),
-            ),
-            (
-                SampleEditOp::FadeIn { duration_ms: None },
-                format!("Fade In ({})", fade(true)),
-                "Hann fade-in (cursor or default)".into(),
-            ),
-            (
-                SampleEditOp::FadeOut { duration_ms: None },
-                format!("Fade Out ({})", fade(false)),
-                "Hann fade-out (cursor or default)".into(),
-            ),
-        ];
-        let target = module_sample_key(rack, zone, module);
-        self.open_picker(Picker::indexed(
-            format!("OFFLINE SAMPLE EDIT · {} (new WAV)", sample.name),
-            rows,
-            Some(if has_crop {
-                &SampleEditOp::Trim
-            } else {
-                &normalize
-            }),
-            |edits| Purpose::SampleEdit { target, edits },
-        ));
-        Ok(Outcome::default())
-    }
-
     pub(crate) fn open_midi_pad_mode_picker(&mut self) -> Result<Outcome> {
         use cadence_core::midi_map::MidiPadMode;
         let items: Vec<(Id, String, String)> = MidiPadMode::ALL
@@ -2049,20 +1973,14 @@ impl App {
                 self.begin_workflow_with_context(WorkflowKind::Send, ctx)
             }
             GraphCable::Modulation(id) => self.begin_workflow(WorkflowKind::EditModulation(id)),
-            GraphCable::MacroBinding { index, binding } => {
-                self.push_back();
-                self.editor.workspace.focus_macro(
-                    self.playback.project(),
-                    usize::from(index),
-                    Some(binding),
-                );
-                self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros))?;
-                Ok(Outcome::default())
-            }
+            GraphCable::MacroBinding { index, binding } => self.apply(StudioCommand::OpenMacro {
+                index,
+                binding: Some(binding),
+            }),
             GraphCable::Duck(id) => self.begin_workflow(WorkflowKind::EditDuck(id)),
             GraphCable::BusRoute { rack, .. } => self.open_graph_route_rack_picker(rack),
             GraphCable::FilterEnv { device, .. } => {
-                self.open_effect(device)?;
+                self.apply(StudioCommand::OpenEffect(device))?;
                 if let Some(pos) = self.control_descriptors().iter().position(
                     |c| matches!(c.target, ControlTarget::FilterEnvSource(d) if d == device),
                 ) {
@@ -2493,14 +2411,8 @@ impl App {
             Purpose::MidiProfile => {
                 use cadence_core::midi_map::MidiProfile;
                 match chosen {
-                    100 => {
-                        self.open_file_hub_for_midi_profile_load();
-                        Outcome::default()
-                    }
-                    101 => {
-                        self.open_file_hub_for_midi_profile_save();
-                        Outcome::default()
-                    }
+                    100 => self.apply(FileHubTarget::LoadMidiProfile)?,
+                    101 => self.apply(FileHubTarget::SaveMidiProfile)?,
                     idx => {
                         let id = *MidiProfile::BUILTIN_IDS
                             .get(idx as usize)
@@ -2579,15 +2491,6 @@ impl App {
                 })?,
                 _ => Outcome::default(),
             },
-            Purpose::SampleEdit { target, edits } => {
-                let edit = *edits
-                    .get(chosen as usize)
-                    .context("Sample operation missing")?;
-                self.apply(StudioCommand::Sample {
-                    target,
-                    command: SampleCommand::Process(edit),
-                })?
-            }
             Purpose::MoveEffectToRack { device_id } => {
                 let target = if chosen == 0 {
                     RackRef::Master

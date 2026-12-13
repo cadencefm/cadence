@@ -340,6 +340,7 @@ mod tests {
     use crate::layout::DeckKind;
     use crate::radial::{MAX_RADIAL_PETALS, RESERVED_RADIAL_TAGS};
     use crate::view::OverlayView;
+    use crate::StudioCommand;
     use crate::{ChainSite, KeyStep, ParamRef, RackRef, RadialCommand};
     use cadence_core::material::Project;
     use cadence_core::mixer::OutParam;
@@ -368,7 +369,7 @@ mod tests {
             petal.kind,
             RadialPetalKind::Action {
                 command: RadialCommand::KeepTakeSelection
-                    | RadialCommand::Studio(crate::StudioCommand::DiscardTake),
+                    | RadialCommand::Studio(StudioCommand::DiscardTake),
                 ..
             }
         )));
@@ -470,7 +471,7 @@ mod tests {
         //    parameters without pushing/popping sub-rings; `0` resets default; `=` opens inline
         //    crown ValueInput and `Esc` returns to the radial; `Q` on a Sculpt petal opens `BIND ·`
         //    sub-ring; `Backspace` pops one ring; `Esc` cancels the whole radial.
-        app.open_deck(DeckKind::Mixer).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
         assert_eq!(app.active_responder(), ResponderId::ActiveDeck);
 
         // `?` Help opens cleanly and returns to modeless `STUDIO` on `Esc`.

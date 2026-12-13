@@ -18,6 +18,10 @@ impl Hardware {
         }
     }
 
+    pub(super) fn select_devices_tab(&mut self, tab: DevicesTab) {
+        self.capture.select_devices_tab(tab);
+    }
+
     pub(super) fn audio_panic(&mut self) -> Option<RecordingHostCommand> {
         self.capture.audio_panic()
     }

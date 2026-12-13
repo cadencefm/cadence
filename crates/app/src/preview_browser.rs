@@ -281,13 +281,15 @@ impl<T: Clone> ProjectPreview<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::StudioCommand;
     use crate::{Action, App, Project};
     use std::path::PathBuf;
 
     fn preview_replacement(app: &mut App) {
         let rack = app.project().lanes[0].rack;
-        app.open_rack(crate::RackRef::Rack(rack)).unwrap();
-        app.open_preset_browser_view().unwrap();
+        app.apply(StudioCommand::OpenRack(crate::RackRef::Rack(rack)))
+            .unwrap();
+        app.apply(StudioCommand::browse_presets(app)).unwrap();
         let row = app
             .preset_browser_view()
             .unwrap()
@@ -347,7 +349,7 @@ mod tests {
             assert_eq!(app.durable_document().stamp(), source);
             assert_eq!(app.overlay_stamp().as_ref(), Some(&rows));
         }
-        app.open_help_view(None, 0);
+        app.apply(StudioCommand::HELP).unwrap();
         let help = app.overlay_stamp().unwrap();
         assert!(app.apply(Action::SelectNode { node: 999 }).is_err());
         assert_eq!(app.overlay_stamp().as_ref(), Some(&help));
@@ -467,15 +469,15 @@ mod tests {
         let original = Project::demo();
         let mut app = App::new_in_memory(original.clone(), "preview.json".into()).unwrap();
         preview_replacement(&mut app);
-        app.open_settings_view();
+        app.apply(StudioCommand::OpenSettings).unwrap();
         assert!(!app.dirty());
         app.press_keys(["Esc"]).unwrap();
         assert!(app.preset_browser_view().is_some());
-        app.open_preset_browser_view().unwrap();
+        app.apply(StudioCommand::browse_presets(&app)).unwrap();
         app.press_keys(["Esc"]).unwrap();
         assert_eq!(app.project(), &original);
         preview_replacement(&mut app);
-        app.open_help_view(None, 0);
+        app.apply(StudioCommand::HELP).unwrap();
         app.apply(Action::RenameLane {
             lane: original.lanes[0].id,
             name: "New lead".into(),

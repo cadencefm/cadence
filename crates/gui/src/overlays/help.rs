@@ -405,7 +405,11 @@ mod tests {
                     "help.json".into(),
                 )
                 .unwrap();
-                app.open_help_view(Some(tab), 0);
+                app.apply(cadence_app::StudioCommand::OpenHelp {
+                    tab: Some(tab),
+                    scroll: 0,
+                })
+                .unwrap();
                 let Some(OverlayView::Help(view)) = app.frame_view(&Default::default(), "").overlay
                 else {
                     panic!("Expected Help");

@@ -307,7 +307,7 @@ impl App {
             edits,
             format!("Created node '{resolved_name}'"),
         ))?;
-        self.select_node(new_id)?;
+        self.apply(StudioCommand::OpenNode(new_id))?;
         Ok(out)
     }
 
@@ -784,17 +784,17 @@ impl App {
         }
         if let Some(id) = selected.placement {
             self.show_workspace(Workspace::Arrange);
-            self.select_placement(id)?;
+            self.apply(StudioCommand::OpenPlacement(id))?;
             if selected.new_node && matches!(plan, WorkflowPlan::PlacedLane(_)) {
                 if let Some(node) = selected.node {
-                    self.select_node(node)?;
+                    self.apply(StudioCommand::OpenNode(node))?;
                     self.set_status("Lane created · click or drag to write notes");
                 }
             }
         } else if let Some(id) = selected.lane {
-            self.open_lane(id)?;
+            self.apply(StudioCommand::InspectLane(id))?;
         } else if let Some(rack_ref) = selected.rack {
-            self.open_rack(rack_ref)?;
+            self.apply(StudioCommand::OpenRack(rack_ref))?;
         } else if let Some(start_step) = selected.section_start {
             self.show_workspace(Workspace::Arrange);
             self.move_score_cursor(None, start_step);

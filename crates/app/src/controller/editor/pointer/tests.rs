@@ -17,7 +17,7 @@ fn output_is_a_focusable_tile_and_stale_title_hits_cannot_zoom_a_sibling() {
     app.apply(Action::SetMonitor { visible: true }).unwrap();
     let output = app.layout().find_kind(DeckKind::Output).unwrap();
     assert_eq!(app.layout().focus(), before);
-    app.open_deck(DeckKind::Output).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Output)).unwrap();
     assert_eq!(app.layout().find_kind(DeckKind::Output), Some(output));
     assert_eq!(app.layout().focus(), before);
     assert!(app.layout().is_pinned(output));
@@ -553,7 +553,8 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
 fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
     let mut app = demo_app();
     let rack_id = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
 
     // Tabs, modules, zones, control rows
     app.apply_pointer_op(
@@ -721,7 +722,7 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
     })
     .unwrap();
     app.set_selected_rack(RackRef::Rack(rack_id));
-    app.open_deck(DeckKind::Sample).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Sample)).unwrap();
     let (rack, zone, module) = app.focused_sample_target().expect("sample target");
 
     app.apply_pointer_op(
@@ -865,12 +866,13 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     .unwrap();
     assert_eq!(app.macro_ui().binding(), Some(0));
 
-    app.open_deck(DeckKind::Graph).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     let map = app.layout().focus();
     if !app.layout().is_pinned(map) {
         app.toggle_tile_pin(map).unwrap();
     }
-    app.set_graph_mode(GraphMode::Signal);
+    app.apply(StudioCommand::SetGraphMode(GraphMode::Signal))
+        .unwrap();
     app.apply_pointer_op(
         crate::pointer::focused_test_source(&app).graph(GraphOp::SelectNode {
             col: 2,
@@ -886,7 +888,8 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     )
     .unwrap();
     assert!(app.status().contains("cable"));
-    app.set_graph_mode(GraphMode::Composition);
+    app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+        .unwrap();
     app.apply_pointer_op(
         crate::pointer::focused_test_source(&app).graph(GraphOp::SelectNode {
             col: 0,
@@ -898,7 +901,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     assert_eq!(app.lenses().graph().mode(), GraphMode::Composition);
 
     // Devices tabs & rows
-    app.open_deck(DeckKind::Midi).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Midi)).unwrap();
     app.apply_pointer_op(PerformanceOp::SelectDevicesTab(DevicesTab::Audio))
         .unwrap();
     assert_eq!(app.devices().tab, DevicesTab::Audio);
@@ -918,7 +921,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     assert_eq!(app.midi().cursor(), 4);
 
     // Overlays: Help tabs + scroll + dismiss, Settings row select + dismiss
-    app.open_help_view(None, 0);
+    app.apply(crate::StudioCommand::HELP).unwrap();
     app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::SelectTab(2)))
         .unwrap();
     assert_eq!(app.build_help_view().active_tab, 2);
@@ -929,7 +932,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
         .unwrap();
     assert!(!app.show_help());
 
-    app.open_settings_view();
+    app.apply(crate::StudioCommand::OpenSettings).unwrap();
     app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::SelectRow(4)))
         .unwrap();
     assert_eq!(app.overlays().settings().cursor(), 4);
@@ -938,7 +941,8 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     assert!(!app.show_settings());
 
     // FileHub tabs, Native Finder ActionButton(0), & dismiss
-    app.open_file_hub(FileHubTab::Quick);
+    app.apply(crate::FileHubTarget::Tab(FileHubTab::Quick))
+        .unwrap();
     let dlg_out = app
         .apply_pointer_op(
             app.overlay_stamp()
@@ -965,8 +969,10 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
 
     // PresetBrowser category tabs & dismiss
     let rack0 = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(rack0)).unwrap();
-    app.open_preset_browser_view().unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack0)))
+        .unwrap();
+    app.apply(crate::StudioCommand::browse_presets(&app))
+        .unwrap();
     app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::SelectTab(1)))
         .unwrap();
     assert_eq!(
@@ -1000,7 +1006,8 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     assert!(!app.in_confirm_mode());
 
     // Palette row selection + dismiss
-    app.open_palette_view("mix");
+    app.apply(crate::StudioCommand::OpenPalette).unwrap();
+    app.type_text("mix").unwrap();
     app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::SelectRow(0)))
         .unwrap();
     app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
@@ -1534,8 +1541,9 @@ fn score_view(frame: &crate::view::FrameView) -> &crate::view::ArrangeDeckView {
 #[test]
 fn graph_hover_and_open_require_the_original_page() {
     let mut app = demo_app();
-    app.open_deck(DeckKind::Graph).unwrap();
-    app.set_graph_mode(GraphMode::Signal);
+    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.apply(StudioCommand::SetGraphMode(GraphMode::Signal))
+        .unwrap();
     let frame = app.frame_view(&AudioSnapshot::default(), "test");
     let source = frame.focused_lens_source().unwrap();
     for item in [
@@ -1550,7 +1558,8 @@ fn graph_hover_and_open_require_the_original_page() {
             param: None,
             radial_target: None,
         }));
-        app.set_graph_mode(GraphMode::Composition);
+        app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+            .unwrap();
         let before = app.graph_position();
         app.open_radial_from_focus().unwrap();
         assert!(app.radial().is_none());
@@ -1562,7 +1571,8 @@ fn graph_hover_and_open_require_the_original_page() {
         .unwrap();
         assert_eq!(app.graph_mode(), GraphMode::Composition);
         assert_eq!(app.graph_position(), before);
-        app.set_graph_mode(GraphMode::Signal);
+        app.apply(StudioCommand::SetGraphMode(GraphMode::Signal))
+            .unwrap();
     }
     let mut changed = app.project().clone();
     changed.racks.reverse();

@@ -59,7 +59,7 @@ impl App {
                         && !(self.graph_focused()
                             && self.lenses().graph().mode() == GraphMode::Composition)
                     {
-                        self.select_node(id)?;
+                        self.apply(StudioCommand::OpenNode(id))?;
                     }
                 }
                 return Ok(outcome);

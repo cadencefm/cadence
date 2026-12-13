@@ -8,6 +8,7 @@ use cadence_app::drafts::{
 };
 use cadence_app::pointer::{ViewportOp, ViewportTarget};
 use cadence_app::view::OverlayView;
+use cadence_app::StudioCommand;
 use cadence_app::{
     Action, App, DeckKind, Detail, FileHubTab, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
     MemoryHostIo, RackTab,
@@ -262,7 +263,8 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     app.press_keys(["Esc"]).unwrap();
 
     // Inspect overlay clamps scroll against inspect_overlay_lines()!
-    app.open_palette_view("Inspect Node Dependencies");
+    app.apply(StudioCommand::OpenPalette).unwrap();
+    app.type_text("Inspect Node Dependencies").unwrap();
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "INSPECT");
     let snap = AudioSnapshot::default();
@@ -282,7 +284,8 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     app.press_keys(["Esc"]).unwrap();
 
     // FileHub Save tab navigation (6 rows: 0..=5).
-    app.open_file_hub(FileHubTab::Save);
+    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Save))
+        .unwrap();
     for _ in 0..8 {
         app.press_keys(["Down"]).unwrap();
     }
@@ -396,7 +399,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
         max: 1.0,
     })
     .unwrap();
-    app.open_effect(delay_id).unwrap();
+    app.apply(StudioCommand::OpenEffect(delay_id)).unwrap();
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     let (_, fx_prompt) = app.confirm_prompt().unwrap();
@@ -495,7 +498,7 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
     })
     .unwrap();
     let filter_id = app.project().master.chain.last().unwrap().id;
-    app.open_effect(filter_id).unwrap();
+    app.apply(StudioCommand::OpenEffect(filter_id)).unwrap();
     let orig_groove = match app.effect(filter_id).unwrap().1.kind {
         EffectKind::Filter(fp) => fp.env_pattern,
         _ => panic!("expected Filter"),
@@ -585,7 +588,7 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         .find(|d| matches!(d.kind, EffectKind::Delay(_)))
         .unwrap()
         .id;
-    app.open_effect(delay_id).unwrap();
+    app.apply(StudioCommand::OpenEffect(delay_id)).unwrap();
     assert!(app.hints().iter().any(|(k, _)| k.contains("E / 0")));
     assert!(app
         .hints()
@@ -593,7 +596,7 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         .any(|(k, d)| k.contains('Q') && d.contains("pie")));
 
     let lane0 = app.project().lanes[0].id;
-    app.open_lane(lane0).unwrap();
+    app.apply(StudioCommand::InspectLane(lane0)).unwrap();
     assert!(app.hints().iter().any(|(k, _)| k.contains("E / 0")));
     assert!(app
         .hints()
@@ -601,9 +604,10 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         .any(|(k, d)| k.contains('Q') && d.contains("pie")));
 
     let saw_id = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(saw_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(saw_id)))
+        .unwrap();
     for tab in [RackTab::Panel, RackTab::Patchbay, RackTab::Zones] {
-        app.set_rack_tab(tab);
+        app.apply(StudioCommand::SetRackTab(tab)).unwrap();
         let h = app.hints();
         assert!(
             h.iter().any(|(k, _)| k.contains("E / 0")),
@@ -637,13 +641,16 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
     assert!(!bank_hints.iter().any(|(k, _)| k.contains("S-Enter")));
 
     // 6. FileHub `R` reload hint appears ONLY on Import tab; `Bksp` appears on Browse/Import only.
-    app.open_file_hub(FileHubTab::Quick);
+    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Quick))
+        .unwrap();
     assert!(!app.hints().iter().any(|(k, _)| k == "R"));
     assert!(!app.hints().iter().any(|(k, _)| k == "Bksp"));
-    app.open_file_hub(FileHubTab::Browse);
+    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Browse))
+        .unwrap();
     assert!(!app.hints().iter().any(|(k, _)| k == "R"));
     assert!(app.hints().iter().any(|(k, _)| k == "Bksp"));
-    app.open_file_hub(FileHubTab::Import);
+    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Import))
+        .unwrap();
     assert!(app.hints().iter().any(|(k, _)| k == "R"));
     assert!(app.hints().iter().any(|(k, _)| k == "Bksp"));
     app.press_keys(["Esc"]).unwrap();
@@ -988,7 +995,8 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
     // 1. Delete Rack updates layout cleanly via show_detail (no dead shadow writes).
     let rack0 = app.project().racks[0].id;
     let rack1 = app.project().racks[1].id;
-    app.open_rack(RackRef::Rack(rack0)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack0)))
+        .unwrap();
     assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(rack0)));
     app.press_keys(["X", "y"]).unwrap();
     assert_eq!(
@@ -1076,7 +1084,7 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
     app.apply(cadence_app::Action::Advance { steps: 1 })
         .unwrap();
     app.apply(Action::Play { playing: false }).unwrap();
-    app.open_file_hub_for_take_load();
+    app.apply(cadence_app::FileHubTarget::LoadTake).unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
     app.finish_file_dialog(&request, Some(saved_take)).unwrap();
     assert_eq!(
@@ -1162,7 +1170,8 @@ fn zone_load_preset_prunes_dangling_panel_pins_and_pad_kit_add_zone_preserves_bo
         )),
         "demo voice rack starts with a panel pin targeting its Filter module"
     );
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
     app.apply(Action::ZoneLoadPreset {
         rack: Some(rack_id),
         preset: "blank".into(),
@@ -1212,7 +1221,9 @@ fn zone_load_preset_prunes_dangling_panel_pins_and_pad_kit_add_zone_preserves_bo
             },
         })
         .unwrap();
-    kit_app.open_rack(RackRef::Rack(kit_rack_id)).unwrap();
+    kit_app
+        .apply(StudioCommand::OpenRack(RackRef::Rack(kit_rack_id)))
+        .unwrap();
     // Switch Panel -> Zones (`V → r`), open Add Zone (`c`), pick "Sample from library…" (`4`).
     kit_app.press_keys(["v", "r", "c", "4"]).unwrap();
     assert_eq!(kit_app.mode_name(), "SAMPLES");

@@ -1411,6 +1411,7 @@ impl crate::view::FrameProjection<'_> {
 mod tests {
     use super::*;
     use crate::view::DeckView;
+    use crate::StudioCommand;
     use cadence_core::material::Project;
     use cadence_core::rack::{ModuleParam, PanelPin};
     use cadence_core::runtime::AudioSnapshot;
@@ -1442,7 +1443,8 @@ mod tests {
         }];
 
         let mut app = App::new_in_memory(project, "rack-pins-scope.json".into()).unwrap();
-        app.open_rack(RackRef::Rack(rack_id)).unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+            .unwrap();
         assert_eq!(app.rack_ui().tab, RackTab::Panel);
         assert_eq!(app.rack_ui().panel_slot, 0);
 
@@ -1494,7 +1496,8 @@ mod tests {
         assert_eq!(voice.live_waveform, *live_waveform);
 
         // Switching to Patchbay projects the same sanitized waveform onto `patchbay.live_waveform`.
-        app.set_rack_tab(RackTab::Patchbay);
+        app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
+            .unwrap();
         let pb_frame = app.frame_view(&snap, "live");
         let pb_rack = pb_frame
             .decks
@@ -1567,7 +1570,7 @@ mod tests {
         assert_eq!(ret.incoming_sources.len(), 1);
 
         // Master Rack -> Bus visual with DAC / WAV output
-        app.open_rack(RackRef::Master).unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Master)).unwrap();
         let master_view = app.projection(&snap).build_rack_view(RackRef::Master, 0);
         assert_eq!(master_view.role, RackRole::Master);
         assert_eq!(master_view.output_label, "DAC / WAV");

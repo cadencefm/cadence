@@ -54,7 +54,7 @@ impl App {
         let out = self.apply(Request::InstallPreset(rack_id, preset))?;
         self.editor.overlays.take_file_hub();
         if self.detail() != Detail::Rack(RackRef::Rack(rack_id)) || !self.deck_focused() {
-            self.open_rack(RackRef::Rack(rack_id))?;
+            self.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))?;
         }
         let missing_count = self.assets.missing_in_rack(rack_id);
         self.set_status(if missing_count > 0 {

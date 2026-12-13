@@ -399,7 +399,8 @@ fn import_uses_the_incoming_kits_samples_and_automated_filter_bank() -> anyhow::
     let before = render(&app)?;
     assert_eq!(before.len(), pcm.len());
     assert!(before != pcm);
-    app.open_file_hub(FileHubTab::Import);
+    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Import))
+        .unwrap();
     let request = app.press_key("F")?.file_dialog.unwrap();
     app.finish_file_dialog(&request, Some(target.clone()))?;
     assert!(app.in_confirm_mode());

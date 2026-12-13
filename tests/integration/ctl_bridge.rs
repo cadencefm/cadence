@@ -175,7 +175,8 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
 
     // Save & load MIDI profile purely in memory.
     let midi_path = Path::new("/virtual/studio/controller.midi.json");
-    app.open_file_hub_for_midi_profile_save();
+    app.apply(cadence_app::FileHubTarget::SaveMidiProfile)
+        .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
     app.finish_file_dialog(&request, Some(midi_path.to_path_buf()))
         .unwrap();
@@ -184,7 +185,8 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
         .expect("midi profile saved into MemoryHostIo");
     let parsed_midi = cadence_formats::midi_profile::parse_midi_profile_json(&midi_bytes).unwrap();
     assert!(!parsed_midi.name.is_empty());
-    app.open_file_hub(FileHubTab::Import);
+    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Import))
+        .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
     app.finish_file_dialog(&request, Some(midi_path.to_path_buf()))
         .unwrap();
@@ -200,7 +202,8 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     assert!(io.saved_config().is_some());
 
     // Open File Hub purely in memory and verify it lists & previews virtual files.
-    app.open_file_hub(FileHubTab::Quick);
+    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Quick))
+        .unwrap();
     let snap = cadence_core::runtime::AudioSnapshot::default();
     let frame = app.frame_view(&snap, "mem");
     assert!(
@@ -395,7 +398,8 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
         clear_mixer_meters: Some(None),
         ..Outcome::default()
     };
-    app.open_file_hub(FileHubTab::Quick);
+    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Quick))
+        .unwrap();
     let src = Outcome {
         changed: true,
         samples_changed: true,

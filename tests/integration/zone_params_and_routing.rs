@@ -2,6 +2,7 @@
 //! `InstrumentParam::Zone`), Rack zone inspector pages, cycle-checked `Bus → Bus`
 //! bus routing, `ParamRef::Send` modulation, and unified parameter operations.
 use cadence_app::view::{DeckView, GraphEdgeKind, GraphTarget};
+use cadence_app::StudioCommand;
 use cadence_app::{Action, App, ChainSite, ControlTarget, DeckKind, Detail, MemoryHostIo, RackTab};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::EnvMode;
@@ -651,7 +652,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
 
     // Verify Signal Graph renders Macro + Modulation edges targeting parent Sound Rack!
     let snap = AudioSnapshot::default();
-    app.open_deck(DeckKind::Graph).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     let fv_graph = app.frame_view(&snap, "test");
     let graph_view = fv_graph
         .decks
@@ -684,13 +685,15 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     );
 
     // 4. MIDI Learn + Live MIDI CC Recording on a ParamRef::Module control in the Rack Panel!
-    app.open_rack(RackRef::Rack(10)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(10)))
+        .unwrap();
     app.apply(Action::ZoneSelect {
         rack: Some(10),
         zone: "BD".into(),
     })
     .unwrap();
-    app.set_rack_tab(RackTab::Panel);
+    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+        .unwrap();
     // Pill 0 is always Rack overview, so pill 1 = VCO (#1), pill 2 = Filter (#2).
     app.set_rack_panel_slot(2);
     let bd_cutoff_addr = ParamRef::Module {
@@ -885,7 +888,8 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     let mut app =
         App::new_with_host_io(project, PathBuf::from("/virtual/project.json"), io).unwrap();
 
-    app.open_rack(RackRef::Rack(10)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(10)))
+        .unwrap();
     assert_eq!(app.rack_ui().tab, RackTab::Panel);
 
     // Switch across all 3 Eurorack tabs cleanly via `V` Lens Pie: Panel -> Patchbay -> Zones -> Panel!
@@ -1081,7 +1085,8 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
     );
 
     // UI RackOutput cycler on MasterBus excludes SubBus (would form cycle!) and MasterBus itself.
-    app.open_rack(RackRef::Rack(master_bus_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(master_bus_id)))
+        .unwrap();
     let out_idx = app
         .control_descriptors_for(Detail::Rack(RackRef::Rack(master_bus_id)))
         .iter()
@@ -1095,7 +1100,7 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
 
     // Signal Graph renders SubBus -> MasterBus and MasterBus -> Master routing cables!
     let snap = AudioSnapshot::default();
-    app.open_deck(DeckKind::Graph).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     let fv = app.frame_view(&snap, "test");
     let gv = fv
         .decks
@@ -1236,7 +1241,7 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
     assert!((compiled.resolve_mixer_param(target, 8.0) - 0.9).abs() < 1e-4);
 
     // 3. Projects to MixerDeckView, Detail::Rack controls, and GraphDeckView.
-    app.open_deck(DeckKind::Mixer).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     let mview = app
         .frame_view(&AudioSnapshot::default(), "ready")
         .decks
@@ -1259,7 +1264,7 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
         "MixerDeckView must project live modulated Send amount"
     );
 
-    app.open_deck(DeckKind::Graph).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     let graph = app
         .frame_view(&AudioSnapshot::default(), "ready")
         .decks
@@ -1290,7 +1295,8 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
     );
 
     // 4. Enter on Send row in Detail::Rack opens unified ValueInput, and `Action::SetParam` writes it too.
-    app.open_rack(RackRef::Rack(src_rack)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(src_rack)))
+        .unwrap();
     let controls = app.control_descriptors();
     let send_row = controls
         .iter()

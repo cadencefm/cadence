@@ -18,10 +18,7 @@ impl GraphOp {
                 }
                 Ok(Outcome::default())
             }
-            Self::SetGraphMode(mode) => {
-                app.set_graph_mode(mode);
-                Ok(Outcome::default())
-            }
+            Self::SetGraphMode(mode) => app.apply(StudioCommand::SetGraphMode(mode)),
         }
     }
 
@@ -43,7 +40,7 @@ impl GraphOp {
             return Ok(Outcome::default());
         };
         if open {
-            return app.open_graph_target(target);
+            return app.apply(StudioCommand::from(target));
         }
         app.sync_mixer_scroll();
         app.sync_view();

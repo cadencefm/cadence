@@ -91,7 +91,7 @@ pub(crate) const NORMAL_BINDINGS: &[ScopedBinding<NormalSpec, NormalVerb>] = &[
     sbind(
         GLOBAL,
         ch('?'),
-        NormalVerb::Studio(StudioCommand::OpenHelp),
+        NormalVerb::Studio(StudioCommand::HELP),
         false,
     ),
     sbind(GLOBAL, ch('/'), NormalVerb::OpenSearch, false),
@@ -424,21 +424,21 @@ pub(crate) const CHORD_BINDINGS: &[ScopedBinding<ChordSpec, StudioCommand>] = &[
         ChordMod::CtrlAny,
         ChordScope::Workspace,
         ch('f'),
-        StudioCommand::OpenFileHub(crate::FileHubTab::Quick),
+        StudioCommand::file_tab(crate::FileHubTab::Quick),
         false,
     ),
     cbind(
         ChordMod::CtrlAny,
         ChordScope::Workspace,
         ch('o'),
-        StudioCommand::OpenFileHub(crate::FileHubTab::Quick),
+        StudioCommand::file_tab(crate::FileHubTab::Quick),
         false,
     ),
     cbind(
         ChordMod::CtrlShift,
         ChordScope::Workspace,
         ch('e'),
-        StudioCommand::OpenFileHub(crate::FileHubTab::Export),
+        StudioCommand::file_tab(crate::FileHubTab::Export),
         false,
     ),
     cbind(

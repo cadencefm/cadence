@@ -256,9 +256,7 @@ impl App {
         }
         self.editor.input.enter_studio();
         self.editor.workspace.set_score_view(view, selected);
-        self.editor
-            .workspace
-            .repair_score_event(self.playback.document());
+        self.editor.repair_score_event(self.playback.document());
         self.set_status(format!("Score · {}", view.label()));
         Ok(Outcome::default())
     }

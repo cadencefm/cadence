@@ -1,5 +1,5 @@
 //! Unit tests covering typed `Action` domain execution, undo/redo,
-//! and public `App` deck/overlay/focus controller helpers.
+//! and command targeting across lenses and overlays.
 use crate::*;
 use cadence_core::material::{NodeBody, Project};
 use cadence_core::midi_map::MidiPadMode;
@@ -604,11 +604,11 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
 }
 
 #[test]
-fn public_view_focus_and_overlay_helpers_control_session_state() {
+fn commands_resolve_lens_focus_and_overlay_targets() {
     let (mut app, _) = demo_memory_app();
 
     // Deck opening & zoom.
-    app.open_deck(DeckKind::Mixer).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Mixer));
     app.set_zoomed(true);
     assert!(app.layout().zoomed());
@@ -618,42 +618,46 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     // Mixer slot & Macro slot & Arrange cursor.
     app.set_mixer_slot(MixerSlot::Pan);
     assert_eq!(app.mixer_ui().slot(), MixerSlot::Pan);
-    app.open_deck(DeckKind::Macros).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
     app.set_macro_slot(3);
     assert_eq!(app.macro_ui().slot(), 3);
 
     let lane0 = app.project().lanes[0].id;
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.set_arrange_cursor(Some(lane0), 16);
     assert_eq!(app.selected_lane(), Some(lane0));
     assert_eq!(app.arrange_ui().step, 16);
 
     // Graph & dual-live Bank focus.
-    app.open_deck(DeckKind::Graph).unwrap();
-    app.set_graph_mode(GraphMode::Composition);
+    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+        .unwrap();
     assert_eq!(app.lenses().graph().mode(), GraphMode::Composition);
-    app.open_deck(DeckKind::Bank).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Bank));
 
     // Devices tab.
-    app.open_devices_tab(DevicesTab::Audio);
+    app.apply(StudioCommand::GoDevices(DevicesTab::Audio))
+        .unwrap();
     assert_eq!(app.devices().tab, DevicesTab::Audio);
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Midi));
 
     // Object deck openers + Rack tab/slot + control cursor.
     let rack0 = app.project().voice_racks().next().unwrap().id;
     let rack0_ref = RackRef::Rack(rack0);
-    app.open_rack(rack0_ref).unwrap();
+    app.apply(StudioCommand::OpenRack(rack0_ref)).unwrap();
     assert_eq!(app.detail(), Detail::Rack(rack0_ref));
-    app.set_rack_tab(RackTab::Patchbay);
+    app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
+        .unwrap();
     assert_eq!(app.rack_ui().tab, RackTab::Patchbay);
-    app.set_rack_tab(RackTab::Panel);
+    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+        .unwrap();
     app.set_rack_panel_slot(1);
     assert_eq!(app.rack_ui().panel_slot, 1);
     app.set_control_cursor(1);
     assert!(app.control_cursor() <= 1);
 
-    app.open_lane(lane0).unwrap();
+    app.apply(StudioCommand::InspectLane(lane0)).unwrap();
     assert_eq!(app.selected_lane(), Some(lane0));
     assert_eq!(
         app.lenses().score_state().inline_focus,
@@ -661,14 +665,14 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     );
 
     let placement0 = app.project().lanes[0].placements[0].id;
-    app.open_placement(placement0).unwrap();
+    app.apply(StudioCommand::OpenPlacement(placement0)).unwrap();
     assert_eq!(app.selected_placement(), Some(placement0));
     assert_eq!(
         app.lenses().score_state().inline_focus,
         crate::layout::ScoreInlineFocus::Placement(placement0)
     );
 
-    app.open_rack(RackRef::Master).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Master)).unwrap();
     assert_eq!(app.detail(), Detail::Rack(RackRef::Master));
 
     app.apply(Action::AddEffect {
@@ -677,7 +681,7 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     })
     .unwrap();
     let fx_id = app.rack(rack0).unwrap().chain.last().unwrap().id;
-    app.open_effect(fx_id).unwrap();
+    app.apply(StudioCommand::OpenEffect(fx_id)).unwrap();
     assert_eq!(app.detail(), Detail::Effect(fx_id));
 
     // Modeless Studio, Jam, Phrase Bloom Compose, and Step Insert modes.
@@ -702,10 +706,14 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     assert_eq!(app.mode_name(), "STUDIO");
 
     // Overlays: Settings, Help, SongProperties, PresetBrowser, GrooveBrowser, Palette.
-    app.open_settings_view();
+    app.apply(crate::StudioCommand::OpenSettings).unwrap();
     assert!(app.show_settings());
 
-    app.open_help_view(Some(HelpTab::SoundFx), 2);
+    app.apply(crate::StudioCommand::OpenHelp {
+        tab: Some(HelpTab::SoundFx),
+        scroll: 2,
+    })
+    .unwrap();
     assert!(app.show_help());
     assert_eq!(
         app.build_help_view().active_tab,
@@ -716,32 +724,41 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     );
     assert_eq!(app.overlays().card_scroll().unwrap(), 2);
 
-    app.open_song_properties_view(SongPropRow::Tempo, false);
+    app.apply(crate::StudioCommand::SongProperties {
+        row: SongPropRow::Tempo,
+        edit: false,
+    })
+    .unwrap();
     assert!(app.song_properties_view().is_some());
 
-    app.open_palette_view("bpm ");
+    app.apply(crate::StudioCommand::OpenPalette).unwrap();
+    app.type_text("bpm ").unwrap();
     assert_eq!(app.command_line(), Some("bpm "));
 
-    app.open_rack(rack0_ref).unwrap();
-    app.open_preset_browser_view().unwrap();
+    app.apply(StudioCommand::OpenRack(rack0_ref)).unwrap();
+    app.apply(crate::StudioCommand::browse_presets(&app))
+        .unwrap();
     assert!(app.preset_browser_view().is_some());
     app.cancel_active_preview_browser().unwrap();
 
-    app.open_groove_browser_view(fx_id).unwrap();
+    app.apply(crate::StudioCommand::BrowseFilterGrooves(Some(fx_id)))
+        .unwrap();
     assert!(app.groove_browser_view().is_some());
     app.cancel_active_preview_browser().unwrap();
 
-    // Sample deck view & Sample edit picker (requires a Sampler Voice Rack).
+    // An empty Sampler has no destructive audio operations.
     app.apply(Action::CreateRack {
         name: "Smp".into(),
         role: RackRole::Voice,
         sound: Some(workflow::SoundChoice::Template(RackTemplate::Sampler)),
     })
     .unwrap();
-    app.open_deck(crate::DeckKind::Sample).unwrap();
+    app.apply(StudioCommand::GoDeck(crate::DeckKind::Sample))
+        .unwrap();
     assert!(app.sample_deck_focused());
-    // Without a loaded audio file, open_sample_edit_picker_view errors cleanly instead of panicking.
-    assert!(app.open_sample_edit_picker_view().is_err());
+    app.press_key("q").unwrap();
+    let ring = app.radial().unwrap().active_ring().unwrap();
+    assert!(!ring.petals.iter().any(|petal| petal.label == "Process WAV"));
 }
 
 #[test]

@@ -31,7 +31,6 @@ pub enum StudioCommand {
         edit: bool,
     },
     BrowsePresets(Option<Id>),
-    SavePreset,
     BrowseFilterGrooves(Option<Id>),
     RenameEntity(EntityRef),
     DeleteEntity(EntityRef),
@@ -79,6 +78,14 @@ pub enum StudioCommand {
     ExtractContour(Option<Id>),
     OpenSection(Id),
     OpenNode(Id),
+    OpenPlacement(Id),
+    OpenMacro {
+        index: u8,
+        binding: Option<usize>,
+    },
+    SetRackTab(crate::RackTab),
+    SetGraphMode(crate::GraphMode),
+    SetDevicesTab(DevicesTab),
     OpenRack(RackRef),
     OpenEffect(Id),
     OpenLane(Id),
@@ -121,7 +128,6 @@ pub enum StudioCommand {
     RenameEffect,
     ForkFilterGroove,
     SaveFilterGroove,
-    LoadFilterGrooveBank,
     GoDeck(DeckKind),
     GoDevices(DevicesTab),
     AudioPanic,
@@ -134,10 +140,7 @@ pub enum StudioCommand {
     ZoomViewOut,
     ZoomViewReset,
     NewProject,
-    OpenFileHub(FileHubTab),
-    SaveTakeHub,
-    SaveMidiProfileHub,
-    LoadMidiProfileHub,
+    FileHub(crate::FileHubTarget),
     KeepFocusedOverride,
     KeepAllOverrides,
     ReleaseFocusedLane,
@@ -148,14 +151,46 @@ pub enum StudioCommand {
     OpenInspect,
     OpenSettings,
     SetTheme(ThemeId),
-    OpenHelp,
+    OpenHelp {
+        tab: Option<crate::HelpTab>,
+        scroll: usize,
+    },
     OpenAssets,
     Quit,
     Undo,
     Redo,
 }
 
+impl From<crate::view::GraphTarget> for StudioCommand {
+    fn from(target: crate::view::GraphTarget) -> Self {
+        use crate::view::GraphTarget;
+        match target {
+            GraphTarget::Node(id) => Self::OpenNode(id),
+            GraphTarget::Lane(id) => Self::InspectLane(id),
+            GraphTarget::Rack(rack) => Self::OpenRack(rack),
+            GraphTarget::Effect(id) => Self::OpenEffect(id),
+            GraphTarget::Macro(index) => Self::OpenMacro {
+                index,
+                binding: None,
+            },
+        }
+    }
+}
+
 impl StudioCommand {
+    pub const HELP: Self = Self::OpenHelp {
+        tab: None,
+        scroll: 0,
+    };
+
+    pub fn browse_presets(app: &App) -> Self {
+        Self::BrowsePresets(app.active_voice_rack_id())
+    }
+
+    pub(crate) const fn file_tab(tab: FileHubTab) -> Self {
+        Self::FileHub(crate::FileHubTarget::Tab(tab))
+    }
+
     pub(crate) const SONG_PROPERTIES: Self = Self::SongProperties {
         row: SongPropRow::Title,
         edit: false,
@@ -611,7 +646,7 @@ const STUDIO: &[CommandSpec]=&[
         "Load Filter Groove Bank",
         "Choose a filter groove bank from a JSON file",
         "load import open filter groove bank json file picker custom",
-        StudioCommand::LoadFilterGrooveBank,
+        StudioCommand::FileHub(crate::FileHubTarget::LoadGrooveBank),
     ),
     cmd(
         "workflow.send",
@@ -801,7 +836,7 @@ const STUDIO: &[CommandSpec]=&[
         "Open File Hub (Quick Open / Recent)",
         "Start a blank project or open recent projects, examples, and takes",
         "file hub open project load recent examples quick takes",
-        StudioCommand::OpenFileHub(FileHubTab::Quick),
+        StudioCommand::file_tab(FileHubTab::Quick),
     ),
     cmd(
         "file.hub_browse",
@@ -809,7 +844,7 @@ const STUDIO: &[CommandSpec]=&[
         "Browse Files & Folders",
         "Navigate directories, portable bundles, projects, and external songs on disk",
         "browse files folders directory filesystem open bundle",
-        StudioCommand::OpenFileHub(FileHubTab::Browse),
+        StudioCommand::file_tab(FileHubTab::Browse),
     ),
     cmd(
         "file.hub_import",
@@ -817,7 +852,7 @@ const STUDIO: &[CommandSpec]=&[
         "Import… (Song / Preset / MIDI / Take)",
         "Open File Hub Import tab for external songs, Instrument Presets, Groove Banks, MIDI Profiles, or Takes",
         "import song rbs preset midi profile take file hub",
-        StudioCommand::OpenFileHub(FileHubTab::Import),
+        StudioCommand::file_tab(FileHubTab::Import),
     ),
     cmd(
         "file.hub_save",
@@ -825,7 +860,7 @@ const STUDIO: &[CommandSpec]=&[
         "Save Project / Save As / Bundle",
         "Save project, portable bundle, preset, or MIDI profile",
         "save as bundle write project",
-        StudioCommand::OpenFileHub(FileHubTab::Save),
+        StudioCommand::file_tab(FileHubTab::Save),
     ),
     cmd(
         "file.save_midi_profile",
@@ -833,7 +868,7 @@ const STUDIO: &[CommandSpec]=&[
         "Save Active MIDI Profile",
         "Export active controller profile and user MIDI Learn mappings to .midi.json",
         "save export midi profile custom controller json",
-        StudioCommand::SaveMidiProfileHub,
+        StudioCommand::FileHub(crate::FileHubTarget::SaveMidiProfile),
     ),
     cmd(
         "file.load_midi_profile",
@@ -841,7 +876,7 @@ const STUDIO: &[CommandSpec]=&[
         "Load Custom MIDI Profile",
         "Import a custom .midi.json controller profile via File Hub",
         "load import midi profile custom controller json",
-        StudioCommand::LoadMidiProfileHub,
+        StudioCommand::FileHub(crate::FileHubTarget::LoadMidiProfile),
     ),
     cmd(
         "file.hub_export",
@@ -849,7 +884,7 @@ const STUDIO: &[CommandSpec]=&[
         "Export WAV / Stems",
         "Render a 16-bit PCM master WAV with optional Voice Rack stems",
         "export wav stems render audio mixdown",
-        StudioCommand::OpenFileHub(FileHubTab::Export),
+        StudioCommand::file_tab(FileHubTab::Export),
     ),
     cmd(
         "live.keep_focused",
@@ -937,7 +972,7 @@ const STUDIO: &[CommandSpec]=&[
         "Keyboard Help & Cheatsheet",
         "Searchable reference of all decks, keys, mouse gestures, and commands",
         "help cheatsheet keys bindings mouse wheel pinch manual",
-        StudioCommand::OpenHelp,
+        StudioCommand::HELP,
     ),
     cmd(
         "app.assets",
@@ -1275,16 +1310,18 @@ mod tests {
             DeckKind::Midi,
             DeckKind::Mixer,
         ] {
-            let _ = app.open_deck(deck);
+            let _ = app.apply(StudioCommand::GoDeck(deck));
             let ring = app.build_radial_ring(RadialTarget::Leader(RadialLeader::Lens));
             assert_ring(&ring, &format!("Lens::{deck:?}"));
         }
-        app.set_graph_mode(GraphMode::Composition);
+        app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+            .unwrap();
         assert_ring(
             &app.build_radial_ring(RadialTarget::Leader(RadialLeader::Lens)),
             "Lens::GraphComposition",
         );
-        app.open_devices_tab(DevicesTab::Midi);
+        app.apply(StudioCommand::GoDevices(DevicesTab::Midi))
+            .unwrap();
         assert_ring(
             &app.build_radial_ring(RadialTarget::Leader(RadialLeader::Lens)),
             "Lens::DevicesMidi",

@@ -72,7 +72,13 @@ Deferred by agreement. Preserve selection by typed command and subject while lab
 
 Codex reproduced the hazard during the catalog review from 03e60457. Start a short rack audition and open the Palette during playback of the note. Leave the [Stop Preview row](../crates/app/src/commands/available.rs#L258) selected until the sound finishes. Its label still says Stop Preview. Accepting it invokes the [current playback toggle](../crates/app/src/controller/dispatch/playback/preview.rs#L243) and can start the song. Verify that idle rows refresh in place, removal never transfers activation to a neighbor and a held press cannot start the song after the preview ends. Exercise take arming, MIDI capture and a changed rack or visit while the surface remains open.
 
+During the navigation review from c64ec17e, a socket selection of Bass while a Saw gain field was open changed the selection to Low voice and left the field open. Cancelled without submitting. Check [value submission](../crates/app/src/controller/editor/value_editor.rs#L1924) with a changed focus, a removed original target and an unrelated edit. The value must never be applied to the replacement selection. This observation alone does not establish an incorrect write.
+
 ## Evidence
+
+**Navigation from c64ec17e.** The [graph target conversion](../crates/app/src/commands/catalog.rs#L165) emits one Studio command for keyboard, radial and pointer. Lens tabs share command identity. [Jam](../crates/app/src/controller/editor/input/jam.rs#L75) and the [header](../crates/app/src/controller/editor/pointer/overlay.rs#L102) use the same Help and Palette commands. Continue checking hint visibility across all contexts.
+
+**Live checks from c64ec17e.** On Material Sketch the direct lens key, Mixer double-click, Palette and socket returned identical Saw selection. Back from Sound Rack restored the original placement in Material. Open Lane took Bass to Score. Inspect Lane and socket selection both opened Low voice. One Back restored the Mixer in each case. File Hub opened Quick, Browse and Import. The Sound Rack lens leader opened. The final project, flags and revision matched the clean initial state.
 
 **Catalog review from 03e60457.** Keyboard, pointer, radial and socket inserted matching Drive patches on Saw. In the Mixer the Palette showed the working Q → F → D route. While a preview was sounding, immediate acceptance of Stop Preview left the transport stopped. The expiry case above remains open.
 

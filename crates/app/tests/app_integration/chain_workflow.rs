@@ -3,6 +3,7 @@
 //! inline unnamed node GC vs named Bank retention, and automatic derivation names.
 use crate::common::empty_app;
 use cadence_app::authoring::DraftField;
+use cadence_app::StudioCommand;
 use cadence_app::{workflow::SoundChoice, Action, App, ChainSite, PlacedSound};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
@@ -335,7 +336,7 @@ fn the_material_rack_lists_the_chain_and_edits_it_in_place() {
         name: None,
     })
     .unwrap();
-    app.open_placement(placement).unwrap();
+    app.apply(StudioCommand::OpenPlacement(placement)).unwrap();
     let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "test");
     let mr = fv
         .decks
@@ -434,7 +435,7 @@ fn a_shared_chain_row_says_how_many_pointers_read_it() {
         voice: None,
     })
     .unwrap();
-    app.open_placement(placement).unwrap();
+    app.apply(StudioCommand::OpenPlacement(placement)).unwrap();
     let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "test");
     let mr = fv
         .decks

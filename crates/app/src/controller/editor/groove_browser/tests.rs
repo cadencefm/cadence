@@ -61,7 +61,8 @@ fn rejected_edit_preserves_the_heard_groove_and_load_is_one_undo() {
     io.insert_filter_grooves_file(LOCAL, bank(&[(7, 77), (19, 103)]));
     let mut app = session(&io, SONG);
     let original = app.project().clone();
-    app.open_groove_browser_view(FILTER).unwrap();
+    app.apply(crate::StudioCommand::BrowseFilterGrooves(Some(FILTER)))
+        .unwrap();
     app.press_key("Down").unwrap();
     let trial = app.project().clone();
     let window = app.audio_project().clone();
@@ -93,7 +94,8 @@ fn exporting_an_imported_groove_does_not_copy_or_activate_a_bank() {
     let before = app.project().clone();
     let audio = app.audio_project().clone();
     let revision = app.revision();
-    app.open_groove_browser_view(FILTER).unwrap();
+    app.apply(crate::StudioCommand::BrowseFilterGrooves(Some(FILTER)))
+        .unwrap();
     app.press_keys(["Down", "s"]).unwrap();
     assert_eq!(
         app.value_input_view().unwrap().subtitle,

@@ -2,6 +2,7 @@ use super::*;
 use crate::drafts::WorkflowKind;
 use crate::file_hub::SaveRow;
 use crate::pointer::SheetOp;
+use crate::StudioCommand;
 use crate::{
     Action, DocumentPath, KeyStep, LiveFlags, MemoryHostIo, Project, RackRef, SampleLibrary,
 };
@@ -23,7 +24,8 @@ fn session() -> (App, Arc<MemoryHostIo>, Id) {
         io.clone(),
     )
     .unwrap();
-    app.open_rack(RackRef::Rack(rack)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+        .unwrap();
     (app, io, rack)
 }
 
@@ -125,7 +127,7 @@ fn midi_confirmation_expires_on_profile_switch_even_when_the_original_is_restore
     let original = app.active_midi_profile();
     let previous = MidiProfile::by_id("minilab3_daw");
     io.insert_midi_profile(PROFILE, previous.clone());
-    app.open_file_hub_for_midi_profile_save();
+    app.apply(crate::FileHubTarget::SaveMidiProfile).unwrap();
     edit_path(&mut app, PROFILE);
     app.press_keys(["Enter"]).unwrap();
     let (title, message) = app.confirm_prompt().unwrap();
@@ -162,7 +164,7 @@ fn blocked_profile_write_preserves_preferences_and_can_be_retried() {
     let before = app.active_midi_profile();
     let config = app.config().clone();
     io.insert_file("/studio/blocked", b"not a directory");
-    app.open_file_hub_for_midi_profile_save();
+    app.apply(crate::FileHubTarget::SaveMidiProfile).unwrap();
     edit_path(&mut app, "/studio/blocked/new.midi.json");
     assert!(app.press_keys(["Enter"]).is_err());
     assert_eq!(app.config(), &config);

@@ -3,6 +3,7 @@ use crate::common::{
 };
 use cadence_app::view::{DeckView, FrameView};
 use cadence_app::workflow::SoundChoice;
+use cadence_app::StudioCommand;
 use cadence_app::{Action, DeckKind};
 use cadence_core::dsp::LivePeakRecorder;
 use cadence_core::material::Project;
@@ -112,7 +113,7 @@ fn sample_rack(tmp: &TempTestDir) -> (cadence_app::App, u64, u16, u16) {
 
 fn coincident_markers(tmp: &TempTestDir) -> FrameView {
     let (mut app, rack, zone, module) = sample_rack(tmp);
-    app.open_deck(DeckKind::Sample).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Sample)).unwrap();
     app.apply(Action::SetSamplerRegion {
         rack,
         zone,
@@ -242,7 +243,7 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
         let (mut app, break_id, zone_id, mod_id) = sample_rack(&tmp);
         let slice2_frame = BREAK_FRAMES / 4;
 
-        app.open_deck(cadence_app::layout::DeckKind::Sample)
+        app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
             .unwrap();
         app.apply_pointer_op(crate::common::focused_source(&app).sample(
             cadence_app::pointer::SampleOp::SetSampleCursor {
@@ -322,7 +323,7 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
             sound: Some(SoundChoice::Template(RackTemplate::Sampler)),
         })
         .unwrap();
-        app.open_deck(cadence_app::layout::DeckKind::Sample)
+        app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
             .unwrap();
         let fv_empty = app.frame_view(&snap, STATUS);
         let sv_empty = fv_empty
@@ -339,7 +340,7 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
 }
 
 #[test]
-fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
+fn gpu_renders_sample_deck_live_recording_monitor_and_process_menu() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let tmp = TempTestDir::new("sample-deck-rec");
         let save_path = tmp.path().join("project.json");
@@ -365,7 +366,7 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
             }),
         })
         .unwrap();
-        app.open_deck(cadence_app::layout::DeckKind::Sample)
+        app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
             .unwrap();
         app.set_zoomed(true);
 
@@ -462,22 +463,20 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
             render_checked(gpu, "sample-08-recording-light.png", &fv_rec, &light, 0.18);
         assert_ne!(px_rec_dark, px_rec_light);
 
-        // 3. Offline Sample Edit picker overlay (over idle Sample deck)
+        // 3. Process the sample from its context menu.
         app.apply(Action::CancelAudioRecord).unwrap();
         app.apply(Action::Stop).unwrap();
         let base_snap = AudioSnapshot {
             sample_rate: 48_000,
             ..AudioSnapshot::default()
         };
-        app.open_sample_edit_picker_view().unwrap();
-        let fv_picker = app.frame_view(&base_snap, STATUS);
-        assert!(fv_picker.overlay.is_some());
-        render_checked(
-            gpu,
-            "sample-05-edit-picker-dark.png",
-            &fv_picker,
-            &dark,
-            0.20,
+        app.press_keys(["q", "e"]).unwrap();
+        assert_eq!(
+            app.radial().unwrap().active_ring().unwrap().title,
+            "SAMPLE · PROCESS WAV"
         );
+        let fv_process = app.frame_view(&base_snap, STATUS);
+        assert!(fv_process.overlay.is_some());
+        render_checked(gpu, "sample-05-process-dark.png", &fv_process, &dark, 0.20);
     });
 }

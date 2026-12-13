@@ -5,6 +5,7 @@
 //! 4. Macros Deck (`gk`) keyboard controls, sound-only fast path, typed Actions, Chrome summary & Signal Graph (`gG`) fan-out cables
 use cadence_app::layout::DeckKind;
 use cadence_app::view::{DeckView, GraphEdgeKind, GraphTarget};
+use cadence_app::StudioCommand;
 use cadence_app::{workflow::SoundChoice, Action, App};
 use cadence_core::macros::{MacroBinding, MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
 use cadence_core::material::{
@@ -480,7 +481,8 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
     );
 
     // 2. When explicitly focused inside a Rack deck, FocusedMacro 0 targets the Rack instead!
-    app.open_rack(RackRef::Rack(saw_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(saw_id)))
+        .unwrap();
     assert!(app.deck_focused());
     let prev_m1 = app.project().macro_control(0).unwrap().value;
     app.handle_midi(MidiMessage::Control {
@@ -495,7 +497,7 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
     );
 
     // 3. Open Macros Deck, select M2, arm MIDI Learn onto Project Macro 2 (`MidiTarget::ProjectMacro { slot: 1 }`)!
-    app.open_deck(DeckKind::Macros).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
     assert!(app.macros_focused());
     app.set_macro_slot(1);
     assert_eq!(app.macro_ui().slot(), 1);
@@ -657,7 +659,7 @@ fn signal_graph_projects_macro_nodes_and_fanout_edges_and_navigates_to_macros_de
     .unwrap();
 
     // Open Signal Graph and inspect Macro nodes + fan-out cables!
-    app.open_deck(DeckKind::Graph).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     let snap = AudioSnapshot::default();
     let fv = app.frame_view(&snap, "CoreAudio");
     assert_eq!(fv.chrome.active_macro_count, 1);
@@ -1098,7 +1100,7 @@ fn midi_macro_cc_sweeps_and_keyboard_nudges_coalesce_via_sound_only_fast_path() 
     );
 
     // 2. Coalesced Macro dial drags on Macros deck collapse cleanly without resyncing SampleBank.
-    app.open_deck(DeckKind::Macros).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
     app.set_macro_slot(0);
     app.begin_pointer_drag();
     for step in 1..=5 {

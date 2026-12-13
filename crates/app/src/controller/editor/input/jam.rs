@@ -72,14 +72,8 @@ impl App {
                 self.set_status(format!("Bank {}", bank + 1));
                 Ok(Outcome::default())
             }
-            JamVerb::Palette => {
-                self.open_palette(String::new());
-                Ok(Outcome::default())
-            }
-            JamVerb::Help => {
-                self.open_help_overlay();
-                Ok(Outcome::default())
-            }
+            JamVerb::Palette => self.apply(StudioCommand::OpenPalette),
+            JamVerb::Help => self.apply(StudioCommand::HELP),
             JamVerb::Octave(step) => {
                 let octave = self.editor.input.shift_octave(step);
                 self.set_status(format!("Octave {octave}"));

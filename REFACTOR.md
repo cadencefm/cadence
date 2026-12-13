@@ -8,11 +8,11 @@ This is a temporary working record for the checkout at [682e5f9e](https://github
 
 ## Coverage
 
-The baseline included 517 Rust files. The current inventory includes 547. Each list also includes relevant manifests and supporting inputs. A file can participate in several workflows. Review the complete file in its home list and reference that entry from other work.
+The baseline included 517 Rust files. The current inventory includes 548. Each list also includes relevant manifests and supporting inputs. A file can participate in several workflows. Review the complete file in its home list and reference that entry from other work.
 
 | File list | Current Rust files | Decisions to follow across owners |
 | --- | ---: | --- |
-| [App](refactor/app.md) | 250 | Authored versus audible state, input routing, workspace, edits, capture, catalogs and projections |
+| [App](refactor/app.md) | 251 | Authored versus audible state, input routing, workspace, edits, capture, catalogs and projections |
 | [Core](refactor/core.md) | 79 | Valid domain values, musical time, graph evaluation, parameter precedence, DSP and storage primitives |
 | [Formats](refactor/formats.md) | 31 | Bounded conversion, validation, references, resource roots and lossless persistence |
 | [Engine](refactor/engine.md) | 33 | Real-time publication, voice lifetime, routing, recording, devices and offline equivalence |
@@ -70,9 +70,13 @@ Codex continued from [8adc2c50](https://github.com/cadencefm/cadence/commit/8adc
 
 ### Resolve the initiating subject and command
 
+**Navigation review from c64ec17e.** Codex removed public deck and dialog openers and routed named subjects through [typed navigation](refactor/app.md#typed-actions). The [File Hub](refactor/app.md#overlays-and-preferences) prepares its destination before opening once. Continue with cursor and selection authority, catalog replacement, take publication and compound edits. The [live projection decision and expiry reproduction](refactor/bindings.md#live-projection-and-stable-identity) remain deferred.
+
+**Integrated verification from c64ec17e.** Formatting, both strict Clippy configurations and release build passed. The workspace passed 1,827 tests and the ignored timing case passed separately. Debug engine passed 140, minimal CLI passed 12, release audio passed 11 and three selected Metal workflows passed. Inspected the live Mixer and Process WAV radial. [Live navigation](refactor/bindings.md#evidence) left the project, flags and revision unchanged.
+
 **Playback review from 1bfff087.** [Audition, mix and timing](refactor/app.md#performance-and-takes) use typed requests across editor, device and host surfaces. Continue the authority review with [navigation, gestures, catalog replacement and compound edits](refactor/app.md#typed-actions). Preserve separate checks for host observations and for the contexts in which commands are offered.
 
-**Dispatch review from 61c7be39.** Codex restricted execution to the [dispatcher](crates/app/src/controller/dispatch/mod.rs#L197) and migrated callers reported by Rust. Editor, MIDI and script paths now submit typed requests for history, performance, material, rack, macro, sampler, section and recording operations. A second pass restricted [document publication](crates/app/src/controller/dispatch/playback/document.rs#L785). [Wire fields](src/host/protocol/wire.rs#L484) share both conversions. [Lens builders](crates/app/src/view/mod.rs#L550) borrow the same immutable frame context. Remaining shared methods and direct workspace decisions are catalogued by owner. Moving a caller does not close its file.
+**Dispatch review from 61c7be39.** Codex restricted execution to the [dispatcher](crates/app/src/controller/dispatch/mod.rs#L208) and migrated callers reported by Rust. Editor, MIDI and script paths now submit typed requests for history, performance, material, rack, macro, sampler, section and recording operations. A second pass restricted [document publication](crates/app/src/controller/dispatch/playback/document.rs#L785). [Wire fields](src/host/protocol/wire.rs#L484) share both conversions. [Lens builders](crates/app/src/view/mod.rs#L550) borrow the same immutable frame context. Remaining shared methods and direct workspace decisions are catalogued by owner. Moving a caller does not close its file.
 
 **Verification from 41339bb7.** The workspace passed 1,827 tests plus the projection timing case run separately. The visible release editor returned the same result for keyboard, palette and typed Undo with a Bass mute staged over a tempo edit. The Reese trial survived unstaging. A Bass mute and Motion jump queued for step 16 and landed at bar 5. A Drive insert on Saw undid in one step. The authored project and flags matched the opening state.
 

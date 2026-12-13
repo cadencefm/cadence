@@ -1,5 +1,6 @@
 use crate::common::{demo_app, empty_app, hermetic_app_with_roots, write_synthetic_wav};
 use cadence_app::workflow::SoundChoice;
+use cadence_app::StudioCommand;
 use cadence_app::{authoring::DraftField, Action, App, PlacedSound};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::{
@@ -349,7 +350,7 @@ fn sample_browser_assigns_exact_duplicate_alias_only_on_accept_and_undo_restores
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    a.open_rack(RackRef::Rack(id)).unwrap();
+    a.apply(StudioCommand::OpenRack(RackRef::Rack(id))).unwrap();
     let before = a.project().clone();
     let revision = a.revision();
     assert!(!a.ready());
@@ -600,7 +601,8 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
     })
     .unwrap();
     a.set_config_persist_on_change(false);
-    a.open_file_hub(FileHubTab::Quick);
+    a.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Quick))
+        .unwrap();
     assert!(matches!(
         a.frame_view(&AudioSnapshot::default(), "silent").overlay,
         Some(OverlayView::FileHub(_))

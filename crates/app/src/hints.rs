@@ -301,7 +301,7 @@ impl HintList {
                     "cursor pies",
                 );
                 self.command(Chord::OpenPalette, "palette");
-                self.command(Chord::OpenHelp, "help");
+                self.command(Chord::HELP, "help");
             }
         }
     }

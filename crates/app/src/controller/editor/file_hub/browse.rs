@@ -836,14 +836,16 @@ mod tests {
         );
         let mut app =
             App::new_with_host_io(Project::demo(), "/studio/song.json".into(), io).unwrap();
-        app.open_file_hub(FileHubTab::Browse);
+        app.apply(crate::FileHubTarget::Tab(FileHubTab::Browse))
+            .unwrap();
         app.press_key("End").unwrap();
         let hub = app.overlays().file_hub().unwrap();
         assert_eq!(hub.entries[hub.cursor].label, "pulse.json");
         assert_eq!(hub.entries[hub.cursor].kind, FileEntryKind::Json);
         app.press_key("Enter").unwrap();
         assert_eq!(app.filter_grooves().grooves(), &[groove]);
-        app.open_file_hub(FileHubTab::Import);
+        app.apply(crate::FileHubTarget::Tab(FileHubTab::Import))
+            .unwrap();
         let hub = app.overlays().file_hub().unwrap();
         assert!(hub.entries.iter().any(|entry| {
             entry.label == "extra.grooves.json" && entry.kind == FileEntryKind::FilterGrooveBank
@@ -860,7 +862,8 @@ mod tests {
         let mut app =
             App::new_with_host_io(Project::empty(), PathBuf::from("/music/session.json"), io)
                 .unwrap();
-        app.open_file_hub(FileHubTab::Quick);
+        app.apply(crate::FileHubTarget::Tab(FileHubTab::Quick))
+            .unwrap();
         let paths = app
             .overlays()
             .file_hub()
@@ -907,7 +910,8 @@ mod tests {
             ..app.config().clone()
         })
         .unwrap();
-        app.open_file_hub(FileHubTab::Quick);
+        app.apply(crate::FileHubTarget::Tab(FileHubTab::Quick))
+            .unwrap();
 
         let recent_labels: Vec<String> = app
             .overlays()

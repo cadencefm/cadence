@@ -3,6 +3,7 @@ use crate::common::{
     reset_chains_and_out_gain_automation, with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::DeckView;
+use cadence_app::StudioCommand;
 use cadence_app::{Action, App, DeckKind, MixerSlot};
 use cadence_core::dsp::db_to_lin;
 use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
@@ -203,7 +204,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         let mut app = App::new_in_memory(project, demo_path).unwrap();
 
         // 1. Zoomed Mixer HOT vs Unzoomed Master !CLIP
-        app.open_deck(DeckKind::Mixer).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
         app.set_zoomed(true);
         let px_zoom_hot = render_checked(
             gpu,
@@ -232,7 +233,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             })
             .unwrap();
         }
-        app.open_deck(DeckKind::Mixer).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
         app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(mid_rack))
             .unwrap();
         gpu.resize(1100, 660);
@@ -270,7 +271,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         gpu.resize(DEFAULT_W, DEFAULT_H);
 
         // 3. Top-bar DSP CPU pill (nominal & overload) + compact stereo meter + Arrange lane meters
-        app.open_deck(DeckKind::Arrange).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
         app.apply(Action::SetMonitor { visible: false }).unwrap();
         app.apply_config(cadence_core::config::UserConfig {
             show_arrange_lane_meters: true,
@@ -424,7 +425,9 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             .unwrap();
         let auto_snap = build_snapshot(auto_app.project(), 12);
 
-        auto_app.open_deck(DeckKind::Mixer).unwrap();
+        auto_app
+            .apply(StudioCommand::GoDeck(DeckKind::Mixer))
+            .unwrap();
         auto_app.set_zoomed(true);
         auto_app
             .apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
@@ -584,7 +587,7 @@ fn mixer_hover_and_focus_share_one_control_frame() {
     let rack = RackRef::Rack(project.racks[0].id);
     let snapshot = build_snapshot(&project, 24);
     let mut app = App::new_in_memory(project, path).unwrap();
-    app.open_deck(DeckKind::Mixer).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     app.set_zoomed(true);
     app.apply_pointer_op(MixerOp::SelectMixerRack(rack))
         .unwrap();

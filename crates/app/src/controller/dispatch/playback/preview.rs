@@ -1124,7 +1124,8 @@ mod tests {
     fn dependency_card_names_inputs_and_uses_one_based_musical_steps() {
         let mut app = App::new_in_memory(Project::demo(), "inspect.json".into()).unwrap();
         app.apply(Action::SelectNode { node: 4 }).unwrap();
-        app.open_palette_view("Inspect Node Dependencies");
+        app.apply(crate::StudioCommand::OpenPalette).unwrap();
+        app.type_text("Inspect Node Dependencies").unwrap();
         app.press_keys(["Enter"]).unwrap();
         let frame = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
         let Some(crate::view::OverlayView::Inspect { lines, .. }) = frame.overlay else {
@@ -1231,7 +1232,8 @@ mod tests {
     fn preview_audition_survives_async_snapshot_race_toggles_and_clears_on_completion() {
         let mut app = App::new_in_memory(Project::demo(), "preview-race.json".into()).unwrap();
         let rack_id = app.project().racks[0].id;
-        app.open_rack(RackRef::Rack(rack_id)).unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+            .unwrap();
 
         // 1. Pressing A starts preview audition with the chrome badge.
         let out = app.press_keys(["A"]).unwrap().pop().unwrap();
@@ -1282,7 +1284,8 @@ mod tests {
     fn space_stops_preview_audition_and_a_stops_after_focus_switch() {
         let mut app = App::new_in_memory(Project::demo(), "preview-controls.json".into()).unwrap();
         let rack_id = app.project().racks[0].id;
-        app.open_rack(RackRef::Rack(rack_id)).unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+            .unwrap();
 
         // Space while stopped during active preview audition stops the preview instead of playing.
         app.press_keys(["a"]).unwrap();
@@ -1293,7 +1296,8 @@ mod tests {
         assert!(!app.playing());
 
         // Switching focus to Mixer (`4`) and pressing `a` stops active preview audition cleanly.
-        app.open_rack(RackRef::Rack(rack_id)).unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+            .unwrap();
         app.press_keys(["a"]).unwrap();
         assert!(app.has_preview_audition());
         app.press_keys(["4"]).unwrap();
@@ -1338,7 +1342,7 @@ mod tests {
             .unwrap();
         app.apply(Action::LoadTake { path }).unwrap();
         app.playback.session.select_take_range(0, 2, 3);
-        app.open_deck(DeckKind::Take).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
         let snap = cadence_core::runtime::AudioSnapshot {
             input: cadence_core::runtime::AudioInputTelemetry {
                 status: cadence_core::runtime::AudioInputStatus::Running,
@@ -1358,7 +1362,9 @@ mod tests {
             RackPatch::default_sampler(),
         ));
         let mut smp_app = App::new_in_memory(proj, "nan-scope.json".into()).unwrap();
-        smp_app.open_deck(DeckKind::Sample).unwrap();
+        smp_app
+            .apply(StudioCommand::GoDeck(DeckKind::Sample))
+            .unwrap();
         let fv_smp = smp_app.frame_view(&snap, "");
         let sample_deck = fv_smp
             .decks

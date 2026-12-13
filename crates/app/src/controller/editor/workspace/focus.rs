@@ -421,6 +421,7 @@ mod tests {
     use super::*;
     use crate::layout::SplitAxis;
     use crate::view::{AudioSnapshot, DeckView};
+    use crate::StudioCommand;
     use crate::{Action, NodeBody, NoteEvent};
 
     #[test]
@@ -436,7 +437,7 @@ mod tests {
         .unwrap();
         let node = app.selected_node().unwrap();
         app.apply(Action::SelectNode { node }).unwrap();
-        app.open_deck(DeckKind::Pattern).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         let first = app.layout().focus();
         app.toggle_tile_pin(first).unwrap();
         app.set_note_voice(usize::MAX);
@@ -486,6 +487,7 @@ mod tile_selection_tests {
     use crate::layout::{DeckKind, DropZone, SplitAxis};
     use crate::pointer::{MaterialOp, WorkspaceOp};
     use crate::view::{AudioSnapshot, DeckView};
+    use crate::StudioCommand;
     use crate::{Action, App, NodeBody, NoteEvent, Project};
 
     #[test]
@@ -501,7 +503,7 @@ mod tile_selection_tests {
         .unwrap();
         let node = app.selected_node().unwrap();
         app.apply(Action::SelectNode { node }).unwrap();
-        app.open_deck(DeckKind::Pattern).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         let first = app.layout().focus();
         app.apply_pointer_op(WorkspaceOp::ToggleTilePin(first))
             .unwrap();

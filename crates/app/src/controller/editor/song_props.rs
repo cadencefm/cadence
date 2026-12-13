@@ -84,7 +84,11 @@ pub struct SongPropertiesView {
 }
 
 impl App {
-    pub(crate) fn open_song_properties(&mut self, initial_row: SongPropRow, edit_title: bool) {
+    pub(in crate::controller) fn open_song_properties(
+        &mut self,
+        initial_row: SongPropRow,
+        edit_title: bool,
+    ) {
         let mut state = SongPropertiesState {
             cursor: initial_row.index(),
             scroll_offset: None,

@@ -16,6 +16,7 @@ use super::common::{hermetic_app, snap_view};
 use cadence_app::layout::DeckKind;
 use cadence_app::pointer::{HoveredContext, HoveredEntity};
 use cadence_app::view::{DeckView, PatternContentView, UiModeKind};
+use cadence_app::StudioCommand;
 use cadence_app::{Action, App, ArrangeView, RackTab, RadialTarget};
 use cadence_core::material::{Id, NodeBody, Project};
 use cadence_core::mixer::{OutParam, RackRef};
@@ -188,7 +189,7 @@ fn left_hand_phrase_bloom_halo_composes_intervals_durations_voicings_and_rests()
         .unwrap()
         .id;
     app.apply(Action::SelectNode { node: bloom_id }).unwrap();
-    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
     app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap();
 
@@ -365,8 +366,10 @@ fn always_live_pointer_controls_coalesce_drags_and_bind_macros_and_links_cleanly
 
     // 1. Modeless rotary knob drag (`SetParamNormalized`) coalesces into a single Undo step,
     //    and `ResetControlRow` / `0` resets back to parameter default.
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
-    app.set_rack_tab(RackTab::Panel);
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
+    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+        .unwrap();
     let orig_cutoff = app.read_param_native(cutoff_addr).unwrap();
     let rev0 = app.revision();
 
@@ -498,7 +501,7 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
 
     // 3. Opening placement 2 focuses Material Rack on its derived chain with stage chips,
     //    Score `Compare` overlay, and `ChainStage` radial still offering `Open Material` & `Bypass`.
-    app.open_placement(2).unwrap();
+    app.apply(StudioCommand::OpenPlacement(2)).unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
     let (stage_node_id, pat_tile_id) = {
         let fv = snap_view(&app);

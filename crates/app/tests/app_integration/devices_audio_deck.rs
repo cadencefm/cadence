@@ -2,6 +2,7 @@
 //! audio interface rows, fuzzy pickers, persistence, recovery actions, global key invariants,
 //! rising-edge `AudioHealth` alerts, and `midi_out_error` view projection.
 use cadence_app::view::{DeckView, FrameView, OverlayView};
+use cadence_app::StudioCommand;
 use cadence_app::{
     Action, App, AudioDeckRow, DevicesTab, HostIo, KeyCode, KeyEvent, KeyModifiers, MemoryHostIo,
     Outcome,
@@ -119,17 +120,20 @@ fn devices_tab_switching_gd_ctrl_d_actions_and_palette() {
 
     // `open_devices_tab` jumps directly to Devices · MIDI or Devices · Audio.
     app.press_keys(["1"]).unwrap();
-    app.open_devices_tab(DevicesTab::Midi);
+    app.apply(StudioCommand::GoDevices(DevicesTab::Midi))
+        .unwrap();
     assert!(app.devices_focused());
     assert_eq!(app.devices().tab, DevicesTab::Midi);
 
     app.press_keys(["1"]).unwrap();
-    app.open_devices_tab(DevicesTab::Audio);
+    app.apply(StudioCommand::GoDevices(DevicesTab::Audio))
+        .unwrap();
     assert!(app.devices_focused());
     assert_eq!(app.devices().tab, DevicesTab::Audio);
 
     // Action Palette "Devices · Audio" jumps directly to Devices · Audio from MIDI tab.
-    app.open_devices_tab(DevicesTab::Midi);
+    app.apply(StudioCommand::GoDevices(DevicesTab::Midi))
+        .unwrap();
     assert_eq!(app.devices().tab, DevicesTab::Midi);
     app.press_keys([
         cadence_app::KeyStep::text("`Devices Audio"),
@@ -158,7 +162,8 @@ fn devices_tab_switching_gd_ctrl_d_actions_and_palette() {
 #[test]
 fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
     let (mut app, io, _dir) = memory_app();
-    app.open_devices_tab(DevicesTab::Audio);
+    app.apply(StudioCommand::GoDevices(DevicesTab::Audio))
+        .unwrap();
     assert_eq!(app.devices().tab, DevicesTab::Audio);
     assert_eq!(app.devices().cursor, 0);
 
@@ -465,7 +470,8 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
 #[test]
 fn audio_tab_bare_hl_noop_and_global_keys_inviolable() {
     let (mut app, _io, _dir) = memory_app();
-    app.open_devices_tab(DevicesTab::Audio);
+    app.apply(StudioCommand::GoDevices(DevicesTab::Audio))
+        .unwrap();
 
     // Bare `h`/`l` and Left/Right are strictly no-op on Audio tab.
     let cfg_before = app.config().clone();
@@ -588,7 +594,8 @@ fn rising_edge_audio_health_alerts_midi_out_error_and_outcome_merge() {
     assert!(app.status().contains("Devices · Audio"));
 
     // 4. `set_midi_out_error` projects onto `MidiDeckView` and marks the `OUT` row with `alert`.
-    app.open_devices_tab(DevicesTab::Midi);
+    app.apply(StudioCommand::GoDevices(DevicesTab::Midi))
+        .unwrap();
     app.set_midi_out_error(Some(
         "MIDI OUT disconnected: MiniLab 3 DAW unplugged".into(),
     ));

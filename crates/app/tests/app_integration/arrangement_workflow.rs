@@ -1,4 +1,5 @@
 use crate::common::{demo_app, empty_app};
+use cadence_app::StudioCommand;
 use cadence_app::{
     workflow::SoundChoice, Action, App, ArrangeView, ChainSite, DeckKind, EditScope, Focus,
     InspectionReport, PlacedSound, Workspace,
@@ -1515,7 +1516,7 @@ fn a_section_key_goes_to_its_next_instance_and_wraps_to_the_first() {
         start_step: 96,
     })
     .unwrap();
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
 
     // Stopped: the Chorus key steps through its instances from the cursor and wraps.
     assert_eq!(app.arrange_ui().step, 0);
@@ -1616,7 +1617,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
     })
     .unwrap();
     let verse = app.project().sections[0].id;
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     let before = song_notes(&app);
     let at = |notes: &[(u64, u8)], from: u64, len: u64| -> Vec<(u64, u8)> {
         notes
@@ -1699,7 +1700,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
         app.status()
     );
     assert!(app.pattern_canvas_focused());
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     // One bar to the left is bar 4, which the song plays itself.
     app.set_arrange_cursor(Some(lead_lane_id), 48);
     assert_eq!(app.arrange_ui().step, 48);
@@ -1855,7 +1856,7 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
     );
 
     // Arrange marks the block as this instance's own, and the keys edit it here only.
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.set_arrange_cursor(Some(lane), 0);
     let frame = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
     let arrange = frame
@@ -1909,7 +1910,7 @@ fn a_sections_block_can_be_made_one_instances_own() {
     })
     .unwrap();
     let second_inst = app.project().instances[1].id;
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     let notes_before = song_notes(&app);
 
     // In the second Verse, make the block that Verse's own. Nothing changes in sound.
@@ -1982,7 +1983,7 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
         length_steps: 32,
     })
     .unwrap();
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     let verse = app.project().sections[0].id;
 
     // With the cursor inside the Verse, the palette offers to capture and to detach.
@@ -2071,7 +2072,7 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     let under = app.project().lanes[0].placements[0].id;
     app.apply(Action::DeletePlacement { placement: under })
         .unwrap();
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     let verse = |app: &App| app.project().sections[0].clone();
     let blocks = |app: &App, lane: usize| -> Vec<(u32, u32, bool)> {
         arrange_blocks(app, lane)
@@ -2185,7 +2186,7 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     placed_synth(&mut app, "Bass", vec![step_deg(7)]);
     let lead_lane = app.project().lanes[0].id;
     let bass_lane = app.project().lanes[1].id;
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.set_arrange_cursor(Some(lead_lane), 8);
     assert_eq!(app.selected_lane(), Some(lead_lane));
     assert_eq!(
@@ -2279,7 +2280,7 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
     };
 
     // In the second verse, Enter opens the block in Material Rack and projects B05 in Score's inline bar.
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.set_arrange_cursor(Some(lead_lane), 64);
     assert_eq!(app.selected_placement(), Some(block));
     app.press_keys(["Enter"]).unwrap();
@@ -2396,7 +2397,7 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
     .unwrap();
 
     // Copy and paste put a copy after it in the section, so in both verses.
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.set_arrange_cursor(Some(lead_lane), 64);
     app.press_keys(["Ctrl+c", "Ctrl+v"]).unwrap();
     let on_lead: Vec<_> = verse(&app)
@@ -2477,7 +2478,7 @@ fn the_views_that_follow_placements_see_a_sections_blocks() {
 
     // A note the Verse plays can be inspected like any other: its provenance names the
     // lane and the block that made it.
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.apply(Action::SetArrangeView {
         view: ArrangeView::Overview,
     })
@@ -2642,7 +2643,7 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
     assert!(app.playing_loop().is_none());
 
     // Open the shared section block in Score and toggle its Own / Shared scope via inline bar op.
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.set_arrange_cursor(None, 96);
     app.press_keys(["Enter"]).unwrap();
     assert!(
@@ -2830,7 +2831,7 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
     }
 
     // Score inline bar and Arrange view represent Silence cleanly.
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.apply(Action::SelectPlacement {
         placement: silence_id,
     })
@@ -3003,7 +3004,7 @@ fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pick
     }
 
     // Slide the section item left into pickup territory (start_step = -4) via pointer drag!
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.set_arrange_cursor(Some(lead_lane), 16);
     let sec_item_0 = app.project().sections[0].items[0].id();
     app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
@@ -3540,7 +3541,7 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
     .unwrap();
 
     // Focus Arrange on bar 1 of Lead (Song placement showing through Verse).
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.set_arrange_cursor(Some(lead_lane), 0);
 
     // 1. Capture the Song placement under Verse into `Section.items`.
@@ -3696,7 +3697,7 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
     // Lanes are [Kick, Hats, Clap, Bass] (3 lanes share `kit_id`, Bass is standalone).
     let kick_lane = app.project().lanes[0].id;
     let bass_lane = app.project().lanes[3].id;
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.set_arrange_cursor(Some(kick_lane), 0);
     let snap = AudioSnapshot::default();
 
@@ -3953,7 +3954,7 @@ fn edit_section_draft_edits_section_harmony_field() {
     );
 
     // Press `r` on Chorus in Arrange -> EDIT SECTION draft exposes Key, Harmony, Tempo, and Feel.
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.set_arrange_cursor(None, 0);
     app.press_keys(["r"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
@@ -4024,7 +4025,8 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
 
     // Helper: open Palette with query, assert top match contains expected label, execute it.
     let run_palette = |app: &mut App, query: &str, expected_label: &str| {
-        app.open_palette_view(query);
+        app.apply(StudioCommand::OpenPalette).unwrap();
+        app.type_text(query).unwrap();
         let view = app.palette_view().expect("Palette open");
         let top = view
             .items
@@ -4039,7 +4041,7 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     };
 
     // 1. Silence Lane at Cursor via Palette.
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.set_arrange_cursor(Some(lead_lane), 0);
     run_palette(&mut app, "Silence Lane at Cursor", "Silence Lane at Cursor");
     assert!(
@@ -4073,7 +4075,7 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     assert_eq!(app.mode_name(), "AUTHORING");
     app.press_keys(["Esc"]).unwrap();
 
-    app.open_deck(DeckKind::Bank).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
     app.apply(Action::AddLaunchable {
         lane: lead_lane,
         entry: Launchable::new(lead_node),
@@ -4091,14 +4093,14 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     app.press_keys(["Esc"]).unwrap();
 
     app.apply(Action::SelectNode { node: lead_node }).unwrap();
-    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
     run_palette(&mut app, "Wrap / Add Transform", "Wrap / Add Transform");
     assert_eq!(app.mode_name(), "AUTHORING");
     app.press_keys(["Esc"]).unwrap();
 
     // 4. Extract Rhythm from Node & Extract Contour from Node via Palette.
     app.apply(Action::SelectNode { node: lead_node }).unwrap();
-    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
     let nodes_before = app.project().nodes.len();
     run_palette(
         &mut app,
@@ -4159,7 +4161,7 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
             rack,
         })
         .unwrap();
-        app.open_deck(DeckKind::Arrange).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
         app.set_arrange_cursor(Some(lane), 144 * 16);
         app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
             target: ViewportTarget::active(DeckKind::Arrange),
@@ -4468,7 +4470,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     })
     .unwrap();
     let chorus_id = app.project().sections[0].id;
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.set_arrange_cursor(Some(lead_lane), 128);
     assert_eq!(app.selected_placement(), Some(song_pl_id));
 
@@ -4586,7 +4588,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     // past the section end without rejecting with a section-boundary error.
     app.apply(Action::RevertSectionBlock { placement: own_id })
         .unwrap();
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.set_arrange_cursor(Some(lead_lane), 128);
     // Shrink Chorus item to 4 bars at bars 13..=16 (local 64..128), then duplicate into bars 17..=20 (tail!).
     app.apply(Action::UpdatePlacement {
@@ -4668,7 +4670,8 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
         if !app.project().lanes.is_empty() {
             app.select_bank_slot(1, 1);
         }
-        app.open_deck(cadence_app::layout::DeckKind::Graph).unwrap();
+        app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Graph))
+            .unwrap();
         app.apply_pointer_op(crate::common::focused_source(app).graph(
             cadence_app::pointer::GraphOp::SelectNode {
                 col: 0,
@@ -4843,7 +4846,7 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
     app.apply(Action::Stop).unwrap();
 
     // Verify TakeDeckView reports take bars 07..=09 as song bars B03..=B05 with Hook active.
-    app.open_deck(DeckKind::Take).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
     let frame = app.frame_view(&AudioSnapshot::default(), "ready");
     let take_view = frame
         .decks

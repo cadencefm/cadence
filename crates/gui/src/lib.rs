@@ -1842,7 +1842,9 @@ mod tests {
         let rack_id = runner.app.project().voice_racks().next().unwrap().id;
         runner
             .app
-            .open_rack(cadence_core::mixer::RackRef::Rack(rack_id))
+            .apply(cadence_app::StudioCommand::OpenRack(
+                cadence_core::mixer::RackRef::Rack(rack_id),
+            ))
             .unwrap();
         runner.app.press_keys(["A"]).unwrap();
         assert!(runner.app.has_pending_or_active_audition());

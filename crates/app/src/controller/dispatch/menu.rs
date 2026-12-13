@@ -33,10 +33,6 @@ impl RadialCommand {
                 placement_id,
                 start_step,
             }),
-            RadialCommand::InspectPlacement { placement_id } => {
-                app.select_placement(placement_id)?;
-                Ok(Outcome::default())
-            }
             RadialCommand::WrapPlacement { placement_id, wrap } => {
                 let op = match wrap {
                     PlacementQuickWrap::TransposeUpOctave => {
@@ -270,10 +266,6 @@ impl RadialCommand {
             }
 
             // ── Mixer Rack ──
-            RadialCommand::OpenChainStage { node_id } => {
-                app.select_node(node_id)?;
-                Ok(Outcome::default())
-            }
             RadialCommand::WrapChainStage { site } => app.begin_wrap(site),
             RadialCommand::UnwrapChainStage { site, node_id } => app.apply(Action::Unwrap {
                 site,
@@ -303,7 +295,7 @@ impl RadialCommand {
                     .map(|l| l.node)
                     .or_else(|| lane.placements.first().map(|p| p.node));
                 if let Some(id) = node_id {
-                    app.select_node(id)?;
+                    return StudioCommand::OpenNode(id).execute(app);
                 }
                 Ok(Outcome::default())
             }
@@ -322,7 +314,6 @@ impl RadialCommand {
             }
 
             // ── Graph ──
-            RadialCommand::GraphOpenNode(target) => app.open_graph_target(target),
 
             // ── Macros & Per-Parameter Bindings ──
             RadialCommand::MacroAddBinding { index } => app.open_macro_bind_picker(index),
@@ -395,18 +386,6 @@ impl RadialCommand {
                 Ok(Outcome::default())
             }
             RadialCommand::SetArrangeView(view) => app.set_arrange_view(view),
-            RadialCommand::SetRackTab(tab) => {
-                app.set_rack_tab(tab);
-                Ok(Outcome::default())
-            }
-            RadialCommand::SetGraphMode(mode) => {
-                app.set_graph_mode(mode);
-                Ok(Outcome::default())
-            }
-            RadialCommand::SetDevicesTab(tab) => {
-                app.select_devices_tab(tab);
-                Ok(Outcome::default())
-            }
             RadialCommand::TogglePhraseBloom => app.toggle_phrase_bloom_halo(None),
             RadialCommand::TogglePatternEditScope => match app.next_pattern_scope() {
                 Some(crate::EditScope::Definition) => {

@@ -5,6 +5,7 @@
 
 use cadence_app::layout::DeckKind;
 use cadence_app::view::{DeckView, OverlayView, UiModeKind};
+use cadence_app::StudioCommand;
 use cadence_app::{
     Action, App, ArrangeView, DevicesTab, FileHubTab, GraphMode, KeyCode, KeyEvent, KeyEventKind,
     KeyModifiers, KeyStep, RackTab, RadialLeader, RadialMenuState, RadialOrigin, RadialTarget,
@@ -251,7 +252,7 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
     };
 
     // 1-2. ArrangePlacements & ArrangeEvaluated
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.apply(Action::SetArrangeView {
         view: ArrangeView::Placements,
     })
@@ -276,47 +277,53 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
         ("PatternGenerator", euc_id),
     ] {
         app.apply(Action::SelectNode { node: node_id }).unwrap();
-        app.open_deck(DeckKind::Pattern).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         assert_modeless_scope(&mut app, label);
     }
 
     // 8. Mixer
-    app.open_deck(DeckKind::Mixer).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     assert_modeless_scope(&mut app, "Mixer");
 
     // 9. Bank (dual-live Sections + Launch + Material)
-    app.open_deck(DeckKind::Bank).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
     assert_modeless_scope(&mut app, "Bank");
 
     // 11-12. GraphSignal & GraphComposition
-    app.open_deck(DeckKind::Graph).unwrap();
-    app.set_graph_mode(GraphMode::Signal);
+    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.apply(StudioCommand::SetGraphMode(GraphMode::Signal))
+        .unwrap();
     assert_modeless_scope(&mut app, "GraphSignal");
-    app.set_graph_mode(GraphMode::Composition);
+    app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+        .unwrap();
     assert_modeless_scope(&mut app, "GraphComposition");
 
     // 13. Take
-    app.open_deck(DeckKind::Take).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
     assert_modeless_scope(&mut app, "Take");
 
     // 14. Sample
-    app.open_rack(RackRef::Rack(kit_id)).unwrap();
-    app.open_deck(cadence_app::layout::DeckKind::Sample)
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(kit_id)))
+        .unwrap();
+    app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
         .unwrap();
     assert_modeless_scope(&mut app, "Sample");
 
     // 15. Macros
-    app.open_deck(DeckKind::Macros).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
     assert_modeless_scope(&mut app, "Macros");
 
     // 16-17. DevicesAudio & DevicesMidi
-    app.open_devices_tab(DevicesTab::Audio);
+    app.apply(StudioCommand::GoDevices(DevicesTab::Audio))
+        .unwrap();
     assert_modeless_scope(&mut app, "DevicesAudio");
-    app.open_devices_tab(DevicesTab::Midi);
+    app.apply(StudioCommand::GoDevices(DevicesTab::Midi))
+        .unwrap();
     assert_modeless_scope(&mut app, "DevicesMidi");
 
     // 18. DetailPlacement
-    app.open_placement(placement_id).unwrap();
+    app.apply(StudioCommand::OpenPlacement(placement_id))
+        .unwrap();
     assert_modeless_scope(&mut app, "DetailPlacement");
 
     // 19. DetailSection
@@ -327,27 +334,28 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
     assert_modeless_scope(&mut app, "DetailSection");
 
     // 20. DetailLane
-    app.open_lane(lane_id).unwrap();
+    app.apply(StudioCommand::InspectLane(lane_id)).unwrap();
     assert_modeless_scope(&mut app, "DetailLane");
 
     // 21. DetailBusRack
-    app.open_rack(RackRef::Master).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Master)).unwrap();
     assert_modeless_scope(&mut app, "DetailBusRack");
 
     // 22-23. DetailEffect & DetailFilterEffect
-    app.open_effect(delay_id).unwrap();
+    app.apply(StudioCommand::OpenEffect(delay_id)).unwrap();
     assert_modeless_scope(&mut app, "DetailEffect");
-    app.open_effect(filter_id).unwrap();
+    app.apply(StudioCommand::OpenEffect(filter_id)).unwrap();
     assert_modeless_scope(&mut app, "DetailFilterEffect");
 
     // 24-26. DetailRackPanel, DetailRackPatchbay, DetailRackZones
-    app.open_rack(RackRef::Rack(voice_rack_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(voice_rack_id)))
+        .unwrap();
     for (label, tab) in [
         ("DetailRackPanel", RackTab::Panel),
         ("DetailRackPatchbay", RackTab::Patchbay),
         ("DetailRackZones", RackTab::Zones),
     ] {
-        app.set_rack_tab(tab);
+        app.apply(StudioCommand::SetRackTab(tab)).unwrap();
         assert_modeless_scope(&mut app, label);
     }
 
@@ -357,7 +365,7 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
         .iter()
         .any(|d| matches!(d.view, DeckView::Output(_)))
     {
-        app.open_deck(DeckKind::Output).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Output)).unwrap();
     }
     assert_modeless_scope(&mut app, "Global");
 }
@@ -459,7 +467,11 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
     send(&mut app, KeyCode::Char('r'), ctrl);
     assert_eq!(app.project().bpm.as_f64(), 142.0);
 
-    app.open_song_properties_view(SongPropRow::Tempo, false);
+    app.apply(StudioCommand::SongProperties {
+        row: SongPropRow::Tempo,
+        edit: false,
+    })
+    .unwrap();
     assert_eq!(app.mode_name(), "SONG PROPS");
     send(&mut app, KeyCode::Char('z'), ctrl);
     assert_eq!(app.project().bpm.as_f64(), bpm_orig);
@@ -476,7 +488,7 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
         .unwrap()
         .id;
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
-    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
     app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap();
     let step0_count = |app: &App| -> usize {
@@ -499,8 +511,9 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
 
     // 6. `Ctrl+J` & `Ctrl+Shift+J` toggle Jam (including cancelling active PresetBrowser preview).
     let voice_rack_id = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(voice_rack_id)).unwrap();
-    app.open_preset_browser_view().unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(voice_rack_id)))
+        .unwrap();
+    app.apply(StudioCommand::browse_presets(&app)).unwrap();
     assert_eq!(app.mode_name(), "PRESETS");
     send(&mut app, KeyCode::Char('J'), cs);
     assert_eq!(app.mode_name(), "JAM");
@@ -522,7 +535,7 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
     assert_eq!(app.mode_name(), "SEARCH");
     send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
-    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
     send(&mut app, KeyCode::Char('='), ctrl);
     send(&mut app, KeyCode::Char('+'), cs);
     send(&mut app, KeyCode::Char('-'), ctrl);
@@ -579,7 +592,7 @@ fn unified_cursor_pies_q_g_t_z_v_enforce_safe_tags_petal_cap_and_crown_value_ent
 
     // 2. `G`, `T`, `Z`, `V`, and `Q` summon their unified pies, `Backspace` pops sub-rings,
     //    and `Esc` restores the pre-pie status line cleanly.
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     let status_before = app.status().to_string();
     app.press_keys(["g"]).unwrap();
     assert_eq!(app.mode_name(), "GO");
@@ -728,13 +741,17 @@ fn repeat_gating_and_alt_live_layer_isolation_hold_across_studio_and_modals() {
     assert!(!confirm_out.quit);
     send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
-    app.open_settings_view();
+    app.apply(StudioCommand::OpenSettings).unwrap();
     let sc_before = app.settings_ui().cursor();
     send_repeat(&mut app, KeyCode::Down, KeyModifiers::NONE);
     assert_eq!(app.settings_ui().cursor(), sc_before + 1);
     send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
-    app.open_song_properties_view(SongPropRow::Tempo, false);
+    app.apply(StudioCommand::SongProperties {
+        row: SongPropRow::Tempo,
+        edit: false,
+    })
+    .unwrap();
     let bpm_before = app.project().bpm.as_f64();
     send(&mut app, KeyCode::Right, KeyModifiers::NONE);
     assert_eq!(app.project().bpm.as_f64(), bpm_before + 1.0);
@@ -749,7 +766,7 @@ fn dynamic_picker_digit_ranges_macros_slots_and_modal_sheets_work_end_to_end() {
     let (_dir, mut app) = full_scope_app();
 
     // 1. Dynamic Picker digit ranges (`1–3/Enter`, `1/Enter`, `1–4/Enter`, `1–9, 0/Enter`) via `C`.
-    app.open_deck(DeckKind::Mixer).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Master,
     ))
@@ -785,8 +802,10 @@ fn dynamic_picker_digit_ranges_macros_slots_and_modal_sheets_work_end_to_end() {
     app.press_keys(["Esc"]).unwrap();
 
     let voice_rack_id = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(voice_rack_id)).unwrap();
-    app.set_rack_tab(RackTab::Panel);
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(voice_rack_id)))
+        .unwrap();
+    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+        .unwrap();
     app.press_keys(["c"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     assert_eq!(
@@ -796,7 +815,7 @@ fn dynamic_picker_digit_ranges_macros_slots_and_modal_sheets_work_end_to_end() {
     app.press_keys(["Esc"]).unwrap();
 
     // 2. Macros slot selection via `cadence_app::pointer::PerformanceOp::SelectMacro` across `0..8`.
-    app.open_deck(DeckKind::Macros).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
     for slot in 0..8u8 {
         app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacro { index: slot })
             .unwrap();
@@ -804,7 +823,8 @@ fn dynamic_picker_digit_ranges_macros_slots_and_modal_sheets_work_end_to_end() {
     }
 
     // 3. FileHub Export & Help arrow navigation (`↑/↓/←/→/Tab/?`).
-    app.open_file_hub(FileHubTab::Export);
+    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Export))
+        .unwrap();
     assert_eq!(app.mode_name(), "FILES");
     app.press_keys(["e", "+", "Down", "Esc"]).unwrap();
     assert_eq!(app.mode_name(), "FILES");

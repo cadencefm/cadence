@@ -1,4 +1,5 @@
 use crate::common;
+use cadence_app::StudioCommand;
 
 use cadence_app::{workflow::SoundChoice, Action, App, PlacedSound};
 use cadence_core::{
@@ -77,8 +78,9 @@ fn bundle_reopens_the_authored_media_during_a_trial_in_both_virtual_hosts() {
         let mut app =
             App::new_with_host_io(project.clone(), "/music/source.json".into(), host.clone())
                 .unwrap();
-        app.open_rack(RackRef::Rack(rack)).unwrap();
-        app.open_preset_browser_view().unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+            .unwrap();
+        app.apply(StudioCommand::browse_presets(&app)).unwrap();
         if !app.durable_document().preview_active() {
             app.press_key("Down").unwrap();
         }

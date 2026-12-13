@@ -401,54 +401,26 @@ impl App {
         self.focused_deck_kind() == Some(DeckKind::Bank)
     }
 
-    /// Open the lens requested by the keyboard, a menu, a pointer or the host.
-    pub fn open_deck(&mut self, kind: DeckKind) -> Result<Outcome> {
-        match kind {
-            DeckKind::Arrange => self.go_to_deck(self.workspace_deck(Workspace::Arrange))?,
-            DeckKind::Pattern => {
-                if self.selected_node().is_none() {
-                    self.choose_node(self.project().nodes.first().map(|n| n.id));
-                }
-                if let Some((at, output, cursor)) =
-                    self.editor.workspace.material_from_score(self.project())
-                {
-                    let origin = self
-                        .layout()
-                        .find_kind(kind)
-                        .is_none()
-                        .then(|| self.navigation());
-                    self.focus_material_occurrence(at, output, cursor)?;
-                    if let Some(origin) = origin {
-                        self.editor.workspace.push_navigation(origin);
-                    }
-                } else {
-                    self.go_to_deck(self.workspace_deck(Workspace::Pattern))?;
-                }
-            }
-            DeckKind::Mixer => {
-                let target = Target::Rack(self.rack_for_navigation()?);
-                self.go_to_deck(Deck::new(DeckKind::Mixer, target))?;
-            }
-            DeckKind::Rack => self.open_rack(self.rack_for_navigation()?)?,
-            DeckKind::Effect => {
-                let Target::Effect(id) = self.live_target_for_kind(kind) else {
-                    anyhow::bail!("No effect to open");
-                };
-                self.open_effect(id)?;
-            }
-            DeckKind::Orbit => self.open_orbit(None),
-            DeckKind::Sample => return self.open_sample_deck(),
-            DeckKind::Output => return self.apply(Action::SetMonitor { visible: true }),
-            DeckKind::Take => {
-                self.go_to_deck(Deck::song(kind))?;
-                self.move_take_cursor(self.takes().cursor_bar);
-            }
-            DeckKind::Graph | DeckKind::Midi | DeckKind::Bank | DeckKind::Macros => {
-                self.go_to_deck(Deck::song(kind))?;
-            }
+    pub(in crate::controller) fn present_material(&mut self) -> Result<()> {
+        if self.selected_node().is_none() {
+            self.choose_node(self.project().nodes.first().map(|n| n.id));
         }
-        self.normalize_focus();
-        Ok(Outcome::default())
+        if let Some((at, output, cursor)) =
+            self.editor.workspace.material_from_score(self.project())
+        {
+            let origin = self
+                .layout()
+                .find_kind(DeckKind::Pattern)
+                .is_none()
+                .then(|| self.navigation());
+            self.focus_material_occurrence(at, output, cursor)?;
+            if let Some(origin) = origin {
+                self.editor.workspace.push_navigation(origin);
+            }
+        } else {
+            self.go_to_deck(self.workspace_deck(Workspace::Pattern))?;
+        }
+        Ok(())
     }
 
     pub(crate) fn open_orbit(&mut self, visit: Option<Id>) {
@@ -484,7 +456,7 @@ impl App {
         }
     }
 
-    fn live_target_for_kind(&self, kind: DeckKind) -> Target {
+    pub(in crate::controller) fn live_target_for_kind(&self, kind: DeckKind) -> Target {
         if kind == DeckKind::Effect {
             // An effect stays on its chosen device until explicitly retargeted.
             return match self.detail() {
@@ -531,11 +503,9 @@ impl App {
         self.editor.workspace.suppress_cross_deck_hover();
     }
 
-    /// Show a deck and focus it: a visible deck with the same target takes
-    /// focus, anything else opens in the working spot. Callers record the trail
-    /// with `push_back` first.
+    /// Reconcile a lens after a change that owns its own navigation history.
     pub(crate) fn show_deck(&mut self, deck: Deck) {
-        if let Err(error) = self.present_deck(deck, None) {
+        if let Err(error) = self.present_deck(deck, None, |_| {}) {
             self.set_status(error.to_string());
         }
     }
@@ -544,18 +514,35 @@ impl App {
         self.show_deck(self.workspace_deck(workspace));
     }
 
-    pub(crate) fn go_to_deck(&mut self, deck: Deck) -> Result<()> {
+    /// A named object always has a return point. A rejected lens must
+    /// leave both the current selection and its history untouched.
+    pub(in crate::controller) fn visit_deck(
+        &mut self,
+        deck: Deck,
+        select: impl FnOnce(&mut Self),
+    ) -> Result<()> {
+        self.present_deck(deck, Some(self.navigation()), select)
+    }
+
+    /// Switching lenses only needs a return point if the layout changes.
+    pub(in crate::controller) fn go_to_deck(&mut self, deck: Deck) -> Result<()> {
         let origin = self
             .layout()
             .find(deck.kind, deck.target)
             .is_none()
             .then(|| self.navigation());
-        self.present_deck(deck, origin)
+        self.present_deck(deck, origin, |_| {})
     }
 
     /// Record the previous layout only after the new target is available.
-    fn present_deck(&mut self, deck: Deck, origin: Option<Navigation>) -> Result<()> {
+    fn present_deck(
+        &mut self,
+        deck: Deck,
+        origin: Option<Navigation>,
+        select: impl FnOnce(&mut Self),
+    ) -> Result<()> {
         self.editor.workspace.show_lens(deck)?;
+        select(self);
         if let Some(origin) = origin {
             self.editor.workspace.push_navigation(origin);
         }
@@ -1001,7 +988,7 @@ mod tests {
         app.set_zoomed(true);
         let before = app.layout().clone();
         let trail = app.trail();
-        assert!(app.open_deck(DeckKind::Pattern).is_err());
+        assert!(app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).is_err());
         assert_eq!(app.layout(), &before);
         assert_eq!(app.trail(), trail);
     }
@@ -1082,10 +1069,12 @@ mod tests {
         let mut app = test_app();
         let rack0 = app.project().voice_racks().next().unwrap().id;
         let rack1 = app.project().voice_racks().nth(1).unwrap().id;
-        app.open_rack(RackRef::Rack(rack0)).unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack0)))
+            .unwrap();
         let tile0 = app.editor.workspace.layout.focus();
         app.toggle_tile_pin(tile0).unwrap();
-        app.set_rack_tab(RackTab::Patchbay);
+        app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
+            .unwrap();
         app.apply_pointer_op(
             crate::pointer::focused_test_source(&app)
                 .sound(crate::pointer::SoundOp::SetRackStripScroll(3)),
@@ -1095,9 +1084,11 @@ mod tests {
         app.split_tile(tile0, SplitAxis::Horizontal, Some(DeckKind::Rack))
             .unwrap();
         let tile1 = app.editor.workspace.layout.focus();
-        app.open_rack(RackRef::Rack(rack1)).unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack1)))
+            .unwrap();
         app.toggle_tile_pin(tile1).unwrap();
-        app.set_rack_tab(RackTab::Panel);
+        app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+            .unwrap();
         app.set_rack_panel_slot(1);
         app.apply_pointer_op(
             crate::pointer::focused_test_source(&app)

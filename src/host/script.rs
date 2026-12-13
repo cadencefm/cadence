@@ -206,7 +206,8 @@ mod tests {
         let rack = project.racks[0].id;
         project.racks[0].voice_patch_mut().unwrap().zones[0].name = "Written lead".into();
         let mut app = test_app(project);
-        app.open_rack(RackRef::Rack(rack)).unwrap();
+        app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack)))
+            .unwrap();
         let revision = app.revision();
         let inspect = |app: &mut App, compact: bool| {
             let request = json!({
@@ -234,7 +235,8 @@ mod tests {
         };
         let original = inspect(&mut app, false);
         assert_eq!(original["preview_active"], false);
-        app.open_preset_browser_view().unwrap();
+        app.apply(cadence_app::StudioCommand::browse_presets(&app))
+            .unwrap();
         let trial = inspect(&mut app, false);
         assert_eq!(trial["preview_active"], true);
         assert_eq!(trial["dirty"], false);

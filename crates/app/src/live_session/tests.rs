@@ -1,4 +1,5 @@
 //! Exercise rejected and accepted edits against the same recording session.
+use crate::StudioCommand;
 use crate::{Action, App, StageChoice};
 use cadence_core::material::{Boundary, Launchable, Project};
 use cadence_core::mixer::{LiveFlags, OutParam, RackRef};
@@ -188,8 +189,9 @@ fn growth_retries_at_the_same_revision_and_replays_with_one_undo() {
     let count = app.current_take().unwrap().events.len();
     reject_window(&mut app, |app| app.grow_active_keeps().map(drop));
     let rack = app.project().lanes[0].rack;
-    app.open_rack(RackRef::Rack(rack)).unwrap();
-    app.open_preset_browser_view().unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+        .unwrap();
+    app.apply(StudioCommand::browse_presets(&app)).unwrap();
     app.press_key("Down").unwrap();
     assert!(app.has_preview_browser());
     app.apply(crate::Action::Advance { steps: 16 }).unwrap();

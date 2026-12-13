@@ -2,6 +2,7 @@
 //! parity, Smart Macro banks, MIDI pad LEDs/config persistence, and stereo pan automation.
 use cadence_app::host_io::{HostIo, MemoryHostIo};
 use cadence_app::view::{DeckView, GraphEdgeKind, GraphTarget};
+use cadence_app::StudioCommand;
 use cadence_app::{
     workflow::SoundChoice, Action, App, ControlTarget, DeckKind, DevicesTab, KeyStep, StageChoice,
 };
@@ -165,7 +166,7 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
     assert_eq!(app.staging().unwrap(), staged);
     assert_eq!(app.staged_section(), Some(motion_id));
 
-    app.open_deck(DeckKind::Bank).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
     let fv = frame(&app);
     assert_eq!(fv.chrome.staged_count, Some(5));
     let arr = fv
@@ -656,7 +657,8 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     assert!(points[1].value > 0.99);
 
     // Chrome and MIDI Deck expose REC + last recorded CC target ("Saw · Pan")!
-    app.open_devices_tab(DevicesTab::Midi);
+    app.apply(StudioCommand::GoDevices(DevicesTab::Midi))
+        .unwrap();
     let fv = frame(&app);
     assert!(fv.chrome.midi_recording);
     assert_eq!(
@@ -763,7 +765,7 @@ fn channel_pan_modulation_audibly_shifts_stereo_left_to_right_and_projects_to_mi
 
     // 4. MixerDeckView projects live effective_pan + pan_modulators, and GraphDeckView wires the edge!
     let mut app = App::new_in_memory(project, PathBuf::from("pan_test.json")).unwrap();
-    app.open_deck(DeckKind::Mixer).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     let snap_left = AudioSnapshot {
         playing: true,
         absolute_step: 4,
@@ -802,7 +804,7 @@ fn channel_pan_modulation_audibly_shifts_stereo_left_to_right_and_projects_to_mi
     assert!(ch_r.effective_pan.unwrap() > 0.95);
 
     // Graph deck connects Lead Pan Sweep node -> Saw Rack via Modulation edge!
-    app.open_deck(DeckKind::Graph).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     let fv_g = app.frame_view(&snap_right, "test");
     let graph = fv_g
         .decks
@@ -863,7 +865,9 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
         })
         .unwrap();
     let samp_only_id = samp_app.selected_voice_rack_id().unwrap();
-    samp_app.open_deck(DeckKind::Arrange).unwrap();
+    samp_app
+        .apply(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
     let targets = samp_app.focused_macro_targets();
     let expected = [
         (2u16, ModuleParam::Cutoff),
@@ -890,7 +894,8 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
     }
 
     // 2. MIDI Learn rejects non-automatable controls on Rack Deck (e.g. Sampler LoopMode).
-    app.open_rack(RackRef::Rack(samp_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(samp_id)))
+        .unwrap();
     app.set_rack_panel_slot(1);
     let loop_row = app
         .control_descriptors()
@@ -1291,7 +1296,8 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
 
     // 6. Save custom `.midi.json` profile, persist `midi_profile_path` in UserConfig, and reload cleanly!
     let custom_path = dir.path().join("my-rig.midi.json");
-    app.open_file_hub_for_midi_profile_save();
+    app.apply(cadence_app::FileHubTarget::SaveMidiProfile)
+        .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
     app.finish_file_dialog(&request, Some(custom_path.clone()))
         .unwrap();

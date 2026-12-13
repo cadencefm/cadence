@@ -311,7 +311,7 @@ impl App {
             Some(GrooveVerb::Save) => self.activate_browser_action(BrowserAction::Save),
             Some(GrooveVerb::LoadBank) => {
                 let out = self.cancel_active_preview_browser()?;
-                self.open_file_hub_for_groove_bank_load();
+                self.apply(FileHubTarget::LoadGrooveBank)?;
                 Ok(out)
             }
             None => Ok(Outcome::default()),

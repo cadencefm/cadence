@@ -356,7 +356,7 @@ impl App {
         if had_no_voice_racks {
             self.editor.promote_created_rack(id);
         }
-        self.open_rack(RackRef::Rack(id))?;
+        self.apply(StudioCommand::OpenRack(RackRef::Rack(id)))?;
         Ok(out)
     }
 

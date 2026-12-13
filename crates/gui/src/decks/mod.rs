@@ -348,7 +348,8 @@ mod tests {
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("chrome_hits.json")).unwrap();
         let rack0 = app.project().voice_racks().next().unwrap().id;
-        app.open_rack(RackRef::Rack(rack0)).unwrap();
+        app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack0)))
+            .unwrap();
         let snap = AudioSnapshot::default();
         let mut frame = app.frame_view(&snap, STATUS);
         frame.chrome.follow_mode = FollowMode::Active;
@@ -517,7 +518,8 @@ mod tests {
         })
         .unwrap();
         app.apply(Action::SelectNode { node: notes_id }).unwrap();
-        app.open_deck(DeckKind::Pattern).unwrap();
+        app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Pattern))
+            .unwrap();
         let mut frame = app.frame_view(&snap, STATUS);
         let dl_notes = build_dl(&frame);
 
@@ -758,11 +760,13 @@ mod tests {
 
         let mut app = App::new_in_memory(project, PathBuf::from("rack_hits.json")).unwrap();
         app.set_zoomed(true);
-        app.open_rack(RackRef::Rack(rack_id)).unwrap();
+        app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+            .unwrap();
         let snap = AudioSnapshot::default();
 
         // Panel tab: tabs, module pills, control rows, filter cutoff handle, env breakpoints.
-        app.set_rack_tab(RackTab::Panel);
+        app.apply(cadence_app::StudioCommand::SetRackTab(RackTab::Panel))
+            .unwrap();
         let init_frame = app.frame_view(&snap, STATUS);
         let rack_view = init_frame
             .decks
@@ -819,7 +823,8 @@ mod tests {
         assert_target_topmost(&dl_env, env_pt.target);
 
         // Patchbay tab: nodes, ports winning over node edge, analytical CubicBezier cables.
-        app.set_rack_tab(RackTab::Patchbay);
+        app.apply(cadence_app::StudioCommand::SetRackTab(RackTab::Patchbay))
+            .unwrap();
         let dl_patch = build_dl(&app.frame_view(&snap, STATUS));
         let node_hit = *dl_patch
             .hits()
@@ -865,7 +870,8 @@ mod tests {
         );
 
         // Zones tab: zone pills, zone blocks, and zone controls.
-        app.set_rack_tab(RackTab::Zones);
+        app.apply(cadence_app::StudioCommand::SetRackTab(RackTab::Zones))
+            .unwrap();
         let dl_zones = build_dl(&app.frame_view(&snap, STATUS));
         assert_target_topmost(&dl_zones, HitTarget::Rack(RackHit::ZonePill(0)));
         assert_target_topmost(
@@ -936,14 +942,16 @@ mod tests {
         let snap = AudioSnapshot::default();
 
         // Filter
-        app.open_effect(filter_id).unwrap();
+        app.apply(cadence_app::StudioCommand::OpenEffect(filter_id))
+            .unwrap();
         let dl = build_dl(&app.frame_view(&snap, STATUS));
         assert_target_topmost(&dl, HitTarget::Effect(EffectHit::BypassToggle));
         assert_target_topmost(&dl, HitTarget::Effect(EffectHit::ControlRow(0)));
         assert_target_topmost(&dl, HitTarget::Effect(EffectHit::FilterCutoffHandle));
 
         // EQ (all 4 band handles)
-        app.open_effect(eq_id).unwrap();
+        app.apply(cadence_app::StudioCommand::OpenEffect(eq_id))
+            .unwrap();
         let dl = build_dl(&app.frame_view(&snap, STATUS));
         assert_target_topmost(&dl, HitTarget::Effect(EffectHit::BypassToggle));
         for band in [
@@ -957,13 +965,15 @@ mod tests {
 
         // Compressor & Limiter
         for id in [comp_id, limiter_id] {
-            app.open_effect(id).unwrap();
+            app.apply(cadence_app::StudioCommand::OpenEffect(id))
+                .unwrap();
             let dl = build_dl(&app.frame_view(&snap, STATUS));
             assert_target_topmost(&dl, HitTarget::Effect(EffectHit::DynamicsThresholdHandle));
         }
 
         // Drive
-        app.open_effect(drive_id).unwrap();
+        app.apply(cadence_app::StudioCommand::OpenEffect(drive_id))
+            .unwrap();
         let dl = build_dl(&app.frame_view(&snap, STATUS));
         assert_target_topmost(&dl, HitTarget::Effect(EffectHit::DriveHandle));
     }
@@ -972,7 +982,8 @@ mod tests {
     fn mixer_deck_emits_strip_fader_pan_toggles_and_detail_rows() {
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("mixer_hits.json")).unwrap();
-        app.open_deck(DeckKind::Mixer).unwrap();
+        app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Mixer))
+            .unwrap();
         app.set_zoomed(true);
         let snap = AudioSnapshot::default();
         let dl = build_dl(&app.frame_view(&snap, STATUS));
@@ -1031,9 +1042,12 @@ mod tests {
             .find(|r| r.name == "Break")
             .unwrap()
             .id;
-        app.open_rack(RackRef::Rack(rack_id)).unwrap();
-        app.open_deck(cadence_app::layout::DeckKind::Sample)
+        app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
             .unwrap();
+        app.apply(cadence_app::StudioCommand::GoDeck(
+            cadence_app::layout::DeckKind::Sample,
+        ))
+        .unwrap();
         app.set_zoomed(true);
 
         let snap = AudioSnapshot::default();
@@ -1074,7 +1088,8 @@ mod tests {
         let snap = AudioSnapshot::default();
 
         // Bank (dual-live Sections + Launch + Material)
-        app.open_deck(DeckKind::Bank).unwrap();
+        app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Bank))
+            .unwrap();
         let dl_bank = build_dl(&app.frame_view(&snap, STATUS));
         assert!(dl_bank
             .hits()
@@ -1109,7 +1124,8 @@ mod tests {
             max: 0.9,
         })
         .unwrap();
-        app.open_deck(DeckKind::Macros).unwrap();
+        app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Macros))
+            .unwrap();
         let dl_macros = build_dl(&app.frame_view(&snap, STATUS));
         assert_target_topmost(&dl_macros, HitTarget::Macros(MacroHit::Dial(0)));
         assert_target_topmost(
@@ -1121,7 +1137,8 @@ mod tests {
         );
 
         // Devices (Audio + MIDI)
-        app.open_devices_tab(DevicesTab::Audio);
+        app.apply(cadence_app::StudioCommand::GoDevices(DevicesTab::Audio))
+            .unwrap();
         let dl_audio = build_dl(&app.frame_view(&snap, STATUS));
         assert_target_topmost(
             &dl_audio,
@@ -1133,7 +1150,8 @@ mod tests {
         );
         assert_target_topmost(&dl_audio, HitTarget::Devices(DevicesHit::Row(0)));
 
-        app.open_devices_tab(DevicesTab::Midi);
+        app.apply(cadence_app::StudioCommand::GoDevices(DevicesTab::Midi))
+            .unwrap();
         let dl_midi = build_dl(&app.frame_view(&snap, STATUS));
         assert_target_topmost(
             &dl_midi,
@@ -1169,8 +1187,10 @@ mod tests {
         let snap = AudioSnapshot::default();
 
         // Signal Graph
-        app.open_deck(DeckKind::Graph).unwrap();
-        app.set_graph_mode(GraphMode::Signal);
+        app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Graph))
+            .unwrap();
+        app.apply(cadence_app::StudioCommand::SetGraphMode(GraphMode::Signal))
+            .unwrap();
         let frame = app.frame_view(&snap, STATUS);
         let dl_sig = build_dl(&frame);
         assert!(dl_sig
@@ -1225,7 +1245,10 @@ mod tests {
         assert!(has_text(&dl_sig_zoomed, "V 150%"));
 
         // Composition Graph
-        app.set_graph_mode(GraphMode::Composition);
+        app.apply(cadence_app::StudioCommand::SetGraphMode(
+            GraphMode::Composition,
+        ))
+        .unwrap();
         let comp_frame = app.frame_view(&snap, STATUS);
         let dl_comp = build_dl(&comp_frame);
         assert!(dl_comp
@@ -1254,7 +1277,7 @@ mod tests {
         let snap = AudioSnapshot::default();
 
         // 1. Palette
-        app.open_palette_view("");
+        app.apply(cadence_app::StudioCommand::OpenPalette).unwrap();
         let dl = build_dl(&app.frame_view(&snap, STATUS));
         let outer_hit = dl.hits().hit_test(12.0, 200.0).expect("backdrop hit");
         assert_eq!(outer_hit.layer, HitLayer::Overlay);
@@ -1267,7 +1290,8 @@ mod tests {
         assert_target_topmost(&dl, HitTarget::Overlay(OverlayHit::Row(0)));
 
         // 2. FileHub
-        app.open_file_hub(FileHubTab::Quick);
+        app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Quick))
+            .unwrap();
         let dl = build_dl(&app.frame_view(&snap, STATUS));
         assert_eq!(
             dl.hits().hit_test(12.0, 200.0).map(|e| e.target),
@@ -1278,7 +1302,11 @@ mod tests {
         assert_target_topmost(&dl, HitTarget::Overlay(OverlayHit::Row(0)));
 
         // 3. Help
-        app.open_help_view(Some(HelpTab::All), 0);
+        app.apply(cadence_app::StudioCommand::OpenHelp {
+            tab: Some(HelpTab::All),
+            scroll: 0,
+        })
+        .unwrap();
         let dl = build_dl(&app.frame_view(&snap, STATUS));
         assert_eq!(
             dl.hits().hit_test(12.0, 200.0).map(|e| e.target),
@@ -1288,7 +1316,7 @@ mod tests {
         assert_target_topmost(&dl, HitTarget::Overlay(OverlayHit::Row(0)));
 
         // 4. Settings
-        app.open_settings_view();
+        app.apply(cadence_app::StudioCommand::OpenSettings).unwrap();
         let dl = build_dl(&app.frame_view(&snap, STATUS));
         assert_eq!(
             dl.hits().hit_test(12.0, 200.0).map(|e| e.target),
@@ -1298,8 +1326,10 @@ mod tests {
 
         // 5. PresetBrowser
         let rack0 = app.project().voice_racks().next().unwrap().id;
-        app.open_rack(RackRef::Rack(rack0)).unwrap();
-        app.open_preset_browser_view().unwrap();
+        app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack0)))
+            .unwrap();
+        app.apply(cadence_app::StudioCommand::browse_presets(&app))
+            .unwrap();
         let dl = build_dl(&app.frame_view(&snap, STATUS));
         assert_eq!(
             dl.hits().hit_test(12.0, 200.0).map(|e| e.target),

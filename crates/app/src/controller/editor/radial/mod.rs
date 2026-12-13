@@ -318,9 +318,6 @@ pub enum RadialCommand {
         placement_id: Id,
         start_step: u32,
     },
-    InspectPlacement {
-        placement_id: Id,
-    },
     WrapPlacement {
         placement_id: Id,
         wrap: PlacementQuickWrap,
@@ -348,9 +345,6 @@ pub enum RadialCommand {
     },
 
     // ── Chain Stage ──
-    OpenChainStage {
-        node_id: Id,
-    },
     WrapChainStage {
         site: ChainSite,
     },
@@ -537,9 +531,6 @@ pub enum RadialCommand {
         slot_idx: Option<usize>,
     },
 
-    // ── Graph ──
-    GraphOpenNode(crate::view::GraphTarget),
-
     // ── Macros & Per-Parameter Bindings ──
     MacroAddBinding {
         index: u8,
@@ -588,9 +579,6 @@ pub enum RadialCommand {
     WindowOnlyDeck,
     WindowFocusDir(crate::layout::Direction),
     SetArrangeView(ArrangeView),
-    SetRackTab(crate::RackTab),
-    SetGraphMode(crate::GraphMode),
-    SetDevicesTab(crate::DevicesTab),
     TogglePhraseBloom,
     TogglePatternEditScope,
     FinishStaging(StageChoice),

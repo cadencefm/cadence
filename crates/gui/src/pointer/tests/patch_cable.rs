@@ -13,8 +13,10 @@ fn patchbays() -> (App, TileId, TileId) {
     project.racks.push(Rack::voice(1, "Left", patch.clone()));
     project.racks.push(Rack::voice(2, "Right", patch));
     let mut app = App::new_in_memory(project, "patches.json".into()).unwrap();
-    app.open_rack(RackRef::Rack(1)).unwrap();
-    app.set_rack_tab(RackTab::Patchbay);
+    app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(1)))
+        .unwrap();
+    app.apply(cadence_app::StudioCommand::SetRackTab(RackTab::Patchbay))
+        .unwrap();
     let left = app.layout().focus();
     if !app.layout().is_pinned(left) {
         app.apply_pointer_op(WorkspaceOp::ToggleTilePin(left))
@@ -27,8 +29,10 @@ fn patchbays() -> (App, TileId, TileId) {
     })
     .unwrap();
     let right = app.layout().focus();
-    app.open_rack(RackRef::Rack(2)).unwrap();
-    app.set_rack_tab(RackTab::Patchbay);
+    app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(2)))
+        .unwrap();
+    app.apply(cadence_app::StudioCommand::SetRackTab(RackTab::Patchbay))
+        .unwrap();
     assert_eq!(app.layout().focus(), right);
     (app, left, right)
 }
@@ -211,7 +215,7 @@ fn covering_or_closing_a_patchbay_removes_stationary_cable_feedback() {
         if close {
             app.apply_pointer_op(WorkspaceOp::CloseTile(right)).unwrap();
         } else {
-            app.open_help_view(None, 0);
+            app.apply(cadence_app::StudioCommand::HELP).unwrap();
         }
         let (current, next) = scene(&app, 2400.);
         assert!(ctrl.sync_hover_with_app(&mut app, &current, next.hits()));

@@ -4,6 +4,7 @@
 use super::common::{demo_app, empty_app};
 use cadence_app::view::{DeckView, GraphDeckView, GraphEdgeKind, GraphTarget};
 use cadence_app::workflow::SoundChoice;
+use cadence_app::StudioCommand;
 use cadence_app::{
     Action, App, ChainSite, ControlTarget, DeckKind, Detail, GraphMode, PlacedSound,
 };
@@ -338,7 +339,7 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
     })
     .unwrap();
     let fx_id = app.project().master.chain[0].id;
-    app.open_rack(RackRef::Master).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Master)).unwrap();
     let fx_row = app
         .control_descriptors()
         .iter()
@@ -382,7 +383,7 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
         node: Some(pulse_id),
     })
     .unwrap();
-    app.open_deck(DeckKind::Graph).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     let g = graph_view(&app);
     assert!(
         g.edges.iter().any(|e| {
@@ -473,7 +474,7 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     })
     .unwrap();
 
-    app.open_deck(DeckKind::Graph).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     select_graph_target(&mut app, GraphTarget::Macro(0));
     let g_mac = graph_view(&app);
     assert!(
@@ -494,7 +495,7 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     assert_eq!(app.macro_ui().binding(), Some(1));
 
     // Return to gG on M1 -> `x` unbinds one binding; `X` unlinks all remaining cables atomically.
-    app.open_deck(DeckKind::Graph).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     select_graph_target(&mut app, GraphTarget::Macro(0));
     app.press_keys([
         cadence_app::KeyStep::text("x/Pan"),
@@ -532,7 +533,7 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     assert_eq!(app.selected_lane(), Some(lead_lane));
 
     // 3. Non-Master `BusRoute` on Saw (-> Music) is editable via `e` -> opens bus route picker!
-    app.open_deck(DeckKind::Graph).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     select_graph_target(&mut app, GraphTarget::Rack(RackRef::Rack(saw_id)));
     // Saw has BusRoute (Saw -> Music) and MacroBindings (M1 -> Cutoff / Pan).
     app.press_keys([
@@ -730,8 +731,9 @@ fn composition_song() -> App {
         },
     })
     .unwrap();
-    app.open_deck(DeckKind::Graph).unwrap();
-    app.set_graph_mode(GraphMode::Composition);
+    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+        .unwrap();
     app
 }
 

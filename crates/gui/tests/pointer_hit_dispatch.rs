@@ -18,6 +18,7 @@ use cadence_app::view::{
     ArrangeDeckView, DeckView, EffectDeckView, FrameView, MixerDeckView, MixerSlot, OverlayView,
     PatternContentView, PatternDeckView, RackLensVisualView, RackTab, SampleDeckView,
 };
+use cadence_app::StudioCommand;
 use cadence_app::{Action, App, FileDialogKind, FileHubTab, GraphMode};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{Edit, Node, NodeBody, Project, ValuePoint, ValueUnit};
@@ -369,8 +370,8 @@ fn chrome_play_follow_breadcrumb_and_deck_focus_dispatch() {
     // Breadcrumb trail navigation: Arrange -> Pattern -> Mixer -> Macros, then click TrailCrumb(2) -> Mixer & TrailCrumb(0) -> Arrange.
     let first_node = app.project().nodes[0].id;
     app.apply(Action::SelectNode { node: first_node }).unwrap();
-    app.open_deck(DeckKind::Mixer).unwrap();
-    app.open_deck(DeckKind::Macros).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Macros));
     let (frame, dl) = render_frame(&app);
     assert_eq!(frame.chrome.trail.len(), 4);
@@ -818,7 +819,7 @@ fn pattern_rhythm_pad_velocity_gate_coalesced_drags_and_zoom_dispatch() {
     })
     .unwrap();
     app.apply(Action::SelectNode { node: rhythm_id }).unwrap();
-    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
 
     let (frame, dl) = render_frame(&app);
     click_target(
@@ -1282,11 +1283,12 @@ fn wheel_and_zoom_use_the_hovered_sound_rack_twin_without_changing_focus() {
             },
         })
         .unwrap();
-        app.open_rack(RackRef::Rack(id)).unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(id)))
+            .unwrap();
         let first = app.layout().focus();
         app.apply_pointer_op(WorkspaceOp::ToggleTilePin(first))
             .unwrap();
-        app.set_rack_tab(tab);
+        app.apply(StudioCommand::SetRackTab(tab)).unwrap();
         if tab == RackTab::Panel {
             app.set_rack_panel_slot(1);
         }
@@ -1299,11 +1301,12 @@ fn wheel_and_zoom_use_the_hovered_sound_rack_twin_without_changing_focus() {
         .unwrap();
         let second = app.layout().focus();
         assert_ne!(first, second);
-        app.set_rack_tab(if tab == RackTab::Panel {
+        app.apply(StudioCommand::SetRackTab(if tab == RackTab::Panel {
             RackTab::Patchbay
         } else {
             RackTab::Panel
-        });
+        }))
+        .unwrap();
         let mut ctrl = PointerController::new();
         let mut wheel = |app: &mut App, dx, dy, mods| {
             let (frame, dl) = render_frame(app);
@@ -1443,7 +1446,8 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
     };
     let mut app = App::new_in_memory(project, PathBuf::from("rack_dispatch.json")).unwrap();
     app.set_zoomed(true);
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
     let mut ctrl = PointerController::new();
 
     let active_rack = |frame: &FrameView| -> (RackTab, Option<u16>) {
@@ -1669,7 +1673,7 @@ fn effect_eq_mid_2d_handle_filter_handle_and_bypass_dispatch() {
     let mut ctrl = PointerController::new();
 
     // 1. Studio EQ Mid 2D handle atomic drag + single Undo + Bypass toggle.
-    app.open_effect(eq_id).unwrap();
+    app.apply(StudioCommand::OpenEffect(eq_id)).unwrap();
     let (frame, dl) = render_frame(&app);
     let mid_freq = ParamRef::Effect {
         device: eq_id,
@@ -1719,7 +1723,7 @@ fn effect_eq_mid_2d_handle_filter_handle_and_bypass_dispatch() {
     assert!(find_effect_view(&after_byp).bypassed);
 
     // 2. Filter cutoff 2D handle drag + single Undo.
-    app.open_effect(filter_id).unwrap();
+    app.apply(StudioCommand::OpenEffect(filter_id)).unwrap();
     let (frame, dl) = render_frame(&app);
     let f_cut = ParamRef::Effect {
         device: filter_id,
@@ -1791,7 +1795,7 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
         norm: 0.50,
     })
     .unwrap();
-    app.open_deck(DeckKind::Mixer).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     app.set_zoomed(true);
     let mut ctrl = PointerController::new();
 
@@ -2013,8 +2017,9 @@ fn sample_app(tmp: &TempDirGuard) -> App {
         .find(|r| r.name == "Break")
         .unwrap()
         .id;
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
-    app.open_deck(cadence_app::layout::DeckKind::Sample)
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
+    app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
         .unwrap();
     app.set_zoomed(true);
     app
@@ -2158,7 +2163,7 @@ fn exercise_bank_and_graph_gestures(scale: f32) {
     let mut ctrl = PointerController::new();
 
     // 1. Bank launchpad slot click launches clip cleanly.
-    app.open_deck(DeckKind::Bank).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
     let (frame, dl) = render_frame_at_scale(&app, scale);
     let launch_entry = find_first_entry(&dl, |e| {
         matches!(e.target, HitTarget::Bank(BankHit::LaunchSlot { .. }))
@@ -2183,7 +2188,7 @@ fn exercise_bank_and_graph_gestures(scale: f32) {
         max: 0.8,
     })
     .unwrap();
-    app.open_deck(DeckKind::Macros).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
     let (frame, dl) = render_frame_at_scale(&app, scale);
     let macro_before = app.read_param_normalized(macro_addr).unwrap_or(0.0);
     let macro_res = drag_target(
@@ -2201,8 +2206,9 @@ fn exercise_bank_and_graph_gestures(scale: f32) {
     assert!((app.read_param_normalized(macro_addr).unwrap() - macro_before).abs() < 1e-4);
 
     // 3. Signal Graph cable click + H/V wheel zoom.
-    app.open_deck(DeckKind::Graph).unwrap();
-    app.set_graph_mode(GraphMode::Signal);
+    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.apply(StudioCommand::SetGraphMode(GraphMode::Signal))
+        .unwrap();
     let (frame, dl) = render_frame_at_scale(&app, scale);
     // Pick a cable whose source node is not at (0, 0) so we observe both focus movement and cable status.
     let cable_entry = dl
@@ -2294,8 +2300,9 @@ fn overlays_preset_browser_tabs_backdrop_isolation_file_hub_finder_and_confirm()
 
     // 1. PresetBrowser category tab click updates active category & live preview.
     let rack0 = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(rack0)).unwrap();
-    app.open_preset_browser_view().unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack0)))
+        .unwrap();
+    app.apply(StudioCommand::browse_presets(&app)).unwrap();
     let (frame, dl) = render_frame(&app);
     assert_eq!(
         app.preset_browser_view().map(|v| v.active_category),
@@ -2340,7 +2347,8 @@ fn overlays_preset_browser_tabs_backdrop_isolation_file_hub_finder_and_confirm()
     );
 
     // 3. FileHub `[F] Native Finder` ActionButton(0) triggers `Outcome.file_dialog` instead of row 0.
-    app.open_file_hub(FileHubTab::Quick);
+    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Quick))
+        .unwrap();
     let (frame, dl) = render_frame(&app);
     let finder_res = click_target(
         &mut ctrl,
@@ -2438,7 +2446,7 @@ fn right_click_radial_anchors_without_mutating_toggles() {
 #[test]
 fn right_click_mixer_radial_petal_drag_scrubs_fader_with_single_undo_and_crown_pops_back() {
     let mut app = demo_app("radial_pointer_scrub");
-    app.open_deck(DeckKind::Mixer).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     app.set_zoomed(true);
     let mut ctrl = PointerController::new();
 
@@ -2618,7 +2626,7 @@ fn record_badges_take_cards_value_canvas_insets_and_double_click_exact_edit() {
     app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::Advance { steps: 48 }).unwrap();
     app.apply(Action::Play { playing: false }).unwrap();
-    app.open_deck(DeckKind::Take).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
     let (frame, dl) = render_frame(&app);
     assert!(dl
         .hits()
@@ -2730,7 +2738,7 @@ fn record_badges_take_cards_value_canvas_insets_and_double_click_exact_edit() {
     assert!(v15.abs() < 1e-4, "expected 0% at bottom inset, got {v15}");
 
     // 4. Double-click on Mixer Fader, Macro Dial, and Rack FilterHandle opens exact ValueInput (`=`).
-    app.open_deck(DeckKind::Mixer).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     let (frame, dl) = render_frame(&app);
     let ch0 = find_mixer_view(&frame).racks[0].rack;
     double_click_target(
@@ -2746,7 +2754,7 @@ fn record_badges_take_cards_value_canvas_insets_and_double_click_exact_edit() {
     ));
     app.press_keys(["Esc"]).unwrap();
 
-    app.open_deck(DeckKind::Macros).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
     let (frame, dl) = render_frame(&app);
     double_click_target(
         &mut ctrl,
@@ -2762,7 +2770,8 @@ fn record_badges_take_cards_value_canvas_insets_and_double_click_exact_edit() {
     app.press_keys(["Esc"]).unwrap();
 
     let rack_id = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
     let (frame, dl) = render_frame(&app);
     if let Some(fh_target) = dl.hits().entries().iter().find_map(|e| {
         matches!(e.target, HitTarget::Rack(RackHit::FilterHandle { .. })).then_some(e.target)
@@ -2782,9 +2791,11 @@ fn rack_quick_module_cards_header_focus_direct_2d_handle_drag_and_effect_semanti
     let mut ctrl = PointerController::new();
     let rack_id = app.project().voice_racks().next().unwrap().id;
 
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
     app.set_zoomed(true);
-    app.set_rack_tab(RackTab::Panel);
+    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+        .unwrap();
     app.set_rack_panel_slot(0);
 
     let (frame_quick, dl_quick) = render_frame(&app);
@@ -2885,7 +2896,7 @@ fn rack_quick_module_cards_header_focus_direct_2d_handle_drag_and_effect_semanti
         },
     })
     .unwrap();
-    app.open_effect(950).unwrap();
+    app.apply(StudioCommand::OpenEffect(950)).unwrap();
     let (_, dl_fx) = render_frame(&app);
     let fx_texts: Vec<&str> = dl_fx.base.texts.iter().map(|t| t.text.as_str()).collect();
     assert!(
@@ -2904,7 +2915,7 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
     let t0 = Instant::now();
 
     // 1. Fractional wheel accumulator + 2.2:1 dominant-axis trackpad deadzone on zoomed Arrange.
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
         target: ViewportTarget::active(DeckKind::Arrange),
         factor: 4.0 / app.score_viewport().zoom,
@@ -2998,7 +3009,7 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
     // 2. Dual-live Bank emits `SectionsPane`, `LaunchPane`, and `MaterialPane` simultaneously with
     //    zero `⌥` prefix clutter, and wheel scrolling over `MaterialPane` pans `bank_material_scroll`
     //    without mutating `selected_node`!
-    app.open_deck(DeckKind::Bank).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
     let sel_node0 = app.selected_node();
     let (frame_bank, dl_bank) = render_frame(&app);
     assert!(
@@ -3082,7 +3093,8 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
     );
     app.press_keys(["Esc"]).unwrap();
 
-    app.open_file_hub(FileHubTab::Export);
+    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Export))
+        .unwrap();
     let (f_exp, dl_exp) = render_frame(&app);
     let mode_val_before = match &f_exp.overlay {
         Some(OverlayView::FileHub(fh)) => fh.rows[0].value.clone(),
@@ -3105,7 +3117,7 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
     );
     app.press_keys(["Esc"]).unwrap();
 
-    app.open_deck(DeckKind::Midi).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Midi)).unwrap();
     let (f_dev, dl_dev) = render_frame(&app);
     assert!(dl_dev
         .hits()
@@ -3143,8 +3155,9 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
         .find(|r| r.name == "EmptySmp")
         .unwrap()
         .id;
-    app.open_rack(RackRef::Rack(empty_id)).unwrap();
-    app.open_deck(cadence_app::layout::DeckKind::Sample)
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(empty_id)))
+        .unwrap();
+    app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
         .unwrap();
     let (f_smp, dl_smp) = render_frame(&app);
     assert!(
@@ -3173,7 +3186,7 @@ fn dwell_free_radial_center_cancel_subring_center_back_right_click_pop_and_sculp
     use std::time::{Duration, Instant};
 
     let mut app = demo_app("dwell_free_radial_mechanics");
-    app.open_deck(DeckKind::Mixer).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     let ch0 = RackRef::Rack(app.project().racks[0].id);
     let gain_addr = ParamRef::Out {
         rack: ch0,
@@ -3449,7 +3462,8 @@ fn shift_drag_marquee_overlay_multi_note_and_multi_placement_drag_and_alt_duplic
 
     // 1. `Shift + Left-Drag` on a 1D rotary dial STILL runs `0.1×` fine-precision scrub (never marquee!).
     let rack_id = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
     let (f_rack, dl_rack) = render_frame(&app);
     let iv_controls = &f_rack
         .decks
@@ -3503,7 +3517,7 @@ fn shift_drag_marquee_overlay_multi_note_and_multi_placement_drag_and_alt_duplic
         .unwrap()
         .id;
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
-    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
     let (f_pat, mut dl_pat) = render_frame(&app);
     let roll_bounds = dl_pat
         .hits()
@@ -3599,7 +3613,7 @@ fn shift_drag_marquee_overlay_multi_note_and_multi_placement_drag_and_alt_duplic
 
     // 3. Arrange: `Shift + Left-Drag` across 2 lanes selects placements across both lanes, and
     //    `Alt + Left-Drag` on a selected placement duplicates the multi-lane group atomically!
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.apply(Action::Edit {
         edit: Edit::SetBars { bars: 32 },
     })
@@ -3685,7 +3699,8 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
     // 1. Single-clicking a discrete `ParamRef` switch (`Waveform` on VCO) steps cleanly on EVERY click
     //    (even rapid consecutive clicks within double-click window without hijacking into ValueInput!).
     let rack_id = app.project().voice_racks().next().unwrap().id;
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
     app.apply_pointer_op(
         crate::focused_source(&app).sound(cadence_app::pointer::SoundOp::SelectRackModule(1)),
     )
@@ -3880,7 +3895,8 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
         out_before,
         "single Left-Click on Bus Out control must cycle Rack output routing target immediately"
     );
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
     app.apply_pointer_op(
         crate::focused_source(&app).sound(cadence_app::pointer::SoundOp::SelectRackModule(1)),
     )
@@ -3945,7 +3961,7 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
         },
     })
     .unwrap();
-    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
     app.apply_pointer_op(
         cadence_app::pointer::MaterialOp::MarqueeSelectPatternNotes {
             start_step: 0,
@@ -4117,7 +4133,7 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
         },
     })
     .unwrap();
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: lane_a })
         .unwrap();
     // Fold the shared-instrument group (`toggle_fold_shared_lanes`) into row 0 (`folded_count == Some(2)`)!
@@ -4186,7 +4202,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     let mut ctrl = PointerController::default();
 
     // Empty views create directly through the same actions as populated views.
-    app.open_deck(DeckKind::Bank).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
     let (f_empty_bank, dl_empty_bank) = render_frame(&app);
     click_target(
         &mut ctrl,
@@ -4205,7 +4221,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     app.apply(Action::Undo).unwrap();
     assert!(app.project().nodes.is_empty());
 
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     let (f_empty_arr, dl_empty_arr) = render_frame(&app);
     click_target(
         &mut ctrl,
@@ -4878,7 +4894,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
 
     // 7. `Signal Graph` & `Composition Graph` double-click dive into `Pattern` and `Rack`!
     let mut g_app = demo_app("graph_dive_ux");
-    g_app.open_deck(DeckKind::Graph).unwrap();
+    g_app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     let (f_sig, dl_sig) = render_frame(&g_app);
     double_click_target(
         &mut ctrl,
@@ -4893,7 +4909,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         "double-clicking a Pattern node in Signal Graph must dive into Pattern"
     );
 
-    g_app.open_deck(DeckKind::Graph).unwrap();
+    g_app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     let (f_sig2, dl_sig2) = render_frame(&g_app);
     double_click_target(
         &mut ctrl,
@@ -4908,7 +4924,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         "double-clicking a Lane node in Signal Graph must open its Sound Rack"
     );
 
-    g_app.open_deck(DeckKind::Graph).unwrap();
+    g_app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     let (f_sig3, dl_sig3) = render_frame(&g_app);
     double_click_target(
         &mut ctrl,
@@ -4923,8 +4939,10 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         "double-clicking a Voice Rack node in Signal Graph must dive into Rack"
     );
 
-    g_app.open_deck(DeckKind::Graph).unwrap();
-    g_app.set_graph_mode(GraphMode::Composition);
+    g_app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    g_app
+        .apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+        .unwrap();
     let (f_comp, dl_comp) = render_frame(&g_app);
     double_click_target(
         &mut ctrl,
@@ -5288,8 +5306,10 @@ fn rack_module_bypass_and_kit_zone_mute_solo_dispatch_via_hover_and_clicks() {
     })
     .unwrap();
     let rack_id = app.project().racks[0].id;
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
-    app.set_rack_tab(RackTab::Panel);
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
+    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+        .unwrap();
     app.apply_pointer_op(
         crate::focused_source(&app).sound(cadence_app::pointer::SoundOp::ToggleRackKitGrid),
     )
@@ -5439,7 +5459,7 @@ fn bus_and_master_sound_rack_chain_and_add_effect_radial_dispatch() {
             .id;
 
         // (a) Double-clicking the Bus/Master Mixer strip opens its unified Sound Rack.
-        app.open_deck(DeckKind::Mixer).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
         app.set_zoomed(true);
         let (f_mix, dl_mix) = render_frame(&app);
         let mut ctrl = PointerController::new();

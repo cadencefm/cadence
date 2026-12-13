@@ -1,6 +1,7 @@
 //! End-to-end controller guarantees: retained music, explicit scope, and adapters.
 use crate::common::empty_app;
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use cadence_app::StudioCommand;
 use cadence_app::{
     workflow::SoundChoice, Action, App, ChainSite, ControlTarget, DeckKind, Detail, EditScope,
     Focus, InspectionReport, PlacedSound, RackTab, Workspace,
@@ -463,7 +464,7 @@ fn undo_and_deleting_audition_source_return_transport_to_song() {
 fn mute_and_solo_latch_and_ignore_repeated_keydown() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     let lane = app.selected_lane().unwrap();
     let node = app.project().nodes[0].id;
     alt(&mut app, 'm', KeyEventKind::Press);
@@ -480,12 +481,12 @@ fn mute_and_solo_latch_and_ignore_repeated_keydown() {
     .unwrap();
     assert!(app.flags().lane_muted(lane));
     let rack = RackRef::Rack(app.project().racks[0].id);
-    app.open_rack(rack).unwrap();
-    app.open_deck(DeckKind::Mixer).unwrap();
+    app.apply(StudioCommand::OpenRack(rack)).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     alt(&mut app, 's', KeyEventKind::Press);
     alt(&mut app, 's', KeyEventKind::Repeat);
     assert!(app.flags().rack_solo(rack));
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     assert!(app.flags().rack_solo(rack));
 }
 #[test]
@@ -558,8 +559,10 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
     })
     .unwrap();
     let rack_id = app.selected_voice_rack_id().unwrap();
-    app.open_rack(RackRef::Rack(rack_id)).unwrap();
-    app.set_rack_tab(RackTab::Panel);
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
+    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+        .unwrap();
     app.set_rack_panel_slot(1); // focus VCO 1 module panel
     assert!(app.control_descriptors().iter().any(|c| matches!(
         c.target,
@@ -711,7 +714,7 @@ fn mixer_routing_reverb_controls_and_bypass_are_independent_of_node_ownership() 
     })
     .unwrap();
     let id = app.project().all_effects().next().unwrap().id;
-    app.open_effect(id).unwrap();
+    app.apply(StudioCommand::OpenEffect(id)).unwrap();
     let before = app.effect(id).unwrap().1.clone();
     app.apply(Action::SetEffectBypass {
         device: id,
@@ -998,7 +1001,7 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
 fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
-    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     let lane = app.selected_lane().unwrap();
     let original = app.lane(lane).unwrap().placements[0].clone();
     app.press_keys(["Ctrl+c", "Ctrl+v"]).unwrap();
@@ -1348,7 +1351,7 @@ fn pinned_visit_audition_and_local_edits_cannot_fall_through_to_a_surviving_read
     assert_eq!(song.any_placement(101).unwrap().1.node, 1);
     let revision = app.revision();
     for kind in [DeckKind::Mixer, DeckKind::Rack] {
-        assert!(app.open_deck(kind).is_err());
+        assert!(app.apply(StudioCommand::GoDeck(kind)).is_err());
         assert_eq!(app.layout().focus(), tile);
     }
     assert!(app

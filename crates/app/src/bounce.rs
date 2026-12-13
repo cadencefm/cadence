@@ -875,7 +875,7 @@ impl App {
                 self.open_sample_deck_for(rack_id, z_id, mod_id)?;
                 self.restart_sample_viewport();
             } else {
-                self.open_rack(RackRef::Rack(rack_id))?;
+                self.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))?;
                 self.select_zone_index(rack_id, z_idx, None);
             }
             self.set_status(spec.status_summary);
@@ -1005,7 +1005,7 @@ impl App {
             self.open_sample_deck_for(rack_id, z_id, mod_id)?;
             self.restart_sample_viewport();
         } else {
-            self.open_rack(RackRef::Rack(rack_id))?;
+            self.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))?;
         }
         self.set_status(spec.status_summary);
         Ok(out)

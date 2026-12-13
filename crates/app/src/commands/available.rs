@@ -237,7 +237,7 @@ impl Catalog {
             "Save Rack Preset",
             format!("Save {active_voice_label} to disk"),
             "save preset export patch instrument json",
-            Op::SavePreset,
+            Op::FileHub(crate::FileHubTarget::SavePreset),
         );
         self.offer(
             Group::Sound,

@@ -286,7 +286,7 @@ impl ScoreOp {
                 Ok(Outcome::default())
             }
             Self::OpenArrangeLane { lane_id } => {
-                app.open_lane(lane_id)?;
+                app.apply(StudioCommand::InspectLane(lane_id))?;
                 Ok(Outcome::default())
             }
             Self::ToggleLaneMute { lane_id } => {

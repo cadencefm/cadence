@@ -202,6 +202,7 @@ impl FrameView {
 mod tests {
     use super::*;
     use crate::App;
+    use crate::StudioCommand;
     use crate::{
         layout::{Deck, SplitAxis, Target, WorkspacePreset},
         Action, DeckKind,
@@ -231,8 +232,12 @@ mod tests {
             app.split_tile(app.layout().focus(), SplitAxis::Horizontal, Some(deck.kind))
                 .unwrap();
             match deck.target {
-                Target::Rack(rack) => app.open_rack(rack).unwrap(),
-                Target::Effect(device) => app.open_effect(device).unwrap(),
+                Target::Rack(rack) => {
+                    app.apply(StudioCommand::OpenRack(rack)).unwrap();
+                }
+                Target::Effect(device) => {
+                    app.apply(StudioCommand::OpenEffect(device)).unwrap();
+                }
                 _ => {}
             }
             app.toggle_tile_pin(app.layout().focus()).unwrap();

@@ -1173,6 +1173,7 @@ pub enum StageChoice {
 mod tests {
     use super::*;
     use crate::view::DeckView;
+    use crate::StudioCommand;
     use crate::{Action, DeckKind};
     use cadence_core::live::Change;
     use cadence_core::material::{NodeType, Project, ValueUnit};
@@ -1270,7 +1271,7 @@ mod tests {
             value: 0.46,
         })
         .unwrap();
-        app.open_deck(DeckKind::Macros).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
         let revision = app.revision();
         app.apply(Action::LiveValue {
             target,
@@ -1323,7 +1324,7 @@ mod tests {
         assert_eq!(app.project().macro_control(0).unwrap().value, written);
 
         // The Macros deck and the top bar say a live value is playing.
-        app.open_deck(DeckKind::Macros).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
         let slot = macro_slot(&app, 0);
         assert!(slot.live_value);
         assert!((slot.effective_value.unwrap() - 0.3).abs() < 1e-6);
@@ -1349,7 +1350,7 @@ mod tests {
         let (mut app, target) = app_with_a_driven_macro();
         let now = app.driven_now(target).unwrap();
         assert!(!now.live);
-        app.open_deck(DeckKind::Macros).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
         app.press_keys(["q", "Right", "Esc"]).unwrap();
         let expected = app.param_native_nudge_normalized(target, now.value, 1, false);
         assert!((app.live().live_value(target).unwrap() - expected).abs() < 1e-6);

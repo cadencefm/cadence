@@ -89,7 +89,7 @@ impl PerformanceOp {
                 if let Some(node_id) = app.visible_nodes().get(index).map(|n| n.id) {
                     app.editor.workspace.pick_bank_material();
                     if open {
-                        app.select_node(node_id)?;
+                        app.apply(StudioCommand::OpenNode(node_id))?;
                     } else {
                         app.select_library_node(Some(node_id));
                         app.follow_deck();
@@ -127,18 +127,9 @@ impl PerformanceOp {
             }
             Self::KeepTakeSelection => app.apply(Request::KeepSelectedTake),
             Self::ToggleTakeArmed => app.apply(Action::ToggleTakeArmed),
-            Self::OpenTakeSave => {
-                app.open_file_hub_for_take_save();
-                Ok(Outcome::default())
-            }
-            Self::OpenDevices(tab) => {
-                app.open_devices_tab(tab);
-                Ok(Outcome::default())
-            }
-            Self::SelectDevicesTab(tab) => {
-                app.select_devices_tab(tab);
-                Ok(Outcome::default())
-            }
+            Self::OpenTakeSave => app.apply(FileHubTarget::SaveTake),
+            Self::OpenDevices(tab) => app.apply(StudioCommand::GoDevices(tab)),
+            Self::SelectDevicesTab(tab) => app.apply(StudioCommand::SetDevicesTab(tab)),
             Self::SelectDevicesRow { row, activate } => app.visit_device_row(row, activate),
         }
     }

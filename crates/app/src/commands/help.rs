@@ -82,7 +82,7 @@ impl ShortcutIndex {
         let save_as = chord(C::OpenSaveAs);
         let undo = chord(C::Undo);
         let jam = chord(C::ToggleJam);
-        let file_hub = aliases(C::OpenFileHub(crate::FileHubTab::Quick));
+        let file_hub = aliases(C::file_tab(crate::FileHubTab::Quick));
         let presets = WorkspacePreset::ALL
             .map(|preset| {
                 format!(
@@ -102,8 +102,8 @@ impl ShortcutIndex {
             C::SelectAllContext,
             C::SaveActive,
             C::OpenSaveAs,
-            C::OpenFileHub(crate::FileHubTab::Quick),
-            C::OpenFileHub(crate::FileHubTab::Export),
+            C::file_tab(crate::FileHubTab::Quick),
+            C::file_tab(crate::FileHubTab::Export),
             C::CreateNode,
             C::NewProject,
             C::SONG_PROPERTIES,
@@ -146,7 +146,7 @@ impl ShortcutIndex {
                 "Choose a complete workspace layout from the Layout pie. The direct number keys switch lenses."),
             row(Navigate, "SEARCH",
                 format!("{} Bank · {} Help · {} filter · {accept} · {cancel} · {}", key(N::OpenSearch),
-                    key(N::Studio(C::OpenHelp)), modal_hint(HELP_BINDINGS, (), HelpVerb::StartSearch).unwrap_or_default(), clear_text_hint()),
+                    key(N::Studio(C::HELP)), modal_hint(HELP_BINDINGS, (), HelpVerb::StartSearch).unwrap_or_default(), clear_text_hint()),
                 "Filter in Bank, browsers, File Hub, pickers and Help. Enter applies. Escape clears the filter, then closes."),
             row(Navigate, "GRAPH",
                 format!("{} · Click/{open} open · {create} add link · {exact} edit · {rename} route · {delete}/{clear} unlink · {lens} lens · {fit} fit", deck(DeckKind::Graph)),
@@ -234,7 +234,7 @@ impl ShortcutIndex {
                 format!("{} · {} arm take · Click bar · {open}/{} keep range · {save}/{save_as} save · {delete}/{clear} clear/discard", deck(DeckKind::Take), transport(Transport::ToggleTakeArmed),Live::Keep.label()),
                 "Record live launches, mutes, section jumps and edits for selective Keep into Score."),
             row(FilesCli, "FILE HUB",
-                format!("{file_hub} · {save_as} · {} export · {save} save · ←/→ Tab 1–{} · {filter} filter · {finder} Finder", chord(C::OpenFileHub(crate::FileHubTab::Export)),crate::FileHubTab::ALL.len()),
+                format!("{file_hub} · {save_as} · {} export · {save} save · ←/→ Tab 1–{} · {filter} filter · {finder} Finder", chord(C::file_tab(crate::FileHubTab::Export)),crate::FileHubTab::ALL.len()),
                 "Quick Open · Browse · Save (Bundle/Preset/MIDI/Take) · Import · Export WAV/Stems"),
             row(FilesCli, "SONG PROPS",
                 format!("{} · {} · Click cycle/edit · {}/{} adjust · Alt-Click/{} reset · {} undo",

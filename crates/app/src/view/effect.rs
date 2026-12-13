@@ -1070,6 +1070,7 @@ mod tests {
     use super::*;
     use crate::view::DeckView;
     use crate::App;
+    use crate::StudioCommand;
     use cadence_core::filter_patterns::CompiledFilterPattern;
     use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
     use cadence_core::mixer::{EffectDevice, RackRef};
@@ -1135,7 +1136,7 @@ mod tests {
         };
         snap.set_effect_meter(comp_id, 6.4, 8.9);
 
-        app.open_effect(comp_id).unwrap();
+        app.apply(StudioCommand::OpenEffect(comp_id)).unwrap();
         let fv_comp = app.frame_view(&snap, "silent");
         let comp_deck = fv_comp
             .decks
@@ -1159,7 +1160,7 @@ mod tests {
             other => panic!("expected Compressor visual, got {other:?}"),
         }
 
-        app.open_effect(filt_id).unwrap();
+        app.apply(StudioCommand::OpenEffect(filt_id)).unwrap();
         let fv_filt = app.frame_view(&snap, "silent");
         let filt_deck = fv_filt
             .decks
@@ -1664,7 +1665,7 @@ mod tests {
         });
 
         let mut app = App::new_in_memory(project, "fx-live.json".into()).unwrap();
-        app.open_effect(fx_id).unwrap();
+        app.apply(StudioCommand::OpenEffect(fx_id)).unwrap();
 
         let snap = AudioSnapshot {
             playing: true,

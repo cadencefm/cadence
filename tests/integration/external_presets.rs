@@ -2,6 +2,7 @@
 //! unified Rack preset loading, zone presets, Filter Groove bank browsing/forking/saving,
 //! missing-asset resilience, and factory kit audio integrity.
 use crate::common;
+use cadence_app::StudioCommand;
 use cadence_core::domain::{NoteGate, Velocity};
 
 use cadence_app::{
@@ -388,8 +389,10 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
         preset: "pulse-lead".into(),
     })
     .unwrap();
-    app.open_rack(RackRef::Rack(synth_id)).unwrap();
-    app.open_file_hub(FileHubTab::Import);
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(synth_id)))
+        .unwrap();
+    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Import))
+        .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
     app.finish_file_dialog(&request, Some(synth_path.clone()))
         .unwrap();
@@ -399,8 +402,10 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
         preset: "tr-808-ma".into(),
     })
     .unwrap();
-    app.open_rack(RackRef::Rack(sampler_id)).unwrap();
-    app.open_file_hub(FileHubTab::Import);
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(sampler_id)))
+        .unwrap();
+    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Import))
+        .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
     app.finish_file_dialog(&request, Some(sampler_path.clone()))
         .unwrap();
@@ -410,8 +415,10 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
         preset: "tr-909".into(),
     })
     .unwrap();
-    app.open_rack(RackRef::Rack(kit_id)).unwrap();
-    app.open_file_hub(FileHubTab::Import);
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(kit_id)))
+        .unwrap();
+    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Import))
+        .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
     app.finish_file_dialog(&request, Some(kit_path.clone()))
         .unwrap();
@@ -1139,7 +1146,8 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     // Undo still targets the original Fork. The bank remains discoverable for explicit import.
     app.apply(Action::Undo).unwrap();
     assert!(app.project().node(bound_pat_id).is_none());
-    app.open_file_hub_for_groove_bank_load();
+    app.apply(cadence_app::FileHubTarget::LoadGrooveBank)
+        .unwrap();
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(
         app.filter_grooves().source_path(),
@@ -1548,9 +1556,11 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
     assert_eq!(app.voice_patch(samp_id).unwrap(), &before_load);
 
     // 3. Save a preset through the native chooser.
-    app.open_rack(RackRef::Rack(synth_id)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(synth_id)))
+        .unwrap();
     let saved_out = dir.path().join("saved-synth.preset.json");
-    app.open_file_hub(FileHubTab::Save);
+    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Save))
+        .unwrap();
     app.press_keys(["Down", "Down", "Down"]).unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
     app.finish_file_dialog(&request, Some(saved_out.clone()))
@@ -1566,7 +1576,8 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
     })
     .unwrap();
     let unloaded_kit = app.selected_voice_rack_id().unwrap();
-    app.open_rack(RackRef::Rack(unloaded_kit)).unwrap();
+    app.apply(StudioCommand::OpenRack(RackRef::Rack(unloaded_kit)))
+        .unwrap();
     app.apply(cadence_app::SessionCommand::jam(true)).unwrap();
     assert!(app.is_jam(), "Enabling Jam enters performance mode");
     let unassigned_err = app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));

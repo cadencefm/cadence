@@ -1,5 +1,6 @@
 use crate::common::{demo_app, empty_app, hermetic_app};
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use cadence_app::StudioCommand;
 use cadence_app::{workflow::SoundChoice, Action, App, DeckKind, PlacedSound};
 use cadence_core::{
     live::Change,
@@ -238,7 +239,7 @@ fn restart_preserves_active_loop_overrides_and_solo_audition_parked_context() {
 #[test]
 fn cue_uses_arrange_position_and_explicit_bar_is_validated_before_audition_exit() {
     let mut a = app();
-    a.open_deck(DeckKind::Pattern).unwrap();
+    a.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
     a.set_cursor(3);
     a.observe_transport(43, 44, false, false);
     let before = a.project().clone();

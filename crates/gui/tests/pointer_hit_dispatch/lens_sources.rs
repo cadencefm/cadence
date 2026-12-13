@@ -1,6 +1,7 @@
 use super::*;
 use cadence_app::layout::SplitAxis;
 use cadence_app::pointer::{SoundOp, WorkspaceOp};
+use cadence_app::StudioCommand;
 
 fn button([x, y]: [f32; 2], down: bool) -> PointerEvent {
     let button = PointerButtonKind::Left;
@@ -16,7 +17,7 @@ fn button([x, y]: [f32; 2], down: bool) -> PointerEvent {
 fn graph_press_cancels_when_a_lane_or_cable_is_reordered() {
     for (cable, stale_frame) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut app = demo_app("graph-press");
-        app.open_deck(DeckKind::Graph).unwrap();
+        app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
         app.set_zoomed(true);
         let (frame, dl) = render_frame(&app);
         let target = if cable {
@@ -66,8 +67,10 @@ fn rack_press_never_selects_or_mutes_a_replacement_row() {
         })
         .unwrap();
         let rack = app.project().racks[0].id;
-        app.open_rack(RackRef::Rack(rack)).unwrap();
-        app.set_rack_tab(RackTab::Panel);
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+            .unwrap();
+        app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+            .unwrap();
         let hit = if zone {
             app.apply_pointer_op(crate::focused_source(&app).sound(SoundOp::ToggleRackKitGrid))
                 .unwrap();
@@ -165,7 +168,7 @@ fn sound_links_follow_the_selected_placement_and_back_returns_to_the_same_step()
         let occurrence = app.selected_placement().unwrap();
         let before = app.project().clone();
         for kind in [DeckKind::Arrange, DeckKind::Pattern] {
-            app.open_deck(kind).unwrap();
+            app.apply(StudioCommand::GoDeck(kind)).unwrap();
             let tile = app.layout().focus();
             let (frame, dl) = render_frame_at_scale(&app, scale);
             let step = find_arrange_view(&frame).cursor_step;
@@ -185,7 +188,7 @@ fn sound_links_follow_the_selected_placement_and_back_returns_to_the_same_step()
 #[test]
 fn replacing_a_lens_in_the_same_tile_retires_its_stationary_hover() {
     let mut app = demo_app("lens-switch");
-    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
     let tile = app.layout().focus();
     let (frame, dl) = render_frame(&app);
     let mut pointer = PointerController::new();
@@ -235,7 +238,8 @@ fn rack_switch_context_menus_preserve_sound_and_fast_primary_clicks_each_toggle_
             patch: RackPatch::default_synth_kit(),
         })
         .unwrap();
-        app.open_rack(RackRef::Rack(rack)).unwrap();
+        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+            .unwrap();
         app.set_zoomed(true);
         let mut ctrl = PointerController::new();
         let switch = if matches!(switch, RackHit::ModuleBypass(_)) {

@@ -677,7 +677,10 @@ mod tests {
             FormatsHostIo::default_os(),
         )
         .unwrap();
-        app.open_file_hub(cadence_app::FileHubTab::Export);
+        app.apply(cadence_app::FileHubTarget::Tab(
+            cadence_app::FileHubTab::Export,
+        ))
+        .unwrap();
         app.press_key("End").unwrap();
         let request = app.press_key("Enter").unwrap().export.unwrap();
         let path = request.path();
@@ -715,7 +718,10 @@ mod tests {
         let sibling = chosen.with_extension("wav");
         std::fs::write(&chosen, b"prior mix").unwrap();
         std::fs::write(&sibling, b"another file").unwrap();
-        app.open_file_hub(cadence_app::FileHubTab::Export);
+        app.apply(cadence_app::FileHubTarget::Tab(
+            cadence_app::FileHubTab::Export,
+        ))
+        .unwrap();
         let dialog = app.press_key("F").unwrap().file_dialog.unwrap();
         let export = app
             .finish_file_dialog(&dialog, Some(chosen.clone()))
@@ -969,8 +975,10 @@ mod tests {
             .racks
             .push(Rack::voice(1, "Keys", RackPatch::default_synth()));
         let mut app = App::new_in_memory(project, "midi-reattack.json".into()).unwrap();
-        app.open_rack(cadence_core::mixer::RackRef::Rack(1))
-            .unwrap();
+        app.apply(cadence_app::StudioCommand::OpenRack(
+            cadence_core::mixer::RackRef::Rack(1),
+        ))
+        .unwrap();
         let mut engine =
             AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
                 .unwrap();

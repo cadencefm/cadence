@@ -3,6 +3,7 @@ use crate::common::{
     DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::{DeckView, OverlayView};
+use cadence_app::StudioCommand;
 use cadence_app::{Action, App};
 use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
 use cadence_core::mixer::{
@@ -235,7 +236,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
         ];
         let mut rendered_frames = Vec::with_capacity(cases.len());
         for (idx, (id, filename)) in cases.into_iter().enumerate() {
-            app.open_effect(id).unwrap();
+            app.apply(StudioCommand::OpenEffect(id)).unwrap();
             let fv = app.frame_view(&snap, STATUS);
             let ev = fv
                 .decks
@@ -264,7 +265,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
             bypassed: true,
         })
         .unwrap();
-        app.open_effect(eq_id).unwrap();
+        app.apply(StudioCommand::OpenEffect(eq_id)).unwrap();
         let px_byp = render_checked(
             gpu,
             "fx-09-eq-bypassed.png",
@@ -276,7 +277,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
 
         // Compact 1024×680 Limiter split-pane check (verifies HeadlessGpu::resize + zero clipping).
         gpu.resize(1024, 680);
-        app.open_effect(limiter_id).unwrap();
+        app.apply(StudioCommand::OpenEffect(limiter_id)).unwrap();
         render_checked(
             gpu,
             "fx-10-limiter-compact-1024x680.png",
@@ -360,7 +361,7 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
             (comp_hot_id, "fx-12-comp-neg-makeup.png"),
             (filt_par_id, "fx-13-filter-44k-parallel.png"),
         ] {
-            app.open_effect(id).unwrap();
+            app.apply(StudioCommand::OpenEffect(id)).unwrap();
             render_checked(
                 gpu,
                 filename,
@@ -371,7 +372,8 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
         }
 
         // Filter Groove Browser over Filter deck in Dark & Studio Light.
-        app.open_groove_browser_view(filt_par_id).unwrap();
+        app.apply(StudioCommand::BrowseFilterGrooves(Some(filt_par_id)))
+            .unwrap();
         let fv_groove = app.frame_view(&snap_44k, "Metal · 44.1 kHz");
         assert!(
             matches!(fv_groove.overlay, Some(OverlayView::GrooveBrowser(_))),
@@ -471,7 +473,7 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
         };
         let mut mode_app = App::new_in_memory(mode_proj, "fx-modes.json".into()).unwrap();
         let mut render_fx = |id: u64, name: &str| {
-            mode_app.open_effect(id).unwrap();
+            mode_app.apply(StudioCommand::OpenEffect(id)).unwrap();
             render_checked(
                 gpu,
                 name,

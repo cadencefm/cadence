@@ -346,13 +346,13 @@ impl App {
     pub(crate) fn jump_to_param_address(&mut self, target: ParamRef) -> Result<()> {
         match target {
             ParamRef::Rack { rack, .. } => {
-                self.open_rack(RackRef::Rack(rack))?;
-                self.set_rack_tab(RackTab::Panel);
+                self.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))?;
+                self.apply(StudioCommand::SetRackTab(RackTab::Panel))?;
                 self.set_rack_panel_slot(0);
                 self.focus_control_for_param(target);
             }
             ParamRef::Zone { rack, zone, .. } => {
-                self.open_rack(RackRef::Rack(rack))?;
+                self.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))?;
                 self.select_zone_by_id(rack, zone, Some(RackTab::Zones))?;
                 if !self.focus_control_for_param(target) {
                     let out_mod = self
@@ -373,28 +373,28 @@ impl App {
             ParamRef::Module {
                 rack, zone, module, ..
             } => {
-                self.open_rack(RackRef::Rack(rack))?;
+                self.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))?;
                 self.select_zone_by_id(rack, zone, None)?;
                 self.focus_rack_module_panel(rack, module);
                 self.focus_control_for_param(target);
             }
             ParamRef::Cable { rack, zone, cable } => {
-                self.open_rack(RackRef::Rack(rack))?;
+                self.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))?;
                 ensure!(self.reveal_cable(rack, zone, cable), "Cable missing");
                 self.update_patchbay_status(rack);
             }
             ParamRef::Effect { device, .. } => {
-                self.open_effect(device)?;
+                self.apply(StudioCommand::OpenEffect(device))?;
                 self.focus_control_for_param(target);
             }
             ParamRef::Out { rack, .. } | ParamRef::Send { rack, .. } => {
-                self.open_rack(rack)?;
+                self.apply(StudioCommand::OpenRack(rack))?;
                 self.focus_control_for_param(target);
             }
             ParamRef::RackMod {
                 rack, modulator, ..
             } => {
-                self.open_rack(rack)?;
+                self.apply(StudioCommand::OpenRack(rack))?;
                 self.set_rack_chain_focus(rack, crate::RackChainFocus::Modulator(modulator));
                 self.focus_control_for_param(target);
             }
@@ -403,24 +403,27 @@ impl App {
                     .rack_ref(rack)
                     .and_then(|r| r.mod_link(link))
                     .map(|l| l.from_mod);
-                self.open_rack(rack)?;
+                self.apply(StudioCommand::OpenRack(rack))?;
                 if let Some(mid) = from_mod {
                     self.set_rack_chain_focus(rack, crate::RackChainFocus::Modulator(mid));
                 }
                 self.focus_control_for_param(target);
             }
             ParamRef::Macro { index } => {
-                self.open_macro_binding(index, None)?;
+                self.apply(StudioCommand::OpenMacro {
+                    index,
+                    binding: None,
+                })?;
             }
             ParamRef::Node { node, .. } => {
-                self.select_node(node)?;
+                self.apply(StudioCommand::OpenNode(node))?;
             }
             ParamRef::Lane { lane, .. } => {
-                self.open_lane(lane)?;
+                self.apply(StudioCommand::InspectLane(lane))?;
                 self.focus_control_for_param(target);
             }
             ParamRef::Placement { placement, .. } => {
-                self.select_placement(placement)?;
+                self.apply(StudioCommand::OpenPlacement(placement))?;
                 self.focus_control_for_param(target);
             }
             ParamRef::Song { slot } => {
@@ -428,7 +431,7 @@ impl App {
                     ConductorSlotParam::Tempo => crate::song_props::SongPropRow::Tempo,
                     ConductorSlotParam::Feel => crate::song_props::SongPropRow::Feel,
                 };
-                self.open_song_properties(row, false);
+                self.apply(StudioCommand::SongProperties { row, edit: false })?;
             }
             ParamRef::Section { section, .. } => {
                 if self.resolve_placed_section_for_id(section).is_some() {
@@ -1258,11 +1261,10 @@ impl App {
     pub(crate) fn execute_link_menu_action(&mut self, action: LinkMenuAction) -> Result<Outcome> {
         match action {
             LinkMenuAction::JumpToMacro { index, binding } => {
-                self.open_macro_binding(index, binding)?;
-                Ok(Outcome::default())
+                self.apply(StudioCommand::OpenMacro { index, binding })
             }
             LinkMenuAction::JumpToNode(id) => {
-                self.select_node(id)?;
+                self.apply(StudioCommand::OpenNode(id))?;
                 Ok(Outcome::default())
             }
             LinkMenuAction::JumpToParam(addr) => {
@@ -1270,7 +1272,7 @@ impl App {
                 Ok(Outcome::default())
             }
             LinkMenuAction::JumpToEffect(device) => {
-                self.open_effect(device)?;
+                self.apply(StudioCommand::OpenEffect(device))?;
                 Ok(Outcome::default())
             }
             LinkMenuAction::PickMacroSlotForParam(target) => {
@@ -1430,7 +1432,7 @@ impl App {
                             ],
                             format!("Added per-note Control '{target_name}' with inline curve"),
                         ))?;
-                        self.select_node(curve_id)?;
+                        self.apply(StudioCommand::OpenNode(curve_id))?;
                         return Ok(out);
                     }
                 };
@@ -1447,7 +1449,10 @@ impl App {
             LinkMenuAction::ClearPin(pin) => self.set_score_pin(pin, None, None),
             LinkMenuAction::UnlinkFilterEnv { device } => self.set_filter_env_source(device, None),
             LinkMenuAction::OpenSongHarmony => {
-                self.open_song_properties(crate::song_props::SongPropRow::Harmony, false);
+                self.apply(StudioCommand::SongProperties {
+                    row: SongPropRow::Harmony,
+                    edit: false,
+                })?;
                 Ok(Outcome::default())
             }
             LinkMenuAction::UnlinkSongHarmony => self.apply(Action::SetSongHarmony { node: None }),
