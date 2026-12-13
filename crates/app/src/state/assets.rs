@@ -384,6 +384,7 @@ impl AssetCatalogs {
             .collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn install_decoded(&mut self, key: ModuleSampleKey, sample: Arc<SampleData>) {
         self.resolved.generation.invalidate();
         self.resolved.samples.insert(key, sample);

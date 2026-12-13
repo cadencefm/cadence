@@ -193,17 +193,18 @@ pub fn execute_bounce_request(
     app: &mut App,
     bounce: &cadence_app::BounceRequest,
 ) -> Result<Outcome> {
+    let (score, samples) = bounce.render_inputs(app)?;
     let report = cadence_engine::audio::render::render_bounce_wav(
-        &bounce.score,
-        app.sample_bank(),
-        bounce.start_step,
-        bounce.steps,
-        &bounce.output_path,
-        bounce.sample_rate,
+        score,
+        samples,
+        bounce.start_step(),
+        bounce.steps(),
+        bounce.output_path(),
+        bounce.sample_rate(),
     )?;
     let duration_sec = report.frames as f64 / f64::from(report.sample_rate.max(1));
     app.complete_bounce(bounce, duration_sec)
-        .map_err(|err| anyhow!("{err:#} · WAV saved at {}", bounce.output_path.display()))
+        .map_err(|err| anyhow!("{err:#} · WAV saved at {}", bounce.output_path().display()))
 }
 
 /// Host-mode hooks plugged into the single authoritative [`apply_outcome_with_hooks`] dispatcher.

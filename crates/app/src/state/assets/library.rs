@@ -1,12 +1,41 @@
 //! Indexed samples and decoded buffers are updated through one catalog.
 use super::AssetCatalogs;
-use crate::HostIo;
-use anyhow::Result;
-use cadence_core::sampler::{SampleData, SampleEntry, SampleLibrary};
+use crate::{App, HostIo};
+use anyhow::{ensure, Context, Result};
+use cadence_core::sampler::{GeneratedSample, SampleData, SampleEntry, SampleLibrary};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+impl App {
+    pub(crate) fn check_generated_output(&self, path: &Path) -> Result<()> {
+        ensure!(
+            self.resolve_output_path(path)? == path,
+            "Generated audio path is redirected: {}",
+            path.display()
+        );
+        Ok(())
+    }
+
+    pub(crate) fn prepare_generated_wav(
+        &self,
+        path: &Path,
+        locator: &str,
+    ) -> Result<GeneratedSample> {
+        self.check_generated_output(path)?;
+        let sample = self
+            .io
+            .load_sample_file(path, Some(locator.to_owned()))
+            .with_context(|| format!("Loading generated WAV {}", path.display()))?;
+        ensure!(
+            sample.resolved_path == path && sample.path_label == locator,
+            "Decoded sample does not match {}",
+            path.display()
+        );
+        GeneratedSample::new(self.doc.asset_base(), sample)
+    }
+}
 
 impl AssetCatalogs {
     pub fn visible_samples(&self) -> impl Iterator<Item = (usize, &SampleEntry)> {
@@ -77,23 +106,9 @@ impl AssetCatalogs {
         }
     }
 
-    pub(crate) fn register_wav(
-        &mut self,
-        io: &dyn HostIo,
-        base: &Path,
-        path: &Path,
-        locator: &str,
-    ) -> Result<Arc<SampleData>> {
-        let canonical = io.canonicalize(path)?;
-        anyhow::ensure!(
-            io.is_file(&canonical) && self.library.register_file(base, path, canonical),
-            "Cannot register audio file {}",
-            path.display()
-        );
-        self.sample_rows.invalidate();
-        self.load_sample(io, locator, false)
+    pub(crate) fn register_generated(&mut self, sample: GeneratedSample) {
+        self.update_library(|library| library.register_generated(sample));
     }
-
     pub(crate) fn resolve_sample_path(&self, io: &dyn HostIo, locator: &str) -> Option<PathBuf> {
         self.library.resolve_path_with(locator, |p| io.is_file(p))
     }

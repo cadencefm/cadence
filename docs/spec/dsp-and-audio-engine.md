@@ -121,6 +121,12 @@ For the [factory kit](protocols.md#factory-kit-generation), a WAV captures one s
 
 ## 6. Recorded audio in the Score
 
+Reserve an unused project-relative destination for each recording, bounce or processed copy. Check the destination again before writing, reject redirected output and publish the complete file exclusively. Bind a bounce to its score, decoded buffers, clock range, sample rate and destination when requested.
+
+Decode the published file and prepare the sampler assignment, arrangement score and live window before changing the browser. Accept these together in one undoable edit. Rejection preserves the previous catalog, playback and history. Keep the completed file and report its location. Undo of an accepted assignment leaves the media available for reuse.
+
+If the writer cannot publish a recording, retain the captured audio for retry or explicit discard. The recording uses the input clock of its frames. A device change cannot relabel earlier frames with a new sample rate.
+
 A recorded performance can be edited on the song ruler or played as a sampler voice. Keep both uses linked to their source media. A timed region defines a source frame interval and its position on the Score. Trimming, slip edits, gain, fades, crossfades and selection among takes leave the source recordings intact. A composite passage identifies which source covers each interval. Undo can recover the previous choices without rewriting audio.
 
 Show the same frame-to-song mapping in the waveform, playback and export. Distinguish a recording that keeps its elapsed duration from a beat-aligned passage that follows tempo changes. The host prepares media off the audio thread. The engine consumes bounded buffers, reports unavailable data and uses the normal compensated mix path. Verify seek, loop wrap, tempo changes and stem export at edit boundaries with synthetic transients.

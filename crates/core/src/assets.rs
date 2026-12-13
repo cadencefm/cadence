@@ -13,6 +13,37 @@ pub use bundle::PortableBundle;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// A sample assignment includes the names used in readiness diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SampleBinding<'a> {
+    pub key: ModuleSampleKey,
+    pub rack_name: &'a str,
+    pub zone_name: &'a str,
+    pub locator: Option<&'a str>,
+}
+
+impl crate::material::Project {
+    pub fn sample_bindings(&self) -> impl Iterator<Item = SampleBinding<'_>> {
+        self.voice_racks().flat_map(|rack| {
+            rack.voice_patch().into_iter().flat_map(move |patch| {
+                patch
+                    .sampler_modules()
+                    .map(move |(zone_id, zone, module, sampler)| SampleBinding {
+                        key: module_sample_key(rack.id, zone_id, module),
+                        rack_name: &rack.name,
+                        zone_name: &zone.name,
+                        locator: sampler.path.as_deref(),
+                    })
+            })
+        })
+    }
+
+    pub fn references_sample(&self, locator: &str) -> bool {
+        self.sample_bindings()
+            .any(|binding| binding.locator == Some(locator))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SampleIssue {
     pub key: ModuleSampleKey,

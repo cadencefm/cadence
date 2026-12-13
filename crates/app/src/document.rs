@@ -1,6 +1,7 @@
 //! Loading, saving, committing edits and undo history.
 use super::*;
 use cadence_core::filter_patterns::CompiledFilterPattern;
+use cadence_core::sampler::GeneratedSample;
 mod identity;
 mod persistence;
 mod preview;
@@ -225,6 +226,15 @@ struct PreparedEdit {
     retired: Vec<Retirement>,
     project: Project,
     compiled: ScoreWindow,
+}
+
+/// Side effects prepared with the candidate song and released on acceptance.
+#[derive(Default)]
+struct EditEffects {
+    gesture: Option<(CoalesceKey, bool)>,
+    boundary: Option<cadence_core::material::Boundary>,
+    rides: Vec<Ride>,
+    sample: Option<GeneratedSample>,
 }
 
 impl Document {
@@ -703,33 +713,10 @@ struct FromHereRewrite {
     status: String,
 }
 
-/// Fingerprint of every sample-backed Voice Rack, zone, & Sampler module locator so we only
-/// re-run `sync_loaded_samples()` / publish a new `SampleBank` when sample
-/// paths or Sampler modules actually change.
+/// Only rebind decoded media when sampler assignments or diagnostic labels change.
 pub(super) fn sample_bindings_changed(before: &Project, after: &Project) -> bool {
-    type SampleBindingSig<'a> = (Id, &'a str, u16, &'a str, u16, Option<&'a str>);
-    fn sig(project: &Project) -> Vec<SampleBindingSig<'_>> {
-        let mut out = Vec::new();
-        for rack in project.voice_racks() {
-            let Some(patch) = rack.voice_patch() else {
-                continue;
-            };
-            for (zone_id, zone, mod_id, smp) in patch.sampler_modules() {
-                out.push((
-                    rack.id,
-                    rack.name.as_str(),
-                    zone_id,
-                    zone.name.as_str(),
-                    mod_id,
-                    smp.path.as_deref(),
-                ));
-            }
-        }
-        out
-    }
-    sig(before) != sig(after)
+    before.sample_bindings().ne(after.sample_bindings())
 }
-
 /// Musical edits that can be redirected to another definition without changing
 /// the stage's input cables. Topology and explicitly addressed actions stay separate.
 struct NodeEditTarget<'a> {
@@ -837,7 +824,15 @@ impl App {
             return self.commit_with_rides(edits, label, rides);
         }
         let Some(owner) = scope.override_scope().filter(|_| in_material_rack) else {
-            return self.commit_inner(edits, label, gesture, None, rides);
+            return self.commit_inner(
+                edits,
+                label,
+                EditEffects {
+                    gesture,
+                    rides,
+                    ..Default::default()
+                },
+            );
         };
         // An authoring sheet may already have allocated IDs for new side inputs.
         let high_water = edits
@@ -893,7 +888,15 @@ impl App {
             .copied();
         prefix.append(&mut edits);
         self.doc.inherit_material_drivers(&mut prefix)?;
-        let out = self.commit_inner(prefix, label, gesture, None, rides)?;
+        let out = self.commit_inner(
+            prefix,
+            label,
+            EditEffects {
+                gesture,
+                rides,
+                ..Default::default()
+            },
+        )?;
         if let Some(id) = next {
             self.workspace.focus_material_replacement(id);
         }
@@ -901,7 +904,23 @@ impl App {
     }
 
     pub(super) fn commit(&mut self, edits: Vec<Edit>, label: String) -> Result<Outcome> {
-        self.commit_with_rides(edits, label, Vec::new())
+        self.commit_song(edits, label, EditEffects::default())
+    }
+
+    pub(super) fn commit_generated_sample(
+        &mut self,
+        edits: Vec<Edit>,
+        label: String,
+        sample: GeneratedSample,
+    ) -> Result<Outcome> {
+        self.commit_song(
+            edits,
+            label,
+            EditEffects {
+                sample: Some(sample),
+                ..Default::default()
+            },
+        )
     }
 
     pub(super) fn commit_with_rides(
@@ -910,8 +929,24 @@ impl App {
         label: String,
         rides: Vec<Ride>,
     ) -> Result<Outcome> {
+        self.commit_song(
+            edits,
+            label,
+            EditEffects {
+                rides,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn commit_song(
+        &mut self,
+        edits: Vec<Edit>,
+        label: String,
+        effects: EditEffects,
+    ) -> Result<Outcome> {
         if !self.session.is_from_here_armed() {
-            return self.commit_inner(edits, label, None, None, rides);
+            return self.commit_inner(edits, label, effects);
         }
         let (edits, label, fork) = match self.rewrite_edits_from_here(&edits)? {
             Some(rewrite) => (
@@ -921,7 +956,7 @@ impl App {
             ),
             None => (edits, label, None),
         };
-        let out = self.commit_inner(edits, label, None, None, rides)?;
+        let out = self.commit_inner(edits, label, effects)?;
         self.session.set_from_here(false);
         if let Some(id) = fork {
             self.workspace.select_node(Some(id));
@@ -1377,7 +1412,14 @@ impl App {
         let out = if matches!(address, ParamRef::Node { .. }) {
             self.commit_material_gesture(edits, label, Some((key, coalesce)), Vec::new())?
         } else {
-            self.commit_inner(edits, label, Some((key, coalesce)), None, Vec::new())?
+            self.commit_inner(
+                edits,
+                label,
+                EditEffects {
+                    gesture: Some((key, coalesce)),
+                    ..Default::default()
+                },
+            )?
         };
 
         if let Some((rack_id, target)) = focused_mixer_send {
@@ -1446,9 +1488,12 @@ impl App {
         self.commit_inner(
             edits,
             label,
-            Some((CoalesceKey::MidiCcRecord { target, node }, coalesce)),
-            Some(cadence_core::material::Boundary::Now),
-            releases,
+            EditEffects {
+                gesture: Some((CoalesceKey::MidiCcRecord { target, node }, coalesce)),
+                boundary: Some(cadence_core::material::Boundary::Now),
+                rides: releases,
+                ..Default::default()
+            },
         )
     }
 
@@ -1456,25 +1501,33 @@ impl App {
         &mut self,
         edits: Vec<Edit>,
         label: String,
-        coalesce_key: Option<(CoalesceKey, bool)>,
-        live_boundary: Option<cadence_core::material::Boundary>,
-        rides: Vec<Ride>,
+        effects: EditEffects,
     ) -> Result<Outcome> {
-        self.on_authored_song(|app| {
-            app.publish_edits(edits, label, coalesce_key, live_boundary, rides)
-        })
+        self.on_authored_song(|app| app.publish_edits(edits, label, effects))
     }
 
     fn publish_edits(
         &mut self,
         edits: Vec<Edit>,
         label: String,
-        coalesce_key: Option<(CoalesceKey, bool)>,
-        live_boundary: Option<cadence_core::material::Boundary>,
-        rides: Vec<Ride>,
+        effects: EditEffects,
     ) -> Result<Outcome> {
+        let EditEffects {
+            gesture,
+            boundary,
+            rides,
+            sample,
+        } = effects;
         let prepared = self.doc.prepare(&edits)?;
         let next = &prepared.project;
+        if let Some(generated) = &sample {
+            let locator = &generated.decoded().path_label;
+            ensure!(
+                next.references_sample(locator)
+                    && !self.doc.authored_project().references_sample(locator),
+                "Expected a new sampler assignment for {locator}"
+            );
+        }
         let suspend =
             follow::material_changed(self.doc.project(), next) || follow::points_edited(&edits);
         if next == self.doc.project() {
@@ -1496,7 +1549,7 @@ impl App {
                 score: &prepared.compiled,
             },
             edits,
-            live_boundary,
+            boundary,
             &label,
             rides,
         )?;
@@ -1506,8 +1559,11 @@ impl App {
         let previous = self.doc.project().clone();
         let samples_changed = sample_bindings_changed(&previous, next);
         self.doc
-            .record_edit(prepared, self.workspace.selection(), coalesce_key);
+            .record_edit(prepared, self.workspace.selection(), gesture);
         self.session.publish(live);
+        if let Some(sample) = sample {
+            self.assets.register_generated(sample);
+        }
         self.workspace
             .rebind_materials(&previous, self.doc.project());
         if samples_changed {

@@ -1696,9 +1696,9 @@ mod tests {
             })
             .unwrap();
         let req = out.bounce.expect("BounceRequest emitted");
-        std::fs::create_dir_all(req.output_path.parent().unwrap()).unwrap();
-        write_synthetic_wav_with_riff_meta(&req.output_path, 512, 60, 0, 127, 0, 0);
-        io.insert_file(&req.output_path, std::fs::read(&req.output_path).unwrap());
+        std::fs::create_dir_all(req.output_path().parent().unwrap()).unwrap();
+        write_synthetic_wav_with_riff_meta(req.output_path(), 512, 60, 0, 127, 0, 0);
+        io.insert_file(req.output_path(), std::fs::read(req.output_path()).unwrap());
         let mut patch = app.voice_patch(rack_id).unwrap().clone();
         let mut other = patch.zones[0].clone();
         other.id = app.doc.zone_ids(rack_id).unwrap().allocate().unwrap();
@@ -1759,8 +1759,11 @@ mod tests {
             })
             .unwrap();
         let req2 = out2.bounce.expect("BounceRequest for NewSampler");
-        write_synthetic_wav_with_riff_meta(&req2.output_path, 512, 60, 0, 127, 0, 0);
-        io.insert_file(&req2.output_path, std::fs::read(&req2.output_path).unwrap());
+        write_synthetic_wav_with_riff_meta(req2.output_path(), 512, 60, 0, 127, 0, 0);
+        io.insert_file(
+            req2.output_path(),
+            std::fs::read(req2.output_path()).unwrap(),
+        );
         app.complete_bounce(&req2, 0.25).unwrap();
         assert_eq!(app.project().voice_racks().count(), before_count + 1);
         let new_rack = app.project().voice_racks().last().unwrap();

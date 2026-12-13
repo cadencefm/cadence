@@ -89,6 +89,125 @@ fn write_wav(io: &MemoryHostIo, path: &Path) {
     );
 }
 
+fn catalog_rows(app: &App) -> Vec<(usize, String, PathBuf)> {
+    app.assets()
+        .visible_samples()
+        .map(|(row, entry)| (row, entry.label.clone(), entry.path.clone()))
+        .collect()
+}
+
+/// A host may finish a file that the editor cannot put into the song. Each
+/// attempt uses a fresh request, including the one that finally succeeds.
+fn check_sample_publication<F>(
+    app: &mut App,
+    io: &MemoryHostIo,
+    request: impl Fn(&mut App) -> (PathBuf, F),
+) where
+    F: FnOnce(&mut App) -> Result<Outcome>,
+{
+    // Keep an existing playable sample in the browser and an edit on Redo.
+    let seed = bounce(app, BounceTarget::NewSampler);
+    write_wav(io, &seed.output_path);
+    app.complete_bounce(&seed, 0.01).unwrap();
+    let song = app.project().clone();
+    app.apply(Action::SetTempo { bpm: 149.0 }).unwrap();
+    let edited = app.project().clone();
+    app.apply(Action::Undo).unwrap();
+    let rows = catalog_rows(app);
+    let count = app.assets().sample_count();
+    assert!(rows.iter().any(|(_, _, path)| path == &seed.output_path));
+    let mut rejected = Vec::new();
+    for malformed in [true, false] {
+        let (path, complete) = request(app);
+        if malformed {
+            io.insert_file(&path, b"truncated WAV");
+            assert!(io.load_sample_file(&path, None).is_err());
+        } else {
+            write_wav(io, &path);
+            assert_eq!(io.load_sample_file(&path, None).unwrap().frames, 480);
+            // The rendered file is valid, but the next live ring cannot fit.
+            let next = u64::MAX - cadence_core::material::LIVE_RING_STEPS / 2;
+            app.observe_transport(next - 1, next, true, false);
+        }
+        let bytes = io.read_file(&path).unwrap();
+        let revision = app.revision();
+        let dirty = app.dirty();
+        let stamp = app.durable_document().stamp();
+        let audio = app.audio_project().clone();
+        let error = complete(app).unwrap_err();
+        if !malformed {
+            assert!(
+                format!("{error:#}").contains("window exceeds step range"),
+                "{error:#}"
+            );
+        }
+        assert!(!app.recording().is_active());
+        assert_eq!(app.assets().sample_count(), count);
+        assert_eq!(catalog_rows(app), rows);
+        assert_eq!(app.project(), &song);
+        assert_eq!(app.audio_project(), &audio);
+        assert_eq!(app.durable_document().stamp(), stamp);
+        assert_eq!(app.revision(), revision);
+        assert_eq!(app.dirty(), dirty);
+        assert_eq!(io.read_file(&path).unwrap(), bytes);
+        rejected.push((path, bytes));
+        app.observe_transport(0, 0, false, false);
+        app.apply(Action::Redo).unwrap();
+        assert_eq!(app.project(), &edited);
+        app.apply(Action::Undo).unwrap();
+        assert_eq!(app.project(), &song);
+    }
+
+    let (path, complete) = request(app);
+    assert!(rejected.iter().all(|(prior, _)| prior != &path));
+    write_wav(io, &path);
+    let revision = app.revision();
+    let outcome = complete(app).unwrap();
+    assert!(outcome.changed && outcome.samples_changed);
+    assert_eq!(app.revision(), revision + 1);
+    assert_eq!(app.assets().sample_count(), count + 1);
+    assert!(app
+        .assets()
+        .visible_samples()
+        .any(|(_, entry)| entry.path == path));
+    assert!(app
+        .sample_bank()
+        .iter()
+        .any(|(_, sample)| sample.resolved_path == path));
+    for (prior, bytes) in rejected {
+        assert_eq!(io.read_file(&prior).unwrap(), bytes);
+        assert!(app
+            .assets()
+            .visible_samples()
+            .all(|(_, entry)| entry.path != prior));
+    }
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.project(), &song);
+}
+
+#[test]
+fn bounce_publishes_a_browser_entry_only_with_its_new_sampler() {
+    let (mut app, io, _) = session();
+    check_sample_publication(&mut app, &io, |app| {
+        let render = bounce(app, BounceTarget::NewSampler);
+        (render.output_path.clone(), move |app: &mut App| {
+            app.complete_bounce(&render, 0.01)
+        })
+    });
+}
+
+#[test]
+fn recording_publishes_a_browser_entry_only_with_its_zone_edit() {
+    let (mut app, io, rack) = session();
+    let zone = add_pad(&mut app, rack).unwrap();
+    check_sample_publication(&mut app, &io, |app| {
+        let take = record(app, replacement(rack, zone));
+        (take.request.output_path.clone(), move |app: &mut App| {
+            app.complete_recording(take)
+        })
+    });
+}
+
 #[test]
 fn removed_destinations_stay_retired_after_recreation_and_undo() {
     for restore in [false, true] {

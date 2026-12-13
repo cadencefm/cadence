@@ -36,7 +36,7 @@ Keep `App` as the public coordinator of publication across owners. At `src/lib.r
 
 ## Typed actions
 
-Keep serialization at the host. Codex from 2ba2a728 consolidated preview routing in [the exhaustive dispatch](../crates/app/src/apply/mod.rs#L139). The shared [authored operation](../crates/app/src/document/preview.rs#L110) also covers direct commits, history, browser acceptance, sample landing and automatic growth. [Rejection](../crates/app/src/preview_browser.rs#L304) preserves the trial and its decoded media. [Rewind](../crates/app/src/live_session/clock.rs#L61) keeps the next take free of the trial. **Open** — split the remaining broad command surface by actual owners. Review edits created before commit outside typed dispatch, particularly [parameter plans](../crates/app/src/document.rs#L1270) that inspect sampler controls. Verify rejected plans cannot copy a control from a temporary voice or publish a stale selection.
+Keep serialization at the host. Codex from 2ba2a728 consolidated preview routing in [the exhaustive dispatch](../crates/app/src/apply/mod.rs#L139). The shared [authored operation](../crates/app/src/document/preview.rs#L110) also covers direct commits, history, browser acceptance, sample landing and automatic growth. [Rejection](../crates/app/src/preview_browser.rs#L304) preserves the trial and its decoded media. [Rewind](../crates/app/src/live_session/clock.rs#L61) keeps the next take free of the trial. **Open** — split the remaining broad command surface by actual owners. Review edits created before commit outside typed dispatch, particularly [parameter plans](../crates/app/src/document.rs#L1304) that inspect sampler controls. Verify rejected plans cannot copy a control from a temporary voice or publish a stale selection.
 - [ ] [`src/action.rs`](../crates/app/src/action.rs)
 - [ ] [`src/apply/material.rs`](../crates/app/src/apply/material.rs)
 - [ ] [`src/apply/mixer.rs`](../crates/app/src/apply/mixer.rs)
@@ -84,6 +84,8 @@ Capture owns source identity, note lifetimes, recording requests and the input c
 - [ ] [`src/recording.rs`](../crates/app/src/recording.rs)
 
 ## Resources and trials
+
+**Generated samples from 8f84dd66.** A [prepared file](../crates/app/src/state/assets/library.rs#L21) accompanies a new sampler assignment through the [ordinary edit transaction](../crates/app/src/document.rs#L1509). The [bounce and recording cases](../crates/app/src/bounce/tests.rs#L100) both published an extra row before the fix. They now preserve rows, dirty state, audio, Redo and the failed WAV on a decode or live preparation failure. Successful retry publishes one assignment and one additional row. Review the separate [RIFF metadata write](../crates/app/src/sample_deck.rs#L1354), late replacement of file bytes and repeated completion of the same bounce request.
 
 `AssetCatalogs` owns searches, generations and decoded buffers. [SessionSource](../crates/app/src/apply/session.rs#L17) prepares the incoming catalog before conversion and [ProjectCatalogs](../crates/app/src/state/assets.rs#L89) supplies the bank for both scores. Check rejected publication and late decode across Open, Undo and Save As. Verify all remaining callers preserve configured, explicit-only and injected catalog semantics.
 

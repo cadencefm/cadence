@@ -1126,6 +1126,35 @@ pub struct SampleEntry {
     search_key: String,
 }
 
+/// A new recording or processed file, decoded before the edit is published.
+/// Its project locator must identify the very file supplied by the host.
+pub struct GeneratedSample {
+    base: PathBuf,
+    sample: Arc<SampleData>,
+}
+
+impl GeneratedSample {
+    pub fn new(base: &Path, sample: Arc<SampleData>) -> Result<Self> {
+        let locator = Path::new(&sample.path_label);
+        ensure!(
+            locator
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+                && is_supported_sample_ext(locator)
+                && base.join(locator) == sample.resolved_path,
+            "Generated sample is outside its project or has an invalid locator"
+        );
+        Ok(Self {
+            base: base.to_owned(),
+            sample,
+        })
+    }
+
+    pub fn decoded(&self) -> &SampleData {
+        &self.sample
+    }
+}
+
 /// Directory operations supplied by the host for browsing sample roots.
 pub trait SampleFolders {
     fn canonical(&self, path: &Path) -> PathBuf;
@@ -1432,48 +1461,20 @@ impl SampleLibrary {
         }
     }
 
-    /// Incrementally register (or refresh) a single newly created audio file without rescanning
-    /// all configured sample roots or evicting unrelated decoded buffers from cache.
-    pub fn register_file(&mut self, base: &Path, path: &Path, canonical: PathBuf) -> bool {
-        if !is_supported_sample_ext(path) {
-            return false;
-        }
-        self.project_dir.get_or_insert_with(|| base.to_path_buf());
-        self.cache.remove(&canonical);
-        self.cache_order.retain(|p| p != &canonical);
-
-        // `self.roots` are already canonicalized upon registration.
-        let entry = self
+    /// Publish a decoded file and its browser row together, preserving unrelated
+    /// cached buffers and avoiding a directory rescan.
+    pub fn register_generated(&mut self, generated: GeneratedSample) {
+        let GeneratedSample { base, sample } = generated;
+        self.project_dir.get_or_insert_with(|| base.clone());
+        let canonical = sample.resolved_path.clone();
+        let (prefix, root) = self
             .roots
             .iter()
-            .find_map(|(prefix, root)| {
-                if canonical.starts_with(root) {
-                    Some(Self::build_entry(
-                        prefix.as_deref(),
-                        root,
-                        canonical.clone(),
-                        canonical.clone(),
-                    ))
-                } else if path.starts_with(root) {
-                    Some(Self::build_entry(
-                        prefix.as_deref(),
-                        root,
-                        path.to_path_buf(),
-                        canonical.clone(),
-                    ))
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| {
-                let fallback_root = self
-                    .project_dir
-                    .clone()
-                    .or_else(|| canonical.parent().map(Path::to_path_buf))
-                    .unwrap_or_default();
-                Self::build_entry(None, &fallback_root, canonical.clone(), canonical.clone())
+            .find(|(_, root)| canonical.starts_with(root))
+            .map_or((None, base.as_path()), |(prefix, root)| {
+                (prefix.as_deref(), root.as_path())
             });
-
+        let entry = Self::build_entry(prefix, root, canonical.clone(), canonical.clone());
         self.entries
             .retain(|existing| existing.path != entry.path && existing.canonical_path != canonical);
         self.entries.push(entry);
@@ -1481,9 +1482,8 @@ impl SampleLibrary {
             .sort_by(|a, b| a.label.cmp(&b.label).then(a.path.cmp(&b.path)));
         self.rebuild_canonical_index();
         self.update_filter();
-        true
+        self.cache_prepared_canonical(canonical, sample);
     }
-
     pub fn rescan(&mut self) {
         self.rescan_with_limits(MAX_LIBRARY_ENTRIES, MAX_LIBRARY_SCAN_ITEMS);
     }

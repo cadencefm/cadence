@@ -12,7 +12,7 @@ use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{ContextMode, Launchable, Node, NodeBody, NodeType, VoiceSlots};
 use cadence_core::music::{note_name, EndRule, NoteEvent};
 use cadence_core::params::{parse_midi_note, ParamRef};
-use cadence_core::rack::{module_sample_key, ModuleKind, RackPatch, RackZone, MAX_ZONES};
+use cadence_core::rack::{ModuleKind, RackPatch, RackZone, MAX_ZONES};
 use cadence_core::sampler::SampleLoopMode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,26 +173,67 @@ impl BounceTarget {
     }
 }
 
-/// Pure render request emitted on `Outcome::bounce` for the host to render off-crate.
+/// A sample key can be rebound while a request is queued. Retain the exact
+/// decoded buffers that passed readiness checks with this score.
+#[derive(Debug)]
+struct BounceAudio {
+    score: ScoreWindow,
+    samples: SampleBank,
+}
+
+/// Immutable source, output and landing intent for a single bounce.
 #[derive(Clone, Debug)]
 pub struct BounceRequest {
-    pub scope: BounceScope,
+    scope: BounceScope,
     destination: SampleDestination,
-    pub score: ScoreWindow,
-    pub start_step: u64,
-    pub steps: u64,
-    pub sample_rate: u32,
-    /// Portable project-relative path stored on the Sampler module (e.g. `"samples/lead-bounce.wav"`).
-    pub relative_path: String,
-    /// Absolute disk path where the host writes the stereo WAV.
-    pub output_path: PathBuf,
-    pub rack_name: String,
-    pub create_lane: bool,
+    audio: Arc<BounceAudio>,
+    start_step: u64,
+    steps: u64,
+    sample_rate: u32,
+    relative_path: String,
+    output_path: PathBuf,
+    rack_name: String,
+    create_lane: bool,
 }
 
 impl BounceRequest {
+    /// Check the output location immediately before rendering. The musical
+    /// target is checked separately at landing so an expired target leaves a WAV.
+    pub fn render_inputs(&self, app: &App) -> Result<(&ScoreWindow, SampleBank)> {
+        app.check_generated_output(&self.output_path)?;
+        Ok((&self.audio.score, self.audio.samples.clone()))
+    }
+
+    pub fn scope(&self) -> BounceScope {
+        self.scope
+    }
+
     pub fn target(&self) -> &BounceTarget {
         self.destination.target()
+    }
+
+    pub fn start_step(&self) -> u64 {
+        self.start_step
+    }
+
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    pub fn relative_path(&self) -> &str {
+        &self.relative_path
+    }
+
+    pub fn output_path(&self) -> &Path {
+        &self.output_path
+    }
+
+    pub fn create_lane(&self) -> bool {
+        self.create_lane
     }
 }
 
@@ -239,15 +280,6 @@ pub(crate) fn parse_bar_range(args: &[String]) -> Result<(usize, usize, usize)> 
     } else {
         Ok((start_bar, start_bar, 1))
     }
-}
-
-fn project_references_sample_path(project: &Project, rel: &str) -> bool {
-    project.voice_racks().any(|r| {
-        r.voice_patch()
-            .into_iter()
-            .flat_map(RackPatch::sampler_modules)
-            .any(|(_, _, _, s)| s.path.as_deref() == Some(rel))
-    })
 }
 
 pub(crate) fn parse_zone_midi_token(token: &str) -> Option<u8> {
@@ -316,8 +348,9 @@ impl App {
     /// Intelligently bounce the currently focused Lane, Node, or Arrangement loop/bar range.
     /// When a multi-zone Rack or the Rack Zones tab has focus, targets its active zone directly.
     pub fn bounce_selection(&mut self) -> Result<Outcome> {
-        let target = self.default_bounce_target();
-        let res = self.prepare_bounce(None, None, false, target);
+        let res = self.on_authored_song(|app| {
+            app.build_bounce(None, None, false, app.default_bounce_target())
+        });
         self.sync_viewports();
         res
     }
@@ -438,7 +471,8 @@ impl App {
                 format!("{subdir}/{slug}-{}.wav", suffix + 1)
             };
             let abs = base.join(&rel);
-            if !self.io.exists(&abs) && !project_references_sample_path(project, &rel) {
+            if !self.io.exists(&abs) && !project.references_sample(&rel) {
+                self.check_generated_output(&abs)?;
                 return Ok((rel, abs));
             }
         }
@@ -474,6 +508,16 @@ impl App {
 
     /// Build a pure `BounceRequest` on `Outcome` without touching audio rendering crates.
     pub(super) fn prepare_bounce(
+        &mut self,
+        scope: Option<BounceScope>,
+        name: Option<String>,
+        create_lane: bool,
+        target: Option<BounceTarget>,
+    ) -> Result<Outcome> {
+        self.on_authored_song(|app| app.build_bounce(scope, name, create_lane, target))
+    }
+
+    fn build_bounce(
         &mut self,
         scope: Option<BounceScope>,
         name: Option<String>,
@@ -684,7 +728,8 @@ impl App {
             }
         };
 
-        ensure_sample_bank_ready(&score, &self.sample_bank())?;
+        let samples = self.sample_bank();
+        ensure_sample_bank_ready(&score, &samples)?;
 
         let requested_name = name
             .map(|n| n.trim().to_string())
@@ -698,17 +743,19 @@ impl App {
         let request = BounceRequest {
             scope,
             destination: SampleDestination::bind(target, &self.doc)?,
-            score,
+            audio: Arc::new(BounceAudio { score, samples }),
             start_step,
             steps,
             sample_rate: self.effective_audio_sample_rate(0),
-            relative_path: relative_path.clone(),
+            relative_path,
             output_path,
-            rack_name: rack_name.clone(),
+            rack_name,
             create_lane,
         };
-        self.feedback
-            .show(format!("Bouncing {rack_name} → {relative_path}…"));
+        self.feedback.show(format!(
+            "Bouncing {} → {}…",
+            request.rack_name, request.relative_path
+        ));
         Ok(Outcome {
             bounce: Some(request),
             ..Outcome::default()
@@ -761,15 +808,8 @@ impl App {
     fn install_recorded_sample(&mut self, spec: SampleLandingSpec) -> Result<Outcome> {
         let landing = spec.destination.target().resolve(self.doc.project())?;
         let stay_on_sample_deck = self.sample_deck_focused();
-        let sample = self
-            .assets
-            .register_wav(
-                self.io.as_ref(),
-                self.doc.asset_base(),
-                &spec.output_path,
-                &spec.relative_path,
-            )
-            .with_context(|| format!("Loading sample {}", spec.relative_path))?;
+        let generated = self.prepare_generated_wav(&spec.output_path, &spec.relative_path)?;
+        let sample = generated.decoded();
 
         if let Some(ZoneLanding {
             rack: rack_id,
@@ -823,12 +863,11 @@ impl App {
             let zone = &mut voice.zones[z_idx];
             configure_recorded_zone(zone, mod_id);
             let z_id = zone.id;
-            let mut out = self.commit(
+            let out = self.commit_generated_sample(
                 vec![Edit::UpdateRackVoice { id: rack_id, voice }],
                 spec.status_summary.clone(),
+                generated,
             )?;
-            self.assets
-                .install_decoded(module_sample_key(rack_id, z_id, mod_id), sample);
 
             if stay_on_sample_deck {
                 self.open_sample_deck_for(rack_id, z_id, mod_id)?;
@@ -838,8 +877,6 @@ impl App {
                 self.select_zone_index(rack_id, z_idx, None);
             }
             self.feedback.show(spec.status_summary);
-            out.changed = true;
-            out.samples_changed = true;
             return Ok(out);
         }
 
@@ -949,9 +986,7 @@ impl App {
             created_lane = Some(lane_id);
         }
 
-        let mut out = self.commit(edits, spec.status_summary.clone())?;
-        self.assets
-            .install_decoded(module_sample_key(rack_id, z_id, mod_id), sample);
+        let out = self.commit_generated_sample(edits, spec.status_summary.clone(), generated)?;
         if let Some(node_id) = created_node {
             self.workspace.select_node(Some(node_id));
         }
@@ -968,8 +1003,6 @@ impl App {
             self.open_rack(RackRef::Rack(rack_id))?;
         }
         self.feedback.show(spec.status_summary);
-        out.changed = true;
-        out.samples_changed = true;
         Ok(out)
     }
 }

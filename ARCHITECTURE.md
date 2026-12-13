@@ -210,6 +210,8 @@ An incoming song supplies its own asset base. Session search preferences and exp
 
 The durable project supplies the sampler identities and resolved media for a portable bundle. The planner owns local filenames and the rewritten graph. Storage publishes these as a unit. A failed publication leaves the destination intact.
 
+A bounce captures the compiled score and the decoded audio that passed readiness together. Reassigning an instrument or reloading a file cannot change a queued render. The host owns the written file. The sample library publishes its browser entry only when the document and live session accept the sampler assignment. [Generated audio](docs/spec/dsp-and-audio-engine.md#6-recorded-audio-in-the-score) follows this contract for bounces, recordings and processed copies.
+
 Exporting a groove writes an artifact. Applying a groove changes a Filter binding. Loading a bank changes the session lookup table shared by bank-driven filters. Each operation owns its own effects and approval. A successful export alone can never authorize either of the other operations.
 
 #### Identity across deferred work

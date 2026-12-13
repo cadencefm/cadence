@@ -432,6 +432,108 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     assert_ne!(sample_pcm, panned_pcm);
 }
 
+fn first_bar_bounce(app: &mut App) -> cadence_app::BounceRequest {
+    app.apply(Action::Bounce {
+        scope: Some(BounceScope::Range {
+            start_bar: 1,
+            end_bar: 1,
+        }),
+        name: Some("Resample".into()),
+        create_lane: false,
+        target: None,
+    })
+    .unwrap()
+    .bounce
+    .unwrap()
+}
+
+#[test]
+fn bounce_replays_the_original_audio_after_reloading_the_same_sample_key() {
+    use cadence_core::rack::RackPatch;
+    use cadence_core::sampler::SampleLibrary;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("song.json");
+    let source = dir.path().join("tone.wav");
+    let write_tone = |hz| common::write_sine_wav(&source, 1, 48_000, 4_800, hz, 0.5);
+    write_tone(220.0);
+
+    let mut project = Project::empty();
+    let mut patch = RackPatch::default_sampler();
+    let (_, _, sampler) = patch.sampler_modules_mut().next().unwrap();
+    sampler.path = Some("./tone.wav".into());
+    project.racks.push(Rack::voice(1, "Tone", patch));
+    project.nodes.push(Node::named(
+        2,
+        "Hit",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![NoteEvent::degree(0, 1)],
+        },
+    ));
+    let mut lane = Lane::new(3, "Pulse", 1);
+    lane.placements.push(Placement::new(4, 2, 0, 16));
+    project.lanes.push(lane);
+    let library = SampleLibrary::from_roots_only(&[], Some(&path));
+    let mut app = common::app_with_os_io(project, path, library);
+    let request = first_bar_bounce(&mut app);
+    let render_current = |app: &App| {
+        let (_, pcm) = render_schedule_pcm(
+            &[(0, app.compiled_project())],
+            request.start_step(),
+            request.steps(),
+            app.sample_bank(),
+            request.sample_rate(),
+        )
+        .unwrap();
+        pcm
+    };
+    let original = render_current(&app);
+    assert!(original.iter().flatten().any(|&sample| sample != 0));
+    write_tone(880.0);
+    app.apply(Action::ReloadSamples).unwrap();
+    assert!(render_current(&app) != original);
+
+    execute_bounce_request(&mut app, &request).unwrap();
+    let mut wav = hound::WavReader::open(request.output_path()).unwrap();
+    assert!(wav
+        .samples::<i16>()
+        .map(Result::unwrap)
+        .eq(original.into_iter().flatten()));
+}
+
+#[test]
+fn a_bounce_outliving_its_target_leaves_a_recoverable_wav() {
+    let (_dir, mut app) = make_temp_demo_app();
+    let request = first_bar_bounce(&mut app);
+    app.apply(Action::New { title: None }).unwrap();
+    let replacement = app.project().clone();
+    let error = execute_bounce_request(&mut app, &request).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains(request.output_path().to_str().unwrap()));
+    assert!(
+        hound::WavReader::open(request.output_path())
+            .unwrap()
+            .duration()
+            > 0
+    );
+    assert_eq!(app.project(), &replacement);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_redirected_bounce_directory_is_rejected_before_writing() {
+    let (_dir, mut app) = make_temp_demo_app();
+    let request = first_bar_bounce(&mut app);
+    let other = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(other.path(), request.output_path().parent().unwrap()).unwrap();
+    let revision = app.revision();
+    assert!(execute_bounce_request(&mut app, &request).is_err());
+    assert_eq!(other.path().read_dir().unwrap().count(), 0);
+    assert_eq!(app.revision(), revision);
+}
+
 #[test]
 fn bounce_lane_node_and_bars_to_playable_sampler_end_to_end() {
     let (dir, mut app) = make_temp_demo_app();
@@ -447,10 +549,10 @@ fn bounce_lane_node_and_bars_to_playable_sampler_end_to_end() {
         })
         .unwrap();
     let req = out.bounce.expect("expected BounceRequest on Outcome");
-    assert_eq!(req.relative_path, "samples/leadbounce.wav");
-    assert!(!Path::new(&req.relative_path).is_absolute());
+    assert_eq!(req.relative_path(), "samples/leadbounce.wav");
+    assert!(!Path::new(req.relative_path()).is_absolute());
     assert_eq!(
-        req.output_path,
+        req.output_path(),
         dir.path()
             .canonicalize()
             .unwrap()
@@ -459,12 +561,15 @@ fn bounce_lane_node_and_bars_to_playable_sampler_end_to_end() {
 
     let complete = execute_bounce_request(&mut app, &req).unwrap();
     assert!(complete.changed && complete.samples_changed);
-    assert!(req.output_path.is_file(), "bounced WAV must exist on disk");
+    assert!(
+        req.output_path().is_file(),
+        "bounced WAV must exist on disk"
+    );
     assert!(app.sample_issues().is_empty());
     assert!(app.ready());
 
     // Inspect written WAV directly with hound to verify real stereo 48 kHz non-silent audio.
-    let mut reader = hound::WavReader::open(&req.output_path).unwrap();
+    let mut reader = hound::WavReader::open(req.output_path()).unwrap();
     let spec = reader.spec();
     assert_eq!(spec.channels, 2);
     assert_eq!(spec.sample_rate, 48_000);
@@ -510,7 +615,7 @@ fn bounce_lane_node_and_bars_to_playable_sampler_end_to_end() {
         })
         .unwrap();
     let req2 = out2.bounce.expect("second bounce request");
-    assert_eq!(req2.relative_path, "samples/leadbounce-2.wav");
+    assert_eq!(req2.relative_path(), "samples/leadbounce-2.wav");
     execute_bounce_request(&mut app, &req2).unwrap();
     assert!(dir.path().join("samples/leadbounce-2.wav").is_file());
 
@@ -531,9 +636,9 @@ fn bounce_lane_node_and_bars_to_playable_sampler_end_to_end() {
         })
         .unwrap();
     let req_node = out_node.bounce.expect("node BounceRequest");
-    assert!(matches!(req_node.scope, BounceScope::Node(_)));
+    assert!(matches!(req_node.scope(), BounceScope::Node(_)));
     execute_bounce_request(&mut app, &req_node).unwrap();
-    assert!(req_node.output_path.is_file());
+    assert!(req_node.output_path().is_file());
     assert!(app.ready());
 
     // 3. Action::Bounce range bars 1..2 -> MixBounce with trigger lane
@@ -552,18 +657,18 @@ fn bounce_lane_node_and_bars_to_playable_sampler_end_to_end() {
         .unwrap();
     let req_bars = out_bars.bounce.expect("range BounceRequest");
     assert_eq!(
-        req_bars.scope,
+        req_bars.scope(),
         BounceScope::Range {
             start_bar: 1,
             end_bar: 2,
         }
     );
-    assert_eq!(req_bars.start_step, 0);
-    assert_eq!(req_bars.steps, 32);
-    assert!(req_bars.create_lane);
+    assert_eq!(req_bars.start_step(), 0);
+    assert_eq!(req_bars.steps(), 32);
+    assert!(req_bars.create_lane());
 
     execute_bounce_request(&mut app, &req_bars).unwrap();
-    assert!(req_bars.output_path.is_file());
+    assert!(req_bars.output_path().is_file());
     assert_eq!(app.project().lanes.len(), lanes_before + 1);
     assert_eq!(app.project().nodes.len(), nodes_before + 1);
     assert!(app.ready());
@@ -928,17 +1033,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
             ..
         } if rack == kit_id && zone_id==app.voice_patch(kit_id).unwrap().zones[0].id
     ));
-    let report = cadence_engine::audio::render::render_bounce_wav(
-        &req.score,
-        app.sample_bank(),
-        req.start_step,
-        req.steps,
-        &req.output_path,
-        req.sample_rate,
-    )
-    .unwrap();
-    let secs = report.frames as f64 / report.sample_rate as f64;
-    let done = app.complete_bounce(&req, secs).unwrap();
+    let done = execute_bounce_request(&mut app, &req).unwrap();
     assert!(done.samples_changed);
 
     let kit = app.voice_patch(kit_id).unwrap();
@@ -951,7 +1046,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
             _ => None,
         })
         .expect("zone 0 must have a Sampler module");
-    assert_eq!(smp.path.as_deref(), Some(req.relative_path.as_str()));
+    assert_eq!(smp.path.as_deref(), Some(req.relative_path()));
     assert!(smp.one_shot);
     assert!(smp.sample_end > 0);
     assert!(app
@@ -962,7 +1057,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
     assert!(
         app.assets()
             .visible_samples()
-            .any(|(_, e)| e.path.ends_with(req.output_path.file_name().unwrap())),
+            .any(|(_, e)| e.path.ends_with(req.output_path().file_name().unwrap())),
         "Newly bounced WAV must be registered in SampleLibrary"
     );
     assert!(
@@ -996,17 +1091,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
         })
         .unwrap();
     let req2 = out2.bounce.expect("BounceRequest for new zone");
-    let report2 = cadence_engine::audio::render::render_bounce_wav(
-        &req2.score,
-        app.sample_bank(),
-        req2.start_step,
-        req2.steps,
-        &req2.output_path,
-        req2.sample_rate,
-    )
-    .unwrap();
-    let secs2 = report2.frames as f64 / report2.sample_rate as f64;
-    app.complete_bounce(&req2, secs2).unwrap();
+    execute_bounce_request(&mut app, &req2).unwrap();
     let kit2 = app.voice_patch(kit_id).unwrap();
     assert_eq!(kit2.zones.len(), zones_before + 1);
     let new_z = kit2.zones.last().unwrap();
@@ -1087,7 +1172,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
         .find_map(|o| o.bounce)
         .expect("t r d → Enter must emit BounceRequest");
     assert_eq!(
-        req.scope,
+        req.scope(),
         BounceScope::Range {
             start_bar: 2,
             end_bar: 3
@@ -1113,7 +1198,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
         .into_iter()
         .find_map(|o| o.bounce)
         .expect("Customized Bounce dialog must emit BounceRequest");
-    assert!(custom_req.create_lane);
+    assert!(custom_req.create_lane());
     assert!(matches!(
         *custom_req.target(),
         BounceTarget::NewZone {

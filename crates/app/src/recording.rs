@@ -199,6 +199,10 @@ impl App {
 
     /// Arm or start live audio input recording with explicit or smart-default options.
     pub(crate) fn start_audio_recording(&mut self, opts: StartRecordingOpts) -> Result<Outcome> {
+        self.on_authored_song(|app| app.arm_recording(opts))
+    }
+
+    fn arm_recording(&mut self, opts: StartRecordingOpts) -> Result<Outcome> {
         ensure!(
             !self.capture.recording().is_active(),
             "Audio recording is already {} · stop or cancel it first",

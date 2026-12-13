@@ -928,6 +928,20 @@ impl App {
         label: String,
         coalesce: Option<(CoalesceKey, bool)>,
     ) -> Result<Outcome> {
+        let edits = vec![self.sampler_edit(rack_id, zone, module, mutate)?];
+        match coalesce {
+            Some((key, merge)) => self.commit_coalesced(edits, label, key, merge),
+            None => self.commit(edits, label),
+        }
+    }
+
+    fn sampler_edit(
+        &self,
+        rack_id: Id,
+        zone: u16,
+        module: u16,
+        mutate: impl FnOnce(&mut SamplerModule),
+    ) -> Result<Edit> {
         let mut voice = self
             .voice_patch(rack_id)
             .context("Sound Rack missing")?
@@ -938,11 +952,7 @@ impl App {
             ModuleKind::Sampler(smp) => mutate(smp),
             _ => bail!("Module {} is not a Sampler", m.name),
         }
-        let edits = vec![Edit::UpdateRackVoice { id: rack_id, voice }];
-        match coalesce {
-            Some((key, merge)) => self.commit_coalesced(edits, label, key, merge),
-            None => self.commit(edits, label),
-        }
+        Ok(Edit::UpdateRackVoice { id: rack_id, voice })
     }
 
     /// Execute `Action::SetSamplerRegion`.
@@ -1418,6 +1428,16 @@ impl App {
         module: u16,
         op: SampleEditOp,
     ) -> Result<Outcome> {
+        self.on_authored_song(|app| app.process_authored_sample(instrument, zone, module, op))
+    }
+
+    fn process_authored_sample(
+        &mut self,
+        instrument: Id,
+        zone: u16,
+        module: u16,
+        op: SampleEditOp,
+    ) -> Result<Outcome> {
         let smp = self
             .sampler_module_at(instrument, zone, module)
             .context("Sampler module missing")?
@@ -1604,22 +1624,18 @@ impl App {
             )
             .with_context(|| format!("Writing processed WAV '{}'", abs_path.display()))?;
 
-        let decoded = self
-            .assets
-            .register_wav(
-                self.io.as_ref(),
-                self.doc.asset_base(),
-                &abs_path,
-                &rel_path,
-            )
-            .with_context(|| format!("Loading processed WAV '{rel_path}'"))?;
-
+        let generated = self.prepare_generated_wav(&abs_path, &rel_path)?;
         updated_smp.path = Some(rel_path.clone());
         let label = format!("{summary_detail} → {rel_path}");
-        let mut out =
-            self.commit_sampler_edit(instrument, zone, module, |s| *s = updated_smp, label, None)?;
-        self.assets
-            .install_decoded(module_sample_key(instrument, zone, module), decoded);
+        let edit = self.sampler_edit(instrument, zone, module, |s| *s = updated_smp)?;
+        let out = self
+            .commit_generated_sample(vec![edit], label, generated)
+            .with_context(|| {
+                format!(
+                    "Could not apply processing · WAV saved at {}",
+                    abs_path.display()
+                )
+            })?;
         if self.focused_sample_target() == Some((instrument, zone, module)) {
             if reset_viewport {
                 self.workspace.restart_sample();
@@ -1627,7 +1643,6 @@ impl App {
                 self.workspace.reconcile_sample_length(new_frames);
             }
         }
-        out.samples_changed = true;
         Ok(out)
     }
 }

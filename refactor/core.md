@@ -83,6 +83,8 @@ Rack, zone, module and effect definitions own valid wiring and parameter identit
 
 ## Samples and grooves
 
+Codex from 8f84dd66 replaced separate path walks with [sample bindings](../crates/core/src/assets.rs#L26) for command collision checks, assignment validation and decoded media invalidation. [GeneratedSample](../crates/core/src/sampler.rs#L1131) pairs decoded data with a checked relative path. [Catalog publication](../crates/core/src/sampler.rs#L1466) reuses that buffer. Verify bounded growth at the library entry limit, active search with an in-flight decode and canonical aliases introduced between validation and publication.
+
 Core owns sample metadata, supported audio formats, readiness and filter pattern lookup. Audit bounded decode, crop, loop, slice labels, missing resources and repeated module identities. Supply explicit bank context to slot resolution at `filter_patterns.rs:508`. Compare identical authorized input across preview, live playback and export.
 
 - [ ] [`src/assets.rs`](../crates/core/src/assets.rs)
