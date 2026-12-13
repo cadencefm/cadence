@@ -115,14 +115,16 @@ impl App {
             .take_summary()
             .map_or(0, |summary| summary.bars.len())
     }
+}
 
+impl super::FrameProjection<'_> {
     pub(super) fn build_take_view(&self) -> TakeDeckView {
-        let take_armed = self.takes().armed;
-        let active_recording = self.take_recording().is_some();
-        let take_capped = self.take_capped();
-        let visual_selecting = self.takes().visual_anchor.is_some();
+        let take_armed = self.app.takes().armed;
+        let active_recording = self.app.take_recording().is_some();
+        let take_capped = self.app.take_capped();
+        let visual_selecting = self.app.takes().visual_anchor.is_some();
 
-        let Some(cached) = self.session().take_summary() else {
+        let Some(cached) = self.app.session().take_summary() else {
             return TakeDeckView {
                 take_armed,
                 active_recording,
@@ -131,7 +133,7 @@ impl App {
                 review_error: None,
                 visual_selecting: false,
                 empty: true,
-                title: self.project().title.to_string(),
+                title: self.app.project().title.to_string(),
                 total_bars: 0,
                 cursor_bar: 0,
                 mark_range: None,
@@ -141,10 +143,14 @@ impl App {
         };
 
         let total_bars = cached.bars.len();
-        let cursor_bar = self.takes().cursor_bar.min(total_bars.saturating_sub(1));
+        let cursor_bar = self
+            .app
+            .takes()
+            .cursor_bar
+            .min(total_bars.saturating_sub(1));
         let mark_range = clamp_take_mark_range(
-            self.takes().mark_start,
-            self.takes().mark_end,
+            self.app.takes().mark_start,
+            self.app.takes().mark_end,
             cursor_bar,
             total_bars,
         );
@@ -168,7 +174,7 @@ impl App {
             take_armed,
             active_recording,
             take_capped,
-            recovery_required: self.takes().recovery_notice().is_some(),
+            recovery_required: self.app.takes().recovery_notice().is_some(),
             review_error: cached.review_error.clone(),
             visual_selecting,
             empty: false,

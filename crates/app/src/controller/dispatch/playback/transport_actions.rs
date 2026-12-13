@@ -2,7 +2,7 @@
 use crate::*;
 
 impl App {
-    pub(crate) fn apply_play(&mut self, playing: bool) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn apply_play(&mut self, playing: bool) -> Result<Outcome> {
         let mut out = Outcome::default();
         if playing && !self.is_solo_auditioning() {
             let song_len = self.project().arrangement_steps() as u64;
@@ -34,7 +34,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_stop(&mut self) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn apply_stop(&mut self) -> Result<Outcome> {
         self.stop_pending_browser_audition();
         self.dismiss_transport_menu();
         let mut out = self.release_held();
@@ -98,7 +98,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_restart_loop(&mut self) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn apply_restart_loop(&mut self) -> Result<Outcome> {
         let mut out = self.release_held();
         if self.is_solo_auditioning() {
             self.playback.session.seek(0);
@@ -123,7 +123,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_cue_bar(&mut self, bar: usize) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn apply_cue_bar(&mut self, bar: usize) -> Result<Outcome> {
         ensure!(bar < self.project().bars.get(), "Bar out of range");
         let bar_map = self.project().bar_map();
         let target_step = bar_map.bar_start(bar);
@@ -143,14 +143,6 @@ impl App {
             changed: true,
             ..Outcome::default()
         })
-    }
-
-    pub(crate) fn apply_jump_section(
-        &mut self,
-        section: Id,
-        at: Option<cadence_core::material::Boundary>,
-    ) -> Result<Outcome> {
-        self.jump_to_section_id(section, None, at)
     }
 }
 
@@ -179,7 +171,9 @@ mod tests {
             .unwrap();
         assert!(via_cue_bar.is_solo_auditioning());
         assert!(via_cue_bar.playing());
-        via_cue_bar.advance(4);
+        via_cue_bar
+            .apply(crate::Action::Advance { steps: 4 })
+            .unwrap();
 
         let bar_out = via_cue_bar.apply(Action::CueBar { bar: 2 }).unwrap();
         assert!(!via_cue_bar.is_solo_auditioning());
@@ -209,7 +203,9 @@ mod tests {
                 length: None,
             })
             .unwrap();
-        via_cue_song.advance(4);
+        via_cue_song
+            .apply(crate::Action::Advance { steps: 4 })
+            .unwrap();
         let song_out = via_cue_song
             .apply(Action::CueSong {
                 step: 32,

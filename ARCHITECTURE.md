@@ -172,6 +172,12 @@ Rust module privacy sets the write boundary. Put an owner and its private fields
 
 Each operation has one decision point. The input layer identifies the gesture and subject. The receiving owner resolves validity and policy from its own state. The session coordinates the resulting effects across owners. Renderers display the resulting state. A controller cannot independently infer whether another controller should accept an operation from a copy of its state.
 
+**Command authority.** `App::apply` accepts typed commands. The host translates external requests into `Action`. Physical and simulated input resolve the same typed intent, including the originating subject and gesture when those affect its meaning. A named command carries its arguments to the dispatcher. Compound edits carry a typed plan specifying their scope and the work that must be published together. Only dispatch may invoke the execution methods or publish a document transaction. A caller cannot independently install a project, advance history, land a performance or repeat a command's cleanup. Session queries and device observations have separate read and telemetry interfaces.
+
+The host owns wire names, defaults and validation of external representations. Both conversion directions share one field declaration per action. The accepted type determines how each field crosses the boundary. A new variant, field or incompatible payload must leave an exhaustive match or type conversion incomplete until the boundary is updated.
+
+**Frame projection.** All lenses in a frame share an immutable session, an audio snapshot and the same live query time. A builder can consult these values throughout rendering. It cannot change selection, publish an edit or obtain a mutable controller.
+
 | Decision | Single owner | What a caller supplies |
 |---|---|---|
 | Focus, pin, dock, maximize and restore | Workspace and its private layout | Tile identity and intended change. Pin captures the subject used for projection. A missing target cannot redirect an action to a sibling. |

@@ -16,7 +16,7 @@ impl App {
     pub(super) fn handle_help_overlay(&mut self, key: KeyEvent) -> Result<Outcome> {
         match self.editor.overlays.handle_help_key(key) {
             crate::state::HelpAction::Handled => Ok(Outcome::default()),
-            crate::state::HelpAction::ToggleTransport => self.apply_play(!self.live().playing),
+            crate::state::HelpAction::ToggleTransport => self.apply(Request::TogglePlay),
         }
     }
 
@@ -93,11 +93,11 @@ impl App {
         let page = self.editor.overlays.inspection_viewport().page();
         let motion = match binding.verb {
             InspectVerb::ReloadSamples => {
-                return Ok(if self.show_assets() {
-                    self.apply_reload_samples()
+                return if self.show_assets() {
+                    self.apply(Action::ReloadSamples)
                 } else {
-                    Outcome::default()
-                });
+                    Ok(Outcome::default())
+                };
             }
             InspectVerb::ScrollDown => CardMove::By(1),
             InspectVerb::ScrollUp => CardMove::By(-1),

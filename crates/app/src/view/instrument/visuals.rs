@@ -1,7 +1,6 @@
 //! Pre-sampled DSP visualization builders for each Rack module kind and the pinned overview.
 use super::super::live_params::LiveParamCache;
 use super::{ModuleVisualView, RACK_ENV_POINTS};
-use crate::App;
 use cadence_core::dsp::{
     drive_transfer_sample, eval_modular_env_curve, filter_magnitude_db, filter_mix_magnitude_db,
     fm_depth_from_amount, ideal_waveform, lofi_transfer_sample, log_to_norm, midi_to_hz,
@@ -17,7 +16,6 @@ use cadence_core::rack::{
     PitchTracking, RackModule, RackPatch, RackZone, ResonatorModule, SamplerModule, VcaModule,
     VcoModule, Waveform,
 };
-use cadence_core::runtime::AudioSnapshot;
 
 const RACK_WAVE_POINTS: usize = 96;
 const RACK_FM_WAVE_POINTS: usize = 256;
@@ -140,7 +138,7 @@ fn sample_filter_curve(
         .collect()
 }
 
-impl App {
+impl crate::view::FrameProjection<'_> {
     fn resolve_live_cable_amount(
         &self,
         ctx: &VisualCtx<'_>,
@@ -154,7 +152,6 @@ impl App {
                 zone: ctx.zone.id,
                 cable: cable.id,
             },
-            ctx.query_time,
             live_cache,
         )
         .map(|norm| cadence_core::rack::denormalize_cable_amount(dst_tag, cable.to_port, norm))
@@ -168,11 +165,11 @@ impl App {
         rack: &RackPatch,
         zone: &RackZone,
         active_module_id: Option<u16>,
-        snapshot: &AudioSnapshot,
-        query_time: f64,
         live_waveform: Vec<f32>,
         live_cache: &mut LiveParamCache,
     ) -> ModuleVisualView {
+        let query_time = self.query_time;
+        let snapshot = self.snapshot;
         let sr = crate::view::effective_visual_sr(snapshot.sample_rate);
         let high_hz = crate::view::visual_freq_high_hz(sr);
         let ctx = VisualCtx {
@@ -199,8 +196,7 @@ impl App {
                 live_waveform,
             };
         };
-        let (eff_mod, modded) =
-            self.live_effective_module(rack_id, zone.id, base_mod, query_time, live_cache);
+        let (eff_mod, modded) = self.live_effective_module(rack_id, zone.id, base_mod, live_cache);
 
         match (&base_mod.kind, &eff_mod.kind) {
             (ModuleKind::Vco(_), ModuleKind::Vco(v)) => {
@@ -252,13 +248,7 @@ impl App {
             .iter()
             .find(|m| matches!(m.kind, ModuleKind::Vco(_)))
             .map(|m| {
-                let (eff, _) = self.live_effective_module(
-                    ctx.rack_id,
-                    ctx.zone.id,
-                    m,
-                    ctx.query_time,
-                    live_cache,
-                );
+                let (eff, _) = self.live_effective_module(ctx.rack_id, ctx.zone.id, m, live_cache);
                 let ModuleKind::Vco(v) = &eff.kind else {
                     unreachable!()
                 };
@@ -301,13 +291,8 @@ impl App {
             let ModuleKind::Filter(base_f) = &fm.kind else {
                 unreachable!()
             };
-            let (eff, modded) = self.live_effective_module(
-                ctx.rack_id,
-                ctx.zone.id,
-                fm,
-                ctx.query_time,
-                live_cache,
-            );
+            let (eff, modded) =
+                self.live_effective_module(ctx.rack_id, ctx.zone.id, fm, live_cache);
             let ModuleKind::Filter(eff_f) = &eff.kind else {
                 unreachable!()
             };
@@ -358,7 +343,6 @@ impl App {
                     InstrumentParam::Rack {
                         param: RackParam::Cutoff,
                     },
-                    ctx.query_time,
                     live_cache,
                 )
                 .map(|n| RackParam::Cutoff.denormalize(n));
@@ -368,7 +352,6 @@ impl App {
                     InstrumentParam::Rack {
                         param: RackParam::Resonance,
                     },
-                    ctx.query_time,
                     live_cache,
                 )
                 .map(|n| RackParam::Resonance.denormalize(n));
@@ -399,13 +382,7 @@ impl App {
             .iter()
             .find(|m| matches!(m.kind, ModuleKind::Env(_)))
             .map(|m| {
-                let (eff, _) = self.live_effective_module(
-                    ctx.rack_id,
-                    ctx.zone.id,
-                    m,
-                    ctx.query_time,
-                    live_cache,
-                );
+                let (eff, _) = self.live_effective_module(ctx.rack_id, ctx.zone.id, m, live_cache);
                 let ModuleKind::Env(e) = &eff.kind else {
                     unreachable!()
                 };
@@ -493,7 +470,7 @@ impl App {
         live_waveform: Vec<f32>,
     ) -> ModuleVisualView {
         let key = module_sample_key(ctx.rack_id, ctx.zone.id, base_mod.id);
-        if let Some(sample) = self.rack_sample(key) {
+        if let Some(sample) = self.app.rack_sample(key) {
             let frames = sample.frames.max(1);
             let start = s.sample_start.min(frames.saturating_sub(1));
             let end = if s.sample_end == 0 {
@@ -548,7 +525,10 @@ impl App {
         live_cache: &mut LiveParamCache,
     ) -> ModuleVisualView {
         let step = ctx.query_time.max(0.0).floor() as u64;
-        let bpm = self.project().tempo_at(step, self.live().live_values());
+        let bpm = self
+            .app
+            .project()
+            .tempo_at(step, self.app.live().live_values());
         let rate_label = if l.sync {
             format!(
                 "{:.1} steps ({})",
@@ -611,15 +591,20 @@ impl App {
         &self,
         rack_ref: cadence_core::mixer::RackRef,
         modulator: &cadence_core::mixer::RackModulator,
-        query_time: f64,
         live_waveform: Vec<f32>,
         live_cache: &mut LiveParamCache,
     ) -> ModuleVisualView {
-        let eff_kind = self.effective_rack_mod_kind(rack_ref, modulator, query_time, live_cache);
+        let query_time = self.query_time;
+        let eff_kind = self
+            .app
+            .effective_rack_mod_kind(rack_ref, modulator, query_time, live_cache);
         match eff_kind {
             cadence_core::mixer::RackModKind::Lfo(l) => {
                 let step = query_time.max(0.0).floor() as u64;
-                let bpm = self.project().tempo_at(step, self.live().live_values());
+                let bpm = self
+                    .app
+                    .project()
+                    .tempo_at(step, self.app.live().live_values());
                 let rate_label = if l.sync {
                     format!(
                         "{:.1} steps ({})",

@@ -89,7 +89,7 @@ impl App {
             return if repeat {
                 Ok(Outcome::default())
             } else {
-                self.apply_stop()
+                self.apply(Action::Stop)
             };
         }
         if key.code == dialog::CANCEL {
@@ -123,7 +123,7 @@ impl App {
                 if repeat && !binding.repeatable {
                     return Ok(Outcome::default());
                 }
-                return binding.verb.execute(self);
+                return self.apply(Request::Studio(binding.verb));
             }
         }
 

@@ -37,12 +37,16 @@ impl MixerOp {
                 app.set_status(app.mixer_slot_status());
                 Ok(Outcome::default())
             }
-            Self::ToggleRackMute(rack) => {
-                app.switch_rack(rack, MixFlag::Mute, SwitchIntent::Toggle)
-            }
-            Self::ToggleRackSolo(rack) => {
-                app.switch_rack(rack, MixFlag::Solo, SwitchIntent::Toggle)
-            }
+            Self::ToggleRackMute(rack) => app.apply(Request::RackSwitch(
+                rack,
+                MixFlag::Mute,
+                SwitchIntent::Toggle,
+            )),
+            Self::ToggleRackSolo(rack) => app.apply(Request::RackSwitch(
+                rack,
+                MixFlag::Solo,
+                SwitchIntent::Toggle,
+            )),
             Self::OpenRackEffect { rack, slot } => {
                 if let Some(device) = app.rack_chain(rack).get(slot).map(|d| d.id) {
                     app.open_effect(device)?;

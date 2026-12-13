@@ -164,7 +164,10 @@ impl App {
             }
         };
         zone.validate()?;
-        self.commit(vec![Edit::UpdateRackVoice { id, voice: rack }], label)
+        self.apply(Write::Project(
+            vec![Edit::UpdateRackVoice { id, voice: rack }],
+            label,
+        ))
     }
 
     /// Nudge a focused Rack structural zone control (fine or coarse, with undo coalescing).
@@ -247,7 +250,7 @@ impl App {
                 return Ok(Outcome::default());
             }
         };
-        self.commit_coalesced(
+        self.apply(Write::Gesture(
             vec![Edit::UpdateRackVoice { id, voice: rack }],
             label,
             document::CoalesceKey::Zone {
@@ -256,7 +259,7 @@ impl App {
                 field,
             },
             coalesce,
-        )
+        ))
     }
 
     /// Audition the currently focused Rack zone at its root MIDI note.

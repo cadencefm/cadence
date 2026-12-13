@@ -11,7 +11,6 @@ use crate::{kind_label, App};
 use cadence_core::material::{Id, Node, NodeBody, Project};
 use cadence_core::mixer::{EffectKind, RackRef, RackRole};
 use cadence_core::params::ParamRef;
-use cadence_core::runtime::AudioSnapshot;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -548,19 +547,21 @@ impl App {
             })
             .or_else(|| find_target(GraphTarget::Rack(self.selected_rack())))
     }
+}
 
+impl super::FrameProjection<'_> {
     pub(super) fn build_graph_view(
         &self,
-        snapshot: &AudioSnapshot,
         follow_selection: bool,
         page: &crate::workspace::GraphPage,
     ) -> GraphDeckView {
-        let project = self.project();
+        let snapshot = self.snapshot;
+        let project = self.app.project();
         let SignalGraphTopology {
             cols: raw_cols,
             raw_edges,
             edges: resolved_edges,
-        } = self.collect_signal_graph_topology();
+        } = self.app.collect_signal_graph_topology();
         let titles: Vec<&'static str> = if project.macros.is_empty() {
             vec![
                 "SOURCES",
@@ -582,7 +583,7 @@ impl App {
 
         // Resolve valid clamped selection (syncing live with global selection when unpinned in Follow mode).
         let (sel_col, sel_row) = follow_selection
-            .then(|| self.resolve_signal_follow_cell(&raw_cols))
+            .then(|| self.app.resolve_signal_follow_cell(&raw_cols))
             .flatten()
             .unwrap_or_else(|| page.resolve(&raw_cols));
         let selected_target = raw_cols[sel_col].get(sel_row).copied();
@@ -608,7 +609,7 @@ impl App {
             .collect();
 
         // Build columns with rich live metadata & meters.
-        let query_time = self.live_query_time(snapshot);
+        let query_time = self.query_time;
         let mut live_cache = super::live_params::LiveParamCache::for_snapshot(snapshot);
         let mut columns = Vec::with_capacity(raw_cols.len());
         for (c, targets) in raw_cols.iter().enumerate() {
@@ -645,7 +646,7 @@ impl App {
                         if bypassed {
                             badge.push_str(" · BYP");
                         }
-                        let period = self.node_period(id);
+                        let period = self.app.node_period(id);
                         let detail = if bypassed {
                             format!("{period} steps · bypassed")
                         } else {
@@ -667,8 +668,8 @@ impl App {
                     GraphTarget::Lane(id) => {
                         let lane = project.lane(id);
                         let name = lane.map_or_else(|| format!("Lane {id}"), |x| x.name.clone());
-                        let muted = self.flags().lane_muted(id);
-                        let active = self.live().lane_state(id).is_some();
+                        let muted = self.app.flags().lane_muted(id);
+                        let active = self.app.live().lane_state(id).is_some();
                         let badge = if muted {
                             "MUTED"
                         } else if active {
@@ -699,7 +700,7 @@ impl App {
                             || format!("Macro {}", usize::from(index) + 1),
                             |m| m.name.clone(),
                         );
-                        let live = self.live_macro_modulation_at(index, query_time);
+                        let live = self.app.live_macro_modulation_at(index, query_time);
                         let eff = live
                             .as_ref()
                             .map_or_else(|| mac.map_or(0.0, |m| m.value), |driven| driven.value);
@@ -738,7 +739,7 @@ impl App {
                         .to_string();
                         let send_cnt = rack.map_or(0, |r| r.out.sends.len());
                         let base_gain = rack.map_or(1.0, |r| r.out.gain);
-                        let (eff_gain, _, _) = self.evaluate_effective_rack_gain_at(
+                        let (eff_gain, _, _) = self.app.evaluate_effective_rack_gain_at(
                             RackRef::Rack(id),
                             base_gain,
                             query_time,
@@ -784,7 +785,7 @@ impl App {
                         let peak = meter_peak.max(wave_peak);
                         let hot = meter.is_some_and(|m| m.hot) || peak > 1.0;
                         let clipped = meter.is_some_and(|m| m.clipped) || non_finite;
-                        let muted = self.flags().rack_muted(RackRef::Rack(id));
+                        let muted = self.app.flags().rack_muted(RackRef::Rack(id));
                         (
                             name,
                             badge,
@@ -799,7 +800,7 @@ impl App {
                         )
                     }
                     GraphTarget::Rack(RackRef::Master) => {
-                        let (eff_gain, _, _) = self.evaluate_effective_rack_gain_at(
+                        let (eff_gain, _, _) = self.app.evaluate_effective_rack_gain_at(
                             RackRef::Master,
                             project.master.out.gain,
                             query_time,
@@ -840,7 +841,7 @@ impl App {
                             clipped,
                             true,
                             false,
-                            self.flags().rack_muted(RackRef::Master),
+                            self.app.flags().rack_muted(RackRef::Master),
                         )
                     }
                     GraphTarget::Effect(dev_id) => {
@@ -852,7 +853,7 @@ impl App {
                                 format!("FX·{tag}")
                             };
                             let gr = snapshot.effect_gain_reduction_db(dev_id);
-                            let owner_name = self.rack_name(owner);
+                            let owner_name = self.app.rack_name(owner);
                             let detail = if gr > 0.25 {
                                 format!("{owner_name} · -{gr:.1} dB")
                             } else if dev.bypassed {
@@ -934,8 +935,8 @@ impl App {
                 .iter()
                 .filter(|e| e.from_col == sel_col && e.from_row == sel_row)
                 .count();
-            let editable = self.graph_editable_cables(sel).len();
-            let removable = self.graph_removable_cables(sel).len();
+            let editable = self.app.graph_editable_cables(sel).len();
+            let removable = self.app.graph_removable_cables(sel).len();
             if removable > 0 {
                 format!("{in_cnt} IN · {out_cnt} OUT · {editable} EDIT · {removable} UNLINK")
             } else {
@@ -953,7 +954,9 @@ impl App {
             selected_cables,
         }
     }
+}
 
+impl App {
     pub(crate) fn graph_editable_cables(
         &self,
         target: GraphTarget,
@@ -1133,6 +1136,7 @@ impl App {
 mod tests {
     use super::*;
     use cadence_core::material::Project;
+    use cadence_core::runtime::AudioSnapshot;
     use cadence_core::runtime::RackMeter;
 
     #[test]
@@ -1176,7 +1180,9 @@ mod tests {
         };
         snap.track_ids[0] = r0_id;
 
-        let view = app.build_graph_view(&snap, false, app.lenses().graph().signal());
+        let view = app
+            .projection(&snap)
+            .build_graph_view(false, app.lenses().graph().signal());
         let find_node = |target: GraphTarget| {
             view.columns
                 .iter()

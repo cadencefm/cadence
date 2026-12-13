@@ -709,7 +709,7 @@ impl App {
                 return Ok(Outcome::default());
             }
             if key.code == crate::commands::browser::PLAY && key.kind != KeyEventKind::Repeat {
-                return self.apply_play(!self.live().playing);
+                return self.apply(Request::TogglePlay);
             }
             return self.handle_file_hub_export_key(hub, key);
         }
@@ -723,7 +723,7 @@ impl App {
                 return Ok(Outcome::default());
             }
             crate::commands::browser::PLAY if key.kind != KeyEventKind::Repeat => {
-                return self.apply_play(!self.live().playing);
+                return self.apply(Request::TogglePlay);
             }
             KeyCode::Char('0') => {
                 hub.cursor = 0;
@@ -839,7 +839,7 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), "/virtual/song.json".into()).unwrap();
         app.apply(Action::SetTakeArmed { armed: true }).unwrap();
         app.apply(Action::Play { playing: true }).unwrap();
-        app.advance(12);
+        app.apply(Action::Advance { steps: 12 }).unwrap();
         app.apply(Action::Stop).unwrap();
         app.open_file_hub(FileHubTab::Export);
         app.press_keys(["e", "Right"]).unwrap();
@@ -1400,7 +1400,7 @@ mod tests {
         let rack_id = app.project().racks[0].id;
         app.apply(Action::AddEffect {
             rack: RackRef::Rack(rack_id),
-            kind: "filter".into(),
+            kind: cadence_core::mixer::EffectKindTag::Filter,
         })
         .unwrap();
         assert_eq!(app.filter_grooves().len(), 1);

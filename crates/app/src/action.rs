@@ -394,7 +394,7 @@ pub enum Action {
     },
     AddEffect {
         rack: RackRef,
-        kind: String,
+        kind: cadence_core::mixer::EffectKindTag,
     },
     DeleteEffect {
         device: Id,

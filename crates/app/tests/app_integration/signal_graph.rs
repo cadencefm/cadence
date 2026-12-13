@@ -87,7 +87,7 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
         .id;
     app.apply(Action::AddEffect {
         rack: RackRef::Rack(saw_rack),
-        kind: "filter".into(),
+        kind: cadence_core::mixer::EffectKindTag::Filter,
     })
     .unwrap();
     let fx_id = app.rack(saw_rack).unwrap().chain.last().unwrap().id;
@@ -334,7 +334,7 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
     // Add a Filter insert on Master and open its Effect deck.
     app.apply(Action::AddEffect {
         rack: RackRef::Master,
-        kind: "filter".into(),
+        kind: cadence_core::mixer::EffectKindTag::Filter,
     })
     .unwrap();
     let fx_id = app.project().master.chain[0].id;

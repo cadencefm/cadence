@@ -1,7 +1,7 @@
 //! Immutable musical coordinates and control values used by direct manipulation.
 //! Only displayed controllers contribute parameters to a frame.
 use super::{ControlView, DeckSlot, DeckView, FrameView, RackLensVisualView};
-use crate::{App, Id, ParamRef, RadialTarget};
+use crate::{Id, ParamRef, RadialTarget};
 use cadence_core::material::BarMap;
 use cadence_core::mixer::{OutParam, RackRef};
 use std::collections::HashMap;
@@ -27,7 +27,7 @@ pub struct ControlValue {
     pub label: String,
 }
 
-impl App {
+impl crate::view::FrameProjection<'_> {
     pub(super) fn interaction_view(&self, decks: &[DeckSlot]) -> InteractionView {
         // Primary rows are a cheap capacity estimate. Secondary cards and pins
         // often repeat those addresses and share one interaction entry.
@@ -47,17 +47,19 @@ impl App {
             })
             .sum();
         let mut controls = HashMap::with_capacity(capacity);
-        let project = self.project();
+        let project = self.app.project();
         // Gesture starts are authored values. Live controls and pinned monitors
         // may display a different effective value at this point in playback.
         let mut expose = |address: ParamRef, authored: Option<f32>| {
             if let std::collections::hash_map::Entry::Vacant(e) = controls.entry(address) {
-                if let Some(normalized) = authored.or_else(|| self.read_param_normalized(address)) {
+                if let Some(normalized) =
+                    authored.or_else(|| self.app.read_param_normalized(address))
+                {
                     e.insert(ControlValue {
                         normalized,
-                        binding: self.binding_target(address),
+                        binding: self.app.binding_target(address),
                         // The short dial label is ambiguous across racks and zones.
-                        label: self.param_label(address),
+                        label: self.app.param_label(address),
                     });
                 }
             }
@@ -146,14 +148,14 @@ impl App {
             .collect();
         InteractionView {
             timeline: TimelineStamp {
-                document: self.document().generation(),
-                revision: self.revision(),
+                document: self.app.document().generation(),
+                revision: self.app.revision(),
             },
-            drag: self.pointer_drag_session(),
-            hover_suppressed: self.is_hover_suppressed_until_move(),
-            blocking_overlay: self.has_blocking_overlay(),
-            focus: self.radial_target_from_focus(),
-            selected_node: self.selected_node(),
+            drag: self.app.pointer_drag_session(),
+            hover_suppressed: self.app.is_hover_suppressed_until_move(),
+            blocking_overlay: self.app.has_blocking_overlay(),
+            focus: self.app.radial_target_from_focus(),
+            selected_node: self.app.selected_node(),
             lanes,
             bar_map: project.bar_map(),
             effect_ids,
@@ -199,6 +201,7 @@ impl FrameView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::App;
     use crate::{
         layout::{Deck, SplitAxis, Target, WorkspacePreset},
         Action, DeckKind,
@@ -491,7 +494,9 @@ mod tests {
         let mut interaction_ns = Vec::new();
         for _ in 0..11 {
             frame_ns.push(sample(12, || app.frame_view(&snapshot, "48 kHz")));
-            interaction_ns.push(sample(120, || app.interaction_view(&frame.decks)));
+            interaction_ns.push(sample(120, || {
+                app.projection(&snapshot).interaction_view(&frame.decks)
+            }));
         }
         frame_ns.sort_unstable();
         interaction_ns.sort_unstable();

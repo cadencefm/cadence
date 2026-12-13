@@ -1783,7 +1783,7 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
     .unwrap();
     app.apply(Action::AddEffect {
         rack: ch0,
-        kind: "eq".into(),
+        kind: cadence_core::mixer::EffectKindTag::Eq,
     })
     .unwrap();
     app.apply_pointer_op(cadence_app::pointer::DragOp::SetRackFader {
@@ -5421,11 +5421,12 @@ fn bus_and_master_sound_rack_chain_and_add_effect_radial_dispatch() {
         .id;
     let bus_ref = RackRef::Rack(bus_id);
 
-    for (target_rack, fx_kind) in [(bus_ref, "eq"), (RackRef::Master, "limiter")] {
+    use cadence_core::mixer::EffectKindTag::{Eq, Limiter};
+    for (target_rack, kind) in [(bus_ref, Eq), (RackRef::Master, Limiter)] {
         // Seed one FX device on the Bus/Master chain before opening the Mixer strip.
         app.apply(Action::AddEffect {
             rack: target_rack,
-            kind: fx_kind.into(),
+            kind,
         })
         .unwrap();
         let added_fx_id = app

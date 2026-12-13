@@ -144,7 +144,7 @@ fn staged_flags_and_launch_survive_rejection_and_fire_once() {
     reject_window(&mut app, |app| {
         app.apply(Action::CancelPending { all: true }).map(drop)
     });
-    app.advance(2);
+    app.apply(crate::Action::Advance { steps: 2 }).unwrap();
     assert_eq!(app.live().active().len(), 1);
     assert!(app.live().heard_flags().lane_muted(lane));
     assert_eq!(app.current_take().unwrap().events.len(), 2);
@@ -181,9 +181,9 @@ fn growth_retries_at_the_same_revision_and_replays_with_one_undo() {
     let mut app = recording();
     let original = app.project().clone();
     app.apply(launch(&app)).unwrap();
-    app.advance(4);
+    app.apply(crate::Action::Advance { steps: 4 }).unwrap();
     app.apply(Action::KeepOverride { lane: None }).unwrap();
-    app.advance(1);
+    app.apply(crate::Action::Advance { steps: 1 }).unwrap();
     let kept = app.revision();
     let count = app.current_take().unwrap().events.len();
     reject_window(&mut app, |app| app.grow_active_keeps().map(drop));
@@ -192,7 +192,7 @@ fn growth_retries_at_the_same_revision_and_replays_with_one_undo() {
     app.open_preset_browser_view().unwrap();
     app.press_key("Down").unwrap();
     assert!(app.has_preview_browser());
-    app.advance(16);
+    app.apply(crate::Action::Advance { steps: 16 }).unwrap();
     assert!(!app.has_preview_browser());
     assert_eq!(app.project().voice_patch(rack), original.voice_patch(rack));
     assert_eq!(app.revision(), kept + 1);
@@ -239,11 +239,11 @@ fn arming_mid_ride_replays_the_initial_value_and_release() {
         value: Some(0.4),
     })
     .unwrap();
-    app.advance(6);
+    app.apply(crate::Action::Advance { steps: 6 }).unwrap();
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.advance(3);
+    app.apply(crate::Action::Advance { steps: 3 }).unwrap();
     app.apply(Action::ReleaseLiveValues).unwrap();
-    app.advance(3);
+    app.apply(crate::Action::Advance { steps: 3 }).unwrap();
     app.apply(Action::Stop).unwrap();
     let take = app.current_take().unwrap();
     let states = take.states().unwrap();
@@ -255,15 +255,15 @@ fn arming_mid_ride_replays_the_initial_value_and_release() {
 
 #[test]
 fn stop_preserves_authored_changes_that_have_not_sounded_yet() {
-    use cadence_core::material::{Edit, EditTiming};
+    use cadence_core::material::EditTiming;
     let mut project = Project::demo();
     project.timing.edits = EditTiming::Launch;
     project.timing.launch = Boundary::Bar;
     let mut app = App::new_in_memory(project.clone(), "queued.json".into()).unwrap();
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     app.apply(Action::Play { playing: true }).unwrap();
-    app.advance(8);
-    app.commit_edit(Edit::RenameProject {
+    app.apply(crate::Action::Advance { steps: 8 }).unwrap();
+    app.apply(Action::SetTitle {
         title: "Upcoming".into(),
     })
     .unwrap();

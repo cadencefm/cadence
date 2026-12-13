@@ -408,13 +408,16 @@ impl App {
         }
         let edit = self.hand_edit(address, entry)?;
         match edit.value {
-            HandValue::Ride(position) => self.ride(address, &edit.name, position),
+            HandValue::Ride(position) => self.apply(Action::LiveValue {
+                target: address,
+                value: Some(position),
+            }),
             HandValue::Written(native) => {
                 if let ParamRef::Macro { index } = address {
-                    return self.set_macro_normalized_with_key(index, native, gesture);
+                    return self.apply(Request::MacroPosition(index, native, gesture));
                 }
                 let label = format!("{} → {}", edit.name, edit.display);
-                let out = self.commit_param(address, native, label, gesture)?;
+                let out = self.apply(Write::Parameter(address, native, label, gesture))?;
                 self.append_macro_override_status(address);
                 Ok(out)
             }
@@ -475,7 +478,7 @@ impl App {
             _ => b.name.as_str(),
         };
         let label = format!("{} {} · {short_b} {}", a.name, a.display, b.display);
-        let out = self.commit_control_pair(edits, label, key, rides)?;
+        let out = self.apply(Write::Pair(edits, label, key, rides))?;
         let mut previous = None;
         for edit in [a, b] {
             if matches!(edit.value, HandValue::Written(_)) {
@@ -534,10 +537,10 @@ impl App {
     /// Optional inherited slots (`Lane { Feel }`, `Section { Tempo | Feel }`) clear back to `None`.
     pub(crate) fn reset_param_default(&mut self, address: ParamRef) -> Result<Outcome> {
         if self.live().live_value(address).is_some() {
-            let name = self.param_label(address);
-            if let Some(released) = self.release_live_value(address, &name)? {
-                return Ok(released);
-            }
+            return self.apply(Action::LiveValue {
+                target: address,
+                value: None,
+            });
         }
         match address {
             ParamRef::Lane {
@@ -548,7 +551,8 @@ impl App {
                 if updated.voice.feel.is_some() {
                     updated.voice.feel = None;
                     let label = format!("{} · Feel → Inherited", updated.name);
-                    return self.commit(vec![Edit::PutLane { lane: updated }], label);
+                    return self
+                        .apply(Write::Project(vec![Edit::PutLane { lane: updated }], label));
                 }
                 return Ok(Outcome::default());
             }
@@ -558,7 +562,10 @@ impl App {
                 if pl.voice.get_slot(slot).is_some() {
                     pl.voice.set_slot(slot, None)?;
                     let label = format!("Reset placement {} → default", slot.label());
-                    return self.commit(vec![self.put_placement(lane_id, pl)?], label);
+                    return self.apply(Write::Project(
+                        vec![self.put_placement(lane_id, pl)?],
+                        label,
+                    ));
                 }
                 return Ok(Outcome::default());
             }
@@ -572,7 +579,10 @@ impl App {
                 if was_set {
                     updated.conductor.set_slot(slot, None)?;
                     let label = format!("{} · {} → Inherited", updated.name, slot.label());
-                    return self.commit(vec![Edit::PutSection { section: updated }], label);
+                    return self.apply(Write::Project(
+                        vec![Edit::PutSection { section: updated }],
+                        label,
+                    ));
                 }
                 return Ok(Outcome::default());
             }
@@ -582,7 +592,7 @@ impl App {
             return Ok(Outcome::default());
         };
         let label = format!("Reset {}", self.describe_param(address, value));
-        self.commit_param_reset(address, value, label)
+        self.apply(Write::Reset(address, value, label))
     }
 }
 
@@ -846,7 +856,7 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), "units-hint.json".into()).unwrap();
         app.apply(Action::AddEffect {
             rack: RackRef::Master,
-            kind: "delay".into(),
+            kind: cadence_core::mixer::EffectKindTag::Delay,
         })
         .unwrap();
         let delay_id = app.project().master.chain.last().unwrap().id;

@@ -544,7 +544,8 @@ fn follow_suspends_on_canvas_sculpting_and_live_transport_cue_and_cancel_all() {
 
     // 2. `Backspace` cancels a queued lane launch AND `T → s → x` cancels all pending live changes.
     app.apply(Action::Play { playing: true }).unwrap();
-    app.advance(4);
+    app.apply(cadence_app::Action::Advance { steps: 4 })
+        .unwrap();
     let pending_base = app.live_state().pending.len();
     let lane0_id = app.project().lanes[0].id;
     let lane1_id = app.project().lanes[1].id;

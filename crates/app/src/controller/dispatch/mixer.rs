@@ -19,7 +19,7 @@ pub(crate) fn effect_description(kind: EffectKindTag) -> &'static str {
 }
 
 impl App {
-    pub(crate) fn apply_create_rack(
+    pub(super) fn apply_create_rack(
         &mut self,
         name: String,
         role: RackRole,
@@ -61,7 +61,7 @@ impl App {
         }
     }
 
-    pub(crate) fn apply_rename_rack(&mut self, rack: Id, name: String) -> Result<Outcome> {
+    pub(super) fn apply_rename_rack(&mut self, rack: Id, name: String) -> Result<Outcome> {
         let trimmed = drafts::form::validate_printable_name("Rack", &name, 80)?;
         ensure!(
             !trimmed.eq_ignore_ascii_case("Master"),
@@ -87,7 +87,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_add_effect(
+    pub(super) fn apply_add_effect(
         &mut self,
         rack: RackRef,
         kind: EffectKindTag,
@@ -177,7 +177,7 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn apply_delete_effect(&mut self, device: Id) -> Result<Outcome> {
+    pub(super) fn apply_delete_effect(&mut self, device: Id) -> Result<Outcome> {
         let (owner, dev) = self.effect(device).context("Effect missing")?;
         let name = dev.name.clone();
         let project = self.project();
@@ -217,7 +217,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_move_effect(
+    pub(super) fn apply_move_effect(
         &mut self,
         device: Id,
         rack: RackRef,
@@ -234,7 +234,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_set_effect_bypass(
+    pub(super) fn apply_set_effect_bypass(
         &mut self,
         device: Id,
         bypassed: bool,
@@ -256,7 +256,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_rename_effect(&mut self, device: Id, name: String) -> Result<Outcome> {
+    pub(super) fn apply_rename_effect(&mut self, device: Id, name: String) -> Result<Outcome> {
         let trimmed = drafts::form::validate_printable_name("Effect", &name, 80)?;
         let old_name = self
             .effect(device)
@@ -275,7 +275,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_set_rack_output(&mut self, rack: Id, output: RackRef) -> Result<Outcome> {
+    pub(super) fn apply_set_rack_output(&mut self, rack: Id, output: RackRef) -> Result<Outcome> {
         let rack_name = self.rack(rack).context("Rack missing")?.name.clone();
         let out_name = self.rack_name(output).to_string();
         self.commit(
@@ -289,7 +289,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_set_rack_send(
+    pub(super) fn apply_set_rack_send(
         &mut self,
         rack: Id,
         target: Id,
@@ -300,7 +300,7 @@ impl App {
         self.commit(edits, "Updated Rack send".into())
     }
 
-    pub(crate) fn apply_rack_add_modulator(
+    pub(super) fn apply_rack_add_modulator(
         &mut self,
         rack: RackRef,
         kind: cadence_core::mixer::RackModKindTag,
@@ -335,7 +335,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_rack_remove_modulator(
+    pub(super) fn apply_rack_remove_modulator(
         &mut self,
         rack: RackRef,
         modulator: u16,
@@ -373,7 +373,7 @@ impl App {
         self.commit(edits, format!("Removed modulator {mod_name}"))
     }
 
-    pub(crate) fn apply_rack_set_modulator_bypass(
+    pub(super) fn apply_rack_set_modulator_bypass(
         &mut self,
         rack: RackRef,
         modulator: u16,
@@ -400,7 +400,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_rack_set_modulator_trigger_lane(
+    pub(super) fn apply_rack_set_modulator_trigger_lane(
         &mut self,
         rack: RackRef,
         modulator: u16,
@@ -431,7 +431,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_rack_add_mod_link(
+    pub(super) fn apply_rack_add_mod_link(
         &mut self,
         rack: RackRef,
         from_mod: u16,
@@ -470,7 +470,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_rack_remove_mod_link(
+    pub(super) fn apply_rack_remove_mod_link(
         &mut self,
         rack: RackRef,
         link: u16,
@@ -623,7 +623,7 @@ impl App {
         Ok(detail)
     }
 
-    pub(crate) fn apply_set_filter_env_source(
+    pub(super) fn apply_set_filter_env_source(
         &mut self,
         device: Id,
         next: Option<Id>,
@@ -666,7 +666,7 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn delete_rack_safe(&mut self, id: Id) -> Result<Outcome> {
+    pub(super) fn delete_rack_safe(&mut self, id: Id) -> Result<Outcome> {
         let project = self.project();
         let rack = project.rack(id).context("Rack missing")?;
         let rack_name = rack.name.clone();

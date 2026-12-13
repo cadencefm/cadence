@@ -215,13 +215,15 @@ impl App {
             })
             .collect()
     }
+}
 
+impl super::FrameProjection<'_> {
     pub(super) fn build_bank_view(&self, bank: &crate::BankUiState, focused: bool) -> BankDeckView {
-        let project = self.project();
-        let heard = self.song_step_heard();
-        let sections = self.bank_sections_view();
+        let project = self.app.project();
+        let heard = self.app.song_step_heard();
+        let sections = self.app.bank_sections_view();
         let bar_map = project.bar_map();
-        let bank_lanes = self.play_bank_lanes();
+        let bank_lanes = self.app.play_bank_lanes();
         let window = BANK_VISIBLE_LAUNCH_SLOTS.max(bank.projected_slots());
         let selected_lane_idx = bank.lane_index();
         let mut lanes = Vec::with_capacity(project.lanes.len());
@@ -233,15 +235,18 @@ impl App {
                 .position(|&id| id == lane_id)
                 .and_then(|pos| LANE_KEYS.get(pos).copied());
             let rack_name = self
+                .app
                 .rack(lane.rack)
                 .map_or_else(|| "?".into(), |r| r.name.clone());
-            let overriding = self.live().lane_state(lane_id).map(|s| s.entry);
-            let staged_launch_entry = self.staged_launch_on_lane(lane_id);
-            let staged_release = self.staged_release_on_lane(lane_id);
+            let overriding = self.app.live().lane_state(lane_id).map(|s| s.entry);
+            let staged_launch_entry = self.app.staged_launch_on_lane(lane_id);
+            let staged_release = self.app.staged_release_on_lane(lane_id);
             let arranged = sheets
                 .at(lane_id, heard)
                 .and_then(|played| played.as_play().map(|p| p.node))
-                .filter(|_| overriding.is_none() && self.playing() && !self.is_solo_auditioning());
+                .filter(|_| {
+                    overriding.is_none() && self.app.playing() && !self.app.is_solo_auditioning()
+                });
             let all_launch = &lane.launch;
             let total_launches = all_launch.len();
             let launch_window_start = if total_launches <= window {
@@ -254,7 +259,7 @@ impl App {
                     .min(total_launches - window)
             } else {
                 let pending_idx = all_launch.iter().position(|slot| {
-                    self.live().pending().iter().any(|p| {
+                    self.app.live().pending().iter().any(|p| {
                         matches!(p.change, Change::Launch { lane, entry } if lane == lane_id && entry == *slot)
                     })
                 });
@@ -276,12 +281,12 @@ impl App {
                 .skip(launch_window_start)
                 .take(window)
                 .map(|(n, slot)| {
-                    let pending = self.live().pending().iter().find(|p| {
+                    let pending = self.app.live().pending().iter().find(|p| {
                         matches!(p.change, Change::Launch { lane, entry } if lane == lane_id && entry == *slot)
                     });
                     let status = if let Some(p) = pending {
                         BankLaunchStatus::PendingLaunch {
-                            bar: bar_map.bar_at_step(self.song_position(p.at)).bar as u64 + 1,
+                            bar: bar_map.bar_at_step(self.app.song_position(p.at)).bar as u64 + 1,
                         }
                     } else if overriding == Some(*slot) {
                         BankLaunchStatus::Overriding
@@ -294,7 +299,7 @@ impl App {
                         slot_num: n + 1,
                         node_id: slot.node,
                         node_name: self
-                            .node(slot.node)
+                            .app.node(slot.node)
                             .map_or_else(|| "?".into(), Node::display_name),
                         phase: slot.phase,
                         offset_steps: slot.offset_steps,
@@ -310,10 +315,10 @@ impl App {
                 rack_id: lane.rack,
                 rack_name,
                 key_char,
-                muted: self.flags().lane_muted(lane_id),
-                solo: self.flags().lane_solo(lane_id),
-                staged_mute: self.staged_lane_mute(lane_id),
-                staged_solo: self.staged_lane_solo(lane_id),
+                muted: self.app.flags().lane_muted(lane_id),
+                solo: self.app.flags().lane_solo(lane_id),
+                staged_mute: self.app.staged_lane_mute(lane_id),
+                staged_solo: self.app.staged_lane_solo(lane_id),
                 staged_release,
                 total_launches,
                 launch_window_start,
@@ -322,7 +327,7 @@ impl App {
         }
 
         let pointers = project.pointer_counts();
-        let query = self.bank_query(bank, focused);
+        let query = self.app.bank_query(bank, focused);
         let eligible = project
             .nodes
             .iter()
@@ -349,7 +354,7 @@ impl App {
                     kind_label,
                     kind_summary,
                     bypassed,
-                    period: self.node_period(n.id),
+                    period: self.app.node_period(n.id),
                     pointer_count,
                     pointer_badge: (pointer_count >= 2).then(|| format!("×{pointer_count}")),
                     selected: Some(n.id) == bank.selected_node(),
@@ -359,17 +364,17 @@ impl App {
             .collect();
 
         let section_bank_count = project.sections.len().div_ceil(SECTION_KEYS.len()).max(1);
-        let section_bank = if self.bank_sections().is_empty() {
+        let section_bank = if self.app.bank_sections().is_empty() {
             0
         } else {
-            self.clamped_bank()
+            self.app.clamped_bank()
         };
 
         BankDeckView {
             zoom: bank.zoom(),
-            jam_active: self.is_jam(),
-            zoomed: self.layout().zoomed(),
-            staging_count: self.staging().map(<[_]>::len),
+            jam_active: self.app.is_jam(),
+            zoomed: self.app.layout().zoomed(),
+            staging_count: self.app.staging().map(<[_]>::len),
             selected_lane_idx,
             selected_launch_idx: bank.slot_index(),
             section_scroll: bank.section_scroll(),
@@ -380,7 +385,7 @@ impl App {
             material_follow_selection: bank.follows_material(),
             lane_scroll: bank.lane_scroll(),
             lane_follow_selection: bank.follows_lanes(),
-            search_query: (focused && self.overlays().search_query().is_some()
+            search_query: (focused && self.app.overlays().search_query().is_some()
                 || !query.as_str().is_empty())
             .then(|| query.as_str().to_owned()),
             section_bank,

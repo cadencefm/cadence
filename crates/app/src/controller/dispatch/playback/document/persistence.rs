@@ -354,7 +354,7 @@ impl App {
     }
 
     /// Explicitly addressed host saves never consume a sheet's continuation.
-    pub(crate) fn apply_save(&mut self, path: PathBuf) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn apply_save(&mut self, path: PathBuf) -> Result<Outcome> {
         self.save_document(SaveRequest::Explicit(path))
     }
 

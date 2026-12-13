@@ -77,9 +77,18 @@ impl SoundOp {
                 };
                 if !module.kind.tag().is_bypassable() {
                     let rack = RackRef::Rack(rack);
-                    return app.switch_rack(rack, MixFlag::Mute, SwitchIntent::Toggle);
+                    return app.apply(Request::RackSwitch(
+                        rack,
+                        MixFlag::Mute,
+                        SwitchIntent::Toggle,
+                    ));
                 }
-                app.apply_rack_set_module_bypass(rack, zone, module_id, !module.bypassed)
+                app.apply(Action::RackSetModuleBypass {
+                    rack,
+                    zone,
+                    module: module_id,
+                    bypassed: !module.bypassed,
+                })
             }
             Self::ToggleRackZoneMuted { zone_index } | Self::ToggleRackZoneSolo { zone_index } => {
                 let Some(target) = app
@@ -89,9 +98,17 @@ impl SoundOp {
                     return Ok(Outcome::default());
                 };
                 if matches!(self, Self::ToggleRackZoneMuted { .. }) {
-                    app.apply_rack_set_zone_muted(rack, target.id, !target.muted)
+                    app.apply(Action::RackSetZoneMuted {
+                        rack,
+                        zone: target.id,
+                        muted: !target.muted,
+                    })
                 } else {
-                    app.apply_rack_set_zone_solo(rack, target.id, !target.solo)
+                    app.apply(Action::RackSetZoneSolo {
+                        rack,
+                        zone: target.id,
+                        solo: !target.solo,
+                    })
                 }
             }
             Self::ToggleRackKitGrid => {
@@ -144,9 +161,11 @@ impl SoundOp {
                 to_module,
                 to_port_index,
             } => Self::connect_rack_cable(app, rack, zone, from_module, to_module, to_port_index),
-            Self::DisconnectRackCable { cable_id } => {
-                app.apply_rack_disconnect_cable(rack, zone, cable_id)
-            }
+            Self::DisconnectRackCable { cable_id } => app.apply(Action::RackDisconnectCable {
+                rack,
+                zone,
+                cable: cable_id,
+            }),
         }
     }
 
@@ -189,7 +208,14 @@ impl SoundOp {
             })?,
         };
         let amount = cable_default_amount(to_kind, to_port);
-        app.apply_rack_connect_cable(rack_id, zone.id, from_module, to_module, to_port, amount)
+        app.apply(Action::RackConnectCable {
+            rack: rack_id,
+            zone: zone.id,
+            from_module,
+            to_module,
+            to_port,
+            amount,
+        })
     }
 }
 
@@ -269,12 +295,18 @@ impl ChainOp {
                         .position(|&x| x == lid)
                         .and_then(|idx| lane_ids.get(idx + 1).copied()),
                 };
-                app.apply_rack_set_modulator_trigger_lane(rack, modulator, next_lane)
+                app.apply(Action::RackSetModulatorTriggerLane {
+                    rack,
+                    modulator,
+                    lane: next_lane,
+                })
             }
             Self::RemoveRackModulator { rack, modulator } => {
-                app.apply_rack_remove_modulator(rack, modulator)
+                app.apply(Action::RackRemoveModulator { rack, modulator })
             }
-            Self::RemoveRackModLink { rack, link } => app.apply_rack_remove_mod_link(rack, link),
+            Self::RemoveRackModLink { rack, link } => {
+                app.apply(Action::RackRemoveModLink { rack, link })
+            }
             Self::ToggleEffectBypass { device_id } => app.toggle_effect_bypass(device_id),
             Self::OpenEffectDevice(device_id) => {
                 if app.effect(device_id).is_some() {

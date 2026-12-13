@@ -456,12 +456,7 @@ fn every_insert_choice_matches_the_direct_effect_on_a_return() {
         sheet
             .press_keys([row.view.key.unwrap().to_string(), "Ctrl+Enter".into()])
             .unwrap();
-        direct
-            .apply(Action::AddEffect {
-                rack,
-                kind: kind.slug().into(),
-            })
-            .unwrap();
+        direct.apply(Action::AddEffect { rack, kind }).unwrap();
         assert_eq!(sheet.project(), direct.project(), "{kind:?}");
         assert_eq!(sheet.revision(), 1);
     }

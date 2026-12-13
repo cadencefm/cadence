@@ -1,9 +1,10 @@
 //! Session composition and public entry points.
 use super::*;
 
+pub(crate) mod dispatch;
 pub(crate) mod editor;
 pub(crate) mod hardware;
-pub(crate) mod playback;
+use dispatch::playback;
 
 /// Coordinates the independent song, editor and device lifetimes.
 pub struct App {

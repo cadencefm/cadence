@@ -605,7 +605,7 @@ fn effect_2d_eq_handle_drag_updates_freq_and_gain_atomically() {
     let ch = RackRef::Rack(app.project().racks[0].id);
     app.apply(Action::AddEffect {
         rack: ch,
-        kind: "eq".into(),
+        kind: cadence_core::mixer::EffectKindTag::Eq,
     })
     .unwrap();
     let eq_id = app.project().racks[0].chain.last().unwrap().id;
@@ -3570,12 +3570,12 @@ fn deck_controls_preserve_follow_exit_kit_grid_sync_mixer_slot_and_target_hovere
     let master = RackRef::Master;
     app.apply(Action::AddEffect {
         rack: master,
-        kind: "eq".into(),
+        kind: cadence_core::mixer::EffectKindTag::Eq,
     })
     .unwrap();
     app.apply(Action::AddEffect {
         rack: master,
-        kind: "limiter".into(),
+        kind: cadence_core::mixer::EffectKindTag::Limiter,
     })
     .unwrap();
     let last_idx = app.project().master.chain.len() - 1;
@@ -3808,10 +3808,11 @@ fn mixer_bus_and_master_double_click_opens_sound_rack_chain_and_add_effect_radia
         .id;
     let bus_ref = RackRef::Rack(bus_id);
 
-    for (target_rack, fx_kind) in [(bus_ref, "eq"), (RackRef::Master, "limiter")] {
+    use cadence_core::mixer::EffectKindTag::{Eq, Limiter};
+    for (target_rack, kind) in [(bus_ref, Eq), (RackRef::Master, Limiter)] {
         app.apply(Action::AddEffect {
             rack: target_rack,
-            kind: fx_kind.into(),
+            kind,
         })
         .unwrap();
         let fx_id = app

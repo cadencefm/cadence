@@ -268,7 +268,7 @@ impl App {
             "Filter '{}' groove → {}",
             browser.device_name, selected.name
         );
-        self.commit(vec![edit], label)
+        self.apply(Write::Project(vec![edit], label))
     }
 
     pub(crate) fn fork_from_groove_browser(&mut self) -> Result<Outcome> {
@@ -296,7 +296,7 @@ impl App {
                 return Ok(Outcome::default());
             }
             FilterListKeyOutcome::PreviewChanged => return self.preview_browser_selection(),
-            FilterListKeyOutcome::ToggleTransport => return self.toggle_play_or_stop_preview(),
+            FilterListKeyOutcome::ToggleTransport => return self.apply(Request::PlayOrStopPreview),
             FilterListKeyOutcome::CommitBrowser => {
                 return self.activate_browser_action(BrowserAction::Load)
             }
@@ -497,7 +497,7 @@ impl App {
         })?);
 
         let label = format!("Forked '{}' → editable node '{base_name}'", preset.name);
-        let out = self.commit(edits, label)?;
+        let out = self.apply(Write::Project(edits, label))?;
         self.choose_node(Some(base_id));
         Ok(out)
     }

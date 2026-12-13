@@ -137,30 +137,6 @@ impl App {
             .collect()
     }
 
-    /// Set or clear the harmony every lane follows.
-    pub(crate) fn set_song_harmony(&mut self, node: Option<Id>) -> Result<Outcome> {
-        let label = match node.and_then(|id| self.node(id)) {
-            Some(curve) => format!("Every lane follows {}", curve.display_name()),
-            None => "No song harmony".into(),
-        };
-        self.commit(vec![Edit::SetHarmony { node }], label)
-    }
-
-    /// Set or clear the feel every lane plays with. Zero is straight.
-    pub(crate) fn set_song_feel(&mut self, amount: Option<f32>, coalesce: bool) -> Result<Outcome> {
-        let amount = amount.filter(|swing| *swing > 0.0);
-        let label = match amount {
-            Some(swing) => format!("Every lane swings {:.0}%", swing * 100.0),
-            None => "Song feel is straight".into(),
-        };
-        self.commit_coalesced(
-            vec![Edit::SetFeel { amount }],
-            label,
-            document::CoalesceKey::SongFeel,
-            coalesce,
-        )
-    }
-
     pub fn song_properties_view(&self) -> Option<SongPropertiesView> {
         let state = self.overlays().song_props()?;
         let p = self.project();
@@ -310,12 +286,12 @@ impl App {
                     ts = ts.cycle(direction);
                 }
                 let edits = self.song_time_signature_edits(ts);
-                self.commit_coalesced(
+                self.apply(Write::Gesture(
                     edits,
                     format!("Time signature → {ts}"),
                     document::CoalesceKey::SongTimeSignature,
                     coalesce,
-                )
+                ))
             }
             SongPropRow::KeyRoot => {
                 let delta = i16::from(direction) * if coarse { 12 } else { 1 };
@@ -326,12 +302,12 @@ impl App {
                     note_name_in_key(root_midi, key_prefers_flats(root_midi, &scale)),
                     scale_label(&scale)
                 );
-                self.commit_coalesced(
+                self.apply(Write::Gesture(
                     vec![Edit::SetKey { root_midi, scale }],
                     label,
                     document::CoalesceKey::SongKey,
                     coalesce,
-                )
+                ))
             }
             SongPropRow::Scale => {
                 let steps = if coarse { 3 } else { 1 };
@@ -347,7 +323,7 @@ impl App {
                     note_name_in_key(root_midi, key_prefers_flats(root_midi, spec.intervals)),
                     spec.label
                 );
-                self.commit_coalesced(
+                self.apply(Write::Gesture(
                     vec![Edit::SetKey {
                         root_midi,
                         scale: spec.intervals.to_vec(),
@@ -355,7 +331,7 @@ impl App {
                     label,
                     document::CoalesceKey::SongKey,
                     coalesce,
-                )
+                ))
             }
             SongPropRow::Harmony => {
                 // Cycle through "none" and every degree curve in the project.
@@ -366,7 +342,9 @@ impl App {
                     .position(|choice| *choice == p.harmony)
                     .unwrap_or(0) as isize;
                 let next = (at + isize::from(direction)).rem_euclid(choices.len() as isize);
-                self.set_song_harmony(choices[next as usize])
+                self.apply(Action::SetSongHarmony {
+                    node: choices[next as usize],
+                })
             }
             SongPropRow::Feel => self.nudge_param(
                 ParamRef::Song {
@@ -379,12 +357,12 @@ impl App {
             SongPropRow::Bars => {
                 let delta = isize::from(direction) * if coarse { 8 } else { 1 };
                 let bars = (p.bars.get() as isize + delta).clamp(1, MAX_BARS as isize) as usize;
-                self.commit_coalesced(
+                self.apply(Write::Gesture(
                     vec![Edit::SetBars { bars }],
                     format!("Arrangement length → {bars} bars"),
                     document::CoalesceKey::SongBars,
                     coalesce,
-                )
+                ))
             }
             SongPropRow::EndRule => {
                 let next = if direction >= 0 {
@@ -396,7 +374,7 @@ impl App {
                         EndRule::Continue => EndRule::Stop,
                     }
                 };
-                self.set_end_rule(next)
+                self.apply(Action::SetEndRule { rule: next })
             }
             SongPropRow::LaunchQuantize => {
                 let choices = self.live_boundary_choices();
@@ -407,12 +385,12 @@ impl App {
                 let mut timing = p.timing;
                 timing.launch = next;
                 let label = format!("Launch quantize → {}", next.label(p));
-                self.commit_coalesced(
+                self.apply(Write::Gesture(
                     vec![Edit::SetLiveTiming { timing }],
                     label,
                     document::CoalesceKey::SongTiming,
                     coalesce,
-                )
+                ))
             }
             SongPropRow::EditTiming => self.toggle_edit_timing(),
             SongPropRow::LateTolerance => {
@@ -425,12 +403,12 @@ impl App {
                     "Late boundary tolerance → {next} step{}",
                     if next == 1 { "" } else { "s" }
                 );
-                self.commit_coalesced(
+                self.apply(Write::Gesture(
                     vec![Edit::SetLiveTiming { timing }],
                     label,
                     document::CoalesceKey::SongTiming,
                     coalesce,
-                )
+                ))
             }
         }
     }
@@ -444,91 +422,49 @@ impl App {
             SongPropRow::Tempo => self.reset_param_default(ParamRef::Song {
                 slot: ConductorSlotParam::Tempo,
             }),
-            SongPropRow::TimeSignature => {
-                let edits = self.song_time_signature_edits(defaults.time_signature);
-                self.commit(
-                    edits,
-                    format!("Reset Time Signature → {}", defaults.time_signature),
-                )
-            }
-            SongPropRow::KeyRoot => {
-                let scale = p.scale.clone();
-                let label = format!(
-                    "Reset Key Root → {} {}",
-                    note_name_in_key(
-                        defaults.root_midi,
-                        key_prefers_flats(defaults.root_midi, &scale)
-                    ),
-                    scale_label(&scale)
-                );
-                self.commit(
-                    vec![Edit::SetKey {
-                        root_midi: defaults.root_midi,
-                        scale,
-                    }],
-                    label,
-                )
-            }
-            SongPropRow::Scale => {
-                let root_midi = p.root_midi;
-                let label = format!(
-                    "Reset Scale → {} {}",
-                    note_name_in_key(root_midi, key_prefers_flats(root_midi, &defaults.scale)),
-                    scale_label(&defaults.scale)
-                );
-                self.commit(
-                    vec![Edit::SetKey {
-                        root_midi,
-                        scale: defaults.scale,
-                    }],
-                    label,
-                )
-            }
-            SongPropRow::Harmony => self.set_song_harmony(None),
+            SongPropRow::TimeSignature => self.apply(Action::SetTimeSignature {
+                time_signature: defaults.time_signature,
+            }),
+            SongPropRow::KeyRoot => self.apply(Action::SetKey {
+                root_midi: defaults.root_midi,
+                scale: p.scale.clone(),
+            }),
+            SongPropRow::Scale => self.apply(Action::SetKey {
+                root_midi: p.root_midi,
+                scale: defaults.scale,
+            }),
+            SongPropRow::Harmony => self.apply(Action::SetSongHarmony { node: None }),
             SongPropRow::Feel => {
                 let addr = ParamRef::Song {
                     slot: ConductorSlotParam::Feel,
                 };
                 if self.live().live_value(addr).is_some() {
-                    let name = self.param_label(addr);
-                    if let Some(released) = self.release_live_value(addr, &name)? {
-                        return Ok(released);
-                    }
+                    return self.apply(Action::LiveValue {
+                        target: addr,
+                        value: None,
+                    });
                 }
-                self.set_song_feel(None, false)
+                self.apply(Action::SetSongFeel { amount: None })
             }
-            SongPropRow::Bars => self.commit(
-                vec![Edit::SetBars {
-                    bars: defaults.bars.get(),
-                }],
-                format!("Reset Arrangement length → {} bars", defaults.bars.get()),
-            ),
-            SongPropRow::EndRule => self.set_end_rule(defaults.end),
-            SongPropRow::LaunchQuantize => {
-                let mut timing = p.timing;
-                timing.launch = defaults.timing.launch;
-                let label = format!("Reset Launch quantize → {}", timing.launch.label(p));
-                self.commit(vec![Edit::SetLiveTiming { timing }], label)
-            }
-            SongPropRow::EditTiming => {
-                let mut timing = p.timing;
-                timing.edits = defaults.timing.edits;
-                self.commit(
-                    vec![Edit::SetLiveTiming { timing }],
-                    "Reset Edit timing → default".into(),
-                )
-            }
-            SongPropRow::LateTolerance => {
-                let mut timing = p.timing;
-                timing.late_tolerance_steps = defaults.timing.late_tolerance_steps;
-                self.commit(
-                    vec![Edit::SetLiveTiming { timing }],
-                    format!(
-                        "Reset Late tolerance → {} steps",
-                        timing.late_tolerance_steps
-                    ),
-                )
-            }
+            SongPropRow::Bars => self.apply(Action::SetBars {
+                bars: defaults.bars.get() as u32,
+            }),
+            SongPropRow::EndRule => self.apply(Action::SetEndRule { rule: defaults.end }),
+            SongPropRow::LaunchQuantize => self.apply(Action::SetTiming {
+                launch: Some(defaults.timing.launch),
+                edits: None,
+                late_tolerance_steps: None,
+            }),
+            SongPropRow::EditTiming => self.apply(Action::SetTiming {
+                edits: Some(defaults.timing.edits),
+                launch: None,
+                late_tolerance_steps: None,
+            }),
+            SongPropRow::LateTolerance => self.apply(Action::SetTiming {
+                late_tolerance_steps: Some(defaults.timing.late_tolerance_steps),
+                launch: None,
+                edits: None,
+            }),
         }
     }
 
@@ -557,13 +493,7 @@ impl App {
                                 return Ok(Outcome::default());
                             }
                         };
-                    let out = self.commit(
-                        vec![Edit::RenameProject {
-                            title: trimmed.clone(),
-                        }],
-                        format!("Renamed song → '{trimmed}'"),
-                    )?;
-                    return Ok(out);
+                    return self.apply(Action::SetTitle { title: trimmed });
                 }
                 crate::commands::CLEAR_TEXT if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     buf.clear();

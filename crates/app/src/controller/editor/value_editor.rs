@@ -1951,7 +1951,7 @@ impl App {
                     step: step as u32,
                     value: Some(value),
                 };
-                let outcome = self.commit_material_edit(edit)?;
+                let outcome = self.apply(Write::Step(edit))?;
                 self.set_status(format!(
                     "Value committed at step {} / offset {step}",
                     step + 1
@@ -1995,42 +1995,31 @@ impl App {
                 self.set_score_offset(placement, offset, None)
             }
             ParsedValueOp::Pin { pin, value } => self.set_score_pin(pin, value, None),
-            ParsedValueOp::CueBar(bar) => self.apply_cue_bar(bar - 1),
+            ParsedValueOp::CueBar(bar) => self.apply(Action::CueBar { bar: bar - 1 }),
             ParsedValueOp::AudioLatencyTrim(ms) => {
                 self.configure_audio_input([crate::preferences::InputEdit::Latency(ms)])
             }
             ParsedValueOp::SongTimeSignature(time_signature) => {
-                self.apply_set_time_signature(time_signature)
+                self.apply(Action::SetTimeSignature { time_signature })
             }
             ParsedValueOp::SectionTimeSignature {
                 section,
                 time_signature,
-            } => self.apply_set_section_time_signature(section, time_signature),
-            ParsedValueOp::SongKeyRoot(root_midi) => {
-                let scale = self.project().scale.clone();
-                let label = format!(
-                    "Key → {} {}",
-                    note_name(root_midi),
-                    cadence_core::music::scale_label(&scale)
-                );
-                self.commit(vec![Edit::SetKey { root_midi, scale }], label)
-            }
-            ParsedValueOp::SongBars(bars) => self.commit(
-                vec![Edit::SetBars { bars }],
-                format!("Arrangement length → {bars} bars"),
-            ),
+            } => self.apply(Action::SetSectionTimeSignature {
+                section,
+                time_signature,
+            }),
+            ParsedValueOp::SongKeyRoot(root_midi) => self.apply(Action::SetKey {
+                root_midi,
+                scale: self.project().scale.clone(),
+            }),
+            ParsedValueOp::SongBars(bars) => self.apply(Action::SetBars { bars: bars as u32 }),
             ParsedValueOp::SongDefault(value) => self.edit_song_default(value),
-            ParsedValueOp::SettingsLateTolerance(steps) => {
-                let mut timing = self.project().timing;
-                timing.late_tolerance_steps = steps;
-                self.commit(
-                    vec![Edit::SetLiveTiming { timing }],
-                    format!(
-                        "Late tolerance → {steps} step{}",
-                        if steps == 1 { "" } else { "s" }
-                    ),
-                )
-            }
+            ParsedValueOp::SettingsLateTolerance(steps) => self.apply(Action::SetTiming {
+                late_tolerance_steps: Some(steps),
+                launch: None,
+                edits: None,
+            }),
             ParsedValueOp::SaveFilterGroove(plan) => self.request_groove_export(plan),
             ParsedValueOp::RackConnectCable {
                 rack,
@@ -2039,7 +2028,14 @@ impl App {
                 to_module,
                 to_port,
                 amount,
-            } => self.apply_rack_connect_cable(rack, zone, from_module, to_module, to_port, amount),
+            } => self.apply(Action::RackConnectCable {
+                rack,
+                zone,
+                from_module,
+                to_module,
+                to_port,
+                amount,
+            }),
             ParsedValueOp::RackRenamePin {
                 rack,
                 pin_index,
@@ -2050,14 +2046,14 @@ impl App {
                     target,
                     label: label.clone(),
                 };
-                self.commit(
+                self.apply(Write::Project(
                     vec![Edit::PinPanelControl {
                         rack,
                         pin,
                         index: Some(pin_index),
                     }],
                     format!("Renamed Quick Pin → '{label}'"),
-                )
+                ))
             }
             ParsedValueOp::SampleSliceLabel {
                 rack,
@@ -2075,7 +2071,12 @@ impl App {
                     .get_mut(slice_index)
                     .context("Slice marker missing")?
                     .label = label;
-                self.apply_set_sampler_slices(rack, zone, module, slices)
+                self.apply(Action::SetSamplerSlices {
+                    rack,
+                    zone,
+                    module,
+                    slices,
+                })
             }
             ParsedValueOp::SampleCursor { target, frame } => {
                 self.seek_sample_frame(target, frame);
@@ -2086,31 +2087,36 @@ impl App {
                 Ok(Outcome::default())
             }
             ParsedValueOp::RenameEntity { entity, name } => match entity {
-                EntityRef::Rack(RackRef::Rack(rack)) => self.apply_rename_rack(rack, name),
-                EntityRef::Lane(lane) => self.apply_rename_lane(lane, name),
-                EntityRef::Effect(device) => self.apply_rename_effect(device, name),
-                EntityRef::Macro(index) => self.apply_rename_macro(index, name),
-                EntityRef::Section(section) => self.apply_rename_section(section, name),
+                EntityRef::Rack(RackRef::Rack(rack)) => {
+                    self.apply(Action::RenameRack { rack, name })
+                }
+                EntityRef::Lane(lane) => self.apply(Action::RenameLane { lane, name }),
+                EntityRef::Effect(device) => self.apply(Action::RenameEffect { device, name }),
+                EntityRef::Macro(index) => self.apply(Action::RenameMacro { index, name }),
+                EntityRef::Section(section) => self.apply(Action::RenameSection { section, name }),
                 EntityRef::Node(node) => {
                     let (edit, label) = self.plan_node_rename(node, Some(&name))?;
                     if self.node(node).and_then(Node::name_str) == Some(name.as_str()) {
                         return Ok(Outcome::default());
                     }
-                    self.commit_material(vec![edit], label)
+                    self.apply(Write::Material(vec![edit], label))
                 }
-                EntityRef::Zone { rack, zone } => self.rename_zone(rack, zone, &name),
-                EntityRef::RackMod { rack, modulator } => {
-                    self.commit_edit(Edit::UpdateRackModulator {
+                EntityRef::Zone { rack, zone } => self.apply(Request::RenameZone(rack, zone, name)),
+                EntityRef::RackMod { rack, modulator } => self.apply(Action::Edit {
+                    edit: Edit::UpdateRackModulator {
                         rack,
                         modulator,
                         name: Some(name),
                         bypassed: None,
                         trigger_lane: None,
-                    })
-                }
-                EntityRef::Module { rack, zone, module } => {
-                    self.apply_rack_rename_module(rack, zone, module, name)
-                }
+                    },
+                }),
+                EntityRef::Module { rack, zone, module } => self.apply(Action::RackRenameModule {
+                    rack,
+                    zone,
+                    module,
+                    name,
+                }),
                 other => bail!("{} entities cannot be renamed here", other.badge()),
             },
         }
@@ -2223,11 +2229,11 @@ impl App {
             point.deletable(),
             "A value curve needs one point; edit its value instead of deleting the last point"
         );
-        self.commit_material_edit(Edit::SetValue {
+        self.apply(Write::Step(Edit::SetValue {
             node: point.node,
             step: point.offset as u32,
             value: None,
-        })
+        }))
     }
 
     pub(crate) fn set_value_mode(
@@ -2243,7 +2249,7 @@ impl App {
             .and_then(|deck| deck.state.material.edit_scope.override_scope());
         let (effective, _) = self.project().resolve_node_override(scope, node_id);
         let (edit, label) = plan_value_mode(self.project(), effective, mode)?;
-        self.commit_material(vec![edit], label)
+        self.apply(Write::Material(vec![edit], label))
     }
 }
 

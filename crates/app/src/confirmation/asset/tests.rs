@@ -220,7 +220,7 @@ fn take_export_rejects_session_files_and_preserves_the_recording_for_retry() {
     let (mut app, io, _) = session();
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     app.apply(Action::Play { playing: true }).unwrap();
-    app.advance(16);
+    app.apply(crate::Action::Advance { steps: 16 }).unwrap();
     app.apply(Action::Stop).unwrap();
     let before = app.current_take().unwrap();
     for path in [SONG, "/studio/config.json"] {

@@ -3004,14 +3004,13 @@ fn graph_and_mixer_reflect_live_rack_out_gain_and_driver_pills() {
 
     let mut app = App::new_in_memory(project, "graph-mixer-live.json".into()).unwrap();
     // Set a LIVE override on Master Gain.
-    app.set_live_value(
-        ParamRef::Out {
+    app.apply(crate::Action::LiveValue {
+        target: ParamRef::Out {
             rack: RackRef::Master,
             param: OutParam::Gain,
         },
-        Some(OutParam::Gain.normalize(0.5)),
-        "Master Gain".into(),
-    )
+        value: Some(OutParam::Gain.normalize(0.5)),
+    })
     .unwrap();
 
     let snap = AudioSnapshot {
@@ -3527,7 +3526,7 @@ fn take_deck_caches_summary_replay_across_frames() {
     let mut app = demo_app();
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     app.apply(Action::Play { playing: true }).unwrap();
-    app.advance(32);
+    app.apply(crate::Action::Advance { steps: 32 }).unwrap();
     app.apply(Action::Stop).unwrap();
     app.open_deck(DeckKind::Take).unwrap();
 

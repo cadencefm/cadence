@@ -293,7 +293,8 @@ fn recording_follows_a_renamed_zone_across_reorder() {
     let (mut app, io, rack) = session();
     let zone = add_pad(&mut app, rack).unwrap();
     let take = record(&mut app, replacement(rack, zone));
-    app.rename_zone(rack, zone, "Accent").unwrap();
+    app.apply(crate::Request::RenameZone(rack, zone, "Accent".into()))
+        .unwrap();
     app.reorder_rack_zone(rack, -1).unwrap();
     let before = app.project().clone();
     let ticket = app.seal_recording(take, capture()).unwrap();
@@ -335,8 +336,11 @@ fn replacing_a_patch_retires_matching_zone_numbers_in_both_directions() {
     let old = bounce(&mut app, replacement(rack, zone));
     let mut patch = RackPatch::default_synth();
     patch.zones[0].set_name("New lead").unwrap();
-    app.apply_loaded_rack_preset(rack, RackPreset::new("Lead", None, patch))
-        .unwrap();
+    app.apply(crate::Request::InstallPreset(
+        rack,
+        RackPreset::new("Lead", None, patch),
+    ))
+    .unwrap();
     let new = bounce(&mut app, replacement(rack, zone));
     assert!(app
         .complete_bounce(&old, 0.01)

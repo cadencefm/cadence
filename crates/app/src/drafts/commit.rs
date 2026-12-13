@@ -152,7 +152,12 @@ impl App {
                     ..
                 } = submission.body
                 {
-                    return self.apply_wrap(site, op, side, submission.name);
+                    return self.apply(Action::Wrap {
+                        site,
+                        transform: op,
+                        side,
+                        name: submission.name,
+                    });
                 }
             }
             let (input, reader) = self.chain_site_reads(site)?;
@@ -199,7 +204,7 @@ impl App {
                 },
             });
             edits.push(self.chain_site_edit(site, main_id)?);
-            let out = self.commit(edits, label)?;
+            let out = self.apply(Write::Project(edits, label))?;
             if matches!(site, ChainSite::Placement(_) | ChainSite::Launch { .. }) {
                 self.choose_node(Some(main_id));
             }
@@ -218,13 +223,13 @@ impl App {
                     self.set_status("Material unchanged");
                     return Ok(Outcome::default());
                 }
-                return self.commit_material_edit(Edit::PutNode {
+                return self.apply(Write::Step(Edit::PutNode {
                     node: Node {
                         id,
                         name: submission.name,
                         body: submission.body,
                     },
-                });
+                }));
             }
             let mut ids = self
                 .document()
@@ -248,11 +253,14 @@ impl App {
                     body: submission.body,
                 },
             });
-            return self.commit_material(edits, format!("Updated node '{display}'"));
+            return self.apply(Write::Material(edits, format!("Updated node '{display}'")));
         }
 
         if submission.inline_sides.is_empty() {
-            return self.apply_create_node(submission.name, submission.body, None);
+            return self.apply(Action::CreateNode {
+                name: submission.name,
+                body: submission.body,
+            });
         }
 
         let project = self.project();
@@ -295,7 +303,10 @@ impl App {
         edits.push(Edit::PutNode {
             node: Node::named(new_id, resolved_name.clone(), submission.body),
         });
-        let out = self.commit(edits, format!("Created node '{resolved_name}'"))?;
+        let out = self.apply(Write::Project(
+            edits,
+            format!("Created node '{resolved_name}'"),
+        ))?;
         self.select_node(new_id)?;
         Ok(out)
     }
@@ -493,7 +504,10 @@ impl App {
         let label: String = match plan {
             WorkflowPlan::EditLaunchable { lane, entry } => {
                 self.restore_workflow_origin();
-                let out = self.add_launchable(*lane, *entry)?;
+                let out = self.apply(Action::AddLaunchable {
+                    lane: *lane,
+                    entry: *entry,
+                })?;
                 let node_name = self
                     .node(entry.node)
                     .map_or_else(|| format!("Node #{}", entry.node), Node::display_name);
@@ -514,12 +528,20 @@ impl App {
                 length,
             } => {
                 self.restore_workflow_origin();
-                let out = self.apply_freeze_node(*node, Some(name.clone()), *start, *length)?;
+                let out = self.apply(Action::FreezeNode {
+                    source: *node,
+                    name: Some(name.clone()),
+                    start: *start,
+                    length: *length,
+                })?;
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::Effect { rack, kind } => {
                 self.restore_workflow_origin();
-                let out = self.apply_add_effect(*rack, *kind)?;
+                let out = self.apply(Action::AddEffect {
+                    rack: *rack,
+                    kind: *kind,
+                })?;
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::Send {
@@ -528,12 +550,19 @@ impl App {
                 amount,
             } if *amount <= 0.0001 => {
                 self.restore_workflow_origin();
-                let out = self.apply_set_rack_send(*source, *ret_id, None)?;
+                let out = self.apply(Action::SetRackSend {
+                    rack: *source,
+                    target: *ret_id,
+                    amount: None,
+                })?;
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::ZoneImportFolder { rack, folder } => {
                 self.restore_workflow_origin();
-                let out = self.apply_zone_import_folder(Some(*rack), folder.clone())?;
+                let out = self.apply(Action::ZoneImportFolder {
+                    rack: Some(*rack),
+                    folder: folder.clone(),
+                })?;
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::SavePreset {
@@ -566,7 +595,7 @@ impl App {
                 target,
             } => {
                 self.restore_workflow_origin();
-                let out = self.start_audio_recording(crate::recording::StartRecordingOpts {
+                let out = self.apply(Action::StartAudioRecord {
                     mode: Some(*mode),
                     target: Some(target.clone()),
                     place_in_arrange: Some(*place_in_arrange),
@@ -665,7 +694,7 @@ impl App {
                         id
                     }
                 };
-                crate::apply::push_rack_send(
+                crate::controller::dispatch::push_rack_send(
                     self.project(),
                     *source,
                     ret_id,
@@ -722,7 +751,7 @@ impl App {
                     }
                 };
                 let mod_id = builder.existing_or_new(*id)?;
-                crate::apply::push_modulation(
+                crate::controller::dispatch::push_modulation(
                     self.project(),
                     Modulation {
                         id: mod_id,
@@ -744,7 +773,7 @@ impl App {
             "Plan did not materialize every reserved object"
         );
         let selected = builder.selected;
-        let committed = self.commit(builder.edits, label)?;
+        let committed = self.apply(Write::Project(builder.edits, label))?;
         let outcome = self.finish_workflow_action(committed)?;
         let stay_in_graph = self.graph_focused()
             && matches!(

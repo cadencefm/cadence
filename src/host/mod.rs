@@ -775,9 +775,11 @@ mod tests {
 
         app.apply(Action::SetTakeArmed { armed: true }).unwrap();
         app.apply(Action::Play { playing: true }).unwrap();
-        app.advance(8);
+        app.apply(cadence_app::Action::Advance { steps: 8 })
+            .unwrap();
         let take = request(&app, ExportScopeKind::ActiveTake);
-        app.advance(8);
+        app.apply(cadence_app::Action::Advance { steps: 8 })
+            .unwrap();
         let cadence_app::ExportSource::ActiveTake { take: captured, .. } =
             take.source(&app).unwrap()
         else {
@@ -786,7 +788,8 @@ mod tests {
         assert!(captured.end_step < app.current_take().unwrap().end_step);
         app.apply(Action::Stop).unwrap();
         app.apply(Action::Play { playing: true }).unwrap();
-        app.advance(8);
+        app.apply(cadence_app::Action::Advance { steps: 8 })
+            .unwrap();
         assert!(execute_export_request(&mut app, &take).is_err());
         assert!(!take.path().exists());
     }
@@ -889,7 +892,8 @@ mod tests {
         // Sampler instrument mid-take so current `app.sample_bank()` becomes empty!
         app.apply(Action::SetTakeArmed { armed: true }).unwrap();
         app.apply(Action::Play { playing: true }).unwrap();
-        app.advance(16);
+        app.apply(cadence_app::Action::Advance { steps: 16 })
+            .unwrap();
         app.apply(Action::Edit {
             edit: Edit::RemoveLane { id: 1 },
         })
@@ -902,7 +906,8 @@ mod tests {
             app.sample_bank().is_empty(),
             "current project should no longer hold the removed sampler"
         );
-        app.advance(16);
+        app.apply(cadence_app::Action::Advance { steps: 16 })
+            .unwrap();
         app.apply(Action::Play { playing: false }).unwrap();
         assert!(app.current_take().is_some());
 

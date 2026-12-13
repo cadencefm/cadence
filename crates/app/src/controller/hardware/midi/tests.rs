@@ -435,7 +435,7 @@ fn live_midi_skips_a_different_visit_and_an_overridden_lane() {
         at: Some(Boundary::Now),
     })
     .unwrap();
-    app.advance(1);
+    app.apply(crate::Action::Advance { steps: 1 }).unwrap();
     assert!(app.live().lane_state(21).is_some());
     assert!(!play_recorded_note(&mut app, 67).changed);
     assert_eq!(app.project(), &original);
@@ -1038,7 +1038,7 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
     // 1. Missing RackRef::Rack(id) in Mixer must not fall back to Master chain FX.
     app.apply(Action::AddEffect {
         rack: RackRef::Master,
-        kind: "delay".into(),
+        kind: cadence_core::mixer::EffectKindTag::Delay,
     })
     .unwrap();
     app.show_workspace(Workspace::Mixer);

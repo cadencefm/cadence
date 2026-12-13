@@ -1,6 +1,5 @@
 //! Semantic Mixer deck view: Sound Rack Out strips, trim/pan, M/S, live stereo meters, routing, sends, FX, ducks.
 use super::format_db;
-use crate::App;
 use cadence_core::dsp::{format_db_fixed, lin_to_db};
 use cadence_core::mixer::{EffectDevice, EffectKindTag, OutParam, RackRef, RackRole};
 use cadence_core::params::{format_pan, ParamRef};
@@ -275,16 +274,13 @@ pub struct MixerRackView {
     pub gr_tag: Option<&'static str>,
 }
 
-impl App {
-    pub(super) fn build_mixer_view(
-        &self,
-        tile: &crate::layout::Tile,
-        snapshot: &AudioSnapshot,
-    ) -> MixerDeckView {
-        let project = self.project();
-        let solo_audition = self.is_solo_auditioning();
-        let (selected_index, window) = self.lenses().mixer_window(tile, project);
-        let query_time = self.live_query_time(snapshot);
+impl crate::view::FrameProjection<'_> {
+    pub(super) fn build_mixer_view(&self, tile: &crate::layout::Tile) -> MixerDeckView {
+        let snapshot = self.snapshot;
+        let project = self.app.project();
+        let solo_audition = self.app.is_solo_auditioning();
+        let (selected_index, window) = self.app.lenses().mixer_window(tile, project);
+        let query_time = self.query_time;
         let mut live_cache = super::live_params::LiveParamCache::for_snapshot(snapshot);
 
         let racks: Vec<MixerRackView> = crate::workspace::mixer::strips(project)
@@ -300,11 +296,11 @@ impl App {
                     .collect();
                 let output_target = (!rack.is_master()).then_some(channel.out.output);
                 let route_name = output_target
-                    .map_or("DAC / WAV output", |target| self.rack_name(target))
+                    .map_or("DAC / WAV output", |target| self.app.rack_name(target))
                     .to_owned();
                 let send_targets = rack
                     .id()
-                    .map(|id| self.rack_send_targets(id))
+                    .map(|id| self.app.rack_send_targets(id))
                     .unwrap_or_default();
                 let mut sends = Vec::with_capacity(send_targets.len());
                 let mut send_targets_view = Vec::with_capacity(send_targets.len());
@@ -313,23 +309,25 @@ impl App {
                 for (target, explicit) in send_targets {
                     let addr = ParamRef::Send { rack, target };
                     let amount = self
+                        .app
                         .evaluate_live_param_cached(addr, query_time, &mut live_cache)
                         .or(explicit)
                         .unwrap_or_default();
                     let target = RackRef::Rack(target);
-                    sends.push((self.rack_name(target).to_owned(), amount));
+                    sends.push((self.app.rack_name(target).to_owned(), amount));
                     send_targets_view.push((target, amount));
                     send_addresses.push(addr);
-                    send_controlled.push(self.param_is_controlled(addr));
+                    send_controlled.push(self.app.param_is_controlled(addr));
                 }
 
                 let gain_addr = ParamRef::Out {
                     rack,
                     param: OutParam::Gain,
                 };
-                let level_modulators = self.rack_modulator_labels(gain_addr, query_time);
-                let (eff_gain_val, automated_gain_scale, gain_dynamic) =
-                    self.evaluate_effective_rack_gain_at(rack, gain, query_time, &mut live_cache);
+                let level_modulators = self.app.rack_modulator_labels(gain_addr, query_time);
+                let (eff_gain_val, automated_gain_scale, gain_dynamic) = self
+                    .app
+                    .evaluate_effective_rack_gain_at(rack, gain, query_time, &mut live_cache);
                 let effective_gain = gain_dynamic.then_some(eff_gain_val);
                 let effective_gain_db = effective_gain.map(format_db);
 
@@ -337,8 +335,9 @@ impl App {
                     rack,
                     param: OutParam::Pan,
                 };
-                let pan_modulators = self.rack_modulator_labels(pan_addr, query_time);
+                let pan_modulators = self.app.rack_modulator_labels(pan_addr, query_time);
                 let effective_pan = self
+                    .app
                     .evaluate_live_param_cached(pan_addr, query_time, &mut live_cache)
                     .map(|v| OutParam::Pan.denormalize(v));
                 let effective_pan_label = effective_pan.map(format_pan);
@@ -348,7 +347,7 @@ impl App {
                 let mut duck_sources = Vec::new();
                 for d in project.ducks.iter().filter(|d| d.target == rack) {
                     ducks.push(d.name.clone());
-                    let lane = self.lane(d.source_lane);
+                    let lane = self.app.lane(d.source_lane);
                     let src_name = lane.map_or("Missing", |l| l.name.as_str()).to_string();
                     duck_details.push((d.depth, d.recovery_ms, src_name));
                     if let Some(src_rack) = lane.map(|l| RackRef::Rack(l.rack)) {
@@ -385,8 +384,8 @@ impl App {
                     gain_db: format_db(gain),
                     pan,
                     pan_label: format_pan(pan),
-                    muted: self.flags().rack_muted(rack),
-                    solo: self.flags().rack_solo(rack),
+                    muted: self.app.flags().rack_muted(rack),
+                    solo: self.app.flags().rack_solo(rack),
                     route_name,
                     output_target,
                     sends,
@@ -421,7 +420,7 @@ impl App {
             zoom: window.zoom(),
             racks,
             selected_index,
-            hovered_rack: self.lenses().hovered_mixer_rack(tile.id),
+            hovered_rack: self.app.lenses().hovered_mixer_rack(tile.id),
             bank_follow_selection: window.bank_follow(),
             detail_follow_selection: window.detail_follow(),
             hovered_chip_scroll: window.hovered_chip_scroll(),

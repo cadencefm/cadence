@@ -239,7 +239,7 @@ impl DragOp {
                     .focus_macro(app.playback.project(), usize::from(index), None);
                 let target = ParamRef::Macro { index };
                 let key = app.input().drag().param_key(target);
-                app.set_macro_normalized_with_key(index, value, Some(key))
+                app.apply(Request::MacroPosition(index, value, Some(key)))
             }
             Self::ScrubRadialPetal { stamp, index, norm } => {
                 if !app.overlay_stamp().is_some_and(|current| {

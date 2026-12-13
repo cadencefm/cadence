@@ -52,34 +52,6 @@ pub enum TransportCommand {
     OpenBounceDialog,
 }
 
-impl App {
-    pub(crate) fn execute_transport(
-        &mut self,
-        command: TransportCommand,
-    ) -> anyhow::Result<crate::Outcome> {
-        match command {
-            TransportCommand::ToggleFollow => Ok(self.toggle_follow()),
-            TransportCommand::CueBar => self.begin_cue_bar_value_input(),
-            TransportCommand::LoopSection => self.loop_section_at_cursor(),
-            TransportCommand::ClearLoop => self.clear_loop_region(),
-            TransportCommand::CancelAllPending => self.cancel_pending(true),
-            TransportCommand::CycleLaunchBoundary => self.cycle_launch_boundary(1),
-            TransportCommand::OpenCyclePicker => self.open_cycle_boundary_picker(),
-            TransportCommand::ToggleEditTiming => self.toggle_edit_timing(),
-            TransportCommand::CycleEndRule => self.set_end_rule(self.end_rule().next()),
-            TransportCommand::Stop => self.apply_stop(),
-            TransportCommand::ToggleTakeArmed => self.toggle_take_armed(),
-            TransportCommand::RestartLoop => self.apply_restart_loop(),
-            TransportCommand::ToggleAudioRecord => self.toggle_audio_recording(),
-            TransportCommand::OpenRecordDialog => self.open_record_dialog(),
-            TransportCommand::CycleInputMonitor => self.cycle_input_monitor(),
-            TransportCommand::CueCursor { play } => self.cue_selection(play),
-            TransportCommand::ClearMeters => Ok(self.clear_meters(None)),
-            TransportCommand::OpenBounceDialog => self.open_bounce_dialog(),
-        }
-    }
-}
-
 // ============================================================================
 // Generic Scoped Binding Engine
 // ============================================================================

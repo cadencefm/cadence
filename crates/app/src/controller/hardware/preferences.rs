@@ -1,6 +1,6 @@
 //! Coordinate typed preference changes with the live session, workspace and host.
 mod store;
-use crate::{state, App, Edit, Outcome, SettingsDirKind};
+use crate::{state, Action, App, Edit, Outcome, SettingsDirKind, Write};
 use anyhow::Result;
 use cadence_core::follow::FollowMode;
 pub(crate) use store::{InputEdit, OutputEdit, Preferences};
@@ -206,15 +206,17 @@ impl App {
             Effect::Message(label) => self.set_status(label),
             Effect::Preset(index) => self.apply_layout_preset(index),
             Effect::Monitor(visible) => {
-                out = self.set_monitor_visible(visible)?;
+                out = self.apply(Action::SetMonitor { visible })?;
                 self.hardware.preferences.show_output(visible);
             }
             Effect::Follow(mode) => {
-                out = self.set_follow_enabled(mode == FollowMode::Active);
+                out = self.apply(Action::SetFollow {
+                    enabled: mode == FollowMode::Active,
+                })?;
                 self.set_status(format!("Default follow: {}", mode.label()));
             }
             Effect::RecordTakes(armed) => {
-                out = self.set_take_armed(armed)?;
+                out = self.apply(Action::SetTakeArmed { armed })?;
                 self.hardware.preferences.record_takes(armed);
                 self.set_status(format!(
                     "Auto-record takes: {} (live take {})",
@@ -260,7 +262,7 @@ impl App {
                 )
             }
         };
-        self.commit(vec![Edit::SetLiveTiming { timing }], label)
+        self.apply(Write::Project(vec![Edit::SetLiveTiming { timing }], label))
     }
 
     pub(crate) fn reset_config(&mut self) -> Result<()> {

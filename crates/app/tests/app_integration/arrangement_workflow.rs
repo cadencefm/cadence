@@ -3123,13 +3123,15 @@ fn keeping_a_muted_lane_over_a_section_emits_silence_overrides() {
     // Record a 2-bar take where bar 1 plays Lead and bar 2 mutes Lead.
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     app.apply(Action::Play { playing: true }).unwrap();
-    app.advance(16);
+    app.apply(cadence_app::Action::Advance { steps: 16 })
+        .unwrap();
     app.apply(Action::SetLaneMuted {
         lane: lead_lane,
         muted: true,
     })
     .unwrap();
-    app.advance(16);
+    app.apply(cadence_app::Action::Advance { steps: 16 })
+        .unwrap();
     app.apply(Action::Play { playing: false }).unwrap();
     app.apply(Action::SetLaneMuted {
         lane: lead_lane,
@@ -4812,12 +4814,14 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
 
     // Start playing and advance to bar 29, step 2 (step 449, mid-bar) before arming the take.
     app.apply(Action::Play { playing: true }).unwrap();
-    app.advance(449);
+    app.apply(cadence_app::Action::Advance { steps: 449 })
+        .unwrap();
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     assert_eq!(app.current_take().unwrap().header.start_step, 449);
 
     // Wrap past bar 32 -> bar 1 into bar 2 (step 530), launch Hook at bar 3 (step 544 -> song 32).
-    app.advance(81);
+    app.apply(cadence_app::Action::Advance { steps: 81 })
+        .unwrap();
     app.apply(Action::Launch {
         lane: lead_lane,
         entry: Launchable::new(hook_node),
@@ -4825,14 +4829,16 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
     })
     .unwrap();
     // Play through bars 3..=5 (to step 580 in bar 5), release at bar 6 (step 592 -> song 80).
-    app.advance(50);
+    app.apply(cadence_app::Action::Advance { steps: 50 })
+        .unwrap();
     app.apply(Action::Release {
         lane: lead_lane,
         at: None,
     })
     .unwrap();
     // Finish through step 609 (160 take steps = 10 take bars), disarm & stop.
-    app.advance(29);
+    app.apply(cadence_app::Action::Advance { steps: 29 })
+        .unwrap();
     app.apply(Action::SetTakeArmed { armed: false }).unwrap();
     app.apply(Action::Stop).unwrap();
 
@@ -4954,7 +4960,8 @@ fn rack_mute_and_solo_take_effect_immediately_without_landing_pending_changes() 
     // Arm take recording, start playback, and move mid-bar to step 4.
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     app.apply(Action::Play { playing: true }).unwrap();
-    app.advance(4);
+    app.apply(cadence_app::Action::Advance { steps: 4 })
+        .unwrap();
 
     // Queue a bar-boundary lane launch, section jump, and lane mute (all waiting for step 16).
     app.apply(Action::Launch {
@@ -5040,7 +5047,8 @@ fn rack_mute_and_solo_take_effect_immediately_without_landing_pending_changes() 
 
     // Crossing step 16 lands the queued launch, section jump, and lane mute while keeping
     // the immediate rack mute/solo intact.
-    app.advance(13);
+    app.apply(cadence_app::Action::Advance { steps: 13 })
+        .unwrap();
     assert!(app.live_state().pending.is_empty());
     assert!(app.overriding());
     assert!(

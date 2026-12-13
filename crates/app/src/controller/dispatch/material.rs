@@ -141,7 +141,7 @@ fn flatten_literal_variation(project: &Project, id: Id) -> Option<(u32, Vec<Note
 }
 
 impl App {
-    pub(crate) fn apply_inspect_arrangement_event(
+    pub(super) fn apply_inspect_arrangement_event(
         &self,
         event: Option<EventKey>,
     ) -> Result<Outcome> {
@@ -156,19 +156,7 @@ impl App {
         })
     }
 
-    /// Route a new definition directly into the invoking lens. Creation
-    /// detaches inspection from the previous placement, including in a pin.
-    fn focus_new_material(&mut self, id: Id, tile: Option<crate::layout::TileId>) -> Result<()> {
-        if let Some(tile) = tile {
-            self.editor.workspace.detach_material(Some(tile), id)?;
-            self.select_material_stage_in_tile(tile, id, None, true)
-        } else {
-            self.select_node(id)?;
-            self.editor.workspace.detach_material(None, id)
-        }
-    }
-
-    pub(crate) fn apply_create_node(
+    pub(super) fn apply_create_node(
         &mut self,
         name: Option<String>,
         body: NodeBody,
@@ -193,7 +181,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_rename_node(
+    pub(super) fn apply_rename_node(
         &mut self,
         node_id: Id,
         name: Option<String>,
@@ -233,7 +221,7 @@ impl App {
         ))
     }
 
-    pub(crate) fn apply_resize_node(&mut self, node: Id, length: usize) -> Result<Outcome> {
+    pub(super) fn apply_resize_node(&mut self, node: Id, length: usize) -> Result<Outcome> {
         let name = self.node(node).context("Node missing")?.display_name();
         self.commit(
             vec![Edit::ResizeNode { node, length }],
@@ -241,7 +229,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_set_node_bypass(&mut self, node: Id, bypassed: bool) -> Result<Outcome> {
+    pub(super) fn apply_set_node_bypass(&mut self, node: Id, bypassed: bool) -> Result<Outcome> {
         let name = self.node(node).context("Node missing")?.display_name();
         let state = if bypassed { "bypassed" } else { "active" };
         self.commit_material(
@@ -250,7 +238,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_set_note(
+    pub(super) fn apply_set_note(
         &mut self,
         node: Id,
         step: u32,
@@ -265,7 +253,7 @@ impl App {
         self.commit(vec![Edit::SetNote { node, step, events }], label)
     }
 
-    pub(crate) fn apply_set_rhythm(
+    pub(super) fn apply_set_rhythm(
         &mut self,
         node: Id,
         step: usize,
@@ -279,7 +267,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_set_value(
+    pub(super) fn apply_set_value(
         &mut self,
         node: Id,
         step: u32,
@@ -293,7 +281,7 @@ impl App {
         self.commit(vec![Edit::SetValue { node, step, value }], label)
     }
 
-    pub(crate) fn apply_vary_node(&mut self, base: Id, name: Option<String>) -> Result<Outcome> {
+    pub(super) fn apply_vary_node(&mut self, base: Id, name: Option<String>) -> Result<Outcome> {
         let project = self.project();
         let base_node = project.node(base).context("Base node missing")?;
         let base_name = base_node.display_name();
@@ -316,7 +304,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_detach_node(
+    pub(super) fn apply_detach_node(
         &mut self,
         node_id: Id,
         name: Option<String>,
@@ -367,7 +355,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_set_variation_step(
+    pub(super) fn apply_set_variation_step(
         &mut self,
         node: Id,
         step: u32,
@@ -381,7 +369,7 @@ impl App {
         self.commit(vec![Edit::SetVariationStep { node, step, events }], label)
     }
 
-    pub(crate) fn apply_create_lane(&mut self, name: String, rack: Id) -> Result<Outcome> {
+    pub(super) fn apply_create_lane(&mut self, name: String, rack: Id) -> Result<Outcome> {
         let clean = crate::drafts::form::validate_printable_name("Lane", &name, MAX_NAME_LEN)?;
         ensure!(
             self.voice_rack(rack).is_some(),
@@ -407,7 +395,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_update_lane(
+    pub(super) fn apply_update_lane(
         &mut self,
         lane_id: Id,
         rack: Option<Id>,
@@ -429,7 +417,7 @@ impl App {
         self.commit(vec![Edit::PutLane { lane }], label)
     }
 
-    pub(crate) fn apply_place_node(&mut self, spec: PlaceNodeSpec) -> Result<Outcome> {
+    pub(super) fn apply_place_node(&mut self, spec: PlaceNodeSpec) -> Result<Outcome> {
         let PlaceNodeSpec {
             lane,
             node,
@@ -474,7 +462,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_set_exception(
+    pub(super) fn apply_set_exception(
         &mut self,
         placement: Id,
         step: u32,
@@ -495,7 +483,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_placed_lane(&mut self, spec: PlacedLaneSpec) -> Result<Outcome> {
+    pub(super) fn apply_placed_lane(&mut self, spec: PlacedLaneSpec) -> Result<Outcome> {
         let PlacedLaneSpec {
             name,
             sound,
@@ -722,14 +710,7 @@ impl App {
         }
     }
 
-    /// Keep the Composition Graph's cursor on `target` after a chain change alters columns.
-    pub(crate) fn focus_composition_target(&mut self, target: crate::view::CompositionTarget) {
-        self.editor
-            .workspace
-            .reveal_composition_target(self.playback.project(), target);
-    }
-
-    pub(crate) fn apply_wrap(
+    pub(super) fn apply_wrap(
         &mut self,
         site: ChainSite,
         transform: TransformOp,
@@ -776,7 +757,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_unwrap(&mut self, site: ChainSite, stage: Id) -> Result<Outcome> {
+    pub(super) fn apply_unwrap(&mut self, site: ChainSite, stage: Id) -> Result<Outcome> {
         let prev_comp_target = (self.graph_focused()
             && self.lenses().graph().mode() == GraphMode::Composition)
             .then(|| self.selected_composition_target())
@@ -840,7 +821,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_reorder_chain(
+    pub(super) fn apply_reorder_chain(
         &mut self,
         site: ChainSite,
         stage: Id,
@@ -959,7 +940,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_extract_rhythm(
+    pub(super) fn apply_extract_rhythm(
         &mut self,
         source: Id,
         name: Option<String>,
@@ -977,7 +958,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_extract_contour(
+    pub(super) fn apply_extract_contour(
         &mut self,
         source: Id,
         name: Option<String>,
@@ -995,7 +976,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_fork_node(
+    pub(super) fn apply_fork_node(
         &mut self,
         source: Id,
         name: Option<String>,
@@ -1029,7 +1010,7 @@ impl App {
         self.begin_workflow(WorkflowKind::FreezeNode(id))
     }
 
-    pub(crate) fn apply_freeze_node(
+    pub(super) fn apply_freeze_node(
         &mut self,
         source: Id,
         name: Option<String>,
@@ -1064,7 +1045,7 @@ impl App {
         }
     }
 
-    pub(crate) fn apply_create_section(
+    pub(super) fn apply_create_section(
         &mut self,
         name: String,
         start_step: u32,
@@ -1091,7 +1072,7 @@ impl App {
         self.commit(edits, label)
     }
 
-    pub(crate) fn apply_place_section(
+    pub(super) fn apply_place_section(
         &mut self,
         section_id: Id,
         start_step: u32,
@@ -1121,7 +1102,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_unplace_section(&mut self, instance_id: Id) -> Result<Outcome> {
+    pub(super) fn apply_unplace_section(&mut self, instance_id: Id) -> Result<Outcome> {
         let project = self.project();
         let instance = project
             .instances
@@ -1157,7 +1138,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_move_section_instance(
+    pub(super) fn apply_move_section_instance(
         &mut self,
         instance_id: Id,
         start_step: u32,
@@ -1216,7 +1197,7 @@ impl App {
         }
     }
 
-    pub(crate) fn apply_rename_section(&mut self, section_id: Id, name: String) -> Result<Outcome> {
+    pub(super) fn apply_rename_section(&mut self, section_id: Id, name: String) -> Result<Outcome> {
         let trimmed = crate::drafts::form::validate_printable_name("Section", &name, MAX_NAME_LEN)?;
         ensure!(
             !self
@@ -1236,7 +1217,7 @@ impl App {
         self.commit_section_update(section, format!("Renamed section {old} → {trimmed}"))
     }
 
-    pub(crate) fn apply_resize_section(
+    pub(super) fn apply_resize_section(
         &mut self,
         section_id: Id,
         length_steps: u32,
@@ -1244,7 +1225,7 @@ impl App {
         self.apply_resize_section_with_coalesce(section_id, length_steps, None)
     }
 
-    pub(crate) fn apply_resize_section_with_coalesce(
+    pub(super) fn apply_resize_section_with_coalesce(
         &mut self,
         section_id: Id,
         length_steps: u32,
@@ -1278,7 +1259,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_set_section_key(
+    pub(super) fn apply_set_section_key(
         &mut self,
         section_id: Id,
         key: Option<cadence_core::material::Key>,
@@ -1286,7 +1267,7 @@ impl App {
         self.apply_set_section_key_with_coalesce(section_id, key, None)
     }
 
-    pub(crate) fn apply_set_section_key_with_coalesce(
+    pub(super) fn apply_set_section_key_with_coalesce(
         &mut self,
         section_id: Id,
         key: Option<cadence_core::material::Key>,
@@ -1314,7 +1295,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_set_section_harmony(
+    pub(super) fn apply_set_section_harmony(
         &mut self,
         section_id: Id,
         harmony: Option<Id>,
@@ -1335,7 +1316,7 @@ impl App {
         self.commit_section_update(section, label)
     }
 
-    pub(crate) fn apply_set_section_tempo(
+    pub(super) fn apply_set_section_tempo(
         &mut self,
         section_id: Id,
         bpm: Option<f64>,
@@ -1357,7 +1338,7 @@ impl App {
         self.commit_section_update(section, label)
     }
 
-    pub(crate) fn apply_set_section_time_signature(
+    pub(super) fn apply_set_section_time_signature(
         &mut self,
         section_id: Id,
         time_signature: Option<cadence_core::music::TimeSignature>,
@@ -1365,7 +1346,7 @@ impl App {
         self.apply_set_section_time_signature_coalesced(section_id, time_signature, false)
     }
 
-    pub(crate) fn apply_set_section_time_signature_coalesced(
+    pub(super) fn apply_set_section_time_signature_coalesced(
         &mut self,
         section_id: Id,
         time_signature: Option<cadence_core::music::TimeSignature>,
@@ -1406,7 +1387,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_set_section_feel(
+    pub(super) fn apply_set_section_feel(
         &mut self,
         section_id: Id,
         amount: Option<f32>,
@@ -1429,7 +1410,7 @@ impl App {
         self.commit_section_update(section, label)
     }
 
-    pub(crate) fn apply_set_instance_conductor(
+    pub(super) fn apply_set_instance_conductor(
         &mut self,
         instance_id: Id,
         conductor: ConductorSlots,
@@ -1453,7 +1434,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_set_section_node_override(
+    pub(super) fn apply_set_section_node_override(
         &mut self,
         section_id: Id,
         target: Id,
@@ -1489,7 +1470,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_set_instance_node_override(
+    pub(super) fn apply_set_instance_node_override(
         &mut self,
         instance_id: Id,
         target: Id,
@@ -1529,7 +1510,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_loop_section(&mut self, section_id: Id) -> Result<Outcome> {
+    pub(super) fn apply_loop_section(&mut self, section_id: Id) -> Result<Outcome> {
         let name = self
             .project()
             .section(section_id)
@@ -1542,40 +1523,7 @@ impl App {
         self.activate_loop(placed.region())
     }
 
-    pub(crate) fn apply_open_local_scope(&mut self, placement: Option<Id>) -> Result<Outcome> {
-        let held = self
-            .pattern_canvas_focused()
-            .then(|| self.lenses().material_state().occurrence)
-            .flatten();
-        let id = placement
-            .or_else(|| held.map(|at| at.placement))
-            .or(self.selected_placement())
-            .context("Select a placement")?;
-        ensure!(self.placement(id).is_some(), "Placement missing");
-        if held.is_some_and(|at| at.placement == id) {
-            self.material_context().check()?;
-            let origin = self.navigation();
-            self.select_material_scope(
-                self.layout().focus(),
-                MaterialEditScope::PlacementLocal(id),
-            )?;
-            self.editor.workspace.push_navigation(origin);
-        } else {
-            self.push_back();
-            self.set_placement_context(id)?;
-            self.show_workspace(Workspace::Pattern);
-            self.editor
-                .workspace
-                .begin_material(EditScope::Placement(id));
-        }
-        if let Some(node_id) = self.selected_node() {
-            self.sync_kit_octave_for_node(node_id, EditScope::Placement(id), true);
-        }
-        self.set_status("Placement-relative exceptions · shared sources remain linked");
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn apply_silence_lane(
+    pub(super) fn apply_silence_lane(
         &mut self,
         lane: Id,
         start_step: u32,
@@ -1731,7 +1679,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_update_placement(&mut self, spec: UpdatePlacementSpec) -> Result<Outcome> {
+    pub(super) fn apply_update_placement(&mut self, spec: UpdatePlacementSpec) -> Result<Outcome> {
         let UpdatePlacementSpec {
             placement: placement_id,
             node,
@@ -1850,7 +1798,7 @@ impl App {
         self.commit(vec![edit], label)
     }
 
-    pub(crate) fn apply_add_modulation(
+    pub(super) fn apply_add_modulation(
         &mut self,
         name: String,
         target: ParamRef,
@@ -1871,7 +1819,7 @@ impl App {
         self.commit(edits, "Created retained control relationship".into())
     }
 
-    pub(crate) fn apply_add_duck(
+    pub(super) fn apply_add_duck(
         &mut self,
         name: String,
         source_lane: Id,
@@ -1895,7 +1843,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_rename_lane(&mut self, lane: Id, name: String) -> Result<Outcome> {
+    pub(super) fn apply_rename_lane(&mut self, lane: Id, name: String) -> Result<Outcome> {
         let clean = crate::drafts::form::validate_printable_name("Lane", &name, MAX_NAME_LEN)?;
         let project = self.project();
         let mut target = project.lane(lane).context("Lane missing")?.clone();
@@ -1952,15 +1900,14 @@ impl App {
         self.commit(edits, format!("Renamed lane to '{clean}'"))
     }
 
-    pub(crate) fn apply_reorder_lane(&mut self, lane: Id, target_index: usize) -> Result<Outcome> {
+    pub(super) fn apply_reorder_lane(&mut self, lane: Id, target_index: usize) -> Result<Outcome> {
         let lane_name = self.lane(lane).context("Lane missing")?.name.clone();
         let out = self.commit(
             vec![Edit::ReorderLane { lane, target_index }],
             format!("Moved lane '{lane_name}' to row {}", target_index + 1),
         )?;
         self.editor
-            .workspace
-            .bank_lane_reordered(self.playback.project(), lane);
+            .follow_lane_edit(self.playback.project(), lane, target_index);
         Ok(out)
     }
 
@@ -2029,7 +1976,7 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn delete_node_safe(&mut self, id: Id) -> Result<Outcome> {
+    pub(super) fn delete_node_safe(&mut self, id: Id) -> Result<Outcome> {
         let project = self.project();
         let node_name = project.node(id).context("Node missing")?.display_name();
         let impact = collect_node_delete_impact(project, id);
@@ -2169,7 +2116,7 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn delete_lane_safe(&mut self, id: Id) -> Result<Outcome> {
+    pub(super) fn delete_lane_safe(&mut self, id: Id) -> Result<Outcome> {
         let project = self.project();
         let lane_name = project.lane(id).context("Lane missing")?.name.clone();
         let old_idx = project.lanes.iter().position(|l| l.id == id).unwrap_or(0);
@@ -2182,14 +2129,13 @@ impl App {
         edits.push(Edit::RemoveLane { id });
         let out = self.commit(edits, format!("Deleted lane '{lane_name}'"))?;
         self.editor
-            .workspace
-            .bank_lane_at(self.playback.project(), old_idx);
+            .follow_lane_edit(self.playback.project(), id, old_idx);
         self.normalize_focus();
         self.select_at_cursor();
         Ok(out)
     }
 
-    pub(crate) fn apply_delete_placement(&mut self, id: Id) -> Result<Outcome> {
+    pub(super) fn apply_delete_placement(&mut self, id: Id) -> Result<Outcome> {
         let label = match self.block(id) {
             Some(block) => format!("Removed {}", self.block_label(&block)),
             None => "Removed placement".into(),
@@ -2200,7 +2146,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_delete_modulation(&mut self, id: Id) -> Result<Outcome> {
+    pub(super) fn apply_delete_modulation(&mut self, id: Id) -> Result<Outcome> {
         let name = self
             .project()
             .modulations
@@ -2215,7 +2161,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_delete_duck(&mut self, id: Id) -> Result<Outcome> {
+    pub(super) fn apply_delete_duck(&mut self, id: Id) -> Result<Outcome> {
         let name = self
             .project()
             .ducks
@@ -2230,7 +2176,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_update_duck(
+    pub(super) fn apply_update_duck(
         &mut self,
         duck_id: Id,
         name: Option<String>,
@@ -2275,7 +2221,31 @@ impl App {
         self.commit(vec![Edit::PutDuck { duck }], label)
     }
 
-    pub(crate) fn apply_set_tempo(&mut self, bpm: f64) -> Result<Outcome> {
+    /// Set or clear the harmony every lane follows.
+    pub(super) fn set_song_harmony(&mut self, node: Option<Id>) -> Result<Outcome> {
+        let label = match node.and_then(|id| self.node(id)) {
+            Some(curve) => format!("Every lane follows {}", curve.display_name()),
+            None => "No song harmony".into(),
+        };
+        self.commit(vec![Edit::SetHarmony { node }], label)
+    }
+
+    /// Set or clear the feel every lane plays with. Zero is straight.
+    pub(super) fn set_song_feel(&mut self, amount: Option<f32>, coalesce: bool) -> Result<Outcome> {
+        let amount = amount.filter(|swing| *swing > 0.0);
+        let label = match amount {
+            Some(swing) => format!("Every lane swings {:.0}%", swing * 100.0),
+            None => "Song feel is straight".into(),
+        };
+        self.commit_coalesced(
+            vec![Edit::SetFeel { amount }],
+            label,
+            document::CoalesceKey::SongFeel,
+            coalesce,
+        )
+    }
+
+    pub(super) fn apply_set_tempo(&mut self, bpm: f64) -> Result<Outcome> {
         self.commit(vec![Edit::SetTempo { bpm }], format!("Tempo {bpm:.1} BPM"))
     }
 
@@ -2301,7 +2271,7 @@ impl App {
         edits
     }
 
-    pub(crate) fn apply_set_time_signature(
+    pub(super) fn apply_set_time_signature(
         &mut self,
         time_signature: cadence_core::music::TimeSignature,
     ) -> Result<Outcome> {
@@ -2310,7 +2280,7 @@ impl App {
         self.commit(edits, format!("Time signature {time_signature}"))
     }
 
-    pub(crate) fn apply_set_bars(&mut self, bars: u32) -> Result<Outcome> {
+    pub(super) fn apply_set_bars(&mut self, bars: u32) -> Result<Outcome> {
         self.commit(
             vec![Edit::SetBars {
                 bars: bars as usize,
@@ -2319,7 +2289,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_set_key(&mut self, root_midi: u8, scale: Vec<i8>) -> Result<Outcome> {
+    pub(super) fn apply_set_key(&mut self, root_midi: u8, scale: Vec<i8>) -> Result<Outcome> {
         let label = format!(
             "Key {} {}",
             cadence_core::music::note_name(root_midi),
@@ -2328,12 +2298,12 @@ impl App {
         self.commit(vec![Edit::SetKey { root_midi, scale }], label)
     }
 
-    pub(crate) fn apply_set_title(&mut self, title: String) -> Result<Outcome> {
+    pub(super) fn apply_set_title(&mut self, title: String) -> Result<Outcome> {
         let label = format!("Song title {title}");
         self.commit(vec![Edit::RenameProject { title }], label)
     }
 
-    pub(crate) fn apply_set_timing(
+    pub(super) fn apply_set_timing(
         &mut self,
         launch: Option<cadence_core::material::Boundary>,
         edits: Option<cadence_core::material::EditTiming>,

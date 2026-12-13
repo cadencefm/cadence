@@ -1,8 +1,6 @@
 //! Semantic view model for the Assignable Project Macros Deck.
-use crate::App;
 use cadence_core::macros::{MacroControl, MAX_PROJECT_MACROS};
 use cadence_core::params::ParamTargetKind;
-use cadence_core::runtime::AudioSnapshot;
 
 /// Keep the selected slot or binding centered until a manual pan takes over.
 pub fn macro_window_start(
@@ -71,14 +69,10 @@ pub struct MacrosDeckView {
     pub recording: bool,
 }
 
-impl App {
-    pub(super) fn build_macros_view(
-        &self,
-        snapshot: &AudioSnapshot,
-        macros: &crate::MacroUiState,
-    ) -> MacrosDeckView {
-        let project = self.project();
-        let query_time = self.live_query_time(snapshot);
+impl crate::view::FrameProjection<'_> {
+    pub(super) fn build_macros_view(&self, macros: &crate::MacroUiState) -> MacrosDeckView {
+        let project = self.app.project();
+        let query_time = self.query_time;
         let selected_index = usize::from(macros.slot());
         let selected_binding = macros.binding();
         let mut active_count = 0usize;
@@ -87,13 +81,15 @@ impl App {
 
         for slot_i in 0..MAX_PROJECT_MACROS {
             let index = slot_i as u8;
-            let live_mod = self.live_macro_modulation_at(index, query_time);
+            let live_mod = self.app.live_macro_modulation_at(index, query_time);
             let effective_value = live_mod.as_ref().map(|driven| driven.value);
             let live_value = live_mod.as_ref().is_some_and(|driven| driven.live);
             let driver_label = live_mod.map(|driven| driven.driver_label);
-            let midi_badge = self.midi_badge_for_macro(slot_i);
-            let learning = self.is_macro_learning(slot_i);
-            let active_edit = self.value_input_matches_control(&crate::ControlTarget::Macro(index));
+            let midi_badge = self.app.midi_badge_for_macro(slot_i);
+            let learning = self.app.is_macro_learning(slot_i);
+            let active_edit = self
+                .app
+                .value_input_matches_control(&crate::ControlTarget::Macro(index));
             let selected = slot_i == selected_index;
 
             if let Some(mac) = project.macro_control(index) {
@@ -105,7 +101,7 @@ impl App {
                     .iter()
                     .enumerate()
                     .map(|(b_idx, b)| {
-                        let (target_kind, target_name) = self.format_macro_target(b.target);
+                        let (target_kind, target_name) = self.app.format_macro_target(b.target);
                         let current_norm = b.evaluate(eval_pos);
                         MacroBindingView {
                             index: b_idx,
@@ -116,9 +112,10 @@ impl App {
                             inverted: b.is_inverted(),
                             current_norm,
                             current_display: self
+                                .app
                                 .format_param_normalized_value(b.target, current_norm),
-                            min_display: self.format_param_normalized_value(b.target, b.min),
-                            max_display: self.format_param_normalized_value(b.target, b.max),
+                            min_display: self.app.format_param_normalized_value(b.target, b.min),
+                            max_display: self.app.format_param_normalized_value(b.target, b.max),
                             selected: selected && selected_binding == Some(b_idx),
                         }
                     })
@@ -164,19 +161,20 @@ impl App {
             selected_binding,
             active_count,
             total_bindings,
-            recording: self.midi().recording(),
+            recording: self.app.midi().recording(),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::Action;
+    use crate::App;
     use cadence_core::material::Project;
     use cadence_core::mixer::{OutParam, RackRef};
     use cadence_core::params::ParamRef;
     use cadence_core::rack::{ModuleKind, ModuleParam};
+    use cadence_core::runtime::AudioSnapshot;
 
     #[test]
     fn macro_binding_min_and_max_display_use_native_parameter_units() {
@@ -230,7 +228,9 @@ mod tests {
             max: 1.0,
         })
         .unwrap();
-        let view = app.build_macros_view(&AudioSnapshot::default(), app.macro_ui());
+        let view = app
+            .projection(&AudioSnapshot::default())
+            .build_macros_view(app.macro_ui());
         let bindings = &view.slots[0].bindings;
         assert_eq!(bindings.len(), 3);
         // Cutoff min/max format in Hz/kHz, not raw %.

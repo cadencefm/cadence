@@ -641,7 +641,7 @@ impl App {
                 format!(
                     "Add on {} · {}",
                     self.rack_name(rack),
-                    crate::apply::effect_description(kind)
+                    crate::controller::dispatch::effect_description(kind)
                 ),
                 format!("fx effect insert chain {}", kind.slug()),
                 PaletteAction::QuickAddEffect { rack, kind },
@@ -1239,7 +1239,7 @@ impl App {
 
     fn execute_palette_action(&mut self, action: PaletteAction) -> Result<Outcome> {
         match action {
-            PaletteAction::Command(op) => op.execute(self),
+            PaletteAction::Command(op) => self.apply(Request::Studio(op)),
             PaletteAction::SongProperties { row, edit } => {
                 self.open_song_properties(row, edit);
                 Ok(Outcome::default())
@@ -1256,11 +1256,13 @@ impl App {
                 let target = self
                     .focused_live_value_target()
                     .context("No active live value to keep")?;
-                self.keep_live_value(target, flatten)
+                self.apply(Action::KeepLiveValue { target, flatten })
             }
-            PaletteAction::KeepAllLiveValues { flatten } => self.keep_all_live_values(flatten),
-            PaletteAction::ReleaseLiveValues => self.release_live_values(),
-            PaletteAction::PlayPause => self.apply_play(!self.live().playing),
+            PaletteAction::KeepAllLiveValues { flatten } => {
+                self.apply(Action::KeepAllLiveValues { flatten })
+            }
+            PaletteAction::ReleaseLiveValues => self.apply(Action::ReleaseLiveValues),
+            PaletteAction::PlayPause => self.apply(Request::TogglePlay),
             PaletteAction::SetSectionConductor(section, slot) => match section {
                 Some(section) => {
                     self.begin_param_value_input(ParamRef::Section { section, slot }, String::new())
@@ -1278,7 +1280,9 @@ impl App {
             PaletteAction::SetPlacementContext(placement) => {
                 self.open_placement_context_picker(placement)
             }
-            PaletteAction::QuickAddEffect { rack, kind } => self.apply_add_effect(rack, kind),
+            PaletteAction::QuickAddEffect { rack, kind } => {
+                self.apply(Action::AddEffect { rack, kind })
+            }
             PaletteAction::OpenSettingsRow(row) => {
                 self.open_settings_row(row);
                 Ok(Outcome::default())
@@ -1291,12 +1295,8 @@ impl App {
                 self.set_arrange_lane_meters_visible(!self.config().show_arrange_lane_meters);
                 Ok(Outcome::default())
             }
-            PaletteAction::JumpSection(id) => {
-                if self.project().sections.iter().any(|s| s.id == id) {
-                    let key_hint = self.section_key_char(id);
-                    return self.trigger_section_jump_by_id(id, key_hint);
-                }
-                Ok(Outcome::default())
+            PaletteAction::JumpSection(section) => {
+                self.apply(Action::JumpSection { section, at: None })
             }
             PaletteAction::LoopSection(id) => {
                 if let Some(placed) = self.next_instance_of(id) {
@@ -1305,13 +1305,17 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
-            PaletteAction::PlaceSection(id) => self.apply_place_section(
-                id,
-                self.project()
+            PaletteAction::PlaceSection(id) => self.apply(Action::PlaceSection {
+                section: id,
+                start_step: self
+                    .project()
                     .bar_map()
-                    .snap_bar_down(u64::from(self.arrange_ui().step)) as u32,
-            ),
-            PaletteAction::UnplaceSection(instance) => self.apply_unplace_section(instance),
+                    .snap_bar_down(u64::from(self.arrange_ui().step))
+                    as u32,
+            }),
+            PaletteAction::UnplaceSection(instance) => {
+                self.apply(Action::UnplaceSection { instance })
+            }
             PaletteAction::CaptureSection(id) => {
                 let under_cursor = self
                     .section_at_cursor()
@@ -1321,26 +1325,34 @@ impl App {
                         .bar_map()
                         .snap_bar_down(u64::from(self.arrange_ui().step)) as u32
                 });
-                self.capture_section(id, at_step)
+                self.apply(Action::CaptureSection {
+                    section: id,
+                    at_step,
+                })
             }
-            PaletteAction::DetachSection(id) => {
-                self.detach_section(id, Some(self.arrange_ui().step))
+            PaletteAction::DetachSection(id) => self.apply(Action::DetachSection {
+                section: id,
+                at_step: Some(self.arrange_ui().step),
+            }),
+            PaletteAction::OwnSectionBlock => {
+                self.apply(Action::OwnSectionBlock { placement: None })
             }
-            PaletteAction::OwnSectionBlock => self.own_section_block(None),
-            PaletteAction::RevertSectionBlock(placement) => self.revert_section_block(placement),
+            PaletteAction::RevertSectionBlock(placement) => {
+                self.apply(Action::RevertSectionBlock { placement })
+            }
             PaletteAction::SilenceLaneAtCursor => self.silence_lane_at_cursor(),
             PaletteAction::ToggleFoldSharedLanes => self.toggle_fold_shared_lanes(),
             PaletteAction::ExtractRhythm => {
                 let source = self
                     .active_node_for_extract()
                     .context("Select a Notes node to extract rhythm from")?;
-                self.apply_extract_rhythm(source, None)
+                self.apply(Action::ExtractRhythm { source, name: None })
             }
             PaletteAction::ExtractContour => {
                 let source = self
                     .active_node_for_extract()
                     .context("Select a Notes node to extract contour from")?;
-                self.apply_extract_contour(source, None)
+                self.apply(Action::ExtractContour { source, name: None })
             }
             PaletteAction::OpenSection(id) => {
                 self.open_section_detail(id, true);

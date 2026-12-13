@@ -76,10 +76,10 @@ impl App {
         };
         match verb {
             JamVerb::Leave => Ok(self.leave_jam()),
-            JamVerb::Play => self.toggle_play_or_stop_preview(),
-            JamVerb::CancelQueued => self.cancel_pending(false),
-            JamVerb::ToggleLoop => self.toggle_song_loop(),
-            JamVerb::Fire => self.fire_from_jam(),
+            JamVerb::Play => self.apply(Request::PlayOrStopPreview),
+            JamVerb::CancelQueued => self.apply(Action::CancelPending { all: false }),
+            JamVerb::ToggleLoop => self.apply(Action::ToggleLoop),
+            JamVerb::Fire => self.apply(Request::FireFromJam),
             JamVerb::PreviousBank | JamVerb::NextBank => {
                 let delta = if verb == JamVerb::PreviousBank { -1 } else { 1 };
                 let bank = self.editor.input.step_bank(self.jam_bank_count(), delta);
@@ -108,7 +108,7 @@ impl App {
             .iter()
             .position(|k| *k == key)
             .context("Not a number key")?;
-        self.trigger_bank_section_key(index)
+        self.apply(Request::BankSection(index))
     }
 
     /// Name a lane: it becomes the focused lane and the next key chooses a
@@ -149,14 +149,17 @@ impl App {
                 Some(Ok(Outcome::default()))
             }
             KeyCode::Char(c) if Some(c.to_ascii_lowercase()) == self.lane_key(lane) => {
-                Some(self.toggle_lane(lane, None))
+                Some(self.apply(Action::ToggleLane { lane, at: None }))
             }
             KeyCode::Char(c) => {
                 let index = PART_KEYS.iter().position(|&tag| tag == c)?;
-                Some(
-                    self.lane_launch_at(lane, index)
-                        .and_then(|entry| self.launch(lane, entry, None)),
-                )
+                Some(self.lane_launch_at(lane, index).and_then(|entry| {
+                    self.apply(Action::Launch {
+                        lane,
+                        entry,
+                        at: None,
+                    })
+                }))
             }
             _ => None,
         }

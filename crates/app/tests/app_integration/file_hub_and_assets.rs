@@ -117,7 +117,7 @@ fn first_groove_export_creates_the_project_presets_directory() {
     let mut app = hermetic_app(Project::empty(), dir.path().join("studio.json"));
     app.apply(Action::AddEffect {
         rack: RackRef::Master,
-        kind: "filter".into(),
+        kind: cadence_core::mixer::EffectKindTag::Filter,
     })
     .unwrap();
     let device = app.project().master.chain.last().unwrap();
@@ -403,7 +403,8 @@ fn native_export_tracks_the_selected_loop_and_take() {
     assert!(file_hub_view(&app).rows[1].value.contains("Active Take"));
     let before_recording = app.press_key("F").unwrap().file_dialog.unwrap();
     app.apply(Action::Play { playing: true }).unwrap();
-    app.advance(8);
+    app.apply(cadence_app::Action::Advance { steps: 8 })
+        .unwrap();
     app.apply(Action::Stop).unwrap();
     assert!(app
         .finish_file_dialog(&before_recording, Some(destination.clone()))

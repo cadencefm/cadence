@@ -1,6 +1,6 @@
 //! Take file prompts and publication across the live session and editor.
-use crate::apply::ExplicitTake;
 use crate::confirmation::{ApprovedReplacement, ConfirmAction, TakeDisposition};
+use crate::controller::dispatch::ExplicitTake;
 use crate::file_hub::{ChosenFile, TakeFile};
 use crate::live_session::PendingTake;
 use crate::{App, Outcome};

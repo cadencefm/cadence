@@ -1027,13 +1027,13 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     let mut c = demo_app();
     c.apply(Action::SetTakeArmed { armed: true }).unwrap();
     c.apply(Action::Play { playing: true }).unwrap();
-    c.advance(16);
+    c.apply(cadence_app::Action::Advance { steps: 16 }).unwrap();
     c.apply_pointer_op(cadence_app::pointer::PerformanceOp::LaunchBankSlot {
         lane_idx: 0,
         slot_idx: 1,
     })
     .unwrap();
-    c.advance(48);
+    c.apply(cadence_app::Action::Advance { steps: 48 }).unwrap();
     c.press_keys(["g", "e", "3"]).unwrap();
     assert!(c.take_focused());
     c.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectTakeBar {

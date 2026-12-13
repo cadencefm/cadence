@@ -1,14 +1,11 @@
 //! Semantic view projection for the dedicated Sample / Waveform deck (`DeckKind::Sample`).
-use super::*;
 use crate::sample_deck::{active_slice_at_cursor, format_sample_time, is_wav_locator};
 use crate::SampleToolbarField;
 use cadence_core::dsp::{step_seconds_at_bpm, MAX_TRANSIENT_GAP_MS, MIN_TRANSIENT_GAP_MS};
 use cadence_core::material::Id;
 use cadence_core::music::note_name;
 use cadence_core::rack::{ModuleKind, ModuleParam, SampleLoopMode, MAX_ZONES};
-use cadence_core::runtime::{
-    AudioInputMode, AudioInputStatus, AudioSnapshot, CapturePhase, InputMonitorMode,
-};
+use cadence_core::runtime::{AudioInputMode, AudioInputStatus, CapturePhase, InputMonitorMode};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -159,27 +156,27 @@ impl SampleDeckView {
     }
 }
 
-impl App {
+impl crate::view::FrameProjection<'_> {
     fn build_sample_record_monitor(
         &self,
-        snapshot: &AudioSnapshot,
         default_target_label: &str,
         sample_loaded: bool,
     ) -> Option<Box<SampleRecordMonitorView>> {
-        let inp = self.capture().observed_input(snapshot.input);
-        let recording = self.capture().recording_progress(snapshot.input);
+        let snapshot = self.snapshot;
+        let inp = self.app.capture().observed_input(snapshot.input);
+        let recording = self.app.capture().recording_progress(snapshot.input);
         let phase = recording.phase();
         let input_running = inp.status == AudioInputStatus::Running;
         if phase == CapturePhase::Idle && (sample_loaded || !input_running) {
             return None;
         }
         let (target_label, target_secs, punch_in_label) =
-            if let Some(req) = self.recording().active_request() {
+            if let Some(req) = self.app.recording().active_request() {
                 let target_secs = req
                     .punch_out_abs_step
                     .filter(|&end| end > req.punch_in_abs_step)
                     .map(|end| {
-                        let project = self.project();
+                        let project = self.app.project();
                         let horizon = project.arrangement_steps().max(1) as u64;
                         let span = end - req.punch_in_abs_step;
                         let full_loops = span / horizon;
@@ -196,6 +193,7 @@ impl App {
                             .map(|offset| {
                                 let abs_step = req.punch_in_abs_step + offset;
                                 let song_step = self
+                                    .app
                                     .song_position_opt(abs_step)
                                     .unwrap_or(abs_step % horizon);
                                 step_seconds_at_bpm(project.tempo_at(song_step, &[]))
@@ -203,18 +201,21 @@ impl App {
                             .sum();
                         loop_secs + rem_secs
                     });
-                let punch = (phase == CapturePhase::Armed)
-                    .then(|| self.transport_step_position_label(req.punch_in_abs_step));
+                let punch = (phase == CapturePhase::Armed).then(|| {
+                    self.app
+                        .transport_step_position_label(req.punch_in_abs_step)
+                });
                 (req.rack_name.clone(), target_secs, punch)
             } else {
                 (default_target_label.to_string(), None, None)
             };
         let device_name = self
+            .app
             .devices()
             .inventory
             .active_input
             .clone()
-            .or_else(|| self.config().audio_input_device.clone())
+            .or_else(|| self.app.config().audio_input_device.clone())
             .unwrap_or_else(|| "Audio Input".into());
         Some(Box::new(SampleRecordMonitorView {
             phase,
@@ -226,12 +227,12 @@ impl App {
             input_mode: if input_running {
                 inp.mode
             } else {
-                self.config().audio_input_mode
+                self.app.config().audio_input_mode
             },
             monitor_mode: if input_running {
                 inp.monitor_mode
             } else {
-                self.config().audio_input_monitor
+                self.app.config().audio_input_monitor
             },
             monitoring: inp.monitoring,
             peak_left: inp.peak[0],
@@ -251,7 +252,7 @@ impl App {
             target_secs,
             punch_in_label,
             live_scope: super::instrument::sanitize_wave(&snapshot.input_waveform),
-            recording_peaks: self.recording().live_peaks().to_vec(),
+            recording_peaks: self.app.recording().live_peaks().to_vec(),
         }))
     }
 
@@ -261,10 +262,9 @@ impl App {
         zone_id: u16,
         module_id: u16,
         ui: &crate::SampleDeckUiState,
-        snapshot: &AudioSnapshot,
     ) -> SampleDeckView {
         let v_zoom = ui.v_zoom();
-        let rack = self.rack(rack_id);
+        let rack = self.app.rack(rack_id);
         let zone = rack.and_then(|r| r.voice_patch()?.zone(zone_id));
         let module = zone.and_then(|z| z.module(module_id));
         let smp = module.and_then(|m| match &m.kind {
@@ -276,15 +276,21 @@ impl App {
         let zone_name = zone.map_or_else(|| "Zone".into(), |z| z.name.clone());
         let module_name = module.map_or_else(|| "Sampler".into(), |m| m.name.clone());
         let sample_path = smp.and_then(|s| s.path.clone());
-        let query_step = self.live_query_time(snapshot).max(0.0).floor() as u64;
+        let query_step = self.query_time.max(0.0).floor() as u64;
         let bpm = self
+            .app
             .project()
-            .tempo_at(query_step, self.live().live_values());
-        let steps_per_bar = self.project().time_signature_at(query_step).steps_per_bar() as u8;
-        let sample = self.loaded_sample_for(rack_id, zone_id, module_id);
+            .tempo_at(query_step, self.app.live().live_values());
+        let steps_per_bar = self
+            .app
+            .project()
+            .time_signature_at(query_step)
+            .steps_per_bar() as u8;
+        let sample = self.app.loaded_sample_for(rack_id, zone_id, module_id);
 
         let load_error = sample_path.as_deref().and_then(|locator| {
-            self.sample_issues()
+            self.app
+                .sample_issues()
                 .iter()
                 .find(|iss| {
                     iss.key == cadence_core::rack::module_sample_key(rack_id, zone_id, module_id)
@@ -295,7 +301,7 @@ impl App {
 
         let default_target_label = format!("{rack_name} › {zone_name}");
         let record_monitor =
-            self.build_sample_record_monitor(snapshot, &default_target_label, sample.is_some());
+            self.build_sample_record_monitor(&default_target_label, sample.is_some());
 
         let Some(smp) = smp else {
             return SampleDeckView {
@@ -419,6 +425,7 @@ impl App {
         let (view_start_frame, view_end_frame) = ui.window(total_frames);
 
         let waveform = self
+            .app
             .assets()
             .waveform(&sample, view_start_frame..view_end_frame);
 

@@ -115,7 +115,7 @@ impl App {
         };
         let id = lane.id;
         let name = lane.name.clone();
-        let mut out = self.switch_lane(id, flag, intent)?;
+        let mut out = self.apply(Request::LaneSwitch(id, flag, intent))?;
         let (state, display) = match flag {
             MixFlag::Mute if self.effective_lane_muted(id) => ("MUTED", "Muted"),
             MixFlag::Mute => ("ACTIVE", "Unmuted"),
@@ -153,7 +153,7 @@ impl App {
             }
             MidiTarget::LaunchSection { index } => {
                 if raw_u8 > 0 {
-                    let mut out = self.trigger_section_jump(index)?;
+                    let mut out = self.apply(Request::SongSection(index))?;
                     let label = format!("Section {}", index + 1);
                     out.midi_feedback.push(MidiFeedback::Display {
                         line1: "Launch Section".into(),
@@ -173,7 +173,11 @@ impl App {
                         let lane_id = lane.id;
                         if let Some(&entry) = lane.launch.get(slot_index) {
                             let label = self.lane_launch_label(lane_id, entry.node);
-                            let mut out = self.launch(lane_id, entry, None)?;
+                            let mut out = self.apply(Action::Launch {
+                                lane: lane_id,
+                                entry,
+                                at: None,
+                            })?;
                             out.midi_feedback.push(MidiFeedback::Display {
                                 line1: "Launch Slot".into(),
                                 line2: label.clone(),
@@ -424,12 +428,12 @@ impl App {
             return Ok((Outcome::default(), String::new()));
         }
         let mut out = match action {
-            MidiTransportAction::PlayPause => self.apply_play(!self.live().playing)?,
-            MidiTransportAction::Stop => self.apply_stop()?,
+            MidiTransportAction::PlayPause => self.apply(Request::TogglePlay)?,
+            MidiTransportAction::Stop => self.apply(Action::Stop)?,
             MidiTransportAction::Record => self.toggle_midi_record(),
             MidiTransportAction::LoopToggle => {
                 if self.playing_loop().is_some() {
-                    self.clear_loop_region()?
+                    self.apply(Action::ClearLoop)?
                 } else {
                     self.loop_section_at_cursor()
                         .unwrap_or_else(|_| Outcome::default())
@@ -445,7 +449,7 @@ impl App {
                     } else {
                         (cur + count - 1) % count
                     };
-                    self.trigger_section_jump(next)?
+                    self.apply(Request::SongSection(next))?
                 } else {
                     Outcome::default()
                 }
@@ -462,10 +466,10 @@ impl App {
                 } else if self.deck_focused() {
                     self.open_current()?
                 } else {
-                    self.apply_play(!self.live().playing)?
+                    self.apply(Request::TogglePlay)?
                 }
             }
-            MidiTransportAction::KeepLive => self.keep_all_overrides()?,
+            MidiTransportAction::KeepLive => self.apply(Action::KeepOverride { lane: None })?,
             MidiTransportAction::NavigateControl => Outcome::default(),
         };
         let label = action.label().to_string();
@@ -507,7 +511,7 @@ impl App {
         let avg_dt = sum / count as f64;
         let bpm = ((60.0 / avg_dt) * 2.0).round() / 2.0;
         let bpm = bpm.clamp(20.0, 300.0);
-        let mut out = self.commit_edit(Edit::SetTempo { bpm })?;
+        let mut out = self.apply(Action::SetTempo { bpm })?;
         self.set_status(format!("Tap Tempo → {bpm:.1} BPM"));
         out.midi_feedback.push(MidiFeedback::Display {
             line1: "Tap Tempo".into(),

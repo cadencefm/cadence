@@ -454,7 +454,9 @@ impl App {
                     .module(sampler_id)
                     .map_or("Sampler", |m| m.name.as_str());
                 assigned_label = format!("{rack_name} · {} · {mod_name}", zone.name);
-                self.commit_edit(Edit::UpdateRackVoice { id, voice })
+                self.apply(Action::Edit {
+                    edit: Edit::UpdateRackVoice { id, voice },
+                })
             })();
             match result {
                 Ok(mut out) => {
@@ -537,14 +539,14 @@ impl App {
                 zone.validate()?;
                 created_idx = voice.zones.len();
                 created_label = format!("{rack_name} · {zname}");
-                self.commit(
+                self.apply(Write::Project(
                     vec![Edit::AddRackZone {
                         rack: id,
                         zone,
                         index: None,
                     }],
                     format!("Added sample zone '{zname}' → {rack_name}"),
-                )
+                ))
             })();
             match result {
                 Ok(mut out) => {
@@ -621,7 +623,9 @@ impl App {
                 FilterListKeyOutcome::CommitBrowser => {
                     return self.activate_browser_action(BrowserAction::Load)
                 }
-                FilterListKeyOutcome::ToggleTransport => return self.toggle_play_or_stop_preview(),
+                FilterListKeyOutcome::ToggleTransport => {
+                    return self.apply(Request::PlayOrStopPreview)
+                }
                 FilterListKeyOutcome::Unhandled => {}
                 _ => return Ok(Outcome::default()),
             },

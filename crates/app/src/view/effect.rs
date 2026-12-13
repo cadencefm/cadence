@@ -6,7 +6,7 @@ use super::instrument::map_controls_with_cache;
 use super::instrument::pods::build_effect_pods;
 use super::live_params::LiveParamCache;
 use super::{ControlPodView, ControlView};
-use crate::{App, Detail};
+use crate::Detail;
 use cadence_core::dsp::eval_quadrature;
 use cadence_core::dsp::{
     db_to_lin_f64, drive_transfer_sample, eq_band_half_gain_edges, eq_response_db,
@@ -21,7 +21,6 @@ use cadence_core::mixer::{
     EffectParam, EqPatch, FilterPatch, LimiterPatch, ReverbPatch,
 };
 use cadence_core::params::{format_hz, ParamRef};
-use cadence_core::runtime::AudioSnapshot;
 
 const FREQ_MIN_HZ: f32 = 20.0;
 const EQ_CURVE_POINTS: usize = 128;
@@ -843,16 +842,11 @@ pub(crate) fn curated_effect_hero_params(kind: &EffectKind) -> &'static [EffectP
     }
 }
 
-impl App {
-    pub(super) fn build_effect_view(
-        &self,
-        id: Id,
-        cursor: usize,
-        snapshot: &AudioSnapshot,
-    ) -> EffectDeckView {
-        let query_time = self.live_query_time(snapshot);
+impl crate::view::FrameProjection<'_> {
+    pub(super) fn build_effect_view(&self, id: Id, cursor: usize) -> EffectDeckView {
+        let snapshot = self.snapshot;
         let mut live_cache = LiveParamCache::for_snapshot(snapshot);
-        self.build_effect_view_with_cache(id, cursor, query_time, snapshot, &mut live_cache)
+        self.build_effect_view_with_cache(id, cursor, &mut live_cache)
     }
 
     /// Project an `EffectDeckView` for `id`, shared by both the standalone Effect deck and
@@ -861,15 +855,19 @@ impl App {
         &self,
         id: Id,
         cursor: usize,
-        query_time: f64,
-        snapshot: &AudioSnapshot,
         live_cache: &mut LiveParamCache,
     ) -> EffectDeckView {
-        let raw_controls = self.control_descriptors_for(Detail::Effect(id));
-        let (controls, control_cursor) =
-            map_controls_with_cache(self, &raw_controls, cursor, Some(query_time), live_cache);
+        let query_time = self.query_time;
+        let raw_controls = self.app.control_descriptors_for(Detail::Effect(id));
+        let (controls, control_cursor) = map_controls_with_cache(
+            self.app,
+            &raw_controls,
+            cursor,
+            Some(query_time),
+            live_cache,
+        );
 
-        let Some((owner, device)) = self.effect(id) else {
+        let Some((owner, device)) = self.app.effect(id) else {
             return EffectDeckView {
                 id,
                 name: format!("Effect {id}"),
@@ -883,8 +881,8 @@ impl App {
             };
         };
 
-        let rack_name = self.rack_name(owner).to_string();
-        let visual = self.build_effect_visual_for(id, query_time, snapshot, live_cache);
+        let rack_name = self.app.rack_name(owner).to_string();
+        let visual = self.build_effect_visual_for(id, live_cache);
         let pods = build_effect_pods(&device.kind, &controls);
         EffectDeckView {
             id,
@@ -904,25 +902,25 @@ impl App {
     pub(in crate::view) fn build_effect_visual_for(
         &self,
         id: Id,
-        query_time: f64,
-        snapshot: &AudioSnapshot,
         live_cache: &mut LiveParamCache,
     ) -> EffectVisualView {
-        let Some((_, device)) = self.effect(id) else {
+        let query_time = self.query_time;
+        let snapshot = self.snapshot;
+        let Some((_, device)) = self.app.effect(id) else {
             return EffectVisualView::Missing;
         };
 
-        let project = self.project();
+        let project = self.app.project();
         let sr = effective_sr(snapshot.sample_rate);
         let query_step = query_time.max(0.0).floor() as u64;
-        let bpm = project.tempo_at(query_step, self.live().live_values());
+        let bpm = project.tempo_at(query_step, self.app.live().live_values());
 
         // Resolve any active Effect parameter modulations, Macro bindings, or Rack Modulators.
         let mut modulated_kind = device.kind;
         let mut any_modulated = false;
         let mut mod_cutoff_hz = None;
         for &param in device.params() {
-            if let Some(norm) = self.evaluate_live_param_cached(
+            if let Some(norm) = self.app.evaluate_live_param_cached(
                 ParamRef::Effect { device: id, param },
                 query_time,
                 live_cache,
@@ -962,9 +960,9 @@ impl App {
                 let env_visual = if eff.env_amount.abs() > 0.01 {
                     let (compiled, source_label) = match eff.env_node_id {
                         Some(pid) => {
-                            let c = project
-                                .compile_filter_node(pid)
-                                .unwrap_or_else(|| self.filter_grooves().compiled(eff.env_pattern));
+                            let c = project.compile_filter_node(pid).unwrap_or_else(|| {
+                                self.app.filter_grooves().compiled(eff.env_pattern)
+                            });
                             let lbl = project.node(pid).map_or_else(
                                 || format!("Node #{pid}"),
                                 |n| format!("Node: {}", n.display_name()),
@@ -972,8 +970,8 @@ impl App {
                             (c, lbl)
                         }
                         None => (
-                            self.filter_grooves().compiled(eff.env_pattern),
-                            self.filter_grooves().preset(eff.env_pattern).name,
+                            self.app.filter_grooves().compiled(eff.env_pattern),
+                            self.app.filter_grooves().preset(eff.env_pattern).name,
                         ),
                     };
                     let (active_step, env_level) =
@@ -1071,11 +1069,13 @@ impl App {
 mod tests {
     use super::*;
     use crate::view::DeckView;
+    use crate::App;
     use cadence_core::filter_patterns::CompiledFilterPattern;
     use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
     use cadence_core::mixer::{EffectDevice, RackRef};
     use cadence_core::params::{ParamRef, ValueMode};
     use cadence_core::rack::FilterMode;
+    use cadence_core::runtime::AudioSnapshot;
 
     #[test]
     fn frame_view_emits_effect_deck_view_with_live_gr_and_pcf_sweep() {

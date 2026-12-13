@@ -1506,6 +1506,9 @@ impl App {
             };
             (addr, name, detail)
         });
+        self.editor
+            .workspace
+            .focus_macro(self.playback.project(), usize::from(slot), None);
         self.open_picker(Picker::indexed(
             format!("BIND TARGET → M{} {mname}", usize::from(slot) + 1),
             rows,
@@ -2243,7 +2246,7 @@ impl App {
                 let mode = *choices
                     .get(chosen as usize)
                     .context("Context mode choice missing")?;
-                self.apply_update_placement(crate::apply::UpdatePlacementSpec {
+                self.apply(Action::UpdatePlacement {
                     placement,
                     node: None,
                     start_step: None,
@@ -2277,7 +2280,7 @@ impl App {
                     let steps = self.project().time_signature_at(0).steps_per_bar();
                     let ids = self.document().fresh_ids(1)?;
                     let node_id = ids[0];
-                    let res = self.commit(
+                    let res = self.apply(Write::Project(
                         vec![
                             Edit::PutNode {
                                 node: Node {
@@ -2295,17 +2298,25 @@ impl App {
                             },
                         ],
                         format!("Created '{name}' and added to {lane_name} launch"),
-                    )?;
+                    ))?;
                     (res, node_id)
                 } else {
-                    (self.add_launchable(lane, Launchable::new(chosen))?, chosen)
+                    (
+                        self.apply(Action::AddLaunchable {
+                            lane,
+                            entry: Launchable::new(chosen),
+                        })?,
+                        chosen,
+                    )
                 };
                 self.focus_bank_part(crate::workspace::BankTarget::Added { lane, node });
                 res
             }
-            Purpose::LaunchCycle => {
-                self.set_launch_boundary(cadence_core::material::Boundary::Cycle { node: chosen })?
-            }
+            Purpose::LaunchCycle => self.apply(Action::SetTiming {
+                launch: Some(cadence_core::material::Boundary::Cycle { node: chosen }),
+                edits: None,
+                late_tolerance_steps: None,
+            })?,
             Purpose::FilterEnvSource { device } => {
                 let next = (chosen != 0).then_some(chosen);
                 self.set_filter_env_source(device, next)?
@@ -2316,7 +2327,7 @@ impl App {
                 } else {
                     RackRef::Rack(chosen)
                 };
-                self.apply_set_rack_output(rack, output)?
+                self.apply(Action::SetRackOutput { rack, output })?
             }
             Purpose::GraphEditCable { cables } => {
                 let cable = *cables
@@ -2338,23 +2349,34 @@ impl App {
                 let kind = *kinds
                     .get(chosen as usize)
                     .context("Module choice missing")?;
-                self.apply_rack_add_module(rack, zone_id, kind, None)?
+                self.apply(Action::RackAddModule {
+                    rack,
+                    zone: zone_id,
+                    kind,
+                    name: None,
+                })?
             }
             Purpose::RackAddZone { rack } => match chosen {
-                0 => {
-                    self.add_rack_zone_template(rack, crate::zones::AddZoneTemplate::BlankSampler)?
-                }
-                1 => self.add_rack_zone_template(rack, crate::zones::AddZoneTemplate::SynthPad)?,
-                2 => {
-                    self.add_rack_zone_template(rack, crate::zones::AddZoneTemplate::BlankModular)?
-                }
+                0 => self.apply(Request::ZoneTemplate(
+                    rack,
+                    crate::zones::AddZoneTemplate::BlankSampler,
+                ))?,
+                1 => self.apply(Request::ZoneTemplate(
+                    rack,
+                    crate::zones::AddZoneTemplate::SynthPad,
+                ))?,
+                2 => self.apply(Request::ZoneTemplate(
+                    rack,
+                    crate::zones::AddZoneTemplate::BlankModular,
+                ))?,
                 3 => self.begin_sample_browser(browser::BrowserTarget::AddZone { rack })?,
                 4 => self.open_rack_zone_preset_picker(rack, false)?,
                 5 => self.open_rack_zone_preset_picker(rack, true)?,
                 6 => self.begin_workflow(WorkflowKind::ZoneImportFolder(rack))?,
-                7 => {
-                    self.add_rack_zone_template(rack, crate::zones::AddZoneTemplate::BlankSynthKit)?
-                }
+                7 => self.apply(Request::ZoneTemplate(
+                    rack,
+                    crate::zones::AddZoneTemplate::BlankSynthKit,
+                ))?,
                 _ => Outcome::default(),
             },
             Purpose::RackZonePreset {
@@ -2367,9 +2389,12 @@ impl App {
                     .cloned()
                     .context("Preset choice missing")?;
                 if replace_active {
-                    self.apply_zone_load_preset(Some(rack), &preset_id)?
+                    self.apply(Action::ZoneLoadPreset {
+                        rack: Some(rack),
+                        preset: preset_id.clone(),
+                    })?
                 } else {
-                    self.add_rack_zone_from_preset(rack, &preset_id)?
+                    self.apply(Request::ZonePreset(rack, preset_id.clone()))?
                 }
             }
             Purpose::RackConnectCable {
@@ -2392,7 +2417,13 @@ impl App {
                 let &(to_module, to_port) = targets
                     .get(chosen as usize)
                     .context("Cable target choice missing")?;
-                self.apply_rack_repatch_cable(rack, zone_id, cable_id, to_module, to_port)?
+                self.apply(Request::Repatch {
+                    rack,
+                    zone: zone_id,
+                    cable: cable_id,
+                    to_module,
+                    to_port,
+                })?
             }
             Purpose::RackSelectCable { rack, zone_id } => {
                 let cid = u16::try_from(chosen).context("Invalid cable ID")?;
@@ -2418,7 +2449,12 @@ impl App {
                 let target = *targets
                     .get(chosen as usize)
                     .context("Binding target missing")?;
-                let res = self.apply_bind_macro(slot, target, 0.0, 1.0)?;
+                let res = self.apply(Action::BindMacro {
+                    index: slot,
+                    target,
+                    min: 0.0,
+                    max: 1.0,
+                })?;
                 let binding = self
                     .project()
                     .macro_control(slot)
@@ -2518,15 +2554,33 @@ impl App {
                 self.configure_audio_output(crate::preferences::OutputEdit::BufferSize(size))?
             }
             Purpose::SliceToKit { rack, zone, module } => match chosen {
-                0 => {
-                    self.apply_slice_to_rack_kit(rack, zone, module, false, true, Some(1), None)?
-                }
-                1 => {
-                    self.apply_slice_to_rack_kit(rack, zone, module, false, false, Some(1), None)?
-                }
-                2 => {
-                    self.apply_slice_to_rack_kit(rack, zone, module, true, false, Some(1), None)?
-                }
+                0 => self.apply(Action::SliceToRackKit {
+                    rack,
+                    zone,
+                    module,
+                    replace_existing: false,
+                    create_node: true,
+                    choke_group: Some(1),
+                    kit_name: None,
+                })?,
+                1 => self.apply(Action::SliceToRackKit {
+                    rack,
+                    zone,
+                    module,
+                    replace_existing: false,
+                    create_node: false,
+                    choke_group: Some(1),
+                    kit_name: None,
+                })?,
+                2 => self.apply(Action::SliceToRackKit {
+                    rack,
+                    zone,
+                    module,
+                    replace_existing: true,
+                    create_node: false,
+                    choke_group: Some(1),
+                    kit_name: None,
+                })?,
                 _ => Outcome::default(),
             },
             Purpose::SampleEdit { target, edits } => {
@@ -2550,7 +2604,11 @@ impl App {
                     self.set_status("Effect already on that rack");
                     Outcome::default()
                 } else {
-                    let res = self.apply_move_effect(device_id, target, position)?;
+                    let res = self.apply(Action::MoveEffect {
+                        device: device_id,
+                        rack: target,
+                        position,
+                    })?;
                     self.set_selected_rack(target);
                     if matches!(self.detail(), Detail::Effect(id) if id == device_id) {
                         self.show_detail(Detail::Effect(device_id));
@@ -2597,7 +2655,7 @@ impl App {
                 let scope = self.lenses().material_state().edit_scope;
                 let authored = scope.authored_stage_id(self.project(), target_node);
                 let label = format!("Swapped side input on {} → {new_name}", node.display_name());
-                let out = self.commit_material(vec![Edit::PutNode { node }], label)?;
+                let out = self.apply(Write::Material(vec![Edit::PutNode { node }], label))?;
                 let effective = self
                     .project()
                     .resolve_node_override(scope.override_scope(), authored)

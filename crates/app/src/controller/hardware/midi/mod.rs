@@ -253,10 +253,10 @@ impl App {
 
         if let MidiMessage::Mmc { command } = message {
             let mut out = match command {
-                0x01 => self.apply_stop()?,
-                0x02 | 0x03 => self.apply_play(true)?,
+                0x01 => self.apply(Action::Stop)?,
+                0x02 | 0x03 => self.apply(Action::Play { playing: true })?,
                 0x06 => self.toggle_midi_record(),
-                0x09 => self.apply_play(!self.live().playing)?,
+                0x09 => self.apply(Request::TogglePlay)?,
                 _ => Outcome::default(),
             };
             self.hardware
@@ -311,7 +311,7 @@ impl App {
                 if let Some(pad_idx) = profile.pad_notes.iter().position(|&n| n == note) {
                     match self.config().midi_pad_mode {
                         MidiPadMode::Sections => {
-                            let mut out = self.trigger_section_jump(pad_idx)?;
+                            let mut out = self.apply(Request::SongSection(pad_idx))?;
                             let sec_name = self
                                 .project()
                                 .sections
@@ -335,8 +335,11 @@ impl App {
                             if let Some(lane) = self.project().lanes.get(pad_idx) {
                                 let lane_id = lane.id;
                                 let lane_name = lane.name.clone();
-                                let mut out =
-                                    self.switch_lane(lane_id, MixFlag::Mute, SwitchIntent::Toggle)?;
+                                let mut out = self.apply(Request::LaneSwitch(
+                                    lane_id,
+                                    MixFlag::Mute,
+                                    SwitchIntent::Toggle,
+                                ))?;
                                 let state = if self.effective_lane_muted(lane_id) {
                                     "MUTED"
                                 } else {
@@ -394,7 +397,7 @@ impl App {
             }
             MidiMessage::NoteOff { .. } => return Ok(Outcome::default()),
             MidiMessage::ProgramChange { program, .. } => {
-                let out = self.trigger_section_jump(usize::from(program))?;
+                let out = self.apply(Request::SongSection(usize::from(program)))?;
                 self.hardware.capture.push_midi_log(
                     src_text,
                     val_text,

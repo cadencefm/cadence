@@ -14,175 +14,6 @@ impl App {
     }
 }
 
-impl StudioCommand {
-    pub(crate) fn execute(self, app: &mut App) -> Result<Outcome> {
-        use StudioCommand::*;
-        match self {
-            DismissOverlay => return app.dismiss_active_overlay(),
-            LeaveJam => return Ok(app.leave_jam()),
-            ToggleJam => return app.toggle_jam(),
-            OpenPalette => app.open_palette(String::new()),
-            ToggleHelp => app.toggle_help(),
-            Cut => return app.cut_selection(),
-            Copy => return app.copy_selection(),
-            Paste => return app.paste_selection(),
-            PasteInPlace => return app.paste_in_place(),
-            SelectAllContext => return app.select_all_context(),
-            OpenSaveAs => return app.save_as_command().execute(app),
-            OpenSongProperties => app.open_song_properties(SongPropRow::Title, false),
-            SaveActive if app.devices_focused() => {
-                app.save_config()?;
-            }
-            SaveConfig => {
-                app.save_config()?;
-            }
-            SaveActive if app.take_focused() => return app.quick_save_take(),
-            SaveActive => return app.request_save(None),
-            ReviewStage => return app.toggle_stage_key(),
-            MidiLearn => return Ok(app.toggle_midi_learn()),
-            QuickAddLane => return app.quick_add_lane(),
-            ToggleMidiRecord => return Ok(app.toggle_midi_record()),
-            ForkFilterGroove => return app.fork_active_filter_groove(),
-            SaveFilterGroove => return app.begin_save_active_filter_groove(),
-            LoadFilterGrooveBank => app.open_file_hub_for_groove_bank_load(),
-            RenameEffect => {
-                let id = match app.detail() {
-                    Detail::Effect(id) => Some(id),
-                    _ => app
-                        .focused_effect_for_reorder()
-                        .or_else(|| match app.mixer_ui().slot() {
-                            MixerSlot::Insert(idx) => app.mixer_focused_insert(idx),
-                            _ => app.rack_chain(app.selected_rack()).first().map(|d| d.id),
-                        }),
-                }
-                .context("Select or open an effect to rename")?;
-                return app.begin_rename_entity(EntityRef::Effect(id));
-            }
-            RenameNode => {
-                return app.begin_rename_entity(EntityRef::Node(
-                    app.selected_node().context("Select a node to rename")?,
-                ))
-            }
-            RenameLane => {
-                return app.begin_rename_entity(EntityRef::Lane(
-                    app.selected_lane().context("Select a lane to rename")?,
-                ))
-            }
-            ReloadSamples => return Ok(app.apply_reload_samples()),
-            ReloadPresets => {
-                app.reload_presets_with_status();
-            }
-            BrowseSamples => return app.browse_samples(),
-            Sample(command) => return command.on_selection(app),
-            Transport(command) => return app.execute_transport(command),
-            ToggleForm => {
-                if app.layout().find_kind(DeckKind::Arrange).is_none() {
-                    app.open_deck(DeckKind::Arrange)?;
-                }
-                if let Some(tile) = app.layout().active_tile_id_for_kind(DeckKind::Arrange) {
-                    app.toggle_tile_form(tile);
-                }
-            }
-            GoDeck(kind) => return app.open_deck(kind),
-            GoDevices(tab) => app.open_devices_tab(tab),
-            AudioPanic => return app.apply_audio_panic(),
-            RestartAudio => return app.apply_restart_audio(),
-            RescanAudio => return app.apply_rescan_audio(),
-            ToggleOutputMonitor => return app.toggle_output_monitor(),
-            KeepFocusedOverride if app.take_focused() => return app.keep_take_selection(),
-            KeepFocusedOverride => {
-                return app.keep_override(app.focused_lane().context("Select a lane to keep")?)
-            }
-            KeepAllOverrides => return app.keep_all_overrides(),
-            ReleaseFocusedLane => {
-                return app.release_lane(
-                    app.focused_lane().context("Select a lane to release")?,
-                    None,
-                )
-            }
-            ReleaseAllLanes => return app.release_all(None),
-            LayoutPreset(n) => app.apply_layout_preset(n),
-            ToggleZoom => app.toggle_zoom(),
-            ZoomViewIn => app.zoom_view(1),
-            ZoomViewOut => app.zoom_view(-1),
-            ZoomViewReset => app.zoom_view_reset(),
-            ToggleLoop => return app.toggle_song_loop(),
-            DiscardTake => return app.request_discard_take(),
-            CreateNode => return app.begin_create(),
-            DeriveNode => return app.begin_authoring(Draft::derive(app.selected_node())),
-            VaryNode => {
-                if let Some(id) = app
-                    .selected_placement()
-                    .filter(|_| app.arrange_canvas_focused())
-                {
-                    return app.vary_for_placement(id);
-                }
-                return app
-                    .apply_vary_node(app.selected_node().context("Select a node to vary")?, None);
-            }
-            DetachNode => {
-                let node = match app.selected_control().map(|c| c.target) {
-                    Some(ControlTarget::Chain { node, .. }) => Some(node),
-                    _ => app.selected_node(),
-                }
-                .context("Select a Variation or derived node to detach")?;
-                return app.apply_detach_node(node, None);
-            }
-            ForkNode => {
-                return app.apply_fork_node(
-                    app.selected_node().context("Select a node to fork")?,
-                    None,
-                    None,
-                )
-            }
-            FreezeNode => {
-                return app.begin_freeze(app.selected_node().context("Select a node to freeze")?)
-            }
-            DeleteNode => {
-                return app.request_delete_entity(EntityRef::Node(
-                    app.selected_node().context("Select a node to delete")?,
-                ))
-            }
-            ToggleTransformBypass => {
-                if let Some(result) = app.detail_toggle_chain_bypass() {
-                    return result;
-                }
-                return app.toggle_entity_bypass(EntityRef::Node(
-                    app.selected_node()
-                        .context("Select a transform stage to bypass")?,
-                ));
-            }
-            AddControlTransform => return app.begin_wrap_control(
-                app.active_chain_site().context(
-                    "Select a placement, launchable, or Notes node to attach a Control transform",
-                )?,
-                None,
-            ),
-            AddVelocityTransform => {
-                return app.begin_wrap_velocity(app.active_chain_site().context(
-                    "Select a placement, launchable, or Notes node to wrap with Velocity",
-                )?)
-            }
-            WrapTransform => return app.wrap_active_target(),
-            OpenInspect => app.open_card_overlay(OverlayCard::Inspect, 0),
-            NewProject => return app.request_new_project(),
-            Workflow(kind) => return app.begin_workflow(kind),
-            OpenFileHub(tab) => app.open_file_hub(tab),
-            SaveTakeHub => app.open_file_hub_for_take_save(),
-            SaveMidiProfileHub => app.open_file_hub_for_midi_profile_save(),
-            LoadMidiProfileHub => app.open_file_hub_for_midi_profile_load(),
-            OpenSettings => app.open_settings_overlay(),
-            SetTheme(theme) => return Ok(app.choose_theme(theme)),
-            OpenHelp => app.open_help_overlay(),
-            OpenAssets => app.open_card_overlay(OverlayCard::Assets, 0),
-            Quit => return Ok(app.request_quit()),
-            Undo => return app.step_history(HistoryStep::Undo),
-            Redo => return app.step_history(HistoryStep::Redo),
-        }
-        Ok(Outcome::default())
-    }
-}
-
 /// What the replace picker swaps on a placement or lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Replace {
@@ -196,7 +27,7 @@ impl App {
     /// delete directly with single-step Undo.
     pub(crate) fn request_delete_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
-            EntityRef::Placement(id) => self.apply_delete_placement(id),
+            EntityRef::Placement(id) => self.apply(Action::DeletePlacement { placement: id }),
             EntityRef::Lane(id) => self.request_delete_lane(id),
             EntityRef::Section(id) => self.request_delete_section(id),
             EntityRef::Node(id) => self.request_delete_node(id),
@@ -205,17 +36,19 @@ impl App {
             EntityRef::Effect(id) => self.request_delete_effect(id),
             EntityRef::Zone { rack, zone } => self.remove_rack_zone(rack, zone),
             EntityRef::Module { rack, zone, module } => {
-                self.apply_rack_remove_module(rack, zone, module)
+                self.apply(Action::RackRemoveModule { rack, zone, module })
             }
             EntityRef::Cable { rack, zone, cable } => {
-                self.apply_rack_disconnect_cable(rack, zone, cable)
+                self.apply(Action::RackDisconnectCable { rack, zone, cable })
             }
             EntityRef::RackMod { rack, modulator } => {
-                self.apply_rack_remove_modulator(rack, modulator)
+                self.apply(Action::RackRemoveModulator { rack, modulator })
             }
-            EntityRef::RackModLink { rack, link } => self.apply_rack_remove_mod_link(rack, link),
-            EntityRef::Modulation(id) => self.apply_delete_modulation(id),
-            EntityRef::Duck(id) => self.apply_delete_duck(id),
+            EntityRef::RackModLink { rack, link } => {
+                self.apply(Action::RackRemoveModLink { rack, link })
+            }
+            EntityRef::Modulation(id) => self.apply(Action::DeleteModulation { modulation: id }),
+            EntityRef::Duck(id) => self.apply(Action::DeleteDuck { duck: id }),
             other => bail!("{} entities cannot be deleted here", other.badge()),
         }
     }
@@ -229,14 +62,22 @@ impl App {
                     bail!("'{}' is not a transform stage", node.display_name());
                 };
                 ensure!(op.can_bypass(), "{} cannot be bypassed", op.label());
-                self.apply_set_node_bypass(id, !bypassed)
+                self.apply(Request::MaterialBypass {
+                    node: id,
+                    bypassed: !bypassed,
+                })
             }
             EntityRef::Module { rack, zone, module } => {
                 let bypassed = self
                     .voice_patch(rack)
                     .and_then(|p| p.zone(zone)?.module(module))
                     .is_some_and(|m| m.bypassed);
-                self.apply_rack_set_module_bypass(rack, zone, module, !bypassed)
+                self.apply(Action::RackSetModuleBypass {
+                    rack,
+                    zone,
+                    module,
+                    bypassed: !bypassed,
+                })
             }
             EntityRef::Effect(id) => self.toggle_effect_bypass(id),
             EntityRef::RackMod { rack, modulator } => {
@@ -247,7 +88,11 @@ impl App {
                 else {
                     return Ok(Outcome::default());
                 };
-                self.apply_rack_set_modulator_bypass(rack, modulator, !bypassed)
+                self.apply(Action::RackSetModulatorBypass {
+                    rack,
+                    modulator,
+                    bypassed: !bypassed,
+                })
             }
             other => bail!("{} entities cannot be bypassed", other.badge()),
         }
@@ -256,14 +101,24 @@ impl App {
     /// Unified entity-addressed mute toggle SPOT across lanes, racks, and zones.
     pub(crate) fn toggle_entity_mute(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
-            EntityRef::Lane(id) => self.switch_lane(id, MixFlag::Mute, SwitchIntent::Toggle),
-            EntityRef::Rack(rack) => self.switch_rack(rack, MixFlag::Mute, SwitchIntent::Toggle),
+            EntityRef::Lane(id) => {
+                self.apply(Request::LaneSwitch(id, MixFlag::Mute, SwitchIntent::Toggle))
+            }
+            EntityRef::Rack(rack) => self.apply(Request::RackSwitch(
+                rack,
+                MixFlag::Mute,
+                SwitchIntent::Toggle,
+            )),
             EntityRef::Zone { rack, zone } => {
                 let muted = self
                     .voice_patch(rack)
                     .and_then(|p| p.zone(zone))
                     .is_some_and(|z| z.muted);
-                self.apply_rack_set_zone_muted(rack, zone, !muted)
+                self.apply(Action::RackSetZoneMuted {
+                    rack,
+                    zone,
+                    muted: !muted,
+                })
             }
             other => bail!("{} entities cannot be muted", other.badge()),
         }
@@ -272,14 +127,24 @@ impl App {
     /// Unified entity-addressed solo toggle SPOT across lanes, racks, and zones.
     pub(crate) fn toggle_entity_solo(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
-            EntityRef::Lane(id) => self.switch_lane(id, MixFlag::Solo, SwitchIntent::Toggle),
-            EntityRef::Rack(rack) => self.switch_rack(rack, MixFlag::Solo, SwitchIntent::Toggle),
+            EntityRef::Lane(id) => {
+                self.apply(Request::LaneSwitch(id, MixFlag::Solo, SwitchIntent::Toggle))
+            }
+            EntityRef::Rack(rack) => self.apply(Request::RackSwitch(
+                rack,
+                MixFlag::Solo,
+                SwitchIntent::Toggle,
+            )),
             EntityRef::Zone { rack, zone } => {
                 let solo = self
                     .voice_patch(rack)
                     .and_then(|p| p.zone(zone))
                     .is_some_and(|z| z.solo);
-                self.apply_rack_set_zone_solo(rack, zone, !solo)
+                self.apply(Action::RackSetZoneSolo {
+                    rack,
+                    zone,
+                    solo: !solo,
+                })
             }
             other => bail!("{} entities cannot be soloed", other.badge()),
         }
@@ -322,7 +187,10 @@ impl App {
                 self.set_status(format!("{} cannot be bypassed", op.label()));
                 return Some(Ok(Outcome::default()));
             }
-            return Some(self.apply_set_node_bypass(node, !bypassed));
+            return Some(self.apply(Request::MaterialBypass {
+                node,
+                bypassed: !bypassed,
+            }));
         }
         None
     }
@@ -388,13 +256,13 @@ impl App {
         let count = placement.exceptions.len();
         let mut updated = placement.clone();
         updated.exceptions.clear();
-        self.commit(
+        self.apply(Write::Project(
             vec![self.put_placement(lane_id, updated)?],
             format!(
                 "Cleared {count} local exception{}",
                 if count == 1 { "" } else { "s" }
             ),
-        )
+        ))
     }
 
     /// Rebind an existing `Lane`'s Voice Rack in-place.
@@ -404,7 +272,11 @@ impl App {
             self.set_status("Lane already uses that rack");
             return Ok(Outcome::default());
         }
-        let out = self.apply_update_lane(lane_id, Some(rack_id), None)?;
+        let out = self.apply(Action::UpdateLane {
+            lane: lane_id,
+            rack: Some(rack_id),
+            voice: None,
+        })?;
         self.set_selected_rack(RackRef::Rack(rack_id));
         self.sync_view();
         Ok(out)
@@ -550,7 +422,7 @@ impl App {
                 .context("The section this silence block belongs to is gone")?,
         };
         edits.push(edit);
-        let out = self.commit_coalesced(edits, label, key, coalesce)?;
+        let out = self.apply(Write::Gesture(edits, label, key, coalesce))?;
         let audible_start = start.max(0) as u32;
         let audible_last = (end_step - 1).max(0) as u32;
         let step = if moved_start {
@@ -592,7 +464,9 @@ impl App {
             (_, Some(placed)) => format!("Removed {subject} from every {}", placed.name),
             (_, None) => "Deleted the placement".into(),
         };
-        let out = self.commit_edit(Edit::RemovePlacement { id })?;
+        let out = self.apply(Action::Edit {
+            edit: Edit::RemovePlacement { id },
+        })?;
         self.select_at_cursor();
         self.set_status(status);
         Ok(out)
@@ -683,7 +557,7 @@ impl App {
             Some(_) => format!("Duplicated {}", self.block_name(home, duplicated.node)),
         };
         edits.push(self.put_placement_in(home, lane_id, duplicated)?);
-        let out = self.commit(edits, label)?;
+        let out = self.apply(Write::Project(edits, label))?;
         self.move_score_cursor(Some(lane_id), start_step);
         self.focus_score_block(new_id, start_step)?;
         Ok(out)
@@ -707,10 +581,10 @@ impl App {
                 let node_name = self.node_name(with);
                 let mut updated = placement.clone();
                 updated.node = with;
-                let out = self.commit(
+                let out = self.apply(Write::Project(
                     vec![self.put_placement(lane_id, updated)?],
                     format!("Placement → {node_name}"),
-                )?;
+                ))?;
                 self.choose_node(Some(with));
                 self.sync_view();
                 Ok(out)
@@ -736,13 +610,13 @@ impl App {
                 changes: Vec::new(),
             },
         );
-        let out = self.commit(
+        let out = self.apply(Write::Project(
             vec![
                 Edit::PutNode { node: var_node },
                 self.put_placement(lane_id, updated)?,
             ],
             format!("Varied '{base_name}' for this placement"),
-        )?;
+        ))?;
         self.choose_node(Some(var_id));
         self.sync_view();
         Ok(out)
@@ -767,7 +641,7 @@ impl App {
             Some(n) => format!("This placement now plays {n}, a fork that keeps its inputs"),
             None => "Forked this placement's node · keeps its inputs".into(),
         };
-        let out = self.commit(
+        let out = self.apply(Write::Project(
             vec![
                 Edit::ForkNode {
                     source: source.id,
@@ -777,7 +651,7 @@ impl App {
                 self.put_placement(lane_id, placement)?,
             ],
             label,
-        )?;
+        ))?;
         self.choose_node(Some(fork));
         self.sync_view();
         Ok(out)

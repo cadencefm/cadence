@@ -8,7 +8,6 @@ use cadence_core::material::Id;
 use cadence_core::mixer::{RackRef, RackRole};
 use cadence_core::params::{format_hz, format_pan, ConductorSlotParam, InstrumentParam, ParamRef};
 use cadence_core::rack::{InPort, ModuleKind, ModuleKindTag, PitchTracking, RackModule};
-use cadence_core::runtime::AudioSnapshot;
 use cadence_core::sampler::SampleLoopMode;
 use std::borrow::Cow;
 
@@ -761,18 +760,19 @@ pub(super) fn module_card_detail(module: &RackModule) -> String {
     }
 }
 
-impl App {
+impl crate::view::FrameProjection<'_> {
     /// Resolve live modulated/controlled normalized value for any Rack `InstrumentParam`
     /// exclusively through `view/live_params.rs` (including active `TransformOp::Control` curves).
     pub(super) fn resolve_live_rack_param(
         &self,
         rack_id: Id,
         target: InstrumentParam,
-        query_time: f64,
         live_cache: &mut LiveParamCache,
     ) -> Option<f32> {
+        let query_time = self.query_time;
         let addr = ParamRef::from_voice(rack_id, target);
-        self.evaluate_live_param_cached(addr, query_time, live_cache)
+        self.app
+            .evaluate_live_param_cached(addr, query_time, live_cache)
     }
 
     /// Borrow `module` directly when unmodulated, or clone only that single `RackModule`
@@ -782,15 +782,15 @@ impl App {
         rack_id: Id,
         zone_id: u16,
         module: &'a RackModule,
-        query_time: f64,
         live_cache: &mut LiveParamCache,
     ) -> (Cow<'a, RackModule>, bool) {
-        let frames = self.module_sample_frames(rack_id, zone_id, module.id);
+        let query_time = self.query_time;
+        let frames = self.app.module_sample_frames(rack_id, zone_id, module.id);
         let mut eff_mod: Option<RackModule> = None;
         let mut markers = cadence_core::score::FrameControls::default();
         if frames != 0 && matches!(module.kind, ModuleKind::Sampler(_)) {
             let key = cadence_core::rack::module_sample_key(rack_id, zone_id, module.id);
-            if let Some(state) = self.live_sampler_frames(key, query_time, live_cache) {
+            if let Some(state) = self.app.live_sampler_frames(key, query_time, live_cache) {
                 let mut effective = module.clone();
                 if let ModuleKind::Sampler(sampler) = &mut effective.kind {
                     sampler.apply_params(state.params);
@@ -808,9 +808,7 @@ impl App {
                 module: module.id,
                 param,
             };
-            if let Some(norm) =
-                self.resolve_live_rack_param(rack_id, target, query_time, live_cache)
-            {
+            if let Some(norm) = self.resolve_live_rack_param(rack_id, target, live_cache) {
                 let m = eff_mod.get_or_insert_with(|| module.clone());
                 let _ = m.kind.write_normalized(param, norm, frames);
             }
@@ -826,14 +824,14 @@ impl App {
         &self,
         rack_ref: RackRef,
         cursor: usize,
-        snapshot: &AudioSnapshot,
     ) -> RackLensView {
         let rack_ui = self
+            .app
             .lenses()
             .rack_ui_for_target(rack_ref)
             .copied()
             .unwrap_or_default();
-        self.build_rack_view_with_ui(rack_ref, &rack_ui, cursor, snapshot)
+        self.build_rack_view_with_ui(rack_ref, &rack_ui, cursor)
     }
 
     pub(in crate::view) fn build_rack_view_with_ui(
@@ -841,14 +839,15 @@ impl App {
         rack_ref: RackRef,
         rack_ui: &crate::RackUiState,
         cursor: usize,
-        snapshot: &AudioSnapshot,
     ) -> RackLensView {
-        let query_time = self.live_query_time(snapshot);
+        let snapshot = self.snapshot;
+        let query_time = self.query_time;
         let mut live_cache = LiveParamCache::for_snapshot(snapshot);
-        let raw_controls =
-            self.control_descriptors_with_rack_ui(Detail::Rack(rack_ref), Some(rack_ui));
+        let raw_controls = self
+            .app
+            .control_descriptors_with_rack_ui(Detail::Rack(rack_ref), Some(rack_ui));
         let (mut controls, control_cursor) = map_controls_with_cache(
-            self,
+            self.app,
             &raw_controls,
             cursor,
             Some(query_time),
@@ -859,7 +858,7 @@ impl App {
             RackRef::Rack(id) => sanitize_wave(snapshot.track_waveform(id)),
         };
 
-        let Some(rack_obj) = self.project().rack_ref(rack_ref) else {
+        let Some(rack_obj) = self.app.project().rack_ref(rack_ref) else {
             return RackLensView {
                 rack_ref,
                 name: match rack_ref {
@@ -885,10 +884,10 @@ impl App {
         let output_label = if rack_ref.is_master() {
             "DAC / WAV".to_string()
         } else {
-            self.rack_name(rack_obj.out.output).to_string()
+            self.app.rack_name(rack_obj.out.output).to_string()
         };
-        let muted = self.flags().rack_muted(rack_ref);
-        let solo = self.flags().rack_solo(rack_ref);
+        let muted = self.app.flags().rack_muted(rack_ref);
+        let solo = self.app.flags().rack_solo(rack_ref);
         let chain_focus = rack_ui.chain_focus();
 
         let chain_effects: Vec<RackInsertCardView> = rack_obj
@@ -907,15 +906,20 @@ impl App {
                         Some(Control {
                             group: d.kind.short_tag(),
                             label: param.label().into(),
-                            display: self.format_effect_param_native(param, native),
+                            display: self.app.format_effect_param_native(param, native),
                             normalized: Some(norm),
                             target: crate::ControlTarget::Param(addr),
-                            controlled: self.param_is_controlled(addr),
+                            controlled: self.app.param_is_controlled(addr),
                         })
                     })
                     .collect();
-                let (hero_controls, _) =
-                    map_controls_with_cache(self, &hero_raw, 0, Some(query_time), &mut live_cache);
+                let (hero_controls, _) = map_controls_with_cache(
+                    self.app,
+                    &hero_raw,
+                    0,
+                    Some(query_time),
+                    &mut live_cache,
+                );
                 RackInsertCardView {
                     device_id: d.id,
                     name: d.name.clone(),
@@ -923,12 +927,7 @@ impl App {
                     bypassed: d.bypassed,
                     active: chain_focus == crate::RackChainFocus::Effect(d.id),
                     gr_db: snapshot.effect_gain_reduction_db(d.id),
-                    visual: self.build_effect_visual_for(
-                        d.id,
-                        query_time,
-                        snapshot,
-                        &mut live_cache,
-                    ),
+                    visual: self.build_effect_visual_for(d.id, &mut live_cache),
                     hero_controls,
                 }
             })
@@ -942,9 +941,10 @@ impl App {
                 let tag = m.kind.tag().short_badge();
                 let active = chain_focus == crate::RackChainFocus::Modulator(m.id);
                 let mut raw_mod_controls = Vec::new();
-                self.push_rack_modulator_controls(rack_ref, m.id, &mut raw_mod_controls);
+                self.app
+                    .push_rack_modulator_controls(rack_ref, m.id, &mut raw_mod_controls);
                 let (all_mod_controls, _) = map_controls_with_cache(
-                    self,
+                    self.app,
                     &raw_mod_controls,
                     if active { cursor } else { 0 },
                     Some(query_time),
@@ -983,7 +983,7 @@ impl App {
                         Some(RackModLinkView {
                             link_id: l.id,
                             target_label: crate::links_ui::format_rack_mod_target(
-                                self.project(),
+                                self.app.project(),
                                 rack_ref,
                                 l.target,
                             ),
@@ -993,12 +993,11 @@ impl App {
                     .collect();
                 let trigger_lane_label = m
                     .trigger_lane
-                    .and_then(|lid| self.lane(lid).map(|l| l.name.clone()))
+                    .and_then(|lid| self.app.lane(lid).map(|l| l.name.clone()))
                     .unwrap_or_else(|| "Any Incoming".into());
                 let visual = self.build_rack_mod_visual(
                     rack_ref,
                     m,
-                    query_time,
                     if active {
                         live_waveform.clone()
                     } else {
@@ -1023,15 +1022,9 @@ impl App {
             .collect();
 
         let focused_effect = match chain_focus {
-            crate::RackChainFocus::Effect(dev_id) => {
-                Some(Box::new(self.build_effect_view_with_cache(
-                    dev_id,
-                    cursor,
-                    query_time,
-                    snapshot,
-                    &mut live_cache,
-                )))
-            }
+            crate::RackChainFocus::Effect(dev_id) => Some(Box::new(
+                self.build_effect_view_with_cache(dev_id, cursor, &mut live_cache),
+            )),
             _ => None,
         };
         let focused_modulator = match chain_focus {
@@ -1044,7 +1037,7 @@ impl App {
         };
 
         let (RackRef::Rack(id), Some(rack)) = (rack_ref, rack_obj.voice_patch()) else {
-            let project = self.project();
+            let project = self.app.project();
             let incoming_sources: Vec<(String, RackRole)> = project
                 .racks
                 .iter()
@@ -1164,8 +1157,6 @@ impl App {
                     rack,
                     zone,
                     active_module_id,
-                    snapshot,
-                    query_time,
                     live_waveform.clone(),
                     &mut live_cache,
                 );
@@ -1192,8 +1183,6 @@ impl App {
                         zone,
                         &modules,
                         &controls,
-                        snapshot,
-                        query_time,
                         &live_waveform,
                         &mut live_cache,
                     );
@@ -1213,15 +1202,7 @@ impl App {
                 )
             };
             let patchbay = if active_tab == RackTab::Patchbay {
-                self.build_patchbay_view(
-                    id,
-                    zone,
-                    rack_ui,
-                    live_waveform.clone(),
-                    snapshot,
-                    query_time,
-                    &mut live_cache,
-                )
+                self.build_patchbay_view(id, zone, rack_ui, live_waveform.clone(), &mut live_cache)
             } else {
                 patchbay::empty_patchbay_view(Vec::new())
             };
@@ -1321,13 +1302,14 @@ impl App {
         }
     }
 
-    pub(in crate::view) fn build_output_view(&self, snapshot: &AudioSnapshot) -> OutputDeckView {
+    pub(in crate::view) fn build_output_view(&self) -> OutputDeckView {
+        let snapshot = self.snapshot;
         use cadence_core::dsp::{format_db_fixed, lin_to_meter_norm};
         let master = snapshot.rack_meter(RackRef::Master);
-        let (master_gr_db, master_gr_hold_db, master_gr_tag) = if self.is_solo_auditioning() {
+        let (master_gr_db, master_gr_hold_db, master_gr_tag) = if self.app.is_solo_auditioning() {
             (0.0, 0.0, None)
         } else {
-            super::mixer::strip_dynamics_gr(&self.project().master.chain, snapshot)
+            super::mixer::strip_dynamics_gr(&self.app.project().master.chain, snapshot)
         };
         let observed = output_observed(snapshot);
         let rms_left = master.map_or(0.0, |m| sanitize_sample(m.output_rms[0]).max(0.0));
@@ -1394,7 +1376,7 @@ impl App {
             ),
         });
         OutputDeckView {
-            title: if self.is_solo_auditioning() {
+            title: if self.app.is_solo_auditioning() {
                 "AUDITION OUTPUT · 32-bit float"
             } else {
                 "MASTER OUTPUT · 32-bit float"
@@ -1431,6 +1413,7 @@ mod tests {
     use crate::view::DeckView;
     use cadence_core::material::Project;
     use cadence_core::rack::{ModuleParam, PanelPin};
+    use cadence_core::runtime::AudioSnapshot;
 
     #[test]
     fn rack_pins_quick_tab_projects_live_dry_waveform_to_pinned_overview() {
@@ -1554,13 +1537,17 @@ mod tests {
         let snap = AudioSnapshot::default();
 
         // Voice Rack -> Voice visual
-        let voice_view = app.build_rack_view(RackRef::Rack(voice_id), 0, &snap);
+        let voice_view = app
+            .projection(&snap)
+            .build_rack_view(RackRef::Rack(voice_id), 0);
         assert_eq!(voice_view.role, RackRole::Voice);
         assert_eq!(voice_view.output_label, "Drum Bus");
         assert!(matches!(voice_view.visual, RackLensVisualView::Voice(_)));
 
         // Bus Rack -> Bus visual with incoming source
-        let bus_view = app.build_rack_view(RackRef::Rack(bus_id), 0, &snap);
+        let bus_view = app
+            .projection(&snap)
+            .build_rack_view(RackRef::Rack(bus_id), 0);
         assert_eq!(bus_view.role, RackRole::Bus);
         assert_eq!(bus_view.output_label, "Master");
         let RackLensVisualView::Bus(bus) = &bus_view.visual else {
@@ -1570,7 +1557,9 @@ mod tests {
         assert!(!bus.out_controls.is_empty());
 
         // Return Rack -> Bus visual receiving send source
-        let ret_view = app.build_rack_view(RackRef::Rack(ret_id), 0, &snap);
+        let ret_view = app
+            .projection(&snap)
+            .build_rack_view(RackRef::Rack(ret_id), 0);
         assert_eq!(ret_view.role, RackRole::Return);
         let RackLensVisualView::Bus(ret) = &ret_view.visual else {
             panic!("expected Bus visual for Return rack");
@@ -1579,7 +1568,7 @@ mod tests {
 
         // Master Rack -> Bus visual with DAC / WAV output
         app.open_rack(RackRef::Master).unwrap();
-        let master_view = app.build_rack_view(RackRef::Master, 0, &snap);
+        let master_view = app.projection(&snap).build_rack_view(RackRef::Master, 0);
         assert_eq!(master_view.role, RackRole::Master);
         assert_eq!(master_view.output_label, "DAC / WAV");
         assert!(matches!(master_view.visual, RackLensVisualView::Bus(_)));

@@ -1,5 +1,5 @@
 //! Rack zone structural mutations (`apply_zone_*`).
-use super::{compact_text, format_midi_note};
+use crate::zones::{compact_text, format_midi_note};
 use crate::*;
 use cadence_core::music::note_name;
 use cadence_core::presets::RackPreset;
@@ -81,11 +81,11 @@ fn default_synth_pad_zone(zone_id: u16, name: String, midi: u8) -> RackZone {
 }
 
 impl App {
-    pub(super) fn clone_rack_patch(&self, id: Id) -> Result<RackPatch> {
+    pub(crate) fn clone_rack_patch(&self, id: Id) -> Result<RackPatch> {
         Ok(self.voice_patch(id).context("Sound Rack missing")?.clone())
     }
 
-    pub(crate) fn apply_zone_select(&mut self, rack: Option<Id>, query: &str) -> Result<Outcome> {
+    pub(super) fn apply_zone_select(&mut self, rack: Option<Id>, query: &str) -> Result<Outcome> {
         let id = self.resolve_voice_rack_id(rack)?;
         let idx = self
             .voice_patch(id)
@@ -97,13 +97,13 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn apply_zone_step(&mut self, rack: Option<Id>, delta: isize) -> Result<Outcome> {
+    pub(super) fn apply_zone_step(&mut self, rack: Option<Id>, delta: isize) -> Result<Outcome> {
         let id = self.resolve_voice_rack_id(rack)?;
         self.step_zone_cursor_for(id, delta);
         Ok(Outcome::default())
     }
 
-    pub(crate) fn apply_zone_add(
+    pub(super) fn apply_zone_add(
         &mut self,
         rack_opt: Option<Id>,
         name: Option<String>,
@@ -164,7 +164,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn add_rack_zone_template(
+    pub(super) fn add_rack_zone_template(
         &mut self,
         rack_id: Id,
         template: AddZoneTemplate,
@@ -305,7 +305,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn add_rack_zone_from_preset(
+    pub(super) fn add_rack_zone_from_preset(
         &mut self,
         rack_id: Id,
         preset_spec: &str,
@@ -365,7 +365,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_zone_duplicate(
+    pub(super) fn apply_zone_duplicate(
         &mut self,
         rack_opt: Option<Id>,
         name: Option<String>,
@@ -408,12 +408,12 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_zone_remove(&mut self, rack_opt: Option<Id>) -> Result<Outcome> {
+    pub(super) fn apply_zone_remove(&mut self, rack_opt: Option<Id>) -> Result<Outcome> {
         let id = self.resolve_voice_rack_id(rack_opt)?;
         self.delete_active_rack_zone(id)
     }
 
-    pub(crate) fn apply_zone_set_sample(
+    pub(super) fn apply_zone_set_sample(
         &mut self,
         rack_opt: Option<Id>,
         path: String,
@@ -440,7 +440,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_zone_load_preset(
+    pub(super) fn apply_zone_load_preset(
         &mut self,
         rack_opt: Option<Id>,
         preset_spec: &str,
@@ -498,7 +498,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_zone_import_folder(
+    pub(super) fn apply_zone_import_folder(
         &mut self,
         rack_opt: Option<Id>,
         folder: String,
@@ -520,7 +520,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_zone_rename(
+    pub(super) fn apply_zone_rename(
         &mut self,
         rack_opt: Option<Id>,
         name: String,
@@ -530,7 +530,7 @@ impl App {
         self.rename_zone(id, zone, &name)
     }
 
-    pub(crate) fn rename_zone(&mut self, id: Id, zone: u16, name: &str) -> Result<Outcome> {
+    pub(super) fn rename_zone(&mut self, id: Id, zone: u16, name: &str) -> Result<Outcome> {
         let mut voice = self.clone_rack_patch(id)?;
         voice
             .zone_mut(zone)
@@ -542,7 +542,7 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_zone_set_range(
+    pub(super) fn apply_zone_set_range(
         &mut self,
         rack_opt: Option<Id>,
         low_midi: u8,
@@ -566,7 +566,7 @@ impl App {
         self.commit(vec![Edit::UpdateRackVoice { id, voice }], label)
     }
 
-    pub(crate) fn apply_zone_set_velocity(
+    pub(super) fn apply_zone_set_velocity(
         &mut self,
         rack_opt: Option<Id>,
         low_vel: f32,
@@ -588,7 +588,7 @@ impl App {
         self.commit(vec![Edit::UpdateRackVoice { id, voice }], label)
     }
 
-    pub(crate) fn apply_zone_set_choke(
+    pub(super) fn apply_zone_set_choke(
         &mut self,
         rack_opt: Option<Id>,
         choke_group: Option<u8>,

@@ -52,7 +52,7 @@ impl App {
     }
 
     /// Exit any active loop and play the song linearly from the current position.
-    pub(crate) fn disable_loop(&mut self) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn disable_loop(&mut self) -> Result<Outcome> {
         let now = self.live().next_step;
         let song = self.song_position(now);
         let segment = Segment::new(now, song, None, self.end_rule());
@@ -67,7 +67,7 @@ impl App {
     }
 
     /// Clear remembered `[` / `]` loop brackets and return to linear song playback.
-    pub(crate) fn clear_loop_region(&mut self) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn clear_loop_region(&mut self) -> Result<Outcome> {
         let out = if self.playing_loop().is_some() {
             self.disable_loop()?
         } else {
@@ -85,7 +85,10 @@ impl App {
     /// - Playing inside `region`: remaps immediately at `now` with zero discontinuity.
     /// - Playing outside `region`: schedules `Change::Timeline` on the launch boundary
     ///   entering at `region.0`.
-    pub(crate) fn activate_loop(&mut self, region: (u32, u32)) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn activate_loop(
+        &mut self,
+        region: (u32, u32),
+    ) -> Result<Outcome> {
         let total = self.project().arrangement_steps() as u32;
         ensure!(
             region.0 < total,
@@ -139,7 +142,7 @@ impl App {
 
     /// `\`: loop the remembered region, or else the section under the Arrange
     /// cursor, or else the full song; from a loop, return to linear song playback.
-    pub(crate) fn toggle_song_loop(&mut self) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn toggle_song_loop(&mut self) -> Result<Outcome> {
         if self.playing_loop().is_some()
             || self
                 .live()
@@ -157,7 +160,10 @@ impl App {
         self.activate_loop(region)
     }
 
-    pub(crate) fn set_end_rule(&mut self, end: EndRule) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn set_end_rule(
+        &mut self,
+        end: EndRule,
+    ) -> Result<Outcome> {
         self.commit_edit(Edit::SetEndRule { end })?;
         self.set_status(format!(
             "At the end the song will {}",

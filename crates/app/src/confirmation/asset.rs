@@ -221,7 +221,7 @@ impl App {
 
     pub(crate) fn save_explicit_preset(
         &mut self,
-        action: crate::apply::ExplicitPreset,
+        action: crate::controller::dispatch::ExplicitPreset,
     ) -> Result<Outcome> {
         let (rack, path) = action.into_parts();
         let save = self.preset_save(rack, None, &path)?;

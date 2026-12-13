@@ -8,7 +8,7 @@
 //! `Placement` or target `RackZone` via the shared `land_recorded_sample` pipeline.
 use crate::bounce::{BounceTarget, SampleDestination, SampleLandingSpec};
 use crate::*;
-use cadence_core::runtime::{AudioSnapshot, CaptureArmSpec};
+use cadence_core::runtime::CaptureArmSpec;
 
 pub(crate) const MAX_RECORDING_BARS: usize = 64;
 
@@ -186,7 +186,7 @@ impl App {
         Ok(self.release_held())
     }
 
-    pub(crate) fn toggle_audio_recording(&mut self) -> Result<Outcome> {
+    pub(super) fn toggle_audio_recording(&mut self) -> Result<Outcome> {
         if self.recording().is_active() || self.recording().needs_recovery() {
             return self.stop_audio_recording();
         }
@@ -201,7 +201,7 @@ impl App {
         self.unique_sample_paths("samples/recordings", name, "rec")
     }
     /// Arm or start live audio input recording with explicit or smart-default options.
-    pub(crate) fn start_audio_recording(&mut self, opts: StartRecordingOpts) -> Result<Outcome> {
+    pub(super) fn start_audio_recording(&mut self, opts: StartRecordingOpts) -> Result<Outcome> {
         self.on_authored_song(|app| app.arm_recording(opts))
     }
 
@@ -387,17 +387,17 @@ impl App {
             }
         });
 
-        out.recording_command = Some(self.hardware.capture.begin_recording(request)?);
+        out.recording_command = Some(self.hardware.arm(request)?);
         Ok(out)
     }
 
     /// Let the engine distinguish an untriggered arm from audio captured
     /// since the last frame. Only explicit cancellation discards samples.
-    pub(crate) fn stop_audio_recording(&mut self) -> Result<Outcome> {
+    pub(super) fn stop_audio_recording(&mut self) -> Result<Outcome> {
         if let Some(ticket) = self.recording().pending_write() {
             return self.retry_recording(&ticket);
         }
-        let recording_command = self.hardware.capture.stop_recording();
+        let recording_command = self.hardware.stop_capture();
         self.set_status(if self.recording().is_active() {
             "Finalizing audio recording…"
         } else {
@@ -409,11 +409,11 @@ impl App {
         })
     }
 
-    pub(crate) fn cancel_audio_recording(&mut self) -> Result<Outcome> {
+    pub(super) fn cancel_audio_recording(&mut self) -> Result<Outcome> {
         if self.offer_recording_recovery() {
             return Ok(Outcome::default());
         }
-        let recording_command = self.hardware.capture.cancel_recording();
+        let recording_command = self.hardware.cancel_capture();
         self.set_status(if recording_command.is_some() {
             "Audio recording cancelled"
         } else {
@@ -426,8 +426,8 @@ impl App {
     }
     /// Hook called by `apply_stop` and `apply_play(false)` so stopping transport cleanly
     /// finalizes an active recording (or disarms an armed quantized recording).
-    pub(crate) fn handle_recording_on_transport_stop(&mut self, out: &mut Outcome) {
-        if let Some(command) = self.hardware.capture.stop_synced_recording() {
+    pub(super) fn handle_recording_on_transport_stop(&mut self, out: &mut Outcome) {
+        if let Some(command) = self.hardware.stop_synced_capture() {
             out.recording_command = Some(command);
         }
     }
@@ -443,15 +443,8 @@ impl App {
         }
     }
 
-    /// Sync live `RecordingState` with [`AudioSnapshot::input`] each frame.
-    pub fn observe_audio_recording(&mut self, snapshot: &AudioSnapshot) {
-        if let Some(message) = self.hardware.capture.observe_input(snapshot.input) {
-            self.set_status(message);
-        }
-    }
-
     /// Cycle software input monitoring (`Off` → `Auto (Armed)` → `On` → `Off`) via `t i`.
-    pub(crate) fn cycle_input_monitor(&mut self) -> Result<Outcome> {
+    pub(super) fn cycle_input_monitor(&mut self) -> Result<Outcome> {
         let next = self.config().audio_input_monitor.cycle(1);
         self.configure_audio_input([crate::preferences::InputEdit::Monitor(next)])
     }
@@ -491,6 +484,7 @@ impl App {
 mod tests {
     use super::*;
     use cadence_core::material::Boundary;
+    use cadence_core::runtime::AudioSnapshot;
 
     #[test]
     fn armed_recording_status_and_sample_monitor_report_song_position_after_cue() {
@@ -516,7 +510,7 @@ mod tests {
             play: true,
         })
         .unwrap();
-        app.advance(4);
+        app.apply(crate::Action::Advance { steps: 4 }).unwrap();
 
         // Quantized (fixed 2 bars): punches in at song bar 18.1.1 (not raw 2.1.1).
         app.start_audio_recording(StartRecordingOpts {

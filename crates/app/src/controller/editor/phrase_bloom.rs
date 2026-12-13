@@ -10,7 +10,7 @@
 
 mod ghosts;
 use crate::view::{ComposeContinuationView, ComposePetalView};
-use crate::{App, EditScope, Outcome};
+use crate::{App, EditScope, Outcome, Write};
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{Edit, Id, NodeBody, NodeValue};
@@ -468,7 +468,7 @@ impl App {
             self.set_status(label);
             return Ok(Outcome::default());
         }
-        self.commit_material(edits, label)
+        self.apply(Write::Material(edits, label))
     }
 
     #[inline]

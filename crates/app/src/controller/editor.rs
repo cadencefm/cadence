@@ -1,5 +1,4 @@
 use crate::*;
-pub(crate) mod apply;
 pub(crate) mod arrangement;
 mod authoring;
 pub(crate) mod browser;
@@ -42,6 +41,61 @@ impl Editor {
 
     pub(super) fn reveal_trial(&mut self, at: workspace::RackCheckpoint, patch: &RackPatch) {
         self.workspace.preview_rack_patch(at, patch);
+    }
+
+    pub(super) fn follow_lane_edit(&mut self, project: &Project, lane: Id, row: usize) {
+        let index = project
+            .lanes
+            .iter()
+            .position(|l| l.id == lane)
+            .unwrap_or(row);
+        self.workspace.bank_lane_at(project, index);
+    }
+
+    pub(super) fn focus_loaded_patch(&mut self, project: &Project, rack: Id) {
+        self.workspace.select_panel_slot(project, rack, 0);
+    }
+
+    pub(super) fn promote_created_rack(&mut self, rack: Id) {
+        self.workspace.promote_created_rack(RackRef::Rack(rack));
+    }
+
+    pub(super) fn reveal_added_module(
+        &mut self,
+        project: &Project,
+        rack: Id,
+        zone: u16,
+        module: u16,
+    ) {
+        self.workspace
+            .reveal_added_module(project, rack, zone, module);
+    }
+
+    pub(super) fn reset_rack_controls(&mut self, rack: Id) {
+        self.workspace.reset_rack_controls(rack);
+    }
+
+    pub(super) fn focus_patchbay_cable(
+        &mut self,
+        project: &Project,
+        rack: Id,
+        zone: u16,
+        cable: u16,
+    ) {
+        self.workspace
+            .select_patchbay_cable(project, rack, zone, cable);
+    }
+
+    pub(super) fn focus_sliced_block(&mut self, lane: Id, placement: Id, node: Id) {
+        self.workspace.focus_block(lane, placement, Some(node));
+    }
+
+    pub(super) fn follow_slice(&mut self, frame: usize, frames: usize) {
+        self.workspace.seek_sample(frame, frames);
+    }
+
+    pub(super) fn reconcile_sample_length(&mut self, frames: usize) {
+        self.workspace.reconcile_sample_length(frames);
     }
 
     pub(super) fn rebind_song(&mut self, previous: &Project, next: &Project) {

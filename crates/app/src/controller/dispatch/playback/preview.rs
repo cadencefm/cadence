@@ -115,7 +115,9 @@ impl App {
 
     /// `Space` handler: when stopped with an active preview audition, stops the preview cleanly
     /// instead of launching song playback; otherwise toggles transport play/pause normally.
-    pub(crate) fn toggle_play_or_stop_preview(&mut self) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn toggle_play_or_stop_preview(
+        &mut self,
+    ) -> Result<Outcome> {
         if !self.live().playing && self.has_preview_audition() {
             return Ok(self.stop_preview_audition());
         }
@@ -669,7 +671,11 @@ impl App {
     }
 
     /// Cue song step `step` (preserving active overrides and ringing voices/tails).
-    pub(crate) fn cue_song(&mut self, step: usize, play: bool) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn cue_song(
+        &mut self,
+        step: usize,
+        play: bool,
+    ) -> Result<Outcome> {
         self.cue_song_with_region(step, play, None)
     }
 
@@ -1041,7 +1047,7 @@ mod tests {
             play: true,
         })
         .unwrap();
-        app.advance(4);
+        app.apply(crate::Action::Advance { steps: 4 }).unwrap();
 
         app.start_audition_on(node, rack, None).unwrap();
         assert!(

@@ -42,15 +42,21 @@ impl PerformanceOp {
             Self::LaunchPart(slot) => {
                 let lane = app.lane_layer().context("Lane layer closed")?;
                 let entry = app.lane_launch_at(lane, slot)?;
-                let result = app.launch(lane, entry, None)?;
+                let result = app.apply(Action::Launch {
+                    lane,
+                    entry,
+                    at: None,
+                })?;
                 app.editor.input.take_lane_layer();
                 Ok(result)
             }
             Self::LaunchBankSection { index } => {
                 if let Some(section_id) = app.effective_bank_sections().get(index).copied() {
                     app.open_section_detail(section_id, false);
-                    let key_hint = app.section_key_char(section_id);
-                    return app.trigger_section_jump_by_id(section_id, key_hint);
+                    return app.apply(Action::JumpSection {
+                        section: section_id,
+                        at: None,
+                    });
                 }
                 Ok(Outcome::default())
             }
@@ -71,7 +77,11 @@ impl PerformanceOp {
                     ..
                 }) = selected
                 {
-                    return app.launch(lane, entry, None);
+                    return app.apply(Action::Launch {
+                        lane,
+                        entry,
+                        at: None,
+                    });
                 }
                 Ok(Outcome::default())
             }
@@ -116,7 +126,7 @@ impl PerformanceOp {
                 Ok(Outcome::default())
             }
             Self::KeepTakeSelection => app.keep_take_selection(),
-            Self::ToggleTakeArmed => app.toggle_take_armed(),
+            Self::ToggleTakeArmed => app.apply(Action::ToggleTakeArmed),
             Self::OpenTakeSave => {
                 app.open_file_hub_for_take_save();
                 Ok(Outcome::default())

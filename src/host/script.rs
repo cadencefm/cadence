@@ -49,6 +49,13 @@ pub fn replay_key_script(app: &mut App, path: &Path) -> Result<serde_json::Value
     replay_key_script_str(app, text)
 }
 
+fn replay_action(app: &mut App, action: Action) -> Result<bool> {
+    let outcome = app.apply(action)?;
+    apply_outcome(app, None, &outcome)?;
+    settle_browser(app, false)?;
+    Ok(outcome.quit)
+}
+
 /// Replay JSONL key/action script text through the pure `cadence-app` controller.
 pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Value> {
     let mut count = 0;
@@ -68,35 +75,16 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
             line_no + 1,
             step.label
         );
+        let context = || format!("Key script line {} ({})", line_no + 1, step.label);
         let mut quit = false;
-        if let Some(action) = step.action {
-            let outcome = app
-                .apply(action)
-                .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
-            apply_outcome(app, None, &outcome)
-                .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
-            settle_browser(app, false)
-                .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
-            quit |= outcome.quit;
-        }
-        if !quit {
-            for action in step.actions {
-                let outcome = app
-                    .apply(action)
-                    .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
-                apply_outcome(app, None, &outcome)
-                    .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
-                settle_browser(app, false)
-                    .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
-                if outcome.quit {
-                    quit = true;
-                    break;
-                }
+        for action in step.action.into_iter().chain(step.actions) {
+            if replay_action(app, action).with_context(context)? {
+                quit = true;
+                break;
             }
         }
         if !quit && !step.keys.is_empty() {
-            quit |= replay_view_keys(app, &step.keys)
-                .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
+            quit |= replay_view_keys(app, &step.keys).with_context(context)?;
         }
         if !quit {
             if let Some(advance) = &step.advance {
@@ -106,8 +94,8 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
                     meter,
                     cadence_core::music::DefaultUnit::Steps,
                 )
-                .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
-                app.advance(steps);
+                .with_context(context)?;
+                quit = replay_action(app, Action::Advance { steps }).with_context(context)?;
             }
         }
         let document = app.durable_document();

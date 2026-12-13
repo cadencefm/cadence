@@ -46,8 +46,10 @@ fn addressed_value_mode_edits_and_scoped_curve_gestures_keep_distinct_breakpoint
         app.apply(Action::Undo).unwrap();
         assert_eq!(app.project(), &before);
 
-        app.execute_radial_command(RadialCommand::SetValueInterpolation(None))
-            .unwrap();
+        app.apply(crate::Request::Radial(
+            RadialCommand::SetValueInterpolation(None),
+        ))
+        .unwrap();
         let (replacement, owner) = app
             .project()
             .resolve_node_override(scope.override_scope(), source);
@@ -72,10 +74,10 @@ fn addressed_value_mode_edits_and_scoped_curve_gestures_keep_distinct_breakpoint
         app.apply(Action::Undo).unwrap();
         assert_eq!(app.project(), &scoped);
 
-        app.execute_radial_command(RadialCommand::SetNodeValueMode {
+        app.apply(crate::Request::Radial(RadialCommand::SetNodeValueMode {
             node_id: source,
             mode: initial,
-        })
+        }))
         .unwrap();
         let mut expected = scoped.clone();
         let NodeBody::Values { mode, .. } = &mut expected.node_mut(replacement).unwrap().body
@@ -323,7 +325,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
     let r0 = RackRef::Rack(app.project().racks[0].id);
     app.apply(Action::AddEffect {
         rack: r0,
-        kind: "filter".into(),
+        kind: cadence_core::mixer::EffectKindTag::Filter,
     })
     .unwrap();
     let fx_id = app.project().racks[0].chain.last().unwrap().id;
@@ -671,7 +673,7 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
 
     app.apply(Action::AddEffect {
         rack: rack0_ref,
-        kind: "filter".into(),
+        kind: cadence_core::mixer::EffectKindTag::Filter,
     })
     .unwrap();
     let fx_id = app.rack(rack0).unwrap().chain.last().unwrap().id;

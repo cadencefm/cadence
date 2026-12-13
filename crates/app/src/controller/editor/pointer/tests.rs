@@ -211,7 +211,7 @@ fn coalesced_fader_and_param_pair_drags_collapse_into_single_undo_steps() {
     // 3. 10 sequential SetParamPairNormalized ops (2D Bode/EQ handle drag) -> 1 Undo
     app.apply(Action::AddEffect {
         rack: r,
-        kind: "eq".into(),
+        kind: cadence_core::mixer::EffectKindTag::Eq,
     })
     .unwrap();
     let eq_id = app.rack_chain(r).last().unwrap().id;
@@ -694,7 +694,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
 
     app.apply(Action::AddEffect {
         rack: r,
-        kind: "filter".into(),
+        kind: cadence_core::mixer::EffectKindTag::Filter,
     })
     .unwrap();
     let slot_idx = app.rack_chain(r).len() - 1;

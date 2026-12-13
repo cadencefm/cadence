@@ -52,7 +52,7 @@ fn begin(app: &mut App) {
 }
 
 fn finish(app: &mut App, steps: u64) {
-    app.advance(steps);
+    app.apply(cadence_app::Action::Advance { steps }).unwrap();
     app.apply(Action::SetTakeArmed { armed: false }).unwrap();
     app.apply(Action::Stop).unwrap();
 }
@@ -172,7 +172,8 @@ fn mixed_meter_cards_write_exactly_the_marked_passage() {
     project.instances.push(SectionInstance::new(31, 30, 16));
     let mut app = studio(project);
     begin(&mut app);
-    app.advance(16);
+    app.apply(cadence_app::Action::Advance { steps: 16 })
+        .unwrap();
     app.apply(Action::Launch {
         lane: LEAD,
         entry: Launchable::new(HIGH),
@@ -231,7 +232,8 @@ fn a_loop_keeps_each_pass_with_the_original_restart_phase_and_exceptions() {
 fn recording_mid_bar_never_overwrites_music_outside_the_recording() {
     let mut app = studio(song([Placement::new(21, LOW, 0, 32)]));
     app.apply(Action::Play { playing: true }).unwrap();
-    app.advance(5);
+    app.apply(cadence_app::Action::Advance { steps: 5 })
+        .unwrap();
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     app.apply(Action::Launch {
         lane: LEAD,
@@ -259,7 +261,8 @@ fn recording_mid_bar_never_overwrites_music_outside_the_recording() {
 fn rejected_split_preserves_the_song_take_and_revision() {
     let mut app = studio(song([Placement::new(Id::MAX - 1, LOW, 0, 32)]));
     begin(&mut app);
-    app.advance(3);
+    app.apply(cadence_app::Action::Advance { steps: 3 })
+        .unwrap();
     app.apply(Action::Launch {
         lane: LEAD,
         entry: Launchable::new(HIGH),
@@ -353,7 +356,8 @@ fn live_rides_do_not_split_placements_or_detach_their_bindings() {
     let mut app = studio(project);
     begin(&mut app);
     for t in 1..32 {
-        app.advance(1);
+        app.apply(cadence_app::Action::Advance { steps: 1 })
+            .unwrap();
         app.apply(Action::LiveValue {
             target: ParamRef::Out {
                 rack: RackRef::Master,
@@ -649,7 +653,8 @@ fn a_kept_mute_covers_the_winning_pickup_without_silencing_the_hidden_tail() {
         let mut app = adjacent_visits(later_first, false);
         begin(&mut app);
         launch_response(&mut app);
-        app.advance(14);
+        app.apply(cadence_app::Action::Advance { steps: 14 })
+            .unwrap();
         app.apply(Action::SetLaneMuted {
             lane: LEAD,
             muted: true,

@@ -780,13 +780,58 @@ impl CoalesceKey {
     }
 }
 
-impl App {
-    pub(crate) fn commit_material_edit(&mut self, edit: Edit) -> Result<Outcome> {
-        let label = self.describe_edit(&edit);
-        self.commit_material(vec![edit], label)
-    }
+/// A planned edit carries its musical scope and the effects that must succeed with it.
+/// Document history, publication and recording remain private to command execution.
+pub(crate) enum Write {
+    Project(Vec<Edit>, String),
+    Material(Vec<Edit>, String),
+    Step(Edit),
+    Gesture(Vec<Edit>, String, CoalesceKey, bool),
+    Generated(Vec<Edit>, String, GeneratedSample),
+    Parameter(ParamRef, f32, String, Option<CoalesceKey>),
+    Reset(ParamRef, f32, String),
+    Pair(Vec<Edit>, String, CoalesceKey, Vec<Ride>),
+    ControllerPoint(Vec<Edit>, String, ParamRef, Id, bool),
+}
 
-    pub(crate) fn commit_material(&mut self, edits: Vec<Edit>, label: String) -> Result<Outcome> {
+impl Write {
+    pub(in crate::controller::dispatch) fn publish(self, app: &mut App) -> Result<Outcome> {
+        match self {
+            Self::Project(edits, label) => app.commit(edits, label),
+            Self::Material(edits, label) => app.commit_material(edits, label),
+            Self::Step(edit) => {
+                let label = app.describe_edit(&edit);
+                app.commit_material(vec![edit], label)
+            }
+            Self::Gesture(edits, label, key, merge) => {
+                app.commit_coalesced(edits, label, key, merge)
+            }
+            Self::Generated(edits, label, sample) => {
+                app.commit_generated_sample(edits, label, sample)
+            }
+            Self::Parameter(address, value, label, key) => {
+                app.commit_param(address, value, label, key)
+            }
+            Self::Reset(address, value, label) => {
+                let edits = app.param_edits(address, value)?;
+                app.publish_param(address, edits, label, None)
+            }
+            Self::Pair(edits, label, key, rides) => {
+                app.commit_control_pair(edits, label, key, rides)
+            }
+            Self::ControllerPoint(edits, label, target, node, merge) => {
+                app.commit_midi_point(edits, label, target, node, merge)
+            }
+        }
+    }
+}
+
+impl App {
+    pub(in crate::controller::dispatch) fn commit_material(
+        &mut self,
+        edits: Vec<Edit>,
+        label: String,
+    ) -> Result<Outcome> {
         self.commit_material_gesture(edits, label, None, Vec::new())
     }
 
@@ -902,11 +947,15 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn commit(&mut self, edits: Vec<Edit>, label: String) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn commit(
+        &mut self,
+        edits: Vec<Edit>,
+        label: String,
+    ) -> Result<Outcome> {
         self.commit_song(edits, label, EditEffects::default())
     }
 
-    pub(crate) fn commit_generated_sample(
+    pub(in crate::controller::dispatch) fn commit_generated_sample(
         &mut self,
         edits: Vec<Edit>,
         label: String,
@@ -922,7 +971,7 @@ impl App {
         )
     }
 
-    pub(crate) fn commit_with_rides(
+    pub(in crate::controller::dispatch) fn commit_with_rides(
         &mut self,
         edits: Vec<Edit>,
         label: String,
@@ -1287,17 +1336,7 @@ impl App {
             status: format!(" · forked from bar {bar_num}"),
         }))
     }
-    pub(crate) fn commit_param_reset(
-        &mut self,
-        address: ParamRef,
-        value: f32,
-        label: String,
-    ) -> Result<Outcome> {
-        let edits = self.param_edits(address, value)?;
-        self.publish_param(address, edits, label, None)
-    }
-
-    pub(crate) fn commit_param(
+    pub(in crate::controller::dispatch) fn commit_param(
         &mut self,
         address: ParamRef,
         value: f32,
@@ -1455,7 +1494,7 @@ impl App {
         }
         Ok(out)
     }
-    pub(crate) fn commit_coalesced(
+    pub(in crate::controller::dispatch) fn commit_coalesced(
         &mut self,
         edits: Vec<Edit>,
         label: String,
@@ -1464,7 +1503,7 @@ impl App {
     ) -> Result<Outcome> {
         self.commit_material_gesture(edits, label, Some((key, coalesce)), Vec::new())
     }
-    pub(crate) fn commit_control_pair(
+    fn commit_control_pair(
         &mut self,
         edits: Vec<Edit>,
         label: String,
@@ -1487,7 +1526,7 @@ impl App {
 
     /// A written CC point and the handoff from its live ride share a window
     /// and one recording boundary, including when the point is unchanged.
-    pub(crate) fn commit_midi_point(
+    fn commit_midi_point(
         &mut self,
         edits: Vec<Edit>,
         label: String,
@@ -1663,7 +1702,10 @@ impl App {
     }
 
     /// Undo or redo one transaction.
-    pub(crate) fn step_history(&mut self, step: HistoryStep) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn step_history(
+        &mut self,
+        step: HistoryStep,
+    ) -> Result<Outcome> {
         if step == HistoryStep::Undo {
             if let Some((popped, remaining)) = self.playback.session.pop_staged() {
                 let label = popped.label(self.project());

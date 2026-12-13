@@ -823,7 +823,7 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
     let r0 = RackRef::Rack(app.project().racks[0].id);
     app.apply(Action::AddEffect {
         rack: r0,
-        kind: "reverb".into(),
+        kind: cadence_core::mixer::EffectKindTag::Reverb,
     })
     .unwrap();
     let fx_id = app.project().racks[0].chain.last().unwrap().id;
@@ -1052,7 +1052,7 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
     let first_rack = RackRef::Rack(app.project().racks[0].id);
     app.apply(Action::AddEffect {
         rack: first_rack,
-        kind: "drive".into(),
+        kind: cadence_core::mixer::EffectKindTag::Drive,
     })
     .unwrap();
     let fx_id = app.project().racks[0]

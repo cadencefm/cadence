@@ -439,7 +439,7 @@ impl App {
             .next_instance_of(self.project(), id, self.arrange_ui().step)
     }
 
-    pub(crate) fn jump_to_section_id(
+    pub(in crate::controller::dispatch) fn jump_to_section_id(
         &mut self,
         id: Id,
         key_hint: Option<char>,
@@ -567,7 +567,10 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn delete_section_confirmed(&mut self, id: Id) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn delete_section_confirmed(
+        &mut self,
+        id: Id,
+    ) -> Result<Outcome> {
         let name = self.section(id).context("Section missing")?.name.clone();
         let out = self.commit_edit(Edit::RemoveSection { id })?;
         self.set_status(format!("Deleted section '{name}'"));
@@ -595,7 +598,10 @@ impl App {
     /// Make a section's block (`placement`, or the selected block) this instance's own: a copy
     /// of it as an override (preserving full relative start including negative pickups, phase,
     /// offset, and exceptions), so that edits change this instance and no other.
-    pub(crate) fn own_section_block(&mut self, placement: Option<Id>) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn own_section_block(
+        &mut self,
+        placement: Option<Id>,
+    ) -> Result<Outcome> {
         let target_id = placement
             .or(self.selected_placement())
             .context("No section block selected")?;
@@ -647,7 +653,10 @@ impl App {
 
     /// Remove an instance-owned override block (`placement`) so the section's shared block plays
     /// here again.
-    pub(crate) fn revert_section_block(&mut self, placement: Id) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn revert_section_block(
+        &mut self,
+        placement: Id,
+    ) -> Result<Outcome> {
         let block = self.block(placement).context("Placement missing")?;
         let Home::Instance(at) = block.home else {
             bail!("This block is already shared across the section");
@@ -772,7 +781,11 @@ impl App {
     /// taken into the section. Anywhere else, the section's items become what the song
     /// plays there and the section is placed there. Either way the bars sound as they did,
     /// and every other instance now plays the same.
-    pub(crate) fn capture_section(&mut self, section: Id, at: Option<u32>) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn capture_section(
+        &mut self,
+        section: Id,
+        at: Option<u32>,
+    ) -> Result<Outcome> {
         let project = self.project();
         let definition = project.section(section).context("Section missing")?.clone();
         let existing = match at {
@@ -871,7 +884,11 @@ impl App {
 
     /// Write one instance of `section` back to the song as ordinary placements and take
     /// the instance off. The bars sound as they did; the section keeps its other instances.
-    pub(crate) fn detach_section(&mut self, section: Id, at: Option<u32>) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn detach_section(
+        &mut self,
+        section: Id,
+        at: Option<u32>,
+    ) -> Result<Outcome> {
         let project = self.project();
         let definition = project.section(section).context("Section missing")?.clone();
         let placed = match at {

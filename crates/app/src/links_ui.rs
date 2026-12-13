@@ -1301,11 +1301,17 @@ impl App {
                 self.open_link_menu_picker(format!("BIND TO MACRO · {tname}"), entries)
             }
             LinkMenuAction::BindParamToMacroSlot { target, slot } => {
-                self.apply_bind_macro(slot, target, 0.0, 1.0)
+                self.apply(Action::BindMacro {
+                    index: slot,
+                    target,
+                    min: 0.0,
+                    max: 1.0,
+                })
             }
-            LinkMenuAction::UnbindMacro { index, binding } => {
-                self.apply_unbind_macro(index, Some(binding))
-            }
+            LinkMenuAction::UnbindMacro { index, binding } => self.apply(Action::UnbindMacro {
+                index,
+                binding: Some(binding),
+            }),
             LinkMenuAction::AttachModulation { target, node } => {
                 let mut ctx = self.workflow_context();
                 ctx.mod_target = Some(target);
@@ -1320,12 +1326,19 @@ impl App {
             LinkMenuAction::EditModulation(id) => {
                 self.begin_workflow(WorkflowKind::EditModulation(id))
             }
-            LinkMenuAction::UnlinkModulation(id) => self.apply_delete_modulation(id),
+            LinkMenuAction::UnlinkModulation(id) => {
+                self.apply(Action::DeleteModulation { modulation: id })
+            }
             LinkMenuAction::ToggleControlBypass(stage) => {
                 let bypassed = self.node(stage).is_some_and(|n| n.body.is_bypassed());
-                self.apply_set_node_bypass(stage, !bypassed)
+                self.apply(Request::MaterialBypass {
+                    node: stage,
+                    bypassed: !bypassed,
+                })
             }
-            LinkMenuAction::UnwrapControlStage { site, stage } => self.apply_unwrap(site, stage),
+            LinkMenuAction::UnwrapControlStage { site, stage } => {
+                self.apply(Action::Unwrap { site, stage })
+            }
             LinkMenuAction::PickSiteForControlTransform { rack, target_name } => {
                 let sites = self.candidate_control_sites(Some(rack));
                 let entries: Vec<_> = sites
@@ -1413,26 +1426,26 @@ impl App {
                             },
                         );
                         let redirect = self.chain_site_edit(site, stage_id)?;
-                        let out = self.commit(
+                        let out = self.apply(Write::Project(
                             vec![
                                 Edit::PutNode { node: curve_node },
                                 Edit::PutNode { node: stage_node },
                                 redirect,
                             ],
                             format!("Added per-note Control '{target_name}' with inline curve"),
-                        )?;
+                        ))?;
                         self.select_node(curve_id)?;
                         return Ok(out);
                     }
                 };
-                self.apply_wrap(
+                self.apply(Action::Wrap {
                     site,
-                    TransformOp::Control {
+                    transform: TransformOp::Control {
                         target: target_name,
                     },
-                    vec![curve_id],
-                    None,
-                )
+                    side: vec![curve_id],
+                    name: None,
+                })
             }
             LinkMenuAction::PinValue(pin) => self.begin_pin_value_input(pin),
             LinkMenuAction::ClearPin(pin) => self.set_score_pin(pin, None, None),
@@ -1441,7 +1454,7 @@ impl App {
                 self.open_song_properties(crate::song_props::SongPropRow::Harmony, false);
                 Ok(Outcome::default())
             }
-            LinkMenuAction::UnlinkSongHarmony => self.set_song_harmony(None),
+            LinkMenuAction::UnlinkSongHarmony => self.apply(Action::SetSongHarmony { node: None }),
             LinkMenuAction::EditSectionHarmony(section) => {
                 self.begin_workflow(WorkflowKind::EditSection(section))
             }
@@ -1453,10 +1466,10 @@ impl App {
                     .clone();
                 let sec_name = updated.name.clone();
                 updated.conductor.harmony = None;
-                self.commit(
+                self.apply(Write::Project(
                     vec![Edit::PutSection { section: updated }],
                     format!("Section '{sec_name}' harmony → Inherited"),
-                )
+                ))
             }
             LinkMenuAction::AttachNodeAsModulation(node_id) => {
                 let ctx = WorkflowContext {
@@ -1571,16 +1584,21 @@ impl App {
     pub(crate) fn unlink_focused_control_link(&mut self) -> Option<Result<Outcome>> {
         let target = self.selected_control().map(|c| c.target)?;
         match target {
-            ControlTarget::ModulationLink { id, .. } => Some(self.apply_delete_modulation(id)),
+            ControlTarget::ModulationLink { id, .. } => {
+                Some(self.apply(Action::DeleteModulation { modulation: id }))
+            }
             ControlTarget::ControlStage { stage, .. } => self
                 .sole_reader_site(stage)
                 .ok()
-                .map(|site| self.apply_unwrap(site, stage)),
+                .map(|site| self.apply(Action::Unwrap { site, stage })),
             ControlTarget::Score(ScoreControl::Pin(pin)) => {
                 Some(self.set_score_pin(pin, None, None))
             }
             ControlTarget::MacroBinding { index, binding } => {
-                Some(self.apply_unbind_macro(index, Some(binding)))
+                Some(self.apply(Action::UnbindMacro {
+                    index,
+                    binding: Some(binding),
+                }))
             }
             ControlTarget::FilterEnvSource(device) => {
                 let has_custom = self.effect(device).is_some_and(
@@ -1624,16 +1642,24 @@ impl App {
     pub(crate) fn unlink_graph_cable(&mut self, cable: crate::view::GraphCable) -> Result<Outcome> {
         use crate::view::GraphCable;
         match cable {
-            GraphCable::Send { source, target, .. } => {
-                self.apply_set_rack_send(source, target, None)
+            GraphCable::Send { source, target, .. } => self.apply(Action::SetRackSend {
+                rack: source,
+                target,
+                amount: None,
+            }),
+            GraphCable::Modulation(id) => self.apply(Action::DeleteModulation { modulation: id }),
+            GraphCable::Duck(id) => self.apply(Action::DeleteDuck { duck: id }),
+            GraphCable::FilterEnv { device, .. } => {
+                self.apply(Action::SetFilterEnvSource { device, node: None })
             }
-            GraphCable::Modulation(id) => self.apply_delete_modulation(id),
-            GraphCable::Duck(id) => self.apply_delete_duck(id),
-            GraphCable::FilterEnv { device, .. } => self.apply_set_filter_env_source(device, None),
-            GraphCable::BusRoute { rack, .. } => self.apply_set_rack_output(rack, RackRef::Master),
-            GraphCable::MacroBinding { index, binding } => {
-                self.apply_unbind_macro(index, Some(binding))
-            }
+            GraphCable::BusRoute { rack, .. } => self.apply(Action::SetRackOutput {
+                rack,
+                output: RackRef::Master,
+            }),
+            GraphCable::MacroBinding { index, binding } => self.apply(Action::UnbindMacro {
+                index,
+                binding: Some(binding),
+            }),
         }
     }
 
@@ -1744,6 +1770,6 @@ impl App {
             }
         }
         let n = cables.len();
-        self.commit(edits, format!("Unlinked {n} cables"))
+        self.apply(Write::Project(edits, format!("Unlinked {n} cables")))
     }
 }

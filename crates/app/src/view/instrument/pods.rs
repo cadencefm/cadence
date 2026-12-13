@@ -2,7 +2,6 @@
 //! for the Sound Rack (`RackLensView`) and Insert Effect (`EffectDeckView`) lenses.
 use super::super::live_params::LiveParamCache;
 use super::{ControlView, ModuleVisualView, RackModulePillView};
-use crate::App;
 use cadence_core::material::Id;
 use cadence_core::mixer::{EffectKind, EffectParam};
 use cadence_core::params::{format_pan, InstrumentParam, ParamRef, RackParam};
@@ -10,7 +9,6 @@ use cadence_core::rack::{
     ModuleKind, ModuleKindTag, ModuleParam, PitchTracking, RackModule, RackPatch, RackZone,
     ZoneParam,
 };
-use cadence_core::runtime::AudioSnapshot;
 
 /// Labeled semantic cluster of rotary dials / discrete selector switches rendered as a recessed pod.
 #[derive(Clone, Debug)]
@@ -404,14 +402,12 @@ fn strip_redundant_module_prefix(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_quick_cards_and_out(
-    app: &App,
+    projection: &crate::view::FrameProjection<'_>,
     rack_id: Id,
     rack: &RackPatch,
     zone: &RackZone,
     modules: &[RackModulePillView],
     controls: &[ControlView],
-    snapshot: &AudioSnapshot,
-    query_time: f64,
     live_waveform: &[f32],
     live_cache: &mut LiveParamCache,
 ) -> (Vec<RackQuickCardView>, Vec<ControlView>) {
@@ -476,17 +472,9 @@ pub(super) fn build_quick_cards_and_out(
         } else {
             Vec::new()
         };
-        let (eff_mod, _) = app.live_effective_module(rack_id, zone.id, m, query_time, live_cache);
-        let visual = app.build_module_visual(
-            rack_id,
-            rack,
-            zone,
-            Some(mid),
-            snapshot,
-            query_time,
-            scope_wave,
-            live_cache,
-        );
+        let (eff_mod, _) = projection.live_effective_module(rack_id, zone.id, m, live_cache);
+        let visual =
+            projection.build_module_visual(rack_id, rack, zone, Some(mid), scope_wave, live_cache);
         cards.push(RackQuickCardView {
             module_id: mid,
             pill_slot,

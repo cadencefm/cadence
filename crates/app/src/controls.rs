@@ -425,7 +425,7 @@ impl App {
         device: Id,
         next: Option<Id>,
     ) -> Result<Outcome> {
-        self.apply_set_filter_env_source(device, next)
+        self.apply(Action::SetFilterEnvSource { device, node: next })
     }
 
     pub fn effect(&self, id: Id) -> Option<(RackRef, &EffectDevice)> {
@@ -1188,27 +1188,35 @@ impl App {
             }
             ControlTarget::ControlStage { stage, .. } => {
                 let bypassed = self.node(stage).is_some_and(|n| n.body.is_bypassed());
-                self.apply_set_node_bypass(stage, !bypassed)
+                self.apply(Request::MaterialBypass {
+                    node: stage,
+                    bypassed: !bypassed,
+                })
             }
             ControlTarget::Score(target) => {
                 self.nudge_score_control(target, direction, coarse, coalesce)
             }
-            ControlTarget::Mute(rack) => {
-                self.switch_rack(rack, MixFlag::Mute, SwitchIntent::Toggle)
-            }
-            ControlTarget::Solo(rack) => {
-                self.switch_rack(rack, MixFlag::Solo, SwitchIntent::Toggle)
-            }
-            ControlTarget::LaneMute(lane) => {
-                self.switch_lane(lane, MixFlag::Mute, SwitchIntent::Toggle)
-            }
-            ControlTarget::LaneSolo(lane) => {
-                self.switch_lane(lane, MixFlag::Solo, SwitchIntent::Toggle)
-            }
-            ControlTarget::Bypass(id) | ControlTarget::Effect(id) => self.apply_set_effect_bypass(
-                id,
-                !self.effect(id).context("Effect missing")?.1.bypassed,
-            ),
+            ControlTarget::Mute(rack) => self.apply(Request::RackSwitch(
+                rack,
+                MixFlag::Mute,
+                SwitchIntent::Toggle,
+            )),
+            ControlTarget::Solo(rack) => self.apply(Request::RackSwitch(
+                rack,
+                MixFlag::Solo,
+                SwitchIntent::Toggle,
+            )),
+            ControlTarget::LaneMute(lane) => self.apply(Request::LaneSwitch(
+                lane,
+                MixFlag::Mute,
+                SwitchIntent::Toggle,
+            )),
+            ControlTarget::LaneSolo(lane) => self.apply(Request::LaneSwitch(
+                lane,
+                MixFlag::Solo,
+                SwitchIntent::Toggle,
+            )),
+            ControlTarget::Bypass(id) | ControlTarget::Effect(id) => self.toggle_effect_bypass(id),
             ControlTarget::FilterEnvSource(id) => {
                 let current = match self.effect(id).context("Effect missing")?.1.kind {
                     cadence_core::mixer::EffectKind::Filter(p) => p.env_node_id,
@@ -1248,7 +1256,11 @@ impl App {
                 let next_rack =
                     candidates[(pos + step).rem_euclid(candidates.len() as isize) as usize];
                 let position = self.rack_chain(next_rack).len();
-                let out = self.apply_move_effect(id, next_rack, position)?;
+                let out = self.apply(Action::MoveEffect {
+                    device: id,
+                    rack: next_rack,
+                    position,
+                })?;
                 self.set_selected_rack(next_rack);
                 Ok(out)
             }
@@ -1287,7 +1299,11 @@ impl App {
             });
             return Ok(Outcome::default());
         }
-        let out = self.apply_move_effect(device, owner, next)?;
+        let out = self.apply(Action::MoveEffect {
+            device,
+            rack: owner,
+            position: next,
+        })?;
         if matches!(self.detail(), Detail::Rack(_)) {
             if let Some(new_idx) = self
                 .control_descriptors()
@@ -1316,7 +1332,7 @@ impl App {
         let step = if direction >= 0 { 1 } else { -1 };
         let next_idx = (pos + step).rem_euclid(targets.len() as isize) as usize;
         let output = targets[next_idx];
-        self.apply_set_rack_output(id, output)
+        self.apply(Action::SetRackOutput { rack: id, output })
     }
 
     fn duck(&self, id: Id) -> Result<&Duck> {
@@ -1369,13 +1385,13 @@ impl App {
         );
         let changes = vec![Edit::PutDuck { duck }];
         match edit {
-            DuckEdit::Nudge { coalesce, .. } => self.commit_coalesced(
+            DuckEdit::Nudge { coalesce, .. } => self.apply(Write::Gesture(
                 changes,
                 label,
                 document::CoalesceKey::DuckField(id, field),
                 coalesce,
-            ),
-            DuckEdit::Set(_) | DuckEdit::Reset => self.commit(changes, label),
+            )),
+            DuckEdit::Set(_) | DuckEdit::Reset => self.apply(Write::Project(changes, label)),
         }
     }
 
@@ -1392,22 +1408,36 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
-            ControlTarget::ControlStage { stage, .. } => self.apply_set_node_bypass(stage, false),
+            ControlTarget::ControlStage { stage, .. } => self.apply(Request::MaterialBypass {
+                node: stage,
+                bypassed: false,
+            }),
             ControlTarget::Score(target) => self.reset_score_control(target),
-            ControlTarget::LaneMute(lane) => {
-                self.switch_lane(lane, MixFlag::Mute, SwitchIntent::Set(false))
-            }
-            ControlTarget::LaneSolo(lane) => {
-                self.switch_lane(lane, MixFlag::Solo, SwitchIntent::Set(false))
-            }
-            ControlTarget::Mute(rack) => {
-                self.switch_rack(rack, MixFlag::Mute, SwitchIntent::Set(false))
-            }
-            ControlTarget::Solo(rack) => {
-                self.switch_rack(rack, MixFlag::Solo, SwitchIntent::Set(false))
-            }
+            ControlTarget::LaneMute(lane) => self.apply(Request::LaneSwitch(
+                lane,
+                MixFlag::Mute,
+                SwitchIntent::Set(false),
+            )),
+            ControlTarget::LaneSolo(lane) => self.apply(Request::LaneSwitch(
+                lane,
+                MixFlag::Solo,
+                SwitchIntent::Set(false),
+            )),
+            ControlTarget::Mute(rack) => self.apply(Request::RackSwitch(
+                rack,
+                MixFlag::Mute,
+                SwitchIntent::Set(false),
+            )),
+            ControlTarget::Solo(rack) => self.apply(Request::RackSwitch(
+                rack,
+                MixFlag::Solo,
+                SwitchIntent::Set(false),
+            )),
             ControlTarget::Bypass(id) | ControlTarget::Effect(id) => {
-                self.apply_set_effect_bypass(id, false)
+                self.apply(Action::SetEffectBypass {
+                    device: id,
+                    bypassed: false,
+                })
             }
             ControlTarget::Duck {
                 id,
@@ -1448,10 +1478,19 @@ impl App {
                         return Ok(Outcome::default());
                     }
                 };
-                self.commit(vec![Edit::UpdateRackVoice { id: rack, voice }], label)
+                self.apply(Write::Project(
+                    vec![Edit::UpdateRackVoice { id: rack, voice }],
+                    label,
+                ))
             }
-            ControlTarget::FilterEnvSource(id) => self.apply_set_filter_env_source(id, None),
-            ControlTarget::RackOutput(id) => self.apply_set_rack_output(id, RackRef::Master),
+            ControlTarget::FilterEnvSource(id) => self.apply(Action::SetFilterEnvSource {
+                device: id,
+                node: None,
+            }),
+            ControlTarget::RackOutput(id) => self.apply(Action::SetRackOutput {
+                rack: id,
+                output: RackRef::Master,
+            }),
             _ => Ok(Outcome::default()),
         }
     }
@@ -1467,7 +1506,11 @@ impl App {
         let site = self
             .outer_chain_site_for_detail()
             .context("Open a Placement or Lane detail deck to reorder its chain")?;
-        let res = self.apply_reorder_chain(site, node, direction.clamp(-1, 1));
+        let res = self.apply(Action::ReorderChain {
+            site,
+            stage: node,
+            direction: direction.clamp(-1, 1),
+        });
         self.sync_viewports();
         res
     }

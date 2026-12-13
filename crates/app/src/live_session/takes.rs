@@ -493,7 +493,7 @@ mod tests {
         .unwrap();
         app.install_test_journal(journal);
         app.apply(Action::Play { playing: true }).unwrap();
-        app.advance(8);
+        app.apply(crate::Action::Advance { steps: 8 }).unwrap();
         app
     }
 
@@ -536,8 +536,10 @@ mod tests {
         assert!(app.apply(Action::Play { playing: true }).is_err());
         assert!(!app.playing());
         assert!(!app.request_quit().quit);
-        app.execute_radial_command(RadialCommand::Studio(crate::StudioCommand::DiscardTake))
-            .unwrap();
+        app.apply(crate::Request::Radial(RadialCommand::Studio(
+            crate::StudioCommand::DiscardTake,
+        )))
+        .unwrap();
         assert!(app.in_confirm_mode());
         app.press_keys(["Esc"]).unwrap();
         app.apply(Action::LoadTake {

@@ -325,43 +325,6 @@ impl App {
         })
     }
 
-    /// Immediately silence all ringing voices & FX tails at the current step and clear overload latches.
-    pub(crate) fn apply_audio_panic(&mut self) -> Result<Outcome> {
-        let mut out = self.release_all_notes();
-        if self.is_any_auditioning() {
-            let stopped = self.stop_audition()?;
-            out.merge(stopped);
-        }
-        out.merge(self.stop_preview_audition_silent());
-        let step = self.transport().step;
-        self.pause_transport();
-        if let Some(command) = self.hardware.capture.audio_panic() {
-            out.recording_command = Some(command);
-        }
-        out.transport.push(TransportIntent::Reset { step });
-        self.set_status("Audio Panic · silenced all voices & FX tails · overload latch cleared");
-        Ok(out)
-    }
-
-    pub(crate) fn apply_restart_audio(&mut self) -> Result<Outcome> {
-        self.recording().require_inactive()?;
-        self.hardware.capture.restart_audio();
-        self.set_status("Restarting audio engine stream…");
-        Ok(Outcome {
-            audio_restart: true,
-            ..Outcome::default()
-        })
-    }
-
-    pub(crate) fn apply_rescan_audio(&mut self) -> Result<Outcome> {
-        self.set_status("Rescanning OS audio & MIDI devices…");
-        Ok(Outcome {
-            audio_rescan: true,
-            midi_rescan: true,
-            ..Outcome::default()
-        })
-    }
-
     /// Reset the focused `Devices · Audio` row to its default configuration.
     pub(crate) fn reset_audio_deck_row(&mut self) -> Result<Outcome> {
         match self.hardware.capture.selected_audio_row() {
@@ -398,9 +361,9 @@ impl App {
             AudioDeckRow::LatencyTrim => self.begin_audio_latency_trim_value_input(),
             AudioDeckRow::SampleRate => self.open_audio_sample_rate_picker(),
             AudioDeckRow::BufferSize => self.open_audio_buffer_size_picker(),
-            AudioDeckRow::AudioPanic => self.apply_audio_panic(),
-            AudioDeckRow::RestartAudio => self.apply_restart_audio(),
-            AudioDeckRow::RescanDevices => self.apply_rescan_audio(),
+            AudioDeckRow::AudioPanic => self.apply(Action::AudioPanic),
+            AudioDeckRow::RestartAudio => self.apply(Action::RestartAudio),
+            AudioDeckRow::RescanDevices => self.apply(Action::RescanAudio),
         }
     }
 }

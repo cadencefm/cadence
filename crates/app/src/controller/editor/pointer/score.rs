@@ -116,7 +116,10 @@ impl ScoreOp {
                     .workspace
                     .anchor_score_selection(app.playback.project(), None, clamped);
                 app.set_arrange_cursor(None, clamped);
-                app.cue_song(clamped as usize, app.live().playing)
+                app.apply(Action::CueSong {
+                    step: clamped as usize,
+                    play: app.live().playing,
+                })
             }
             Self::SelectArrangeSection { instance_id } => {
                 if let Some((start_step, name)) = app
@@ -214,7 +217,11 @@ impl ScoreOp {
                     }
                     n += 1;
                 };
-                let out = app.apply_create_section(name, start_step, default_len)?;
+                let out = app.apply(Action::CreateSection {
+                    name,
+                    start_step,
+                    length_steps: default_len,
+                })?;
                 app.set_arrange_cursor(None, start_step);
                 app.editor.workspace.reveal_form();
                 Ok(out)
@@ -247,11 +254,13 @@ impl ScoreOp {
             Self::OpenPlacementReplacePicker { placement_id } => {
                 app.open_replace(placement_id, crate::verbs::Replace::Node)
             }
-            Self::OpenPlacementLocalSteps { placement_id } => {
-                app.apply_open_local_scope(Some(placement_id))
-            }
+            Self::OpenPlacementLocalSteps { placement_id } => app.apply(Action::OpenLocalScope {
+                placement: Some(placement_id),
+            }),
             Self::OpenLaneReplaceRack { lane_id } => app.open_replace_lane_rack(lane_id),
-            Self::LoopSection { section_id } => app.apply_loop_section(section_id),
+            Self::LoopSection { section_id } => app.apply(Action::LoopSection {
+                section: section_id,
+            }),
             Self::AppendSectionPass { section_id } => app.append_section_pass(section_id),
             Self::EditSection { section_id } => {
                 app.begin_workflow(WorkflowKind::EditSection(section_id))
@@ -280,12 +289,16 @@ impl ScoreOp {
                 app.open_lane(lane_id)?;
                 Ok(Outcome::default())
             }
-            Self::ToggleLaneMute { lane_id } => {
-                app.switch_lane(lane_id, MixFlag::Mute, SwitchIntent::Toggle)
-            }
-            Self::ToggleLaneSolo { lane_id } => {
-                app.switch_lane(lane_id, MixFlag::Solo, SwitchIntent::Toggle)
-            }
+            Self::ToggleLaneMute { lane_id } => app.apply(Request::LaneSwitch(
+                lane_id,
+                MixFlag::Mute,
+                SwitchIntent::Toggle,
+            )),
+            Self::ToggleLaneSolo { lane_id } => app.apply(Request::LaneSwitch(
+                lane_id,
+                MixFlag::Solo,
+                SwitchIntent::Toggle,
+            )),
             Self::CreateAndPlacePatternAt { lane_id, step } => {
                 app.create_and_place_pattern_on_lane(lane_id, step)
             }

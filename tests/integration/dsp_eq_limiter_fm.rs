@@ -179,7 +179,7 @@ fn limiter_enforces_brickwall_ceiling_reports_live_gr_and_wires_fx_add_command()
     let mut app = App::new_in_memory(Project::demo(), "demo.json".into()).unwrap();
     app.apply(Action::AddEffect {
         rack: RackRef::Master,
-        kind: "limiter".into(),
+        kind: cadence_core::mixer::EffectKindTag::Limiter,
     })
     .unwrap();
     let lim_dev = app

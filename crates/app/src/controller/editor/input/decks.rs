@@ -30,7 +30,7 @@ impl App {
         let target = self.selected_composition_target()?;
         Some(match target {
             CompositionTarget::Node(id) => match self.sole_reader_site(id) {
-                Ok(site) => self.apply_unwrap(site, id),
+                Ok(site) => self.apply(Action::Unwrap { site, stage: id }),
                 Err(why) => {
                     self.set_status(why);
                     Ok(Outcome::default())
@@ -178,7 +178,11 @@ impl App {
         };
         if let Some(entry) = slot {
             let at = immediate.then_some(cadence_core::material::Boundary::Now);
-            self.launch(lane_id, entry, at)
+            self.apply(Action::Launch {
+                lane: lane_id,
+                entry,
+                at,
+            })
         } else {
             self.set_status("No launch slots on this lane");
             Ok(Outcome::default())
@@ -222,7 +226,10 @@ impl App {
             return Ok(Outcome::default());
         };
         if let Some(entry) = slot {
-            let res = self.drop_launchable(lane_id, entry.node);
+            let res = self.apply(Action::DropLaunchable {
+                lane: lane_id,
+                node: entry.node,
+            });
             if res.is_ok() {
                 self.focus_bank_part(BankTarget::Current);
             }
@@ -252,13 +259,16 @@ impl App {
         let Some(BankSlot { lane: lane_id, .. }) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };
-        self.release_lane(lane_id, None)
+        self.apply(Action::Release {
+            lane: lane_id,
+            at: None,
+        })
     }
 
     pub(super) fn bank_parts_toggle_flag(&mut self, flag: MixFlag) -> Result<Outcome> {
         let Some(BankSlot { lane, .. }) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };
-        self.switch_lane(lane, flag, SwitchIntent::Toggle)
+        self.apply(Request::LaneSwitch(lane, flag, SwitchIntent::Toggle))
     }
 }

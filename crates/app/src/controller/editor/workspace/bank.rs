@@ -391,13 +391,6 @@ impl Workspace {
         Some(selected)
     }
 
-    /// A document reorder names a surviving lane. Deletion keeps the nearest row.
-    pub(crate) fn bank_lane_reordered(&mut self, project: &Project, lane: Id) {
-        if let Some(index) = project.lanes.iter().position(|l| l.id == lane) {
-            self.bank_lane_at(project, index);
-        }
-    }
-
     pub(crate) fn bank_lane_at(&mut self, project: &Project, index: usize) {
         let next = LaunchPosition {
             lane: index,

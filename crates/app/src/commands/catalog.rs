@@ -1124,12 +1124,12 @@ mod tests {
         .unwrap();
         app.apply(Action::AddEffect {
             rack: RackRef::Master,
-            kind: "filter".into(),
+            kind: cadence_core::mixer::EffectKindTag::Filter,
         })
         .unwrap();
         app.apply(Action::AddEffect {
             rack: RackRef::Master,
-            kind: "reverb".into(),
+            kind: cadence_core::mixer::EffectKindTag::Reverb,
         })
         .unwrap();
 

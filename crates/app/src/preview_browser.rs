@@ -407,7 +407,7 @@ mod tests {
         assert_ne!(app.project(), &original);
         assert_eq!(app.live().heard(), &original);
         app.apply(Action::Play { playing: true }).unwrap();
-        app.advance(4);
+        app.apply(crate::Action::Advance { steps: 4 }).unwrap();
         let take = app.current_take().unwrap();
         assert_eq!(*take.header.project, original);
         assert_eq!(app.revision(), 0);

@@ -2024,7 +2024,7 @@ fn typed_mixer_actions_delete_fx_or_macro_and_update_duck() {
 
     app.apply(Action::AddEffect {
         rack: RackRef::Master,
-        kind: "drive".into(),
+        kind: cadence_core::mixer::EffectKindTag::Drive,
     })
     .unwrap();
     let fx_id = app.project().master.chain.last().unwrap().id;
@@ -2155,7 +2155,7 @@ fn effect_rename_action_shortcuts_and_commands() {
     app.apply(Action::SelectRack { rack: bus_ref }).unwrap();
     app.apply(Action::AddEffect {
         rack: bus_ref,
-        kind: "eq".into(),
+        kind: cadence_core::mixer::EffectKindTag::Eq,
     })
     .unwrap();
     let fx_id = app.rack(bus_id).unwrap().chain.last().unwrap().id;
@@ -2242,7 +2242,7 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_rack_detail() {
     app.apply(Action::SelectRack { rack: bus_ref }).unwrap();
     app.apply(Action::AddEffect {
         rack: bus_ref,
-        kind: "drive".into(),
+        kind: cadence_core::mixer::EffectKindTag::Drive,
     })
     .unwrap();
     let fx_id = app.rack(bus_id).unwrap().chain.last().unwrap().id;
@@ -2505,7 +2505,7 @@ fn filter_env_source_picker_includes_long_nodes_and_gs_jumps_to_node() {
 
     app.apply(Action::AddEffect {
         rack: RackRef::Master,
-        kind: "filter".into(),
+        kind: cadence_core::mixer::EffectKindTag::Filter,
     })
     .unwrap();
     let fx_id = app.project().master.chain[0].id;

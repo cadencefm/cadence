@@ -593,7 +593,7 @@ impl App {
             step,
             crate::workspace::MaterialPick::Step,
         );
-        self.commit_material_edit(Edit::SetRhythm { node, step, active })
+        self.apply(Write::Step(Edit::SetRhythm { node, step, active }))
     }
 
     pub(crate) fn editing_kit(&self) -> Option<&RackPatch> {
@@ -708,7 +708,7 @@ impl App {
         };
         remove_voice_slot(&mut events, slot);
         let edit = self.edits_for_current_notes(events.clone())?;
-        let out = self.commit_material_edit(edit)?;
+        let out = self.apply(Write::Step(edit))?;
         let (root_midi, scale) = self.editing_key();
         let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
         let voices = step_voices_sorted_in_key(root_midi, scale, &events);
@@ -770,7 +770,7 @@ impl App {
             (slot, midi, tone.velocity.as_f32())
         };
         let edit = self.edits_for_current_notes(events.clone())?;
-        let mut out = self.commit_material_edit(edit)?;
+        let mut out = self.apply(Write::Step(edit))?;
         self.attach_note_audition(&mut out, new_midi, new_vel);
         self.retrack_slot(&events, target_slot);
         Ok(out)
@@ -784,7 +784,7 @@ impl App {
     ) -> Result<Outcome> {
         let edit = self.edits_for_current_notes(events)?;
         let label = format!("Edited step {}", self.cursor() + 1);
-        self.commit_coalesced(vec![edit], label, key, coalesce)
+        self.apply(Write::Gesture(vec![edit], label, key, coalesce))
     }
 
     fn commit_step_coalesced(&mut self, events: Vec<NoteEvent>, coalesce: bool) -> Result<Outcome> {
@@ -822,7 +822,7 @@ impl App {
             events[idx].condition.label()
         };
         let edit = self.edits_for_current_notes(events)?;
-        let out = self.commit_material_edit(edit)?;
+        let out = self.apply(Write::Step(edit))?;
         self.set_status(format!(
             "Step {} condition → {cond_label}",
             self.cursor() + 1
@@ -867,7 +867,7 @@ impl App {
             .clamp(1, i16::from(MAX_RETRIGGER)) as u8;
         events[idx].retrigger = next;
         let edit = self.edits_for_current_notes(events.clone())?;
-        let out = self.commit_material_edit(edit)?;
+        let out = self.apply(Write::Step(edit))?;
         self.retrack_slot(&events, slot);
         Ok(out)
     }
@@ -885,11 +885,11 @@ impl App {
                 ));
                 return Ok(Outcome::default());
             }
-            let out = self.commit_material_edit(Edit::SetException {
+            let out = self.apply(Write::Step(Edit::SetException {
                 placement: placement_id,
                 step,
                 events: None,
-            })?;
+            }))?;
             self.set_status(format!(
                 "Re-inherited step {} from node definition",
                 self.cursor() + 1
@@ -910,11 +910,11 @@ impl App {
                     ));
                     return Ok(Outcome::default());
                 }
-                let out = self.commit_material_edit(Edit::SetVariationStep {
+                let out = self.apply(Write::Step(Edit::SetVariationStep {
                     node: node_id,
                     step,
                     events: None,
-                })?;
+                }))?;
                 self.set_status(format!(
                     "Reverted variation step {} to base node",
                     self.cursor() + 1
@@ -1006,7 +1006,7 @@ impl App {
             }
             NoteEdit::Sculpt { key: None, .. } => {
                 let edit = self.edits_for_current_notes(events.clone())?;
-                self.commit_material_edit(edit)?
+                self.apply(Write::Step(edit))?
             }
         };
         self.retrack_slot(&events, voice.slot);
@@ -1131,7 +1131,7 @@ impl App {
             }
         };
         let edit = self.edits_for_current_notes(events.clone())?;
-        let mut out = self.commit_material_edit(edit)?;
+        let mut out = self.apply(Write::Step(edit))?;
         self.attach_note_audition(&mut out, midi, DEFAULT_VELOCITY);
         self.retrack_slot(&events, target_slot);
         Ok(out)
@@ -1261,7 +1261,11 @@ impl App {
             base_name,
             self.project().nodes.iter().filter_map(Node::name_str),
         );
-        let out = self.apply_create_node(Some(name.clone()), body, tile)?;
+        let out = self.apply(Request::CreateInTile {
+            name: name.clone(),
+            body,
+            tile,
+        })?;
         self.set_status(format!("Created '{name}'"));
         Ok(out)
     }
@@ -1342,7 +1346,7 @@ impl App {
             "Quantized {changed} note{} ({kind_lbl})",
             if changed == 1 { "" } else { "s" }
         );
-        let out = self.commit(
+        let out = self.apply(Write::Project(
             vec![Edit::PutNode {
                 node: Node {
                     id: node.id,
@@ -1354,7 +1358,7 @@ impl App {
                 },
             }],
             label.clone(),
-        )?;
+        ))?;
         self.set_status(label);
         Ok(out)
     }
@@ -1375,7 +1379,11 @@ impl App {
             .branch(node_id, self.project().node_type(node_id)?)
             .context("Branch is unavailable for this source type")?;
         let name = format!("{parent_name} · {suffix}");
-        let out = self.apply_create_node(Some(name.clone()), body, tile)?;
+        let out = self.apply(Request::CreateInTile {
+            name: name.clone(),
+            body,
+            tile,
+        })?;
         self.set_status(format!("Branched {name} from {parent_name}"));
         Ok(out)
     }
@@ -1440,7 +1448,7 @@ impl App {
                 edits
             }
         };
-        let out = self.commit(edits, format!("Added stage {name}"))?;
+        let out = self.apply(Write::Project(edits, format!("Added stage {name}")))?;
         self.select_material_stage_in_tile(tile, id, None, scope.override_scope().is_none())?;
         Ok(out)
     }
@@ -1480,12 +1488,15 @@ impl App {
                     edit_scope.override_edit(authored, Some(id))?,
                 ];
                 self.document().inherit_material_drivers(&mut edits)?;
-                let out = self.commit(edits, format!("Forked {name}"))?;
+                let out = self.apply(Write::Project(edits, format!("Forked {name}")))?;
                 self.select_material_stage_in_tile(tile, id, None, false)?;
                 Ok(out)
             }
             MaterialEditScope::SharedSource | MaterialEditScope::PlacementLocal(_) => {
-                self.apply_fork_node(node_id, None, Some(tile))
+                self.apply(Request::ForkInTile {
+                    source: node_id,
+                    tile,
+                })
             }
         }
     }
@@ -1505,10 +1516,18 @@ impl App {
             .unwrap_or_default();
         let out = match edit_scope {
             MaterialEditScope::ThisVisit(inst_id) => {
-                self.apply_set_instance_node_override(inst_id, authored_node, None)?
+                self.apply(Action::SetInstanceNodeOverride {
+                    instance: inst_id,
+                    target: authored_node,
+                    replacement: None,
+                })?
             }
             MaterialEditScope::SharedSection(sec_id) => {
-                self.apply_set_section_node_override(sec_id, authored_node, None)?
+                self.apply(Action::SetSectionNodeOverride {
+                    section: sec_id,
+                    target: authored_node,
+                    replacement: None,
+                })?
             }
             _ => Outcome::default(),
         };
@@ -1526,7 +1545,10 @@ impl App {
         let NodeBody::Apply { bypassed, .. } = node.body else {
             return Ok(Outcome::default());
         };
-        self.apply_set_node_bypass(node_id, !bypassed)
+        self.apply(Request::MaterialBypass {
+            node: node_id,
+            bypassed: !bypassed,
+        })
     }
 
     /// Cycle discrete transform mode (currently `ArpMode` on `TransformOp::Arp`).
@@ -1548,7 +1570,7 @@ impl App {
             }
             _ => return Ok(Outcome::default()),
         };
-        let out = self.commit_material_edit(Edit::PutNode { node })?;
+        let out = self.apply(Write::Step(Edit::PutNode { node }))?;
         self.set_status(format!("Arp mode → {next_label}"));
         Ok(out)
     }
@@ -1567,7 +1589,7 @@ impl App {
             body,
             ..source.clone()
         };
-        let out = self.commit_material_edit(Edit::PutNode { node })?;
+        let out = self.apply(Write::Step(Edit::PutNode { node }))?;
         self.clear_pattern_multi_selection();
         self.set_status(format!("Cleared {name}"));
         Ok(out)
@@ -1613,7 +1635,7 @@ impl App {
             return Ok(Outcome::default());
         }
         *events = next_events;
-        let out = self.commit_material_edit(Edit::PutNode { node })?;
+        let out = self.apply(Write::Step(Edit::PutNode { node }))?;
         self.clamp_note_voice();
         self.clear_pattern_multi_selection();
         self.set_status(format!(
@@ -1714,7 +1736,7 @@ impl App {
             let edit = self.edits_for_notes_at_step(dst_step, src_events)?;
             let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
             let mut out = match coalesce_key {
-                Some(key) => self.commit_coalesced(
+                Some(key) => self.apply(Write::Gesture(
                     vec![edit],
                     format!(
                         "Note → {}",
@@ -1722,8 +1744,8 @@ impl App {
                     ),
                     key,
                     true,
-                )?,
-                None => self.commit_material_edit(edit)?,
+                ))?,
+                None => self.apply(Write::Step(edit))?,
             };
             self.attach_note_audition(&mut out, to_midi, velocity);
             self.focus_material_voice(
@@ -1767,8 +1789,8 @@ impl App {
             format!("Moved note → step {} · {note_lbl}", dst_step + 1)
         };
         let mut out = match coalesce_key {
-            Some(key) => self.commit_coalesced(edits, label, key, true)?,
-            None => self.commit_material(edits, label)?,
+            Some(key) => self.apply(Write::Gesture(edits, label, key, true))?,
+            None => self.apply(Write::Material(edits, label))?,
         };
         self.attach_note_audition(&mut out, to_midi, velocity);
         self.focus_material_voice(
@@ -1842,12 +1864,12 @@ impl App {
             VoiceAdjustment::Gate(_) => "Resized",
             VoiceAdjustment::Velocity(_) => "Adjusted velocity on",
         };
-        let out = self.commit_coalesced(
+        let out = self.apply(Write::Gesture(
             edits,
             format!("{label} {count} note{}", if count == 1 { "" } else { "s" }),
             key,
             true,
-        )?;
+        ))?;
         if let Some(selection) = selection {
             self.editor.workspace.retain_drag_selection(selection);
         }
@@ -1883,7 +1905,7 @@ impl App {
             ),
         };
         let label = format!("Step {} value → {clamped:.2}", step + 1);
-        self.commit_coalesced(
+        self.apply(Write::Gesture(
             vec![Edit::SetValue {
                 node: node_id,
                 step: step as u32,
@@ -1892,7 +1914,7 @@ impl App {
             label,
             key,
             true,
-        )
+        ))
     }
 
     pub(crate) fn apply_pattern_quick_transform(
@@ -1901,11 +1923,14 @@ impl App {
         op: crate::radial::PatternQuickTransform,
     ) -> Result<Outcome> {
         match op.prepare(self.project(), node, self.editing_key())? {
-            transform::Change::Wrap(op) => {
-                self.apply_wrap(ChainSite::Node(node), op, Vec::new(), None)
-            }
+            transform::Change::Wrap(op) => self.apply(Action::Wrap {
+                site: ChainSite::Node(node),
+                transform: op,
+                side: Vec::new(),
+                name: None,
+            }),
             transform::Change::Replace { node, label } => {
-                let out = self.commit_material(vec![Edit::PutNode { node }], label)?;
+                let out = self.apply(Write::Material(vec![Edit::PutNode { node }], label))?;
                 if matches!(op, crate::radial::PatternQuickTransform::HalveLength) {
                     self.focus_material_voice(self.cursor(), 0);
                 }
@@ -1971,7 +1996,7 @@ impl App {
         let idx = slot.event_index().min(events.len() - 1);
         events[idx].offset = (offset.clamp(0.0, 0.99) * 10_000.0).round() / 10_000.0;
         let edit = self.edits_for_current_notes(events.clone())?;
-        let out = self.commit_material_edit(edit)?;
+        let out = self.apply(Write::Step(edit))?;
         self.retrack_slot(&events, slot);
         Ok(out)
     }
@@ -2005,14 +2030,14 @@ impl App {
             return Ok(Outcome::default());
         }
         let label = format!("{} · {}", node_obj.display_name(), body.summary());
-        self.commit_coalesced(
+        self.apply(Write::Gesture(
             vec![Edit::PutNode {
                 node: Node { body, ..node_obj },
             }],
             label,
             document::CoalesceKey::NodeParameter(node),
             coalesce,
-        )
+        ))
     }
 
     /// Toggle rest/active state on the current step (`m` on Notes, or rhythm hit / clear value).
@@ -2022,11 +2047,11 @@ impl App {
             NodeBody::Rhythm { .. } => {
                 self.edit_rhythm_step(id, self.cursor(), RhythmChange::Toggle)
             }
-            NodeBody::Values { .. } => self.commit_material_edit(Edit::SetValue {
+            NodeBody::Values { .. } => self.apply(Write::Step(Edit::SetValue {
                 node: id,
                 step: self.cursor() as u32,
                 value: None,
-            }),
+            })),
             _ => {
                 let events = self.current_notes()?;
                 let next = if events.is_empty() {
@@ -2038,7 +2063,7 @@ impl App {
                     Vec::new()
                 };
                 let edit = self.edits_for_current_notes(next)?;
-                let out = self.commit_material_edit(edit)?;
+                let out = self.apply(Write::Step(edit))?;
                 self.clamp_note_voice();
                 Ok(out)
             }

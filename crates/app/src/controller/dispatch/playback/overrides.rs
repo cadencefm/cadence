@@ -369,7 +369,7 @@ impl App {
     /// Keep a single lane's override: in a loop it fills the region; in song mode
     /// it starts at the override's first bar and grows with the playhead until
     /// released or stopped — all inside one undoable edit.
-    pub(crate) fn keep_override(&mut self, lane: Id) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn keep_override(&mut self, lane: Id) -> Result<Outcome> {
         ensure!(
             self.live().lane_state(lane).is_some(),
             "This lane plays the arrangement; launch a node to keep"
@@ -378,7 +378,7 @@ impl App {
     }
 
     /// Keep every active lane's override in ONE single undoable transaction.
-    pub(crate) fn keep_all_overrides(&mut self) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn keep_all_overrides(&mut self) -> Result<Outcome> {
         let lanes: Vec<Id> = self.live().active().iter().map(|a| a.lane).collect();
         ensure!(!lanes.is_empty(), "Nothing is playing over the arrangement");
         self.keep_override_lanes(&lanes)
@@ -520,7 +520,11 @@ impl App {
     }
 
     /// Keep the selected performance as one undoable document transaction.
-    pub(crate) fn keep_take_range(&mut self, start_bar: usize, end_bar: usize) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn keep_take_range(
+        &mut self,
+        start_bar: usize,
+        end_bar: usize,
+    ) -> Result<Outcome> {
         let take = self
             .current_take()
             .context("No take has been recorded yet")?;
@@ -657,7 +661,8 @@ mod tests {
 
         app.apply(Action::Play { playing: true }).unwrap();
         // Advance past the 4-bar song end to the start of pass 2, bar 2 (next_step = 80 -> song bar 2, step 16).
-        app.advance(4 * 16 + 16);
+        app.apply(crate::Action::Advance { steps: 4 * 16 + 16 })
+            .unwrap();
         assert_eq!(app.live().next_step, 80);
 
         app.apply(Action::Launch {
@@ -666,7 +671,7 @@ mod tests {
             at: Some(Boundary::Now),
         })
         .unwrap();
-        app.advance(16); // next_step = 96 (pass 2, bar 3 = song step 32)
+        app.apply(crate::Action::Advance { steps: 16 }).unwrap(); // next_step = 96 (pass 2, bar 3 = song step 32)
 
         app.apply(Action::KeepOverride { lane: Some(lane0) })
             .unwrap();
@@ -687,7 +692,7 @@ mod tests {
         let id = kept.id;
 
         // Advance across the song end into pass 3: keep grows up to bar 4 (step 64) and stops.
-        app.advance(48);
+        app.apply(crate::Action::Advance { steps: 48 }).unwrap();
         assert_eq!(
             app.project().bars.get(),
             4,

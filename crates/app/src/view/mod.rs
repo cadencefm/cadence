@@ -546,72 +546,24 @@ pub(crate) fn loop_label(
     }
 }
 
+/// One read-only projection binds every lens to the same transport observation.
+struct FrameProjection<'frame> {
+    app: &'frame App,
+    snapshot: &'frame AudioSnapshot,
+    query_time: f64,
+}
+
 impl App {
     /// Build a complete, frontend-neutral semantic snapshot of the current frame.
     pub fn frame_view(&self, snapshot: &AudioSnapshot, audio_status: &str) -> FrameView {
-        let layout = self.layout();
-        let focused_id = layout.focus();
-        let mut decks = Vec::new();
-        for tile in layout.tiles() {
-            let focused = tile.id == focused_id;
-            let title = self.deck_label(&tile.deck);
-            let view = self.build_deck_view(tile, focused, snapshot);
-            let pattern_v_zoom = crate::state::sanitize_zoom(
-                tile.deck.state.pattern_v_zoom(),
-                crate::state::PATTERN_V_ZOOM_MIN,
-                crate::state::PATTERN_V_ZOOM_MAX,
-            );
-            let pattern_pitch_scroll = tile.deck.state.pattern_pitch_scroll;
-            decks.push(DeckSlot {
-                lens_source: crate::pointer::LensSource::project(self, tile.id, &view),
-                id: tile.id,
-                kind: tile.deck.kind,
-                pinned: tile.pinned,
-                focused,
-                show_form: tile.show_form,
-                pattern_v_zoom,
-                pattern_pitch_scroll,
-                title,
-                view,
-            });
-        }
-        let selection_label = decks
-            .iter()
-            .find(|d| d.focused)
-            .map(|d| d.view.selection_label())
-            .unwrap_or_default();
-        let chrome = self.build_chrome_view(snapshot, audio_status, selection_label);
-        let jam_hud = self.is_jam().then(|| self.build_jam_hud());
-        let lane_layer = self.build_lane_layer_hud();
-        let overlay = self.build_overlay_view(snapshot);
-        let active_pat = self.lenses().pattern_state();
-        let deck_zoom = DeckZoomView {
-            pattern_v: crate::state::sanitize_zoom(
-                active_pat.pattern_v_zoom(),
-                crate::state::PATTERN_V_ZOOM_MIN,
-                crate::state::PATTERN_V_ZOOM_MAX,
-            ),
-            pattern_pitch_scroll: active_pat.pattern_pitch_scroll,
-            sample_v: self.lenses().sample().v_zoom(),
-            take_bar_scroll: self.takes().bar_scroll_offset,
-            devices_scroll: match self.devices().tab {
-                crate::DevicesTab::Audio => self.devices().scroll_offset,
-                crate::DevicesTab::Midi => self.midi().scroll_offset(),
-            },
-        };
-        FrameView {
-            interaction: self.interaction_view(&decks),
-            chrome,
-            tile_tree: layout.root().clone(),
-            active_preset: layout.active_preset(),
-            zoomed: layout.zoomed(),
-            focused: focused_id,
-            deck_zoom,
-            decks,
-            jam_hud,
-            lane_layer,
-            overlay,
-            overlay_stamp: self.overlay_stamp(),
+        self.projection(snapshot).build(audio_status)
+    }
+
+    fn projection<'a>(&'a self, snapshot: &'a AudioSnapshot) -> FrameProjection<'a> {
+        FrameProjection {
+            app: self,
+            snapshot,
+            query_time: self.live_query_time(snapshot),
         }
     }
 
@@ -621,103 +573,6 @@ impl App {
         let lanes = project.lanes.len().div_ceil(LANE_KEYS.len());
         let sections = project.sections.len().div_ceil(SECTION_KEYS.len());
         lanes.max(sections).max(1)
-    }
-
-    fn build_jam_hud(&self) -> JamHudView {
-        let project = self.project();
-        let bank_count = self.jam_bank_count();
-        let bank = self.clamped_bank();
-        let heard_section = self.section_heard_at(self.song_step_heard());
-        let queued_section = self
-            .live()
-            .pending()
-            .iter()
-            .find_map(|p| match p.change {
-                Change::Timeline { segment } => Some(segment.song),
-                _ => None,
-            })
-            .and_then(|start| self.section_starting_at(start));
-        let sections = self
-            .effective_bank_sections()
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, id)| {
-                let s = project.section(id)?;
-                Some((
-                    SECTION_KEYS[i],
-                    s.name.clone(),
-                    heard_section == Some(id),
-                    queued_section == Some(id),
-                ))
-            })
-            .collect();
-        let focused = self.focused_lane();
-        let lanes = self
-            .play_bank_lanes()
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, id)| {
-                let lane = self.lane(id)?;
-                Some((
-                    LANE_KEYS[i],
-                    lane.name.clone(),
-                    focused == Some(id),
-                    self.live().lane_state(id).is_some(),
-                    self.flags().lane_muted(id),
-                    self.flags().lane_solo(id),
-                ))
-            })
-            .collect();
-        let rack_name = self
-            .jam_rack()
-            .and_then(|id| self.rack(id))
-            .map_or_else(|| "Preview Rack".into(), |r| r.name.clone());
-        JamHudView {
-            rack_name,
-            octave: self.note_octave(),
-            bank,
-            bank_count,
-            held_midi: self.held_midi_notes(),
-            sections,
-            lanes,
-        }
-    }
-
-    fn build_lane_layer_hud(&self) -> Option<LaneLayerView> {
-        let lane_id = self.lane_layer()?;
-        let lane = self.lane(lane_id)?;
-        let bank_lanes = self.play_bank_lanes();
-        let lane_index = bank_lanes.iter().position(|&id| id == lane_id).unwrap_or(0);
-        let key_char = LANE_KEYS.get(lane_index).copied().unwrap_or('q');
-        let active_ov = self.live().lane_state(lane_id).map(|s| s.entry.node);
-        let heard = self.song_step_heard();
-        let arranged = self
-            .project()
-            .sheets()
-            .at(lane_id, heard)
-            .and_then(|played| played.as_play())
-            .map(|p| p.node);
-        let parts = lane
-            .launch
-            .iter()
-            .enumerate()
-            .take(9)
-            .map(|(i, entry)| {
-                let name = self
-                    .node(entry.node)
-                    .map_or_else(|| "?".into(), cadence_core::material::Node::display_name);
-                let is_ov = active_ov == Some(entry.node);
-                let is_active = is_ov || (active_ov.is_none() && arranged == Some(entry.node));
-                (i + 1, name, is_active, is_ov)
-            })
-            .collect();
-        Some(LaneLayerView {
-            lane_name: lane.name.clone(),
-            lane_index,
-            key_char,
-            overriding: active_ov.is_some(),
-            launches: parts,
-        })
     }
 
     /// Observed song step at `snapshot` (`snapshot.absolute_step` during solo audition,
@@ -744,58 +599,228 @@ impl App {
         let song_step = self.observed_song_step(snapshot);
         self.project().time_signature_at(song_step).label()
     }
+}
 
-    fn build_chrome_view(
-        &self,
-        snapshot: &AudioSnapshot,
-        audio_status: &str,
-        selection_label: String,
-    ) -> ChromeView {
-        let source_label = match self.audition() {
+impl FrameProjection<'_> {
+    fn build(&self, audio_status: &str) -> FrameView {
+        let snapshot = self.snapshot;
+        let layout = self.app.layout();
+        let focused_id = layout.focus();
+        let mut decks = Vec::new();
+        for tile in layout.tiles() {
+            let focused = tile.id == focused_id;
+            let title = self.app.deck_label(&tile.deck);
+            let view = self.build_deck_view(tile, focused);
+            let pattern_v_zoom = crate::state::sanitize_zoom(
+                tile.deck.state.pattern_v_zoom(),
+                crate::state::PATTERN_V_ZOOM_MIN,
+                crate::state::PATTERN_V_ZOOM_MAX,
+            );
+            let pattern_pitch_scroll = tile.deck.state.pattern_pitch_scroll;
+            decks.push(DeckSlot {
+                lens_source: crate::pointer::LensSource::project(self.app, tile.id, &view),
+                id: tile.id,
+                kind: tile.deck.kind,
+                pinned: tile.pinned,
+                focused,
+                show_form: tile.show_form,
+                pattern_v_zoom,
+                pattern_pitch_scroll,
+                title,
+                view,
+            });
+        }
+        let selection_label = decks
+            .iter()
+            .find(|d| d.focused)
+            .map(|d| d.view.selection_label())
+            .unwrap_or_default();
+        let chrome = self.build_chrome_view(audio_status, selection_label);
+        let jam_hud = self.app.is_jam().then(|| self.build_jam_hud());
+        let lane_layer = self.build_lane_layer_hud();
+        let overlay = self.app.build_overlay_view(snapshot);
+        let active_pat = self.app.lenses().pattern_state();
+        let deck_zoom = DeckZoomView {
+            pattern_v: crate::state::sanitize_zoom(
+                active_pat.pattern_v_zoom(),
+                crate::state::PATTERN_V_ZOOM_MIN,
+                crate::state::PATTERN_V_ZOOM_MAX,
+            ),
+            pattern_pitch_scroll: active_pat.pattern_pitch_scroll,
+            sample_v: self.app.lenses().sample().v_zoom(),
+            take_bar_scroll: self.app.takes().bar_scroll_offset,
+            devices_scroll: match self.app.devices().tab {
+                crate::DevicesTab::Audio => self.app.devices().scroll_offset,
+                crate::DevicesTab::Midi => self.app.midi().scroll_offset(),
+            },
+        };
+        FrameView {
+            interaction: self.interaction_view(&decks),
+            chrome,
+            tile_tree: layout.root().clone(),
+            active_preset: layout.active_preset(),
+            zoomed: layout.zoomed(),
+            focused: focused_id,
+            deck_zoom,
+            decks,
+            jam_hud,
+            lane_layer,
+            overlay,
+            overlay_stamp: self.app.overlay_stamp(),
+        }
+    }
+
+    fn build_jam_hud(&self) -> JamHudView {
+        let project = self.app.project();
+        let bank_count = self.app.jam_bank_count();
+        let bank = self.app.clamped_bank();
+        let heard_section = self.app.section_heard_at(self.app.song_step_heard());
+        let queued_section = self
+            .app
+            .live()
+            .pending()
+            .iter()
+            .find_map(|p| match p.change {
+                Change::Timeline { segment } => Some(segment.song),
+                _ => None,
+            })
+            .and_then(|start| self.app.section_starting_at(start));
+        let sections = self
+            .app
+            .effective_bank_sections()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, id)| {
+                let s = project.section(id)?;
+                Some((
+                    SECTION_KEYS[i],
+                    s.name.clone(),
+                    heard_section == Some(id),
+                    queued_section == Some(id),
+                ))
+            })
+            .collect();
+        let focused = self.app.focused_lane();
+        let lanes = self
+            .app
+            .play_bank_lanes()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, id)| {
+                let lane = self.app.lane(id)?;
+                Some((
+                    LANE_KEYS[i],
+                    lane.name.clone(),
+                    focused == Some(id),
+                    self.app.live().lane_state(id).is_some(),
+                    self.app.flags().lane_muted(id),
+                    self.app.flags().lane_solo(id),
+                ))
+            })
+            .collect();
+        let rack_name = self
+            .app
+            .jam_rack()
+            .and_then(|id| self.app.rack(id))
+            .map_or_else(|| "Preview Rack".into(), |r| r.name.clone());
+        JamHudView {
+            rack_name,
+            octave: self.app.note_octave(),
+            bank,
+            bank_count,
+            held_midi: self.app.held_midi_notes(),
+            sections,
+            lanes,
+        }
+    }
+
+    fn build_lane_layer_hud(&self) -> Option<LaneLayerView> {
+        let lane_id = self.app.lane_layer()?;
+        let lane = self.app.lane(lane_id)?;
+        let bank_lanes = self.app.play_bank_lanes();
+        let lane_index = bank_lanes.iter().position(|&id| id == lane_id).unwrap_or(0);
+        let key_char = LANE_KEYS.get(lane_index).copied().unwrap_or('q');
+        let active_ov = self.app.live().lane_state(lane_id).map(|s| s.entry.node);
+        let heard = self.app.song_step_heard();
+        let arranged = self
+            .app
+            .project()
+            .sheets()
+            .at(lane_id, heard)
+            .and_then(|played| played.as_play())
+            .map(|p| p.node);
+        let parts = lane
+            .launch
+            .iter()
+            .enumerate()
+            .take(9)
+            .map(|(i, entry)| {
+                let name = self
+                    .app
+                    .node(entry.node)
+                    .map_or_else(|| "?".into(), cadence_core::material::Node::display_name);
+                let is_ov = active_ov == Some(entry.node);
+                let is_active = is_ov || (active_ov.is_none() && arranged == Some(entry.node));
+                (i + 1, name, is_active, is_ov)
+            })
+            .collect();
+        Some(LaneLayerView {
+            lane_name: lane.name.clone(),
+            lane_index,
+            key_char,
+            overriding: active_ov.is_some(),
+            launches: parts,
+        })
+    }
+
+    fn build_chrome_view(&self, audio_status: &str, selection_label: String) -> ChromeView {
+        let snapshot = self.snapshot;
+        let source_label = match self.app.audition() {
             Some(aud) if aud.solo => "PATTERN AUDITION",
-            Some(_) if self.playing_loop().is_some() => "LOOP · AUDITION",
+            Some(_) if self.app.playing_loop().is_some() => "LOOP · AUDITION",
             Some(_) => "SONG · AUDITION",
-            None if self.playing_loop().is_some() => "LOOP",
+            None if self.app.playing_loop().is_some() => "LOOP",
             None => "SONG",
         };
-        let song_step = self.observed_song_step(snapshot);
+        let song_step = self.app.observed_song_step(snapshot);
         // The transport has one clock. The inspected occurrence belongs
         // to its lens even when it is ahead of a parked playhead.
-        let section_name = if self.is_solo_auditioning() {
+        let section_name = if self.app.is_solo_auditioning() {
             None
         } else {
-            self.project()
+            self.app
+                .project()
                 .instance_at(song_step)
-                .and_then(|(visit, _)| self.visit_label(visit.id))
+                .and_then(|(visit, _)| self.app.visit_label(visit.id))
         };
         let observed = output_observed(snapshot);
         let peak = cadence_core::dsp::sanitize_sample(snapshot.peak_left)
             .max(cadence_core::dsp::sanitize_sample(snapshot.peak_right));
-        let song_step_smooth = self.song_position_smooth(snapshot);
-        let bar_map = self.project().bar_map();
-        let loop_text = if let Some(aud) = self.audition().filter(|a| a.solo) {
-            loop_label(Some((0, aud.length as u32)), self.end_rule(), &bar_map)
+        let song_step_smooth = self.app.song_position_smooth(snapshot);
+        let bar_map = self.app.project().bar_map();
+        let loop_text = if let Some(aud) = self.app.audition().filter(|a| a.solo) {
+            loop_label(Some((0, aud.length as u32)), self.app.end_rule(), &bar_map)
         } else {
-            loop_label(self.playing_loop(), self.end_rule(), &bar_map)
+            loop_label(self.app.playing_loop(), self.app.end_rule(), &bar_map)
         };
-        let end_rule_label = (!self.end_rule().is_loop()).then(|| self.end_rule().label());
+        let end_rule_label = (!self.app.end_rule().is_loop()).then(|| self.app.end_rule().label());
         let master_meter = snapshot.rack_meter(RackRef::Master);
         let master_clipped = master_meter.is_some_and(|m| m.clipped);
         let master_hot = master_meter.is_some_and(|m| m.hot);
-        let status = self.projected_status();
-        let timing = self.project().timing;
-        let live_timing_label = timing.launch.label(self.project());
+        let status = self.app.projected_status();
+        let timing = self.app.project().timing;
+        let live_timing_label = timing.launch.label(self.app.project());
         let live_timing_cycle = matches!(
             timing.launch,
             cadence_core::material::Boundary::Cycle { .. }
         );
         let live_edits_on_launch = timing.edits == cadence_core::material::EditTiming::Launch;
         let inp = snapshot.input;
-        let recording = self.capture().recording_progress(inp);
+        let recording = self.app.capture().recording_progress(inp);
         let recording_badge = match recording.phase() {
             CapturePhase::Idle => None,
             CapturePhase::Armed => {
-                if let Some(req) = self.recording().active_request() {
+                if let Some(req) = self.app.recording().active_request() {
                     let bar = bar_map.bar_at_step(u64::from(req.punch_in_song_step)).bar + 1;
                     if req.mode == crate::recording::RecordingMode::CountIn {
                         Some(format!("○ ARM · count-in → B{bar:02}"))
@@ -808,7 +833,7 @@ impl App {
             }
             CapturePhase::Recording => {
                 let secs = recording.elapsed_seconds();
-                let range = self.recording().active_request().and_then(|req| {
+                let range = self.app.recording().active_request().and_then(|req| {
                     let end = req.punch_out_abs_step?;
                     let start_bar = bar_map.bar_at_step(req.punch_in_abs_step).bar;
                     let end_bar = bar_map.bars_covering(end);
@@ -826,24 +851,24 @@ impl App {
         };
 
         // The key and meter shown are those at the playhead: a section may set its own.
-        let (key_root, key_scale) = self.project().key_at(song_step);
+        let (key_root, key_scale) = self.app.project().key_at(song_step);
         let (bar, beat, substep) = bar_map.step_to_bar_beat_step(song_step);
         ChromeView {
-            theme: self.config().theme,
-            font_family: self.config().font_family,
-            ui_scale: self.config().ui_scale,
-            title: self.project().title.to_string(),
-            dirty: self.dirty(),
+            theme: self.app.config().theme,
+            font_family: self.app.config().font_family,
+            ui_scale: self.app.config().ui_scale,
+            title: self.app.project().title.to_string(),
+            dirty: self.app.dirty(),
             audio_status: audio_status.into(),
-            audio_device: self.audio_device_summary(snapshot),
+            audio_device: self.audio_device_summary(),
             audio_health: snapshot.health,
-            ready: self.ready(),
-            follow_mode: self.follow_mode(),
+            ready: self.app.ready(),
+            follow_mode: self.app.follow_mode(),
             source_label,
             section_name,
             playing: snapshot.playing,
-            bpm: self.active_bpm(snapshot),
-            time_signature: self.active_time_signature_label(snapshot),
+            bpm: self.app.active_bpm(snapshot),
+            time_signature: self.app.active_time_signature_label(snapshot),
             song_step,
             song_step_smooth,
             bar: bar as u64,
@@ -854,49 +879,51 @@ impl App {
                 cadence_core::music::key_prefers_flats(key_root, key_scale),
             ),
             scale_name: scale_label(key_scale),
-            song_context: self.song_context_label(song_step),
+            song_context: self.app.song_context_label(song_step),
             loop_label: loop_text,
             live_timing_label,
             live_timing_cycle,
             live_edits_on_launch,
-            override_count: self.live().active().len(),
-            pending_count: self.live().pending().len(),
-            staged_count: self.staging().map(<[_]>::len),
+            override_count: self.app.live().active().len(),
+            pending_count: self.app.live().pending().len(),
+            staged_count: self.app.staging().map(<[_]>::len),
             end_rule_label,
-            take_armed: self.takes().armed,
-            take_recording: self.take_recording().map(|(_, n)| n),
-            take_capped: self.take_capped(),
+            take_armed: self.app.takes().armed,
+            take_recording: self.app.take_recording().map(|(_, n)| n),
+            take_capped: self.app.take_capped(),
             recording_phase: recording.phase(),
             recording_badge,
-            audition_badge: self.audition_badge(),
+            audition_badge: self.app.audition_badge(),
             input_active: inp.status == cadence_core::runtime::AudioInputStatus::Running,
             input_monitoring: inp.monitoring,
             input_peak: inp.peak,
             input_meter: StereoMeterNorms::from_peaks(inp.peak),
             input_clipped: inp.clipped,
-            from_here: self.session().is_from_here_armed(),
-            jam_active: self.is_jam(),
-            midi_port: self.midi().input_port().map(str::to_owned),
-            midi_out_port: self.midi().output_port().map(str::to_owned),
-            midi_learning: self.midi().learn_target().is_some(),
-            midi_recording: self.midi().recording(),
-            midi_cc_last_recorded: self.midi_cc_last_recorded().map(str::to_owned),
-            midi_last: self.midi().last_message().map(str::to_owned),
-            active_macro_count: self.project().macros.len(),
+            from_here: self.app.session().is_from_here_armed(),
+            jam_active: self.app.is_jam(),
+            midi_port: self.app.midi().input_port().map(str::to_owned),
+            midi_out_port: self.app.midi().output_port().map(str::to_owned),
+            midi_learning: self.app.midi().learn_target().is_some(),
+            midi_recording: self.app.midi().recording(),
+            midi_cc_last_recorded: self.app.midi_cc_last_recorded().map(str::to_owned),
+            midi_last: self.app.midi().last_message().map(str::to_owned),
+            active_macro_count: self.app.project().macros.len(),
             active_macro_automated: self
+                .app
                 .project()
                 .macros
                 .iter()
                 .filter(|mc| {
-                    self.project()
+                    self.app
+                        .project()
                         .is_driven(cadence_core::params::ParamRef::Macro { index: mc.index })
                 })
                 .count(),
-            live_values: self.live().live_values().len(),
+            live_values: self.app.live().live_values().len(),
             output_observed: observed,
-            show_compact_meter: match self.config().top_bar_meter {
+            show_compact_meter: match self.app.config().top_bar_meter {
                 cadence_core::config::TopBarMeterMode::Auto => {
-                    !self.layout().displays_kind(DeckKind::Output)
+                    !self.app.layout().displays_kind(DeckKind::Output)
                 }
                 cadence_core::config::TopBarMeterMode::Always => true,
                 cadence_core::config::TopBarMeterMode::Off => false,
@@ -921,29 +948,29 @@ impl App {
             },
             master_clipped,
             master_hot,
-            mode_name: self.mode_name(),
-            mode_kind: self.ui_mode_kind(),
-            mode_badge_tone: self.mode_badge_tone(),
+            mode_name: self.app.mode_name(),
+            mode_kind: self.app.ui_mode_kind(),
+            mode_badge_tone: self.app.mode_badge_tone(),
             selection_label,
-            search_line: self.search_line().map(str::to_owned),
+            search_line: self.app.search_line().map(str::to_owned),
             status,
-            status_alert: !self.ready()
-                || self.takes().recovery_notice().is_some()
-                || self.takes().cleanup_warning().is_some()
+            status_alert: !self.app.ready()
+                || self.app.takes().recovery_notice().is_some()
+                || self.app.takes().cleanup_warning().is_some()
                 || snapshot.health.overloaded
                 || snapshot.health.failed
-                || self.capture().active_fault().is_some(),
-            trail: self.trail(),
+                || self.app.capture().active_fault().is_some(),
+            trail: self.app.trail(),
         }
     }
 
-    fn build_deck_view(&self, tile: &Tile, focused: bool, snapshot: &AudioSnapshot) -> DeckView {
+    fn build_deck_view(&self, tile: &Tile, focused: bool) -> DeckView {
         let deck = &tile.deck;
         let pinned = tile.pinned;
-        let subject = self.displayed_target(deck);
+        let subject = self.app.displayed_target(deck);
         match deck.kind {
             DeckKind::Arrange => {
-                DeckView::Arrange(self.build_arrange_view(&deck.state.score, focused, snapshot))
+                DeckView::Arrange(self.build_arrange_view(&deck.state.score, focused))
             }
             DeckKind::Pattern => {
                 let node_id = match subject {
@@ -951,27 +978,20 @@ impl App {
                     _ => None,
                 };
                 let scope = deck.state.material.step_scope();
-                DeckView::Pattern(self.build_pattern_view(
-                    pattern::PatternViewTarget {
-                        state: &deck.state,
-                        node_id,
-                        scope,
-                        focused,
-                        pinned,
-                    },
-                    snapshot,
-                ))
+                DeckView::Pattern(self.build_pattern_view(pattern::PatternViewTarget {
+                    state: &deck.state,
+                    node_id,
+                    scope,
+                    focused,
+                    pinned,
+                }))
             }
             DeckKind::Orbit => {
                 let target_inst = match subject {
                     Target::Orbit(inst) => inst,
                     _ => None,
                 };
-                DeckView::Orbit(Box::new(self.build_orbit_view(
-                    target_inst,
-                    focused,
-                    snapshot,
-                )))
+                DeckView::Orbit(Box::new(self.build_orbit_view(target_inst, focused)))
             }
             DeckKind::Sample => {
                 let (rack, zone, module) = match subject {
@@ -983,20 +1003,17 @@ impl App {
                     zone,
                     module,
                     &deck.state.sample,
-                    snapshot,
                 ))
             }
             DeckKind::Bank => DeckView::Bank(self.build_bank_view(&deck.state.bank, focused)),
-            DeckKind::Mixer => DeckView::Mixer(self.build_mixer_view(tile, snapshot)),
+            DeckKind::Mixer => DeckView::Mixer(self.build_mixer_view(tile)),
             DeckKind::Take => DeckView::Take(self.build_take_view()),
             DeckKind::Graph => {
                 let follow_selection = !pinned && !focused;
                 match deck.state.graph.mode() {
-                    crate::GraphMode::Signal => DeckView::Graph(self.build_graph_view(
-                        snapshot,
-                        follow_selection,
-                        deck.state.graph.signal(),
-                    )),
+                    crate::GraphMode::Signal => DeckView::Graph(
+                        self.build_graph_view(follow_selection, deck.state.graph.signal()),
+                    ),
                     crate::GraphMode::Composition => {
                         DeckView::Composition(self.build_composition_view(
                             follow_selection,
@@ -1005,21 +1022,18 @@ impl App {
                     }
                 }
             }
-            DeckKind::Midi => DeckView::Midi(self.build_midi_view(snapshot)),
-            DeckKind::Macros => {
-                DeckView::Macros(self.build_macros_view(snapshot, &deck.state.macros))
-            }
-            DeckKind::Output => DeckView::Output(self.build_output_view(snapshot)),
+            DeckKind::Midi => DeckView::Midi(self.build_midi_view()),
+            DeckKind::Macros => DeckView::Macros(self.build_macros_view(&deck.state.macros)),
+            DeckKind::Output => DeckView::Output(self.build_output_view()),
             DeckKind::Rack => {
                 let rack_ref = match subject {
                     Target::Rack(r) => r,
-                    _ => self.selected_rack(),
+                    _ => self.app.selected_rack(),
                 };
                 DeckView::Rack(Box::new(self.build_rack_view_with_ui(
                     rack_ref,
                     &deck.state.rack,
                     deck.state.control_cursor,
-                    snapshot,
                 )))
             }
             DeckKind::Effect => {
@@ -1027,7 +1041,7 @@ impl App {
                     Target::Effect(id) => id,
                     _ => 0,
                 };
-                DeckView::Effect(self.build_effect_view(id, deck.state.control_cursor, snapshot))
+                DeckView::Effect(self.build_effect_view(id, deck.state.control_cursor))
             }
         }
     }

@@ -171,7 +171,7 @@ impl App {
         );
         let now = Instant::now();
         let coalesce = self.midi().should_coalesce(now);
-        let out = self.commit_midi_point(edits, label, target, node, coalesce)?;
+        let out = self.apply(Write::ControllerPoint(edits, label, target, node, coalesce))?;
         self.hardware
             .capture
             .accept_midi_gesture(now, Some(target_label));
@@ -224,7 +224,11 @@ impl App {
         let val_str = format!("{:.0}%", value * 100.0);
         let now = Instant::now();
         let coalesce = self.midi().should_coalesce(now);
-        let out = self.set_macro_by_hand(index, value, coalesce)?;
+        let out = self.apply(Request::MacroPosition(
+            index,
+            value,
+            coalesce.then_some(crate::document::CoalesceKey::Macro(index)),
+        ))?;
         self.hardware.capture.accept_midi_gesture(now, None);
         Ok((out, name, val_str))
     }
@@ -357,7 +361,7 @@ impl App {
         }
 
         let edit = context.edits_for_notes_at_step(index, events)?;
-        let mut out = self.commit_material_edit(edit)?;
+        let mut out = self.apply(Write::Step(edit))?;
         let label = if let Some(step) = live_step {
             let effective = self.selected_node().filter(|_| focused).unwrap_or(node);
             self.hardware

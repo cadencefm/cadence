@@ -38,7 +38,7 @@ impl WorkflowDraft {
             out.shortcut(
                 key,
                 kind.label(),
-                crate::apply::effect_description(kind),
+                crate::controller::dispatch::effect_description(kind),
                 kind,
             );
         }

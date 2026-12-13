@@ -50,7 +50,7 @@ fn record(project: Project, steps: u64, launch: bool) -> App {
         })
         .unwrap();
     }
-    app.advance(steps);
+    app.apply(cadence_app::Action::Advance { steps }).unwrap();
     app.apply(Action::SetTakeArmed { armed: false }).unwrap();
     app.apply(Action::Stop).unwrap();
     app

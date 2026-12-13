@@ -438,7 +438,7 @@ impl App {
             }
             DeckKind::Orbit => self.open_orbit(None),
             DeckKind::Sample => return self.open_sample_deck(),
-            DeckKind::Output => return self.set_monitor_visible(true),
+            DeckKind::Output => return self.apply(Action::SetMonitor { visible: true }),
             DeckKind::Take => {
                 self.go_to_deck(Deck::song(kind))?;
                 self.move_take_cursor(self.takes().cursor_bar);
@@ -809,7 +809,9 @@ impl App {
     }
 
     pub(crate) fn toggle_output_monitor(&mut self) -> Result<Outcome> {
-        self.set_monitor_visible(!self.monitor_visible())
+        self.apply(Action::SetMonitor {
+            visible: !self.monitor_visible(),
+        })
     }
 
     /// Show or hide the Output deck.

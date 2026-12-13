@@ -135,7 +135,10 @@ impl App {
         choices
     }
 
-    pub(crate) fn set_launch_boundary(&mut self, boundary: Boundary) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn set_launch_boundary(
+        &mut self,
+        boundary: Boundary,
+    ) -> Result<Outcome> {
         let mut timing = self.project().timing;
         timing.launch = boundary;
         let label = boundary.label(self.project());
@@ -211,7 +214,7 @@ impl App {
         ));
     }
 
-    pub(crate) fn report_live(&mut self, update: LiveUpdate) -> Outcome {
+    pub(in crate::controller::dispatch) fn report_live(&mut self, update: LiveUpdate) -> Outcome {
         let mut out = Outcome::default();
         let message = match update {
             LiveUpdate::Notice(message) => message,
@@ -252,7 +255,7 @@ impl App {
         out
     }
 
-    pub(crate) fn switch_lane(
+    pub(in crate::controller::dispatch) fn switch_lane(
         &mut self,
         lane: Id,
         flag: MixFlag,
@@ -265,7 +268,10 @@ impl App {
         Ok(self.report_live(update))
     }
 
-    pub(crate) fn clear_every_lane_flag(&mut self, flag: MixFlag) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn clear_every_lane_flag(
+        &mut self,
+        flag: MixFlag,
+    ) -> Result<Outcome> {
         let update = self
             .playback
             .session
@@ -273,7 +279,7 @@ impl App {
         Ok(self.report_live(update))
     }
 
-    pub(crate) fn switch_rack(
+    pub(in crate::controller::dispatch) fn switch_rack(
         &mut self,
         rack: RackRef,
         flag: MixFlag,
@@ -292,7 +298,7 @@ impl App {
     /// A live value is heard at once in place of the written or driven value. It is a
     /// performance gesture, not an edit: the song is not changed, there is nothing to undo,
     /// and an armed take records it.
-    pub(crate) fn set_live_value(
+    pub(in crate::controller::dispatch) fn set_live_value(
         &mut self,
         target: ParamRef,
         value: Option<f32>,
@@ -318,7 +324,7 @@ impl App {
     }
 
     /// Ride or release any valid parameter address (Sound or Score, written or driven).
-    pub(crate) fn apply_live_value(
+    pub(in crate::controller::dispatch) fn apply_live_value(
         &mut self,
         target: ParamRef,
         value: Option<f32>,
@@ -346,7 +352,7 @@ impl App {
     }
 
     /// Release every live value, returning each parameter to its written or driven value.
-    pub(crate) fn release_live_values(&mut self) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn release_live_values(&mut self) -> Result<Outcome> {
         let targets = self.live().live_values();
         if targets.is_empty() {
             self.set_status("No live values to release");
@@ -380,7 +386,11 @@ impl App {
     /// - If a `Modulation` curve drives `target` and `flatten`: removes the `Modulation`
     ///   and writes the live value as the target's constant.
     /// - Otherwise: writes the live value as the target's constant.
-    pub(crate) fn keep_live_value(&mut self, target: ParamRef, flatten: bool) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn keep_live_value(
+        &mut self,
+        target: ParamRef,
+        flatten: bool,
+    ) -> Result<Outcome> {
         let value = self
             .live()
             .live_value(target)
@@ -389,7 +399,10 @@ impl App {
     }
 
     /// Keep all active live values into the document as one undoable edit, then release them.
-    pub(crate) fn keep_all_live_values(&mut self, flatten: bool) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn keep_all_live_values(
+        &mut self,
+        flatten: bool,
+    ) -> Result<Outcome> {
         let entries: Vec<(ParamRef, f32)> = self.live().live_values().to_vec();
         if entries.is_empty() {
             self.set_status("No live values to keep");
@@ -562,7 +575,12 @@ impl App {
     }
 
     /// Set any valid parameter address live by hand: `name` is how the status line calls it.
-    pub(crate) fn ride(&mut self, target: ParamRef, name: &str, value: f32) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn ride(
+        &mut self,
+        target: ParamRef,
+        name: &str,
+        value: f32,
+    ) -> Result<Outcome> {
         let label = self.ride_label(target, name, value);
         self.set_live_value(target, Some(value), label)
     }
@@ -577,7 +595,7 @@ impl App {
 
     /// Release the live value of `target` if it has one. `None` when it has none, so the
     /// caller's reset means what it meant before.
-    pub(crate) fn release_live_value(
+    pub(in crate::controller::dispatch) fn release_live_value(
         &mut self,
         target: ParamRef,
         name: &str,
@@ -612,7 +630,7 @@ impl App {
 
     /// Headless clock for scripts and tests: advance the transport as if it
     /// had played `steps` sixteenths, respecting `EndRule::Stop`.
-    pub fn advance(&mut self, steps: u64) -> Outcome {
+    pub(in crate::controller::dispatch) fn advance(&mut self, steps: u64) -> Outcome {
         if !self.live().playing {
             return Outcome::default();
         }
@@ -643,7 +661,7 @@ impl App {
         out
     }
 
-    pub(crate) fn launch(
+    pub(in crate::controller::dispatch) fn launch(
         &mut self,
         lane: Id,
         entry: Launchable,
@@ -656,7 +674,11 @@ impl App {
         Ok(self.report_live(update))
     }
 
-    pub(crate) fn release_lane(&mut self, lane: Id, at: Option<Boundary>) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn release_lane(
+        &mut self,
+        lane: Id,
+        at: Option<Boundary>,
+    ) -> Result<Outcome> {
         let update = self
             .playback
             .session
@@ -664,7 +686,10 @@ impl App {
         Ok(self.report_live(update))
     }
 
-    pub(crate) fn release_all(&mut self, at: Option<Boundary>) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn release_all(
+        &mut self,
+        at: Option<Boundary>,
+    ) -> Result<Outcome> {
         let update = self
             .playback
             .session
@@ -672,7 +697,11 @@ impl App {
         Ok(self.report_live(update))
     }
 
-    pub(crate) fn toggle_lane(&mut self, lane: Id, at: Option<Boundary>) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn toggle_lane(
+        &mut self,
+        lane: Id,
+        at: Option<Boundary>,
+    ) -> Result<Outcome> {
         let update = self
             .playback
             .session
@@ -680,7 +709,7 @@ impl App {
         Ok(self.report_live(update))
     }
 
-    pub(crate) fn cancel_pending(&mut self, all: bool) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn cancel_pending(&mut self, all: bool) -> Result<Outcome> {
         let Some(labels) = self
             .playback
             .session
@@ -704,7 +733,7 @@ impl App {
         self.playback.session.staging()
     }
 
-    pub(crate) fn start_staging(&mut self) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn start_staging(&mut self) -> Result<Outcome> {
         self.playback.session.start_staging()?;
         Ok(self.show_staging())
     }
@@ -717,7 +746,7 @@ impl App {
     }
 
     /// Studio and the palette review a populated stage before firing.
-    pub(crate) fn toggle_stage_key(&mut self) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn toggle_stage_key(&mut self) -> Result<Outcome> {
         match self.playback.session.review_staging()? {
             Review::Started => return Ok(self.show_staging()),
             Review::Exited => self.set_status("Exited staging"),
@@ -726,7 +755,7 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn fire_from_jam(&mut self) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn fire_from_jam(&mut self) -> Result<Outcome> {
         let cursor = self.arrange_ui().step;
         let update = self
             .playback
@@ -739,7 +768,10 @@ impl App {
 
     /// Trigger a section jump for a number-row key slot (`0..10`) in the active bank.
     /// Never leaks Bank 1 sections onto empty slots of a partially populated Bank 2+.
-    pub(crate) fn trigger_bank_section_key(&mut self, slot: usize) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn trigger_bank_section_key(
+        &mut self,
+        slot: usize,
+    ) -> Result<Outcome> {
         let bank = self.effective_bank_sections();
         let id = bank
             .get(slot)
@@ -753,7 +785,10 @@ impl App {
 
     /// Trigger a section jump by absolute 0-based index across `project.sections`
     /// (used by MIDI pads, Program Change, and Next/Prev Section transport bindings).
-    pub(crate) fn trigger_section_jump(&mut self, index: usize) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn trigger_section_jump(
+        &mut self,
+        index: usize,
+    ) -> Result<Outcome> {
         let id = self
             .project()
             .sections
@@ -767,7 +802,7 @@ impl App {
     /// Trigger a section jump by explicit `Section` ID.
     /// When staging is active, queues `StagedChange::JumpSection` instead of mutating
     /// the timeline immediately.
-    pub(crate) fn trigger_section_jump_by_id(
+    pub(in crate::controller::dispatch) fn trigger_section_jump_by_id(
         &mut self,
         id: Id,
         key_hint: Option<char>,
@@ -775,7 +810,10 @@ impl App {
         self.jump_to_section_id(id, key_hint, None)
     }
 
-    pub(crate) fn finish_staging(&mut self, choice: StageChoice) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn finish_staging(
+        &mut self,
+        choice: StageChoice,
+    ) -> Result<Outcome> {
         let cursor = self.arrange_ui().step;
         let update =
             self.playback
@@ -785,7 +823,11 @@ impl App {
         Ok(self.report_live(update))
     }
 
-    pub(crate) fn add_launchable(&mut self, lane: Id, entry: Launchable) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn add_launchable(
+        &mut self,
+        lane: Id,
+        entry: Launchable,
+    ) -> Result<Outcome> {
         let lane_name = self.lane(lane).context("Lane missing")?.name.clone();
         let node_name = self
             .node(entry.node)
@@ -799,7 +841,11 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn drop_launchable(&mut self, lane: Id, node: Id) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn drop_launchable(
+        &mut self,
+        lane: Id,
+        node: Id,
+    ) -> Result<Outcome> {
         let lane_name = self.lane(lane).context("Lane missing")?.name.clone();
         let node_name = self
             .node(node)
@@ -874,7 +920,10 @@ impl App {
     /// Arm or disarm live take recording.
     /// Arming while playing opens a fresh `TakeJournal` from the current step immediately;
     /// disarming while playing seals any active take cleanly.
-    pub(crate) fn set_take_armed(&mut self, armed: bool) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn set_take_armed(
+        &mut self,
+        armed: bool,
+    ) -> Result<Outcome> {
         let recording = self.takes().is_recording();
         self.playback.session.arm_take(armed, self.io.as_ref())?;
         let message = if armed {
@@ -1526,13 +1575,13 @@ mod tests {
         let (mut app, target) = app_with_a_driven_macro();
         app.apply(Action::SetTakeArmed { armed: true }).unwrap();
         app.apply(Action::Play { playing: true }).unwrap();
-        app.advance(8);
+        app.apply(crate::Action::Advance { steps: 8 }).unwrap();
         app.apply(Action::LiveValue {
             target,
             value: Some(0.25),
         })
         .unwrap();
-        app.advance(8);
+        app.apply(crate::Action::Advance { steps: 8 }).unwrap();
         app.apply(Action::LiveValue {
             target,
             value: None,
@@ -1569,7 +1618,7 @@ mod tests {
         app.apply(Action::Play { playing: true }).unwrap();
         // Step 18: 2 steps past bar 1 (within 4-step late tolerance of bar 1),
         // while the next 2-bar boundary lies ahead at step 32 (outside tolerance of step 0).
-        app.advance(18);
+        app.apply(crate::Action::Advance { steps: 18 }).unwrap();
 
         // Queue a future 2-bar launch on lane0 (remains pending at step 32).
         app.apply(Action::Launch {
@@ -1609,7 +1658,8 @@ mod tests {
 
         // Advance 34 bars of transport from bar 1, then schedule a loop over bars 137-144.
         app.apply(Action::Play { playing: true }).unwrap();
-        app.advance(34 * 16 - 4);
+        app.apply(crate::Action::Advance { steps: 34 * 16 - 4 })
+            .unwrap();
         app.apply(Action::SetLoopRegion {
             start_step: 136 * 16,
             length_steps: 8 * 16,
@@ -1620,7 +1670,7 @@ mod tests {
             "pending loop should report song position 137.1.1, got: {}",
             app.status()
         );
-        app.advance(5);
+        app.apply(crate::Action::Advance { steps: 5 }).unwrap();
         assert!(
             app.status().contains("Landed at 137.1.1 · Looping bars 137–144"),
             "landed loop must report song bar 137.1.1 (not raw elapsed transport bar 035.1.1), got: {}",
@@ -1640,7 +1690,7 @@ mod tests {
             "pending launch inside loop should report 138.1.1, got: {}",
             app.status()
         );
-        app.advance(16);
+        app.apply(crate::Action::Advance { steps: 16 }).unwrap();
         assert!(
             app.status().contains("Landed at 138.1.1"),
             "landed launch inside loop must report song position 138.1.1, got: {}",
@@ -1652,7 +1702,7 @@ mod tests {
         app.apply(Action::Stop).unwrap();
         app.apply(Action::Stop).unwrap();
         app.apply(Action::Play { playing: true }).unwrap();
-        app.advance(1);
+        app.apply(crate::Action::Advance { steps: 1 }).unwrap();
         app.apply(Action::CueSong {
             step: 136 * 16,
             play: true,

@@ -619,7 +619,7 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.cadence")).unwrap();
         let base_id = app.project().lanes[0].placements[0].node;
         let derived_id = 999_001;
-        app.commit(
+        app.apply(crate::Write::Project(
             vec![Edit::PutNode {
                 node: Node {
                     id: derived_id,
@@ -633,7 +633,7 @@ mod tests {
                 },
             }],
             "derive test transform".into(),
-        )
+        ))
         .unwrap();
 
         assert!(app.project().derives_from(derived_id, base_id));

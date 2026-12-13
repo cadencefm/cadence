@@ -34,22 +34,22 @@ impl App {
         let every = matches!(key.code,KeyCode::Char(letter) if letter.is_ascii_uppercase())
             || key.modifiers.contains(KeyModifiers::SHIFT);
         let result = match verb {
-            Live::Mute if every => self.clear_every_lane_flag(MixFlag::Mute),
-            Live::Solo if every => self.clear_every_lane_flag(MixFlag::Solo),
-            Live::Release if every => self.release_all(None),
-            Live::Keep if every => self.keep_all_overrides(),
+            Live::Mute if every => self.apply(Request::ClearLaneSwitches(MixFlag::Mute)),
+            Live::Solo if every => self.apply(Request::ClearLaneSwitches(MixFlag::Solo)),
+            Live::Release if every => self.apply(Action::ReleaseAll { at: None }),
+            Live::Keep if every => self.apply(Action::KeepOverride { lane: None }),
             Live::Keep if self.take_focused() => self.keep_take_selection(),
             Live::Keep => self
                 .focused_lane()
                 .context("Name a lane to keep")
-                .and_then(|lane| self.keep_override(lane)),
+                .and_then(|lane| self.apply(Action::KeepOverride { lane: Some(lane) })),
             Live::Mute => self.toggle_focused_flag(MixFlag::Mute),
             Live::Solo => self.toggle_focused_flag(MixFlag::Solo),
             Live::Release => self
                 .focused_lane()
                 .context("Name a lane to release")
-                .and_then(|lane| self.release_lane(lane, None)),
-            Live::Stage => self.toggle_stage_key(),
+                .and_then(|lane| self.apply(Action::Release { lane, at: None })),
+            Live::Stage => self.apply(Request::ReviewStage),
         };
         Some(result)
     }
@@ -59,12 +59,12 @@ impl App {
         if self.mixer_canvas_focused() && self.input().focused_lane().is_none() {
             let rack = self.selected_rack();
             ensure!(self.out_strip(rack).is_some(), "Select a Rack");
-            return self.switch_rack(rack, flag, SwitchIntent::Toggle);
+            return self.apply(Request::RackSwitch(rack, flag, SwitchIntent::Toggle));
         }
         let lane = self.focused_lane().context(match flag {
             MixFlag::Mute => "Name a lane to mute",
             MixFlag::Solo => "Name a lane to solo",
         })?;
-        self.switch_lane(lane, flag, SwitchIntent::Toggle)
+        self.apply(Request::LaneSwitch(lane, flag, SwitchIntent::Toggle))
     }
 }

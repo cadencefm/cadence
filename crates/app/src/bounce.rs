@@ -865,11 +865,11 @@ impl App {
             let zone = &mut voice.zones[z_idx];
             configure_recorded_zone(zone, mod_id);
             let z_id = zone.id;
-            let out = self.commit_generated_sample(
+            let out = self.apply(Write::Generated(
                 vec![Edit::UpdateRackVoice { id: rack_id, voice }],
                 spec.status_summary.clone(),
                 generated,
-            )?;
+            ))?;
 
             if stay_on_sample_deck {
                 self.open_sample_deck_for(rack_id, z_id, mod_id)?;
@@ -987,7 +987,11 @@ impl App {
             created_lane = Some(lane_id);
         }
 
-        let out = self.commit_generated_sample(edits, spec.status_summary.clone(), generated)?;
+        let out = self.apply(Write::Generated(
+            edits,
+            spec.status_summary.clone(),
+            generated,
+        ))?;
         if let Some(node_id) = created_node {
             self.choose_node(Some(node_id));
         }

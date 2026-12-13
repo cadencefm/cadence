@@ -10,13 +10,13 @@ pub(crate) mod transport;
 mod transport_actions;
 
 /// Authored changes and their audible publication share one transaction boundary.
-pub(super) struct Playback {
+pub(in crate::controller) struct Playback {
     doc: Document,
     session: LiveSession,
 }
 
 impl Playback {
-    pub(super) fn new(doc: Document, auto_record: bool) -> Result<Self> {
+    pub(in crate::controller) fn new(doc: Document, auto_record: bool) -> Result<Self> {
         let mut live =
             cadence_core::live::Performance::new_with_flags(doc.project(), doc.flags().clone());
         let score =
@@ -27,35 +27,39 @@ impl Playback {
         })
     }
 
-    pub(super) fn document(&self) -> &Document {
+    pub(in crate::controller) fn document(&self) -> &Document {
         &self.doc
     }
-    pub(super) fn project(&self) -> &Project {
+    pub(in crate::controller) fn project(&self) -> &Project {
         self.doc.project()
     }
-    pub(super) fn live(&self) -> &cadence_core::live::Performance {
+    pub(in crate::controller) fn live(&self) -> &cadence_core::live::Performance {
         self.session.performance()
     }
 }
 
 impl App {
-    pub(super) fn apply_device_preferences(&mut self, armed: bool, follow: bool) -> Result<()> {
+    pub(in crate::controller) fn apply_device_preferences(
+        &mut self,
+        armed: bool,
+        follow: bool,
+    ) -> Result<()> {
         self.playback.session.arm_take(armed, self.io.as_ref())?;
         self.playback.session.enable_follow(follow);
         Ok(())
     }
 
-    pub(super) fn pause_transport(&mut self) {
+    pub(in crate::controller) fn pause_transport(&mut self) {
         self.playback.session.set_playing(false);
     }
 
-    pub(crate) fn set_follow_enabled(&mut self, enabled: bool) -> Outcome {
+    pub(super) fn set_follow_enabled(&mut self, enabled: bool) -> Outcome {
         self.playback.session.enable_follow(enabled);
         self.describe_follow();
         Outcome::default()
     }
 
-    pub(crate) fn toggle_follow(&mut self) -> Outcome {
+    pub(super) fn toggle_follow(&mut self) -> Outcome {
         self.playback.session.toggle_follow();
         self.describe_follow();
         Outcome::default()

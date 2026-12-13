@@ -97,6 +97,42 @@ impl SessionSource {
 }
 
 impl App {
+    /// Immediately silence all ringing voices & FX tails at the current step and clear overload latches.
+    pub(super) fn apply_audio_panic(&mut self) -> Result<Outcome> {
+        let mut out = self.release_all_notes();
+        if self.is_any_auditioning() {
+            let stopped = self.stop_audition()?;
+            out.merge(stopped);
+        }
+        out.merge(self.stop_preview_audition_silent());
+        let step = self.transport().step;
+        self.pause_transport();
+        if let Some(command) = self.hardware.audio_panic() {
+            out.recording_command = Some(command);
+        }
+        out.transport.push(TransportIntent::Reset { step });
+        self.set_status("Audio Panic · silenced all voices & FX tails · overload latch cleared");
+        Ok(out)
+    }
+
+    pub(super) fn apply_restart_audio(&mut self) -> Result<Outcome> {
+        self.hardware.restart_audio()?;
+        self.set_status("Restarting audio engine stream…");
+        Ok(Outcome {
+            audio_restart: true,
+            ..Outcome::default()
+        })
+    }
+
+    pub(super) fn apply_rescan_audio(&mut self) -> Result<Outcome> {
+        self.set_status("Rescanning OS audio & MIDI devices…");
+        Ok(Outcome {
+            audio_rescan: true,
+            midi_rescan: true,
+            ..Outcome::default()
+        })
+    }
+
     /// Resolve the same project-local resources for initial and in-session opens.
     /// Batch sessions use configured search paths without applying interactive
     /// settings such as the default layout or automatic take recording.
@@ -135,14 +171,14 @@ impl App {
         Ok(app)
     }
 
-    pub(crate) fn apply_inspect_assets(&self) -> Outcome {
+    pub(super) fn apply_inspect_assets(&self) -> Outcome {
         Outcome {
             inspection: Some(InspectionReport::Assets(self.inspect_assets())),
             ..Outcome::default()
         }
     }
 
-    pub(crate) fn apply_reload_samples(&mut self) -> Outcome {
+    pub(super) fn apply_reload_samples(&mut self) -> Outcome {
         self.assets.invalidate_samples();
         self.sync_loaded_samples();
         self.set_status(format!(
@@ -155,7 +191,7 @@ impl App {
         }
     }
 
-    pub(crate) fn apply_reload_presets(&mut self) -> Outcome {
+    pub(super) fn apply_reload_presets(&mut self) -> Outcome {
         self.reload_presets_with_status();
         Outcome {
             changed: true,
@@ -163,12 +199,12 @@ impl App {
         }
     }
 
-    pub(crate) fn apply_save_bundle(&mut self, dir: PathBuf) -> Result<Outcome> {
+    pub(super) fn apply_save_bundle(&mut self, dir: PathBuf) -> Result<Outcome> {
         self.save_portable_bundle_to(&dir)?;
         Ok(Outcome::default())
     }
 
-    pub(crate) fn apply_set_midi_profile(&mut self, profile: String) -> Result<Outcome> {
+    pub(super) fn apply_set_midi_profile(&mut self, profile: String) -> Result<Outcome> {
         let normalized = profile.trim().to_ascii_lowercase();
         ensure!(
             matches!(
@@ -186,7 +222,7 @@ impl App {
         Ok(self.apply_builtin_midi_profile(&normalized, false))
     }
 
-    pub(crate) fn apply_configure_audio_input(
+    pub(super) fn apply_configure_audio_input(
         &mut self,
         device: Option<Option<String>>,
         mode: Option<cadence_core::runtime::AudioInputMode>,
@@ -230,11 +266,11 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn apply_load(&mut self, path: PathBuf) -> Result<Outcome> {
+    pub(super) fn apply_load(&mut self, path: PathBuf) -> Result<Outcome> {
         self.open_source(SessionSource::Open(path))
     }
 
-    pub(crate) fn apply_import_external(&mut self, path: PathBuf) -> Result<Outcome> {
+    pub(super) fn apply_import_external(&mut self, path: PathBuf) -> Result<Outcome> {
         self.open_source(SessionSource::Import(path))
     }
 
@@ -251,7 +287,7 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_new(&mut self, title: Option<String>) -> Result<Outcome> {
+    pub(super) fn apply_new(&mut self, title: Option<String>) -> Result<Outcome> {
         let mut project = Project::empty_with_config(self.config());
         if let Some(title) = title {
             project.title = cadence_core::domain::SongName::new(title, "Project")?;

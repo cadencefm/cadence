@@ -483,7 +483,7 @@ mod tests {
         .unwrap();
         assert!(!app.live().pending().is_empty());
         assert_matches_arrangement(&app, 17, 64);
-        app.advance(1);
+        app.apply(Action::Advance { steps: 1 }).unwrap();
         assert!(app.live().lane_state(11).is_some());
         assert_matches_arrangement(&app, 17, 64);
         app.apply(Action::SetLaneSolo {

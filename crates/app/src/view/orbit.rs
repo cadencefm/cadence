@@ -3,10 +3,8 @@
 //! Score & Material Rack selection, hover cross-highlighting, and live playheads.
 use crate::layout::MaterialOccurrence;
 use crate::pointer::HoveredEntity;
-use crate::App;
 use cadence_core::material::{BlockKind, Id, InstanceAt, Lane, Node, Placement, Project};
 use cadence_core::params::ParamRef;
-use cadence_core::runtime::AudioSnapshot;
 
 /// One evaluated note onset + gate arc projected onto a concentric [`ConductorOrbitRing`].
 #[derive(Clone, Debug, PartialEq)]
@@ -136,21 +134,24 @@ fn evaluate_orbit_window(
     }
 }
 
-impl App {
+impl crate::view::FrameProjection<'_> {
     pub(crate) fn build_orbit_view(
         &self,
         target_instance: Option<Id>,
         focused: bool,
-        snapshot: &AudioSnapshot,
     ) -> ConductorOrbitView {
+        let snapshot = self.snapshot;
         const MAX_ORBIT_RINGS: usize = 6;
         const MAX_ORBIT_CYCLE_STEPS: u32 = 256;
 
-        let project = self.project();
-        let resolved_inst = target_instance.or_else(|| self.active_orbit_instance_id());
-        let placed = resolved_inst.and_then(|id| self.resolve_placed_section_for_id(id));
+        let project = self.app.project();
+        let resolved_inst = target_instance.or_else(|| self.app.active_orbit_instance_id());
+        let placed = resolved_inst.and_then(|id| self.app.resolve_placed_section_for_id(id));
 
-        let hero_block = self.selected_placement().and_then(|pid| self.block(pid));
+        let hero_block = self
+            .app
+            .selected_placement()
+            .and_then(|pid| self.app.block(pid));
         let (window_start, span_steps, section_name, section_instance_id) = match &placed {
             Some(sec) => (
                 sec.start_step,
@@ -179,11 +180,11 @@ impl App {
         let spb = meter.steps_per_bar().max(1) as u32;
         let spbt = meter.steps_per_beat().max(1) as u8;
         let sheets = project.sheets();
-        let live_values = self.live().live_values();
+        let live_values = self.app.live().live_values();
 
         let smooth_pos = snapshot
             .playing
-            .then(|| self.song_position_smooth(snapshot))
+            .then(|| self.app.song_position_smooth(snapshot))
             .flatten();
         let master_playhead_norm = smooth_pos.and_then(|pos| {
             (pos >= f64::from(window_start) && pos < f64::from(window_end)).then(|| {
@@ -192,7 +193,7 @@ impl App {
             })
         });
 
-        let hovered = self.hovered_context().and_then(|hover| hover.entity);
+        let hovered = self.app.hovered_context().and_then(|hover| hover.entity);
 
         // Count every represented lane, but only sample the visible rings.
         // A selected part takes priority within its lane and across the window.
@@ -203,9 +204,9 @@ impl App {
                 .iter()
                 .take_while(|played| played.from < window_end)
                 .filter(|played| played.until > window_start && played.as_play().is_some())
-                .min_by_key(|played| Some(played.id()) != self.selected_placement());
+                .min_by_key(|played| Some(played.id()) != self.app.selected_placement());
             if let Some(played) = candidate {
-                let selected = Some(played.id()) == self.selected_placement();
+                let selected = Some(played.id()) == self.app.selected_placement();
                 candidates.push((played, selected));
             }
         }
@@ -296,7 +297,7 @@ impl App {
             let playhead_angle_norm = smooth_pos
                 .filter(|_| master_playhead_norm.is_some())
                 .and_then(|pos| {
-                    if !self.flags().lane_enabled(lane.id) {
+                    if !self.app.flags().lane_enabled(lane.id) {
                         return None;
                     }
                     let active_here = sheets
@@ -309,6 +310,7 @@ impl App {
 
             let phase_angle_norm = (*offset_steps as f32 / cycle_f).rem_euclid(1.0);
             let node_name = self
+                .app
                 .node(
                     project
                         .resolve_node_override(ctx.override_scope, placement.node)
@@ -316,6 +318,7 @@ impl App {
                 )
                 .map_or_else(|| "?".into(), Node::display_name);
             let rack_name = self
+                .app
                 .rack(lane.rack)
                 .map_or_else(|| "?".into(), |r| r.name.clone());
             let color_index = project
@@ -354,7 +357,7 @@ impl App {
                 phase_angle_norm,
                 is_hero,
                 is_hovered,
-                muted: !self.flags().lane_enabled(lane.id),
+                muted: !self.app.flags().lane_enabled(lane.id),
                 notes,
                 playhead_angle_norm,
             });
@@ -373,7 +376,7 @@ impl App {
             None => "ORBIT".to_string(),
         };
         let scope = section_instance_id
-            .and_then(|id| self.visit_label(id))
+            .and_then(|id| self.app.visit_label(id))
             .map_or_else(|| span_lbl.clone(), |label| format!("{label} · {span_lbl}"));
         let header = if lane_count > rings.len() {
             format!("{scope} · {} of {lane_count} lanes", rings.len())
@@ -402,9 +405,9 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::layout::{DeckKind, ScoreInlineFocus};
     use crate::view::DeckView;
+    use crate::App;
     use cadence_core::material::Project;
     use cadence_core::runtime::AudioSnapshot;
     use std::path::PathBuf;

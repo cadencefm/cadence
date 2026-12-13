@@ -13,11 +13,13 @@ fn discard_confirmation_belongs_to_the_reviewed_performance() {
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::SetTempo { bpm: 141.0 }).unwrap();
-    app.advance(16);
+    app.apply(cadence_app::Action::Advance { steps: 16 })
+        .unwrap();
     app.apply(Action::DiscardTake).unwrap();
     assert!(app.in_confirm_mode());
     app.apply(Action::SetTempo { bpm: 145.0 }).unwrap();
-    app.advance(16);
+    app.apply(cadence_app::Action::Advance { steps: 16 })
+        .unwrap();
     assert!(app.press_key("y").is_err());
     assert_eq!(app.current_take().unwrap().events.len(), 2);
 
@@ -25,7 +27,8 @@ fn discard_confirmation_belongs_to_the_reviewed_performance() {
     assert!(app.in_confirm_mode());
     app.apply(Action::Stop).unwrap();
     app.apply(Action::Play { playing: true }).unwrap();
-    app.advance(8);
+    app.apply(cadence_app::Action::Advance { steps: 8 })
+        .unwrap();
     assert!(app.press_key("y").is_err());
     assert_eq!(app.current_take().unwrap().end_step, 8);
     assert!(app.playing());
@@ -37,7 +40,8 @@ fn a_take_stem_does_not_authorize_replacing_the_expanded_path() {
     let mut app = App::new_with_host_io(Project::demo(), "song.json".into(), io.clone()).unwrap();
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     app.apply(Action::Play { playing: true }).unwrap();
-    app.advance(16);
+    app.apply(cadence_app::Action::Advance { steps: 16 })
+        .unwrap();
     app.apply(Action::Stop).unwrap();
     let path = std::path::Path::new("/studio/takes/lead.take.jsonl");
     io.insert_file(path, b"other recording");
@@ -404,7 +408,8 @@ fn confirm_load_take_save_and_continue_saves_current_take_without_touching_proje
         value: Some(0.25),
     })
     .unwrap();
-    app.advance(8);
+    app.apply(cadence_app::Action::Advance { steps: 8 })
+        .unwrap();
     app.apply(Action::Stop).unwrap();
     app.apply(Action::SaveTake {
         path: Some(target_take_path.clone()),
@@ -422,7 +427,8 @@ fn confirm_load_take_save_and_continue_saves_current_take_without_touching_proje
         value: Some(0.85),
     })
     .unwrap();
-    app.advance(16);
+    app.apply(cadence_app::Action::Advance { steps: 16 })
+        .unwrap();
     app.apply(Action::Stop).unwrap();
     assert!(
         !app.dirty(),
@@ -495,7 +501,8 @@ fn confirm_load_take_save_and_continue_saves_current_take_without_touching_proje
         value: Some(0.65),
     })
     .unwrap();
-    app.advance(12);
+    app.apply(cadence_app::Action::Advance { steps: 12 })
+        .unwrap();
     app.open_file_hub_for_take_load();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
     app.finish_file_dialog(&request, Some(target_take_path.clone()))
@@ -548,7 +555,8 @@ fn unavailable_take_directory_keeps_arming_and_settings_atomic() {
     assert_eq!(app.live().heard_segment(), segment);
     app.apply(Action::SetTakeArmed { armed: false }).unwrap();
     app.apply(Action::Play { playing: true }).unwrap();
-    app.advance(12);
+    app.apply(cadence_app::Action::Advance { steps: 12 })
+        .unwrap();
     assert!(app.apply(Action::SetTakeArmed { armed: true }).is_err());
     assert!(!app.takes().armed);
     assert!(app.take_recording().is_none());
@@ -586,7 +594,8 @@ fn failed_take_saves_can_be_retried_after_stop_without_overwriting_the_performan
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::SetTempo { bpm: 153.0 }).unwrap();
-    app.advance(32);
+    app.apply(cadence_app::Action::Advance { steps: 32 })
+        .unwrap();
     let blocked = dir.path().join("blocked");
     std::fs::write(&blocked, b"not a directory").unwrap();
     let invalid = blocked.join("take.jsonl");
@@ -596,7 +605,8 @@ fn failed_take_saves_can_be_retried_after_stop_without_overwriting_the_performan
         })
         .is_err());
     app.apply(Action::SetTempo { bpm: 155.0 }).unwrap();
-    app.advance(32);
+    app.apply(cadence_app::Action::Advance { steps: 32 })
+        .unwrap();
     app.apply(Action::Stop).unwrap();
     let take = app.current_take().unwrap();
     assert_eq!(take.events.len(), 2);
@@ -642,7 +652,8 @@ fn record_pass(app: &mut App) -> PathBuf {
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     app.apply(Action::Play { playing: true }).unwrap();
     let path = app.active_take_path().unwrap().to_owned();
-    app.advance(16);
+    app.apply(cadence_app::Action::Advance { steps: 16 })
+        .unwrap();
     app.apply(Action::Stop).unwrap();
     assert_eq!(app.last_sealed_take_path(), Some(path.as_path()));
     assert_eq!(app.current_take().unwrap().end_step, 16);
@@ -744,7 +755,8 @@ fn discard_removes_only_the_displayed_writer_and_protects_replacements() {
     app.set_session_takes_dir(root.path().join("takes"));
     let prior = record_pass(&mut app);
     app.apply(Action::Play { playing: true }).unwrap();
-    app.advance(8);
+    app.apply(cadence_app::Action::Advance { steps: 8 })
+        .unwrap();
     let current = app.active_take_path().unwrap().to_owned();
     app.apply(Action::DiscardTake).unwrap();
     assert!(!current.exists());
@@ -778,7 +790,8 @@ fn read_only_journal_cleanup_reports_a_warning_without_losing_a_sealed_take() {
     }
     let automatic_cleanup = app.takes().cleanup_warning().is_none();
     app.apply(Action::Play { playing: true }).unwrap();
-    app.advance(16);
+    app.apply(cadence_app::Action::Advance { steps: 16 })
+        .unwrap();
     let journal = app.active_take_path().unwrap().to_owned();
     let dir = journal.parent().unwrap();
     let original = std::fs::metadata(dir).unwrap().permissions();
@@ -858,7 +871,8 @@ fn memory_take_creation_respects_file_identity_at_publication() {
     app.set_session_takes_dir("takes".into());
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     app.apply(Action::Play { playing: true }).unwrap();
-    app.advance(16);
+    app.apply(cadence_app::Action::Advance { steps: 16 })
+        .unwrap();
     let active = app.active_take_path().unwrap().to_owned();
     io.insert_file(&active, b"someone else's file");
     app.apply(Action::Stop).unwrap();

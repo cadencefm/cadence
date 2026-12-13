@@ -710,23 +710,25 @@ impl App {
                     .and_then(|id| find_target(CompositionTarget::Rack(id)))
             })
     }
+}
 
+impl super::FrameProjection<'_> {
     pub(super) fn build_composition_view(
         &self,
         follow_selection: bool,
         page: &crate::workspace::GraphPage,
     ) -> CompositionDeckView {
-        let project = self.project();
+        let project = self.app.project();
         let sheets = project.sheets();
         let pointers = project.pointer_counts();
-        let raw_columns = CompositionTarget::columns_with(self.project(), &sheets, &pointers);
+        let raw_columns = CompositionTarget::columns_with(self.app.project(), &sheets, &pointers);
         let stages = raw_columns.len().saturating_sub(3);
         let mut titles = vec!["SOURCES".to_string()];
         titles.extend((1..=stages).map(|n| format!("STAGE {n}")));
         titles.extend(["LANES".into(), "RACKS".into()]);
 
         let (selected_col, selected_row) = follow_selection
-            .then(|| self.resolve_composition_follow_cell(&raw_columns))
+            .then(|| self.app.resolve_composition_follow_cell(&raw_columns))
             .flatten()
             .unwrap_or_else(|| page.resolve(&raw_columns));
         let selected = raw_columns[selected_col].get(selected_row).copied();
@@ -839,9 +841,10 @@ impl App {
         // What is sounding at the playhead, traced back through every active input (walking
         // through inline unnamed chains and respecting bypassed transforms and ContextMode).
         let mut sounding: HashSet<CompositionTarget> = HashSet::new();
-        if self.live().playing {
-            let heard = self.song_step_heard();
-            for (lane_id, rack_id, node_id, context, owner) in sounding_lanes(self, &sheets, heard)
+        if self.app.live().playing {
+            let heard = self.app.song_step_heard();
+            for (lane_id, rack_id, node_id, context, owner) in
+                sounding_lanes(self.app, &sheets, heard)
             {
                 sounding.insert(CompositionTarget::Lane(lane_id));
                 sounding.insert(CompositionTarget::Rack(rack_id));
@@ -950,7 +953,7 @@ impl App {
     /// and each lane's chains through all inputs (including inline nodes), so a lane's chain
     /// reads as one colour across the deck. What no lane reaches takes the colour after the last lane.
     fn composition_colors(&self, sheets: &Sheets<'_>) -> HashMap<CompositionTarget, usize> {
-        let project = self.project();
+        let project = self.app.project();
         let mut colors = HashMap::new();
         for (index, lane) in project.lanes.iter().enumerate() {
             colors.insert(CompositionTarget::Lane(lane.id), index);
@@ -981,7 +984,7 @@ impl App {
         pointers: &HashMap<Id, usize>,
         sheets: &Sheets<'_>,
     ) -> (String, String, String, bool, bool) {
-        let project = self.project();
+        let project = self.app.project();
         match target {
             CompositionTarget::Node(id) => {
                 let Some(node) = project.node(id) else {
@@ -1006,7 +1009,7 @@ impl App {
                 if bypassed {
                     badge.push_str(" · BYP");
                 }
-                let detail = node_detail(self, node, ptrs, bypassed);
+                let detail = node_detail(self.app, node, ptrs, bypassed);
                 (node.display_name(), badge, detail, ptrs == 0, bypassed)
             }
             CompositionTarget::Lane(id) => {
@@ -1019,8 +1022,8 @@ impl App {
                         false,
                     );
                 };
-                let live = self.live().lane_state(id).is_some();
-                let badge = if self.flags().lane_muted(id) {
+                let live = self.app.live().lane_state(id).is_some();
+                let badge = if self.app.flags().lane_muted(id) {
                     "MUTED"
                 } else if live {
                     "LIVE"
@@ -1069,7 +1072,7 @@ impl App {
         sheets: &Sheets<'_>,
         inline_chain: &[String],
     ) -> String {
-        let project = self.project();
+        let project = self.app.project();
         let (name, _, detail, _, bypassed) =
             self.describe_composition_node(target, pointers, sheets);
         match target {
@@ -1083,7 +1086,7 @@ impl App {
                 format!(
                     "{name} · {} · {} steps{byp}{inline}",
                     node.body.summary(),
-                    self.node_period(id)
+                    self.app.node_period(id)
                 )
             }),
             CompositionTarget::Lane(_) => {
@@ -1304,7 +1307,9 @@ mod tests {
             .push(Placement::new(alloc(), bypassed_id, 0, 64));
 
         let app = App::new_in_memory(project, "comp-inline.json".into()).unwrap();
-        let view = app.build_composition_view(false, app.lenses().graph().composition());
+        let view = app
+            .projection(&Default::default())
+            .build_composition_view(false, app.lenses().graph().composition());
 
         let titles: Vec<&str> = view.columns.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, vec!["SOURCES", "STAGE 1", "LANES", "RACKS"]);
@@ -1607,7 +1612,9 @@ mod tests {
             .push(SectionInstance::new(alloc(), break_id, 96));
 
         let mut app = App::new_in_memory(project, "comp-sheets.json".into()).unwrap();
-        let view = app.build_composition_view(false, app.lenses().graph().composition());
+        let view = app
+            .projection(&Default::default())
+            .build_composition_view(false, app.lenses().graph().composition());
 
         let lead_lane_node = view
             .columns
@@ -1638,7 +1645,8 @@ mod tests {
 
         // Verify live `sounding` highlighting across Song -> Chorus -> Override -> Silence.
         let is_sounding = |app: &App, target: CompositionTarget| -> bool {
-            app.build_composition_view(false, app.lenses().graph().composition())
+            app.projection(&Default::default())
+                .build_composition_view(false, app.lenses().graph().composition())
                 .columns
                 .iter()
                 .flat_map(|c| &c.nodes)
@@ -1655,7 +1663,7 @@ mod tests {
         assert!(!is_sounding(&app, CompositionTarget::Node(lead_b)));
 
         // Step 32 (`advance(33)` sets heard step = 32): Chorus instance 1 (LeadA + Arp + SecHarm).
-        app.advance(33);
+        app.apply(crate::Action::Advance { steps: 33 }).unwrap();
         assert_eq!(app.song_step_heard(), 32);
         assert!(is_sounding(&app, CompositionTarget::Node(lead_a)));
         assert!(is_sounding(&app, CompositionTarget::Node(arp_motif)));
@@ -1664,14 +1672,14 @@ mod tests {
         assert!(!is_sounding(&app, CompositionTarget::Node(lead_b)));
 
         // Step 64: Chorus instance 2 override (LeadB + SecHarm; LeadA quiet).
-        app.advance(32);
+        app.apply(crate::Action::Advance { steps: 32 }).unwrap();
         assert_eq!(app.song_step_heard(), 64);
         assert!(is_sounding(&app, CompositionTarget::Node(lead_b)));
         assert!(is_sounding(&app, CompositionTarget::Node(sec_harm)));
         assert!(!is_sounding(&app, CompositionTarget::Node(lead_a)));
 
         // Step 96: Break (Item::Silence on Lead lane — Lead lane & nodes quiet).
-        app.advance(32);
+        app.apply(crate::Action::Advance { steps: 32 }).unwrap();
         assert_eq!(app.song_step_heard(), 96);
         assert!(!is_sounding(&app, CompositionTarget::Lane(lead_lane)));
         assert!(!is_sounding(&app, CompositionTarget::Node(lead_a)));

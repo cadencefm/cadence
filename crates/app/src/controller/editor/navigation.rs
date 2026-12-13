@@ -4,6 +4,65 @@ use super::*;
 use cadence_core::domain::{NoteGate, Velocity};
 
 impl App {
+    /// Route a new definition directly into the invoking lens. Creation
+    /// detaches inspection from the previous placement, including in a pin.
+    pub(in crate::controller) fn focus_new_material(
+        &mut self,
+        id: Id,
+        tile: Option<crate::layout::TileId>,
+    ) -> Result<()> {
+        if let Some(tile) = tile {
+            self.editor.workspace.detach_material(Some(tile), id)?;
+            self.select_material_stage_in_tile(tile, id, None, true)
+        } else {
+            self.select_node(id)?;
+            self.editor.workspace.detach_material(None, id)
+        }
+    }
+
+    /// Keep the Composition Graph's cursor on `target` after a chain change alters columns.
+    pub(crate) fn focus_composition_target(&mut self, target: crate::view::CompositionTarget) {
+        self.editor
+            .workspace
+            .reveal_composition_target(self.playback.project(), target);
+    }
+
+    pub(in crate::controller) fn inspect_local_placement(
+        &mut self,
+        placement: Option<Id>,
+    ) -> Result<Outcome> {
+        let held = self
+            .pattern_canvas_focused()
+            .then(|| self.lenses().material_state().occurrence)
+            .flatten();
+        let id = placement
+            .or_else(|| held.map(|at| at.placement))
+            .or(self.selected_placement())
+            .context("Select a placement")?;
+        ensure!(self.placement(id).is_some(), "Placement missing");
+        if held.is_some_and(|at| at.placement == id) {
+            self.material_context().check()?;
+            let origin = self.navigation();
+            self.select_material_scope(
+                self.layout().focus(),
+                MaterialEditScope::PlacementLocal(id),
+            )?;
+            self.editor.workspace.push_navigation(origin);
+        } else {
+            self.push_back();
+            self.set_placement_context(id)?;
+            self.show_workspace(Workspace::Pattern);
+            self.editor
+                .workspace
+                .begin_material(EditScope::Placement(id));
+        }
+        if let Some(node_id) = self.selected_node() {
+            self.sync_kit_octave_for_node(node_id, EditScope::Placement(id), true);
+        }
+        self.set_status("Placement-relative exceptions · shared sources remain linked");
+        Ok(Outcome::default())
+    }
+
     pub(crate) fn navigation(&self) -> Navigation {
         self.editor
             .workspace
@@ -600,7 +659,11 @@ impl App {
                     return self.open_move_effect_rack_picker(id);
                 }
                 ControlTarget::Lane(id) => self.open_lane(id)?,
-                ControlTarget::Placement(id) => return self.apply_open_local_scope(Some(id)),
+                ControlTarget::Placement(id) => {
+                    return self.apply(Action::OpenLocalScope {
+                        placement: Some(id),
+                    })
+                }
                 ControlTarget::Score(target) => {
                     return match target {
                         ScoreControl::PlacementContext(id) => {

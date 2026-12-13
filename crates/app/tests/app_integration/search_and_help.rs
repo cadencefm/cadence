@@ -385,7 +385,7 @@ fn help_overlay_scroll_clamps_in_browse_and_filtered_search_modes() {
 }
 
 #[test]
-fn help_overlay_hints_bar_and_fx_usage_cover_all_decks_and_effects() {
+fn help_overlay_hints_cover_all_decks() {
     let entries = help_entries();
     let all_help: String = entries
         .iter()
@@ -465,23 +465,6 @@ fn help_overlay_hints_bar_and_fx_usage_cover_all_decks_and_effects() {
     app.press_keys(["t"]).unwrap();
     assert_eq!(app.mode_name(), "TRANSPORT");
     app.press_keys(["Esc"]).unwrap();
-
-    // Invalid effect kind error lists all 8 effects from the authoritative EffectDevice catalog.
-    let err = app
-        .apply(Action::AddEffect {
-            rack: RackRef::Master,
-            kind: "unknown-fx".into(),
-        })
-        .unwrap_err()
-        .to_string();
-    for fx in [
-        "filter", "comp", "limiter", "delay", "reverb", "eq", "chorus", "drive",
-    ] {
-        assert!(
-            err.contains(fx),
-            "AddEffect hint must include `{fx}`, got: {err}"
-        );
-    }
 }
 
 #[test]

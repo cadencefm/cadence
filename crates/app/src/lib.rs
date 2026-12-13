@@ -59,17 +59,18 @@ mod state;
 mod verbs;
 pub mod view;
 
+use controller::dispatch::Request;
 pub use controller::editor::{phrase_bloom, pointer, rack, radial, selection};
-pub use controller::App;
 pub(crate) use controller::{
+    dispatch::playback::{document, follow, overrides, perform, preview, sections, transport},
+    dispatch::recording,
     editor::{
-        apply, arrangement, browser, clipboard, editing, file_hub, groove_browser, input,
-        navigation, palette, picker, preset_browser, sample_deck, song_props, value_editor,
-        workspace, zones,
+        arrangement, browser, clipboard, editing, file_hub, groove_browser, input, navigation,
+        palette, picker, preset_browser, sample_deck, song_props, value_editor, workspace, zones,
     },
-    hardware::{capture_session, devices, midi, preferences, recording},
-    playback::{document, follow, overrides, perform, preview, sections, transport},
+    hardware::{capture_session, devices, midi, preferences},
 };
+pub use controller::{dispatch::SessionCommand, App};
 pub use workspace::{ArrangeUiState, BankUiState, MixerUiState};
 
 pub use action::{Action, ChainSite, PlacedSound, SampleEditOp};
@@ -136,7 +137,7 @@ use browser::BrowserTarget;
 use cadence_core::arrangement_view::EventKey;
 use capture_session::CaptureSession;
 use confirmation::ConfirmAction;
-use document::{absolute_parent_with_io, HistoryStep};
+use document::{absolute_parent_with_io, HistoryStep, Write};
 pub use document::{Document, DocumentPath, DurableDocument, PersistenceStamp};
 use input::Input;
 use live_session::LiveSession;

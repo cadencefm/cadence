@@ -105,7 +105,12 @@ impl App {
                     usize::from(index) < MAX_PROJECT_MACROS,
                     "Macro index out of range"
                 );
-                let outcome = self.apply_bind_macro(index, address, 0.0, 1.0)?;
+                let outcome = self.apply(Action::BindMacro {
+                    index,
+                    target: address,
+                    min: 0.0,
+                    max: 1.0,
+                })?;
                 self.editor.workspace.focus_macro(
                     self.playback.project(),
                     usize::from(index),
@@ -123,13 +128,22 @@ impl App {
                     &self.param_label(address),
                     p.modulations.iter().map(|m| m.name.as_str()),
                 );
-                self.apply_add_modulation(name, address, node)
+                self.apply(Action::AddModulation {
+                    name,
+                    target: address,
+                    node,
+                })
             }
             BindingSource::RackMod { rack, id } => {
                 let (_, target) = self
                     .rack_mod_target(address)
                     .context("Missing rack parameter")?;
-                self.apply_rack_add_mod_link(rack, id, target, 0.5)
+                self.apply(Action::RackAddModLink {
+                    rack,
+                    from_mod: id,
+                    target,
+                    amount: 0.5,
+                })
             }
             BindingSource::VoiceMod { rack, zone, module } => {
                 let ParamRef::Module { module: dest, .. } = address else {
@@ -152,14 +166,14 @@ impl App {
                         && c.to_port == port),
                     "These ports are already connected"
                 );
-                self.apply_rack_connect_cable(
+                self.apply(Action::RackConnectCable {
                     rack,
                     zone,
-                    module,
-                    dest,
-                    port,
-                    cable_default_amount(to.kind.tag(), port),
-                )
+                    from_module: module,
+                    to_module: dest,
+                    to_port: port,
+                    amount: cable_default_amount(to.kind.tag(), port),
+                })
             }
         }
     }

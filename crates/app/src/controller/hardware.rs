@@ -3,7 +3,6 @@ pub(crate) mod capture_session;
 pub(crate) mod devices;
 pub(crate) mod midi;
 pub(crate) mod preferences;
-pub(crate) mod recording;
 
 /// Device configuration and the active capture state must agree at handoff.
 pub(super) struct Hardware {
@@ -19,12 +18,45 @@ impl Hardware {
         }
     }
 
+    pub(super) fn audio_panic(&mut self) -> Option<RecordingHostCommand> {
+        self.capture.audio_panic()
+    }
+
+    pub(super) fn restart_audio(&mut self) -> Result<()> {
+        self.capture.recording().require_inactive()?;
+        self.capture.restart_audio();
+        Ok(())
+    }
+
+    pub(super) fn arm(&mut self, request: RecordingRequest) -> Result<RecordingHostCommand> {
+        self.capture.begin_recording(request)
+    }
+
+    pub(super) fn stop_capture(&mut self) -> Option<RecordingHostCommand> {
+        self.capture.stop_recording()
+    }
+
+    pub(super) fn stop_synced_capture(&mut self) -> Option<RecordingHostCommand> {
+        self.capture.stop_synced_recording()
+    }
+
+    pub(super) fn cancel_capture(&mut self) -> Option<RecordingHostCommand> {
+        self.capture.cancel_recording()
+    }
+
     pub(super) fn config(&self) -> &cadence_core::config::UserConfig {
         self.preferences.get()
     }
 }
 
 impl App {
+    /// Sync live `RecordingState` with [`cadence_core::runtime::AudioSnapshot::input`] each frame.
+    pub fn observe_audio_recording(&mut self, snapshot: &cadence_core::runtime::AudioSnapshot) {
+        if let Some(message) = self.hardware.capture.observe_input(snapshot.input) {
+            self.set_status(message);
+        }
+    }
+
     pub(crate) fn capture(&self) -> &CaptureSession {
         &self.hardware.capture
     }

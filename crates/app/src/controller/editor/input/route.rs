@@ -105,7 +105,9 @@ impl App {
             return Ok(self.toggle_midi_learn());
         }
         if self.input().mode() == WorkspaceMode::Normal && self.session().is_staging() {
-            return self.finish_staging(StageChoice::Discard);
+            return self.apply(Action::FinishStaging {
+                choice: StageChoice::Discard,
+            });
         }
         if self.input().mode() == WorkspaceMode::Normal
             && self.take_focused()

@@ -1,5 +1,5 @@
 //! Semantic Arrange deck view (Placements, Evaluated Overview, Evaluated Lane Roll).
-use crate::{App, ArrangeView, EventInspectionView, LANE_KEYS, SECTION_KEYS};
+use crate::{ArrangeView, EventInspectionView, LANE_KEYS, SECTION_KEYS};
 use cadence_core::arrangement_view::{MAX_VISIBLE_NOTES, MAX_VISIBLE_STEPS};
 use cadence_core::material::{
     ConductorSlots, ContextMode, Id, Node, NodeType, PhaseMode, PlayedKind, Project, Section,
@@ -8,7 +8,6 @@ use cadence_core::material::{
 use cadence_core::mixer::RackRef;
 use cadence_core::music::{key_prefers_flats, note_name_in_key};
 use cadence_core::params::ParamRef;
-use cadence_core::runtime::AudioSnapshot;
 use std::collections::HashSet;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -316,24 +315,24 @@ pub struct ArrangeEvalNote {
     pub rack_muted: bool,
 }
 
-impl App {
+impl crate::view::FrameProjection<'_> {
     pub(super) fn build_arrange_view(
         &self,
         score: &crate::layout::ScoreLensState,
         focused: bool,
-        snapshot: &AudioSnapshot,
     ) -> ArrangeDeckView {
+        let snapshot = self.snapshot;
         let position = &score.position;
-        let project = self.project();
+        let project = self.app.project();
         let song_bars = project.bars.get();
         let bar_map = project.bar_map();
         let song_steps = project.arrangement_steps().max(1);
-        let playhead_step = self.song_position_smooth(snapshot);
+        let playhead_step = self.app.song_position_smooth(snapshot);
         // Base viewport is `song_bars.min(16)` bars at zoom=1.0, scaled cleanly via
         // `arrange_visible_bars()` (1 bar ..= song horizon / MAX_VISIBLE_STEPS).
-        let visible_bars = score.visible_bars(song_bars, self.arrange_max_visible_bars());
-        let observed_step = self.observed_transport_step(snapshot);
-        let page = self.score_page(score, observed_step, visible_bars);
+        let visible_bars = score.visible_bars(song_bars, self.app.arrange_max_visible_bars());
+        let observed_step = self.app.observed_transport_step(snapshot);
+        let page = self.app.score_page(score, observed_step, visible_bars);
         let page_steps = page.count.min(song_steps).clamp(1, MAX_VISIBLE_STEPS);
         let max_start = song_steps.saturating_sub(page_steps);
         let page_start_step = page.start.min(max_start);
@@ -365,15 +364,19 @@ impl App {
             });
         }
 
-        let heard_step = self.song_step_heard() as u32;
+        let heard_step = self.app.song_step_heard() as u32;
         let queued_section_start: Option<u64> =
-            self.live().pending().iter().find_map(|p| match p.change {
-                cadence_core::live::Change::Timeline { segment } => Some(segment.song),
-                _ => None,
-            });
-        let bank_lanes = self.play_bank_lanes();
-        let bank_sections = self.effective_bank_sections();
-        let staged_landing = self.staged_landing();
+            self.app
+                .live()
+                .pending()
+                .iter()
+                .find_map(|p| match p.change {
+                    cadence_core::live::Change::Timeline { segment } => Some(segment.song),
+                    _ => None,
+                });
+        let bank_lanes = self.app.play_bank_lanes();
+        let bank_sections = self.app.effective_bank_sections();
+        let staged_landing = self.app.staged_landing();
         let staged_instance = staged_landing.as_ref().and_then(|landing| landing.instance);
         let form_entries = project.form();
         let cursor_section_id = form_entries.iter().find_map(|(instance, s)| {
@@ -461,6 +464,7 @@ impl App {
         form_return_arcs.truncate(4);
 
         let override_end = self
+            .app
             .live()
             .heard_segment()
             .region
@@ -468,8 +472,9 @@ impl App {
 
         let sheets = project.sheets();
         let mut uses = self
+            .app
             .active_material_highlight_node()
-            .map(|node| crate::workspace::MaterialUses::new(self.project(), node));
+            .map(|node| crate::workspace::MaterialUses::new(self.app.project(), node));
         // The section block under the cursor: its other instances are drawn as linked.
         let item_under_cursor = position.lane().and_then(|lane| {
             sheets
@@ -550,6 +555,7 @@ impl App {
                                 id: p.id,
                                 node_id: p.node,
                                 node_name: self
+                                    .app
                                     .node(p.node)
                                     .map_or_else(|| "?".into(), Node::display_name),
                                 start_step: played.from,
@@ -574,8 +580,8 @@ impl App {
                                 material_ranges: uses
                                     .as_mut()
                                     .map_or_else(Vec::new, |index| index.ranges(played)),
-                                density_bins: self.lenses().cached_placement_density_bins(
-                                    self.document(),
+                                density_bins: self.app.lenses().cached_placement_density_bins(
+                                    self.app.document(),
                                     p.node,
                                     played.until - played.from,
                                 ),
@@ -601,19 +607,20 @@ impl App {
                         };
                         placements.push(block);
                     }
-                    let lane_ov = self.override_from(lane.id).and_then(|from| {
-                        let state = self.live().lane_state(lane.id)?;
+                    let lane_ov = self.app.override_from(lane.id).and_then(|from| {
+                        let state = self.app.live().lane_state(lane.id)?;
                         Some(ArrangeOverrideRow {
                             node_id: state.entry.node,
                             node_name: self
+                                .app
                                 .node(state.entry.node)
                                 .map_or_else(|| "?".into(), Node::display_name),
                             from_step: from,
                             end_step: override_end,
                         })
                     });
-                    if self.config().show_arrange_lane_meters {
-                        let (pk, hot, clipped) = self.lane_meter_state(lane, snapshot);
+                    if self.app.config().show_arrange_lane_meters {
+                        let (pk, hot, clipped) = self.lane_meter_state(lane);
                         if let Some(p) = pk {
                             meter_observed = true;
                             meter_peak_acc[0] = meter_peak_acc[0].max(p[0]);
@@ -625,7 +632,7 @@ impl App {
                     if override_info.is_none() {
                         override_info = lane_ov;
                     }
-                    pending.extend(self.pending_on_lane(lane.id).into_iter().map(
+                    pending.extend(self.app.pending_on_lane(lane.id).into_iter().map(
                         |(step, node)| ArrangeMark {
                             step,
                             label: node.map_or_else(
@@ -633,7 +640,8 @@ impl App {
                                 |id| {
                                     format!(
                                         "◆ {}",
-                                        self.node(id)
+                                        self.app
+                                            .node(id)
                                             .map_or_else(|| "?".into(), Node::display_name)
                                     )
                                 },
@@ -652,7 +660,8 @@ impl App {
                                 |id| {
                                     format!(
                                         "◇ {}",
-                                        self.node(id)
+                                        self.app
+                                            .node(id)
                                             .map_or_else(|| "?".into(), Node::display_name)
                                     )
                                 },
@@ -683,16 +692,22 @@ impl App {
                     selected: position
                         .lane()
                         .is_some_and(|sel| group.lane_ids.contains(&sel)),
-                    muted: group.lane_ids.iter().all(|&id| self.flags().lane_muted(id)),
-                    solo: group.lane_ids.iter().any(|&id| self.flags().lane_solo(id)),
+                    muted: group
+                        .lane_ids
+                        .iter()
+                        .all(|&id| self.app.flags().lane_muted(id)),
+                    solo: group
+                        .lane_ids
+                        .iter()
+                        .any(|&id| self.app.flags().lane_solo(id)),
                     staged_mute: group
                         .lane_ids
                         .iter()
-                        .find_map(|&id| self.staged_lane_mute(id)),
+                        .find_map(|&id| self.app.staged_lane_mute(id)),
                     staged_solo: group
                         .lane_ids
                         .iter()
-                        .find_map(|&id| self.staged_lane_solo(id)),
+                        .find_map(|&id| self.app.staged_lane_solo(id)),
                     meter_peak,
                     meter_norms,
                     meter_hot,
@@ -709,8 +724,8 @@ impl App {
             let lane_filter = (position.view == ArrangeView::Roll)
                 .then_some(position.lane())
                 .flatten();
-            let selected_event = position.selected_event(self.document()).map(|n| n.key);
-            let key_step = self.live_query_time(snapshot).max(0.0).floor() as u64;
+            let selected_event = position.selected_event(self.app.document()).map(|n| n.key);
+            let key_step = self.query_time.max(0.0).floor() as u64;
             let (key_root, key_scale) = project.key_at(key_step);
             let prefers_flats = key_prefers_flats(key_root, key_scale);
             let root_pc = key_root % 12;
@@ -725,7 +740,8 @@ impl App {
             let mut max_midi = 0u8;
             let mut marked_selected = false;
             if let Ok(proj) =
-                self.arrangement_projection(page_start_step as u32, page_steps, lane_filter)
+                self.app
+                    .arrangement_projection(page_start_step as u32, page_steps, lane_filter)
             {
                 for n in proj.notes {
                     let (lane_id, lane_index) = if position.view == ArrangeView::Overview {
@@ -772,17 +788,17 @@ impl App {
             let vis_start = page_start_step as u64;
             let vis_end = (page_start_step + page_steps).min(song_steps) as u64;
             let empty_voice = VoiceSlots::default();
-            let live_values = self.live().live_values();
+            let live_values = self.app.live().live_values();
             for (orig_idx, orig_lane) in project.lanes.iter().enumerate() {
                 if lane_filter.is_some_and(|id| id != orig_lane.id)
-                    || !self.flags().lane_enabled(orig_lane.id)
+                    || !self.app.flags().lane_enabled(orig_lane.id)
                 {
                     continue;
                 }
-                let Some(from_step) = self.override_from(orig_lane.id) else {
+                let Some(from_step) = self.app.override_from(orig_lane.id) else {
                     continue;
                 };
-                let Some(state) = self.live().lane_state(orig_lane.id) else {
+                let Some(state) = self.app.live().lane_state(orig_lane.id) else {
                     continue;
                 };
                 if project.rack(orig_lane.rack).is_none() {
@@ -796,7 +812,7 @@ impl App {
                 } else {
                     (orig_lane.id, orig_idx)
                 };
-                let rack_muted = self.flags().rack_muted(RackRef::Rack(orig_lane.rack));
+                let rack_muted = self.app.flags().rack_muted(RackRef::Rack(orig_lane.rack));
                 let ov_start = from_step.max(vis_start);
                 let ov_end = override_end.min(vis_end);
                 let pattern_time = |song_step: u64| match state.entry.phase {
@@ -867,8 +883,8 @@ impl App {
                     center.saturating_add(12).min(127),
                 )
             };
-            let provenance = (focused && self.is_arrangement_inspection())
-                .then(|| self.arrangement_inspection())
+            let provenance = (focused && self.app.is_arrangement_inspection())
+                .then(|| self.app.arrangement_inspection())
                 .flatten();
             Some(ArrangeEvaluatedView {
                 notes,
@@ -929,19 +945,19 @@ impl App {
             selected_lane: position.lane(),
             playhead_step,
             playhead_clock,
-            solo_audition: self.is_solo_auditioning(),
+            solo_audition: self.app.is_solo_auditioning(),
             playing: snapshot.playing,
             focused,
-            jam_active: self.is_jam(),
-            show_lane_meters: self.config().show_arrange_lane_meters,
-            playing_loop: self.playing_loop(),
-            loop_region: self.loop_region(),
-            staging_active: self.staging().is_some(),
+            jam_active: self.app.is_jam(),
+            show_lane_meters: self.app.config().show_arrange_lane_meters,
+            playing_loop: self.app.playing_loop(),
+            loop_region: self.app.loop_region(),
+            staging_active: self.app.staging().is_some(),
             staged_boundary_step: staged_landing.as_ref().map(|landing| landing.song_step),
             sections,
             form_cards,
             form_return_arcs,
-            pending_edit_bars: self.pending_edit_bars(),
+            pending_edit_bars: self.app.pending_edit_bars(),
             lanes,
             selected_box,
             selected_placements,
@@ -964,10 +980,10 @@ impl App {
     ) -> (bool, bool, Option<String>, Option<ScoreCompareOverlay>) {
         use cadence_core::material::{NodeBody, NodeValue};
 
-        let project = self.project();
-        let hi_id = self.active_material_highlight_node();
+        let project = self.app.project();
+        let hi_id = self.app.active_material_highlight_node();
         let transform_pair = hi_id.and_then(|id| {
-            let n = self.node(id)?;
+            let n = self.app.node(id)?;
             let src_id = match &n.body {
                 NodeBody::Apply { main, .. } => *main,
                 NodeBody::Variation { base, .. } => *base,
@@ -979,6 +995,7 @@ impl App {
             return (false, false, None, None);
         };
         let in_name = self
+            .app
             .node(src_id)
             .map_or_else(|| "Source".into(), Node::display_name);
         let compare_label = Some(format!("Compare: {in_name} → {out_name}"));
@@ -1028,7 +1045,7 @@ impl App {
                 sheets,
                 lane_id,
                 song_step,
-                self.live().live_values(),
+                self.app.live().live_values(),
             ) else {
                 continue;
             };
@@ -1096,7 +1113,7 @@ impl App {
         use crate::layout::ScoreInlineFocus;
         use cadence_core::material::{BlockKind, Home};
 
-        let project = self.project();
+        let project = self.app.project();
         if project.lanes.is_empty() {
             return None;
         }
@@ -1116,6 +1133,7 @@ impl App {
                 position.block(project, id)
             });
         let sel_section = self
+            .app
             .placed_section_at(cursor_step)
             .and_then(|ps| {
                 let sec = project.section(ps.section)?;
@@ -1192,6 +1210,7 @@ impl App {
                             lane_id: blk.lane,
                             node_id: placement.node,
                             node_name: self
+                                .app
                                 .node(placement.node)
                                 .map_or_else(|| "Material".into(), Node::display_name),
                             start_step: start_u32,
@@ -1303,8 +1322,8 @@ impl App {
                     transpose_label,
                     dynamics_label,
                     feel_label,
-                    muted: self.flags().lane_muted(lane.id),
-                    solo: self.flags().lane_solo(lane.id),
+                    muted: self.app.flags().lane_muted(lane.id),
+                    solo: self.app.flags().lane_solo(lane.id),
                 }
             }
         };
@@ -1330,8 +1349,8 @@ impl App {
     fn lane_meter_state(
         &self,
         lane: &cadence_core::material::Lane,
-        snapshot: &AudioSnapshot,
     ) -> (Option<[f32; 2]>, bool, bool) {
+        let snapshot = self.snapshot;
         let Some(m) = snapshot.rack_meter(RackRef::Rack(lane.rack)) else {
             return (None, false, false);
         };
@@ -1707,7 +1726,9 @@ mod tests {
                 anchor: None,
             })
             .unwrap();
-            let view = app.build_arrange_view(app.score_viewport(), true, &snap);
+            let view = app
+                .projection(&snap)
+                .build_arrange_view(app.score_viewport(), true);
             let eval = view.evaluated.expect("evaluated view");
             assert!(
                 !eval.notes.is_empty(),
@@ -1766,7 +1787,9 @@ mod tests {
             absolute_step: 4,
             ..AudioSnapshot::default()
         };
-        let view = app.build_arrange_view(app.score_viewport(), true, &snap);
+        let view = app
+            .projection(&snap)
+            .build_arrange_view(app.score_viewport(), true);
         let eval = view.evaluated.expect("evaluated roll");
         let live_notes: Vec<_> = eval.notes.iter().filter(|n| n.live_override).collect();
         assert!(
@@ -1825,7 +1848,9 @@ mod tests {
         };
 
         let app = App::new_in_memory(project, "conductor-badges.json".into()).unwrap();
-        let view = app.build_arrange_view(app.score_viewport(), true, &AudioSnapshot::default());
+        let view = app
+            .projection(&AudioSnapshot::default())
+            .build_arrange_view(app.score_viewport(), true);
         let ctx = view.sections[0]
             .context
             .as_deref()

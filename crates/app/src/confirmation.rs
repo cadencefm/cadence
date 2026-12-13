@@ -3,7 +3,7 @@
 mod asset;
 use crate::commands::ConfirmVerb;
 use crate::groove_browser::GrooveExport;
-use crate::{find_import_format_for_path, App, Document, Id, Outcome, TakeSession};
+use crate::{find_import_format_for_path, Action, App, Document, Id, Outcome, TakeSession};
 use anyhow::Result;
 pub(crate) use asset::preset_destination;
 use asset::PendingAsset;
@@ -225,17 +225,17 @@ impl App {
                     ..Outcome::default()
                 })
             }
-            ConfirmAction::New(title) => self.apply_new(title),
-            ConfirmAction::Open(path) => self.apply_load(path),
-            ConfirmAction::ImportExternal(path) => self.apply_import_external(path),
+            ConfirmAction::New(title) => self.apply(Action::New { title }),
+            ConfirmAction::Open(path) => self.apply(Action::Load { path }),
+            ConfirmAction::ImportExternal(path) => self.apply(Action::ImportExternal { path }),
             ConfirmAction::Take(pending) => {
                 self.confirm_take_change(ApprovedReplacement(pending), TakeDisposition::Discard)
             }
-            ConfirmAction::DeleteRack(rack) => self.delete_rack_safe(rack),
-            ConfirmAction::DeleteEffect(device) => self.apply_delete_effect(device),
-            ConfirmAction::DeleteNode(node) => self.delete_node_safe(node),
-            ConfirmAction::DeleteLane(lane) => self.delete_lane_safe(lane),
-            ConfirmAction::DeleteSection(section) => self.delete_section_confirmed(section),
+            ConfirmAction::DeleteRack(rack) => self.apply(Action::DeleteRack { rack }),
+            ConfirmAction::DeleteEffect(device) => self.apply(Action::DeleteEffect { device }),
+            ConfirmAction::DeleteNode(node) => self.apply(Action::DeleteNode { node }),
+            ConfirmAction::DeleteLane(lane) => self.apply(Action::DeleteLane { lane }),
+            ConfirmAction::DeleteSection(section) => self.apply(Action::DeleteSection { section }),
             ConfirmAction::ClearMidiMappings => Ok(self.clear_user_midi_mappings()),
             ConfirmAction::SwitchMidiProfile(target_id) => {
                 Ok(self.apply_builtin_midi_profile(&target_id, true))

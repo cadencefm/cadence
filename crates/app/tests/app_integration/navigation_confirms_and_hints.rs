@@ -491,7 +491,7 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
     .unwrap();
     app.apply(Action::AddEffect {
         rack: RackRef::Master,
-        kind: "filter".into(),
+        kind: cadence_core::mixer::EffectKindTag::Filter,
     })
     .unwrap();
     let filter_id = app.project().master.chain.last().unwrap().id;
@@ -1062,7 +1062,8 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::SetTempo { bpm: 128.0 }).unwrap();
-    app.advance(1);
+    app.apply(cadence_app::Action::Advance { steps: 1 })
+        .unwrap();
     app.apply(Action::Play { playing: false }).unwrap();
     app.apply(Action::SaveTake {
         path: Some(saved_take.clone()),
@@ -1072,7 +1073,8 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
     // Record a second unsaved take with a live event, then try loading the first take via Finder.
     app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::SetTempo { bpm: 132.0 }).unwrap();
-    app.advance(1);
+    app.apply(cadence_app::Action::Advance { steps: 1 })
+        .unwrap();
     app.apply(Action::Play { playing: false }).unwrap();
     app.open_file_hub_for_take_load();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();

@@ -396,13 +396,13 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         fx_app
             .apply(Action::AddEffect {
                 rack: RackRef::Rack(lead_rack),
-                kind: "filter".into(),
+                kind: cadence_core::mixer::EffectKindTag::Filter,
             })
             .unwrap();
         fx_app
             .apply(Action::AddEffect {
                 rack: RackRef::Rack(lead_rack),
-                kind: "delay".into(),
+                kind: cadence_core::mixer::EffectKindTag::Delay,
             })
             .unwrap();
         let delay_id = fx_app.rack(lead_rack).unwrap().chain.last().unwrap().id;

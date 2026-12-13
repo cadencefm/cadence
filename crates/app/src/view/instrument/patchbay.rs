@@ -5,14 +5,12 @@ use super::{
     PatchbayNodeView,
 };
 use crate::rack::patchbay_columns;
-use crate::App;
 use cadence_core::dsp::sanitize_sample;
 use cadence_core::material::Id;
 use cadence_core::params::InstrumentParam;
 use cadence_core::rack::{
     compile_zone_graph, format_cable_amount, InPort, ModuleKindTag, RackZone, PATCHBAY_COLUMNS,
 };
-use cadence_core::runtime::AudioSnapshot;
 use std::collections::{HashMap, HashSet};
 
 /// Normalized vertical Y anchor (`0.0..=1.0`) for the `port_index`-th input jack out of
@@ -55,7 +53,7 @@ pub(super) fn empty_patchbay_view(live_waveform: Vec<f32>) -> PatchbayDeckView {
     }
 }
 
-impl App {
+impl crate::view::FrameProjection<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build_patchbay_view(
         &self,
@@ -63,10 +61,9 @@ impl App {
         zone: &RackZone,
         rack_ui: &crate::RackUiState,
         live_waveform: Vec<f32>,
-        snapshot: &AudioSnapshot,
-        query_time: f64,
         live_cache: &mut LiveParamCache,
     ) -> PatchbayDeckView {
+        let snapshot = self.snapshot;
         let cols_ids = patchbay_columns(zone);
         let (sel_col, sel_row) = rack_ui.patchbay_position(&cols_ids);
         let selected_module = cols_ids[sel_col].get(sel_row).copied();
@@ -118,7 +115,7 @@ impl App {
                     sanitize_sample(activity).clamp(0.0, 1.0)
                 };
                 let (eff_module, _) =
-                    self.live_effective_module(rack_id, zone.id, module, query_time, live_cache);
+                    self.live_effective_module(rack_id, zone.id, module, live_cache);
                 let node = PatchbayNodeView {
                     module_id: mid,
                     col: c,
@@ -172,7 +169,6 @@ impl App {
                         zone: zone.id,
                         cable: cable.id,
                     },
-                    query_time,
                     live_cache,
                 )
                 .map(|norm| {

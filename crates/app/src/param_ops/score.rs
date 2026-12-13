@@ -144,13 +144,13 @@ impl App {
             },
         };
         match coalesce {
-            Some(merge) => self.commit_coalesced(
+            Some(merge) => self.apply(Write::Gesture(
                 vec![edit],
                 label,
                 document::CoalesceKey::ScorePin(pin),
                 merge,
-            ),
-            None => self.commit(vec![edit], label),
+            )),
+            None => self.apply(Write::Project(vec![edit], label)),
         }
     }
 
@@ -167,7 +167,10 @@ impl App {
             })
             .max()
             .unwrap_or(0);
-        self.apply_place_section(section, end)
+        self.apply(Action::PlaceSection {
+            section,
+            start_step: end,
+        })
     }
 
     pub(crate) fn nudge_score_control(
@@ -201,7 +204,7 @@ impl App {
                 let next = (i64::from(sec.length_steps) + bars * steps)
                     .clamp(steps, cadence_core::material::MAX_SONG_STEPS as i64)
                     as u32;
-                self.apply_resize_section_with_coalesce(section, next, Some(coalesce))
+                self.apply(Request::SectionLength(section, next, coalesce))
             }
             ScoreControl::SectionRepeat(section) => {
                 project.section(section).context("Section missing")?;
@@ -210,7 +213,7 @@ impl App {
                 } else {
                     let visits = project.instances_of(section);
                     match visits.as_slice() {
-                        [_, .., last] => self.apply_unplace_section(last.id),
+                        [_, .., last] => self.apply(Action::UnplaceSection { instance: last.id }),
                         _ => Ok(Outcome::default()),
                     }
                 }
@@ -227,7 +230,7 @@ impl App {
                         scale: project.scale.clone(),
                     },
                 };
-                self.apply_set_section_key_with_coalesce(section, Some(key), Some(coalesce))
+                self.apply(Request::SectionKey(section, key, coalesce))
             }
             ScoreControl::SectionTimeSignature(section) => {
                 let meter = project
@@ -243,12 +246,14 @@ impl App {
                 let step = if coarse { 3 } else { 1 } * isize::from(sign);
                 let next = (index as isize + step).rem_euclid(choices.len() as isize + 1) as usize;
                 let meter = next.checked_sub(1).map(|i| choices[i]);
-                self.apply_set_section_time_signature_coalesced(section, meter, coalesce)
+                self.apply(Request::SectionMeter(section, meter, coalesce))
             }
             ScoreControl::PlacementScope(id) => {
                 match self.block(id).context("Placement missing")?.home {
-                    Home::Section(_) => self.own_section_block(Some(id)),
-                    Home::Instance(_) => self.revert_section_block(id),
+                    Home::Section(_) => self.apply(Action::OwnSectionBlock {
+                        placement: Some(id),
+                    }),
+                    Home::Instance(_) => self.apply(Action::RevertSectionBlock { placement: id }),
                     Home::Song => Ok(Outcome::default()),
                 }
             }
@@ -268,12 +273,12 @@ impl App {
                 placement.context = candidates[next];
                 let label = format!("Updated {}", self.block_name(block.home, placement.node));
                 let edit = self.put_placement(block.lane, placement)?;
-                self.commit_coalesced(
+                self.apply(Write::Gesture(
                     vec![edit],
                     label,
                     document::CoalesceKey::PlacementContext(id),
                     coalesce,
-                )
+                ))
             }
             ScoreControl::PlacementStart(id) => {
                 let shift = i64::from(direction) * self.placement_nudge_stride(id, coarse);
@@ -298,12 +303,12 @@ impl App {
                             as usize
                     });
                 let phase = phases[next];
-                self.commit_coalesced(
+                self.apply(Write::Gesture(
                     vec![self.put_placement_clock(id, phase, offset)?],
                     format!("Placement phase → {}", phase.label()),
                     document::CoalesceKey::PlacementPhase(id),
                     coalesce,
-                )
+                ))
             }
             ScoreControl::PlacementOffset(id) => {
                 let block = self.block(id).context("Placement missing")?;
@@ -341,18 +346,22 @@ impl App {
         let edit = self.put_placement_clock(placement, phase, offset)?;
         let label = format!("Placement offset → {offset:+} steps");
         match coalesce {
-            Some((key, merge)) => self.commit_coalesced(vec![edit], label, key, merge),
-            None => self.commit(vec![edit], label),
+            Some((key, merge)) => self.apply(Write::Gesture(vec![edit], label, key, merge)),
+            None => self.apply(Write::Project(vec![edit], label)),
         }
     }
 
     pub(crate) fn reset_score_control(&mut self, target: ScoreControl) -> Result<Outcome> {
         match target {
             ScoreControl::Pin(pin) => self.set_score_pin(pin, None, None),
-            ScoreControl::SectionKey(id) => self.apply_set_section_key(id, None),
-            ScoreControl::SectionTimeSignature(id) => {
-                self.apply_set_section_time_signature(id, None)
-            }
+            ScoreControl::SectionKey(id) => self.apply(Action::SetSectionKey {
+                section: id,
+                key: None,
+            }),
+            ScoreControl::SectionTimeSignature(id) => self.apply(Action::SetSectionTimeSignature {
+                section: id,
+                time_signature: None,
+            }),
             ScoreControl::PlacementContext(id) => {
                 let block = self.block(id).context("Placement missing")?;
                 let mut placement = block
@@ -365,11 +374,11 @@ impl App {
                     ContextMode::Own
                 };
                 let edit = self.put_placement(block.lane, placement)?;
-                self.commit(vec![edit], "Reset placement context".into())
+                self.apply(Write::Project(vec![edit], "Reset placement context".into()))
             }
             ScoreControl::PlacementScope(id) => {
                 match self.block(id).context("Placement missing")?.home {
-                    Home::Instance(_) => self.revert_section_block(id),
+                    Home::Instance(_) => self.apply(Action::RevertSectionBlock { placement: id }),
                     Home::Section(_) | Home::Song => Ok(Outcome::default()),
                 }
             }
@@ -378,10 +387,10 @@ impl App {
                 let block = self.block(id).context("Placement missing")?;
                 let offset = block.offset_steps().context("Silence block has no phase")?;
                 let phase = block.home.phases()[0];
-                self.commit(
+                self.apply(Write::Project(
                     vec![self.put_placement_clock(id, phase, offset)?],
                     format!("Reset placement phase → {}", phase.label()),
-                )
+                ))
             }
             ScoreControl::PlacementStart(_)
             | ScoreControl::PlacementLength(_)

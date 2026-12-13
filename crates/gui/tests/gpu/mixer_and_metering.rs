@@ -224,10 +224,11 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
 
         // 2. Smooth console scroll with `<` and `>` rails beside pinned Master + 3-row detail (Dark & Light)
         let mid_rack = app.all_racks()[5];
-        for kind in ["eq", "filter", "drive", "chorus"] {
+        use cadence_core::mixer::EffectKindTag::{Chorus, Drive, Eq, Filter};
+        for kind in [Eq, Filter, Drive, Chorus] {
             app.apply(Action::AddEffect {
                 rack: mid_rack,
-                kind: kind.into(),
+                kind,
             })
             .unwrap();
         }
@@ -418,7 +419,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         auto_app
             .apply(Action::AddEffect {
                 rack: RackRef::Rack(audio_id),
-                kind: "filter".into(),
+                kind: cadence_core::mixer::EffectKindTag::Filter,
             })
             .unwrap();
         let auto_snap = build_snapshot(auto_app.project(), 12);

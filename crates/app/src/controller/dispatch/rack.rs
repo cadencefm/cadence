@@ -1,5 +1,10 @@
 //! Voice Rack creation, preset loading/saving, and sample/zone materialization.
+use crate::rack::next_module_name;
 use crate::*;
+use cadence_core::rack::{
+    cable_default_amount, format_cable_amount, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
+    MAX_RESONATORS_PER_ZONE,
+};
 
 /// An explicit SavePreset action carries the target rack and destination together.
 pub(crate) struct ExplicitPreset {
@@ -96,7 +101,7 @@ impl App {
 
     /// Single source of truth for loading a sample file and applying full RIFF `smpl` +
     /// 7-byte `inst` metadata onto a `RackZone`'s target (or first / newly-added) `Sampler` module.
-    pub(crate) fn load_and_apply_zone_sample(
+    pub(super) fn load_and_apply_zone_sample(
         &mut self,
         zone: &mut RackZone,
         module_id: Option<u16>,
@@ -250,7 +255,7 @@ impl App {
 
     /// Apply any unified [`RackPreset`] onto Voice Rack `rack_id`, syncing loaded samples
     /// and surfacing any missing sample references non-fatally.
-    pub(crate) fn apply_loaded_rack_preset(
+    pub(super) fn apply_loaded_rack_preset(
         &mut self,
         rack_id: Id,
         preset: RackPreset,
@@ -271,8 +276,7 @@ impl App {
             format!("Loaded Rack preset '{preset_name}' into {rack_name}"),
         )?;
         self.editor
-            .workspace
-            .select_panel_slot(self.playback.project(), rack_id, 0);
+            .focus_loaded_patch(self.playback.project(), rack_id);
         if has_samplers {
             self.sync_loaded_samples();
             out.samples_changed = true;
@@ -288,7 +292,7 @@ impl App {
     }
 
     /// Load an external `RackPreset` (by catalog name, bare template, or file path) onto `rack_id`.
-    pub(crate) fn load_rack_preset(&mut self, rack_id: Id, spec: &str) -> Result<Outcome> {
+    pub(super) fn load_rack_preset(&mut self, rack_id: Id, spec: &str) -> Result<Outcome> {
         ensure!(self.voice_rack(rack_id).is_some(), "Voice Rack missing");
         let preset = self.resolve_rack_preset(spec)?;
         self.apply_loaded_rack_preset(rack_id, preset)
@@ -340,7 +344,7 @@ impl App {
         Ok(rack)
     }
 
-    pub(crate) fn create_voice_rack(&mut self, name: String, voice: RackPatch) -> Result<Outcome> {
+    pub(super) fn create_voice_rack(&mut self, name: String, voice: RackPatch) -> Result<Outcome> {
         let id = self.document().fresh_ids(1)?[0];
         let had_no_voice_racks = self.project().voice_racks().next().is_none();
         let out = self.commit(
@@ -350,11 +354,359 @@ impl App {
             format!("Created Voice Rack {id}"),
         )?;
         if had_no_voice_racks {
-            self.editor
-                .workspace
-                .promote_created_rack(RackRef::Rack(id));
+            self.editor.promote_created_rack(id);
         }
         self.open_rack(RackRef::Rack(id))?;
+        Ok(out)
+    }
+
+    pub(super) fn apply_rack_add_module(
+        &mut self,
+        rack: Id,
+        zone_id: u16,
+        kind: ModuleKindTag,
+        name: Option<String>,
+    ) -> Result<Outcome> {
+        ensure!(
+            kind != ModuleKindTag::Out,
+            "Each Rack zone already has a single mandatory Out module"
+        );
+        let patch = self.voice_patch(rack).context("Sound Rack missing")?;
+        let zone = patch
+            .zone(zone_id)
+            .with_context(|| format!("Zone z{zone_id} missing"))?;
+        ensure!(
+            zone.modules.len() < MAX_MODULES_PER_ZONE,
+            "Zone '{}' already has the maximum {MAX_MODULES_PER_ZONE} modules",
+            zone.name
+        );
+        if kind == ModuleKindTag::Resonator {
+            let res_count = zone
+                .modules
+                .iter()
+                .filter(|m| m.kind.tag() == ModuleKindTag::Resonator)
+                .count();
+            ensure!(
+                res_count < MAX_RESONATORS_PER_ZONE,
+                "Zone '{}' already has the maximum {MAX_RESONATORS_PER_ZONE} Resonator modules",
+                zone.name
+            );
+        }
+        let mod_id = zone.next_module_id();
+        let resolved_name = name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| next_module_name(zone, kind));
+        let module = RackModule::new(mod_id, resolved_name.clone(), kind.default_kind());
+        let label = format!("Added {} '{}' (m{mod_id})", kind.label(), resolved_name);
+        let out = self.commit(
+            vec![Edit::AddRackModule {
+                rack,
+                zone: zone_id,
+                module,
+            }],
+            label,
+        )?;
+        self.editor
+            .reveal_added_module(self.playback.project(), rack, zone_id, mod_id);
+        Ok(out)
+    }
+
+    pub(super) fn apply_rack_remove_module(
+        &mut self,
+        rack: Id,
+        zone_id: u16,
+        module_id: u16,
+    ) -> Result<Outcome> {
+        let patch = self.voice_patch(rack).context("Sound Rack missing")?;
+        let zone = patch
+            .zone(zone_id)
+            .with_context(|| format!("Zone z{zone_id} missing"))?;
+        let m = zone
+            .module(module_id)
+            .with_context(|| format!("Module m{module_id} missing"))?;
+        ensure!(
+            m.kind.tag() != ModuleKindTag::Out,
+            "Cannot delete the mandatory Out module"
+        );
+        let name = m.name.clone();
+        let out = self.commit(
+            vec![Edit::RemoveRackModule {
+                rack,
+                zone: zone_id,
+                module: module_id,
+            }],
+            format!("Removed module '{name}' (m{module_id})"),
+        )?;
+        self.editor.reset_rack_controls(rack);
+        Ok(out)
+    }
+
+    pub(super) fn apply_rack_rename_module(
+        &mut self,
+        rack: Id,
+        zone_id: u16,
+        module_id: u16,
+        name: String,
+    ) -> Result<Outcome> {
+        let trimmed = name.trim().to_string();
+        ensure!(!trimmed.is_empty(), "Module name cannot be empty");
+        let label = format!("Renamed module m{module_id} → '{trimmed}'");
+        self.commit(
+            vec![Edit::RenameRackModule {
+                rack,
+                zone: zone_id,
+                module: module_id,
+                name: trimmed,
+            }],
+            label,
+        )
+    }
+
+    pub(super) fn apply_rack_set_module_bypass(
+        &mut self,
+        rack: Id,
+        zone_id: u16,
+        module_id: u16,
+        bypassed: bool,
+    ) -> Result<Outcome> {
+        let patch = self.voice_patch(rack).context("Sound Rack missing")?;
+        let zone = patch
+            .zone(zone_id)
+            .with_context(|| format!("Zone z{zone_id} missing"))?;
+        let module = zone
+            .module(module_id)
+            .with_context(|| format!("Module m{module_id} missing"))?;
+        ensure!(
+            !(bypassed && !module.kind.tag().is_bypassable()),
+            "Mandatory Out module '{}' cannot be bypassed",
+            module.name
+        );
+        let name = module.name.clone();
+        let verb = if bypassed { "Bypassed" } else { "Active" };
+        self.commit(
+            vec![Edit::SetRackModuleBypass {
+                rack,
+                zone: zone_id,
+                module: module_id,
+                bypassed,
+            }],
+            format!("{verb} {name}"),
+        )
+    }
+
+    pub(super) fn apply_rack_set_zone_muted(
+        &mut self,
+        rack: Id,
+        zone_id: u16,
+        muted: bool,
+    ) -> Result<Outcome> {
+        let patch = self.voice_patch(rack).context("Sound Rack missing")?;
+        let zone = patch
+            .zone(zone_id)
+            .with_context(|| format!("Zone z{zone_id} missing"))?;
+        let name = zone.name.clone();
+        let verb = if muted { "Muted" } else { "Unmuted" };
+        self.commit(
+            vec![Edit::SetRackZoneMuted {
+                rack,
+                zone: zone_id,
+                muted,
+            }],
+            format!("{verb} zone {name}"),
+        )
+    }
+
+    pub(super) fn apply_rack_set_zone_solo(
+        &mut self,
+        rack: Id,
+        zone_id: u16,
+        solo: bool,
+    ) -> Result<Outcome> {
+        let patch = self.voice_patch(rack).context("Sound Rack missing")?;
+        let zone = patch
+            .zone(zone_id)
+            .with_context(|| format!("Zone z{zone_id} missing"))?;
+        let name = zone.name.clone();
+        let verb = if solo { "Soloed" } else { "Unsoloed" };
+        self.commit(
+            vec![Edit::SetRackZoneSolo {
+                rack,
+                zone: zone_id,
+                solo,
+            }],
+            format!("{verb} zone {name}"),
+        )
+    }
+
+    pub(super) fn apply_rack_connect_cable(
+        &mut self,
+        rack: Id,
+        zone_id: u16,
+        from_module: u16,
+        to_module: u16,
+        to_port: InPort,
+        amount: f32,
+    ) -> Result<Outcome> {
+        let patch = self.voice_patch(rack).context("Sound Rack missing")?;
+        let zone = patch
+            .zone(zone_id)
+            .with_context(|| format!("Zone z{zone_id} missing"))?;
+        ensure!(
+            zone.cables.len() < MAX_CABLES_PER_ZONE,
+            "Zone '{}' already has the maximum {MAX_CABLES_PER_ZONE} cables",
+            zone.name
+        );
+        let from_m = zone
+            .module(from_module)
+            .with_context(|| format!("Source module m{from_module} missing"))?;
+        ensure!(
+            from_m.kind.tag().has_output(),
+            "Module '{}' ({}) has no patchable output",
+            from_m.name,
+            from_m.kind.tag().label()
+        );
+        let to_m = zone
+            .module(to_module)
+            .with_context(|| format!("Target module m{to_module} missing"))?;
+        ensure!(
+            to_m.kind.tag().accepts_in_port(to_port),
+            "Module '{}' ({}) does not accept port '{}'",
+            to_m.name,
+            to_m.kind.tag().label(),
+            to_port.slug()
+        );
+        let cable_id = zone.next_cable_id();
+        let cable = PatchCable::new(cable_id, from_module, to_module, to_port, amount);
+        let amt_str = format_cable_amount(to_m.kind.tag(), to_port, amount);
+        let label = format!(
+            "Patched {} → {}.{} ({amt_str})",
+            from_m.name,
+            to_m.name,
+            to_port.slug()
+        );
+        let out = self.commit(
+            vec![Edit::ConnectCable {
+                rack,
+                zone: zone_id,
+                cable,
+            }],
+            label,
+        )?;
+        self.editor
+            .focus_patchbay_cable(self.playback.project(), rack, zone_id, cable_id);
+        Ok(out)
+    }
+
+    pub(super) fn apply_rack_disconnect_cable(
+        &mut self,
+        rack: Id,
+        zone_id: u16,
+        cable_id: u16,
+    ) -> Result<Outcome> {
+        let out = self.commit(
+            vec![Edit::DisconnectCable {
+                rack,
+                zone: zone_id,
+                cable: cable_id,
+            }],
+            format!("Cut cable c{cable_id}"),
+        )?;
+        if let Some(key) = self.shortcut_hint(crate::commands::StudioCommand::Undo) {
+            self.feedback.append(&format!(" · {key} undoes"));
+        }
+        Ok(out)
+    }
+
+    /// Re-patch an existing cable's destination `(to_module, to_port)` in place, preserving its
+    /// `cable_id` and every Quick Panel pin, Modulation, Control link, and Macro binding targeting it.
+    pub(super) fn apply_rack_repatch_cable(
+        &mut self,
+        rack_id: Id,
+        zone_id: u16,
+        cable_id: u16,
+        to_module: u16,
+        to_port: InPort,
+    ) -> Result<Outcome> {
+        let mut voice = self
+            .voice_patch(rack_id)
+            .context("Sound Rack missing")?
+            .clone();
+        let zone = voice
+            .zone_mut(zone_id)
+            .with_context(|| format!("Zone z{zone_id} missing"))?;
+        let existing = *zone
+            .cable(cable_id)
+            .with_context(|| format!("Cable c{cable_id} missing"))?;
+        let from_module = existing.from_module;
+        ensure!(
+            !zone.cables.iter().any(|c| {
+                c.id != cable_id
+                    && c.from_module == from_module
+                    && c.to_module == to_module
+                    && c.to_port == to_port
+            }),
+            "Cable from m{from_module} → m{to_module}.{} already exists",
+            to_port.slug()
+        );
+        let to_kind = zone
+            .module(to_module)
+            .with_context(|| format!("Target module m{to_module} missing"))?
+            .kind
+            .tag();
+        let old_to_kind = zone.module(existing.to_module).map(|m| m.kind.tag());
+        let (lo, hi) = cadence_core::rack::cable_amount_range(to_kind, to_port);
+        let next_amount = if (lo..=hi).contains(&existing.amount)
+            && ((existing.to_port == to_port && old_to_kind == Some(to_kind))
+                || (existing.to_port == InPort::In) == (to_port == InPort::In))
+        {
+            existing.amount
+        } else {
+            cable_default_amount(to_kind, to_port)
+        };
+        let from_name = zone
+            .module(from_module)
+            .map_or_else(|| format!("m{from_module}"), |m| m.name.clone());
+        let to_name = zone
+            .module(to_module)
+            .map_or_else(|| format!("m{to_module}"), |m| m.name.clone());
+        if let Some(c) = zone.cable_mut(cable_id) {
+            c.to_module = to_module;
+            c.to_port = to_port;
+            c.amount = next_amount;
+        }
+        voice.validate()?;
+        let out = self.commit(
+            vec![Edit::UpdateRackVoice { id: rack_id, voice }],
+            format!(
+                "Re-patched c{cable_id} · {from_name} → {to_name}.{} ({})",
+                to_port.slug(),
+                format_cable_amount(to_kind, to_port, next_amount)
+            ),
+        )?;
+        self.editor
+            .focus_patchbay_cable(self.playback.project(), rack_id, zone_id, cable_id);
+        Ok(out)
+    }
+
+    pub(super) fn apply_rack_pin_control(&mut self, rack: Id, pin: PanelPin) -> Result<Outcome> {
+        let display = pin.label.clone();
+        self.commit(
+            vec![Edit::PinPanelControl {
+                rack,
+                pin,
+                index: None,
+            }],
+            format!("Pinned '{display}' to Quick Panel"),
+        )
+    }
+
+    pub(super) fn apply_rack_unpin_control(&mut self, rack: Id, index: usize) -> Result<Outcome> {
+        let out = self.commit(
+            vec![Edit::UnpinPanelControl { rack, index }],
+            format!("Unpinned control #{} from Quick Panel", index + 1),
+        )?;
+        self.editor.reset_rack_controls(rack);
         Ok(out)
     }
 }

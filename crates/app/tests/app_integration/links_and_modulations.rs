@@ -836,7 +836,7 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
     // 2. FilterEnv `&` and `x`: add a Filter insert, bind custom env_node_id, test `&` menu & `x` unlink!
     app.apply(Action::AddEffect {
         rack: RackRef::Master,
-        kind: "filter".into(),
+        kind: cadence_core::mixer::EffectKindTag::Filter,
     })
     .unwrap();
     let filter_id = app
@@ -1248,7 +1248,7 @@ fn sound_rack_inline_fx_and_rack_modulators_drive_views_radials_and_live_ghost_p
     // Adding an Effect while already viewing that Rack focuses it inline instead of leaving Rack.
     app.apply(Action::AddEffect {
         rack: bus_ref,
-        kind: "filter".into(),
+        kind: cadence_core::mixer::EffectKindTag::Filter,
     })
     .unwrap();
     let fx_id = app.rack(bus_id).unwrap().chain[0].id;

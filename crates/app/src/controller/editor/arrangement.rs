@@ -113,7 +113,13 @@ impl App {
             let span = self.project().bar_map().bar_at_step(u64::from(step));
             (span.start_step as u32, span.length_steps)
         };
-        self.apply_silence_lane(lane, start_step, length_steps, None, None)
+        self.apply(Action::SilenceLane {
+            lane,
+            start_step,
+            length_steps,
+            section: None,
+            instance: None,
+        })
     }
 
     /// Resolve the active [`ChainSite`] (if any) from the currently focused deck/selection.
@@ -501,7 +507,7 @@ impl App {
             Source => return self.follow_arrangement_source(),
             Local => return self.follow_arrangement_local(),
             Rack => return self.follow_arrangement_rack(),
-            TogglePlay => return self.apply_play(!self.live().playing),
+            TogglePlay => return self.apply(Request::TogglePlay),
         }
         Ok(Outcome::default())
     }
@@ -615,7 +621,7 @@ impl App {
             voice: VoiceSlots::default(),
             exceptions: Vec::new(),
         };
-        let mut out = self.commit(
+        let mut out = self.apply(Write::Project(
             vec![
                 Edit::PutNode {
                     node: Node::named(
@@ -633,7 +639,7 @@ impl App {
                 },
             ],
             format!("Created and placed '{name}' on '{lane_name}'"),
-        )?;
+        ))?;
         if let Some(pat_tile) = self.find_follow_tile(layout::DeckKind::Pattern) {
             self.focus_tile(pat_tile);
         } else {
@@ -646,7 +652,10 @@ impl App {
         self.editor.workspace.begin_material(EditScope::Definition);
         // Align the transport playhead to the snapped start of the newly created clip
         // instead of leaving it stranded at the first click's sub-bar step.
-        if let Ok(cue_out) = self.cue_song(start_step as usize, self.live().playing) {
+        if let Ok(cue_out) = self.apply(Action::CueSong {
+            step: start_step as usize,
+            play: self.live().playing,
+        }) {
             out.transport.extend(cue_out.transport);
         }
         self.sync_kit_octave_for_node(node_id, EditScope::Definition, true);
@@ -682,13 +691,13 @@ impl App {
             voice: VoiceSlots::default(),
             exceptions: Vec::new(),
         };
-        let out = self.commit(
+        let out = self.apply(Write::Project(
             vec![Edit::PutPlacement {
                 lane: lane_id,
                 placement,
             }],
             format!("Placed '{node_name}' on '{lane_name}'"),
-        )?;
+        ))?;
         self.focus_score_block(placement_id, start_step)?;
         self.sync_view();
         self.set_status(format!("Placed '{node_name}' on '{lane_name}'"));
@@ -723,7 +732,7 @@ impl App {
         let voice =
             cadence_core::rack::RackPatch::from_template(cadence_core::rack::RackTemplate::Synth);
         let had_no_voice_racks = self.project().voice_rack_count() == 0;
-        let out = self.commit(
+        let out = self.apply(Write::Project(
             vec![
                 Edit::CreateRack {
                     rack: cadence_core::mixer::Rack::voice(rack_id, rack_name, voice),
@@ -740,14 +749,12 @@ impl App {
                 },
             ],
             format!("Added lane '{lane_name}'"),
-        )?;
+        ))?;
         self.select_lane(Some(lane_id));
         self.set_selected_rack(RackRef::Rack(rack_id));
         self.set_selected_placement(None);
         if had_no_voice_racks {
-            self.editor
-                .workspace
-                .promote_created_rack(RackRef::Rack(rack_id));
+            self.editor.promote_created_rack(rack_id);
         }
         self.sync_view();
         self.set_status(format!(

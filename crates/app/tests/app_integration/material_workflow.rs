@@ -707,7 +707,7 @@ fn mixer_routing_reverb_controls_and_bypass_are_independent_of_node_ownership() 
     .unwrap();
     app.apply(Action::AddEffect {
         rack: RackRef::Rack(space_rack),
-        kind: "reverb".into(),
+        kind: cadence_core::mixer::EffectKindTag::Reverb,
     })
     .unwrap();
     let id = app.project().all_effects().next().unwrap().id;

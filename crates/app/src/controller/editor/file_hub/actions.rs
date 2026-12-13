@@ -51,7 +51,7 @@ impl App {
             .context("Select a Voice Rack to load a Rack Preset")?;
         let preset_name = preset.name.clone();
         let rack_name = self.rack(rack_id).context("Rack missing")?.name.clone();
-        let out = self.apply_loaded_rack_preset(rack_id, preset)?;
+        let out = self.apply(Request::InstallPreset(rack_id, preset))?;
         self.editor.overlays.take_file_hub();
         if self.detail() != Detail::Rack(RackRef::Rack(rack_id)) || !self.deck_focused() {
             self.open_rack(RackRef::Rack(rack_id))?;

@@ -127,21 +127,21 @@ impl SampleOp {
                     return Ok(Outcome::default());
                 };
                 let next = sampler.loop_mode.cycle(1);
-                app.apply_set_sampler_region(
+                app.apply(Action::SetSamplerRegion {
                     rack,
                     zone,
                     module,
-                    None,
-                    None,
-                    Some(next),
-                    None,
-                    None,
-                    None,
-                )
+                    sample_start: None,
+                    sample_end: None,
+                    loop_mode: Some(next),
+                    loop_start: None,
+                    loop_end: None,
+                    loop_xfade_ms: None,
+                })
             }
             Self::ToggleSampleSnapZero => Ok(app.toggle_sample_snap()),
             Self::WriteSampleRiffMetadata => {
-                app.apply_write_sample_riff_metadata(rack, zone, module)
+                app.apply(Action::WriteSampleRiffMetadata { rack, zone, module })
             }
             Self::SampleSliceOrKitAction => {
                 if app.active_sample_marker(rack, zone, module).is_some() {
@@ -174,22 +174,11 @@ impl SampleOp {
         index: usize,
         frame: usize,
     ) -> Result<Outcome> {
-        let snap_zero = !app.input().drag().is_active();
-        let key = app.input().drag().key(CoalesceKey::SampleSliceMove {
-            rack,
-            zone,
-            module,
-            index,
-        });
-        app.move_sample_slice_to_frame(
-            rack,
-            zone,
-            module,
+        app.apply(Request::MoveSlice {
+            target: module_sample_key(rack, zone, module),
             index,
             frame,
-            snap_zero,
-            false,
-            Some((key, true)),
-        )
+            gesture: crate::controller::dispatch::SliceGesture::Pointer,
+        })
     }
 }

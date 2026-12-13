@@ -321,7 +321,7 @@ impl App {
         }
     }
 
-    pub(super) fn next_pattern_scope(&self) -> Option<crate::EditScope> {
+    pub(in crate::controller) fn next_pattern_scope(&self) -> Option<crate::EditScope> {
         use crate::EditScope;
         match self.scope() {
             EditScope::Placement(_) => Some(EditScope::Definition),
@@ -495,7 +495,7 @@ mod tests {
                 let RadialPetalKind::Action { command, .. } = petal.kind else {
                     panic!()
                 };
-                app.execute_radial_command(command).unwrap();
+                app.apply(crate::Request::Radial(command)).unwrap();
                 assert_eq!(
                     app.selected_node_object().unwrap().body.main_source(),
                     Some(node_id)
@@ -543,7 +543,10 @@ mod tests {
         assert_eq!(tags(&mut detached, &["v"]), "we");
         let mut app = App::new_in_memory(Project::demo(), "score.json".into()).unwrap();
         let id = app.project().lanes[0].placements[0].id;
-        app.apply_open_local_scope(Some(id)).unwrap();
+        app.apply(Action::OpenLocalScope {
+            placement: Some(id),
+        })
+        .unwrap();
         app.press_keys(["v", "r"]).unwrap();
         assert_eq!(app.scope(), EditScope::Definition);
         app.press_keys(["v", "r"]).unwrap();

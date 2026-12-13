@@ -380,7 +380,7 @@ impl App {
                         u64::from(start) - span.start_step + 1
                     )
                 };
-                let out = self.commit_material(edits, label)?;
+                let out = self.apply(Write::Material(edits, label))?;
                 self.move_score_cursor(None, start);
                 Ok(out)
             }
@@ -440,7 +440,7 @@ impl App {
                 } else {
                     format!("Pasted {pasted} note steps at step {}", start + 1)
                 };
-                let out = self.commit_material(edits, label)?;
+                let out = self.apply(Write::Material(edits, label))?;
                 self.set_cursor(start);
                 Ok(out)
             }
@@ -483,7 +483,7 @@ impl App {
                 } else {
                     format!("Pasted {pasted} rhythm steps at step {}", start + 1)
                 };
-                let out = self.commit_material(edits, label)?;
+                let out = self.apply(Write::Material(edits, label))?;
                 self.set_cursor(start);
                 Ok(out)
             }
@@ -554,7 +554,7 @@ impl App {
                 } else {
                     format!("Pasted {written} value points at step {}", dest_start + 1)
                 };
-                let out = self.commit_material(edits, label)?;
+                let out = self.apply(Write::Material(edits, label))?;
                 self.set_cursor(dest_start as usize);
                 Ok(out)
             }

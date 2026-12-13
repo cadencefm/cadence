@@ -339,13 +339,13 @@ impl App {
             if edits.is_empty() {
                 return Ok(Outcome::default());
             }
-            let out = self.commit_material(
+            let out = self.apply(Write::Material(
                 edits,
                 format!(
                     "Deleted {removed_count} selected note{}",
                     if removed_count == 1 { "" } else { "s" }
                 ),
-            )?;
+            ))?;
             self.clamp_note_voice();
             return Ok(out);
         }
@@ -377,13 +377,13 @@ impl App {
                     return Ok(Outcome::default());
                 }
                 let cleared = edits.len();
-                self.commit_material(
+                self.apply(Write::Material(
                     edits,
                     format!(
                         "Cleared {cleared} rhythm hit{}",
                         if cleared == 1 { "" } else { "s" }
                     ),
-                )
+                ))
             }
             NodeBody::Values { points, period, .. } => {
                 let len = (*period as usize).max(1);
@@ -404,13 +404,13 @@ impl App {
                     return Ok(Outcome::default());
                 }
                 let cleared = edits.len();
-                self.commit_material(
+                self.apply(Write::Material(
                     edits,
                     format!(
                         "Deleted {cleared} value point{}",
                         if cleared == 1 { "" } else { "s" }
                     ),
-                )
+                ))
             }
             _ => bail!("Select a literal Notes, Rhythm, or Values node to delete span"),
         }
@@ -473,10 +473,10 @@ impl App {
                     })
                     .collect();
                 let count = edits.len();
-                let out = self.commit_material(
+                let out = self.apply(Write::Material(
                     edits,
                     format!("Duplicated {count} rhythm steps → step {}", dest_start + 1),
-                )?;
+                ))?;
                 self.select_material_range(MaterialRange::Steps(dest_start, dest_end));
                 Ok(out)
             }
@@ -524,7 +524,7 @@ impl App {
                         });
                     }
                 }
-                let out = self.commit_material(
+                let out = self.apply(Write::Material(
                     edits,
                     format!(
                         "Duplicated {} value point{} → step {}",
@@ -532,7 +532,7 @@ impl App {
                         if written.len() == 1 { "" } else { "s" },
                         dest_start + 1
                     ),
-                )?;
+                ))?;
                 self.select_material_range(MaterialRange::Steps(dest_start, dest_end));
                 Ok(out)
             }
@@ -589,14 +589,14 @@ impl App {
         }
 
         let written_count = new_selected.len();
-        let out = self.commit_material(
+        let out = self.apply(Write::Material(
             edits,
             format!(
                 "{verb} {written_count} note{} at step {}",
                 if written_count == 1 { "" } else { "s" },
                 start + 1
             ),
-        )?;
+        ))?;
 
         let end_step = (start + span.saturating_sub(1)).min(len - 1);
         self.editor.workspace.select_written_notes(
@@ -719,8 +719,8 @@ impl App {
             format!("Moved {count} note{}", if count == 1 { "" } else { "s" })
         };
         let out = match coalesce_key {
-            Some(key) => self.commit_coalesced(edits, label, key, true)?,
-            None => self.commit_material(edits, label)?,
+            Some(key) => self.apply(Write::Gesture(edits, label, key, true))?,
+            None => self.apply(Write::Material(edits, label))?,
         };
 
         if let Some((&(first, _), &(last, _))) = new_selected.first().zip(new_selected.last()) {
@@ -751,13 +751,13 @@ impl App {
             .into_iter()
             .map(|id| Edit::RemovePlacement { id })
             .collect();
-        let out = self.commit(
+        let out = self.apply(Write::Project(
             edits,
             format!(
                 "Deleted {count} selected placement{}",
                 if count == 1 { "" } else { "s" }
             ),
-        )?;
+        ))?;
         self.select_at_cursor();
         Ok(out)
     }
@@ -867,13 +867,13 @@ impl App {
         }
 
         let count = new_selected.len();
-        let out = self.commit(
+        let out = self.apply(Write::Project(
             edits,
             format!(
                 "{verb} {count} placement{}",
                 if count == 1 { "" } else { "s" }
             ),
-        )?;
+        ))?;
 
         self.editor.workspace.focus_written_range(
             self.playback.project(),
@@ -1007,8 +1007,8 @@ impl App {
             if moved_count == 1 { "" } else { "s" }
         );
         let out = match coalesce_key {
-            Some(key) => self.commit_coalesced(edits, label, key, true)?,
-            None => self.commit(edits, label)?,
+            Some(key) => self.apply(Write::Gesture(edits, label, key, true))?,
+            None => self.apply(Write::Project(edits, label))?,
         };
         self.editor.workspace.focus_written_range(
             self.playback.project(),

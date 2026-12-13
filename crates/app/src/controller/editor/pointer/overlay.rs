@@ -570,7 +570,7 @@ mod tests {
 
         app.apply(Action::AddEffect {
             rack: RackRef::Rack(rack),
-            kind: "filter".into(),
+            kind: cadence_core::mixer::EffectKindTag::Filter,
         })
         .unwrap();
         let filter = app.rack(rack).unwrap().chain.last().unwrap().id;
@@ -737,7 +737,7 @@ mod tests {
 
         app.apply(Action::AddEffect {
             rack: RackRef::Rack(rack),
-            kind: "filter".into(),
+            kind: cadence_core::mixer::EffectKindTag::Filter,
         })
         .unwrap();
         let device = app.rack(rack).unwrap().chain.last().unwrap().id;

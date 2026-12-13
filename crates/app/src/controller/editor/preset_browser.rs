@@ -446,7 +446,7 @@ impl App {
             return Ok(out);
         }
         let preset = item.preset.clone();
-        self.on_authored_song(|app| app.apply_loaded_rack_preset(rack, preset))
+        self.apply(Request::InstallPreset(rack, preset))
     }
     pub(crate) fn handle_preset_browser(&mut self, key: KeyEvent) -> Result<Outcome> {
         let list_outcome = if let Some(pb) = self.editor.overlays.preset_browser_mut() {
@@ -462,7 +462,7 @@ impl App {
                 return Ok(Outcome::default());
             }
             FilterListKeyOutcome::PreviewChanged => return self.preview_browser_selection(),
-            FilterListKeyOutcome::ToggleTransport => return self.toggle_play_or_stop_preview(),
+            FilterListKeyOutcome::ToggleTransport => return self.apply(Request::PlayOrStopPreview),
             FilterListKeyOutcome::CommitBrowser => {
                 return self.activate_browser_action(BrowserAction::Load)
             }
