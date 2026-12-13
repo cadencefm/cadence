@@ -268,7 +268,18 @@ fn growth_retries_at_the_same_revision_and_replays_with_one_undo() {
     app.press_key("Down").unwrap();
     assert!(app.editor().overlays().is_preview_browser());
     app.live(crate::LiveOp::Advance { steps: 16 }).unwrap();
+    assert!(
+        app.editor().overlays().is_preview_browser(),
+        "background kept-passage ticks must preserve an active preview browser"
+    );
+    assert_eq!(app.document().revision(), kept);
+    assert_eq!(
+        app.document().authored_project().voice_patch(rack),
+        original.voice_patch(rack)
+    );
+    app.press_key("Esc").unwrap();
     assert!(!app.editor().overlays().is_preview_browser());
+    app.live(crate::LiveOp::Advance { steps: 1 }).unwrap();
     assert_eq!(
         app.document().project().voice_patch(rack),
         original.voice_patch(rack)

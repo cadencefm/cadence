@@ -126,6 +126,11 @@ impl GrowingKeeps {
             self.clear();
             return Ok(None);
         }
+        // Defer background passage growth while an audible preview trial is open so
+        // previewing presets or grooves never gets cancelled by a playback clock tick.
+        if doc.preview_active() {
+            return Ok(None);
+        }
         // Never publish an extension ahead of its quantized initial placement.
         if perf
             .pending()

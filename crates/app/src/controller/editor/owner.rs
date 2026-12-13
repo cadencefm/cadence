@@ -974,17 +974,6 @@ impl Editor {
         self.workspace.reveal_parameter(doc, params, target);
     }
 
-    pub(in crate::controller) fn select_score_block(
-        &mut self,
-        project: &Project,
-        id: Id,
-        step: u32,
-    ) -> Result<()> {
-        self.workspace.focus_score_block(project, id, step)?;
-        self.workspace.follow_selection(project);
-        Ok(())
-    }
-
     pub(in crate::controller) fn bank_audition(
         &mut self,
         doc: &Document,

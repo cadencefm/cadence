@@ -61,7 +61,7 @@ impl App {
         let tile = w.layout().focus();
         match command {
             Studio(command) => self.execute_studio(command),
-            ToggleBypass(target) => self.execute_toggle_bypass(target),
+            ToggleBypass(target) => self.change_bypass(target, SwitchIntent::Toggle),
             ToggleMute(target) => self.change_mix(target, MixFlag::Mute, SwitchIntent::Toggle),
             ToggleSolo(target) => self.change_mix(target, MixFlag::Solo, SwitchIntent::Toggle),
             OpenArrangePlacement {
@@ -114,15 +114,10 @@ impl App {
                 placement_id,
                 start_step,
             } => {
-                let project = self.playback.document().project().clone();
-                self.editor
-                    .select_score_block(&project, placement_id, start_step)?;
-                self.execute_authored(
-                    ScoreEdit::OwnSectionBlock {
-                        placement: Some(placement_id),
-                    }
-                    .into(),
-                )
+                let edit = self
+                    .score_planner()
+                    .own_section_block_at(Some(placement_id), Some(start_step))?;
+                self.publish(edit)
             }
             ClearPlacementExceptions { placement_id } => {
                 self.apply_selection_edit(SelectionEdit::ClearExceptions(placement_id))
@@ -133,14 +128,17 @@ impl App {
                 start_step,
             } => {
                 ensure!(
-                    w.score_hit(project, lane_id, placement_id, start_step),
+                    w.score_hit(
+                        self.playback.document().authored_project(),
+                        lane_id,
+                        placement_id,
+                        start_step,
+                    ),
                     "Placement changed"
                 );
-                let project = self.playback.document().project().clone();
-                self.editor
-                    .select_score_block(&project, placement_id, start_step)?;
                 self.apply_selection_edit(SelectionEdit::DuplicatePlacement {
                     placement: placement_id,
+                    source: Some((lane_id, start_step)),
                     lane: None,
                     step: None,
                 })

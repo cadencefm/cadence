@@ -120,6 +120,24 @@ impl<'a> Parameters<'a> {
         )
     }
 
+    pub(crate) fn for_authored_edit(
+        playback: &'a Playback,
+        assets: &'a AssetCatalogs,
+        step: u32,
+    ) -> Self {
+        let query = if playback.playing() {
+            playback.song_step_heard()
+        } else {
+            u64::from(step)
+        };
+        Self::new(
+            playback.document().authored_project(),
+            playback.performance(),
+            assets,
+            query as f64,
+        )
+    }
+
     pub(crate) fn new(
         project: &'a Project,
         performance: &'a cadence_core::live::Performance,

@@ -97,7 +97,7 @@ impl App {
                 MaterialOutcome::Audition(req) => app.audition(req),
                 MaterialOutcome::Select(edit) => app.apply_selection_edit(edit),
                 MaterialOutcome::ToggleBypass(id) => {
-                    app.execute_toggle_bypass(BypassTarget::Node(id))
+                    app.change_bypass(BypassTarget::Node(id), SwitchIntent::Toggle)
                 }
                 MaterialOutcome::Dismiss => app.dismiss(),
             }
@@ -213,7 +213,9 @@ impl App {
                     Ok(Outcome::default())
                 }
                 ChainOutcome::Visit(visit) => app.visit(visit),
-                ChainOutcome::ToggleBypass(target) => app.execute_toggle_bypass(target),
+                ChainOutcome::ToggleBypass(target) => {
+                    app.change_bypass(target, SwitchIntent::Toggle)
+                }
                 ChainOutcome::Author(op) => app.execute_authored(op.into()),
             }
         })
@@ -249,13 +251,14 @@ impl App {
                 DragOutcome::Done => Ok(Outcome::default()),
                 DragOutcome::Control(row, action) => app.execute_control_row(row, action),
                 DragOutcome::MacroPosition { index, value } => {
+                    let out = app.execute_authored(
+                        HandGesture::Position(ParamRef::Macro { index }, value).into(),
+                    )?;
                     app.move_cursor(Cursor::MacroBinding {
                         index,
                         binding: None,
                     });
-                    app.execute_authored(
-                        HandGesture::Position(ParamRef::Macro { index }, value).into(),
-                    )
+                    Ok(out)
                 }
                 DragOutcome::Scrub { index, norm } => {
                     let radial = app.editor.scrub_petal(index, norm);
@@ -293,14 +296,16 @@ impl App {
                         app.set_status(label);
                         Ok(Outcome::default())
                     }
-                    SoundOutcome::BrowseSamples => app.with_authored_song(|app| {
+                    SoundOutcome::BrowseSamples => {
                         let target = app
                             .editor
                             .browser_target(app.document().authored_project())?;
                         app.browse_samples(target)
-                    }),
+                    }
                     SoundOutcome::Visit(visit) => app.visit(visit),
-                    SoundOutcome::ToggleBypass(target) => app.execute_toggle_bypass(target),
+                    SoundOutcome::ToggleBypass(target) => {
+                        app.change_bypass(target, SwitchIntent::Toggle)
+                    }
                     SoundOutcome::Author(op) => app.execute_authored(op.into()),
                 },
                 LensOutcome::Sample(sample) => app.execute_sample_outcome(sample),
@@ -490,15 +495,16 @@ impl App {
                 self.feedback.show(msg);
                 Ok(Outcome::default())
             }
-            SampleOutcome::Browse(target) => {
-                self.with_authored_song(|app| app.browse_samples(target))
-            }
+            SampleOutcome::Browse(target) => self.browse_samples(target),
             SampleOutcome::Audition(req) => self.audition(req),
-            SampleOutcome::SampleEdit(edit) => self.with_authored_song(|app| {
-                app.durable_document()
-                    .plan_sample(app.editor.workspace(), app.editor.input().drag(), edit)
-                    .and_then(|plan| app.apply_edit_decision(plan))
-            }),
+            SampleOutcome::SampleEdit(edit) => {
+                let plan = self.durable_document().plan_sample(
+                    self.editor.workspace(),
+                    self.editor.input().drag(),
+                    edit,
+                )?;
+                self.apply_edit_decision(plan)
+            }
             SampleOutcome::Command(target, command) => self.sample_command(target, command),
             SampleOutcome::SampleSetting(setting) => {
                 self.feedback
@@ -526,9 +532,7 @@ impl App {
             SampleVerbOutcome::Sample(sample) => self.execute_sample_outcome(sample),
             SampleVerbOutcome::Input(start) => match start {
                 SampleInputStart::Prompt(prompt) => Ok(self.present_prompt(prompt)),
-                SampleInputStart::Browse(target) => {
-                    self.with_authored_song(|app| app.browse_samples(target))
-                }
+                SampleInputStart::Browse(target) => self.browse_samples(target),
                 SampleInputStart::SampleSetting(setting) => {
                     self.feedback
                         .show(self.editor.change_sample_setting(setting));
@@ -751,7 +755,7 @@ impl App {
             ValueSubmission::ScoreGesture(gesture) => self.execute_authored(gesture.into()),
             ValueSubmission::Select(edit) => self.apply_selection_edit(edit),
             ValueSubmission::ZoneEdit(rack, zone, change) => {
-                self.with_authored_song(|app| app.edit_zone(Some(rack), Some(zone), change))
+                self.edit_zone(Some(rack), Some(zone), change)
             }
             ValueSubmission::CueBar { bar } => self.execute_live(LiveOp::CueBar { bar }),
             ValueSubmission::LatencyTrim(ms) => {
@@ -779,21 +783,16 @@ impl App {
             SheetOutcome::Done => Ok(Outcome::default()),
             SheetOutcome::Dismiss => self.dismiss(),
             SheetOutcome::PresentSheet(sheet) => self.present_sheet(sheet),
-            SheetOutcome::SubmitSheet(submission) => {
-                let result = self.with_authored_song(|app| app.submit_sheet(*submission));
-                match result {
-                    Ok(outcome) => Ok(outcome),
-                    Err(error) => {
-                        let message = format!("{error:#}");
-                        self.editor.sheet_outcome(Some(&message));
-                        self.feedback.show(message);
-                        Ok(Outcome::default())
-                    }
+            SheetOutcome::SubmitSheet(submission) => match self.submit_sheet(*submission) {
+                Ok(outcome) => Ok(outcome),
+                Err(error) => {
+                    let message = format!("{error:#}");
+                    self.editor.sheet_outcome(Some(&message));
+                    self.feedback.show(message);
+                    Ok(Outcome::default())
                 }
-            }
-            SheetOutcome::BrowseSample(target) => {
-                self.with_authored_song(|app| app.browse_samples(target))
-            }
+            },
+            SheetOutcome::BrowseSample(target) => self.browse_samples(target),
             SheetOutcome::ChooseFolder => self.issue_dialog(file_hub::DialogTarget::Workflow),
             SheetOutcome::Audition(req) => self.audition(req),
         }
@@ -938,15 +937,11 @@ impl App {
             PickOutcome::Select(edit) => self.apply_selection_edit(edit),
             PickOutcome::Link(link) => self.execute_link_choose(link),
             PickOutcome::GraphCable(cable) => self.execute_graph_cable(cable),
-            PickOutcome::ZoneAddition(rack, change) => {
-                self.with_authored_song(|app| app.add_zone(Some(rack), change))
-            }
+            PickOutcome::ZoneAddition(rack, change) => self.add_zone(Some(rack), change),
             PickOutcome::ZoneEdit(rack, zone, change) => {
-                self.with_authored_song(|app| app.edit_zone(Some(rack), Some(zone), change))
+                self.edit_zone(Some(rack), Some(zone), change)
             }
-            PickOutcome::Browse(target) => {
-                self.with_authored_song(|app| app.browse_samples(target))
-            }
+            PickOutcome::Browse(target) => self.browse_samples(target),
             PickOutcome::Visit(visit) => self.visit(visit),
         }
     }
@@ -1003,7 +998,9 @@ impl App {
                 self.execute_studio(StudioCommand::Workflow(WorkflowKind::EditModulation(id)))
             }
             LinkChooseOutcome::Author(op) => self.execute_authored(op),
-            LinkChooseOutcome::ToggleBypass(target) => self.execute_toggle_bypass(target),
+            LinkChooseOutcome::ToggleBypass(target) => {
+                self.change_bypass(target, SwitchIntent::Toggle)
+            }
             LinkChooseOutcome::Select(edit) => self.apply_selection_edit(edit),
         }
     }
@@ -1076,12 +1073,14 @@ impl App {
             ControlAdjustOutcome::Hand(gesture) => self.execute_authored(gesture.into()),
             ControlAdjustOutcome::Author(op) => self.execute_authored(*op),
             ControlAdjustOutcome::Live(op) => self.execute_live(op),
-            ControlAdjustOutcome::ToggleBypass(target) => self.execute_toggle_bypass(target),
+            ControlAdjustOutcome::ToggleBypass(target) => {
+                self.change_bypass(target, SwitchIntent::Toggle)
+            }
             ControlAdjustOutcome::ToggleMix(target, flag) => {
                 self.change_mix(target, flag, SwitchIntent::Toggle)
             }
             ControlAdjustOutcome::ZoneEdit(rack, zone, change) => {
-                self.with_authored_song(|app| app.edit_zone(Some(rack), Some(zone), change))
+                self.edit_zone(Some(rack), Some(zone), change)
             }
             ControlAdjustOutcome::Select(edit) => self.apply_selection_edit(edit),
         }
@@ -1096,9 +1095,7 @@ impl App {
             }
             ControlOpenOutcome::Prompt(prompt) => Ok(self.present_prompt(prompt)),
             ControlOpenOutcome::OpenParameter(address) => self.open_parameter_input(address),
-            ControlOpenOutcome::Browse(target) => {
-                self.with_authored_song(|app| app.browse_samples(target))
-            }
+            ControlOpenOutcome::Browse(target) => self.browse_samples(target),
             ControlOpenOutcome::Adjust(adj) => self.execute_control_adjust(adj),
             ControlOpenOutcome::OpenNode(node) => self.execute_view(ViewOp::SelectNode { node }),
             ControlOpenOutcome::OpenMacro { index, binding } => self.visit(Visit::Macro {
@@ -1174,16 +1171,24 @@ impl App {
                 self.feedback.show(label);
                 Ok(out)
             }
-            BrowserActionOutcome::InstallPreset(rack, preset) => {
-                self.with_authored_song(|app| app.install_preset(rack, *preset))
-            }
+            BrowserActionOutcome::InstallPreset(rack, preset) => self.install_preset(rack, *preset),
             BrowserActionOutcome::Select(edit) => self.apply_selection_edit(edit),
             BrowserActionOutcome::SampleIntent(intent) => self.sample_intent(intent),
             BrowserActionOutcome::Audition(req) => self.audition(req),
             BrowserActionOutcome::SavePreset(rack) => {
                 self.execute_studio(StudioCommand::Workflow(WorkflowKind::SavePreset(rack)))
             }
-            BrowserActionOutcome::SaveGroove(device) => self.save_groove(Some(device)),
+            BrowserActionOutcome::SaveGroove(device) => {
+                let prompt = self.durable_document().prepare_groove_export(device)?;
+                let value = self.fields().begin_save_filter_groove_input(
+                    prompt.save,
+                    prompt.current,
+                    prompt.initial,
+                )?;
+                let mut out = self.cancel_active_preview_browser()?;
+                out.merge(self.present_prompt(value));
+                Ok(out)
+            }
         }
     }
 
@@ -1434,19 +1439,13 @@ impl App {
     }
 
     pub(super) fn apply_selection_edit(&mut self, edit: SelectionEdit) -> Result<Outcome> {
-        self.with_authored_song(|app| {
-            app.selection_plan()
-                .plan(edit)
-                .and_then(|plan| app.apply_edit_decision(plan))
-        })
+        let plan = self.selection_plan().plan(edit)?;
+        self.apply_edit_decision(plan)
     }
 
     pub(super) fn apply_timing(&mut self, change: TimingChange) -> Result<Outcome> {
-        self.with_authored_song(|app| {
-            change
-                .plan(app.document().authored_project())
-                .and_then(|plan| app.publish_optional(plan))
-        })
+        let plan = change.plan(self.document().authored_project())?;
+        self.publish_optional(plan)
     }
 
     pub(super) fn apply_switch(&mut self, action: SwitchAction) -> Result<Outcome> {
@@ -1454,7 +1453,7 @@ impl App {
             SwitchAction::ToggleMix(target, flag) => {
                 self.change_mix(target, flag, SwitchIntent::Toggle)
             }
-            SwitchAction::ToggleBypass(target) => self.execute_toggle_bypass(target),
+            SwitchAction::ToggleBypass(target) => self.change_bypass(target, SwitchIntent::Toggle),
         }
     }
 
@@ -1597,13 +1596,14 @@ impl App {
     }
 
     pub(super) fn save_groove(&mut self, id: Option<Id>) -> Result<Outcome> {
-        let Some(device) =
-            id.or_else(|| self.editor.active_filter_device(self.document().project()))
-        else {
+        let Some(device) = id.or_else(|| {
+            self.editor
+                .active_filter_device(self.document().authored_project())
+        }) else {
             self.set_status("Select a Filter effect first");
             return Ok(Outcome::default());
         };
-        self.with_authored_song(|app| app.show_groove_export(device))
+        self.show_groove_export(device)
     }
 
     fn select_browser_sample(&mut self, request: SampleRequest, accept: bool) -> Result<Outcome> {

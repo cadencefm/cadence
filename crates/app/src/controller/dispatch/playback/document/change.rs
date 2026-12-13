@@ -137,17 +137,26 @@ impl SongEdit {
                 .ensure_stage_editable()?;
         }
         let immediate = matches!(self.target, Target::PerformancePoint);
-        let consume_from_here = live.is_from_here_armed() && !immediate;
+        let from_here = live.is_from_here_armed() && !immediate;
+        let mut consume_from_here = false;
         let mut binding = None;
-        if consume_from_here {
-            if let Some(rewrite) =
-                document.rewrite_edits_from_here(&self.edits, live, workspace.arrange().step)?
-            {
+        if from_here {
+            if let Some(rewrite) = document.rewrite_edits_from_here(
+                &self.edits,
+                live,
+                workspace.arrange().step,
+                workspace.selection().node(),
+            )? {
                 self.edits = rewrite.edits;
                 self.label.push_str(&rewrite.status);
+                if let Some((key, _)) = &mut self.gesture {
+                    key.remap_material(|id| rewrite.node_map.get(&id).copied().unwrap_or(id));
+                }
                 binding = rewrite.fork_id.map(MaterialBinding::Fork);
+                consume_from_here = true;
             }
-        } else if material {
+        }
+        if !consume_from_here && material {
             let scope = workspace.material_state().edit_scope;
             if let Some(owner) = scope.override_scope() {
                 binding = self
@@ -207,6 +216,7 @@ impl SongEdit {
             ids.high_water = ids.high_water.max(id);
         }
         let mut targets = HashMap::new();
+        let mut redirected = HashMap::new();
         let mut prefix = Vec::new();
         for edit in &mut self.edits {
             let Some(destination) = node_edit_target(edit) else {
@@ -233,6 +243,7 @@ impl SongEdit {
                 id
             };
             targets.insert(authored, target);
+            redirected.insert(source, target);
             if source != target {
                 destination.redirect(
                     target,
@@ -240,8 +251,10 @@ impl SongEdit {
                     project.node(target).and_then(Node::name_str),
                 );
             }
+        }
+        if !redirected.is_empty() {
             if let Some((key, _)) = &mut self.gesture {
-                key.redirect_material(target);
+                key.remap_material(|id| redirected.get(&id).copied().unwrap_or(id));
             }
         }
         prefix.append(&mut self.edits);
@@ -374,16 +387,43 @@ fn node_edit_target(edit: &mut Edit) -> Option<NodeEditTarget<'_>> {
     }
 }
 
+fn node_edit_target_id(edit: &Edit) -> Option<Id> {
+    match edit {
+        Edit::SetNote { node, .. }
+        | Edit::SetRhythm { node, .. }
+        | Edit::SetValue { node, .. }
+        | Edit::ResizeNode { node, .. }
+        | Edit::SetVariationStep { node, .. }
+        | Edit::SetNodeBypass { node, .. }
+        | Edit::SetParam {
+            address: ParamRef::Node { node, .. },
+            ..
+        } => Some(*node),
+        Edit::RenameNode { id, .. } => Some(*id),
+        Edit::PutNode { node } => Some(node.id),
+        _ => None,
+    }
+}
+
 impl CoalesceKey {
-    fn redirect_material(&mut self, target: Id) {
+    fn remap_material(&mut self, remap: impl Fn(Id) -> Id) {
+        let remap_param = |address: &mut ParamRef| {
+            if let ParamRef::Node { node, .. } = address {
+                *node = remap(*node);
+            }
+        };
         match self {
-            Self::NodeStep { node, .. }
-            | Self::NoteSculpt { node, .. }
-            | Self::Param(ParamRef::Node { node, .. })
-            | Self::PointerParamDrag {
-                address: ParamRef::Node { node, .. },
-                ..
-            } => *node = target,
+            Self::NodeStep { node, .. } | Self::NoteSculpt { node, .. } => *node = remap(*node),
+            Self::Param(address) | Self::PointerParamDrag { address, .. } => remap_param(address),
+            Self::ParamPair(a, b) | Self::PointerParamPairDrag { a, b, .. } => {
+                remap_param(a);
+                remap_param(b);
+            }
+            Self::MidiCcRecord { target, node } => {
+                remap_param(target);
+                *node = remap(*node);
+            }
+            Self::ScorePin(pin) => remap_param(&mut pin.address),
             _ => {}
         }
     }
@@ -391,34 +431,44 @@ impl CoalesceKey {
 
 struct FromHereRewrite {
     edits: Vec<Edit>,
+    node_map: HashMap<Id, Id>,
     fork_id: Option<Id>,
     status: String,
 }
 
 impl Document {
-    /// Rewrite a single-node edit when `'` ("from here") is armed: forks the edited node
-    /// (plus any downstream nodes that depend on it), redirects the edit onto the fork, and
-    /// splits/retargets Song placements as well as Section and Instance items from the boundary
-    /// bar onward so everything before `from_step` stays untouched — all in one undoable
-    /// transaction.
+    /// Rewrite a node-edit batch when `'` ("from here") is armed: forks every edited node
+    /// (plus any downstream nodes that depend on them), redirects the edits onto the forks,
+    /// and splits/retargets Song placements as well as Section and Instance items from the
+    /// boundary bar onward so everything before `from_step` stays untouched — all in one
+    /// undoable transaction.
     fn rewrite_edits_from_here(
         &self,
         edits: &[Edit],
         live: &LiveSession,
         cursor: u32,
+        selected_node: Option<Id>,
     ) -> Result<Option<FromHereRewrite>> {
-        if edits.len() != 1 {
+        if edits.is_empty() {
             return Ok(None);
         }
-        let mut redirected = edits[0].clone();
-        let Some(destination) = node_edit_target(&mut redirected) else {
-            return Ok(None);
-        };
         let project = self.authored_project();
-        let target_node = *destination.id;
-        let Some(orig_node) = project.node(target_node) else {
+        let mut targeted_roots: Vec<Id> = Vec::new();
+        for edit in edits {
+            if let Some(id) = node_edit_target_id(edit) {
+                if project.node(id).is_none() {
+                    return Ok(None);
+                }
+                if !targeted_roots.contains(&id) {
+                    targeted_roots.push(id);
+                }
+            } else if !matches!(edit, Edit::SetParam { .. }) {
+                return Ok(None);
+            }
+        }
+        if targeted_roots.is_empty() {
             return Ok(None);
-        };
+        }
         let bar_map = project.bar_map();
         let from_step = if live.performance().playing {
             let at = live
@@ -432,6 +482,7 @@ impl Document {
         let bar_num = bar_map.bar_at_step(u64::from(from_step)).bar as u32 + 1;
         let mut ids = self.transaction_ids();
         let mut node_map: HashMap<Id, Id> = HashMap::new();
+        let mut forked_names: HashMap<Id, Option<String>> = HashMap::new();
         let mut new_edits: Vec<Edit> = Vec::new();
         let mut existing_node_names: Vec<String> = project
             .nodes
@@ -439,23 +490,42 @@ impl Document {
             .filter_map(|n| n.name_str().map(str::to_string))
             .collect();
 
-        // 1. Fork the target node itself, then apply the incoming edit to the fork.
-        let forked_root = ids.allocate()?;
-        let mut root_copy = orig_node.clone();
-        root_copy.id = forked_root;
-        root_copy.name = orig_node.name_str().map(|orig_name| {
-            let unique = crate::unique_name_in(
-                &format!("{orig_name} B{bar_num}"),
-                existing_node_names.iter().map(String::as_str),
-            );
-            existing_node_names.push(unique.clone());
-            unique
-        });
-        node_map.insert(target_node, forked_root);
-
-        destination.redirect(forked_root, orig_node.name_str(), root_copy.name.as_deref());
-        new_edits.push(Edit::PutNode { node: root_copy });
-        new_edits.push(redirected);
+        // 1. Fork every edited root node, then apply the incoming edits to the forks.
+        let mut forked_roots: Vec<Node> = Vec::with_capacity(targeted_roots.len());
+        for &target_node in &targeted_roots {
+            let orig_node = project.node(target_node).context("Node missing")?;
+            let forked_id = ids.allocate()?;
+            let mut root_copy = orig_node.clone();
+            root_copy.id = forked_id;
+            root_copy.name = orig_node.name_str().map(|orig_name| {
+                let unique = crate::unique_name_in(
+                    &format!("{orig_name} B{bar_num}"),
+                    existing_node_names.iter().map(String::as_str),
+                );
+                existing_node_names.push(unique.clone());
+                unique
+            });
+            node_map.insert(target_node, forked_id);
+            forked_names.insert(target_node, root_copy.name.clone());
+            forked_roots.push(root_copy);
+        }
+        for mut root_copy in forked_roots {
+            root_copy.body = remap_node_sources(&root_copy.body, &node_map);
+            new_edits.push(Edit::PutNode { node: root_copy });
+        }
+        for edit in edits {
+            let mut redirected = edit.clone();
+            if let Some(destination) = node_edit_target(&mut redirected) {
+                let target_node = *destination.id;
+                let forked_id = node_map[&target_node];
+                let orig_name = project.node(target_node).and_then(Node::name_str);
+                let forked_name = forked_names
+                    .get(&target_node)
+                    .and_then(|name| name.as_deref());
+                destination.redirect(forked_id, orig_name, forked_name);
+            }
+            new_edits.push(redirected);
+        }
 
         // 2. Transitively fork any downstream nodes whose source(s) were forked.
         let mut changed = true;
@@ -706,24 +776,45 @@ impl Document {
             }
         }
 
-        // Keep an unnamed forked root alive if no sheet item at or after `from_step` pointed to it,
-        // so `gc_unnamed_nodes()` does not collect the node that `selected_node` switches onto.
-        if !any_sheet_touched && !orig_node.is_named() {
-            let fallback_name = crate::unique_name_in(
-                &format!("{} B{bar_num}", orig_node.display_name()),
-                existing_node_names.iter().map(String::as_str),
-            );
-            if let Some(Edit::PutNode { node }) = new_edits.get_mut(0) {
-                node.name = Some(fallback_name.clone());
-            }
-            if let Some(Edit::PutNode { node }) = new_edits.get_mut(1) {
-                node.name = Some(fallback_name);
+        // Keep any unnamed forked root alive if no sheet item at or after `from_step` pointed
+        // to it, so `gc_unnamed_nodes()` does not collect the node that `selected_node` switches
+        // onto.
+        if !any_sheet_touched {
+            for &target_node in &targeted_roots {
+                let Some(orig_node) = project.node(target_node) else {
+                    continue;
+                };
+                if orig_node.is_named() {
+                    continue;
+                }
+                let forked_root = node_map[&target_node];
+                let fallback_name = crate::unique_name_in(
+                    &format!("{} B{bar_num}", orig_node.display_name()),
+                    existing_node_names.iter().map(String::as_str),
+                );
+                existing_node_names.push(fallback_name.clone());
+                for edit in &mut new_edits {
+                    if let Edit::PutNode { node } = edit {
+                        if node.id == forked_root && node.name.is_none() {
+                            node.name = Some(fallback_name.clone());
+                        }
+                    }
+                }
             }
         }
 
+        let fork_id = selected_node
+            .and_then(|id| node_map.get(&id).copied())
+            .or_else(|| {
+                targeted_roots
+                    .first()
+                    .and_then(|id| node_map.get(id).copied())
+            });
+
         Ok(Some(FromHereRewrite {
             edits: new_edits,
-            fork_id: Some(forked_root),
+            node_map,
+            fork_id,
             status: format!(" · forked from bar {bar_num}"),
         }))
     }

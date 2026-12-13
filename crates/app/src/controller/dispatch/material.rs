@@ -195,7 +195,7 @@ impl Document {
     /// placement, launch slot, or node that reads it as its main input. `Err` says why there
     /// is no single place.
     pub(crate) fn sole_reader_site(&self, node: Id) -> std::result::Result<ChainSite, String> {
-        let project = self.project();
+        let project = self.authored_project();
         let name = project
             .node(node)
             .map_or_else(|| format!("node {node}"), Node::display_name);

@@ -122,6 +122,7 @@ pub(in crate::controller) enum SelectionEdit {
     },
     DuplicatePlacement {
         placement: Id,
+        source: Option<(Id, u32)>,
         lane: Option<Id>,
         step: Option<u32>,
     },
@@ -363,9 +364,10 @@ impl<'a> SelectionPlan<'a> {
             PlaceNode { lane, node, step } => self.place(lane, step, Some(node)),
             DuplicatePlacement {
                 placement,
+                source,
                 lane,
                 step,
-            } => self.duplicate_placement(placement, lane, step),
+            } => self.duplicate_placement(placement, source, lane, step),
             DeleteMaterial => self.delete_pattern_multi_selection(),
             DeletePlacements => self.delete_arrange_multi_selection(),
             DuplicateMaterial => self.duplicate_material(),
@@ -559,15 +561,20 @@ impl<'a> SelectionPlan<'a> {
     fn duplicate_placement(
         &self,
         id: Id,
+        source: Option<(Id, u32)>,
         target_lane: Option<Id>,
         target_start_step: Option<u32>,
     ) -> Result<EditDecision> {
         let project = self.document.authored_project();
-        let block = self
-            .workspace
-            .arrange()
-            .block(project, id)
-            .context("Placement missing")?;
+        let block = match source {
+            Some((source_lane, source_step)) => {
+                self.workspace
+                    .arrange()
+                    .block_at(project, id, Some(source_lane), source_step)
+            }
+            None => self.workspace.arrange().block(project, id),
+        }
+        .context("Placement missing")?;
         let lane_id = target_lane.unwrap_or(block.lane);
         project.lane(lane_id).context("Destination lane missing")?;
         let duplicated = block

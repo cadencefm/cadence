@@ -68,6 +68,10 @@ impl SuspendedTrial {
 }
 
 impl Document {
+    pub fn preview_active(&self) -> bool {
+        self.preview.is_some()
+    }
+
     pub(in crate::controller::dispatch::playback) fn prepare_trial(
         &self,
         edit: Option<Edit>,

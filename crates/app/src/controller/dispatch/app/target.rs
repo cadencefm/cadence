@@ -294,6 +294,7 @@ impl App {
                 };
                 self.apply_selection_edit(SelectionEdit::DuplicatePlacement {
                     placement,
+                    source: None,
                     lane: None,
                     step: None,
                 })
@@ -544,9 +545,7 @@ impl App {
                             .context("Select a zone")?
                             .id;
                         if scope == DetailRackZones {
-                            self.with_authored_song(|app| {
-                                app.edit_zone(Some(rack), Some(zone_id), zones::ZoneEdit::Remove)
-                            })
+                            self.edit_zone(Some(rack), Some(zone_id), zones::ZoneEdit::Remove)
                         } else {
                             let zone =
                                 w.active_rack_zone(project, rack).context("Select a zone")?;

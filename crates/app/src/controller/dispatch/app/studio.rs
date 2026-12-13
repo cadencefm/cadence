@@ -32,18 +32,19 @@ impl App {
             }
             ToggleHelp if self.editor.show_help() => self.dismiss(),
             ToggleHelp => self.execute_studio(StudioCommand::HELP),
-            Cut => self.with_authored_song(|app| app.apply_clipboard(ClipboardOp::Cut)),
-            Copy => self.with_authored_song(|app| app.apply_clipboard(ClipboardOp::Copy)),
+            Cut => self.apply_clipboard(ClipboardOp::Cut),
+            Copy => self.apply_clipboard(ClipboardOp::Copy),
             Paste | PasteInPlace => {
                 let after = matches!(command, Paste);
-                self.with_authored_song(|app| app.apply_clipboard(ClipboardOp::Paste { after }))
+                self.apply_clipboard(ClipboardOp::Paste { after })
             }
             SelectAllContext => {
                 let project = self.document().project().clone();
                 match self.editor.select_all(&project)? {
                     SelectAllOutcome::TakeAll => self.execute_live(LiveOp::Take(TakeGesture::All)),
-                    SelectAllOutcome::CopySelection => self
-                        .with_authored_song(|app| app.apply_clipboard(ClipboardOp::CopySelection)),
+                    SelectAllOutcome::CopySelection => {
+                        self.apply_clipboard(ClipboardOp::CopySelection)
+                    }
                     SelectAllOutcome::RadialTarget => self.open_radial_target(),
                 }
             }
@@ -75,9 +76,9 @@ impl App {
                     Ok(Outcome::default())
                 }
                 DeleteOutcome::Author(op) => self.execute_authored(*op),
-                DeleteOutcome::RemoveZone { rack, zone } => self.with_authored_song(|app| {
-                    app.edit_zone(Some(rack), Some(zone), zones::ZoneEdit::Remove)
-                }),
+                DeleteOutcome::RemoveZone { rack, zone } => {
+                    self.edit_zone(Some(rack), Some(zone), zones::ZoneEdit::Remove)
+                }
             },
             KeepLiveValue { target, flatten } => {
                 let target = target.context("No active live value to keep")?;
@@ -262,8 +263,8 @@ impl App {
             ReloadSamples => self.execute_session(SessionOp::ReloadSamples),
             ReloadPresets => self.execute_session(SessionOp::ReloadPresets),
             BrowseSamples => {
-                let target = self.editor.browser_target(project)?;
-                self.with_authored_song(|app| app.browse_samples(target))
+                let target = self.editor.browser_target(doc.authored_project())?;
+                self.browse_samples(target)
             }
             Sample { target, command } => self.sample_command(target, command),
             Transport(command) => self.execute_transport(command),
@@ -362,7 +363,7 @@ impl App {
             }
             ToggleTransformBypass => {
                 let id = node()?;
-                self.execute_toggle_bypass(BypassTarget::Node(id))
+                self.change_bypass(BypassTarget::Node(id), SwitchIntent::Toggle)
             }
             AddControlTransform | AddVelocityTransform | WrapTransform => {
                 let sheet = self.editor.wrap(self.playback.document(), command)?;

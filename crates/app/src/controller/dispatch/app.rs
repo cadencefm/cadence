@@ -173,7 +173,7 @@ impl App {
                     self.feedback.show(message);
                 }
                 if let Some(extension) = extension {
-                    match self.with_authored_song(|app| app.playback.extend_passage(extension)) {
+                    match self.playback.extend_passage(extension) {
                         Ok(growth) => outcome.merge(growth),
                         Err(error) => self
                             .feedback
@@ -246,6 +246,17 @@ impl App {
     }
 
     fn cue(&mut self, step: usize, play: bool, region: Option<(u64, u64)>) -> Result<Outcome> {
+        let (out, message) = self.cue_step(step, play, region)?;
+        self.feedback.show(message);
+        Ok(out)
+    }
+
+    fn cue_step(
+        &mut self,
+        step: usize,
+        play: bool,
+        region: Option<(u64, u64)>,
+    ) -> Result<(Outcome, String)> {
         ensure!(
             step < self.document().project().arrangement_steps(),
             "Song step out of range"
@@ -258,8 +269,7 @@ impl App {
         let (cue, message) = self.playback.cue(step, play, region, self.io.as_ref())?;
         out.merge(self.hardware.release_held());
         out.merge(cue);
-        self.feedback.show(message);
-        Ok(out)
+        Ok((out, message))
     }
 
     fn cue_bar(&mut self, bar: usize) -> Result<Outcome> {
@@ -347,9 +357,7 @@ impl App {
             Plan::Write(edit) => self.publish(edit)?,
         };
         self.editor.sheet_outcome(None);
-        if self.playback.is_any_auditioning() {
-            outcome.merge(self.stop_audition()?);
-        }
+        self.end_audition_after_commit(&mut outcome);
         Ok(outcome)
     }
 
@@ -440,8 +448,8 @@ impl App {
             }
             EditDecision::WriteAndCue(edit, step) => {
                 let mut outcome = self.publish(edit)?;
-                match self.cue(step as usize, self.playback.playing(), None) {
-                    Ok(cue) => outcome.merge(cue),
+                match self.cue_step(step as usize, self.playback.playing(), None) {
+                    Ok((cue, _)) => outcome.merge(cue),
                     Err(error) => self
                         .feedback
                         .append(&format!(" · could not cue · {error:#}")),
@@ -723,7 +731,7 @@ impl App {
 
     /// Toggle bypass on a transform stage, module, effect, or rack modulator.
     pub fn toggle_bypass(&mut self, target: BypassTarget) -> Result<Outcome> {
-        let result = self.execute_toggle_bypass(target);
+        let result = self.change_bypass(target, SwitchIntent::Toggle);
         self.sync_viewports();
         result
     }
@@ -886,7 +894,7 @@ impl App {
                 raw,
                 continuous,
             } => {
-                let params = Parameters::for_edit(
+                let params = Parameters::for_authored_edit(
                     &self.playback,
                     &self.assets,
                     self.editor.workspace().arrange().step,
@@ -910,7 +918,7 @@ impl App {
                     position,
                     continuous,
                 };
-                let mut out = self.with_authored_song(|app| app.apply_controller(change))?;
+                let mut out = self.apply_controller(change)?;
                 let display = self.midi_surface().controller_label(
                     address,
                     position,
@@ -931,8 +939,7 @@ impl App {
                 let lane = attack.lane_id;
                 let mut out = self.hardware.press_note(channel, attack);
                 let label = if self.midi().recording() {
-                    match self.with_authored_song(|app| app.record_midi_note(note, velocity, lane))
-                    {
+                    match self.record_midi_note(note, velocity, lane) {
                         Ok(recorded) => out.merge(recorded),
                         Err(error) => self.set_status(format!("MIDI Rec skipped: {error:#}")),
                     }
@@ -997,7 +1004,7 @@ impl App {
     fn apply_controller(&mut self, control: midi::ControlMove) -> Result<Outcome> {
         let plan = super::midi_recording::RecordedControl::prepare(
             &self.playback,
-            self.parameters(),
+            self.authored_parameters(),
             self.midi(),
             control,
         )?;
@@ -1138,26 +1145,6 @@ impl App {
             .and_then(|route| self.execute_key_route(route));
         self.editor.finish_key(before);
         result
-    }
-
-    fn execute_toggle_bypass(&mut self, target: BypassTarget) -> Result<Outcome> {
-        if let BypassTarget::Module { rack, zone, module } = target {
-            if let Some(module_ref) = self
-                .document()
-                .authored_project()
-                .voice_patch(rack)
-                .and_then(|v| v.zone(zone))
-                .and_then(|z| z.module(module))
-            {
-                if !module_ref.kind.tag().is_bypassable() {
-                    return self.execute_live(LiveOp::toggle_mix(
-                        LiveMixTarget::Rack(RackRef::Rack(rack)),
-                        MixFlag::Mute,
-                    ));
-                }
-            }
-        }
-        self.execute_authored(RackOp::Bypass(target, SwitchIntent::Toggle).into())
     }
 
     /// The active lenses expose selection and geometry. Workspace transitions
@@ -1316,7 +1303,7 @@ impl App {
             },
         };
         let rack = self.voice_target(None)?;
-        let out = self.with_authored_song(|app| app.install_preset(rack, preset))?;
+        let out = self.install_preset(rack, preset)?;
         self.editor.finish_import();
         if self.editor.detail_rack() != Some(RackRef::Rack(rack)) || !self.editor.deck_focused() {
             if let Err(error) = self.visit(Visit::Rack(RackRef::Rack(rack))) {
@@ -1679,11 +1666,8 @@ impl App {
                 )
             }
             Effect::ProjectTiming(change) => {
-                return self.with_authored_song(|app| {
-                    change
-                        .plan(app.document().authored_project())
-                        .and_then(|plan| app.publish_optional(plan))
-                })
+                let plan = change.plan(self.document().authored_project())?;
+                return self.publish_optional(plan);
             }
         };
         self.feedback.show(label);
@@ -2011,6 +1995,14 @@ impl App {
         )
     }
 
+    fn authored_parameters(&self) -> Parameters<'_> {
+        Parameters::for_authored_edit(
+            &self.playback,
+            &self.assets,
+            self.editor.workspace().arrange().step,
+        )
+    }
+
     fn apply_parameter(&mut self, change: Change) -> Result<Outcome> {
         match change {
             Change::Write(edit) => self.publish(edit),
@@ -2214,7 +2206,7 @@ impl App {
         dispatch::score::ScorePlanner {
             document: self.document(),
             score: self.editor.workspace().arrange(),
-            parameters: self.parameters(),
+            parameters: self.authored_parameters(),
             drag: self.editor.input().drag(),
         }
     }
@@ -2226,11 +2218,8 @@ impl App {
         duration_sec: f64,
     ) -> Result<Outcome> {
         let landing = request.landing(duration_sec);
-        self.with_authored_song(|app| {
-            app.durable_document()
-                .plan_landing(landing)
-                .and_then(|edit| app.publish(edit))
-        })
+        let edit = self.durable_document().plan_landing(landing)?;
+        self.publish(edit)
     }
 
     fn publish_optional(&mut self, edit: Option<document::SongEdit>) -> Result<Outcome> {
@@ -2241,6 +2230,10 @@ impl App {
     }
 
     fn publish(&mut self, edit: document::SongEdit) -> Result<Outcome> {
+        self.with_authored_song(|app| app.publish_authored(edit))
+    }
+
+    fn publish_authored(&mut self, edit: document::SongEdit) -> Result<Outcome> {
         let document::PublishedEdit {
             suspend,
             mut outcome,
@@ -2259,6 +2252,7 @@ impl App {
             self.interrupt_follow();
         }
         self.present_edit(previous.as_ref(), result, message);
+        self.sync_viewports();
         self.reconcile_audition(&mut outcome);
         Ok(outcome)
     }
@@ -2281,6 +2275,17 @@ impl App {
     }
 
     fn change_history(&mut self, step: HistoryStep) -> Result<Outcome> {
+        if self.playback.document().peek_step(step).is_none() {
+            self.set_status(match step {
+                HistoryStep::Undo => "Nothing to undo",
+                HistoryStep::Redo => "Nothing to redo",
+            });
+            return Ok(Outcome::default());
+        }
+        self.with_authored_song(|app| app.change_history_authored(step))
+    }
+
+    fn change_history_authored(&mut self, step: HistoryStep) -> Result<Outcome> {
         let change = self.playback.step_history(
             step,
             self.editor.workspace().selection(),
@@ -2473,32 +2478,49 @@ impl App {
     }
 
     fn stop_audition(&mut self) -> Result<Outcome> {
+        let (out, message) = self.stop_audition_with_message()?;
+        if let Some(message) = message {
+            self.set_status(message);
+        }
+        Ok(out)
+    }
+
+    fn stop_audition_with_message(&mut self) -> Result<(Outcome, Option<&'static str>)> {
         use playback::AuditionStop;
         let stopped = self.playback.stop_audition()?;
         self.assets.cancel_sample_audition();
         let Some(stopped) = stopped else {
-            return Ok(Outcome::default());
+            return Ok((Outcome::default(), None));
         };
-        let mut out = match stopped {
-            AuditionStop::Preview => {
-                self.set_status("Stopped audition");
-                Outcome::default()
-            }
+        let (mut out, message) = match stopped {
+            AuditionStop::Preview => (Outcome::default(), Some("Stopped audition")),
             AuditionStop::Layer | AuditionStop::Solo(_) => {
                 let mut out = self.hardware.release_held();
-                if let AuditionStop::Solo(step) = stopped {
+                let message = if let AuditionStop::Solo(step) = stopped {
                     out.transport.push(TransportIntent::Play { playing: false });
                     out.transport.push(TransportIntent::Seek { step });
-                    self.set_status("Stopped audition · returned to song");
+                    "Stopped audition · returned to song"
                 } else {
-                    self.set_status("Stopped audition · live playback continues");
-                }
+                    "Stopped audition · live playback continues"
+                };
                 out.changed = true;
-                out
+                (out, Some(message))
             }
         };
         out.audition = Some(AuditionCommand::Stop);
-        Ok(out)
+        Ok((out, message))
+    }
+
+    fn end_audition_after_commit(&mut self, out: &mut Outcome) {
+        if !self.playback.is_any_auditioning() {
+            return;
+        }
+        match self.stop_audition_with_message() {
+            Ok((stopped, _)) => out.merge(stopped),
+            Err(error) => self
+                .feedback
+                .append(&format!(" · could not stop audition · {error:#}")),
+        }
     }
 
     /// An edit is already durable here. Failure to exit an audition cannot
@@ -2716,11 +2738,9 @@ impl App {
         };
         let path = landing.output_path.clone();
         let result = self
-            .with_authored_song(|app| {
-                app.durable_document()
-                    .plan_landing(landing)
-                    .and_then(|edit| app.publish(edit))
-            })
+            .durable_document()
+            .plan_landing(landing)
+            .and_then(|edit| self.publish(edit))
             .with_context(|| format!("WAV saved at {}", path.display()));
         if let Err(error) = &result {
             self.report_recording_error(format!("{error:#}"));
@@ -2964,14 +2984,16 @@ impl App {
         let preferred = target
             .preferred(self.document().authored_project(), self.editor.overlays())?
             .and_then(|locator| self.assets.resolve_sample_path(self.io.as_ref(), locator));
-        self.assets
-            .request_sample(&self.io, SampleRequest::Open(preferred))?;
-        self.editor
-            .start_sample_search(self.playback.document(), target);
-        let mut out = self.hardware.release_held();
-        out.merge(self.audition(AuditionRequest::EndPreview)?);
-        self.feedback.show("Sample Browser".into());
-        Ok(out)
+        self.with_authored_song(|app| {
+            app.assets
+                .request_sample(&app.io, SampleRequest::Open(preferred))?;
+            app.editor
+                .start_sample_search(app.playback.document(), target);
+            let mut out = app.hardware.release_held();
+            out.merge(app.audition(AuditionRequest::EndPreview)?);
+            app.feedback.show("Sample Browser".into());
+            Ok(out)
+        })
     }
 
     pub fn browser_busy(&self) -> bool {
@@ -3392,7 +3414,7 @@ impl App {
                 return Ok(Outcome::default());
             }
         }
-        self.with_authored_song(|app| app.execute_song_op(op))
+        self.execute_song_op(op)
     }
 
     fn execute_song_op(&mut self, op: SongOp) -> Result<Outcome> {
@@ -3443,7 +3465,7 @@ impl App {
                 self.publish(plan)
             }
             SongOp::Param(op) => {
-                let plan = self.parameters().plan_param_op(
+                let plan = self.authored_parameters().plan_param_op(
                     op,
                     &self.playback,
                     self.editor.workspace().arrange(),

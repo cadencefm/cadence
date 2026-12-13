@@ -742,6 +742,10 @@ impl Document {
         &self,
         extension: crate::overrides::KeepExtension,
     ) -> Result<(PreparedExtension, Vec<Edit>, crate::overrides::GrowingKeeps)> {
+        ensure!(
+            self.preview.is_none(),
+            "Finish the audible trial before extending a kept passage"
+        );
         let (revision, edits, next) = extension.into_parts();
         ensure!(
             revision == self.revision && !self.undo.is_empty() && self.redo.is_empty(),

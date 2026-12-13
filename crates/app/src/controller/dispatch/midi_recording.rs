@@ -33,6 +33,13 @@ impl RecordedControl {
         let continuing = state.should_coalesce(time);
         let target = control.address;
         let norm = control.position;
+        if params.param_is_disabled_in_ui(target) {
+            return Ok(Self {
+                change: Change::Notice("No sample loaded · assign a WAV first".into()),
+                recorded: None,
+                time,
+            });
+        }
         let project = playback.document().authored_project();
         let record = control.continuous
             && state.recording()
@@ -47,14 +54,14 @@ impl RecordedControl {
                 time,
             });
         }
-        let (edit, label, formatted) = match target {
+        let (direct_edits, label, formatted) = match target {
             ParamRef::Macro { index } => {
                 let name = project.macro_control(index).map_or_else(
                     || cadence_core::macros::MacroControl::default_name(index),
                     |m| m.name.clone(),
                 );
                 (
-                    Some(Edit::SetMacroValue { index, value: norm }),
+                    params.param_edits(target, norm)?,
                     format!("M{} {name}", index + 1),
                     format!("{:.0}%", norm * 100.0),
                 )
@@ -63,16 +70,9 @@ impl RecordedControl {
                 let (native, name, value) =
                     params.resolve_param_normalized_display(target, norm)?;
                 if target.is_out_gain() {
-                    (None, name, format!("{:.0}%", norm * 100.0))
+                    (Vec::new(), name, format!("{:.0}%", norm * 100.0))
                 } else {
-                    (
-                        Some(Edit::SetParam {
-                            address: target,
-                            value: native,
-                        }),
-                        name,
-                        value,
-                    )
+                    (params.param_edits(target, native)?, name, value)
                 }
             }
         };
@@ -82,7 +82,7 @@ impl RecordedControl {
             target,
             &format!("{label} CC"),
             norm,
-            edit,
+            direct_edits,
         )?;
         let batch = SongEdit::midi_point(
             edits,
@@ -105,7 +105,7 @@ impl RecordedControl {
         mod_target: ParamRef,
         base_label: &str,
         norm: f32,
-        direct_edit: Option<Edit>,
+        direct_edits: Vec<Edit>,
     ) -> Result<(Id, u32, Vec<Edit>)> {
         let project = doc.authored_project();
         let max_steps = cadence_core::material::MAX_SONG_STEPS as u32;
@@ -126,8 +126,8 @@ impl RecordedControl {
 
         if let Some((node_id, node_len)) = existing_values_node {
             let step = (song_step % u64::from(node_len)) as u32;
-            let mut edits = Vec::with_capacity(2);
-            edits.extend(direct_edit);
+            let mut edits = Vec::with_capacity(direct_edits.len() + 1);
+            edits.extend(direct_edits);
             edits.push(Edit::SetValue {
                 node: node_id,
                 step,
@@ -171,8 +171,8 @@ impl RecordedControl {
                     node: node_id,
                 }
             };
-            let mut edits = Vec::with_capacity(3);
-            edits.extend(direct_edit);
+            let mut edits = Vec::with_capacity(direct_edits.len() + 2);
+            edits.extend(direct_edits);
             edits.push(Edit::PutNode { node });
             edits.push(Edit::PutModulation { modulation });
             Ok((node_id, step, edits))

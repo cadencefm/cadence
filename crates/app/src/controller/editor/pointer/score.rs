@@ -289,6 +289,7 @@ impl ScoreOp {
                 new_start_step,
             } => ScoreOutcome::Select(SelectionEdit::DuplicatePlacement {
                 placement: placement_id,
+                source: None,
                 lane: Some(lane_id),
                 step: Some(new_start_step),
             }),

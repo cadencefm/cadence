@@ -250,27 +250,42 @@ impl Parameters<'_> {
         })
     }
 
-    /// Explicitly moving a companion overrides inferred edits such as the
-    /// default end of a newly enabled sample loop.
+    /// Explicitly moving a written companion overrides inferred edits such as the
+    /// default end of a newly enabled sample loop. A live ride on the companion
+    /// does not replace the authored base value, so inferred companion edits stay.
     fn pair(
         &self,
         a: (ParamRef, f32),
         b: (ParamRef, f32),
         drag: PointerDragSession,
     ) -> Result<Change> {
+        if self.param_is_disabled_in_ui(a.0) || self.param_is_disabled_in_ui(b.0) {
+            return Ok(Change::Notice(
+                "No sample loaded · assign a WAV first".into(),
+            ));
+        }
         let key = drag.pair_key(a.0, b.0);
         let a = self.hand_edit(a.0, Entry::Position(a.1))?;
         let b = self.hand_edit(b.0, Entry::Position(b.1))?;
         let mut rides = Vec::new();
         let mut edits = Vec::new();
-        for (edit, companion) in [(&a, b.address), (&b, a.address)] {
+        for (edit, other) in [(&a, &b), (&b, &a)] {
             let address = edit.address;
+            let suppress_companion = matches!(other.value, HandValue::Written(_));
             match edit.value {
                 HandValue::Ride(value) => rides.push(Ride::set(
-                    address, value, self.ride_label(address, &edit.name, value),
+                    address,
+                    value,
+                    self.ride_label(address, &edit.name, value),
                 )?),
-                HandValue::Written(native) => edits.extend(self.param_edits(address, native)?
-                    .into_iter().filter(|change| !matches!(change, Edit::SetParam { address, .. } if *address == companion))),
+                HandValue::Written(native) => {
+                    edits.extend(self.param_edits(address, native)?.into_iter().filter(
+                        |change| {
+                            !(suppress_companion
+                                && matches!(change, Edit::SetParam { address, .. } if *address == other.address))
+                        },
+                    ))
+                }
             }
         }
         let short_b = match (a.name.rsplit_once(" · "), b.name.rsplit_once(" · ")) {
@@ -281,10 +296,13 @@ impl Parameters<'_> {
         if edits.is_empty() {
             return Ok(Change::Live { rides, label });
         }
-        let edit = SongEdit::new(edits, label)
-            .material()
+        let mut edit = SongEdit::new(edits, label)
             .gesture(key, drag.is_active())
             .with_rides(rides);
+        if matches!(a.address, ParamRef::Node { .. }) || matches!(b.address, ParamRef::Node { .. })
+        {
+            edit = edit.material();
+        }
         let addresses = [a, b]
             .map(|change| matches!(change.value, HandValue::Written(_)).then_some(change.address));
         Ok(Change::Manual { edit, addresses })

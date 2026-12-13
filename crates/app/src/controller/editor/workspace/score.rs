@@ -216,6 +216,16 @@ impl ArrangeUiState {
         block_at(project, self.lane, self.step, id)
     }
 
+    pub fn block_at(
+        &self,
+        project: &Project,
+        id: Id,
+        lane: Option<Id>,
+        step: u32,
+    ) -> Option<Block> {
+        block_at(project, lane.or(self.lane), step, id)
+    }
+
     fn set_event(&mut self, key: Option<EventKey>) {
         if self.event != key {
             self.event = key;

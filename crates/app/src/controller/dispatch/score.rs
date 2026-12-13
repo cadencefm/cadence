@@ -510,10 +510,24 @@ impl ScorePlanner<'_> {
     /// of it as an override (preserving full relative start including negative pickups, phase,
     /// offset, and exceptions), so that edits change this instance and no other.
     pub(super) fn own_section_block(&self, placement: Option<Id>) -> Result<SongEdit> {
+        self.own_section_block_at(placement, None)
+    }
+
+    pub(super) fn own_section_block_at(
+        &self,
+        placement: Option<Id>,
+        start_step: Option<u32>,
+    ) -> Result<SongEdit> {
         let target_id = placement
             .or(self.score.placement())
             .context("No section block selected")?;
-        let block = self.block(target_id)?;
+        let block = match start_step {
+            Some(step) => self
+                .score
+                .block_at(self.document.authored_project(), target_id, None, step)
+                .context("Placement missing")?,
+            None => self.block(target_id)?,
+        };
         let placed = block
             .home
             .instance()

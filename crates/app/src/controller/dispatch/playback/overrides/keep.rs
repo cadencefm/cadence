@@ -284,7 +284,7 @@ pub(super) fn plan(
     review: &TakeReview,
     range: Range<u64>,
 ) -> Result<Vec<Edit>> {
-    let project = doc.project();
+    let project = doc.authored_project();
     let meter = project.bar_map();
     let mut destination = Destination {
         loop_cursor: meter.snap_bar_down(u64::from(cursor)),
