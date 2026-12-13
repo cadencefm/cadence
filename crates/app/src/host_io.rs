@@ -921,7 +921,7 @@ impl FileLookup for MemoryHostIo {
             return Some(FileMetadataSummary::RackPreset {
                 name: preset.name.clone(),
                 category: preset.category.clone(),
-                zones: preset.patch.zones.len(),
+                zones: preset.patch.zones().len(),
             });
         }
         None

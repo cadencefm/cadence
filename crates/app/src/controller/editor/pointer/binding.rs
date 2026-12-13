@@ -164,7 +164,7 @@ impl Parameters<'_> {
                 let to = patch.module(dest).context("Destination module missing")?;
                 let port = target.port.context("This parameter has no CV input")?;
                 ensure!(
-                    !patch.cables.iter().any(|c| c.from_module == module
+                    !patch.cables().iter().any(|c| c.from_module == module
                         && c.to_module == dest
                         && c.to_port == port),
                     "These ports are already connected"

@@ -246,9 +246,10 @@ mod tests {
             .expect("demo Saw rack");
         let saw_id = saw.id;
         let saw_voice = saw.voice_patch().expect("Saw voice patch");
-        let zone_id = saw_voice.zones[0].id;
-        let filter_mod_id = saw_voice.zones[0]
-            .modules
+        let zone_id = saw_voice.first_zone().id();
+        let filter_mod_id = saw_voice
+            .first_zone()
+            .modules()
             .iter()
             .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
             .expect("Saw filter module")

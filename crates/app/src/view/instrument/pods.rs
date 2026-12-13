@@ -116,8 +116,8 @@ pub(crate) fn pin_owner_module_id(zone: &RackZone, target: InstrumentParam) -> O
     match target {
         InstrumentParam::Module {
             zone: z_id, module, ..
-        } if z_id == zone.id && zone.module(module).is_some() => Some(module),
-        InstrumentParam::Cable { zone: z_id, cable } if z_id == zone.id => {
+        } if z_id == zone.id() && zone.module(module).is_some() => Some(module),
+        InstrumentParam::Cable { zone: z_id, cable } if z_id == zone.id() => {
             let c = zone.cable(cable)?;
             if zone
                 .module(c.to_module)
@@ -182,12 +182,12 @@ pub(crate) fn curated_hero_params(kind: ModuleKindTag) -> &'static [ModuleParam]
 /// Rack `Quick` (`Rack Strip`) overview, sorted left-to-right in signal-flow column order.
 pub(crate) fn quick_strip_module_ids(rack: &RackPatch, zone: &RackZone) -> Vec<u16> {
     let mut selected: Vec<(usize, &RackModule)> = Vec::new();
-    for (idx, m) in zone.modules.iter().enumerate() {
+    for (idx, m) in zone.modules().iter().enumerate() {
         if m.kind.tag() == ModuleKindTag::Out {
             continue;
         }
         let has_pin = rack
-            .panel_pins
+            .panel_pins()
             .iter()
             .any(|p| pin_owner_module_id(zone, p.target) == Some(m.id));
         if has_pin {
@@ -196,7 +196,7 @@ pub(crate) fn quick_strip_module_ids(rack: &RackPatch, zone: &RackZone) -> Vec<u
     }
 
     if selected.is_empty() {
-        for (idx, m) in zone.modules.iter().enumerate() {
+        for (idx, m) in zone.modules().iter().enumerate() {
             if m.kind.tag() != ModuleKindTag::Out {
                 selected.push((idx, m));
             }
@@ -222,7 +222,7 @@ pub(crate) fn quick_strip_module_ids(rack: &RackPatch, zone: &RackZone) -> Vec<u
             }
             if !selected.iter().any(|(_, m)| pred(m.kind.tag())) {
                 if let Some((idx, m)) = zone
-                    .modules
+                    .modules()
                     .iter()
                     .enumerate()
                     .find(|(_, m)| pred(m.kind.tag()))
@@ -246,7 +246,7 @@ pub(crate) fn rack_quick_fallback_params(
 ) -> Vec<InstrumentParam> {
     let mut extra = Vec::new();
     let already_has = |target: InstrumentParam, extra: &[InstrumentParam]| -> bool {
-        rack.panel_pins.iter().any(|p| p.target == target) || extra.contains(&target)
+        rack.panel_pins().iter().any(|p| p.target == target) || extra.contains(&target)
     };
 
     for mid in quick_strip_module_ids(rack, zone) {
@@ -254,7 +254,7 @@ pub(crate) fn rack_quick_fallback_params(
             continue;
         };
         let pinned_count = rack
-            .panel_pins
+            .panel_pins()
             .iter()
             .filter(|p| pin_owner_module_id(zone, p.target) == Some(mid))
             .count();
@@ -265,7 +265,7 @@ pub(crate) fn rack_quick_fallback_params(
                     break;
                 }
                 let target = InstrumentParam::Module {
-                    zone: zone.id,
+                    zone: zone.id(),
                     module: mid,
                     param,
                 };
@@ -277,14 +277,10 @@ pub(crate) fn rack_quick_fallback_params(
         }
     }
 
-    if let Some(out_mod) = zone
-        .modules
-        .iter()
-        .find(|m| m.kind.tag() == ModuleKindTag::Out)
-    {
+    if let Some(out_mod) = zone.out_module() {
         for &param in curated_hero_params(ModuleKindTag::Out) {
             let target = InstrumentParam::Module {
-                zone: zone.id,
+                zone: zone.id(),
                 module: out_mod.id,
                 param,
             };
@@ -432,10 +428,10 @@ pub(super) fn build_quick_cards_and_out(
             .unwrap_or(0);
 
         let mut card_controls: Vec<ControlView> = Vec::new();
-        for pin in &rack.panel_pins {
+        for pin in rack.panel_pins() {
             if pin_owner_module_id(zone, pin.target) == Some(mid) {
                 if let Some(mut cv) = find_ctrl(pin.target) {
-                    cv.label = strip_redundant_module_prefix(&cv.label, &zone.name, &m.name, tag);
+                    cv.label = strip_redundant_module_prefix(&cv.label, zone.name(), &m.name, tag);
                     if !card_controls
                         .iter()
                         .any(|x| x.control_index == cv.control_index)
@@ -451,7 +447,7 @@ pub(super) fn build_quick_cards_and_out(
                     break;
                 }
                 let target = InstrumentParam::Module {
-                    zone: zone.id,
+                    zone: zone.id(),
                     module: mid,
                     param,
                 };
@@ -472,7 +468,7 @@ pub(super) fn build_quick_cards_and_out(
         } else {
             Vec::new()
         };
-        let (eff_mod, _) = projection.live_effective_module(rack_id, zone.id, m, live_cache);
+        let (eff_mod, _) = projection.live_effective_module(rack_id, zone.id(), m, live_cache);
         let visual =
             projection.build_module_visual(rack_id, rack, zone, Some(mid), scope_wave, live_cache);
         cards.push(RackQuickCardView {
@@ -496,14 +492,14 @@ pub(super) fn build_quick_cards_and_out(
     };
 
     // 1. Pinned Out module, Zone-level (e.g. Glide), or Rack-level pins.
-    for pin in &rack.panel_pins {
+    for pin in rack.panel_pins() {
         let is_out_pin = match pin.target {
             InstrumentParam::Module {
                 zone: z_id, module, ..
-            } if z_id == zone.id => zone
+            } if z_id == zone.id() => zone
                 .module(module)
                 .is_some_and(|m| m.kind.tag() == ModuleKindTag::Out),
-            InstrumentParam::Zone { zone: z_id, .. } => z_id == zone.id,
+            InstrumentParam::Zone { zone: z_id, .. } => z_id == zone.id(),
             InstrumentParam::Rack { .. } => true,
             _ => false,
         };
@@ -515,14 +511,10 @@ pub(super) fn build_quick_cards_and_out(
     }
 
     // 2. Ensure Gain & Pan from the zone's Out module are present in the right-end OUT strip.
-    if let Some(out_mod) = zone
-        .modules
-        .iter()
-        .find(|m| m.kind.tag() == ModuleKindTag::Out)
-    {
+    if let Some(out_mod) = zone.out_module() {
         for &param in curated_hero_params(ModuleKindTag::Out) {
             if let Some(mut cv) = find_ctrl(InstrumentParam::Module {
-                zone: zone.id,
+                zone: zone.id(),
                 module: out_mod.id,
                 param,
             }) {
@@ -559,7 +551,7 @@ pub(super) fn build_quick_cables(
     }
     let card_ids: HashSet<u16> = cards.iter().map(|c| c.module_id).collect();
     let out_ids: HashSet<u16> = zone
-        .modules
+        .modules()
         .iter()
         .filter(|m| m.kind.tag() == ModuleKindTag::Out)
         .map(|m| m.id)
@@ -573,7 +565,7 @@ pub(super) fn build_quick_cables(
     let mut seen_edges: HashSet<(u16, Option<u16>, bool)> = HashSet::new();
 
     // 1. Direct cables between visible cards or from a visible card to Out.
-    for c in &zone.cables {
+    for c in zone.cables() {
         if !card_ids.contains(&c.from_module) {
             continue;
         }
@@ -603,7 +595,7 @@ pub(super) fn build_quick_cables(
         let mut queue: VecDeque<(u16, bool, u16, f32, u8)> = VecDeque::new();
         let mut visited: HashSet<u16> = HashSet::new();
         visited.insert(src);
-        for c in &zone.cables {
+        for c in zone.cables() {
             if c.from_module == src
                 && !card_ids.contains(&c.to_module)
                 && !out_ids.contains(&c.to_module)
@@ -618,7 +610,7 @@ pub(super) fn build_quick_cables(
             if depth > 4 {
                 continue;
             }
-            for c in &zone.cables {
+            for c in zone.cables() {
                 if c.from_module != mid {
                     continue;
                 }
@@ -715,7 +707,7 @@ fn module_param_pod_slot(kind: ModuleKindTag, param: ModuleParam) -> (&'static s
 fn compact_cable_pod_label(zone: &RackZone, active_mod_id: u16, cable_id: u16) -> Option<String> {
     let c = zone.cable(cable_id)?;
     let pair_count = zone
-        .cables
+        .cables()
         .iter()
         .filter(|x| x.from_module == c.from_module && x.to_module == c.to_module)
         .count();

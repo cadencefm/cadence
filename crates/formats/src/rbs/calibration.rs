@@ -287,21 +287,21 @@ pub(super) struct Tb303Targets {
 }
 
 pub(super) fn resolve_tb303_targets(rack: &RackPatch) -> Option<Tb303Targets> {
-    let zone = rack.zones.first()?;
+    let zone = rack.zones().first()?;
     let vco_id = zone
-        .modules
+        .modules()
         .iter()
         .find(|m| matches!(m.kind, ModuleKind::Vco(_)))?
         .id;
     let filter_id = zone
-        .modules
+        .modules()
         .iter()
         .find(|m| matches!(m.kind, ModuleKind::Filter(_)))?
         .id;
-    let (filter_env_id, env_to_filter_cable_id) = zone.cables.iter().find_map(|c| {
+    let (filter_env_id, env_to_filter_cable_id) = zone.cables().iter().find_map(|c| {
         if c.to_module == filter_id && c.to_port == InPort::Cv {
             let is_env = zone
-                .modules
+                .modules()
                 .iter()
                 .any(|m| m.id == c.from_module && matches!(m.kind, ModuleKind::Env(_)));
             if is_env {
@@ -311,7 +311,7 @@ pub(super) fn resolve_tb303_targets(rack: &RackPatch) -> Option<Tb303Targets> {
         None
     })?;
     Some(Tb303Targets {
-        zone_id: zone.id,
+        zone_id: zone.id(),
         vco_id,
         filter_id,
         filter_env_id,
@@ -338,28 +338,27 @@ pub(super) fn rack_patch_for_303(
             RackPatch::acid_303()
         }
     };
-    rack.gain_db = RBS_303_RACK_GAIN_DB;
+    let _ = rack.set_gain_db(RBS_303_RACK_GAIN_DB);
     let Some(targets) = resolve_tb303_targets(&rack) else {
         return rack;
     };
-    if let Some(zone) = rack.zones.first_mut() {
+    rack.edit_zone_at(0, |zone| {
         zone.voice.voice_mode = VoiceMode::Mono;
         zone.voice.legato = true;
-        zone.voice.glide_ms = 60.0;
-        for m in &mut zone.modules {
-            if m.id == targets.vco_id {
-                if let ModuleKind::Vco(vco) = &mut m.kind {
-                    vco.level = 1.0;
-                    vco.pulse_width = 0.50;
-                }
-            } else if m.id == targets.filter_id {
-                if let ModuleKind::Filter(flt) = &mut m.kind {
-                    flt.mode = FilterMode::AcidLowPass;
-                    flt.drive = RBS_303_DRIVE;
-                }
+        let _ = zone.voice.set_glide_ms(60.0);
+        let _ = zone.update_module_kind(targets.vco_id, |kind| {
+            if let ModuleKind::Vco(vco) = kind {
+                vco.level = 1.0;
+                vco.pulse_width = 0.50;
             }
-        }
-    }
+        });
+        let _ = zone.update_module_kind(targets.filter_id, |kind| {
+            if let ModuleKind::Filter(flt) = kind {
+                flt.mode = FilterMode::AcidLowPass;
+                flt.drive = RBS_303_DRIVE;
+            }
+        });
+    });
     // Apply all 7 panel knobs from the authoritative TB-303 declarative control table
     // (including official Vintage shorter filter decay when `vintage == true`).
     for spec in TB303_CONTROLS {
@@ -509,13 +508,13 @@ pub(super) fn rbs_909_oh_decay_ms(v: u8) -> f32 {
 
 /// Returns true when `zone` is backed by a `Sampler` module.
 pub(super) fn zone_is_sample(zone: &RackZone) -> bool {
-    zone.modules
+    zone.modules()
         .iter()
         .any(|m| matches!(m.kind, ModuleKind::Sampler(_)))
 }
 
 pub(super) fn find_zone_sampler(zone: &RackZone) -> Option<u16> {
-    zone.modules
+    zone.modules()
         .iter()
         .find(|m| matches!(m.kind, ModuleKind::Sampler(_)))
         .map(|m| m.id)
@@ -523,7 +522,7 @@ pub(super) fn find_zone_sampler(zone: &RackZone) -> Option<u16> {
 
 /// Collect `(module_id, tune_semitones)` for every `Vco` module in `zone` in module order.
 pub(super) fn zone_vco_tunes(zone: &RackZone) -> Vec<(u16, f32)> {
-    zone.modules
+    zone.modules()
         .iter()
         .filter_map(|m| match &m.kind {
             ModuleKind::Vco(vco) => Some((m.id, vco.tune_semitones)),
@@ -533,14 +532,14 @@ pub(super) fn zone_vco_tunes(zone: &RackZone) -> Vec<(u16, f32)> {
 }
 
 pub(super) fn find_zone_filter(zone: &RackZone) -> Option<u16> {
-    zone.modules
+    zone.modules()
         .iter()
         .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
         .map(|m| m.id)
 }
 
 pub(super) fn find_zone_noise(zone: &RackZone) -> Option<u16> {
-    zone.modules
+    zone.modules()
         .iter()
         .find(|m| matches!(m.kind, ModuleKind::Noise(_)))
         .map(|m| m.id)
@@ -554,23 +553,23 @@ pub(super) fn find_zone_primary_env(zone: &RackZone) -> Option<u16> {
             }
         }
     }
-    zone.modules
+    zone.modules()
         .iter()
         .find(|m| matches!(m.kind, ModuleKind::Env(_)))
         .map(|m| m.id)
 }
 
 fn find_zone_vca_env(zone: &RackZone) -> Option<u16> {
-    zone.cables.iter().find_map(|c| {
+    zone.cables().iter().find_map(|c| {
         if c.to_port != InPort::Cv {
             return None;
         }
         let to_vca = zone
-            .modules
+            .modules()
             .iter()
             .any(|m| m.id == c.to_module && matches!(m.kind, ModuleKind::Vca(_)));
         let from_env = zone
-            .modules
+            .modules()
             .iter()
             .any(|m| m.id == c.from_module && matches!(m.kind, ModuleKind::Env(_)));
         (to_vca && from_env).then_some(c.from_module)
@@ -579,10 +578,10 @@ fn find_zone_vca_env(zone: &RackZone) -> Option<u16> {
 
 fn find_zone_noise_env(zone: &RackZone) -> Option<u16> {
     let noise_id = find_zone_noise(zone)?;
-    let noise_vca_id = zone.cables.iter().find_map(|c| {
+    let noise_vca_id = zone.cables().iter().find_map(|c| {
         if c.from_module == noise_id && c.to_port == InPort::In {
             let is_vca = zone
-                .modules
+                .modules()
                 .iter()
                 .any(|m| m.id == c.to_module && matches!(m.kind, ModuleKind::Vca(_)));
             if is_vca {
@@ -591,10 +590,10 @@ fn find_zone_noise_env(zone: &RackZone) -> Option<u16> {
         }
         None
     })?;
-    zone.cables.iter().find_map(|c| {
+    zone.cables().iter().find_map(|c| {
         if c.to_module == noise_vca_id && c.to_port == InPort::Cv {
             let is_env = zone
-                .modules
+                .modules()
                 .iter()
                 .any(|m| m.id == c.from_module && matches!(m.kind, ModuleKind::Env(_)));
             if is_env {
@@ -608,25 +607,27 @@ fn find_zone_noise_env(zone: &RackZone) -> Option<u16> {
 /// Splice `new_mod` inline immediately before `zone`'s `Out` module, rerouting all audio
 /// cables entering `Out.In` into `new_mod.In` and patching `new_mod.Out -> Out.In`.
 fn splice_before_out(zone: &mut RackZone, mut new_mod: RackModule) -> Option<u16> {
-    if zone.modules.len() >= MAX_MODULES_PER_ZONE || zone.cables.len() >= MAX_CABLES_PER_ZONE {
+    if zone.modules().len() >= MAX_MODULES_PER_ZONE || zone.cables().len() >= MAX_CABLES_PER_ZONE {
         return None;
     }
     let out_pos = zone
-        .modules
+        .modules()
         .iter()
         .position(|m| matches!(m.kind, ModuleKind::Out(_)))?;
-    let out_id = zone.modules[out_pos].id;
+    let out_id = zone.modules()[out_pos].id;
     let new_id = zone.next_module_id();
     new_mod.id = new_id;
-    for cable in &mut zone.cables {
+    let mut modules = zone.modules().to_vec();
+    let mut cables = zone.cables().to_vec();
+    for cable in &mut cables {
         if cable.to_module == out_id && cable.to_port == InPort::In {
             cable.to_module = new_id;
         }
     }
     let cable_id = zone.next_cable_id();
-    zone.cables
-        .push(PatchCable::new(cable_id, new_id, out_id, InPort::In, 1.0));
-    zone.modules.insert(out_pos, new_mod);
+    cables.push(PatchCable::new(cable_id, new_id, out_id, InPort::In, 1.0));
+    modules.insert(out_pos, new_mod);
+    zone.replace_graph(modules, cables).ok()?;
     Some(new_id)
 }
 
@@ -660,7 +661,8 @@ pub(super) fn ensure_zone_decay_env(zone: &mut RackZone) -> Option<u16> {
     if let Some(id) = find_zone_vca_env(zone) {
         return Some(id);
     }
-    if zone.modules.len() + 2 > MAX_MODULES_PER_ZONE || zone.cables.len() + 2 > MAX_CABLES_PER_ZONE
+    if zone.modules().len() + 2 > MAX_MODULES_PER_ZONE
+        || zone.cables().len() + 2 > MAX_CABLES_PER_ZONE
     {
         return None;
     }
@@ -685,39 +687,39 @@ pub(super) fn ensure_zone_decay_env(zone: &mut RackZone) -> Option<u16> {
             burst_spacing_ms: 10.0,
         }),
     );
-    let out_pos = zone
-        .modules
-        .iter()
-        .position(|m| matches!(m.kind, ModuleKind::Out(_)))
-        .unwrap_or(zone.modules.len());
-    zone.modules.insert(out_pos, env_mod);
+    zone.insert_module_before_out(env_mod).ok()?;
     let cv_cable_id = zone.next_cable_id();
-    zone.cables.push(PatchCable::new(
+    zone.add_cable(PatchCable::new(
         cv_cable_id,
         env_id,
         vca_id,
         InPort::Cv,
         1.0,
-    ));
+    ))
+    .ok()?;
     Some(env_id)
 }
 
 /// Resolve the zone index matching `midi`, preferring an exact single-note drum pad over a
 /// wider fallback range.
 pub(super) fn find_drum_zone_index(kit: &RackPatch, midi: u8) -> Option<usize> {
-    kit.zones
+    kit.zones()
         .iter()
-        .position(|z| z.low_midi == midi && z.high_midi == midi)
+        .position(|z| z.low_midi() == midi && z.high_midi() == midi)
         .or_else(|| {
-            kit.zones
+            kit.zones()
                 .iter()
-                .position(|z| z.low_midi <= midi && midi <= z.high_midi)
+                .position(|z| z.low_midi() <= midi && midi <= z.high_midi())
         })
 }
 
-fn zone_by_midi_mut(kit: &mut RackPatch, midi: u8) -> Option<&mut RackZone> {
+fn edit_zone_by_midi<R>(
+    kit: &mut RackPatch,
+    midi: u8,
+    f: impl FnOnce(&mut RackZone) -> R,
+) -> Option<R> {
     let idx = find_drum_zone_index(kit, midi)?;
-    kit.zones.get_mut(idx)
+    kit.edit_zone_at(idx, f)
 }
 
 /// Apply pitch tuning cleanly to both sampled (`Sampler`) and synth (`Vco`) drum zones.
@@ -730,18 +732,30 @@ fn apply_zone_tune(zone: &mut RackZone, semitones: f32) {
     if zone_is_sample(zone) {
         let coarse = st.round();
         let fine = ((st - coarse) * 100.0).clamp(-100.0, 100.0);
-        for m in &mut zone.modules {
-            if let ModuleKind::Sampler(smp) = &mut m.kind {
+        let sampler_ids: Vec<u16> = zone
+            .modules()
+            .iter()
+            .filter_map(|m| matches!(m.kind, ModuleKind::Sampler(_)).then_some(m.id))
+            .collect();
+        for id in sampler_ids {
+            let _ = zone.update_sampler(id, |smp| {
                 smp.coarse_semitones = (coarse as i16).clamp(-48, 48);
                 smp.fine_cents = fine;
-            }
+            });
         }
     } else {
         let (min_tune, max_tune) = ModuleParam::Tune.range();
-        for m in &mut zone.modules {
-            if let ModuleKind::Vco(vco) = &mut m.kind {
-                vco.tune_semitones = (vco.tune_semitones + st).clamp(min_tune, max_tune);
-            }
+        let vco_ids: Vec<u16> = zone
+            .modules()
+            .iter()
+            .filter_map(|m| matches!(m.kind, ModuleKind::Vco(_)).then_some(m.id))
+            .collect();
+        for id in vco_ids {
+            let _ = zone.update_module_kind(id, |kind| {
+                if let ModuleKind::Vco(vco) = kind {
+                    vco.tune_semitones = (vco.tune_semitones + st).clamp(min_tune, max_tune);
+                }
+            });
         }
     }
 }
@@ -763,14 +777,11 @@ fn apply_zone_cutoff(zone: &mut RackZone, cutoff_hz: f32) {
         find_zone_filter(zone)
     };
     if let Some(id) = flt_id {
-        if let Some(ModuleKind::Filter(flt)) = zone
-            .modules
-            .iter_mut()
-            .find(|m| m.id == id)
-            .map(|m| &mut m.kind)
-        {
-            flt.cutoff_hz = hz;
-        }
+        let _ = zone.update_module_kind(id, |kind| {
+            if let ModuleKind::Filter(flt) = kind {
+                flt.cutoff_hz = hz;
+            }
+        });
     }
 }
 
@@ -790,33 +801,37 @@ fn apply_zone_decay(
     if zone_is_sample(zone) {
         if decay_norm < RBS_SAMPLE_DECAY_SUSTAIN_THRESHOLD {
             if let Some(env_id) = ensure_zone_decay_env(zone) {
-                if let Some(ModuleKind::Env(env)) = zone
-                    .modules
-                    .iter_mut()
-                    .find(|m| m.id == env_id)
-                    .map(|m| &mut m.kind)
-                {
-                    env.decay_ms = rbs_sample_decay_ms(ms);
-                    env.sustain = 0.0;
-                    env.trigger_mode = TriggerMode::OneShot;
-                }
+                let _ = zone.update_module_kind(env_id, |kind| {
+                    if let ModuleKind::Env(env) = kind {
+                        env.decay_ms = rbs_sample_decay_ms(ms);
+                        env.sustain = 0.0;
+                        env.trigger_mode = TriggerMode::OneShot;
+                    }
+                });
             }
         }
     } else {
         let primary_id = find_zone_primary_env(zone);
         let noise_env_id = synth_noise_scale.and_then(|_| find_zone_noise_env(zone));
-        for m in &mut zone.modules {
-            let ModuleKind::Env(env) = &mut m.kind else {
-                continue;
-            };
-            if Some(m.id) == noise_env_id && Some(m.id) != primary_id {
-                env.decay_ms = ms;
-            } else if Some(m.id) == primary_id {
-                env.decay_ms = match synth_noise_scale {
-                    Some(scale) => (ms * scale).clamp(10.0, 10_000.0),
-                    None => ms,
+        let env_ids: Vec<u16> = zone
+            .modules()
+            .iter()
+            .filter_map(|m| matches!(m.kind, ModuleKind::Env(_)).then_some(m.id))
+            .collect();
+        for id in env_ids {
+            let _ = zone.update_module_kind(id, |kind| {
+                let ModuleKind::Env(env) = kind else {
+                    return;
                 };
-            }
+                if Some(id) == noise_env_id && Some(id) != primary_id {
+                    env.decay_ms = ms;
+                } else if Some(id) == primary_id {
+                    env.decay_ms = match synth_noise_scale {
+                        Some(scale) => (ms * scale).clamp(10.0, 10_000.0),
+                        None => ms,
+                    };
+                }
+            });
         }
     }
 }
@@ -829,59 +844,49 @@ fn apply_zone_noise_or_presence(zone: &mut RackZone, synth_noise_level: f32, raw
             return;
         }
         if let Some(id) = ensure_zone_filter(zone) {
-            if let Some(ModuleKind::Filter(flt)) = zone
-                .modules
-                .iter_mut()
-                .find(|m| m.id == id)
-                .map(|m| &mut m.kind)
-            {
-                flt.cutoff_hz = flt.cutoff_hz.min(cap_hz);
-            }
+            let _ = zone.update_module_kind(id, |kind| {
+                if let ModuleKind::Filter(flt) = kind {
+                    flt.cutoff_hz = flt.cutoff_hz.min(cap_hz);
+                }
+            });
         }
     } else if let Some(noise_id) = find_zone_noise(zone) {
-        if let Some(ModuleKind::Noise(noise)) = zone
-            .modules
-            .iter_mut()
-            .find(|m| m.id == noise_id)
-            .map(|m| &mut m.kind)
-        {
-            noise.level = synth_noise_level.clamp(0.0, 1.0);
-        }
+        let _ = zone.update_module_kind(noise_id, |kind| {
+            if let ModuleKind::Noise(noise) = kind {
+                noise.level = synth_noise_level.clamp(0.0, 1.0);
+            }
+        });
     }
 }
 
 /// Apply a single declarative drum zone control spec statically onto a kit zone.
 fn apply_drum_control_static(kit: &mut RackPatch, params: &[u8], spec: DrumZoneControlSpec) {
-    let Some(zone) = zone_by_midi_mut(kit, spec.midi) else {
-        return;
-    };
     let raw = params.get(usize::from(spec.ctrl)).copied().unwrap_or(64);
-    let is_sample = zone_is_sample(zone);
-    match spec.kind {
-        DrumZoneParamKind::Gain { trim_db } => {
-            zone.gain_db = rbs_zone_level_db(raw, trim_db);
+    edit_zone_by_midi(kit, spec.midi, |zone| {
+        let is_sample = zone_is_sample(zone);
+        match spec.kind {
+            DrumZoneParamKind::Gain { trim_db } => {
+                let _ = zone.set_gain_db(rbs_zone_level_db(raw, trim_db));
+            }
+            DrumZoneParamKind::Cutoff { curve } => {
+                apply_zone_cutoff(zone, curve(raw, is_sample));
+            }
+            DrumZoneParamKind::Decay { curve, synth_scale } => {
+                let norm = f32::from(raw.min(127)) / 127.0;
+                apply_zone_decay(zone, curve(raw), norm, synth_scale);
+            }
+            DrumZoneParamKind::Tune { curve } => {
+                apply_zone_tune(zone, curve(raw));
+            }
+            DrumZoneParamKind::NoiseOrPresence { synth_noise } => {
+                apply_zone_noise_or_presence(zone, synth_noise(raw), raw);
+            }
         }
-        DrumZoneParamKind::Cutoff { curve } => {
-            apply_zone_cutoff(zone, curve(raw, is_sample));
-        }
-        DrumZoneParamKind::Decay { curve, synth_scale } => {
-            let norm = f32::from(raw.min(127)) / 127.0;
-            apply_zone_decay(zone, curve(raw), norm, synth_scale);
-        }
-        DrumZoneParamKind::Tune { curve } => {
-            apply_zone_tune(zone, curve(raw));
-        }
-        DrumZoneParamKind::NoiseOrPresence { synth_noise } => {
-            apply_zone_noise_or_presence(zone, synth_noise(raw), raw);
-        }
-    }
+    });
 }
 
 /// Apply coupled Snare Tone + Snappy knobs statically onto `drum_midi::SD`.
 fn apply_drum_sd_pair_static(kit: &mut RackPatch, params: &[u8], sd_pair: DrumSdPairSpec) {
-    let Some(sd) = zone_by_midi_mut(kit, drum_midi::SD) else {
-        return;
-    };
     let tone_raw = params
         .get(usize::from(sd_pair.tone_ctrl))
         .copied()
@@ -891,18 +896,20 @@ fn apply_drum_sd_pair_static(kit: &mut RackPatch, params: &[u8], sd_pair: DrumSd
         .copied()
         .unwrap_or(64);
     let tone_t = f32::from(tone_raw.min(127)) / 127.0;
-    let is_sample = zone_is_sample(sd);
+    edit_zone_by_midi(kit, drum_midi::SD, |sd| {
+        let is_sample = zone_is_sample(sd);
 
-    if let Some(range) = sd_pair.static_tone_tune_range {
-        apply_zone_tune(sd, (tone_t - 0.5) * range);
-    }
-    apply_zone_cutoff(sd, (sd_pair.cutoff_fn)(tone_raw, is_sample));
-    if !is_sample {
-        if let Some((base_ms, span_ms)) = sd_pair.static_synth_tone_decay {
-            apply_zone_decay(sd, base_ms + tone_t * span_ms, tone_t, None);
+        if let Some(range) = sd_pair.static_tone_tune_range {
+            apply_zone_tune(sd, (tone_t - 0.5) * range);
         }
-    }
-    apply_zone_noise_or_presence(sd, (sd_pair.snappy_noise_fn)(snap_raw), snap_raw);
+        apply_zone_cutoff(sd, (sd_pair.cutoff_fn)(tone_raw, is_sample));
+        if !is_sample {
+            if let Some((base_ms, span_ms)) = sd_pair.static_synth_tone_decay {
+                apply_zone_decay(sd, base_ms + tone_t * span_ms, tone_t, None);
+            }
+        }
+        apply_zone_noise_or_presence(sd, (sd_pair.snappy_noise_fn)(snap_raw), snap_raw);
+    });
 }
 
 fn load_kit_preset_or_blank(
@@ -922,7 +929,7 @@ fn load_kit_preset_or_blank(
                 format!("Preset '{preset_id}' missing; using default Kit Rack"),
             );
             let mut blank = RackPatch::default_kit();
-            blank.kit_name = fallback_name.into();
+            let _ = blank.set_kit_name(fallback_name);
             blank
         }
     }
@@ -936,32 +943,19 @@ fn resolve_alt_zone(
     target_midi: u8,
     notices: &mut Vec<String>,
 ) -> RackZone {
-    if let Some(mut z) = builtin_alt {
-        z.name = label.into();
-        z.low_midi = target_midi;
-        z.high_midi = target_midi;
-        z.set_root_midi(target_midi);
-        return z;
-    }
-    if let Some(entry) = catalog.find(preset_id) {
-        if let Some(first) = entry.patch.zones.first() {
-            let mut z = first.clone();
-            z.name = label.into();
-            z.low_midi = target_midi;
-            z.high_midi = target_midi;
-            z.set_root_midi(target_midi);
-            return z;
-        }
-    }
-    push_notice_once(
-        notices,
-        format!("Preset '{preset_id}' missing; using default Synth zone"),
-    );
-    let mut z = RackPatch::default_synth().zones.remove(0);
-    z.name = label.into();
-    z.low_midi = target_midi;
-    z.high_midi = target_midi;
-    z.set_root_midi(target_midi);
+    let mut z = if let Some(z) = builtin_alt {
+        z
+    } else if let Some(entry) = catalog.find(preset_id) {
+        entry.patch.first_zone().clone()
+    } else {
+        push_notice_once(
+            notices,
+            format!("Preset '{preset_id}' missing; using default Synth zone"),
+        );
+        RackPatch::default_synth().into_first_zone()
+    };
+    let _ = z.set_name(label);
+    z.set_midi_bounds(target_midi, target_midi, Some(target_midi));
     z
 }
 
@@ -977,17 +971,17 @@ pub(super) enum Tr808SelectorMode {
 
 fn ensure_hat_choke_group(kit: &mut RackPatch) {
     for midi in [drum_midi::CH, drum_midi::OH] {
-        if let Some(z) = zone_by_midi_mut(kit, midi) {
-            if z.choke_group.is_none() {
-                z.choke_group = Some(1);
+        edit_zone_by_midi(kit, midi, |z| {
+            if z.choke_group().is_none() {
+                let _ = z.set_choke_group(Some(1));
             }
-        }
+        });
     }
 }
 
 fn calibrate_drum_kit_headroom(kit: &mut RackPatch) {
     let (lo, hi) = RackParam::Gain.range();
-    kit.gain_db = (kit.gain_db + RBS_DRUM_MIX_TRIM_DB).clamp(lo, hi);
+    let _ = kit.set_gain_db((kit.gain_db() + RBS_DRUM_MIX_TRIM_DB).clamp(lo, hi));
 }
 
 pub(super) fn tr808_kit_from_params(
@@ -1001,12 +995,15 @@ pub(super) fn tr808_kit_from_params(
     // unused alt zones so static PrimaryOnly / AltOnly songs stay a clean 11-zone ReBirth layout.
     let mut builtin_alts: [Option<RackZone>; 5] = [None, None, None, None, None];
     for (sel_idx, sel) in TR808_SELECTOR_SPECS.into_iter().enumerate() {
-        if let Some(pos) = kit
-            .zones
+        if let Some(zone_id) = kit
+            .zones()
             .iter()
-            .position(|z| z.low_midi == sel.alt_midi && z.high_midi == sel.alt_midi)
+            .find(|z| z.low_midi() == sel.alt_midi && z.high_midi() == sel.alt_midi)
+            .map(RackZone::id)
         {
-            builtin_alts[sel_idx] = Some(kit.zones.remove(pos));
+            if let Ok(removed) = kit.remove_zone(zone_id) {
+                builtin_alts[sel_idx] = Some(removed);
+            }
         }
     }
     ensure_hat_choke_group(&mut kit);
@@ -1035,20 +1032,22 @@ pub(super) fn tr808_kit_from_params(
                     sel.primary_midi,
                     notices,
                 );
-                if let Some(z) = zone_by_midi_mut(&mut kit, sel.primary_midi) {
-                    let preserved_id = z.id;
-                    let preserved_gain = z.gain_db;
-                    *z = alt;
-                    z.id = preserved_id;
-                    z.gain_db = preserved_gain;
+                if let Some(idx) = find_drum_zone_index(&kit, sel.primary_midi) {
+                    let preserved_id = kit.zones()[idx].id();
+                    let preserved_gain = kit.zones()[idx].gain_db();
+                    let mut replacement = alt.with_id(preserved_id)?;
+                    let _ = replacement.set_gain_db(preserved_gain);
                     if let Some(tune) = maybe_tune {
-                        apply_zone_tune(z, tune);
+                        apply_zone_tune(&mut replacement, tune);
                     }
+                    let mut zones = kit.zones().to_vec();
+                    zones[idx] = replacement;
+                    kit.replace_zones(zones)?;
                 }
             }
             Tr808SelectorMode::Dynamic => {
-                let gain_db =
-                    zone_by_midi_mut(&mut kit, sel.primary_midi).map_or(0.0, |z| z.gain_db);
+                let gain_db = find_drum_zone_index(&kit, sel.primary_midi)
+                    .map_or(0.0, |idx| kit.zones()[idx].gain_db());
                 let mut alt_zone = resolve_alt_zone(
                     builtin_alts[sel_idx].take(),
                     catalog,
@@ -1056,15 +1055,15 @@ pub(super) fn tr808_kit_from_params(
                     sel.alt_label,
                     sel.alt_midi,
                     notices,
-                );
-                alt_zone.id = ids.allocate()?;
-                alt_zone.gain_db = gain_db;
-                alt_zone.pan = 0.0;
-                alt_zone.choke_group = None;
+                )
+                .with_id(ids.allocate()?)?;
+                let _ = alt_zone.set_gain_db(gain_db);
+                let _ = alt_zone.set_pan(0.0);
+                let _ = alt_zone.set_choke_group(None);
                 if let Some(tune) = maybe_tune {
                     apply_zone_tune(&mut alt_zone, tune);
                 }
-                kit.zones.push(alt_zone);
+                kit.add_zone(alt_zone)?;
             }
         }
     }

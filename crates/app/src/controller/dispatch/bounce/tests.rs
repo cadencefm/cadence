@@ -40,7 +40,7 @@ fn add_pad(app: &mut App, rack: Id) -> Result<u16> {
         .workspace()
         .active_rack_zone(app.document().project(), rack)
         .unwrap()
-        .id)
+        .id())
 }
 
 fn replacement(rack: Id, zone_id: u16) -> BounceTarget {
@@ -345,9 +345,9 @@ fn recording_follows_a_renamed_zone_across_reorder() {
         .unwrap()
         .zone(zone)
         .unwrap();
-    assert_eq!(current.name, "Accent");
+    assert_eq!(current.name(), "Accent");
     assert!(current
-        .modules
+        .modules()
         .iter()
         .any(|m| matches!(m.kind, ModuleKind::Sampler(_))));
     app.author(crate::HistoryStep::Undo).unwrap();
@@ -380,10 +380,18 @@ fn cancelled_recording_cannot_finish_an_identical_new_capture() {
 #[test]
 fn replacing_a_patch_retires_matching_zone_numbers_in_both_directions() {
     let (mut app, io, rack) = session();
-    let zone = app.document().project().voice_patch(rack).unwrap().zones[0].id;
+    let zone = app
+        .document()
+        .project()
+        .voice_patch(rack)
+        .unwrap()
+        .first_zone()
+        .id();
     let old = bounce(&mut app, replacement(rack, zone));
     let mut patch = RackPatch::default_synth();
-    patch.zones[0].set_name("New lead").unwrap();
+    patch
+        .try_edit_zone_at(0, |z| z.set_name("New lead"))
+        .unwrap();
     let path = "/virtual/takes/lead.preset.json";
     io.insert_preset(path, RackPreset::new("Lead", None, patch));
     app.author(crate::RackOp::LoadPreset {
@@ -421,7 +429,7 @@ fn zone_allocation_survives_branching_and_refuses_exhaustion() {
     let fresh = add_pad(&mut app, rack).unwrap();
     assert!(fresh > abandoned);
     let mut patch = app.document().project().voice_patch(rack).unwrap().clone();
-    patch.zone_mut(fresh).unwrap().id = u16::MAX;
+    patch.reid_zone(fresh, u16::MAX).unwrap();
     app.author(crate::RackOp::SetRackPatch { rack, patch })
         .unwrap();
     app.author(crate::HistoryStep::Undo).unwrap();
@@ -450,7 +458,7 @@ fn an_atomic_remove_and_restore_retires_the_old_request_without_an_empty_undo_st
     let revision = app.document().revision();
     let original = app.document().project().voice_patch(rack).unwrap().clone();
     let mut reduced = original.clone();
-    reduced.zones.retain(|z| z.id != zone);
+    reduced.remove_zone(zone).unwrap();
     app.author(crate::MaterialEdit::Transaction {
         edits: vec![
             Edit::UpdateRackVoice {
@@ -484,7 +492,13 @@ fn an_atomic_remove_and_restore_retires_the_old_request_without_an_empty_undo_st
 #[test]
 fn recovery_and_undo_cannot_redirect_any_kind_of_render() {
     let (mut app, _, rack) = session();
-    let zone = app.document().project().voice_patch(rack).unwrap().zones[0].id;
+    let zone = app
+        .document()
+        .project()
+        .voice_patch(rack)
+        .unwrap()
+        .first_zone()
+        .id();
     let requests = [
         bounce(&mut app, BounceTarget::NewSampler),
         bounce(

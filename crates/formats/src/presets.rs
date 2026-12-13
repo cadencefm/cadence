@@ -18,7 +18,7 @@ const MAX_PRESET_SCAN_ITEMS: usize = 16_384;
 pub fn parse_preset_json(bytes: &[u8]) -> Result<RackPreset> {
     let dto: RackPresetDto =
         serde_json::from_slice(bytes).context("Invalid Instrument preset document")?;
-    let preset = RackPreset::from(dto);
+    let preset = RackPreset::try_from(dto)?;
     preset.validate()?;
     Ok(preset)
 }

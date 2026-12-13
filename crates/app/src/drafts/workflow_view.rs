@@ -428,7 +428,7 @@ impl WorkflowDraft {
                 .and_then(|rack| Some((rack, rack.voice_patch()?.zone(capture.zone_id?)?)))
                 .map_or_else(
                     || "Choose a zone".into(),
-                    |(r, z)| format!("Replace {} · z{} {}", r.name, z.id, z.name),
+                    |(r, z)| format!("Replace {} · z{} {}", r.name, z.id(), z.name()),
                 ),
             BounceTargetKind::NewZoneMidi => {
                 let rname = capture
@@ -616,7 +616,7 @@ impl WorkflowDraft {
                         .and_then(|id| project.voice_rack(id))
                         .and_then(|r| r.voice_patch())
                         .and_then(|p| p.zone(c.zone_id?))
-                        .map(|z| format!("z{} · {}", z.id, z.name))
+                        .map(|z| format!("z{} · {}", z.id(), z.name()))
                 })
                 .unwrap_or_else(|| "Choose…".into()),
 

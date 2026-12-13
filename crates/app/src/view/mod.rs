@@ -628,8 +628,8 @@ impl crate::layout::Deck {
                 project.section(section).map(|section| section.name.clone())
             }),
             Target::Sample { rack, zone, .. } => project.rack(rack).map(|rack| {
-                if let Some(patch) = rack.voice_patch().filter(|p| p.zones.len() > 1) {
-                    let zone = patch.zone(zone).map_or("Zone", |z| z.name.as_str());
+                if let Some(patch) = rack.voice_patch().filter(|p| p.zones().len() > 1) {
+                    let zone = patch.zone(zone).map_or("Zone", |z| z.name());
                     format!("{} · {zone}", rack.name)
                 } else {
                     rack.name.clone()

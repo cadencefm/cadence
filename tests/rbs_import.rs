@@ -300,9 +300,10 @@ fn import_uses_the_incoming_kits_samples_and_automated_filter_bank() -> anyhow::
 
     const RATE: u32 = 12_000;
     fn kit(path: &Path, level: f32, voice: &str) -> anyhow::Result<()> {
-        let mut patch = RackPatch::default_kit();
-        patch.gain_db = level;
-        patch.zones[0] = RackZone::sample_pad(1, "Bass drum", drum_midi::BD, voice);
+        let mut zones = RackPatch::default_kit().into_zones();
+        zones[0] = RackZone::sample_pad(1, "Bass drum", drum_midi::BD, voice);
+        let mut patch = RackPatch::from_zones("Kit", zones)?;
+        patch.set_gain_db(level)?;
         cadence_formats::presets::save_preset(
             path,
             &RackPreset::new("Kit", Some("Kit".into()), patch),
@@ -553,7 +554,7 @@ fn tr808_voice_selectors_support_both_static_and_dynamic_congas_claves_maracas()
     ];
     let (proj_static, _) = import_rbs_bytes(&static_rbs.build("808AltStatic"), "808Alt").unwrap();
     let kit = proj_static.racks[2].voice_patch().expect("TR-808 voice");
-    let names: Vec<&str> = kit.zones.iter().map(|z| z.name.as_str()).collect();
+    let names: Vec<&str> = kit.zones().iter().map(|z| z.name()).collect();
     for expected in ["LC", "MC", "HC", "CL", "MA"] {
         assert!(
             names.contains(&expected),
@@ -581,8 +582,14 @@ fn tr808_voice_selectors_support_both_static_and_dynamic_congas_claves_maracas()
     let (proj_dyn, _) = import_rbs_bytes(&dyn_rbs.build("808AltDyn"), "808AltDyn").unwrap();
     let kit_dyn = proj_dyn.racks[2].voice_patch().expect("TR-808 voice");
     assert!(
-        kit_dyn.zones.iter().any(|z| z.low_midi == drum_midi::CL)
-            && kit_dyn.zones.iter().any(|z| z.low_midi == drum_midi::MA),
+        kit_dyn
+            .zones()
+            .iter()
+            .any(|z| z.low_midi() == drum_midi::CL)
+            && kit_dyn
+                .zones()
+                .iter()
+                .any(|z| z.low_midi() == drum_midi::MA),
         "dynamic 808 selectors should add CL/MA alternate zones"
     );
     let score_dyn = proj_dyn.compile().unwrap();
@@ -854,8 +861,11 @@ fn tb303_tune_uses_exact_rebirth_semitone_table_with_center_deadzone() {
         rbs.set_303_step(0, 0, 0, 0x00);
         rbs.tracks[1] = vec![(0, 0, 1), (0, 1, 0), (0, 2, raw_tune)];
         let (proj, _) = import_rbs_bytes(&rbs.build("TuneTest"), "TuneTest").unwrap();
-        let tune_st = proj.racks[0].voice_patch().expect("TB-303 voice").zones[0]
-            .modules
+        let tune_st = proj.racks[0]
+            .voice_patch()
+            .expect("TB-303 voice")
+            .first_zone()
+            .modules()
             .iter()
             .find_map(|m| match &m.kind {
                 ModuleKind::Vco(vco) => Some(vco.tune_semitones),
@@ -916,11 +926,11 @@ fn tr808_and_tr909_tracks_emit_per_zone_drum_automations_without_kit_wide_mismap
         let rack_id = rack.id;
         let kit = rack.voice_patch().expect("drum kit voice");
         let z_for = |midi: u8| -> u16 {
-            kit.zones
+            kit.zones()
                 .iter()
-                .find(|z| z.low_midi <= midi && midi <= z.high_midi)
+                .find(|z| z.low_midi() <= midi && midi <= z.high_midi())
                 .unwrap()
-                .id
+                .id()
         };
         let bd_z = z_for(drum_midi::BD);
         let sd_z = z_for(drum_midi::SD);
@@ -1307,7 +1317,8 @@ fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
     );
     let kit808 = proj.racks[2].voice_patch().expect("TR-808 voice");
     assert!(
-        kit808.zones.iter().any(|z| z.name == "CL") && kit808.zones.iter().any(|z| z.name == "LC"),
+        kit808.zones().iter().any(|z| z.name() == "CL")
+            && kit808.zones().iter().any(|z| z.name() == "LC"),
         "TR-808 default selector=0 should use CL/LC zones"
     );
 
@@ -1866,7 +1877,7 @@ fn mixer_channel_pans_target_channel_pan_with_zero_double_panning() {
         }
     )));
     for rack in proj.voice_racks() {
-        let pan = rack.voice_patch().expect("voice patch").pan;
+        let pan = rack.voice_patch().expect("voice patch").pan();
         assert!(
             pan.abs() < 1e-6,
             "{} Voice Rack pan must be 0.0, got {pan}",
@@ -2063,13 +2074,14 @@ fn rbs_import_leaves_macros_unbound_so_direct_knob_edits_take_effect() {
         .id;
 
     let tb1_voice = pat_proj.racks[0].voice_patch().expect("303A voice");
-    let tb1_filter_id = tb1_voice.zones[0]
-        .modules
+    let tb1_filter_id = tb1_voice
+        .first_zone()
+        .modules()
         .iter()
         .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
         .expect("303A Filter module")
         .id;
-    let tb1_zone_id = tb1_voice.zones[0].id;
+    let tb1_zone_id = tb1_voice.first_zone().id();
 
     let direct_edits: [(&str, ParamRef, f32); 2] = [
         (
@@ -2803,10 +2815,10 @@ fn dense_four_device_mix_with_high_q_pcf_echo_and_automated_gains_stays_unclippe
 
     let (proj, _) = import_rbs_bytes(&rbs.build("DenseHeadroom"), "DenseHeadroom").unwrap();
     // Source headroom sits cleanly on each Voice Rack so automated out faders stay unity-scaled.
-    assert!((proj.racks[0].voice_patch().unwrap().gain_db - (-6.0)).abs() < 1e-5);
-    assert!((proj.racks[1].voice_patch().unwrap().gain_db - (-6.0)).abs() < 1e-5);
-    assert!((proj.racks[2].voice_patch().unwrap().gain_db - (-8.0)).abs() < 1e-5);
-    assert!((proj.racks[3].voice_patch().unwrap().gain_db - (-8.0)).abs() < 1e-5);
+    assert!((proj.racks[0].voice_patch().unwrap().gain_db() - (-6.0)).abs() < 1e-5);
+    assert!((proj.racks[1].voice_patch().unwrap().gain_db() - (-6.0)).abs() < 1e-5);
+    assert!((proj.racks[2].voice_patch().unwrap().gain_db() - (-8.0)).abs() < 1e-5);
+    assert!((proj.racks[3].voice_patch().unwrap().gain_db() - (-8.0)).abs() < 1e-5);
     for rack in proj.racks.iter().take(4) {
         assert!((rack.out.gain - 1.0).abs() < 1e-6);
     }
@@ -2904,12 +2916,12 @@ fn shipped_multi_vco_drum_kits_automate_all_zone_vcos_and_zero_static_echo_pan()
         let zone = rack
             .voice_patch()
             .expect("drum voice patch")
-            .zones
+            .zones()
             .iter()
-            .find(|z| z.low_midi <= midi && midi <= z.high_midi)
+            .find(|z| z.low_midi() <= midi && midi <= z.high_midi())
             .unwrap_or_else(|| panic!("missing {tag} zone"));
         let vco_ids: Vec<u16> = zone
-            .modules
+            .modules()
             .iter()
             .filter(|m| matches!(m.kind, ModuleKind::Vco(_)))
             .map(|m| m.id)
@@ -2921,7 +2933,7 @@ fn shipped_multi_vco_drum_kits_automate_all_zone_vcos_and_zero_static_echo_pan()
         for vco_id in vco_ids {
             let target = ParamRef::Module {
                 rack: rack.id,
-                zone: zone.id,
+                zone: zone.id(),
                 module: vco_id,
                 param: ModuleParam::Tune,
             };

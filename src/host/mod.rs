@@ -864,9 +864,7 @@ mod tests {
         proj.bpm = cadence_core::domain::Bpm::DEFAULT;
         proj.bars = cadence_core::domain::BarCount::new(2).unwrap();
         let mut rack = RackPatch::default_sampler();
-        if let Some((_, _, smp)) = rack.sampler_modules_mut().next() {
-            smp.path = Some("./samples/hit.wav".into());
-        }
+        rack.rewrite_sampler_paths(|_, _, path| *path = Some("./samples/hit.wav".into()));
         proj.racks.push(Rack::voice(1, "HitSampler", rack));
         let events: Vec<NoteEvent> = (0..16)
             .step_by(4)

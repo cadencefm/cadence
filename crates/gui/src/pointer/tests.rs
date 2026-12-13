@@ -2242,9 +2242,10 @@ fn piano_roll_ruler_enharmonics_orbit_leader_lines_and_radial_badges_render_clea
     app.press_keys(["Esc"]).unwrap();
 
     let voice = app.document().project().voice_patch(rack_id).unwrap();
-    let zone_id = voice.zones[0].id;
-    let vco_id = voice.zones[0]
-        .modules
+    let zone_id = voice.first_zone().id();
+    let vco_id = voice
+        .first_zone()
+        .modules()
         .iter()
         .find(|m| matches!(m.kind, cadence_core::rack::ModuleKind::Vco(_)))
         .unwrap()

@@ -742,10 +742,7 @@ fn rack_module_visual_curves_match_core_dsp_and_phase_bounds() {
 
     // Build a Rack with VCO A (Saw), VCO B (Saw), Filter (AcidLowPass), Env (Gate), Drive, and LoFi.
     let mut rack = RackPatch::default_synth();
-    let z = &mut rack.zones[0];
-    z.modules.clear();
-    z.cables.clear();
-    rack.panel_pins.clear();
+    rack.clear_panel_pins();
 
     let vco_a = VcoModule {
         waveform: Waveform::Saw,
@@ -792,24 +789,29 @@ fn rack_module_visual_curves_match_core_dsp_and_phase_bounds() {
         mix: 0.85,
         ..ResonatorModule::default()
     };
-    z.modules = vec![
-        RackModule::new(1, "VCO A", ModuleKind::Vco(vco_a)),
-        RackModule::new(2, "VCO B", ModuleKind::Vco(vco_b)),
-        RackModule::new(3, "Filter", ModuleKind::Filter(filt)),
-        RackModule::new(4, "Amp Env", ModuleKind::Env(env)),
-        RackModule::new(5, "Drive", ModuleKind::Drive(drive)),
-        RackModule::new(6, "LoFi", ModuleKind::LoFi(lofi)),
-        RackModule::new(8, "Plate Res", ModuleKind::Resonator(res)),
-        RackModule::new(7, "Out", ModuleKind::Out(Default::default())),
-    ];
-    z.cables = vec![
-        PatchCable::new(1, 1, 3, InPort::In, 1.0),
-        PatchCable::new(2, 3, 5, InPort::In, 1.0),
-        PatchCable::new(3, 5, 6, InPort::In, 1.0),
-        PatchCable::new(4, 6, 8, InPort::In, 1.0),
-        PatchCable::new(6, 8, 7, InPort::In, 1.0),
-        PatchCable::new(5, 4, 7, InPort::Cv, 1.0),
-    ];
+    rack.try_edit_zone_at(0, |z| {
+        z.replace_graph(
+            vec![
+                RackModule::new(1, "VCO A", ModuleKind::Vco(vco_a)),
+                RackModule::new(2, "VCO B", ModuleKind::Vco(vco_b)),
+                RackModule::new(3, "Filter", ModuleKind::Filter(filt)),
+                RackModule::new(4, "Amp Env", ModuleKind::Env(env)),
+                RackModule::new(5, "Drive", ModuleKind::Drive(drive)),
+                RackModule::new(6, "LoFi", ModuleKind::LoFi(lofi)),
+                RackModule::new(8, "Plate Res", ModuleKind::Resonator(res)),
+                RackModule::new(7, "Out", ModuleKind::Out(Default::default())),
+            ],
+            vec![
+                PatchCable::new(1, 1, 3, InPort::In, 1.0),
+                PatchCable::new(2, 3, 5, InPort::In, 1.0),
+                PatchCable::new(3, 5, 6, InPort::In, 1.0),
+                PatchCable::new(4, 6, 8, InPort::In, 1.0),
+                PatchCable::new(6, 8, 7, InPort::In, 1.0),
+                PatchCable::new(5, 4, 7, InPort::Cv, 1.0),
+            ],
+        )
+    })
+    .unwrap();
 
     let mut proj = Project::demo();
     let rack_id = proj.voice_racks().next().unwrap().id;
@@ -948,16 +950,21 @@ fn rack_module_visual_curves_match_core_dsp_and_phase_bounds() {
     //    and VCO phase_deg shifts waveform start (90° Triangle -> 0.0 rising, 180° -> +1.0 peak).
     let sample_fm = |semi: f32| {
         let mut r = rack.clone();
-        if let ModuleKind::Vco(v) = &mut r.zones[0].modules[0].kind {
-            v.waveform = Waveform::Sine;
-        }
-        if let ModuleKind::Vco(v) = &mut r.zones[0].modules[1].kind {
-            v.waveform = Waveform::Sine;
-            v.tune_semitones = semi;
-        }
-        r.zones[0]
-            .cables
-            .push(PatchCable::new(9, 2, 1, InPort::FmIn, 0.65));
+        r.try_edit_zone_at(0, |z| {
+            z.update_module_kind(1, |kind| {
+                if let ModuleKind::Vco(v) = kind {
+                    v.waveform = Waveform::Sine;
+                }
+            })?;
+            z.update_module_kind(2, |kind| {
+                if let ModuleKind::Vco(v) = kind {
+                    v.waveform = Waveform::Sine;
+                    v.tune_semitones = semi;
+                }
+            })?;
+            z.add_cable(PatchCable::new(9, 2, 1, InPort::FmIn, 0.65))
+        })
+        .unwrap();
         let mut p = Project::demo();
         p.apply(Edit::UpdateRackVoice {
             id: rack_id,
@@ -1006,14 +1013,21 @@ fn rack_module_visual_curves_match_core_dsp_and_phase_bounds() {
 
     // Phase offset check (Triangle shares sin(2πφ) phase: 0°→0 rising, 90°→+1, 180°→0 falling)
     let mut r_ph = rack;
-    if let ModuleKind::Vco(v) = &mut r_ph.zones[0].modules[0].kind {
-        v.waveform = Waveform::Triangle;
-        v.phase_deg = 0.0;
-    }
-    if let ModuleKind::Vco(v) = &mut r_ph.zones[0].modules[1].kind {
-        v.waveform = Waveform::Triangle;
-        v.phase_deg = 90.0;
-    }
+    r_ph.try_edit_zone_at(0, |z| {
+        z.update_module_kind(1, |kind| {
+            if let ModuleKind::Vco(v) = kind {
+                v.waveform = Waveform::Triangle;
+                v.phase_deg = 0.0;
+            }
+        })?;
+        z.update_module_kind(2, |kind| {
+            if let ModuleKind::Vco(v) = kind {
+                v.waveform = Waveform::Triangle;
+                v.phase_deg = 90.0;
+            }
+        })
+    })
+    .unwrap();
     let mut p_ph = Project::demo();
     p_ph.apply(Edit::UpdateRackVoice {
         id: rack_id,
@@ -1162,12 +1176,12 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
     let (synth_id, zone_id, filter_mod_id) = project
         .voice_racks()
         .find_map(|r| {
-            let z = r.voice_patch()?.zones.first()?;
+            let z = r.voice_patch()?.first_zone();
             let fm = z
-                .modules
+                .modules()
                 .iter()
                 .find(|m| matches!(m.kind, ModuleKind::Filter(_)))?;
-            Some((r.id, z.id, fm.id))
+            Some((r.id, z.id(), fm.id))
         })
         .expect("demo voice rack with Filter module");
     let r0_id = project.racks[0].id;
@@ -1479,12 +1493,12 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     let (synth_id, zone_id, filter_mod_id) = project
         .voice_racks()
         .find_map(|r| {
-            let z = r.voice_patch()?.zones.first()?;
+            let z = r.voice_patch()?.first_zone();
             let fm = z
-                .modules
+                .modules()
                 .iter()
                 .find(|m| matches!(m.kind, ModuleKind::Filter(_)))?;
-            Some((r.id, z.id, fm.id))
+            Some((r.id, z.id(), fm.id))
         })
         .expect("demo voice rack with Filter module");
     let r0_id = project.racks[0].id;
@@ -2911,21 +2925,20 @@ fn live_params_transform_control_respects_placement_bounds_and_syncs_visuals() {
     let rack = project
         .voice_racks()
         .find(|r| {
-            r.voice_patch()
-                .and_then(|v| v.zones.first())
-                .is_some_and(|z| {
-                    z.modules
-                        .iter()
-                        .any(|m| matches!(m.kind, ModuleKind::Filter(_)))
-                })
+            r.voice_patch().is_some_and(|v| {
+                v.first_zone()
+                    .modules()
+                    .iter()
+                    .any(|m| matches!(m.kind, ModuleKind::Filter(_)))
+            })
         })
         .expect("demo voice rack with Filter")
         .clone();
     let rack_id = rack.id;
-    let zone = &rack.voice_patch().unwrap().zones[0];
-    let zone_id = zone.id;
+    let zone = rack.voice_patch().unwrap().first_zone();
+    let zone_id = zone.id();
     let filter_mod = zone
-        .modules
+        .modules()
         .iter()
         .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
         .expect("Filter module");
@@ -3414,10 +3427,17 @@ fn sample_window_app() -> (
     let mut project = Project::demo();
     let rack_id = project.voice_racks().next().unwrap().id;
     let mut voice = RackPatch::default_sampler();
-    voice.sampler_modules_mut().next().unwrap().2.path = Some("sine.wav".into());
-    let zone_id = voice.zones[0].id;
-    let sampler_mod_id = voice.zones[0]
-        .modules
+    voice
+        .try_edit_zone_at(0, |z| {
+            z.update_first_sampler(|smp| {
+                smp.path = Some("sine.wav".into());
+            })
+        })
+        .unwrap();
+    let zone_id = voice.first_zone().id();
+    let sampler_mod_id = voice
+        .first_zone()
+        .modules()
         .iter()
         .find(|m| m.kind.tag() == ModuleKindTag::Sampler)
         .expect("Sampler module")
@@ -3460,28 +3480,24 @@ fn sample_window_app() -> (
 fn sampler_frame_pins_match_the_rack_display_and_visual_across_a_visit() {
     use cadence_core::material::{Section, SectionInstance};
     use cadence_core::params::ParamRef;
-    use cadence_core::rack::{ModuleKind, ModuleParam};
+    use cadence_core::rack::ModuleParam;
 
     let (fixture, key, _) = sample_window_app();
     let mut project = fixture.document().project().clone();
     project.sections.clear();
     project.instances.clear();
-    let sampler = project
+    project
         .racks
         .iter_mut()
         .find(|rack| rack.id == key.rack_id)
         .unwrap()
         .voice_patch_mut()
         .unwrap()
-        .zone_mut(key.zone_id)
-        .unwrap()
-        .module_mut(key.module_id)
+        .update_sampler(key.zone_id, key.module_id, |source| {
+            source.sample_start = 120;
+            source.sample_end = 800;
+        })
         .unwrap();
-    let ModuleKind::Sampler(source) = &mut sampler.kind else {
-        unreachable!()
-    };
-    source.sample_start = 120;
-    source.sample_end = 800;
     let target = |param| ParamRef::Module {
         rack: key.rack_id,
         zone: key.zone_id,
@@ -3886,39 +3902,46 @@ fn rack_visuals_respect_cable_attenuverters_and_section_tempo() {
     let mut voice = RackPatch::default_synth();
     // Add an LFO and patch it solely into Filter cutoff with negative attenuverter (-0.5),
     // plus scale the Env -> VCA CV cable amount to 0.5.
-    let zone = &mut voice.zones[0];
-    let vca_id = zone
-        .modules
-        .iter()
-        .find(|m| matches!(m.kind, ModuleKind::Vca(_)))
-        .expect("VCA")
-        .id;
-    let flt_id = zone
-        .modules
-        .iter()
-        .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
-        .expect("Filter")
-        .id;
-    let lfo_id = zone.modules.iter().map(|m| m.id).max().unwrap_or(0) + 1;
-    zone.modules.push(RackModule::new(
-        lfo_id,
-        "LFO",
-        ModuleKind::Lfo(LfoModule {
-            sync: true,
-            division_steps: 4.0,
-            bipolar: true,
-            ..LfoModule::default()
-        }),
-    ));
-    let cab_id = zone.cables.iter().map(|c| c.id).max().unwrap_or(0) + 1;
-    // Filter::Cv spans ±6 octaves; -3.0 octaves maps to -0.5 normalized attenuverter depth.
-    zone.cables
-        .push(PatchCable::new(cab_id, lfo_id, flt_id, InPort::Cv, -3.0));
-    for c in &mut zone.cables {
-        if c.to_module == vca_id && c.to_port == InPort::Cv {
-            c.amount = 0.5;
-        }
-    }
+    let (lfo_id, vca_id) = voice
+        .try_edit_zone_at(0, |zone| {
+            let vca_id = zone
+                .modules()
+                .iter()
+                .find(|m| matches!(m.kind, ModuleKind::Vca(_)))
+                .expect("VCA")
+                .id;
+            let flt_id = zone
+                .modules()
+                .iter()
+                .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
+                .expect("Filter")
+                .id;
+            let lfo_id = zone.next_module_id();
+            zone.add_module(RackModule::new(
+                lfo_id,
+                "LFO",
+                ModuleKind::Lfo(LfoModule {
+                    sync: true,
+                    division_steps: 4.0,
+                    bipolar: true,
+                    ..LfoModule::default()
+                }),
+            ))?;
+            let cab_id = zone.next_cable_id();
+            // Filter::Cv spans ±6 octaves; -3.0 octaves maps to -0.5 normalized attenuverter depth.
+            zone.add_cable(PatchCable::new(cab_id, lfo_id, flt_id, InPort::Cv, -3.0))?;
+            let vca_cv_ids: Vec<u16> = zone
+                .cables()
+                .iter()
+                .filter(|c| c.to_module == vca_id && c.to_port == InPort::Cv)
+                .map(|c| c.id)
+                .collect();
+            for cid in vca_cv_ids {
+                zone.set_cable_amount(cid, 0.5)?;
+            }
+            Ok((lfo_id, vca_id))
+        })
+        .unwrap();
     project
         .apply(Edit::UpdateRackVoice { id: rack_id, voice })
         .unwrap();

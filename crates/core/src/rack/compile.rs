@@ -118,31 +118,29 @@ impl CompiledZoneGraph {
 ///   (`from_slot >= to_slot`, reading `z⁻¹` previous-frame state).
 /// - Guarantees every forward edge satisfies `from_slot < to_slot`.
 pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
-    let n = zone.modules.len();
+    let modules = zone.modules();
+    let cables = zone.cables();
+    let n = modules.len();
     ensure!(
         (1..=MAX_MODULES_PER_ZONE).contains(&n),
         "Zone '{}' must contain 1..={MAX_MODULES_PER_ZONE} modules",
-        zone.name
+        zone.name()
     );
     ensure!(
-        zone.cables.len() <= MAX_CABLES_PER_ZONE,
+        cables.len() <= MAX_CABLES_PER_ZONE,
         "Zone '{}' exceeds maximum of {MAX_CABLES_PER_ZONE} cables",
-        zone.name
+        zone.name()
     );
 
     // Map stable module_id -> original index inside zone.modules.
-    let mut id_to_orig: Vec<(u16, usize)> = zone
-        .modules
-        .iter()
-        .enumerate()
-        .map(|(i, m)| (m.id, i))
-        .collect();
+    let mut id_to_orig: Vec<(u16, usize)> =
+        modules.iter().enumerate().map(|(i, m)| (m.id, i)).collect();
     id_to_orig.sort_unstable_by_key(|&(id, _)| id);
     for pair in id_to_orig.windows(2) {
         ensure!(
             pair[0].0 != pair[1].0,
             "Zone '{}' has duplicate module ID #{}",
-            zone.name,
+            zone.name(),
             pair[0].0
         );
     }
@@ -157,8 +155,8 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
     // Build directed adjacency list and in-degrees (excluding self-loops).
     let mut outgoing: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut in_degree: Vec<usize> = vec![0; n];
-    let mut cable_endpoints: Vec<(usize, usize)> = Vec::with_capacity(zone.cables.len());
-    for c in &zone.cables {
+    let mut cable_endpoints: Vec<(usize, usize)> = Vec::with_capacity(cables.len());
+    for c in cables {
         let u = orig_for_id(c.from_module).with_context(|| {
             format!(
                 "Cable #{} references missing source #{}",
@@ -176,7 +174,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
     }
 
     let node_key = |idx: usize| -> (u8, u16) {
-        let m = &zone.modules[idx];
+        let m = &modules[idx];
         (m.kind.column(), m.id)
     };
 
@@ -213,8 +211,8 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
     }
 
     // Build compiled cables and group contiguously by destination slot.
-    let mut compiled_cables: Vec<CompiledCable> = Vec::with_capacity(zone.cables.len());
-    for (cable_idx, (c, &(u, v))) in zone.cables.iter().zip(&cable_endpoints).enumerate() {
+    let mut compiled_cables: Vec<CompiledCable> = Vec::with_capacity(cables.len());
+    for (cable_idx, (c, &(u, v))) in cables.iter().zip(&cable_endpoints).enumerate() {
         let from_slot = slot_of_orig[u];
         let to_slot = slot_of_orig[v];
         compiled_cables.push(CompiledCable {
@@ -237,13 +235,13 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
 
     for (slot, &orig_idx) in order.iter().enumerate() {
         let slot_u8 = slot as u8;
-        let m = &zone.modules[orig_idx];
+        let m = &modules[orig_idx];
         let kind = m.kind.tag();
         if kind == ModuleKindTag::Out {
             ensure!(
                 out_slot.is_none(),
                 "Zone '{}' has multiple Out modules",
-                zone.name
+                zone.name()
             );
             out_slot = Some(slot_u8);
         }
@@ -272,7 +270,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
     }
 
     let out_slot = out_slot
-        .with_context(|| format!("Zone '{}' is missing its required Out module", zone.name))?;
+        .with_context(|| format!("Zone '{}' is missing its required Out module", zone.name()))?;
 
     // Reverse BFS over InPort::In cables from `out_slot` to identify modules on the audio path.
     let mut on_audio_chain = vec![false; n];
@@ -291,7 +289,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
     }
 
     let slot_bypassed = |slot: usize| -> bool {
-        zone.modules
+        modules
             .get(usize::from(ops[slot].module_index))
             .is_some_and(|m| m.bypassed)
     };
@@ -409,7 +407,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         ensure!(
             pair[0].0 != pair[1].0,
             "Zone '{}' has duplicate cable ID #{}",
-            zone.name,
+            zone.name(),
             pair[0].0
         );
     }
@@ -417,7 +415,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
     let column_layout: Box<[u8]> = ops.iter().map(|op| op.column).collect();
 
     Ok(CompiledZoneGraph {
-        zone_id: zone.id,
+        zone_id: zone.id(),
         ops: ops.into_boxed_slice(),
         cables: compiled_cables.into_boxed_slice(),
         module_slot_by_id: module_slot_by_id.into_boxed_slice(),

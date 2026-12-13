@@ -21,7 +21,7 @@ use cadence_core::material::{
 };
 use cadence_core::mixer::{EffectParam, OutParam, Rack, RackRef, MAX_MIXER_AUTOMATIONS};
 use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
-use cadence_core::rack::{drum_midi, ModuleKind, ModuleParam, RackPatch};
+use cadence_core::rack::{drum_midi, ModuleParam, RackPatch};
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) fn series_val(map: &BTreeMap<u32, u8>, step: u32, fallback: u8) -> u8 {
@@ -282,10 +282,10 @@ impl RbsSong {
             let tone_varies = series_varies(&tone_series);
             let snap_varies = series_varies(&snap_series);
             if tone_varies || snap_varies {
-                let sd_zone_id = kit.zones[sd_idx].id;
-                if !zone_is_sample(&kit.zones[sd_idx]) {
+                let sd_zone_id = kit.zones()[sd_idx].id();
+                if !zone_is_sample(&kit.zones()[sd_idx]) {
                     if tone_varies {
-                        if let Some(flt_id) = find_zone_filter(&kit.zones[sd_idx]) {
+                        if let Some(flt_id) = find_zone_filter(&kit.zones()[sd_idx]) {
                             let mapped: BTreeMap<u32, f32> = tone_series
                                 .into_iter()
                                 .map(|(s, v)| {
@@ -312,7 +312,7 @@ impl RbsSong {
                         }
                     }
                     if snap_varies {
-                        if let Some(noise_id) = find_zone_noise(&kit.zones[sd_idx]) {
+                        if let Some(noise_id) = find_zone_noise(&kit.zones()[sd_idx]) {
                             let mapped: BTreeMap<u32, f32> = snap_series
                                 .into_iter()
                                 .map(|(s, v)| {
@@ -338,7 +338,8 @@ impl RbsSong {
                             );
                         }
                     }
-                } else if let Some(flt_id) = ensure_zone_filter(&mut kit.zones[sd_idx]) {
+                } else if let Some(flt_id) = kit.edit_zone_at(sd_idx, ensure_zone_filter).flatten()
+                {
                     let steps = union_step_keys(&tone_series, &snap_series, true);
                     let mut mapped = BTreeMap::new();
                     for s in steps {
@@ -389,9 +390,12 @@ impl RbsSong {
             if !series_varies(&series) {
                 return;
             }
-            let is_sample = zone_is_sample(&kit.zones[zone_idx]);
-            let targets =
-                spec.resolve_automation_targets(&mut kit.zones[zone_idx], is_sample, init);
+            let is_sample = zone_is_sample(&kit.zones()[zone_idx]);
+            let targets = kit
+                .edit_zone_at(zone_idx, |z| {
+                    spec.resolve_automation_targets(z, is_sample, init)
+                })
+                .unwrap_or_default();
             if targets.is_empty() {
                 return;
             }
@@ -427,14 +431,9 @@ impl RbsSong {
                     } = param
                     {
                         // Clear static fine_cents so automated coarse pitch stays centered.
-                        if let Some(ModuleKind::Sampler(smp)) = kit.zones[zone_idx]
-                            .modules
-                            .iter_mut()
-                            .find(|m| m.id == module)
-                            .map(|m| &mut m.kind)
-                        {
-                            smp.fine_cents = 0.0;
-                        }
+                        let _ = kit.edit_zone_at(zone_idx, |z| {
+                            let _ = z.update_sampler(module, |smp| smp.fine_cents = 0.0);
+                        });
                     }
                 }
             }

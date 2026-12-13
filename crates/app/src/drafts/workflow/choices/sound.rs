@@ -138,7 +138,7 @@ impl WorkflowDraft {
 
     pub(super) fn voice_racks(&self, project: &Project, out: &mut Rows<'_, RefChoice>) {
         for r in project.voice_racks() {
-            let zones = r.voice_patch().map_or(0, |p| p.zones.len());
+            let zones = r.voice_patch().map_or(0, |p| p.zones().len());
             out.existing(
                 r.id,
                 r.name.clone(),

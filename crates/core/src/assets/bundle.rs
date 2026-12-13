@@ -12,20 +12,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 impl Project {
-    /// Traverse assigned sampler locators with their stable rack, zone and module identities.
-    fn sample_locators_mut(&mut self) -> impl Iterator<Item = (ModuleSampleKey, &mut String)> {
-        self.voice_racks_mut().flat_map(|rack| {
-            let id = rack.id;
-            rack.voice_patch_mut().into_iter().flat_map(move |patch| {
-                patch
-                    .sampler_modules_mut()
-                    .filter_map(move |(zone, module, sampler)| {
-                        Some((module_sample_key(id, zone, module), sampler.path.as_mut()?))
-                    })
-            })
-        })
-    }
-
     /// Rebase the assigned media of an owned project. An unresolved locator
     /// keeps its original text so the user can still identify and repair it.
     #[must_use]
@@ -33,9 +19,16 @@ impl Project {
         mut self,
         mut resolve: impl FnMut(ModuleSampleKey, &str) -> Option<String>,
     ) -> Self {
-        for (key, locator) in self.sample_locators_mut() {
-            if let Some(next) = resolve(key, locator) {
-                *locator = next;
+        for rack in self.voice_racks_mut() {
+            let id = rack.id;
+            if let Some(patch) = rack.voice_patch_mut() {
+                patch.rewrite_sampler_paths(|zone, module, path| {
+                    if let Some(locator) = path.as_mut() {
+                        if let Some(next) = resolve(module_sample_key(id, zone, module), locator) {
+                            *locator = next;
+                        }
+                    }
+                });
             }
         }
         self
@@ -80,37 +73,40 @@ impl PortableBundle {
     ) -> Result<Self> {
         project.validate()?;
         project.validate_flags(flags)?;
-        let mut project = project.clone();
         let mut missing = Vec::new();
         let mut names = HashSet::new();
-        let mut sources = Vec::new();
-        for (key, locator) in project.sample_locators_mut() {
-            if let Some(source) = resolve(key, locator) {
+        let mut resolved = HashMap::new();
+        for binding in project.sample_bindings() {
+            let Some(locator) = binding.locator else {
+                continue;
+            };
+            if let Some(source) = resolve(binding.key, locator) {
                 ensure!(
                     source.is_absolute(),
                     "Expected a resolved sample path for {locator}"
                 );
-                sources.push((locator, source));
+                resolved.insert(binding.key, source);
             } else {
                 // A copied file must never turn an unresolved reference into a different sound.
                 if let Some(name) = Path::new(locator).file_name() {
                     names.insert(name.to_string_lossy().to_ascii_lowercase());
                 }
-                missing.push(locator.clone());
+                missing.push(locator.to_string());
             }
         }
 
         let mut files = Vec::new();
         let mut assigned = HashMap::new();
-        for (locator, source) in sources {
-            let relative = assigned.entry(source).or_insert_with_key(|path| {
+        let mut project = project.clone().remap_sample_locators(|key, _| {
+            let source = resolved.get(&key)?;
+            let relative = assigned.entry(source.clone()).or_insert_with_key(|path| {
                 let name = unique_name(path, &mut names);
                 let relative = format!("./{}/{name}", Self::SAMPLES);
                 files.push((path.clone(), name));
                 relative
             });
-            locator.clone_from(relative);
-        }
+            Some(relative.clone())
+        });
 
         let grooves = if !grooves_catalog.is_empty()
             && (project.groove_bank.is_some() || !project.used_filter_groove_slots().is_empty())

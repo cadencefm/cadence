@@ -18,7 +18,7 @@ use cadence_core::{
     music::NoteEvent,
     params::{ParamRef, ZoneParam},
     presets::{PresetCatalog, RackPreset},
-    rack::{drum_midi, ModuleKind, RackPatch, RackTemplate},
+    rack::{drum_midi, ModuleKind, RackPatch, RackPatchSpec, RackTemplate},
     sampler::{load_sample_file, SampleLibrary},
 };
 use cadence_engine::audio::{render_measure_report, render_schedule_pcm};
@@ -253,9 +253,9 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
     // 3. Loading a Sampler Rack preset whose WAV file is missing NEVER crashes; records SampleIssue + status notice!
     let missing_preset = dir.path().join("missing-wav.preset.json");
     let mut ghost_rack = RackPatch::default_sampler();
-    if let Some((_, _, smp)) = ghost_rack.sampler_modules_mut().next() {
-        smp.path = Some("factory-samples/deleted/ghost.wav".into());
-    }
+    ghost_rack.rewrite_sampler_paths(|_, _, path| {
+        *path = Some("factory-samples/deleted/ghost.wav".into());
+    });
     cadence_formats::presets::save_preset(
         &missing_preset,
         &RackPreset::new("GhostPad", Some("Pad".into()), ghost_rack),
@@ -392,13 +392,13 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
     .unwrap();
 
     let loaded_synth = cadence_formats::presets::load_preset(&synth_path).unwrap();
-    assert_eq!(loaded_synth.patch.zones.len(), 1);
+    assert_eq!(loaded_synth.patch.zones().len(), 1);
     assert!(!loaded_synth.patch.has_samplers());
     let loaded_sampler = cadence_formats::presets::load_preset(&sampler_path).unwrap();
-    assert_eq!(loaded_sampler.patch.zones.len(), 1);
+    assert_eq!(loaded_sampler.patch.zones().len(), 1);
     assert!(loaded_sampler.patch.has_samplers());
     let loaded_kit = cadence_formats::presets::load_preset(&kit_path).unwrap();
-    assert_eq!(loaded_kit.patch.zones.len(), 16);
+    assert_eq!(loaded_kit.patch.zones().len(), 16);
     assert!(loaded_kit.patch.has_samplers());
 
     // 2. Loading via `Action::LoadPreset` and `FileHub` succeeds uniformly across all Racks!
@@ -447,22 +447,28 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
     app.session(request.complete(Some(kit_path.clone())))
         .unwrap();
 
-    // 3. Structural invariants: unknown preset names, invalid empty-zone Racks, and duplicate
-    //    `Edit::CreateRack` IDs are all strictly rejected!
+    // 3. Structural invariants: unknown preset names, empty-zone patches (at construction and DTO
+    //    decoding), missing voice rack IDs, and duplicate `Edit::CreateRack` IDs are strictly rejected.
     assert!(app
         .author(cadence_app::RackOp::LoadPreset {
             rack: synth_id,
             preset: "nonexistent-preset-404".into(),
         })
         .is_err());
+    assert!(RackPatch::from_spec(RackPatchSpec {
+        zones: Vec::new(),
+        ..RackPatch::default_synth().into_spec()
+    })
+    .is_err());
+    let mut empty_patch_dto =
+        cadence_formats::dto::rack::RackPatchDto::from(&RackPatch::default_synth());
+    empty_patch_dto.zones.clear();
+    assert!(RackPatch::try_from(empty_patch_dto).is_err());
     assert!(app
         .author(cadence_app::MaterialEdit::Edit {
             edit: Edit::UpdateRackVoice {
-                id: synth_id,
-                voice: RackPatch {
-                    zones: Vec::new(),
-                    ..RackPatch::default_synth()
-                },
+                id: 999_999,
+                voice: RackPatch::default_synth(),
             },
         })
         .is_err());
@@ -489,15 +495,15 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
     {
         let kit = app.document().project().voice_patch(kit_id).unwrap();
         assert!(
-            kit.zones[0]
-                .modules
+            kit.zones()[0]
+                .modules()
                 .iter()
                 .any(|m| matches!(m.kind, ModuleKind::Vco(_))),
             "loading analog-kick into zone 0 must install its VCO synth graph"
         );
         assert!(
-            !kit.zones[0]
-                .modules
+            !kit.zones()[0]
+                .modules()
                 .iter()
                 .any(|m| matches!(m.kind, ModuleKind::Sampler(_))),
             "analog-kick zone should have no Sampler module"
@@ -510,8 +516,8 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
     .unwrap();
     {
         let kit = app.document().project().voice_patch(kit_id).unwrap();
-        let sp = kit.zones[0]
-            .modules
+        let sp = kit.zones()[0]
+            .modules()
             .iter()
             .find_map(|m| match &m.kind {
                 ModuleKind::Sampler(sp) => Some(sp),
@@ -519,7 +525,8 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
             })
             .expect("expected Sampler module after loading Sampler preset");
         assert_eq!(
-            sp.root_midi, kit.zones[0].root_midi,
+            sp.root_midi,
+            kit.zones()[0].root_midi(),
             "single-note drum pad root_midi must align on ZoneLoadPreset"
         );
     }
@@ -574,7 +581,7 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
         let entry = catalog
             .find(id)
             .unwrap_or_else(|| panic!("missing factory Synth preset '{id}'"));
-        assert_eq!(entry.patch.zones.len(), 1, "preset '{id}' must be 1-zone");
+        assert_eq!(entry.patch.zones().len(), 1, "preset '{id}' must be 1-zone");
         assert!(
             !entry.patch.has_samplers(),
             "synth preset '{id}' should be pure synthesis"
@@ -585,7 +592,7 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
             .find_by_category("Kit", id)
             .unwrap_or_else(|| panic!("missing factory Kit preset '{id}'"));
         assert!(
-            entry.patch.zones.len() >= 11 && entry.patch.has_samplers(),
+            entry.patch.zones().len() >= 11 && entry.patch.has_samplers(),
             "kit preset '{id}' must be a multi-zone sample kit"
         );
     }
@@ -598,7 +605,7 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
             .find_by_category("Kit", id)
             .unwrap_or_else(|| panic!("missing factory live synth Kit preset '{id}'"));
         assert_eq!(
-            entry.patch.zones.len(),
+            entry.patch.zones().len(),
             expected_zones,
             "live synth kit '{id}' zone count mismatch"
         );
@@ -607,24 +614,24 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
             "live synth kit '{id}' must be pure modular synthesis"
         );
         assert_eq!(
-            entry.patch.panel_pins.len(),
+            entry.patch.panel_pins().len(),
             16,
             "live synth kit '{id}' should carry 16 curated panel_pins"
         );
         let ch = entry
             .patch
-            .zones
+            .zones()
             .iter()
-            .find(|z| z.root_midi == drum_midi::CH)
+            .find(|z| z.root_midi() == drum_midi::CH)
             .expect("CH zone");
         let oh = entry
             .patch
-            .zones
+            .zones()
             .iter()
-            .find(|z| z.root_midi == drum_midi::OH)
+            .find(|z| z.root_midi() == drum_midi::OH)
             .expect("OH zone");
-        assert_eq!(ch.choke_group, Some(1));
-        assert_eq!(oh.choke_group, Some(1));
+        assert_eq!(ch.choke_group(), Some(1));
+        assert_eq!(oh.choke_group(), Some(1));
     }
     let tr808_voices = [
         "bd", "sd", "lt", "mt", "ht", "rs", "ch", "cp", "cb", "cy", "oh", "lc", "mc", "hc", "cl",
@@ -643,15 +650,15 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
             let entry = catalog
                 .find_by_category("Drum", &id)
                 .unwrap_or_else(|| panic!("missing generated modular Drum preset '{id}'"));
-            assert_eq!(entry.patch.zones.len(), 1, "'{id}' must be 1-zone");
-            assert_eq!(entry.patch.zones[0].low_midi, 0);
-            assert_eq!(entry.patch.zones[0].high_midi, 127);
+            assert_eq!(entry.patch.zones().len(), 1, "'{id}' must be 1-zone");
+            assert_eq!(entry.patch.zones()[0].low_midi(), 0);
+            assert_eq!(entry.patch.zones()[0].high_midi(), 127);
             assert!(
                 !entry.patch.has_samplers(),
                 "generated drum preset '{id}' must be pure modular synthesis"
             );
             assert!(
-                !entry.patch.panel_pins.is_empty(),
+                !entry.patch.panel_pins().is_empty(),
                 "generated drum preset '{id}' must preserve curated panel_pins"
             );
         }
@@ -667,15 +674,15 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
     for kit_id in ["tr-808", "tr-909", "edm-kit"] {
         let entry = catalog.find_by_category("Kit", kit_id).unwrap();
         let kit = &entry.patch;
-        for zone in &kit.zones {
+        for zone in kit.zones() {
             let sp = zone
-                .modules
+                .modules()
                 .iter()
                 .find_map(|m| match &m.kind {
                     ModuleKind::Sampler(sp) => Some(sp),
                     _ => None,
                 })
-                .unwrap_or_else(|| panic!("{kit_id} zone '{}' should have a Sampler", zone.name));
+                .unwrap_or_else(|| panic!("{kit_id} zone '{}' should have a Sampler", zone.name()));
             let rel = sp.path.as_deref().expect("zone sample path");
             assert!(
                 rel.starts_with("factory-samples/"),
@@ -685,15 +692,19 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
             let sample = load_sample_file(&abs, Some(rel.to_string())).unwrap();
             assert!(sample.frames > 500, "{rel} too short ({})", sample.frames);
             assert!(sample.meta.has_root, "{rel} missing RIFF smpl/inst root");
-            assert_eq!(sample.meta.root_midi, zone.root_midi, "{rel} root mismatch");
+            assert_eq!(
+                sample.meta.root_midi,
+                zone.root_midi(),
+                "{rel} root mismatch"
+            );
             assert_eq!(
                 sample.meta.low_midi,
-                Some(zone.low_midi),
+                Some(zone.low_midi()),
                 "{rel} low_midi mismatch"
             );
             assert_eq!(
                 sample.meta.high_midi,
-                Some(zone.high_midi),
+                Some(zone.high_midi()),
                 "{rel} high_midi mismatch"
             );
             let peak = sample
@@ -781,11 +792,11 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
         let cp_zone_id = p.racks[0]
             .voice_patch()
             .unwrap()
-            .zones
+            .zones()
             .iter()
-            .find(|z| z.low_midi <= drum_midi::CP && drum_midi::CP <= z.high_midi)
+            .find(|z| z.low_midi() <= drum_midi::CP && drum_midi::CP <= z.high_midi())
             .expect("CP zone")
-            .id;
+            .id();
         let mut panned = p;
         panned
             .apply(Edit::SetParam {
@@ -1582,15 +1593,36 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
         .voice_rack(app.document().project())
         .unwrap();
 
-    // 1. `Action::SetRackPatch` validates structural Rack invariants (rejects empty zones).
-    let invalid_rack = RackPatch {
+    // 1. Empty-zone patches are rejected at construction and DTO/JSON decoding; `SetRackPatch`
+    //    rejects invalid project-level patches (e.g. non-portable absolute sample paths).
+    assert!(RackPatch::from_spec(RackPatchSpec {
         zones: Vec::new(),
-        ..RackPatch::default_synth()
-    };
+        ..RackPatch::default_synth().into_spec()
+    })
+    .is_err());
+    let mut empty_patch_dto =
+        cadence_formats::dto::rack::RackPatchDto::from(&RackPatch::default_synth());
+    empty_patch_dto.zones.clear();
+    assert!(RackPatch::try_from(empty_patch_dto).is_err());
+    let empty_zones_file = dir.path().join("empty-zones.preset.json");
+    std::fs::write(
+        &empty_zones_file,
+        br#"{"version":1,"name":"EmptyZones","patch":{"zones":[]}}"#,
+    )
+    .unwrap();
+    assert!(app
+        .author(cadence_app::RackOp::LoadPreset {
+            rack: synth_id,
+            preset: empty_zones_file.display().to_string(),
+        })
+        .is_err());
+    let mut abs_path_patch = RackPatch::default_sampler();
+    let abs_sample = dir.path().join("non-portable.wav").display().to_string();
+    abs_path_patch.rewrite_sampler_paths(|_, _, path| *path = Some(abs_sample.clone()));
     assert!(app
         .author(cadence_app::RackOp::SetRackPatch {
             rack: synth_id,
-            patch: invalid_rack,
+            patch: abs_path_patch,
         })
         .is_err());
     app.author(cadence_app::RackOp::SetRackPatch {

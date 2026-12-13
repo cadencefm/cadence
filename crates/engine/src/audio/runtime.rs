@@ -13,9 +13,7 @@ use cadence_core::dsp::{
     sanitize_sample, smooth_step_f64, stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES,
 };
 use cadence_core::mixer::MAX_EFFECT_DEVICES;
-use cadence_core::rack::{
-    compile_zone_graph, ModuleKind, ModuleParam, RackPatch, RackZone, SampleLoopMode,
-};
+use cadence_core::rack::{compile_zone_graph, ModuleParam, RackPatch, RackZone, SampleLoopMode};
 use cadence_core::runtime::{
     default_auto_buffer_frames, sort_sample_bank, AudioErrorCode, AudioInputRequest,
     AudioInputStatus, AudioInventory, AudioStreamRequest, CaptureArmSpec, CapturePhase,
@@ -611,12 +609,12 @@ pub(super) fn build_preview_sample_zone(spec: &cadence_core::sampler::SamplePrev
     let mut zone = RackZone::blank_sample(1, "Preview");
     let root = spec.root_midi.min(127);
     let frames = spec.sample.frames;
-    zone.root_midi = root;
+    let _ = zone.try_set_key_range(0, 127, root);
     let (coarse_lo, coarse_hi) = ModuleParam::CoarseTune.range();
     let (fine_lo, fine_hi) = ModuleParam::Fine.range();
     let (xfade_lo, xfade_hi) = ModuleParam::LoopXfade.range();
     let (level_lo, level_hi) = ModuleParam::Level.range();
-    if let Some(ModuleKind::Sampler(smp)) = zone.modules.first_mut().map(|m| &mut m.kind) {
+    let _ = zone.update_first_sampler(|smp| {
         smp.root_midi = root;
         smp.coarse_semitones = spec
             .coarse_semitones
@@ -635,7 +633,7 @@ pub(super) fn build_preview_sample_zone(spec: &cadence_core::sampler::SamplePrev
         smp.loop_xfade_ms = sanitize_clamp_f32(spec.loop_xfade_ms, xfade_lo, xfade_hi, 0.0);
         smp.one_shot = spec.loop_mode == SampleLoopMode::Off;
         smp.level = sanitize_clamp_f32(spec.level, level_lo, level_hi, 1.0);
-    }
+    });
     zone
 }
 
@@ -1158,8 +1156,8 @@ impl AudioRuntime {
         if !velocity.is_finite() {
             bail!("Rack preview velocity must be finite");
         }
-        let mut compiled_zones = Vec::with_capacity(patch.zones.len());
-        for zone in &patch.zones {
+        let mut compiled_zones = Vec::with_capacity(patch.zones().len());
+        for zone in patch.zones() {
             compiled_zones.push(compile_zone_graph(zone)?);
         }
         self.publish_audition(AuditionKind::Rack {
@@ -2205,12 +2203,15 @@ mod effect_meter_tests {
             },
         ));
         let mut rack = RackPatch::default_synth();
-        if let Some(m) = rack.zones[0].module_mut(4) {
-            if let ModuleKind::Env(ref mut env) = m.kind {
-                env.attack_ms = 1.0;
-                env.sustain = 1.0;
-            }
-        }
+        rack.try_edit_zone_at(0, |z| {
+            z.update_module_kind(4, |kind| {
+                if let ModuleKind::Env(env) = kind {
+                    env.attack_ms = 1.0;
+                    env.sustain = 1.0;
+                }
+            })
+        })
+        .unwrap();
         p.racks.push(Rack::voice(1, "Lead", rack));
         let mut lane = Lane::new(1, "Lead", 1);
         lane.placements.push(Placement::new(1, 1, 0, 32));

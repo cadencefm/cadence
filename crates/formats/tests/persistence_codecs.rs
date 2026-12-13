@@ -290,7 +290,8 @@ fn rack_preset_and_midi_profile_and_filter_grooves_and_config_roundtrip_and_enfo
     assert_eq!(load_preset(&synth_path).unwrap(), synth_preset);
     assert_eq!(synth_preset.version, RACK_PRESET_VERSION);
     let prev = fs::read(&synth_path).unwrap();
-    synth_preset.patch.cutoff_hz = f32::NAN;
+    assert!(synth_preset.patch.set_cutoff_hz(f32::NAN).is_err());
+    synth_preset.name.clear();
     assert!(save_preset(&synth_path, &synth_preset).is_err());
     assert_eq!(fs::read(&synth_path).unwrap(), prev);
 
@@ -436,11 +437,12 @@ fn portable_bundle_copies_samples_and_uses_resolved_hints() {
     let mut project = Project::demo();
     let rack_id = 9999u64;
     let mut kit = RackPatch::default_kit();
-    kit.zones = vec![
+    kit.replace_zones(vec![
         RackZone::sample_pad(1, "Kick", 36, "./kick hit.wav"),
         RackZone::sample_pad(2, "Snare", 38, "missing_label.wav"),
-    ];
-    let snare_mod_id = kit.zones[1].modules[0].id;
+    ])
+    .unwrap();
+    let snare_mod_id = kit.zones()[1].modules()[0].id;
     project.racks.push(Rack::voice(rack_id, "Bundled Kit", kit));
 
     let out_dir = tempfile::tempdir().unwrap();
@@ -494,10 +496,11 @@ fn portable_bundle_failure_leaves_the_destination_untouched_and_can_be_retried()
     let snare = source.join("snare.wav");
     fs::write(&kick, b"kick audio").unwrap();
     let mut kit = RackPatch::default_kit();
-    kit.zones = vec![
+    kit.replace_zones(vec![
         RackZone::sample_pad(1, "Kick", 36, "./kick.wav"),
         RackZone::sample_pad(2, "Snare", 38, "./snare.wav"),
-    ];
+    ])
+    .unwrap();
     let mut project = Project::empty();
     project.racks.push(Rack::voice(1, "Kit", kit));
     let bundle = PortableBundle::prepare(
@@ -1187,7 +1190,8 @@ fn dto_schemas_enforce_strict_bounds_choice_slugs_and_compact_defaults() {
         RackPatch::acid_303(),
     ] {
         let json = serde_json::to_string_pretty(&RackPatchDto::from(&rack)).unwrap();
-        let parsed = RackPatch::from(serde_json::from_str::<RackPatchDto>(&json).unwrap());
+        let parsed =
+            RackPatch::try_from(serde_json::from_str::<RackPatchDto>(&json).unwrap()).unwrap();
         assert_eq!(parsed, rack);
     }
 

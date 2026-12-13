@@ -78,22 +78,22 @@ fn matches_preset_category(item: &PresetBrowserItem, category: &str) -> bool {
                 && cat != "drums"
                 && cat != "kit"
                 && cat != "sampler"
-                && patch.zones.len() == 1
-                && patch.zones.first().is_some_and(|z| {
-                    z.modules
-                        .iter()
-                        .any(|m| matches!(m.kind, ModuleKind::Vco(_)))
-                }))
+                && patch.zones().len() == 1
+                && patch
+                    .first_zone()
+                    .modules()
+                    .iter()
+                    .any(|m| matches!(m.kind, ModuleKind::Vco(_))))
         }
         "Sampler" => {
             cat.contains("sampler")
                 || cat.contains("sample")
-                || (patch.zones.len() == 1
-                    && patch.zones.first().is_some_and(|z| {
-                        z.modules
-                            .iter()
-                            .any(|m| matches!(m.kind, ModuleKind::Sampler(_)))
-                    }))
+                || (patch.zones().len() == 1
+                    && patch
+                        .first_zone()
+                        .modules()
+                        .iter()
+                        .any(|m| matches!(m.kind, ModuleKind::Sampler(_))))
         }
         "Drums" => cat.contains("drum") || cat.contains("perc"),
         "Kit" => item.preset.is_kit(),
@@ -101,9 +101,9 @@ fn matches_preset_category(item: &PresetBrowserItem, category: &str) -> bool {
             cat.contains("modular")
                 || cat.contains("rack")
                 || patch
-                    .zones
+                    .zones()
                     .iter()
-                    .any(|z| z.cables.len() >= 5 || z.modules.len() >= 6)
+                    .any(|z| z.cables().len() >= 5 || z.modules().len() >= 6)
         }
         _ => cat == category.to_ascii_lowercase(),
     }
@@ -164,20 +164,18 @@ impl PresetBrowserState {
 }
 
 fn summarize_rack_brief(patch: &RackPatch) -> String {
-    if patch.zones.len() > 1 {
-        let total_mods: usize = patch.zones.iter().map(|z| z.modules.len()).sum();
+    if patch.zones().len() > 1 {
+        let total_mods: usize = patch.zones().iter().map(|z| z.modules().len()).sum();
         return format!(
             "{} zones · {} mods · {}",
-            patch.zones.len(),
+            patch.zones().len(),
             total_mods,
-            format_hz(patch.cutoff_hz)
+            format_hz(patch.cutoff_hz())
         );
     }
-    let Some(zone) = patch.zones.first() else {
-        return "Empty Rack".into();
-    };
+    let zone = patch.first_zone();
     let mut lead: Option<String> = None;
-    for module in &zone.modules {
+    for module in zone.modules() {
         match &module.kind {
             ModuleKind::Sampler(s) => {
                 let src = s
@@ -197,93 +195,92 @@ fn summarize_rack_brief(patch: &RackPatch) -> String {
     }
     let head = lead.unwrap_or_else(|| "Modular".into());
     let filt = zone
-        .modules
+        .modules()
         .iter()
         .find_map(|m| match &m.kind {
             ModuleKind::Filter(f) => Some(format!("{} {}", f.mode.label(), format_hz(f.cutoff_hz))),
             _ => None,
         })
-        .unwrap_or_else(|| format_hz(patch.cutoff_hz));
+        .unwrap_or_else(|| format_hz(patch.cutoff_hz()));
     format!(
         "{head} · {filt} · {}m/{}c",
-        zone.modules.len(),
-        zone.cables.len()
+        zone.modules().len(),
+        zone.cables().len()
     )
 }
 
 fn describe_rack_details(patch: &RackPatch) -> Vec<String> {
     let mut lines = vec![format!(
         "Rack: {} zone{} · bus {:+.1} dB · pan {:+.0}% · filter {}",
-        patch.zones.len(),
-        if patch.zones.len() == 1 { "" } else { "s" },
-        patch.gain_db,
-        patch.pan * 100.0,
-        format_hz(patch.cutoff_hz),
+        patch.zones().len(),
+        if patch.zones().len() == 1 { "" } else { "s" },
+        patch.gain_db(),
+        patch.pan() * 100.0,
+        format_hz(patch.cutoff_hz()),
     )];
-    if !patch.panel_pins.is_empty() {
+    if !patch.panel_pins().is_empty() {
         let pin_labels: Vec<&str> = patch
-            .panel_pins
+            .panel_pins()
             .iter()
             .take(5)
             .map(|p| p.label.as_str())
             .collect();
         lines.push(format!(
             "Pins ({}): {}",
-            patch.panel_pins.len(),
+            patch.panel_pins().len(),
             pin_labels.join(" · ")
         ));
     }
-    if patch.zones.len() == 1 {
-        if let Some(zone) = patch.zones.first() {
-            let mod_list: Vec<String> = zone
-                .modules
-                .iter()
-                .take(8)
-                .map(|m| format!("{} ({})", m.name, m.kind.tag().label()))
-                .collect();
-            lines.push(format!(
-                "Modules ({}): {}",
-                zone.modules.len(),
-                mod_list.join(" · ")
-            ));
-            lines.push(format!(
-                "Patchbay: {} cable{} · voice {} · glide {:.0}ms",
-                zone.cables.len(),
-                if zone.cables.len() == 1 { "" } else { "s" },
-                zone.voice.voice_mode.label(),
-                zone.voice.glide_ms
-            ));
-            for m in zone.modules.iter().take(4) {
-                match &m.kind {
-                    ModuleKind::Vco(v) => lines.push(format!(
-                        "{}: {} · {:+}st / {:+.0}c · lvl {:.0}%",
-                        m.name,
-                        v.waveform.label(),
-                        v.tune_semitones,
-                        v.fine_cents,
-                        v.level * 100.0
-                    )),
-                    ModuleKind::Filter(f) => lines.push(format!(
-                        "{}: {} · {} · res {:.0}%",
-                        m.name,
-                        f.mode.label(),
-                        format_hz(f.cutoff_hz),
-                        f.resonance * 100.0
-                    )),
-                    ModuleKind::Sampler(s) => lines.push(format!(
-                        "{}: {} · root {}",
-                        m.name,
-                        s.path.as_deref().unwrap_or("(no sample)"),
-                        note_name(zone.root_midi)
-                    )),
-                    _ => {}
-                }
+    if patch.zones().len() == 1 {
+        let zone = patch.first_zone();
+        let mod_list: Vec<String> = zone
+            .modules()
+            .iter()
+            .take(8)
+            .map(|m| format!("{} ({})", m.name, m.kind.tag().label()))
+            .collect();
+        lines.push(format!(
+            "Modules ({}): {}",
+            zone.modules().len(),
+            mod_list.join(" · ")
+        ));
+        lines.push(format!(
+            "Patchbay: {} cable{} · voice {} · glide {:.0}ms",
+            zone.cables().len(),
+            if zone.cables().len() == 1 { "" } else { "s" },
+            zone.voice.voice_mode.label(),
+            zone.voice.glide_ms()
+        ));
+        for m in zone.modules().iter().take(4) {
+            match &m.kind {
+                ModuleKind::Vco(v) => lines.push(format!(
+                    "{}: {} · {:+}st / {:+.0}c · lvl {:.0}%",
+                    m.name,
+                    v.waveform.label(),
+                    v.tune_semitones,
+                    v.fine_cents,
+                    v.level * 100.0
+                )),
+                ModuleKind::Filter(f) => lines.push(format!(
+                    "{}: {} · {} · res {:.0}%",
+                    m.name,
+                    f.mode.label(),
+                    format_hz(f.cutoff_hz),
+                    f.resonance * 100.0
+                )),
+                ModuleKind::Sampler(s) => lines.push(format!(
+                    "{}: {} · root {}",
+                    m.name,
+                    s.path.as_deref().unwrap_or("(no sample)"),
+                    note_name(zone.root_midi())
+                )),
+                _ => {}
             }
         }
     } else {
-        for zone in patch.zones.iter().take(6) {
+        for zone in patch.zones().iter().take(6) {
             let tag = zone
-                .modules
+                .modules()
                 .iter()
                 .find(|m| {
                     matches!(
@@ -294,17 +291,17 @@ fn describe_rack_details(patch: &RackPatch) -> Vec<String> {
                 .map_or("Modular", |m| m.kind.tag().label());
             lines.push(format!(
                 "z{} {} · {}..{} · {} ({}m/{}c)",
-                zone.id,
-                zone.name,
-                note_name(zone.low_midi),
-                note_name(zone.high_midi),
+                zone.id(),
+                zone.name(),
+                note_name(zone.low_midi()),
+                note_name(zone.high_midi()),
                 tag,
-                zone.modules.len(),
-                zone.cables.len()
+                zone.modules().len(),
+                zone.cables().len()
             ));
         }
-        if patch.zones.len() > 6 {
-            lines.push(format!("… +{} more zones", patch.zones.len() - 6));
+        if patch.zones().len() > 6 {
+            lines.push(format!("… +{} more zones", patch.zones().len() - 6));
         }
     }
     lines

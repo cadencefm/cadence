@@ -114,13 +114,13 @@ impl ZoneControl {
                 .clamp(0., 1.)
         };
         Some(match self {
-            Self::LowMidi => Value::LowMidi(midi(zone.low_midi)),
-            Self::HighMidi => Value::HighMidi(midi(zone.high_midi)),
-            Self::LowVel => Value::LowVel(velocity(zone.low_vel)),
-            Self::HighVel => Value::HighVel(velocity(zone.high_vel)),
+            Self::LowMidi => Value::LowMidi(midi(zone.low_midi())),
+            Self::HighMidi => Value::HighMidi(midi(zone.high_midi())),
+            Self::LowVel => Value::LowVel(velocity(zone.low_vel())),
+            Self::HighVel => Value::HighVel(velocity(zone.high_vel())),
             Self::ChokeGroup => {
                 let slots = i16::from(MAX_CHOKE_GROUPS) + 1;
-                let next = (i16::from(zone.choke_group.unwrap_or(0)) + i16::from(direction))
+                let next = (i16::from(zone.choke_group().unwrap_or(0)) + i16::from(direction))
                     .rem_euclid(slots) as u8;
                 Value::ChokeGroup((next != 0).then_some(next))
             }
@@ -146,35 +146,39 @@ impl ParsedZoneField {
                 zone.set_low_midi(midi);
                 format!(
                     "Zone {} MIDI Low → {}",
-                    zone.name,
-                    format_midi_note(zone.low_midi)
+                    zone.name(),
+                    format_midi_note(zone.low_midi())
                 )
             }
             ParsedZoneField::HighMidi(midi) => {
                 zone.set_high_midi(midi);
                 format!(
                     "Zone {} MIDI High → {}",
-                    zone.name,
-                    format_midi_note(zone.high_midi)
+                    zone.name(),
+                    format_midi_note(zone.high_midi())
                 )
             }
             ParsedZoneField::LowVel(vel) => {
                 zone.set_low_vel(vel);
-                format!("Zone {} Vel Low → {:.0}%", zone.name, zone.low_vel * 100.0)
+                format!(
+                    "Zone {} Vel Low → {:.0}%",
+                    zone.name(),
+                    zone.low_vel() * 100.0
+                )
             }
             ParsedZoneField::HighVel(vel) => {
                 zone.set_high_vel(vel);
                 format!(
                     "Zone {} Vel High → {:.0}%",
-                    zone.name,
-                    zone.high_vel * 100.0
+                    zone.name(),
+                    zone.high_vel() * 100.0
                 )
             }
             ParsedZoneField::ChokeGroup(group) => {
                 zone.set_choke_group(group)?;
                 format!(
                     "Zone {} Choke → {}",
-                    zone.name,
+                    zone.name(),
                     match group {
                         None => "None".into(),
                         Some(g) => format!("Group {g}"),

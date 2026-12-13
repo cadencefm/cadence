@@ -1372,8 +1372,8 @@ mod tests {
         let cable_id = app.document().project().racks[0]
             .voice_patch()
             .unwrap()
-            .zones[0]
-            .cables[0]
+            .first_zone()
+            .cables()[0]
             .id;
         let filter_fx = app.document().project().master.chain[0].id;
         let reverb_fx = app.document().project().master.chain[1].id;

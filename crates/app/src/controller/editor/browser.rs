@@ -175,14 +175,14 @@ impl crate::Editor {
                     .is_some_and(|m| matches!(m.kind, ModuleKind::Sampler(_)))
             })
             .or_else(|| {
-                zone.modules
+                zone.modules()
                     .iter()
                     .find(|m| matches!(m.kind, ModuleKind::Sampler(_)))
                     .map(|m| m.id)
             });
         Ok(BrowserTarget::AssignModule {
             rack,
-            zone_id: zone.id,
+            zone_id: zone.id(),
             module_id,
         })
     }
@@ -213,7 +213,7 @@ impl BrowserTarget {
                         .context("Destination sampler missing")?;
                         sampler.path.as_deref()
                     }
-                    None => zone.modules.iter().find_map(|m| match &m.kind {
+                    None => zone.modules().iter().find_map(|m| match &m.kind {
                         ModuleKind::Sampler(s) => s.path.as_deref(),
                         _ => None,
                     }),
@@ -343,7 +343,7 @@ impl OverlayStack {
                     .rack(rack)
                     .map(|r| {
                         let z = r.voice_patch().and_then(|v| v.zone(zone_id));
-                        let zn = z.map_or("zone", |z| z.name.as_str());
+                        let zn = z.map_or("zone", |z| z.name());
                         let ml = module_id
                             .and_then(|mid| z.and_then(|z| z.module(mid)).map(|m| m.name.as_str()))
                             .unwrap_or("Sampler");

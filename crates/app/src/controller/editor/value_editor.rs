@@ -560,7 +560,7 @@ impl<'a> Fields<'a> {
         let units_hint = field
             .units_hint()
             .context("This zone property has no numeric field")?;
-        let title = format!("{} · {}", current.name, field.label());
+        let title = format!("{} · {}", current.name(), field.label());
         let subtitle = format!("{} · z{zone}", owner.name);
         let current_display = self
             .params
@@ -1022,7 +1022,7 @@ impl<'a> Fields<'a> {
         let rack_obj = self.authored_project().rack(rack).context("Rack missing")?;
         let voice = rack_obj.voice_patch().context("Rack has no voice stage")?;
         let pin = voice
-            .panel_pins
+            .panel_pins()
             .get(pin_index)
             .context("Quick Panel pin missing")?;
         let current_label = pin.display_label().to_string();
@@ -1135,7 +1135,7 @@ impl<'a> Fields<'a> {
                         "{} · z{zone}",
                         workspace::mixer::label(self.authored_project(), RackRef::Rack(rack))
                     ),
-                    item.name.clone(),
+                    item.name().to_string(),
                     "1–32 printable characters",
                 )
             }
@@ -1162,7 +1162,12 @@ impl<'a> Fields<'a> {
                 let m = z.module(module).context("Rack module missing")?;
                 (
                     "Module",
-                    format!("{} · {} ({})", rack_obj.name, z.name, m.kind.tag().label()),
+                    format!(
+                        "{} · {} ({})",
+                        rack_obj.name,
+                        z.name(),
+                        m.kind.tag().label()
+                    ),
                     m.name.clone(),
                     "1–32 printable characters",
                 )
@@ -2201,9 +2206,14 @@ mod tests {
         );
         app.press_keys([KeyStep::text("85"), KeyStep::stroke("Enter")])
             .unwrap();
-        let zone = &app.document().project().voice_patch(rack_id).unwrap().zones[0];
-        assert!((zone.low_vel - 0.60).abs() < 1e-6);
-        assert!((zone.high_vel - 0.85).abs() < 1e-6);
+        let zone = app
+            .document()
+            .project()
+            .voice_patch(rack_id)
+            .unwrap()
+            .first_zone();
+        assert!((zone.low_vel() - 0.60).abs() < 1e-6);
+        assert!((zone.high_vel() - 0.85).abs() < 1e-6);
 
         // The Sample tile owns its toolbar settings.
         app.author(crate::RackOp::SetRackPatch {
@@ -2591,7 +2601,7 @@ mod tests {
     fn rename_enters_with_selected_text_and_commits_to_stable_zone_and_modulator_ids() {
         let mut p = Project::demo();
         let rack = p.racks[0].id;
-        let zone = p.voice_patch(rack).unwrap().zones[0].id;
+        let zone = p.voice_patch(rack).unwrap().first_zone().id();
         p.racks[0]
             .modulators
             .push(cadence_core::mixer::RackModulator::lfo(1, "Motion"));
@@ -2632,8 +2642,21 @@ mod tests {
     fn unified_entity_rename_value_input_renames_module_and_rejects_master() {
         let mut app = App::new_in_memory(Project::demo(), "entity-rename.json".into()).unwrap();
         let rack_id = app.document().project().voice_racks().next().unwrap().id;
-        let zone_id = app.document().project().voice_patch(rack_id).unwrap().zones[0].id;
-        let mod_id = app.document().project().voice_patch(rack_id).unwrap().zones[0].modules[0].id;
+        let zone_id = app
+            .document()
+            .project()
+            .voice_patch(rack_id)
+            .unwrap()
+            .first_zone()
+            .id();
+        let mod_id = app
+            .document()
+            .project()
+            .voice_patch(rack_id)
+            .unwrap()
+            .first_zone()
+            .modules()[0]
+            .id;
 
         // Master rack rename is rejected cleanly via EntityRef::Rack(RackRef::Master).
         assert!(app
@@ -2698,26 +2721,18 @@ mod tests {
 
         let build_sampler_patch = |slices: Vec<SampleSlice>| {
             let mut zone = RackZone::sample_pad(1, "Loop", 60, wav_str.clone());
-            let smp = zone
-                .modules
-                .iter_mut()
-                .find_map(|m| match &mut m.kind {
-                    ModuleKind::Sampler(s) => Some(s),
-                    _ => None,
-                })
-                .expect("sample_pad creates Sampler module");
-            smp.slices = slices;
-            let mut patch = RackPatch::default_synth();
-            patch.zones = vec![zone];
-            patch.panel_pins.clear();
-            patch.validate().unwrap();
-            patch
+            zone.update_first_sampler(|smp| {
+                smp.slices = slices;
+            })
+            .unwrap();
+            RackPatch::single_zone(zone).unwrap()
         };
 
         let authored_patch = build_sampler_patch(authored_slices);
         let preview_patch = build_sampler_patch(preview_slices);
-        let sampler_mod_id = authored_patch.zones[0]
-            .modules
+        let sampler_mod_id = authored_patch
+            .first_zone()
+            .modules()
             .iter()
             .find(|m| matches!(m.kind, ModuleKind::Sampler(_)))
             .unwrap()

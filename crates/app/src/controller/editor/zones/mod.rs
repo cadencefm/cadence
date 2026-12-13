@@ -107,7 +107,7 @@ impl crate::workspace::Workspace {
 impl Parameters<'_> {
     /// Build interactive controls for the focused zone on the `Zones` tab of a Sound Rack.
     pub(crate) fn zone_control_descriptors(&self, id: Id, zone: &RackZone) -> Vec<Control> {
-        let zone_id = zone.id;
+        let zone_id = zone.id();
         let mut out = Vec::with_capacity(15);
         let make_struct = |group: &'static str,
                            label: &str,
@@ -137,37 +137,37 @@ impl Parameters<'_> {
         out.push(make_struct(
             "ZONE",
             "Name",
-            compact_text(&zone.name, 16),
+            compact_text(zone.name(), 16),
             None,
             ZoneControl::Name,
         ));
         out.push(make_struct(
             "ZONE",
             "MIDI Low",
-            format_midi_note(zone.low_midi),
-            Some(f32::from(zone.low_midi) / 127.0),
+            format_midi_note(zone.low_midi()),
+            Some(f32::from(zone.low_midi()) / 127.0),
             ZoneControl::LowMidi,
         ));
         out.push(make_struct(
             "ZONE",
             "MIDI High",
-            format_midi_note(zone.high_midi),
-            Some(f32::from(zone.high_midi) / 127.0),
+            format_midi_note(zone.high_midi()),
+            Some(f32::from(zone.high_midi()) / 127.0),
             ZoneControl::HighMidi,
         ));
         out.push(make_zone_param("ZONE", "Root Note", ZoneParam::RootMidi));
         out.push(make_struct(
             "ZONE",
             "Vel Low",
-            format!("{:.0}%", zone.low_vel * 100.0),
-            Some(zone.low_vel.clamp(0.0, 1.0)),
+            format!("{:.0}%", zone.low_vel() * 100.0),
+            Some(zone.low_vel()),
             ZoneControl::LowVel,
         ));
         out.push(make_struct(
             "ZONE",
             "Vel High",
-            format!("{:.0}%", zone.high_vel * 100.0),
-            Some(zone.high_vel.clamp(0.0, 1.0)),
+            format!("{:.0}%", zone.high_vel() * 100.0),
+            Some(zone.high_vel()),
             ZoneControl::HighVel,
         ));
         out.push(make_zone_param("ZONE", "Zone Gain", ZoneParam::Gain));
@@ -175,7 +175,7 @@ impl Parameters<'_> {
         out.push(make_struct(
             "ZONE",
             "Choke Group",
-            match zone.choke_group {
+            match zone.choke_group() {
                 None => "None".into(),
                 Some(g) => format!("Group {g}"),
             },
@@ -183,7 +183,7 @@ impl Parameters<'_> {
             ZoneControl::ChokeGroup,
         ));
 
-        let sampler_path = zone.modules.iter().find_map(|m| match &m.kind {
+        let sampler_path = zone.modules().iter().find_map(|m| match &m.kind {
             ModuleKind::Sampler(s) => Some(s.path.as_deref()),
             _ => None,
         });

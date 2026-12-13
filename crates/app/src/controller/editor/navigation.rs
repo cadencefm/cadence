@@ -313,11 +313,11 @@ impl KitZoneLayout {
 }
 
 fn zone_anchor_span(zone: &cadence_core::rack::RackZone) -> (u8, u8) {
-    if zone.high_midi.saturating_sub(zone.low_midi) > 24 {
-        let anchor = zone.root_midi.clamp(zone.low_midi, zone.high_midi);
+    if zone.high_midi().saturating_sub(zone.low_midi()) > 24 {
+        let anchor = zone.root_midi().clamp(zone.low_midi(), zone.high_midi());
         (anchor, anchor)
     } else {
-        (zone.low_midi, zone.high_midi)
+        (zone.low_midi(), zone.high_midi())
     }
 }
 
@@ -325,22 +325,19 @@ fn zone_anchor_span(zone: &cadence_core::rack::RackZone) -> (u8, u8) {
 /// for any multi-zone Voice Rack (`zones.len() > 1`). Returns `None` for single-zone Racks.
 pub(crate) fn kit_zone_layout(project: &Project, rack_id: Id) -> Option<KitZoneLayout> {
     let patch = project.voice_rack(rack_id)?.voice_patch()?;
-    if patch.zones.len() <= 1 {
+    if patch.zones().len() <= 1 {
         return None;
     }
     let mut raw_min_midi = u8::MAX;
     let mut raw_max_midi = 0u8;
     let mut min_midi = u8::MAX;
     let mut max_midi = 0u8;
-    for zone in &patch.zones {
-        raw_min_midi = raw_min_midi.min(zone.low_midi);
-        raw_max_midi = raw_max_midi.max(zone.high_midi);
+    for zone in patch.zones() {
+        raw_min_midi = raw_min_midi.min(zone.low_midi());
+        raw_max_midi = raw_max_midi.max(zone.high_midi());
         let (lo, hi) = zone_anchor_span(zone);
         min_midi = min_midi.min(lo);
         max_midi = max_midi.max(hi);
-    }
-    if min_midi > max_midi {
-        return None;
     }
     let default_octave = ((min_midi / 12) as i8 - 1).clamp(0, 8);
     let center_midi = if max_midi.saturating_sub(min_midi) <= 28 {
@@ -364,19 +361,19 @@ pub(crate) fn kit_zone_labels(project: &Project, rack_id: Id) -> Vec<(u8, String
     let Some(patch) = project.voice_rack(rack_id).and_then(Rack::voice_patch) else {
         return Vec::new();
     };
-    if patch.zones.len() <= 1 {
+    if patch.zones().len() <= 1 {
         return Vec::new();
     }
     let mut entries: Vec<(u8, String)> = Vec::new();
-    for zone in &patch.zones {
-        let name = zone.name.trim();
+    for zone in patch.zones() {
+        let name = zone.name().trim();
         if name.is_empty() {
             continue;
         }
-        let (lo, hi) = if zone.high_midi.saturating_sub(zone.low_midi) <= 12 {
-            (zone.low_midi, zone.high_midi)
+        let (lo, hi) = if zone.high_midi().saturating_sub(zone.low_midi()) <= 12 {
+            (zone.low_midi(), zone.high_midi())
         } else {
-            let anchor = zone.root_midi.clamp(zone.low_midi, zone.high_midi);
+            let anchor = zone.root_midi().clamp(zone.low_midi(), zone.high_midi());
             (anchor, anchor)
         };
         for midi in lo..=hi {
@@ -446,18 +443,11 @@ mod tests {
             .enumerate()
             .map(|(i, &(midi, name))| {
                 let mut z = RackZone::blank_sample((i + 1) as u16, name);
-                z.low_midi = midi;
-                z.high_midi = midi;
-                z.root_midi = midi;
+                z.set_midi_bounds(midi, midi, Some(midi));
                 z
             })
             .collect();
-        RackPatch {
-            kit_name: kit_name.into(),
-            zones,
-            panel_pins: Vec::new(),
-            ..RackPatch::default_synth()
-        }
+        RackPatch::from_zones(kit_name, zones).unwrap()
     }
 
     #[test]

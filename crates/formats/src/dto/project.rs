@@ -1908,15 +1908,15 @@ impl TryFrom<EditDto> for Edit {
             },
             EditDto::UpdateRackVoice { id, voice } => Self::UpdateRackVoice {
                 id,
-                voice: voice.into(),
+                voice: voice.try_into()?,
             },
             EditDto::ReplaceRackVoice { id, voice } => Self::ReplaceRackVoice {
                 id,
-                voice: voice.into(),
+                voice: voice.try_into()?,
             },
             EditDto::AddRackZone { rack, zone, index } => Self::AddRackZone {
                 rack,
-                zone: zone.into(),
+                zone: zone.try_into()?,
                 index,
             },
             EditDto::RemoveRackZone { rack, zone } => Self::RemoveRackZone { rack, zone },

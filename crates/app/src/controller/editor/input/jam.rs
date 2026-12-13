@@ -250,18 +250,11 @@ mod tests {
             .enumerate()
             .map(|(i, &(midi, name))| {
                 let mut z = RackZone::blank_sample((i + 1) as u16, name);
-                z.low_midi = midi;
-                z.high_midi = midi;
-                z.root_midi = midi;
+                z.set_midi_bounds(midi, midi, Some(midi));
                 z
             })
             .collect();
-        RackPatch {
-            kit_name: "Kit".into(),
-            zones,
-            panel_pins: Vec::new(),
-            ..RackPatch::default_synth()
-        }
+        RackPatch::from_zones("Kit", zones).unwrap()
     }
 
     #[test]

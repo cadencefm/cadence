@@ -273,7 +273,7 @@ impl crate::view::FrameProjection<'_> {
         });
 
         let rack_name = rack.map_or_else(|| "Sampler".into(), |r| r.name.clone());
-        let zone_name = zone.map_or_else(|| "Zone".into(), |z| z.name.clone());
+        let zone_name = zone.map_or_else(|| "Zone".into(), |z| z.name().to_string());
         let module_name = module.map_or_else(|| "Sampler".into(), |m| m.name.clone());
         let sample_path = smp.and_then(|s| s.path.clone());
         let query_step = self.query_time.max(0.0).floor() as u64;

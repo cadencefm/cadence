@@ -25,14 +25,14 @@ impl DurableDocument<'_> {
             category => category,
         };
         let mut preset = RackPreset::new(name.trim(), Some(category.to_owned()), patch.clone());
-        for (zone, module, sampler) in preset.patch.sampler_modules_mut() {
-            if let Some(locator) = sampler.path.as_deref() {
+        preset.patch.rewrite_sampler_paths(|zone, module, path| {
+            if let Some(locator) = path.as_deref() {
                 let key = cadence_core::rack::module_sample_key(rack, zone, module);
                 if let Some(next) = self.relativize_sample_locator(key, locator, parent) {
-                    sampler.path = Some(next);
+                    *path = Some(next);
                 }
             }
-        }
+        });
         preset.validate()?;
         Ok(preset)
     }
@@ -54,31 +54,24 @@ impl AssetCatalogs {
             return Ok(mid);
         }
         if let Some(existing) = zone
-            .modules
+            .modules()
             .iter()
             .find(|m| matches!(m.kind, ModuleKind::Sampler(_)))
             .map(|m| m.id)
         {
             return Ok(existing);
         }
-        ensure!(
-            zone.modules.len() < cadence_core::rack::MAX_MODULES_PER_ZONE,
-            "Zone '{}' already has the maximum {} modules",
-            zone.name,
-            cadence_core::rack::MAX_MODULES_PER_ZONE
-        );
         let mod_id = zone.next_module_id();
         let name = crate::rack::next_module_name(zone, ModuleKindTag::Sampler);
-        zone.modules.push(RackModule::new(
+        zone.add_module(RackModule::new(
             mod_id,
             name,
             ModuleKindTag::Sampler.default_kind(),
-        ));
+        ))?;
         if let Some(out_id) = zone.out_module().map(|m| m.id) {
-            if zone.cables.len() < cadence_core::rack::MAX_CABLES_PER_ZONE {
+            if zone.cables().len() < cadence_core::rack::MAX_CABLES_PER_ZONE {
                 let cid = zone.next_cable_id();
-                zone.cables
-                    .push(PatchCable::new(cid, mod_id, out_id, InPort::In, 1.0));
+                zone.add_cable(PatchCable::new(cid, mod_id, out_id, InPort::In, 1.0))?;
             }
         }
         Ok(mod_id)
@@ -123,9 +116,7 @@ impl AssetCatalogs {
             }
             Err(err) if require_loaded => Err(err),
             Err(_) => {
-                if let Some(ModuleKind::Sampler(smp)) =
-                    zone.module_mut(sampler_id).map(|m| &mut m.kind)
-                {
+                zone.update_sampler(sampler_id, |smp| {
                     if smp.path.as_deref() != Some(trimmed) {
                         smp.path = Some(trimmed.to_string());
                         smp.sample_start = 0;
@@ -133,8 +124,7 @@ impl AssetCatalogs {
                         smp.loop_start = 0;
                         smp.loop_end = 0;
                     }
-                }
-                zone.validate()?;
+                })?;
                 Ok(())
             }
         }
@@ -191,8 +181,7 @@ impl AssetCatalogs {
             .and_then(|s| s.to_str())
             .filter(|s| !s.is_empty())
             .unwrap_or("Kit");
-        rack.kit_name = label.chars().take(64).collect();
-        rack.validate()?;
+        rack.set_kit_name(label.chars().take(64).collect::<String>())?;
         Ok(rack)
     }
 
@@ -253,16 +242,16 @@ impl AssetCatalogs {
             workflow::SoundChoice::Sampler { path, .. } => {
                 let mut rack = RackPatch::default_sampler();
                 if let Some(path) = path.as_deref() {
-                    if let Some(z0) = rack.zones.first_mut() {
-                        self.load_and_apply_zone_sample(io, z0, path, 60, false, require_loaded)?;
-                    }
+                    rack.try_edit_zone_at(0, |z0| {
+                        self.load_and_apply_zone_sample(io, z0, path, 60, false, require_loaded)
+                    })?;
                 }
                 rack
             }
             workflow::SoundChoice::Folder { path, label } => {
                 let mut imported = self.import_multisample_folder(io, path)?;
                 if !label.trim().is_empty() {
-                    imported.kit_name = label.trim().chars().take(64).collect();
+                    imported.set_kit_name(label.trim().chars().take(64).collect::<String>())?;
                 }
                 imported
             }
@@ -288,20 +277,25 @@ impl Document {
             .voice_patch()
             .context("The destination rack has no voice stage")?
             .clone();
-        let zone = voice
-            .zone_mut(zone_id)
-            .context("The destination zone no longer exists")?;
-        let sampler_id = AssetCatalogs::ensure_zone_sampler_module(zone, module)?;
         ensure!(
-            zone.apply_sample_defaults(Some(sampler_id), chosen.locator, &chosen.sample),
-            "Failed to assign the selected sample"
+            voice.zone(zone_id).is_some(),
+            "The destination zone no longer exists"
         );
-        zone.validate()?;
-        let module_name = &zone.module(sampler_id).context("Sampler missing")?.name;
-        let label = format!(
-            "Loaded {} into {} · {} · {module_name}",
-            chosen.name, rack.name, zone.name
-        );
+        let label = voice.try_edit_zone(zone_id, |zone| {
+            let sampler_id = AssetCatalogs::ensure_zone_sampler_module(zone, module)?;
+            ensure!(
+                zone.apply_sample_defaults(Some(sampler_id), chosen.locator, &chosen.sample),
+                "Failed to assign the selected sample"
+            );
+            zone.validate()?;
+            let module_name = &zone.module(sampler_id).context("Sampler missing")?.name;
+            Ok(format!(
+                "Loaded {} into {} · {} · {module_name}",
+                chosen.name,
+                rack.name,
+                zone.name()
+            ))
+        })?;
         Ok(SongEdit::new(
             vec![Edit::UpdateRackVoice { id, voice }],
             label,
@@ -319,19 +313,19 @@ impl Document {
             .context("The destination rack no longer exists")?;
         let voice = owner.voice_patch().context("Rack has no voice stage")?;
         ensure!(
-            voice.zones.len() < cadence_core::rack::MAX_ZONES,
+            voice.zones().len() < cadence_core::rack::MAX_ZONES,
             "Rack already has the maximum number of zones"
         );
         let new_id = self.zone_ids(id)?.allocate()?;
         let name = crate::unique_name(
             &chosen.name,
-            voice.zones.iter().map(|z| z.name.as_str()),
+            voice.zones().iter().map(|z| z.name()),
             Some(RackZone::MAX_NAME_CHARS),
         );
         let pad = voice
-            .zones
+            .zones()
             .iter()
-            .any(|z| z.low_midi == z.high_midi)
+            .any(|z| z.is_single_key())
             .then(|| crate::zones::next_free_midi(voice));
         let mut zone = match pad {
             Some(note) => RackZone::sample_pad(new_id, name.clone(), note, &chosen.locator),
@@ -343,13 +337,10 @@ impl Document {
             "Sampler missing"
         );
         if let Some(note) = pad {
-            zone.low_midi = note;
-            zone.high_midi = note;
-            zone.root_midi = note;
-            if let Some(ModuleKind::Sampler(sampler)) = zone.module_mut(module).map(|m| &mut m.kind)
-            {
+            zone.try_set_key_range(note, note, note)?;
+            zone.update_sampler(module, |sampler| {
                 sampler.root_midi = note;
-            }
+            })?;
         }
         self.add_voice_zone(
             id,
@@ -360,15 +351,12 @@ impl Document {
     }
 
     pub(crate) fn default_preset_category(rack: &RackPatch) -> &'static str {
-        if rack.zones.len() > 1 {
+        let first = rack.first_zone();
+        if rack.zones().len() > 1 {
             "Kit"
         } else if rack.has_samplers() {
             "Sampler"
-        } else if rack
-            .zones
-            .first()
-            .is_some_and(|z| z.cables.len() >= 5 || z.modules.len() >= 6)
-        {
+        } else if first.cables().len() >= 5 || first.modules().len() >= 6 {
             "Modular"
         } else {
             "Synth"
@@ -411,20 +399,20 @@ impl Document {
             .zone(zone_id)
             .with_context(|| format!("Zone z{zone_id} missing"))?;
         ensure!(
-            zone.modules.len() < MAX_MODULES_PER_ZONE,
+            zone.modules().len() < MAX_MODULES_PER_ZONE,
             "Zone '{}' already has the maximum {MAX_MODULES_PER_ZONE} modules",
-            zone.name
+            zone.name()
         );
         if kind == ModuleKindTag::Resonator {
             let res_count = zone
-                .modules
+                .modules()
                 .iter()
                 .filter(|m| m.kind.tag() == ModuleKindTag::Resonator)
                 .count();
             ensure!(
                 res_count < MAX_RESONATORS_PER_ZONE,
                 "Zone '{}' already has the maximum {MAX_RESONATORS_PER_ZONE} Resonator modules",
-                zone.name
+                zone.name()
             );
         }
         let mod_id = zone.next_module_id();
@@ -557,9 +545,9 @@ impl Document {
             .zone(zone_id)
             .with_context(|| format!("Zone z{zone_id} missing"))?;
         ensure!(
-            zone.cables.len() < MAX_CABLES_PER_ZONE,
+            zone.cables().len() < MAX_CABLES_PER_ZONE,
             "Zone '{}' already has the maximum {MAX_CABLES_PER_ZONE} cables",
-            zone.name
+            zone.name()
         );
         let from_m = zone
             .module(from_module)
@@ -631,59 +619,60 @@ impl Document {
             .voice_patch(rack_id)
             .context("Sound Rack missing")?
             .clone();
-        let zone = voice
-            .zone_mut(zone_id)
-            .with_context(|| format!("Zone z{zone_id} missing"))?;
-        let existing = *zone
-            .cable(cable_id)
-            .with_context(|| format!("Cable c{cable_id} missing"))?;
-        let from_module = existing.from_module;
-        ensure!(
-            !zone.cables.iter().any(|c| {
-                c.id != cable_id
-                    && c.from_module == from_module
-                    && c.to_module == to_module
-                    && c.to_port == to_port
-            }),
-            "Cable from m{from_module} → m{to_module}.{} already exists",
-            to_port.slug()
-        );
-        let to_kind = zone
-            .module(to_module)
-            .with_context(|| format!("Target module m{to_module} missing"))?
-            .kind
-            .tag();
-        let old_to_kind = zone.module(existing.to_module).map(|m| m.kind.tag());
-        let (lo, hi) = cadence_core::rack::cable_amount_range(to_kind, to_port);
-        let next_amount = if (lo..=hi).contains(&existing.amount)
-            && ((existing.to_port == to_port && old_to_kind == Some(to_kind))
-                || (existing.to_port == InPort::In) == (to_port == InPort::In))
-        {
-            existing.amount
-        } else {
-            cable_default_amount(to_kind, to_port)
-        };
-        let from_name = zone
-            .module(from_module)
-            .map_or_else(|| format!("m{from_module}"), |m| m.name.clone());
-        let to_name = zone
-            .module(to_module)
-            .map_or_else(|| format!("m{to_module}"), |m| m.name.clone());
-        if let Some(c) = zone.cable_mut(cable_id) {
-            c.to_module = to_module;
-            c.to_port = to_port;
-            c.amount = next_amount;
-        }
-        voice.validate()?;
-        Ok(SongEdit::new(
-            vec![Edit::UpdateRackVoice { id: rack_id, voice }],
-            format!(
+        let label = voice.try_edit_zone(zone_id, |zone| {
+            let existing = *zone
+                .cable(cable_id)
+                .with_context(|| format!("Cable c{cable_id} missing"))?;
+            let from_module = existing.from_module;
+            ensure!(
+                !zone.cables().iter().any(|c| {
+                    c.id != cable_id
+                        && c.from_module == from_module
+                        && c.to_module == to_module
+                        && c.to_port == to_port
+                }),
+                "Cable from m{from_module} → m{to_module}.{} already exists",
+                to_port.slug()
+            );
+            let to_kind = zone
+                .module(to_module)
+                .with_context(|| format!("Target module m{to_module} missing"))?
+                .kind
+                .tag();
+            let old_to_kind = zone.module(existing.to_module).map(|m| m.kind.tag());
+            let (lo, hi) = cadence_core::rack::cable_amount_range(to_kind, to_port);
+            let next_amount = if (lo..=hi).contains(&existing.amount)
+                && ((existing.to_port == to_port && old_to_kind == Some(to_kind))
+                    || (existing.to_port == InPort::In) == (to_port == InPort::In))
+            {
+                existing.amount
+            } else {
+                cable_default_amount(to_kind, to_port)
+            };
+            let from_name = zone
+                .module(from_module)
+                .map_or_else(|| format!("m{from_module}"), |m| m.name.clone());
+            let to_name = zone
+                .module(to_module)
+                .map_or_else(|| format!("m{to_module}"), |m| m.name.clone());
+            let modules = zone.modules().to_vec();
+            let mut cables = zone.cables().to_vec();
+            if let Some(c) = cables.iter_mut().find(|c| c.id == cable_id) {
+                c.to_module = to_module;
+                c.to_port = to_port;
+                c.amount = next_amount;
+            }
+            zone.replace_graph(modules, cables)?;
+            Ok(format!(
                 "Re-patched c{cable_id} · {from_name} → {to_name}.{} ({})",
                 to_port.slug(),
                 format_cable_amount(to_kind, to_port, next_amount)
-            ),
+            ))
+        })?;
+        Ok(
+            SongEdit::new(vec![Edit::UpdateRackVoice { id: rack_id, voice }], label)
+                .rack(RackEdit::Cable(rack_id, zone_id, cable_id)),
         )
-        .rack(RackEdit::Cable(rack_id, zone_id, cable_id)))
     }
 
     pub(super) fn apply_rack_pin_control(&self, rack: Id, pin: PanelPin) -> Result<SongEdit> {

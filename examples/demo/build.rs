@@ -41,9 +41,9 @@ use cadence_core::params::{NodeParam, ParamRef, ValueMode, VoiceSlotParam};
 use cadence_core::rack::{
     drum_midi, normalize_cable_amount, EnvMode, EnvModule, FilterMode, FilterModule, InPort,
     LfoModule, LfoShape, ModuleKind, ModuleKindTag, ModuleParam, NoiseColor, NoiseModule,
-    OutModule, PanelPin, PatchCable, PitchTracking, RackModule, RackParam, RackPatch, RackZone,
-    SamplerModule, TriggerMode, VcaModule, VcoModule, VoiceMode, VoiceSettings, Waveform,
-    ZoneParam,
+    OutModule, PanelPin, PatchCable, PitchTracking, RackModule, RackParam, RackPatch,
+    RackPatchSpec, RackZone, RackZoneSpec, SamplerModule, TriggerMode, VcaModule, VcoModule,
+    VoiceMode, VoiceSettings, Waveform, ZoneParam,
 };
 
 const ROOT_MIDI: u8 = 53; // F3 (F natural minor)
@@ -159,16 +159,12 @@ struct ZoneSpec<'a> {
 }
 
 fn single_zone_rack(zone: RackZone, panel_pins: Vec<PanelPin>) -> RackPatch {
-    RackPatch {
-        kit_name: String::new(),
+    RackPatch::from_spec(RackPatchSpec {
         zones: vec![zone],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
         panel_pins,
-    }
+        ..RackPatchSpec::default()
+    })
+    .expect("valid single-zone rack")
 }
 
 fn edm_zone(id: u16, spec: ZoneSpec<'_>) -> RackZone {
@@ -237,27 +233,24 @@ fn edm_zone(id: u16, spec: ZoneSpec<'_>) -> RackZone {
             ],
         )
     };
-    RackZone {
+    RackZone::from_spec(RackZoneSpec {
         id,
         name: spec.name.into(),
         low_midi: spec.midi,
         high_midi: spec.midi,
         root_midi: spec.midi,
-        low_vel: 0.0,
-        high_vel: 1.0,
         gain_db: spec.gain_db,
         pan: spec.pan,
         choke_group: spec.choke_group,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
         modules,
         cables,
-    }
+        ..RackZoneSpec::default()
+    })
+    .expect("valid EDM kit zone")
 }
 
 fn edm_kit_rack() -> RackPatch {
-    RackPatch {
+    RackPatch::from_spec(RackPatchSpec {
         kit_name: "EDM Kit".into(),
         zones: vec![
             // z1: SD — snappy center snare
@@ -405,9 +398,6 @@ fn edm_kit_rack() -> RackPatch {
                 },
             ),
         ],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
         cutoff_hz: 16_500.0,
         resonance: 0.04,
         panel_pins: vec![
@@ -422,28 +412,18 @@ fn edm_kit_rack() -> RackPatch {
             PanelPin::module(ZONE_CH, KIT_FILTER_MOD, ModuleParam::Cutoff, "CH Cutoff"),
             PanelPin::module(ZONE_OH, KIT_FILTER_MOD, ModuleParam::Cutoff, "OH Cutoff"),
         ],
-    }
+        ..RackPatchSpec::default()
+    })
+    .expect("valid EDM kit")
 }
 
 // Sculpted F1 Analog Kick (pure sine body + crisp transient click, fixed at 43.65 Hz).
 fn kick_rack() -> RackPatch {
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Club Kick".into(),
-        low_midi: 0,
-        high_midi: 127,
         root_midi: 29, // F1 (43.65 Hz) — locked to song tonic!
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings {
-            pitch_tracking: PitchTracking::Fixed,
-            ..VoiceSettings::default()
-        },
+        voice: VoiceSettings::default().with_pitch_tracking(PitchTracking::Fixed),
         modules: vec![
             RackModule::new(
                 1,
@@ -530,7 +510,9 @@ fn kick_rack() -> RackPatch {
             PatchCable::new(7, 8, 7, InPort::Cv, 1.0),
             PatchCable::new(8, 7, 9, InPort::In, 1.0),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid kick zone");
     single_zone_rack(
         zone,
         vec![
@@ -545,20 +527,9 @@ fn kick_rack() -> RackPatch {
 }
 
 fn perc_rack() -> RackPatch {
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Tech Perc".into(),
-        low_midi: 0,
-        high_midi: 127,
-        root_midi: 60,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
                 1,
@@ -664,7 +635,9 @@ fn perc_rack() -> RackPatch {
             PatchCable::new(10, 9, 8, InPort::Cv, 1.0),
             PatchCable::new(11, 8, 10, InPort::In, 1.0),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid perc zone");
     single_zone_rack(
         zone,
         vec![
@@ -679,26 +652,11 @@ fn perc_rack() -> RackPatch {
 }
 
 fn bass_rack() -> RackPatch {
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Sub Drive".into(),
-        low_midi: 0,
-        high_midi: 127,
-        root_midi: 60,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings {
-            voice_mode: VoiceMode::Mono,
-            legato: true,
-            glide_ms: 16.0,
-            pitch_tracking: PitchTracking::Chromatic,
-            phase_reset: true,
-        },
+        voice: VoiceSettings::new(VoiceMode::Mono, true, 16.0, PitchTracking::Chromatic, true)
+            .expect("valid bass voice settings"),
         modules: vec![
             RackModule::new(
                 1,
@@ -786,7 +744,9 @@ fn bass_rack() -> RackPatch {
             PatchCable::new(6, 6, 5, InPort::Cv, 1.0),
             PatchCable::new(7, 7, BASS_FILTER_MOD, InPort::Cv, 1.9),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid bass zone");
     single_zone_rack(
         zone,
         vec![
@@ -803,23 +763,11 @@ fn bass_rack() -> RackPatch {
 
 // Widened/tightened 5-voice Supersaw pad & drop stab stack.
 fn supersaw_rack() -> RackPatch {
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Supersaw".into(),
-        low_midi: 0,
-        high_midi: 127,
-        root_midi: 60,
-        low_vel: 0.0,
-        high_vel: 1.0,
         gain_db: -12.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings {
-            phase_reset: false,
-            ..VoiceSettings::default()
-        },
+        voice: VoiceSettings::default().with_phase_reset(false),
         modules: vec![
             RackModule::new(
                 1,
@@ -914,7 +862,9 @@ fn supersaw_rack() -> RackPatch {
             PatchCable::new(6, 6, SUPERSAW_FILTER_MOD, InPort::Cv, 1.65),
             PatchCable::new(7, 7, SUPERSAW_FILTER_MOD, InPort::Cv, 0.08),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid supersaw zone");
     single_zone_rack(
         zone,
         vec![
@@ -933,24 +883,13 @@ fn supersaw_rack() -> RackPatch {
 fn lead_rack() -> RackPatch {
     let cutoff_hz = 4200.0;
     let sweep_octaves = 1.85;
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Anthem Lead".into(),
-        low_midi: 0,
-        high_midi: 127,
-        root_midi: 60,
-        low_vel: 0.0,
-        high_vel: 1.0,
         gain_db: -5.5,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings {
-            voice_mode: VoiceMode::Poly,
-            phase_reset: false,
-            ..VoiceSettings::default()
-        },
+        voice: VoiceSettings::default()
+            .with_voice_mode(VoiceMode::Poly)
+            .with_phase_reset(false),
         modules: vec![
             RackModule::new(
                 1,
@@ -1074,7 +1013,9 @@ fn lead_rack() -> RackPatch {
             PatchCable::new(10, 10, 1, InPort::PitchCv, 0.05),
             PatchCable::new(11, 10, 2, InPort::PitchCv, 0.05),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid lead zone");
     single_zone_rack(
         zone,
         vec![
@@ -1091,20 +1032,9 @@ fn lead_rack() -> RackPatch {
 fn arp_rack() -> RackPatch {
     let cutoff_hz = 1900.0;
     let sweep_octaves = 2.4;
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Glass Arp".into(),
-        low_midi: 0,
-        high_midi: 127,
-        root_midi: 60,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
                 1,
@@ -1208,7 +1138,9 @@ fn arp_rack() -> RackPatch {
             PatchCable::new(9, 9, 8, InPort::Cv, 1.0),
             PatchCable::new(10, 8, 10, InPort::In, 1.0),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid arp zone");
     single_zone_rack(
         zone,
         vec![
@@ -1225,20 +1157,10 @@ fn arp_rack() -> RackPatch {
 fn bell_rack() -> RackPatch {
     let cutoff_hz = 5600.0;
     let sweep_octaves = 1.4;
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Shimmer Bell".into(),
-        low_midi: 0,
-        high_midi: 127,
-        root_midi: 60,
-        low_vel: 0.0,
-        high_vel: 1.0,
         gain_db: -2.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
                 1,
@@ -1342,7 +1264,9 @@ fn bell_rack() -> RackPatch {
             PatchCable::new(9, 9, 8, InPort::Cv, 1.0),
             PatchCable::new(10, 8, 10, InPort::In, 1.0),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid bell zone");
     single_zone_rack(
         zone,
         vec![
@@ -1358,26 +1282,12 @@ fn bell_rack() -> RackPatch {
 
 // Mono legato wide noise + fifth-detuned saw riser & drop downlifter synth.
 fn fx_sweep_rack() -> RackPatch {
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "FX Sweep".into(),
-        low_midi: 0,
-        high_midi: 127,
-        root_midi: 60,
-        low_vel: 0.0,
-        high_vel: 1.0,
         gain_db: -3.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings {
-            voice_mode: VoiceMode::Mono,
-            legato: true,
-            glide_ms: 0.0,
-            pitch_tracking: PitchTracking::Chromatic,
-            phase_reset: false,
-        },
+        voice: VoiceSettings::new(VoiceMode::Mono, true, 0.0, PitchTracking::Chromatic, false)
+            .expect("valid fx sweep voice settings"),
         modules: vec![
             RackModule::new(
                 1,
@@ -1458,7 +1368,9 @@ fn fx_sweep_rack() -> RackPatch {
             PatchCable::new(5, 5, 7, InPort::In, 1.0),
             PatchCable::new(6, 6, 5, InPort::Cv, 1.0),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid fx sweep zone");
     single_zone_rack(
         zone,
         vec![

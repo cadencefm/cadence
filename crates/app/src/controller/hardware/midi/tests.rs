@@ -915,9 +915,10 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
         .expect("demo Saw rack");
     let saw_id = saw.id;
     let patch = saw.voice_patch().expect("Saw voice");
-    let zone_id = patch.zones[0].id;
-    let filter_mod_id = patch.zones[0]
-        .modules
+    let zone_id = patch.first_zone().id();
+    let filter_mod_id = patch
+        .first_zone()
+        .modules()
         .iter()
         .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
         .expect("Saw filter module")
@@ -1123,11 +1124,13 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
         .voice_patch(rack_id)
         .unwrap()
         .clone();
-    let zone_id = voice.zones[0].id;
-    voice.panel_pins.insert(
-        0,
-        cadence_core::rack::PanelPin::zone(zone_id, ZoneParam::RootMidi, "Root"),
-    );
+    let zone_id = voice.first_zone().id();
+    voice
+        .pin_control(
+            cadence_core::rack::PanelPin::zone(zone_id, ZoneParam::RootMidi, "Root"),
+            Some(0),
+        )
+        .unwrap();
     app.author(crate::MaterialEdit::Edit {
         edit: Edit::UpdateRackVoice { id: rack_id, voice },
     })
@@ -1154,7 +1157,14 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
         .unwrap();
     app.studio(StudioCommand::SetRackTab(RackTab::Patchbay))
         .unwrap();
-    let cable_id = app.document().project().voice_patch(rack_id).unwrap().zones[0].cables[0].id;
+    let cable_id = app
+        .document()
+        .project()
+        .voice_patch(rack_id)
+        .unwrap()
+        .first_zone()
+        .cables()[0]
+        .id;
     app.pointer_lens(
         crate::pointer::focused_test_source(&app)
             .sound(crate::pointer::SoundOp::SelectRackCable(cable_id)),
@@ -1891,8 +1901,8 @@ fn midi_pickup_reads_authored_project_during_active_preset_preview() {
 
     let mut project = Project::demo();
     let rack = project.lanes[0].rack;
-    let zone = project.voice_patch(rack).unwrap().zones[0].id;
-    let module = project.voice_patch(rack).unwrap().zones[0].modules[0].id;
+    let zone = project.voice_patch(rack).unwrap().first_zone().id();
+    let module = project.voice_patch(rack).unwrap().first_zone().modules()[0].id;
     let addr = ParamRef::Module {
         rack,
         zone,
@@ -1902,13 +1912,25 @@ fn midi_pickup_reads_authored_project_during_active_preset_preview() {
 
     // Authored patch has Level = 0.90; preview preset has the same module ID at Level = 0.10.
     let mut authored_patch = project.voice_patch(rack).unwrap().clone();
-    if let ModuleKind::Vco(vco) = &mut authored_patch.zones[0].modules[0].kind {
-        vco.level = 0.90;
-    }
+    authored_patch
+        .try_edit_zone(zone, |z| {
+            z.update_module_kind(module, |kind| {
+                if let ModuleKind::Vco(vco) = kind {
+                    vco.level = 0.90;
+                }
+            })
+        })
+        .unwrap();
     let mut preview_patch = authored_patch.clone();
-    if let ModuleKind::Vco(vco) = &mut preview_patch.zones[0].modules[0].kind {
-        vco.level = 0.10;
-    }
+    preview_patch
+        .try_edit_zone(zone, |z| {
+            z.update_module_kind(module, |kind| {
+                if let ModuleKind::Vco(vco) = kind {
+                    vco.level = 0.10;
+                }
+            })
+        })
+        .unwrap();
     *project
         .voice_rack_mut(rack)
         .unwrap()

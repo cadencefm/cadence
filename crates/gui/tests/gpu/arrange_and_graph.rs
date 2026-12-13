@@ -1190,7 +1190,7 @@ fn gpu_renders_shared_ground_form_in_arrange_and_the_composition_graph() {
         let pad_inst = alloc();
         let lead_inst = alloc();
         let mut kit_rack = RackPatch::default_synth();
-        kit_rack.kit_name = "909 Kit".into();
+        kit_rack.set_kit_name("909 Kit").unwrap();
         project
             .racks
             .push(Rack::voice(kit_inst, "909 Kit", kit_rack));

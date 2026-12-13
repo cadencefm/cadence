@@ -17,7 +17,7 @@ pub(crate) fn format_voice_param_short(
 /// Pick the shortest unambiguous `TransformOp::Control { target }` string for `param` on `rack`
 /// that round-trips cleanly through `resolve_control_for_rack`.
 pub(crate) fn canonical_control_target_name(rack: &RackPatch, param: InstrumentParam) -> String {
-    if let Some(pin) = rack.panel_pins.iter().find(|p| p.target == param) {
+    if let Some(pin) = rack.panel_pins().iter().find(|p| p.target == param) {
         let label = pin.display_label();
         if resolve_control_for_rack(label, rack).ok() == Some(param) {
             return label.to_string();
@@ -46,7 +46,7 @@ pub(crate) fn canonical_control_target_name(rack: &RackPatch, param: InstrumentP
         }
         InstrumentParam::Zone { zone, param: zp } => {
             if let Some(z) = rack.zone(zone) {
-                let named = format!("{}.{}", z.name, zp.name());
+                let named = format!("{}.{}", z.name(), zp.name());
                 if resolve_control_for_rack(&named, rack).ok() == Some(param) {
                     return named;
                 }
@@ -54,7 +54,7 @@ pub(crate) fn canonical_control_target_name(rack: &RackPatch, param: InstrumentP
             format!("z{zone}.{}", zp.name())
         }
         InstrumentParam::Cable { zone, cable } => {
-            if rack.zones.len() == 1 {
+            if rack.zones().len() == 1 {
                 format!("c{cable}")
             } else {
                 format!("z{zone}.c{cable}")
@@ -171,7 +171,7 @@ impl Parameters<'_> {
                     });
                 }
             }
-            for zone in &patch.zones {
+            for zone in patch.zones() {
                 for zp in ZoneParam::ALL
                     .iter()
                     .copied()
@@ -179,26 +179,26 @@ impl Parameters<'_> {
                 {
                     push_addr(ParamRef::Zone {
                         rack: r.id,
-                        zone: zone.id,
+                        zone: zone.id(),
                         param: zp,
                     });
                 }
-                for m in &zone.modules {
+                for m in zone.modules() {
                     for &mp in m.kind.tag().params() {
                         if mp.is_automatable() {
                             push_addr(ParamRef::Module {
                                 rack: r.id,
-                                zone: zone.id,
+                                zone: zone.id(),
                                 module: m.id,
                                 param: mp,
                             });
                         }
                     }
                 }
-                for c in &zone.cables {
+                for c in zone.cables() {
                     push_addr(ParamRef::Cable {
                         rack: r.id,
-                        zone: zone.id,
+                        zone: zone.id(),
                         cable: c.id,
                     });
                 }

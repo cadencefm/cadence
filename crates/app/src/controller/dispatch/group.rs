@@ -242,7 +242,7 @@ impl<'a> SelectionPlan<'a> {
                     .document
                     .authored_project()
                     .voice_patch(rack)
-                    .and_then(|patch| patch.panel_pins.get(pin_index))
+                    .and_then(|patch| patch.panel_pins().get(pin_index))
                     .context("Quick Panel pin missing")?;
                 ensure!(
                     pin.target == target,

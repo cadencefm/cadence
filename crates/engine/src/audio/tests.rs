@@ -12,8 +12,8 @@ use cadence_core::params::{ParamRef, RackParam, ValueMode, ZoneParam};
 use cadence_core::rack::{
     drum_midi, module_sample_key, EnvModule, FilterMode, FilterModule, InPort, ModuleKind,
     ModuleParam, NoiseColor, NoiseModule, OutModule, PanelPin, PatchCable, PitchTracking,
-    RackModule, RackPatch, RackZone, SamplerModule, TriggerMode, VcaModule, VcoModule, VoiceMode,
-    VoiceSettings, Waveform,
+    RackModule, RackPatch, RackPatchSpec, RackZone, RackZoneSpec, SamplerModule, TriggerMode,
+    VcaModule, VcoModule, VoiceMode, VoiceSettings, Waveform,
 };
 use cadence_core::sampler::{SampleData, SampleLoopMode, SampleMetadata};
 use cadence_core::score::{LiveWindow, ScoreEvent};
@@ -53,51 +53,42 @@ fn rack_project(length_steps: u32, events: Vec<NoteEvent>, rack: RackPatch) -> P
 }
 
 /// Mutate `Amp Env` (module 4) on `RackPatch::default_synth()` or `RackPatch::default_sampler()`.
-fn amp_env_mut(rack: &mut RackPatch) -> &mut EnvModule {
-    match &mut rack.zones[0]
-        .module_mut(4)
-        .expect("default rack amp env module 4")
-        .kind
-    {
-        ModuleKind::Env(env) => env,
-        other => panic!("expected Env at module 4, got {other:?}"),
-    }
+fn edit_amp_env(rack: &mut RackPatch, f: impl FnOnce(&mut EnvModule)) {
+    rack.try_edit_zone_at(0, |z| {
+        z.update_module_kind(4, |kind| match kind {
+            ModuleKind::Env(env) => f(env),
+            other => panic!("expected Env at module 4, got {other:?}"),
+        })
+    })
+    .unwrap();
 }
 
 /// Mutate `Filter` (module 2) on `RackPatch::default_synth()` or `RackPatch::default_sampler()`.
-fn filter_mut(rack: &mut RackPatch) -> &mut FilterModule {
-    match &mut rack.zones[0]
-        .module_mut(2)
-        .expect("default rack filter module 2")
-        .kind
-    {
-        ModuleKind::Filter(flt) => flt,
-        other => panic!("expected Filter at module 2, got {other:?}"),
-    }
+fn edit_filter(rack: &mut RackPatch, f: impl FnOnce(&mut FilterModule)) {
+    rack.try_edit_zone_at(0, |z| {
+        z.update_module_kind(2, |kind| match kind {
+            ModuleKind::Filter(flt) => f(flt),
+            other => panic!("expected Filter at module 2, got {other:?}"),
+        })
+    })
+    .unwrap();
 }
 
 /// Mutate `Sampler` (module 1) on `RackPatch::default_sampler()`.
-fn sampler_mut(rack: &mut RackPatch) -> &mut SamplerModule {
-    match &mut rack.zones[0]
-        .module_mut(1)
-        .expect("default sampler module 1")
-        .kind
-    {
-        ModuleKind::Sampler(smp) => smp,
-        other => panic!("expected Sampler at module 1, got {other:?}"),
-    }
+fn edit_sampler(rack: &mut RackPatch, f: impl FnOnce(&mut SamplerModule)) {
+    rack.try_edit_zone_at(0, |z| z.update_sampler(1, f))
+        .unwrap();
 }
 
 /// Mutate `Out` on a zone (module 5 for `default_sampler`, module 6 for `default_synth`).
-fn out_mut(rack: &mut RackPatch, module_id: u16) -> &mut OutModule {
-    match &mut rack.zones[0]
-        .module_mut(module_id)
-        .expect("out module")
-        .kind
-    {
-        ModuleKind::Out(out) => out,
-        other => panic!("expected Out at module {module_id}, got {other:?}"),
-    }
+fn edit_out(rack: &mut RackPatch, module_id: u16, f: impl FnOnce(&mut OutModule)) {
+    rack.try_edit_zone_at(0, |z| {
+        z.update_module_kind(module_id, |kind| match kind {
+            ModuleKind::Out(out) => f(out),
+            other => panic!("expected Out at module {module_id}, got {other:?}"),
+        })
+    })
+    .unwrap();
 }
 
 fn synthetic_sample(frames: usize, sample_rate: u32, freq_hz: f64) -> Arc<SampleData> {
@@ -152,13 +143,12 @@ fn sub_step_frame_scheduler_fires_events_at_exact_fractional_offsets() {
     // 120 BPM @ 16 kHz -> 16th step = 0.125 s = exactly 2000 frames!
     let sr = 16_000_u32;
     let mut rack = RackPatch::default_synth();
-    {
-        let env = amp_env_mut(&mut rack);
+    edit_amp_env(&mut rack, |env| {
         env.attack_ms = 0.2;
         env.decay_ms = 25.0;
         env.sustain = 0.0;
         env.release_ms = 10.0;
-    }
+    });
     let mut score = rack_project(16, Vec::new(), rack).compile().unwrap();
 
     // Inject two sub-step hits into step 0: offset 0.0 (frame 0) and offset 0.5 (frame 1000).
@@ -200,7 +190,8 @@ fn sub_step_frame_scheduler_fires_events_at_exact_fractional_offsets() {
 #[test]
 fn silent_runtime_handles_transport_live_jam_notes_audition_and_score_hotswap() {
     let mut rack = RackPatch::default_synth();
-    rack.zones[0].voice.voice_mode = VoiceMode::Poly;
+    rack.edit_zone_at(0, |z| z.voice.voice_mode = VoiceMode::Poly)
+        .unwrap();
     let score = rack_project(16, all_notes(16, 1), rack).compile().unwrap();
     let rt = AudioRuntime::start_with_samples(score.clone(), Vec::new(), true).unwrap();
 
@@ -314,8 +305,11 @@ fn polyphonic_chords_and_channel_send_delay_render_cleanly() {
 #[test]
 fn live_window_stop_at_halts_engine_and_mono_legato_retargets_single_voice() {
     let mut rack = RackPatch::default_synth();
-    rack.zones[0].voice.voice_mode = VoiceMode::Mono;
-    rack.zones[0].voice.legato = true;
+    rack.edit_zone_at(0, |z| {
+        z.voice.voice_mode = VoiceMode::Mono;
+        z.voice.legato = true;
+    })
+    .unwrap();
     let mut score = rack_project(
         4,
         vec![note(0, 1), note(1, 3), note(2, 5), note(3, 7)],
@@ -352,18 +346,20 @@ fn live_window_stop_at_halts_engine_and_mono_legato_retargets_single_voice() {
 fn mono_live_reattack_moves_between_layers_and_restores_other_held_keys() {
     use super::voice_pool::{LiveNote, VoicePool, ZoneTriggerCtx};
     let mut rack = RackPatch::default_synth();
-    let soft = &mut rack.zones[0];
-    soft.voice.voice_mode = VoiceMode::Mono;
-    soft.voice.legato = true;
-    soft.high_vel = 0.5;
-    let soft_id = soft.id;
-    let mut hard = soft.clone();
-    hard.id = soft_id + 1;
-    hard.name = "Hard".into();
-    hard.low_vel = 0.5;
-    hard.high_vel = 1.0;
-    let hard_id = hard.id;
-    rack.zones.push(hard);
+    let (soft_id, hard) = rack
+        .edit_zone_at(0, |soft| {
+            soft.voice.voice_mode = VoiceMode::Mono;
+            soft.voice.legato = true;
+            soft.set_high_vel(0.5);
+            let soft_id = soft.id();
+            let mut hard = soft.clone().with_id(soft_id + 1).unwrap();
+            hard.set_name("Hard").unwrap();
+            hard.set_vel_bounds(0.5, 1.0);
+            (soft_id, hard)
+        })
+        .unwrap();
+    let hard_id = hard.id();
+    rack.add_zone(hard).unwrap();
     let score = rack_project(4, vec![], rack.clone()).compile().unwrap();
     let samples = Vec::new();
     let ctx = ZoneTriggerCtx {
@@ -423,8 +419,8 @@ fn mono_live_reattack_moves_between_layers_and_restores_other_held_keys() {
     assert_eq!(held(&pool), [(soft_id, 62)]);
 
     // An edit can exclude the pitch from all zones before its next attack.
-    rack.zones[0].high_midi = 61;
-    rack.zones[0].root_midi = 60;
+    rack.try_edit_zone_at(0, |z| z.try_set_key_range(z.low_midi(), 61, 60))
+        .unwrap();
     let edited = rack_project(4, vec![], rack).compile().unwrap();
     let ctx = ZoneTriggerCtx {
         project: &edited,
@@ -435,23 +431,13 @@ fn mono_live_reattack_moves_between_layers_and_restores_other_held_keys() {
 }
 
 fn make_kick_zone(id: u16, midi: u8) -> RackZone {
-    RackZone {
+    RackZone::from_spec(RackZoneSpec {
         id,
         name: "BD".into(),
         low_midi: midi,
         high_midi: midi,
         root_midi: midi,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings {
-            pitch_tracking: PitchTracking::Fixed,
-            ..VoiceSettings::default()
-        },
+        voice: VoiceSettings::default().with_pitch_tracking(PitchTracking::Fixed),
         modules: vec![
             RackModule::new(
                 1,
@@ -503,27 +489,19 @@ fn make_kick_zone(id: u16, midi: u8) -> RackZone {
             PatchCable::new(3, 3, 4, InPort::Cv, 1.0),
             PatchCable::new(4, 4, 5, InPort::In, 1.0),
         ],
-    }
+        ..RackZoneSpec::default()
+    })
+    .unwrap()
 }
 
 fn make_snare_zone(id: u16, midi: u8) -> RackZone {
-    RackZone {
+    RackZone::from_spec(RackZoneSpec {
         id,
         name: "SD".into(),
         low_midi: midi,
         high_midi: midi,
         root_midi: 55,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings {
-            pitch_tracking: PitchTracking::Fixed,
-            ..VoiceSettings::default()
-        },
+        voice: VoiceSettings::default().with_pitch_tracking(PitchTracking::Fixed),
         modules: vec![
             RackModule::new(
                 1,
@@ -569,27 +547,20 @@ fn make_snare_zone(id: u16, midi: u8) -> RackZone {
             PatchCable::new(3, 3, 4, InPort::Cv, 1.0),
             PatchCable::new(4, 4, 5, InPort::In, 1.0),
         ],
-    }
+        ..RackZoneSpec::default()
+    })
+    .unwrap()
 }
 
 fn make_hat_zone(id: u16, name: &str, midi: u8, choke: Option<u8>, decay_ms: f32) -> RackZone {
-    RackZone {
+    RackZone::from_spec(RackZoneSpec {
         id,
         name: name.into(),
         low_midi: midi,
         high_midi: midi,
         root_midi: 72,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
         choke_group: choke,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings {
-            pitch_tracking: PitchTracking::Fixed,
-            ..VoiceSettings::default()
-        },
+        voice: VoiceSettings::default().with_pitch_tracking(PitchTracking::Fixed),
         modules: vec![
             RackModule::new(
                 1,
@@ -639,20 +610,21 @@ fn make_hat_zone(id: u16, name: &str, midi: u8, choke: Option<u8>, decay_ms: f32
             PatchCable::new(3, 3, 4, InPort::Cv, 1.0),
             PatchCable::new(4, 4, 5, InPort::In, 1.0),
         ],
-    }
+        ..RackZoneSpec::default()
+    })
+    .unwrap()
 }
 
 #[test]
 fn acid_303_accent_and_percussion_rack_with_hat_choke_render_cleanly() {
     // 1. Verify AcidLowPass accented hit is brighter/hotter than unaccented hit.
     let mut acid = RackPatch::acid_303();
-    {
-        let flt = filter_mut(&mut acid);
+    edit_filter(&mut acid, |flt| {
         flt.cutoff_hz = 260.0;
         flt.resonance = 0.72;
         flt.drive = 0.55;
         flt.vel_amount = 2.8;
-    }
+    });
     let render_single = |vel: f32| -> f64 {
         let s = note(0, 1).with_velocity(Velocity::new(vel).unwrap());
         let p = rack_project(4, vec![s], acid.clone());
@@ -668,21 +640,16 @@ fn acid_303_accent_and_percussion_rack_with_hat_choke_render_cleanly() {
     );
 
     // 2. Verify multi-zone drumkit Rack renders drums AND closed hat actually chokes open hat.
-    let kit = RackPatch {
-        kit_name: "Test Kit".into(),
-        zones: vec![
+    let kit = RackPatch::from_zones(
+        "Test Kit",
+        vec![
             make_kick_zone(1, drum_midi::BD),
             make_snare_zone(2, drum_midi::SD),
             make_hat_zone(3, "CH", drum_midi::CH, Some(1), 40.0),
             make_hat_zone(4, "OH", drum_midi::OH, Some(1), 800.0),
         ],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
+    )
+    .unwrap();
     kit.validate().unwrap();
 
     let build_kit_project = |events: Vec<NoteEvent>| -> Project {
@@ -869,26 +836,23 @@ fn unity_master_output_has_no_hidden_tanh_attenuation() {
         },
     ));
     let mut rack = RackPatch::default_sampler();
-    {
-        let smp = sampler_mut(&mut rack);
+    edit_sampler(&mut rack, |smp| {
         smp.path = Some("./sine.wav".into());
         smp.root_midi = 60;
         smp.one_shot = false;
-    }
-    {
-        let flt = filter_mut(&mut rack);
+    });
+    edit_filter(&mut rack, |flt| {
         flt.cutoff_hz = 20_000.0;
         flt.resonance = 0.0;
-    }
-    {
-        let env = amp_env_mut(&mut rack);
+    });
+    edit_amp_env(&mut rack, |env| {
         // Smooth 20 ms onset (4 full cycles of 200 Hz sine) avoids causal step overshoot
         // through Out's 12 Hz DcBlocker while hitting exact 1.0 steady-state sustain.
         env.attack_ms = 20.0;
         env.decay_ms = 1.0;
         env.sustain = 1.0;
-    }
-    out_mut(&mut rack, 5).pan = -1.0; // pan_mono_equal_power(-1.0) = [1.0, 0.0]
+    });
+    edit_out(&mut rack, 5, |out| out.pan = -1.0); // pan_mono_equal_power(-1.0) = [1.0, 0.0]
 
     p.racks.push(Rack::voice(1, "RefSmp", rack));
     let mut lane = Lane::new(1, "Ref", 1);
@@ -919,34 +883,33 @@ fn multizone_rack_survives_live_edit_unclamped_gain_choke_and_filter_isolation()
     // - Zone 2: Layered Sample pad at MIDI 60 (choke group 1, pan +1.0, gain_db +6.0)
     // - Zone 3: HighPass Noise/Filter hat zone at MIDI 42 (cutoff 7500 Hz)
     let mut z1 = RackZone::sample_pad(1, "LayerL", 60, "./test.wav");
-    z1.choke_group = Some(1);
-    z1.pan = -1.0;
-    if let Some(ModuleKind::Sampler(smp)) = z1.module_mut(1).map(|m| &mut m.kind) {
+    z1.set_choke_group(Some(1)).unwrap();
+    z1.set_pan(-1.0).unwrap();
+    z1.update_sampler(1, |smp| {
         smp.coarse_semitones = 24;
         smp.fine_cents = 75.0;
         smp.one_shot = true;
-    }
+    })
+    .unwrap();
 
     let mut z2 = RackZone::sample_pad(2, "LayerR", 60, "./test.wav");
-    z2.choke_group = Some(1);
-    z2.pan = 1.0;
-    z2.gain_db = 6.0;
-    if let Some(ModuleKind::Sampler(smp)) = z2.module_mut(1).map(|m| &mut m.kind) {
+    z2.set_choke_group(Some(1)).unwrap();
+    z2.set_pan(1.0).unwrap();
+    z2.set_gain_db(6.0).unwrap();
+    z2.update_sampler(1, |smp| {
         smp.one_shot = true;
-    }
+    })
+    .unwrap();
 
     let z3 = make_hat_zone(3, "HatHPF", 42, Some(2), 180.0);
 
-    let kit = RackPatch {
+    let kit = RackPatch::from_spec(RackPatchSpec {
         kit_name: "TestKit".into(),
         zones: vec![z1, z2, z3],
-        gain_db: 0.0,
-        pan: 0.0,
         tune_semitones: 12.5,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
+        ..RackPatchSpec::default()
+    })
+    .unwrap();
     kit.validate().unwrap();
 
     let mut p = Project::empty();
@@ -1016,7 +979,11 @@ fn multizone_rack_survives_live_edit_unclamped_gain_choke_and_filter_isolation()
     // sample-zone voices and leaves internal HighPass zone filter cutoffs intact.
     let mut edited = score;
     edited.bpm = 128.0;
-    edited.racks[0].voice_mut().unwrap().cutoff_hz = 300.0;
+    edited.racks[0]
+        .voice_mut()
+        .unwrap()
+        .set_cutoff_hz(300.0)
+        .unwrap();
     engine.publish_score_update(edited, None);
     engine.poll_controls();
     let surviving_layers = engine
@@ -1079,9 +1046,15 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
 
     // 2. offset=0.9999 on step 0 fires strictly before step 1 downbeat on a Mono synth.
     let mut mono = RackPatch::default_synth();
-    mono.zones[0].voice.voice_mode = VoiceMode::Mono;
-    mono.zones[0].voice.glide_ms = 0.0;
-    mono.zones[0].voice.legato = false;
+    mono.try_edit_zone_at(0, |z| {
+        z.voice = z
+            .voice
+            .with_voice_mode(VoiceMode::Mono)
+            .with_legato(false)
+            .with_glide_ms(0.0)?;
+        Ok(())
+    })
+    .unwrap();
     let mut s_order = rack_project(16, Vec::new(), mono).compile().unwrap();
     let make_ev = |offset: f32, midi: u8| ScoreEvent {
         rack_idx: 0,
@@ -1127,11 +1100,10 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
 
     // 4. EndRule::Continue clamps automation at len - 1 instead of wrapping to 0.
     let mut tail_rack = RackPatch::default_synth();
-    {
-        let env = amp_env_mut(&mut tail_rack);
+    edit_amp_env(&mut tail_rack, |env| {
         env.release_ms = 800.0;
         env.sustain = 1.0;
-    }
+    });
     let mut p_cont = rack_project(16, all_notes(16, 1), tail_rack);
     p_cont.bars = cadence_core::domain::BarCount::new(1).unwrap();
     p_cont.lanes[0].placements[0].length_steps = 16;
@@ -1179,10 +1151,11 @@ fn sampler_frame_pins_switch_decoded_windows_on_trigger_without_heap_operations(
     use cadence_core::material::{Section, SectionInstance};
     let rate = 24_000;
     let mut rack = RackPatch::default_sampler();
-    let sampler = sampler_mut(&mut rack);
-    sampler.path = Some("./test.wav".into());
-    sampler.sample_start = 120;
-    sampler.sample_end = 1_120;
+    edit_sampler(&mut rack, |sampler| {
+        sampler.path = Some("./test.wav".into());
+        sampler.sample_start = 120;
+        sampler.sample_end = 1_120;
+    });
     let mut project = rack_project(4, vec![note(0, 1)], rack);
     project.root_midi = 60;
     let address = |param| ParamRef::Module {
@@ -1268,8 +1241,7 @@ fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
         },
     ));
     let mut rack = RackPatch::default_sampler();
-    {
-        let smp = sampler_mut(&mut rack);
+    edit_sampler(&mut rack, |smp| {
         smp.path = Some("./test.wav".into());
         smp.sample_start = 0;
         smp.sample_end = 0;
@@ -1278,17 +1250,15 @@ fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
         smp.loop_end = 0; // Must default to `end` (2400), NOT collapse to 1!
         smp.loop_xfade_ms = 10.0;
         smp.one_shot = false;
-    }
-    {
-        let env = amp_env_mut(&mut rack);
+    });
+    edit_amp_env(&mut rack, |env| {
         env.attack_ms = 0.5;
         env.sustain = 1.0;
-    }
-    {
-        let flt = filter_mut(&mut rack);
+    });
+    edit_filter(&mut rack, |flt| {
         flt.cutoff_hz = 20_000.0;
         flt.resonance = 0.0;
-    }
+    });
     p.racks.push(Rack::voice(1, "LoopSmp", rack.clone()));
     let mut lane = Lane::new(1, "Loop", 1);
     lane.placements.push(Placement::new(1, 1, 0, 32));
@@ -1311,11 +1281,10 @@ fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
 
     // 2. PingPong with loop_end=0 and +12 st pitch shift stays finite, smooth, and oscillating.
     let mut pp_proj = p.clone();
-    {
-        let smp = sampler_mut(pp_proj.racks[0].voice_patch_mut().unwrap());
+    edit_sampler(pp_proj.racks[0].voice_patch_mut().unwrap(), |smp| {
         smp.loop_mode = SampleLoopMode::PingPong;
         smp.coarse_semitones = 12;
-    }
+    });
     let pp_score = pp_proj.compile().unwrap();
     let (pp_rep, _) = render_schedule_pcm(
         &[(0, &pp_score)],
@@ -1340,22 +1309,19 @@ fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
         events: vec![hit],
     };
     let mut long_rack = RackPatch::default_sampler();
-    {
-        let smp = sampler_mut(&mut long_rack);
+    edit_sampler(&mut long_rack, |smp| {
         smp.path = Some("./test.wav".into());
         smp.one_shot = true;
         smp.loop_mode = SampleLoopMode::Off;
-    }
-    {
-        let env = amp_env_mut(&mut long_rack);
+    });
+    edit_amp_env(&mut long_rack, |env| {
         env.attack_ms = 1.0;
         env.sustain = 1.0;
-    }
-    {
-        let flt = filter_mut(&mut long_rack);
+    });
+    edit_filter(&mut long_rack, |flt| {
         flt.cutoff_hz = 20_000.0;
         flt.resonance = 0.0;
-    }
+    });
     *long_proj.racks[0].voice_patch_mut().unwrap() = long_rack;
     let long_score = long_proj.compile().unwrap();
     let (_, long_pcm) = render_schedule_pcm(
@@ -1444,11 +1410,10 @@ fn render_report_records_float_rack_headroom_and_compressor_limiter_gr_stats() {
     let lim_id = 102_u64;
 
     let mut lead_rack = RackPatch::default_synth();
-    {
-        let env = amp_env_mut(&mut lead_rack);
+    edit_amp_env(&mut lead_rack, |env| {
         env.attack_ms = 1.0;
         env.sustain = 0.9;
-    }
+    });
     let mut hot_rk = Rack::voice(1, "HotLead", lead_rack);
     hot_rk.out.gain = 1.0;
     hot_rk.chain = vec![
@@ -1805,22 +1770,21 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
     ));
 
     let mut rack = RackPatch::default_sampler();
-    {
-        let smp = sampler_mut(&mut rack);
+    edit_sampler(&mut rack, |smp| {
         smp.path = Some("./test.wav".into());
         smp.one_shot = true;
-    }
-    {
-        let flt = filter_mut(&mut rack);
+    });
+    edit_filter(&mut rack, |flt| {
         flt.cutoff_hz = 16_000.0;
         flt.resonance = 0.1;
-    }
-    out_mut(&mut rack, 5).pan = -0.25;
-    rack.panel_pins = vec![
+    });
+    edit_out(&mut rack, 5, |out| out.pan = -0.25);
+    rack.set_panel_pins(vec![
         PanelPin::module(1, 2, ModuleParam::Cutoff, "FltCut"),
         PanelPin::zone(1, ZoneParam::Pan, "ZonePan"),
         PanelPin::cable(1, 1, "Cable1"),
-    ];
+    ])
+    .unwrap();
 
     p.racks.push(Rack::voice(1, "Smp", rack));
     p.modulations.push(Modulation {
@@ -1958,12 +1922,11 @@ fn callback_watchdog_overload_fades_silences_latches_and_recovers_on_play_and_re
     let budget = Duration::from_secs_f64(frames as f64 / f64::from(sr));
 
     let mut rack = RackPatch::default_synth();
-    {
-        let env = amp_env_mut(&mut rack);
+    edit_amp_env(&mut rack, |env| {
         env.attack_ms = 1.0;
         env.sustain = 1.0;
         env.release_ms = 200.0;
-    }
+    });
     let mut p = rack_project(16, all_notes(16, 1), rack);
     p.master.chain.push(EffectDevice {
         id: 10,
@@ -2199,7 +2162,7 @@ fn render_output_slice_handles_odd_block_sizes_mono_downmix_and_multichannel_zer
 
     let sr = 48_000u32;
     let mut rack = RackPatch::default_synth();
-    rack.pan = -0.5;
+    rack.set_pan(-0.5).unwrap();
     let score = rack_project(16, all_notes(16, 1), rack).compile().unwrap();
 
     // 1. Variable & odd block sizes (32, 64, 137, 512, 2048) stay finite and track buffer_frames.
@@ -2317,11 +2280,10 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
     p.master.out.gain = 1.0;
 
     let mut smp_rack = RackPatch::default_sampler();
-    {
-        let smp = sampler_mut(&mut smp_rack);
+    edit_sampler(&mut smp_rack, |smp| {
         smp.path = Some("./test.wav".into());
         smp.one_shot = true;
-    }
+    });
 
     let mut rk_synth = Rack::voice(1, "Synth", RackPatch::default_synth());
     rk_synth.out.output = RackRef::Rack(3);
@@ -2429,11 +2391,13 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
     }
 
     // Verify SamplerNode cached_bank_idx seamlessly recovers when a sorted SampleBank shifts slot indices mid-voice.
-    let mut smp_zone = RackPatch::default_sampler().zones.remove(0);
-    if let ModuleKind::Sampler(ref mut smp) = smp_zone.modules[0].kind {
-        smp.path = Some("./test.wav".into());
-        smp.one_shot = true;
-    }
+    let mut smp_zone = RackPatch::default_sampler().into_first_zone();
+    smp_zone
+        .update_first_sampler(|smp| {
+            smp.path = Some("./test.wav".into());
+            smp.one_shot = true;
+        })
+        .unwrap();
     let smp_graph = cadence_core::rack::compile_zone_graph(&smp_zone).unwrap();
     let sample = synthetic_sample(4_800, 48_000, 440.0);
     let decoy = synthetic_sample(256, 48_000, 110.0);
@@ -2489,12 +2453,25 @@ fn event_ring_and_scheduler_backpressure_and_live_note_off_release_all_fallback(
     use std::sync::atomic::AtomicU64;
 
     let mut fast_release_synth = RackPatch::default_synth();
-    for m in &mut fast_release_synth.zones[0].modules {
-        if let ModuleKind::Env(env) = &mut m.kind {
-            env.attack_ms = 0.5;
-            env.release_ms = 5.0;
-        }
-    }
+    let env_ids: Vec<u16> = fast_release_synth
+        .first_zone()
+        .modules()
+        .iter()
+        .filter_map(|m| matches!(m.kind, ModuleKind::Env(_)).then_some(m.id))
+        .collect();
+    fast_release_synth
+        .try_edit_zone_at(0, |z| {
+            for id in env_ids {
+                z.update_module_kind(id, |kind| {
+                    if let ModuleKind::Env(env) = kind {
+                        env.attack_ms = 0.5;
+                        env.release_ms = 5.0;
+                    }
+                })?;
+            }
+            Ok(())
+        })
+        .unwrap();
     let score = rack_project(16, all_notes(16, 1), fast_release_synth)
         .compile()
         .unwrap();
@@ -3378,7 +3355,7 @@ fn quantized_capture_gate_and_24bit_wav_latency_finalization() {
 fn rack_bus_wide_open_cutoff_bypasses_svf_at_all_sample_rates() {
     use cadence_core::rack::{
         InPort, ModuleKind, OutModule, PatchCable, PitchTracking, RackModule, RackPatch, RackZone,
-        VcoModule, VoiceSettings, Waveform,
+        VcoModule, Waveform,
     };
 
     // High-frequency sine routed directly VCO -> Out with RackPatch.cutoff_hz = 20_000 Hz, res = 0.0.
@@ -3389,21 +3366,10 @@ fn rack_bus_wide_open_cutoff_bypasses_svf_at_all_sample_rates() {
         (48_000, 16_000.0),
         (96_000, 16_000.0),
     ] {
-        let make_rack = |rack_cutoff: f32| RackPatch {
-            zones: vec![RackZone {
+        let make_rack = |rack_cutoff: f32| {
+            let zone = RackZone::from_spec(RackZoneSpec {
                 id: 1,
                 name: "Sine".into(),
-                low_midi: 0,
-                high_midi: 127,
-                root_midi: 60,
-                low_vel: 0.0,
-                high_vel: 1.0,
-                gain_db: 0.0,
-                pan: 0.0,
-                choke_group: None,
-                muted: false,
-                solo: false,
-                voice: VoiceSettings::default(),
                 modules: vec![
                     RackModule::new(
                         1,
@@ -3419,14 +3385,15 @@ fn rack_bus_wide_open_cutoff_bypasses_svf_at_all_sample_rates() {
                     RackModule::new(2, "Out", ModuleKind::Out(OutModule::default())),
                 ],
                 cables: vec![PatchCable::new(1, 1, 2, InPort::In, 1.0)],
-            }],
-            gain_db: 0.0,
-            pan: 0.0,
-            tune_semitones: 0.0,
-            cutoff_hz: rack_cutoff,
-            resonance: 0.0,
-            kit_name: String::new(),
-            panel_pins: Vec::new(),
+                ..RackZoneSpec::default()
+            })
+            .unwrap();
+            RackPatch::from_spec(RackPatchSpec {
+                zones: vec![zone],
+                cutoff_hz: rack_cutoff,
+                ..RackPatchSpec::default()
+            })
+            .unwrap()
         };
 
         let render_rms = |rack_cutoff: f32| -> (f64, bool) {
@@ -3486,14 +3453,21 @@ fn rack_bus_wide_open_cutoff_bypasses_svf_at_all_sample_rates() {
 fn mono_portamento_glides_across_detached_rests_after_voice_retirement_and_clears_on_reset() {
     let sr = 16_000_u32;
     let mut rack = RackPatch::default_synth();
-    rack.zones[0].voice.voice_mode = VoiceMode::Mono;
-    rack.zones[0].voice.legato = true;
-    rack.zones[0].voice.glide_ms = 60.0;
-    let env = amp_env_mut(&mut rack);
-    env.attack_ms = 1.0;
-    env.decay_ms = 10.0;
-    env.sustain = 0.8;
-    env.release_ms = 15.0;
+    rack.try_edit_zone_at(0, |z| {
+        z.voice = z
+            .voice
+            .with_voice_mode(VoiceMode::Mono)
+            .with_legato(true)
+            .with_glide_ms(60.0)?;
+        Ok(())
+    })
+    .unwrap();
+    edit_amp_env(&mut rack, |env| {
+        env.attack_ms = 1.0;
+        env.decay_ms = 10.0;
+        env.sustain = 0.8;
+        env.release_ms = 15.0;
+    });
 
     let n1 = note(0, 1).with_gate(NoteGate::new(0.25).unwrap());
     let n2 = note(8, 8).with_gate(NoteGate::new(0.75).unwrap()); // +1 octave above degree 1
@@ -3638,7 +3612,7 @@ fn watchdog_ema_time_based_overload_sr_scaled_fade_and_engine_pdc_telemetry() {
     //    10 consecutive overruns (3.33 ms) must NOT false-trip, while >= 50 ms sustained MUST trip.
     //    Also verify 192 kHz overload fade-out ramps smoothly over ~512 frames with zero heap ops.
     let mut rack = RackPatch::default_synth();
-    amp_env_mut(&mut rack).sustain = 1.0;
+    edit_amp_env(&mut rack, |env| env.sustain = 1.0);
     let score_192 = rack_project(16, all_notes(16, 1), rack).compile().unwrap();
     let shared_192 = Shared::new_arc();
     shared_192.playing.store(true, Ordering::Release);
@@ -3939,8 +3913,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
 
     // Track 0: Stereo sampler playing a constant asymmetric [0.8, 0.2] waveform with instant attack.
     let mut track0_rack = RackPatch::default_sampler();
-    {
-        let smp = sampler_mut(&mut track0_rack);
+    edit_sampler(&mut track0_rack, |smp| {
         smp.path = Some("./dc_stereo.wav".into());
         smp.sample_start = 0;
         smp.sample_end = 512;
@@ -3948,27 +3921,24 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
         smp.loop_start = 0;
         smp.loop_end = 512;
         smp.one_shot = false;
-    }
-    {
-        let flt = filter_mut(&mut track0_rack);
+    });
+    edit_filter(&mut track0_rack, |flt| {
         flt.cutoff_hz = 20_000.0;
         flt.resonance = 0.0;
-    }
-    {
-        let env = amp_env_mut(&mut track0_rack);
+    });
+    edit_amp_env(&mut track0_rack, |env| {
         env.attack_ms = 0.1;
         env.sustain = 1.0;
         env.release_ms = 200.0;
-    }
+    });
 
     // Track 1: Synth with 100 ms envelope delay so newly stolen slots output exact silence initially.
     let mut track1_rack = RackPatch::default_synth();
-    {
-        let env = amp_env_mut(&mut track1_rack);
+    edit_amp_env(&mut track1_rack, |env| {
         env.delay_ms = 100.0;
         env.attack_ms = 50.0;
         env.sustain = 1.0;
-    }
+    });
 
     let mut project = Project::empty();
     project.bars = cadence_core::domain::BarCount::new(1).unwrap();
@@ -4381,8 +4351,7 @@ fn runtime_replace_project_coalesces_rapid_effect_adds_kind_swaps_and_boundary_r
     // Rapid boundary project reload followed immediately by a non-boundary knob edit while
     // the boundary load may still be queued: must carry forward both sample bank and fresh FX!
     let mut reload_proj = rack_project(16, all_notes(16, 1), RackPatch::default_sampler());
-    {
-        let smp = sampler_mut(reload_proj.racks[0].voice_patch_mut().unwrap());
+    edit_sampler(reload_proj.racks[0].voice_patch_mut().unwrap(), |smp| {
         smp.path = Some("./test.wav".into());
         smp.sample_start = 0;
         smp.sample_end = 4_800;
@@ -4390,7 +4359,7 @@ fn runtime_replace_project_coalesces_rapid_effect_adds_kind_swaps_and_boundary_r
         smp.loop_start = 100;
         smp.loop_end = 4_400;
         smp.one_shot = false;
-    }
+    });
     reload_proj.racks[0].chain = vec![
         EffectDevice {
             id: 20,
@@ -4557,10 +4526,10 @@ fn rack_activity_telemetry_captures_modules_cables_zero_alloc_and_decays() {
         .find(|r| r.voice().is_some())
         .expect("demo voice rack");
     let rack_id = sr_rack.id();
-    let zone = &sr_rack.voice().unwrap().zones[0];
-    let zone_id = zone.id;
-    assert!(!zone.modules.is_empty());
-    assert!(!zone.cables.is_empty());
+    let zone = sr_rack.voice().unwrap().first_zone();
+    let zone_id = zone.id();
+    assert!(!zone.modules().is_empty());
+    assert!(!zone.cables().is_empty());
 
     let sr = 48_000u32;
     let shared = Shared::new_arc();
@@ -4640,15 +4609,28 @@ fn rack_activity_telemetry_captures_modules_cables_zero_alloc_and_decays() {
 #[test]
 fn dry_track_waveform_captures_active_rack_audio_and_zeroes_during_rests() {
     let mut bass_rack = RackPatch::acid_303();
-    bass_rack.zones[0].voice.voice_mode = VoiceMode::Mono;
-    bass_rack.zones[0].voice.legato = true;
-    for m in &mut bass_rack.zones[0].modules {
-        if let ModuleKind::Env(e) = &mut m.kind {
-            e.attack_ms = 1.0;
-            e.sustain = 0.85;
-            e.release_ms = 10.0;
-        }
-    }
+    let env_ids: Vec<u16> = bass_rack
+        .first_zone()
+        .modules()
+        .iter()
+        .filter_map(|m| matches!(m.kind, ModuleKind::Env(_)).then_some(m.id))
+        .collect();
+    bass_rack
+        .try_edit_zone_at(0, |z| {
+            z.voice.voice_mode = VoiceMode::Mono;
+            z.voice.legato = true;
+            for id in env_ids {
+                z.update_module_kind(id, |kind| {
+                    if let ModuleKind::Env(e) = kind {
+                        e.attack_ms = 1.0;
+                        e.sustain = 0.85;
+                        e.release_ms = 10.0;
+                    }
+                })?;
+            }
+            Ok(())
+        })
+        .unwrap();
 
     // Step 0 plays a short staccato note (0.4 steps = 50 ms at 120 BPM + 10 ms release),
     // followed by 7.6 steps (~950 ms) of silence.
@@ -4843,13 +4825,12 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
 
     // Crisp percussive synth so onset and delay echo frames are razor-sharp.
     let mut perc_rack = RackPatch::default_synth();
-    {
-        let env = amp_env_mut(&mut perc_rack);
+    edit_amp_env(&mut perc_rack, |env| {
         env.attack_ms = 0.2;
         env.decay_ms = 12.0;
         env.sustain = 0.0;
         env.release_ms = 5.0;
-    }
+    });
 
     // 1. Offline WAV schedule & frame timing across 120 -> 150 BPM section boundary
     //    (including downbeats AND a fractional sub-step offset inside the 150 BPM bar).
@@ -4998,22 +4979,10 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
 
     // 3. Tempo-synced LfoNode inside a single continuous ringing voice accelerates smoothly
     //    from 8 Hz (120 BPM, 1-step square LFO) to 10 Hz (150 BPM) with zero RT allocations!
-    let lfo_rack = RackPatch {
-        kit_name: String::new(),
-        zones: vec![RackZone {
+    let lfo_rack = RackPatch::single_zone(
+        RackZone::from_spec(RackZoneSpec {
             id: 1,
             name: "SyncedLfo".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
                     1,
@@ -5053,14 +5022,11 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
                 PatchCable::new(2, 2, 3, InPort::Cv, 1.0),
                 PatchCable::new(3, 3, 4, InPort::In, 1.0),
             ],
-        }],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
+            ..RackZoneSpec::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
     let held_note = note(0, 1)
         .with_velocity(Velocity::MAX)
         .with_gate(NoteGate::new(32.0).unwrap());
@@ -5129,22 +5095,10 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
     p.end = EndRule::Loop;
     p.master.out.gain = 1.0;
 
-    let pad_rack = RackPatch {
-        kit_name: String::new(),
-        zones: vec![RackZone {
+    let pad_rack = RackPatch::single_zone(
+        RackZone::from_spec(RackZoneSpec {
             id: 1,
             name: "SteadyPad".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
                     1,
@@ -5160,14 +5114,11 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
                 RackModule::new(2, "Out", ModuleKind::Out(OutModule::default())),
             ],
             cables: vec![PatchCable::new(1, 1, 2, InPort::In, 1.0)],
-        }],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
+            ..RackZoneSpec::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
     // Silence Rack 1 strip gain so Master output reflects strictly Rack 2 ("Pad"),
     // while Rack 1 still triggers every score event and its lane duck triggers.
     let mut rk_kit = Rack::voice(1, "SharedKit", RackPatch::default_synth());
@@ -5316,21 +5267,29 @@ fn muted_rack_audition_routes_to_cue_bus_with_dry_scope_and_rack_activity() {
 
     let mut p = Project::empty();
     let mut rack = RackPatch::default_synth();
-    if let Some(ModuleKind::Env(env)) = rack.zones[0]
-        .modules
-        .iter_mut()
-        .find_map(|m| matches!(m.kind, ModuleKind::Env(_)).then_some(&mut m.kind))
+    if let Some(env_id) = rack
+        .first_zone()
+        .modules()
+        .iter()
+        .find_map(|m| matches!(m.kind, ModuleKind::Env(_)).then_some(m.id))
     {
-        env.attack_ms = 5.0;
-        env.decay_ms = 100.0;
-        env.sustain = 0.8;
-        env.release_ms = 120.0;
+        rack.try_edit_zone_at(0, |z| {
+            z.update_module_kind(env_id, |kind| {
+                if let ModuleKind::Env(env) = kind {
+                    env.attack_ms = 5.0;
+                    env.decay_ms = 100.0;
+                    env.sustain = 0.8;
+                    env.release_ms = 120.0;
+                }
+            })
+        })
+        .unwrap();
     }
     p.racks.push(Rack::voice(27, "Vocal Synth", rack));
     let mut flags = LiveFlags::default();
     flags.set_rack_muted(RackRef::Rack(27), true).unwrap();
     let score = p.compile_with_flags(&flags).unwrap();
-    let zone_id = score.racks[0].voice().unwrap().zones[0].id;
+    let zone_id = score.racks[0].voice().unwrap().first_zone().id();
 
     let rt = AudioRuntime::start_with_samples(score, Vec::new(), true).unwrap();
     rt.set_rack_activity_watch(Some((27, zone_id)));
@@ -5385,17 +5344,25 @@ fn rack_audition_uses_attack_aware_gate_preserves_release_tail_and_clears_on_sto
     let sr = 24_000u32;
     let mut p = Project::empty();
     let mut rack = RackPatch::default_synth();
-    if let Some(ModuleKind::Env(env)) = rack.zones[0]
-        .modules
-        .iter_mut()
-        .find_map(|m| matches!(m.kind, ModuleKind::Env(_)).then_some(&mut m.kind))
+    if let Some(env_id) = rack
+        .first_zone()
+        .modules()
+        .iter()
+        .find_map(|m| matches!(m.kind, ModuleKind::Env(_)).then_some(m.id))
     {
-        env.attack_ms = 700.0;
-        env.decay_ms = 50.0;
-        env.sustain = 0.85;
-        env.release_ms = 300.0;
+        rack.try_edit_zone_at(0, |z| {
+            z.update_module_kind(env_id, |kind| {
+                if let ModuleKind::Env(env) = kind {
+                    env.attack_ms = 700.0;
+                    env.decay_ms = 50.0;
+                    env.sustain = 0.85;
+                    env.release_ms = 300.0;
+                }
+            })
+        })
+        .unwrap();
     }
-    let zone = &rack.zones[0];
+    let zone = rack.first_zone();
     let graph = compile_zone_graph(zone).unwrap();
     let gate_s = audition_gate_seconds(zone, &graph);
     assert!(
@@ -5495,15 +5462,23 @@ fn non_sustained_live_notes_are_polyphonic_and_do_not_cancel_or_mutate_audition(
     let sr = 24_000u32;
     let mut p = Project::empty();
     let mut rack = RackPatch::default_synth();
-    if let Some(ModuleKind::Env(env)) = rack.zones[0]
-        .modules
-        .iter_mut()
-        .find_map(|m| matches!(m.kind, ModuleKind::Env(_)).then_some(&mut m.kind))
+    if let Some(env_id) = rack
+        .first_zone()
+        .modules()
+        .iter()
+        .find_map(|m| matches!(m.kind, ModuleKind::Env(_)).then_some(m.id))
     {
-        env.attack_ms = 2.0;
-        env.decay_ms = 150.0;
-        env.sustain = 0.8;
-        env.release_ms = 120.0;
+        rack.try_edit_zone_at(0, |z| {
+            z.update_module_kind(env_id, |kind| {
+                if let ModuleKind::Env(env) = kind {
+                    env.attack_ms = 2.0;
+                    env.decay_ms = 150.0;
+                    env.sustain = 0.8;
+                    env.release_ms = 120.0;
+                }
+            })
+        })
+        .unwrap();
     }
     p.racks.push(Rack::voice(1, "Poly", rack));
     let score = p.compile().unwrap();
@@ -5811,7 +5786,7 @@ fn post_cutoff_audition_request_survives_simultaneous_transport_reset() {
     let post_reset_seq = cutoff_seq + 1;
     let aud_gen = shared.mark_audition_pending_at(post_reset_seq);
     let patch = RackPatch::default_synth();
-    let compiled_zones = vec![compile_zone_graph(&patch.zones[0]).unwrap()];
+    let compiled_zones = vec![compile_zone_graph(patch.first_zone()).unwrap()];
     shared.audition_slot.publish(Some(AuditionRequest {
         kind: AuditionKind::Rack {
             patch,
@@ -5869,11 +5844,13 @@ fn schedule_segment_rendering_adopts_mid_take_sample_swaps() {
 
     let mk_score = |rel: &str| {
         let mut rack = RackPatch::default_sampler();
-        {
-            let (_, _, smp) = rack.sampler_modules_mut().next().unwrap();
-            smp.path = Some(rel.into());
-            smp.one_shot = true;
-        }
+        rack.try_edit_zone_at(0, |z| {
+            z.update_first_sampler(|smp| {
+                smp.path = Some(rel.into());
+                smp.one_shot = true;
+            })
+        })
+        .unwrap();
         let mut p = rack_project(8, vec![note(0, 1), note(4, 1)], rack);
         p.bars = cadence_core::domain::BarCount::new(1).unwrap();
         p.lanes[0].placements[0].length_steps = 8;
@@ -5930,33 +5907,37 @@ fn multi_sampler_zone_root_midi_preserves_relative_sampler_pitch_offsets() {
         InPort, ModuleKind, PatchCable, RackModule, RackPatch, RackZone, SamplerModule,
     };
 
-    let mut zone = RackZone::blank_sample(1, "Layered");
-    zone.root_midi = 60;
-    zone.modules = vec![
-        RackModule::new(
-            1,
-            "LowLayer",
-            ModuleKind::Sampler(SamplerModule {
-                root_midi: 60,
-                ..SamplerModule::default()
-            }),
-        ),
-        RackModule::new(
-            2,
-            "HighLayer",
-            ModuleKind::Sampler(SamplerModule {
-                root_midi: 72,
-                ..SamplerModule::default()
-            }),
-        ),
-        RackModule::new(3, "Out", ModuleKind::Out(Default::default())),
-    ];
-    zone.cables = vec![
-        PatchCable::new(1, 1, 3, InPort::In, 0.5),
-        PatchCable::new(2, 2, 3, InPort::In, 0.5),
-    ];
-    let mut patch = RackPatch::default_sampler();
-    patch.zones = vec![zone];
+    let zone = RackZone::from_spec(RackZoneSpec {
+        id: 1,
+        name: "Layered".into(),
+        root_midi: 60,
+        modules: vec![
+            RackModule::new(
+                1,
+                "LowLayer",
+                ModuleKind::Sampler(SamplerModule {
+                    root_midi: 60,
+                    ..SamplerModule::default()
+                }),
+            ),
+            RackModule::new(
+                2,
+                "HighLayer",
+                ModuleKind::Sampler(SamplerModule {
+                    root_midi: 72,
+                    ..SamplerModule::default()
+                }),
+            ),
+            RackModule::new(3, "Out", ModuleKind::Out(Default::default())),
+        ],
+        cables: vec![
+            PatchCable::new(1, 1, 3, InPort::In, 0.5),
+            PatchCable::new(2, 2, 3, InPort::In, 0.5),
+        ],
+        ..RackZoneSpec::default()
+    })
+    .unwrap();
+    let mut patch = RackPatch::single_zone(zone).unwrap();
 
     // 1. Per-module RootMidi write must NOT overwrite zone.root_midi or sibling samplers.
     patch
@@ -5969,7 +5950,7 @@ fn multi_sampler_zone_root_midi_preserves_relative_sampler_pitch_offsets() {
             76.0,
         )
         .unwrap();
-    assert_eq!(patch.zones[0].root_midi, 60);
+    assert_eq!(patch.first_zone().root_midi(), 60);
     assert_eq!(
         patch.read_param_native(InstrumentParam::Module {
             zone: 1,
@@ -5997,7 +5978,7 @@ fn multi_sampler_zone_root_midi_preserves_relative_sampler_pitch_offsets() {
             64.0,
         )
         .unwrap();
-    assert_eq!(patch.zones[0].root_midi, 64);
+    assert_eq!(patch.first_zone().root_midi(), 64);
     assert_eq!(
         patch.read_param_native(InstrumentParam::Module {
             zone: 1,
@@ -6098,7 +6079,7 @@ fn preview_sample_spec_enforces_module_param_bounds_and_sanitizes_nan() {
     clamped_spec.loop_xfade_ms = 250.0;
     clamped_spec.level = 2.0;
     let clamped_zone = build_preview_sample_zone(&clamped_spec);
-    let ModuleKind::Sampler(smp) = &clamped_zone.modules[0].kind else {
+    let ModuleKind::Sampler(smp) = &clamped_zone.modules()[0].kind else {
         panic!("expected Sampler module in preview zone");
     };
     assert_eq!(smp.coarse_semitones, 48);
@@ -6113,7 +6094,7 @@ fn preview_sample_spec_enforces_module_param_bounds_and_sanitizes_nan() {
     nan_spec.loop_xfade_ms = f32::NAN;
     nan_spec.level = f32::NAN;
     let nan_zone = build_preview_sample_zone(&nan_spec);
-    let ModuleKind::Sampler(nan_smp) = &nan_zone.modules[0].kind else {
+    let ModuleKind::Sampler(nan_smp) = &nan_zone.modules()[0].kind else {
         panic!("expected Sampler module in preview zone");
     };
     assert_eq!(nan_smp.fine_cents, 0.0);
@@ -6214,8 +6195,16 @@ fn rack_zone_mute_and_solo_isolate_kit_voices_and_release_ringing_notes() {
 
     // Mute both BD and SD zones -> complete silence.
     let mut both_muted = base.clone();
-    both_muted.racks[0].voice_patch_mut().unwrap().zones[0].muted = true; // BD
-    both_muted.racks[0].voice_patch_mut().unwrap().zones[1].muted = true; // SD
+    both_muted.racks[0]
+        .voice_patch_mut()
+        .unwrap()
+        .edit_zone_at(0, |z| z.muted = true)
+        .unwrap(); // BD
+    both_muted.racks[0]
+        .voice_patch_mut()
+        .unwrap()
+        .edit_zone_at(1, |z| z.muted = true)
+        .unwrap(); // SD
     assert!(
         peak_of(&both_muted) < 1e-5,
         "muting all triggered zones must yield silence"
@@ -6223,7 +6212,11 @@ fn rack_zone_mute_and_solo_isolate_kit_voices_and_release_ringing_notes() {
 
     // Solo BD even while BD is muted -> solo overrides mute and silences SD!
     let mut solo_bd = both_muted.clone();
-    solo_bd.racks[0].voice_patch_mut().unwrap().zones[0].solo = true;
+    solo_bd.racks[0]
+        .voice_patch_mut()
+        .unwrap()
+        .edit_zone_at(0, |z| z.solo = true)
+        .unwrap();
     assert!(
         peak_of(&solo_bd) > 0.1,
         "zone solo must override zone mute and play the soloed pad"
@@ -6231,7 +6224,11 @@ fn rack_zone_mute_and_solo_isolate_kit_voices_and_release_ringing_notes() {
 
     // Solo CH (zone 2, never triggered in pattern) -> silences both BD and SD.
     let mut solo_ch = base.clone();
-    solo_ch.racks[0].voice_patch_mut().unwrap().zones[2].solo = true;
+    solo_ch.racks[0]
+        .voice_patch_mut()
+        .unwrap()
+        .edit_zone_at(2, |z| z.solo = true)
+        .unwrap();
     assert!(
         peak_of(&solo_ch) < 1e-5,
         "soloing an untriggered zone must silence non-soloed sibling zones"

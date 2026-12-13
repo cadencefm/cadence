@@ -66,7 +66,9 @@ impl Recipe {
         })?;
         let assemble = |path: &Path| -> Result<RackPatch> {
             let mut preset = load_preset(path)?;
-            preset.patch.gain_db += self.trim_db;
+            preset
+                .patch
+                .set_gain_db(preset.patch.gain_db() + self.trim_db)?;
             save_preset(path, &preset)?;
             Ok(load_preset(path)?.patch)
         };
@@ -150,13 +152,13 @@ fn verify_kit(
     let n = summary.voices.len();
     ensure!(
         n > 0
-            && sampled.zones.len() == n
-            && synth.zones.len() == n
+            && sampled.zones().len() == n
+            && synth.zones().len() == n
             && summary.voice_presets.len() == n,
         "Mismatched kit and single-voice outputs"
     );
     ensure!(
-        !synth.panel_pins.is_empty() && !synth.has_samplers(),
+        !synth.panel_pins().is_empty() && !synth.has_samplers(),
         "Synth kit needs playable pinned controls and self-contained voices"
     );
     let mut notes = std::collections::BTreeSet::new();
@@ -167,33 +169,33 @@ fn verify_kit(
             "{}: duplicate MIDI assignment {midi}",
             voice.name
         );
-        for pad in [&sampled.zones[i], &synth.zones[i]] {
+        for pad in [&sampled.zones()[i], &synth.zones()[i]] {
             ensure!(
-                pad.name == voice.name
-                    && (pad.low_midi, pad.high_midi, pad.root_midi) == (midi, midi, midi)
-                    && pad.choke_group == voice.choke_group,
+                pad.name() == voice.name
+                    && (pad.low_midi(), pad.high_midi(), pad.root_midi()) == (midi, midi, midi)
+                    && pad.choke_group() == voice.choke_group,
                 "{}: mismatched pad assignment",
                 voice.name
             );
         }
         let single = load_preset(&summary.voice_presets[i].path)?;
         ensure!(
-            single.patch.tune_semitones == synth.tune_semitones
-                && single.patch.cutoff_hz == synth.cutoff_hz
-                && single.patch.resonance == synth.resonance,
+            single.patch.tune_semitones() == synth.tune_semitones()
+                && single.patch.cutoff_hz() == synth.cutoff_hz()
+                && single.patch.resonance() == synth.resonance(),
             "{}: move voice-specific tuning and filtering into the zone before assembling a kit",
             voice.name
         );
         ensure!(
-            single.patch.zones.len() == 1
-                && single.patch.zones[0].root_midi == midi
-                && !single.patch.panel_pins.is_empty(),
+            single.patch.zones().len() == 1
+                && single.patch.first_zone().root_midi() == midi
+                && !single.patch.panel_pins().is_empty(),
             "{}: invalid single-voice preset or missing pins",
             voice.name
         );
         let path = sampled
             .sampler_modules()
-            .find(|(id, _, _, _)| *id == sampled.zones[i].id)
+            .find(|(id, _, _, _)| *id == sampled.zones()[i].id())
             .and_then(|(_, _, _, module)| module.path.as_deref())
             .context("Missing sampler path")?;
         ensure!(
@@ -218,19 +220,19 @@ fn verify_kit(
         );
     }
     for patch in [sampled, synth] {
-        play_pads(root, patch).with_context(|| format!("Auditioning {}", patch.kit_name))?;
+        play_pads(root, patch).with_context(|| format!("Auditioning {}", patch.kit_name()))?;
     }
     Ok(())
 }
 
 fn play_pads(root: &Path, patch: &RackPatch) -> Result<()> {
     let mut project = Project::empty();
-    let count = patch.zones.len() as u32;
+    let count = patch.zones().len() as u32;
     let events = patch
-        .zones
+        .zones()
         .iter()
         .enumerate()
-        .map(|(i, pad)| NoteEvent::midi(i as u32, pad.root_midi).with_velocity(Velocity::MAX))
+        .map(|(i, pad)| NoteEvent::midi(i as u32, pad.root_midi()).with_velocity(Velocity::MAX))
         .collect();
     project.nodes.push(Node::named(
         1,
@@ -248,7 +250,7 @@ fn play_pads(root: &Path, patch: &RackPatch) -> Result<()> {
     let mut library = SampleLibrary::from_roots_only(&[], Some(&root.join("audition.json")));
     let samples = load_project_samples(&score, &mut library);
     ensure_samples_ready(&samples.issues)?;
-    for (step, pad) in patch.zones.iter().enumerate() {
+    for (step, pad) in patch.zones().iter().enumerate() {
         let (_, pcm) = render_schedule_pcm(
             &[(0, &score)],
             step as u64,
@@ -259,8 +261,8 @@ fn play_pads(root: &Path, patch: &RackPatch) -> Result<()> {
         ensure!(
             pcm.iter().any(|s| *s != [0, 0]),
             "{} did not sound on MIDI {}",
-            pad.name,
-            pad.root_midi
+            pad.name(),
+            pad.root_midi()
         );
     }
     Ok(())

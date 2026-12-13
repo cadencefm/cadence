@@ -686,7 +686,13 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
             ..
         })
     )));
-    let zone_id = app.document().project().voice_patch(rack_id).unwrap().zones[0].id;
+    let zone_id = app
+        .document()
+        .project()
+        .voice_patch(rack_id)
+        .unwrap()
+        .first_zone()
+        .id();
     app.author(cadence_app::ParamOp::SetParam {
         address: ParamRef::Module {
             rack: rack_id,
@@ -713,10 +719,10 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
         .rack_ref(app.editor().workspace().selection().rack())
         .and_then(|r| r.voice_patch())
         .unwrap();
-    let ModuleKind::Vco(vco) = patch.zones[0].module(1).unwrap().kind else {
+    let ModuleKind::Vco(vco) = patch.first_zone().module(1).unwrap().kind else {
         panic!("expected VCO 1")
     };
-    let ModuleKind::Filter(flt) = patch.zones[0].module(2).unwrap().kind else {
+    let ModuleKind::Filter(flt) = patch.first_zone().module(2).unwrap().kind else {
         panic!("expected Filter")
     };
     assert_eq!(vco.unison_voices, 4);
@@ -728,8 +734,13 @@ fn instrument_links_resolve_pan_to_the_instrument_and_retained_shapes_stay_visib
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
     let placement = app.document().project().lanes[0].placements[0].id;
     let rack_id = app.document().project().racks[0].id;
-    let zone = &app.document().project().voice_patch(rack_id).unwrap().zones[0];
-    let zone_id = zone.id;
+    let zone = app
+        .document()
+        .project()
+        .voice_patch(rack_id)
+        .unwrap()
+        .first_zone();
+    let zone_id = zone.id();
     let out_id = zone.out_module().unwrap().id;
     app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Pan".into()),

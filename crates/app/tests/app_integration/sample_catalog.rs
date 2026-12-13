@@ -287,12 +287,12 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
     .unwrap();
     {
         let k = app.document().project().voice_patch(kit_id).unwrap();
-        let z = &k.zones[0];
-        assert_eq!((z.low_midi, z.high_midi, z.root_midi), (55, 67, 60));
-        assert!((z.low_vel - (32.0 / 127.0)).abs() < 1e-3);
-        assert!((z.high_vel - (120.0 / 127.0)).abs() < 1e-3);
+        let z = k.first_zone();
+        assert_eq!((z.low_midi(), z.high_midi(), z.root_midi()), (55, 67, 60));
+        assert!((z.low_vel() - (32.0 / 127.0)).abs() < 1e-3);
+        assert!((z.high_vel() - (120.0 / 127.0)).abs() < 1e-3);
         let sp = z
-            .modules
+            .modules()
             .iter()
             .find_map(|m| match &m.kind {
                 ModuleKind::Sampler(sp) => Some(sp),
@@ -313,34 +313,34 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
     .unwrap();
     {
         let k = app.document().project().voice_patch(kit_id).unwrap();
-        assert_eq!(k.zones.len(), 3);
+        assert_eq!(k.zones().len(), 3);
         assert_eq!(
             (
-                k.zones[0].root_midi,
-                k.zones[0].low_midi,
-                k.zones[0].high_midi
+                k.zones()[0].root_midi(),
+                k.zones()[0].low_midi(),
+                k.zones()[0].high_midi()
             ),
             (48, 0, 50)
         );
         assert_eq!(
             (
-                k.zones[1].root_midi,
-                k.zones[1].low_midi,
-                k.zones[1].high_midi
+                k.zones()[1].root_midi(),
+                k.zones()[1].low_midi(),
+                k.zones()[1].high_midi()
             ),
             (53, 51, 56)
         );
         assert_eq!(
             (
-                k.zones[2].root_midi,
-                k.zones[2].low_midi,
-                k.zones[2].high_midi
+                k.zones()[2].root_midi(),
+                k.zones()[2].low_midi(),
+                k.zones()[2].high_midi()
             ),
             (60, 57, 127)
         );
-        for z in &k.zones {
+        for z in k.zones() {
             let sp = z
-                .modules
+                .modules()
                 .iter()
                 .find_map(|m| match &m.kind {
                     ModuleKind::Sampler(sp) => Some(sp),

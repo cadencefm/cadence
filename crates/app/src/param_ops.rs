@@ -638,8 +638,8 @@ mod tests {
 
     fn sampler_kit(zone_count: u16, frames: usize) -> App {
         let mut patch = RackPatch::default_sampler();
-        patch.panel_pins.clear();
-        patch.zones = (1..=zone_count)
+        patch.clear_panel_pins();
+        let zones = (1..=zone_count)
             .map(|id| {
                 let path = if id == zone_count {
                     "tone.wav"
@@ -647,16 +647,17 @@ mod tests {
                     "missing.wav"
                 };
                 let mut zone = RackZone::sample_pad(id, format!("Pad {id}"), id as u8 + 35, path);
-                let ModuleKind::Sampler(smp) = &mut zone.modules[0].kind else {
-                    unreachable!()
-                };
-                smp.sample_start = 100;
-                smp.sample_end = frames - 100;
-                smp.loop_start = 125;
-                smp.loop_end = frames - 150;
+                zone.update_first_sampler(|smp| {
+                    smp.sample_start = 100;
+                    smp.sample_end = frames - 100;
+                    smp.loop_start = 125;
+                    smp.loop_end = frames - 150;
+                })
+                .unwrap();
                 zone
             })
             .collect();
+        patch.replace_zones(zones).unwrap();
         let mut project = Project::empty();
         project.racks.push(Rack::voice(1, "Sampler", patch));
         sampler_app(project, frames)
@@ -873,7 +874,7 @@ mod tests {
         let app = App::new_in_memory(Project::demo(), "pan-ops.json".into()).unwrap();
         let rack = app.document().project().voice_racks().next().unwrap();
         let rack_id = rack.id;
-        let zone0 = &rack.voice_patch().unwrap().zones[0];
+        let zone0 = rack.voice_patch().unwrap().first_zone();
         let out_id = zone0.out_module().unwrap().id;
 
         for addr in [
@@ -883,12 +884,12 @@ mod tests {
             },
             ParamRef::Zone {
                 rack: rack_id,
-                zone: zone0.id,
+                zone: zone0.id(),
                 param: ZoneParam::Pan,
             },
             ParamRef::Module {
                 rack: rack_id,
-                zone: zone0.id,
+                zone: zone0.id(),
                 module: out_id,
                 param: ModuleParam::Pan,
             },
@@ -1475,14 +1476,17 @@ mod tests {
             fp.env_pattern = 1;
         }
         let mut patch = RackPatch::default_sampler();
-        {
-            let (_, _, smp) = patch.sampler_modules_mut().next().unwrap();
-            smp.path = Some("tone.wav".into());
-            smp.loop_mode = SampleLoopMode::Off;
-            smp.one_shot = true;
-            smp.loop_start = 0;
-            smp.loop_end = 0;
-        }
+        patch
+            .try_edit_zone_at(0, |z| {
+                z.update_first_sampler(|smp| {
+                    smp.path = Some("tone.wav".into());
+                    smp.loop_mode = SampleLoopMode::Off;
+                    smp.one_shot = true;
+                    smp.loop_start = 0;
+                    smp.loop_end = 0;
+                })
+            })
+            .unwrap();
         let mut voice_rack = Rack::voice(1, "Smp", patch);
         voice_rack.chain.push(flt);
         p.racks.push(voice_rack);
@@ -1497,8 +1501,14 @@ mod tests {
         };
         app.author(crate::HandGesture::Position(loop_addr, 0.5))
             .unwrap();
-        let ModuleKind::Sampler(smp) =
-            &app.document().project().voice_patch(1).unwrap().zones[0].modules[0].kind
+        let ModuleKind::Sampler(smp) = &app
+            .document()
+            .project()
+            .voice_patch(1)
+            .unwrap()
+            .first_zone()
+            .modules()[0]
+            .kind
         else {
             panic!("expected sampler module");
         };

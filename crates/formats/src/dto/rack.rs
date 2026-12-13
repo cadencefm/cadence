@@ -12,8 +12,8 @@ use cadence_core::presets::RackPreset;
 use cadence_core::rack::{
     DriveModule, EnvModule, FilterMode, FilterModule, InPort, LfoModule, LfoShape, LoFiModule,
     ModuleKind, NoiseColor, NoiseModule, OutModule, OutPort, PanelPin, PatchCable, PitchTracking,
-    RackModule, RackPatch, RackZone, ResonatorMode, ResonatorModule, SamplerModule, TriggerMode,
-    VcaModule, VcoModule, VoiceMode, VoiceSettings, Waveform,
+    RackModule, RackPatch, RackPatchSpec, RackZone, RackZoneSpec, ResonatorMode, ResonatorModule,
+    SamplerModule, TriggerMode, VcaModule, VcoModule, VoiceMode, VoiceSettings, Waveform,
 };
 use cadence_core::sampler::{SampleLoopMode, SampleSlice};
 use serde::{Deserialize, Serialize};
@@ -176,22 +176,24 @@ impl From<VoiceSettings> for VoiceSettingsDto {
         Self {
             voice_mode: v.voice_mode.into(),
             legato: v.legato,
-            glide_ms: v.glide_ms,
+            glide_ms: v.glide_ms(),
             pitch_tracking: v.pitch_tracking.into(),
             phase_reset: v.phase_reset,
         }
     }
 }
 
-impl From<VoiceSettingsDto> for VoiceSettings {
-    fn from(dto: VoiceSettingsDto) -> Self {
-        Self {
-            voice_mode: dto.voice_mode.into_inner(),
-            legato: dto.legato,
-            glide_ms: dto.glide_ms,
-            pitch_tracking: dto.pitch_tracking.into_inner(),
-            phase_reset: dto.phase_reset,
-        }
+impl TryFrom<VoiceSettingsDto> for VoiceSettings {
+    type Error = anyhow::Error;
+
+    fn try_from(dto: VoiceSettingsDto) -> anyhow::Result<Self> {
+        Self::new(
+            dto.voice_mode.into_inner(),
+            dto.legato,
+            dto.glide_ms,
+            dto.pitch_tracking.into_inner(),
+            dto.phase_reset,
+        )
     }
 }
 
@@ -885,28 +887,30 @@ pub struct RackZoneDto {
 impl From<&RackZone> for RackZoneDto {
     fn from(z: &RackZone) -> Self {
         Self {
-            id: z.id,
-            name: z.name.clone(),
-            low_midi: z.low_midi,
-            high_midi: z.high_midi,
-            root_midi: z.root_midi,
-            low_vel: z.low_vel,
-            high_vel: z.high_vel,
-            gain_db: z.gain_db,
-            pan: z.pan,
-            choke_group: z.choke_group,
+            id: z.id(),
+            name: z.name().to_string(),
+            low_midi: z.low_midi(),
+            high_midi: z.high_midi(),
+            root_midi: z.root_midi(),
+            low_vel: z.low_vel(),
+            high_vel: z.high_vel(),
+            gain_db: z.gain_db(),
+            pan: z.pan(),
+            choke_group: z.choke_group(),
             muted: z.muted,
             solo: z.solo,
             voice: z.voice.into(),
-            modules: z.modules.iter().map(Into::into).collect(),
-            cables: z.cables.iter().copied().map(Into::into).collect(),
+            modules: z.modules().iter().map(Into::into).collect(),
+            cables: z.cables().iter().copied().map(Into::into).collect(),
         }
     }
 }
 
-impl From<RackZoneDto> for RackZone {
-    fn from(dto: RackZoneDto) -> Self {
-        Self {
+impl TryFrom<RackZoneDto> for RackZone {
+    type Error = anyhow::Error;
+
+    fn try_from(dto: RackZoneDto) -> anyhow::Result<Self> {
+        Self::from_spec(RackZoneSpec {
             id: dto.id,
             name: dto.name,
             low_midi: dto.low_midi,
@@ -919,10 +923,10 @@ impl From<RackZoneDto> for RackZone {
             choke_group: dto.choke_group,
             muted: dto.muted,
             solo: dto.solo,
-            voice: dto.voice.into(),
+            voice: dto.voice.try_into()?,
             modules: dto.modules.into_iter().map(Into::into).collect(),
             cables: dto.cables.into_iter().map(Into::into).collect(),
-        }
+        })
     }
 }
 
@@ -949,30 +953,37 @@ pub struct RackPatchDto {
 impl From<&RackPatch> for RackPatchDto {
     fn from(p: &RackPatch) -> Self {
         Self {
-            kit_name: p.kit_name.clone(),
-            zones: p.zones.iter().map(Into::into).collect(),
-            gain_db: p.gain_db,
-            pan: p.pan,
-            tune_semitones: p.tune_semitones,
-            cutoff_hz: p.cutoff_hz,
-            resonance: p.resonance,
-            panel_pins: p.panel_pins.iter().map(Into::into).collect(),
+            kit_name: p.kit_name().to_string(),
+            zones: p.zones().iter().map(Into::into).collect(),
+            gain_db: p.gain_db(),
+            pan: p.pan(),
+            tune_semitones: p.tune_semitones(),
+            cutoff_hz: p.cutoff_hz(),
+            resonance: p.resonance(),
+            panel_pins: p.panel_pins().iter().map(Into::into).collect(),
         }
     }
 }
 
-impl From<RackPatchDto> for RackPatch {
-    fn from(dto: RackPatchDto) -> Self {
-        Self {
+impl TryFrom<RackPatchDto> for RackPatch {
+    type Error = anyhow::Error;
+
+    fn try_from(dto: RackPatchDto) -> anyhow::Result<Self> {
+        let zones = dto
+            .zones
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Self::from_spec(RackPatchSpec {
             kit_name: dto.kit_name,
-            zones: dto.zones.into_iter().map(Into::into).collect(),
+            zones,
             gain_db: dto.gain_db,
             pan: dto.pan,
             tune_semitones: dto.tune_semitones,
             cutoff_hz: dto.cutoff_hz,
             resonance: dto.resonance,
             panel_pins: dto.panel_pins.into_iter().map(Into::into).collect(),
-        }
+        })
     }
 }
 
@@ -1580,7 +1591,7 @@ impl TryFrom<RackDto> for Rack {
 
     fn try_from(dto: RackDto) -> anyhow::Result<Self> {
         let mut rack = match (dto.role.into_inner(), dto.voice) {
-            (RackRole::Voice, Some(voice)) => Rack::voice(dto.id, dto.name, voice.into()),
+            (RackRole::Voice, Some(voice)) => Rack::voice(dto.id, dto.name, voice.try_into()?),
             (RackRole::Voice, None) => {
                 anyhow::bail!("Voice Rack '{}' must have a voice patch", dto.name)
             }
@@ -1713,13 +1724,15 @@ impl From<&RackPreset> for RackPresetDto {
     }
 }
 
-impl From<RackPresetDto> for RackPreset {
-    fn from(dto: RackPresetDto) -> Self {
-        Self {
+impl TryFrom<RackPresetDto> for RackPreset {
+    type Error = anyhow::Error;
+
+    fn try_from(dto: RackPresetDto) -> anyhow::Result<Self> {
+        Ok(Self {
             version: dto.version,
             name: dto.name,
             category: dto.category,
-            patch: dto.patch.into(),
-        }
+            patch: dto.patch.try_into()?,
+        })
     }
 }

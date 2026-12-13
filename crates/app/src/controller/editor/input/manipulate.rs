@@ -147,14 +147,14 @@ impl workspace::Workspace {
                     SwitchAction::ToggleMix(
                         MixTarget::Zone {
                             rack,
-                            zone: zone.id,
+                            zone: zone.id(),
                         },
                         flag,
                     )
                 } else if let Some(module) = ui.focused_module(zone).filter(|_| mute) {
                     SwitchAction::ToggleBypass(BypassTarget::Module {
                         rack,
-                        zone: zone.id,
+                        zone: zone.id(),
                         module,
                     })
                 } else {

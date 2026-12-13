@@ -242,73 +242,72 @@ impl super::Menu<'_> {
                 if let Some(rack_id) = rack_id {
                     if let Some(patch) = self.project.voice_patch(rack_id) {
                         let z_idx = self.workspace.active_zone_index(rack_id, patch);
-                        if let Some(zone) = patch.zones.get(z_idx) {
-                            let zone_id = zone.id;
-                            match self.workspace.rack_ui().tab {
-                                RackTab::Zones => {
-                                    return RadialTarget::RackZone { rack_id, zone_id };
+                        let zone = &patch.zones()[z_idx];
+                        let zone_id = zone.id();
+                        match self.workspace.rack_ui().tab {
+                            RackTab::Zones => {
+                                return RadialTarget::RackZone { rack_id, zone_id };
+                            }
+                            RackTab::Patchbay => {
+                                if let Some(cable_id) = self
+                                    .workspace
+                                    .rack_ui()
+                                    .patchbay_cable_id
+                                    .filter(|&cid| zone.cable(cid).is_some())
+                                {
+                                    return RadialTarget::RackCable {
+                                        rack_id,
+                                        zone_id,
+                                        cable_id,
+                                    };
                                 }
-                                RackTab::Patchbay => {
-                                    if let Some(cable_id) = self
-                                        .workspace
-                                        .rack_ui()
-                                        .patchbay_cable_id
-                                        .filter(|&cid| zone.cable(cid).is_some())
-                                    {
-                                        return RadialTarget::RackCable {
-                                            rack_id,
-                                            zone_id,
-                                            cable_id,
-                                        };
-                                    }
-                                    if let Some(module_id) = self
-                                        .workspace
-                                        .rack_ui()
-                                        .patchbay_module(zone)
-                                        .or_else(|| zone.modules.first().map(|m| m.id))
-                                    {
-                                        return RadialTarget::RackModule {
-                                            rack_id,
-                                            zone_id,
-                                            module_id,
-                                        };
-                                    }
-                                }
-                                RackTab::Panel => {
-                                    if let Some(ctrl) =
-                                        self.controls().rows().get(self.workspace.control_cursor())
-                                    {
-                                        if let ControlTarget::Effect(device_id) = ctrl.target {
-                                            return RadialTarget::Effect {
-                                                rack: RackRef::Rack(rack_id),
-                                                device_id,
-                                            };
-                                        }
-                                        if matches!(
-                                            ctrl.group,
-                                            "OUT" | "ROUTING" | "SENDS" | "CHAIN" | "DUCK"
-                                        ) {
-                                            return RadialTarget::MixerRack {
-                                                rack: RackRef::Rack(rack_id),
-                                            };
-                                        }
-                                    }
-                                    if let Some(module_id) = self
-                                        .workspace
-                                        .rack_ui_for_rack(rack_id)
-                                        .focused_module(zone)
-                                        .or_else(|| zone.modules.first().map(|m| m.id))
-                                    {
-                                        return RadialTarget::RackModule {
-                                            rack_id,
-                                            zone_id,
-                                            module_id,
-                                        };
-                                    }
+                                if let Some(module_id) = self
+                                    .workspace
+                                    .rack_ui()
+                                    .patchbay_module(zone)
+                                    .or_else(|| zone.modules().first().map(|m| m.id))
+                                {
+                                    return RadialTarget::RackModule {
+                                        rack_id,
+                                        zone_id,
+                                        module_id,
+                                    };
                                 }
                             }
-                            return RadialTarget::RackZone { rack_id, zone_id };
+                            RackTab::Panel => {
+                                if let Some(ctrl) =
+                                    self.controls().rows().get(self.workspace.control_cursor())
+                                {
+                                    if let ControlTarget::Effect(device_id) = ctrl.target {
+                                        return RadialTarget::Effect {
+                                            rack: RackRef::Rack(rack_id),
+                                            device_id,
+                                        };
+                                    }
+                                    if matches!(
+                                        ctrl.group,
+                                        "OUT" | "ROUTING" | "SENDS" | "CHAIN" | "DUCK"
+                                    ) {
+                                        return RadialTarget::MixerRack {
+                                            rack: RackRef::Rack(rack_id),
+                                        };
+                                    }
+                                }
+                                if let Some(module_id) = self
+                                    .workspace
+                                    .rack_ui_for_rack(rack_id)
+                                    .focused_module(zone)
+                                    .or_else(|| zone.modules().first().map(|m| m.id))
+                                {
+                                    return RadialTarget::RackModule {
+                                        rack_id,
+                                        zone_id,
+                                        module_id,
+                                    };
+                                }
+                            }
                         }
+                        return RadialTarget::RackZone { rack_id, zone_id };
                     }
                 }
                 RadialTarget::DeckGeneric {
@@ -579,7 +578,7 @@ impl super::Menu<'_> {
                 let is_pinned = self
                     .project
                     .voice_patch(rack_id)
-                    .is_some_and(|p| p.panel_pins.iter().any(|pin| pin.target == target));
+                    .is_some_and(|p| p.panel_pins().iter().any(|pin| pin.target == target));
                 petals.push(RadialPetal::action_with_badge(
                     'q',
                     if is_pinned {
@@ -2067,7 +2066,7 @@ impl super::Menu<'_> {
         }
 
         let is_pinned = patch.is_some_and(|p| {
-            p.panel_pins.iter().any(|pin| {
+            p.panel_pins().iter().any(|pin| {
                 matches!(
                     pin.target,
                     InstrumentParam::Module {
@@ -2248,8 +2247,8 @@ impl super::Menu<'_> {
         let patch = rack.and_then(|r| r.voice_patch());
         let zone = patch.and_then(|p| p.zone(zone_id));
         let rack_name = rack.map_or_else(|| "Rack".to_string(), |r| r.name.clone());
-        let zone_name = zone.map_or_else(|| format!("Zone #{zone_id}"), |z| z.name.clone());
-        let can_delete = patch.is_some_and(|p| p.zones.len() > 1);
+        let zone_name = zone.map_or_else(|| format!("Zone #{zone_id}"), |z| z.name().to_string());
+        let can_delete = patch.is_some_and(|p| p.zones().len() > 1);
 
         let zone_muted = zone.is_some_and(|z| z.muted);
         let zone_solo = zone.is_some_and(|z| z.solo);

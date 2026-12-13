@@ -11,8 +11,17 @@ use crate::rack::modules::{
 use crate::rack::params::ModuleParam;
 use crate::rack::types::{
     FilterMode, InPort, LfoShape, NoiseColor, PanelPin, PatchCable, PitchTracking, RackModule,
-    RackPatch, RackTemplate, RackZone, TriggerMode, VoiceMode, VoiceSettings, Waveform,
+    RackPatch, RackPatchSpec, RackTemplate, RackZone, RackZoneSpec, TriggerMode, VoiceMode,
+    VoiceSettings, Waveform,
 };
+
+fn build_zone(spec: RackZoneSpec) -> RackZone {
+    RackZone::from_spec(spec).expect("built-in template zone must be valid")
+}
+
+fn build_patch(spec: RackPatchSpec) -> RackPatch {
+    RackPatch::from_spec(spec).expect("built-in template patch must be valid")
+}
 
 impl RackPatch {
     /// Construct the bare neutral engine template for `template` (zero disk I/O).
@@ -30,20 +39,8 @@ impl RackPatch {
     /// `VCO 1 (Saw) -> Filter (LP12) -> VCA -> Out`, `Amp Env -> VCA.Cv`, `Filter Env -> Filter.Cv`,
     /// with curated top-level `panel_pins`.
     pub fn default_synth() -> Self {
-        let zone = RackZone {
-            id: 1,
+        let zone = build_zone(RackZoneSpec {
             name: "Synth".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(1, "VCO 1", ModuleKind::Vco(VcoModule::default())),
                 RackModule::new(
@@ -101,15 +98,10 @@ impl RackPatch {
                 PatchCable::new(4, 4, 3, InPort::Cv, 1.0),
                 PatchCable::new(5, 5, 2, InPort::Cv, 0.0),
             ],
-        };
-        Self {
-            kit_name: String::new(),
+            ..RackZoneSpec::default()
+        });
+        build_patch(RackPatchSpec {
             zones: vec![zone],
-            gain_db: 0.0,
-            pan: 0.0,
-            tune_semitones: 0.0,
-            cutoff_hz: 20_000.0,
-            resonance: 0.0,
             panel_pins: vec![
                 PanelPin::module(1, 2, ModuleParam::Cutoff, "Cutoff"),
                 PanelPin::module(1, 2, ModuleParam::Resonance, "Res"),
@@ -122,26 +114,15 @@ impl RackPatch {
                 PanelPin::module(1, 6, ModuleParam::Pan, "Pan"),
                 PanelPin::module(1, 1, ModuleParam::Waveform, "Wave"),
             ],
-        }
+            ..RackPatchSpec::default()
+        })
     }
 
     /// Bare neutral single-zone Sampler Rack:
     /// `Sampler -> Filter (LP12 @ 18.5 kHz) -> VCA -> Out`, `Amp Env -> VCA.Cv`.
     pub fn default_sampler() -> Self {
-        let zone = RackZone {
-            id: 1,
+        let zone = build_zone(RackZoneSpec {
             name: "Sampler".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(1, "Sampler", ModuleKind::Sampler(SamplerModule::default())),
                 RackModule::new(
@@ -182,15 +163,10 @@ impl RackPatch {
                 PatchCable::new(3, 3, 5, InPort::In, 1.0),
                 PatchCable::new(4, 4, 3, InPort::Cv, 1.0),
             ],
-        };
-        Self {
-            kit_name: String::new(),
+            ..RackZoneSpec::default()
+        });
+        build_patch(RackPatchSpec {
             zones: vec![zone],
-            gain_db: 0.0,
-            pan: 0.0,
-            tune_semitones: 0.0,
-            cutoff_hz: 20_000.0,
-            resonance: 0.0,
             panel_pins: vec![
                 PanelPin::module(1, 1, ModuleParam::RootMidi, "Root"),
                 PanelPin::module(1, 1, ModuleParam::CoarseTune, "Coarse"),
@@ -202,34 +178,24 @@ impl RackPatch {
                 PanelPin::module(1, 4, ModuleParam::Release, "Release"),
                 PanelPin::module(1, 5, ModuleParam::Pan, "Pan"),
             ],
-        }
+            ..RackPatchSpec::default()
+        })
     }
 
     /// Bare neutral Kit / Multisample Rack with 1 full-range `[Sampler -> Out]` zone
     /// ready for Sample Browser (`B`), `:zone add`, or `:zone import`.
     pub fn default_kit() -> Self {
-        Self {
+        build_patch(RackPatchSpec {
             kit_name: "Kit".into(),
             zones: vec![RackZone::blank_sample(1, "Zone 1")],
-            gain_db: 0.0,
-            pan: 0.0,
-            tune_semitones: 0.0,
-            cutoff_hz: 20_000.0,
-            resonance: 0.0,
-            panel_pins: Vec::new(),
-        }
+            ..RackPatchSpec::default()
+        })
     }
 
     /// Pure-synthesis 4-zone starter Drum Kit (`BD` 36, `SD` 37, `CH` 42, `OH` 46 with
     /// `CH`/`OH` sharing `choke_group: Some(1)`, curated `panel_pins`, and zero `Sampler` modules).
     pub fn default_synth_kit() -> Self {
-        let fixed_voice = VoiceSettings {
-            voice_mode: VoiceMode::Poly,
-            legato: false,
-            glide_ms: 0.0,
-            pitch_tracking: PitchTracking::Fixed,
-            phase_reset: true,
-        };
+        let fixed_voice = VoiceSettings::default().with_pitch_tracking(PitchTracking::Fixed);
         let one_shot_env = |mode: EnvMode, attack_ms: f32, hold_ms: f32, decay_ms: f32| {
             ModuleKind::Env(EnvModule {
                 mode,
@@ -245,19 +211,12 @@ impl RackPatch {
             })
         };
 
-        let bd = RackZone {
+        let bd = build_zone(RackZoneSpec {
             id: 1,
             name: "BD".into(),
             low_midi: 36,
             high_midi: 36,
             root_midi: 36,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
             voice: fixed_voice,
             modules: vec![
                 RackModule::new(
@@ -286,21 +245,15 @@ impl RackPatch {
                 PatchCable::new(3, 3, 4, InPort::Cv, 1.0),
                 PatchCable::new(4, 4, 5, InPort::In, 0.90),
             ],
-        };
+            ..RackZoneSpec::default()
+        });
 
-        let sd = RackZone {
+        let sd = build_zone(RackZoneSpec {
             id: 2,
             name: "SD".into(),
             low_midi: 37,
             high_midi: 37,
             root_midi: 37,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
             voice: fixed_voice,
             modules: vec![
                 RackModule::new(
@@ -340,73 +293,66 @@ impl RackPatch {
                 PatchCable::new(4, 4, 5, InPort::Cv, 1.0),
                 PatchCable::new(5, 5, 6, InPort::In, 0.88),
             ],
-        };
+            ..RackZoneSpec::default()
+        });
 
-        let make_hat = |id: u16, name: &str, midi: u8, cutoff_hz: f32, decay_ms: f32| RackZone {
-            id,
-            name: name.into(),
-            low_midi: midi,
-            high_midi: midi,
-            root_midi: midi,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: Some(1),
-            muted: false,
-            solo: false,
-            voice: fixed_voice,
-            modules: vec![
-                RackModule::new(
-                    1,
-                    "Hat Metal",
-                    ModuleKind::Noise(NoiseModule {
-                        color: NoiseColor::White,
-                        highpass_hz: 4_800.0,
-                        lowpass_hz: 17_200.0,
-                        level: 1.0,
-                    }),
-                ),
-                RackModule::new(
-                    2,
-                    "Hat HPF",
-                    ModuleKind::Filter(FilterModule {
-                        mode: FilterMode::HighPass,
-                        cutoff_hz,
-                        resonance: 0.16,
-                        drive: 0.0,
-                        key_tracking: 0.0,
-                        vel_amount: 0.0,
-                        mix: 1.0,
-                    }),
-                ),
-                RackModule::new(
-                    3,
-                    "Hat Env",
-                    one_shot_env(EnvMode::HoldDecay, 0.2, 4.0, decay_ms),
-                ),
-                RackModule::new(4, "Hat VCA", ModuleKind::Vca(VcaModule::default())),
-                RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
-            ],
-            cables: vec![
-                PatchCable::new(1, 1, 2, InPort::In, 1.0),
-                PatchCable::new(2, 2, 4, InPort::In, 1.0),
-                PatchCable::new(3, 3, 4, InPort::Cv, 1.0),
-                PatchCable::new(4, 4, 5, InPort::In, 0.85),
-            ],
+        let make_hat = |id: u16, name: &str, midi: u8, cutoff_hz: f32, decay_ms: f32| {
+            build_zone(RackZoneSpec {
+                id,
+                name: name.into(),
+                low_midi: midi,
+                high_midi: midi,
+                root_midi: midi,
+                choke_group: Some(1),
+                voice: fixed_voice,
+                modules: vec![
+                    RackModule::new(
+                        1,
+                        "Hat Metal",
+                        ModuleKind::Noise(NoiseModule {
+                            color: NoiseColor::White,
+                            highpass_hz: 4_800.0,
+                            lowpass_hz: 17_200.0,
+                            level: 1.0,
+                        }),
+                    ),
+                    RackModule::new(
+                        2,
+                        "Hat HPF",
+                        ModuleKind::Filter(FilterModule {
+                            mode: FilterMode::HighPass,
+                            cutoff_hz,
+                            resonance: 0.16,
+                            drive: 0.0,
+                            key_tracking: 0.0,
+                            vel_amount: 0.0,
+                            mix: 1.0,
+                        }),
+                    ),
+                    RackModule::new(
+                        3,
+                        "Hat Env",
+                        one_shot_env(EnvMode::HoldDecay, 0.2, 4.0, decay_ms),
+                    ),
+                    RackModule::new(4, "Hat VCA", ModuleKind::Vca(VcaModule::default())),
+                    RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
+                ],
+                cables: vec![
+                    PatchCable::new(1, 1, 2, InPort::In, 1.0),
+                    PatchCable::new(2, 2, 4, InPort::In, 1.0),
+                    PatchCable::new(3, 3, 4, InPort::Cv, 1.0),
+                    PatchCable::new(4, 4, 5, InPort::In, 0.85),
+                ],
+                ..RackZoneSpec::default()
+            })
         };
 
         let ch = make_hat(3, "CH", 42, 3_600.0, 82.0);
         let oh = make_hat(4, "OH", 46, 3_000.0, 460.0);
 
-        Self {
+        build_patch(RackPatchSpec {
             kit_name: "Synth Kit".into(),
             zones: vec![bd, sd, ch, oh],
-            gain_db: 0.0,
-            pan: 0.0,
-            tune_semitones: 0.0,
-            cutoff_hz: 20_000.0,
-            resonance: 0.0,
             panel_pins: vec![
                 PanelPin::module(1, 1, ModuleParam::FixedHz, "BD Tune"),
                 PanelPin::module(1, 3, ModuleParam::Decay, "BD Decay"),
@@ -417,67 +363,37 @@ impl RackPatch {
                 PanelPin::module(4, 2, ModuleParam::Cutoff, "OH Tone"),
                 PanelPin::module(4, 3, ModuleParam::Decay, "OH Decay"),
             ],
-        }
+            ..RackPatchSpec::default()
+        })
     }
 
     /// Minimal empty Eurorack canvas (`[Out]`) ready for modular patching from scratch.
     pub fn blank_modular() -> Self {
-        let zone = RackZone {
-            id: 1,
+        let zone = build_zone(RackZoneSpec {
             name: "Main".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
             modules: vec![RackModule::new(
                 1,
                 "Out",
                 ModuleKind::Out(OutModule::default()),
             )],
-            cables: Vec::new(),
-        };
-        Self {
-            kit_name: String::new(),
+            ..RackZoneSpec::default()
+        });
+        build_patch(RackPatchSpec {
             zones: vec![zone],
-            gain_db: 0.0,
-            pan: 0.0,
-            tune_semitones: 0.0,
-            cutoff_hz: 20_000.0,
-            resonance: 0.0,
-            panel_pins: Vec::new(),
-        }
+            ..RackPatchSpec::default()
+        })
     }
 
     /// Canonical 6-module Acid TB-303 Rack (`VCO -> AcidFilter -> VCA -> Out`,
     /// `Amp Env -> VCA.Cv`, `Filter Env -> AcidFilter.Cv`) with curated 303 `panel_pins`.
     pub fn acid_303() -> Self {
-        let zone = RackZone {
-            id: 1,
+        let zone = build_zone(RackZoneSpec {
             name: "Acid 303".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings {
-                voice_mode: VoiceMode::Mono,
-                legato: true,
-                glide_ms: 55.0,
-                pitch_tracking: PitchTracking::Chromatic,
-                phase_reset: true,
-            },
+            voice: VoiceSettings::default()
+                .with_voice_mode(VoiceMode::Mono)
+                .with_legato(true)
+                .with_glide_ms(55.0)
+                .expect("valid template glide"),
             modules: vec![
                 RackModule::new(
                     1,
@@ -543,15 +459,10 @@ impl RackPatch {
                 PatchCable::new(4, 4, 3, InPort::Cv, 1.0),
                 PatchCable::new(5, 5, 2, InPort::Cv, 3.2),
             ],
-        };
-        Self {
-            kit_name: String::new(),
+            ..RackZoneSpec::default()
+        });
+        build_patch(RackPatchSpec {
             zones: vec![zone],
-            gain_db: 0.0,
-            pan: 0.0,
-            tune_semitones: 0.0,
-            cutoff_hz: 20_000.0,
-            resonance: 0.0,
             panel_pins: vec![
                 PanelPin::module(1, 1, ModuleParam::Waveform, "Wave"),
                 PanelPin::module(1, 1, ModuleParam::Tune, "Tune"),
@@ -562,31 +473,19 @@ impl RackPatch {
                 PanelPin::module(1, 2, ModuleParam::VelAmount, "Accent"),
                 PanelPin::zone(1, ZoneParam::Glide, "Glide"),
             ],
-        }
+            ..RackPatchSpec::default()
+        })
     }
 
     /// Self-contained dual-VCO mono lead Rack used by `Project::demo()`.
     pub(crate) fn demo_lead() -> Self {
-        let zone = RackZone {
-            id: 1,
+        let zone = build_zone(RackZoneSpec {
             name: "Lead".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings {
-                voice_mode: VoiceMode::Mono,
-                legato: true,
-                glide_ms: 45.0,
-                pitch_tracking: PitchTracking::Chromatic,
-                phase_reset: true,
-            },
+            voice: VoiceSettings::default()
+                .with_voice_mode(VoiceMode::Mono)
+                .with_legato(true)
+                .with_glide_ms(45.0)
+                .expect("valid template glide"),
             modules: vec![
                 RackModule::new(
                     1,
@@ -697,15 +596,10 @@ impl RackPatch {
                 PatchCable::new(8, 8, 1, InPort::PitchCv, 0.07),
                 PatchCable::new(9, 8, 1, InPort::PwCv, 0.08),
             ],
-        };
-        Self {
-            kit_name: String::new(),
+            ..RackZoneSpec::default()
+        });
+        build_patch(RackPatchSpec {
             zones: vec![zone],
-            gain_db: 0.0,
-            pan: 0.0,
-            tune_semitones: 0.0,
-            cutoff_hz: 20_000.0,
-            resonance: 0.0,
             panel_pins: vec![
                 PanelPin::module(1, 1, ModuleParam::Waveform, "Wave"),
                 PanelPin::module(1, 4, ModuleParam::Cutoff, "Cutoff"),
@@ -715,31 +609,19 @@ impl RackPatch {
                 PanelPin::module(1, 6, ModuleParam::Release, "Release"),
                 PanelPin::module(1, 9, ModuleParam::Pan, "Pan"),
             ],
-        }
+            ..RackPatchSpec::default()
+        })
     }
 
     /// Self-contained warm mono bass Rack used by `Project::demo()`.
     pub(crate) fn demo_bass() -> Self {
-        let zone = RackZone {
-            id: 1,
+        let zone = build_zone(RackZoneSpec {
             name: "Bass".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings {
-                voice_mode: VoiceMode::Mono,
-                legato: true,
-                glide_ms: 35.0,
-                pitch_tracking: PitchTracking::Chromatic,
-                phase_reset: true,
-            },
+            voice: VoiceSettings::default()
+                .with_voice_mode(VoiceMode::Mono)
+                .with_legato(true)
+                .with_glide_ms(35.0)
+                .expect("valid template glide"),
             modules: vec![
                 RackModule::new(
                     1,
@@ -799,47 +681,27 @@ impl RackPatch {
                 PatchCable::new(4, 4, 6, InPort::In, 1.0),
                 PatchCable::new(5, 5, 4, InPort::Cv, 1.0),
             ],
-        };
-        Self {
-            kit_name: String::new(),
+            ..RackZoneSpec::default()
+        });
+        build_patch(RackPatchSpec {
             zones: vec![zone],
-            gain_db: 0.0,
-            pan: 0.0,
-            tune_semitones: 0.0,
-            cutoff_hz: 20_000.0,
-            resonance: 0.0,
             panel_pins: vec![
                 PanelPin::module(1, 3, ModuleParam::Cutoff, "Cutoff"),
                 PanelPin::module(1, 3, ModuleParam::Drive, "Drive"),
                 PanelPin::module(1, 5, ModuleParam::Decay, "Decay"),
                 PanelPin::module(1, 5, ModuleParam::Release, "Release"),
             ],
-        }
+            ..RackPatchSpec::default()
+        })
     }
 
     /// Self-contained modular analog kick Rack (Sine VCO + HoldDecay pitch sweep + parallel
     /// post-filter transient click Noise branch) used by `Project::demo()`.
     pub(crate) fn demo_kick() -> Self {
-        let zone = RackZone {
-            id: 1,
+        let zone = build_zone(RackZoneSpec {
             name: "Kick".into(),
-            low_midi: 0,
-            high_midi: 127,
             root_midi: 33,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings {
-                voice_mode: VoiceMode::Poly,
-                legato: false,
-                glide_ms: 0.0,
-                pitch_tracking: PitchTracking::Fixed,
-                phase_reset: true,
-            },
+            voice: VoiceSettings::default().with_pitch_tracking(PitchTracking::Fixed),
             modules: vec![
                 RackModule::new(
                     1,
@@ -935,15 +797,10 @@ impl RackPatch {
                 PatchCable::new(7, 8, 7, InPort::Cv, 1.0),
                 PatchCable::new(8, 7, 9, InPort::In, 1.0),
             ],
-        };
-        Self {
-            kit_name: String::new(),
+            ..RackZoneSpec::default()
+        });
+        build_patch(RackPatchSpec {
             zones: vec![zone],
-            gain_db: 0.0,
-            pan: 0.0,
-            tune_semitones: 0.0,
-            cutoff_hz: 20_000.0,
-            resonance: 0.0,
             panel_pins: vec![
                 PanelPin::cable(1, 1, "Sweep"),
                 PanelPin::module(1, 2, ModuleParam::Decay, "Pitch Dec"),
@@ -951,6 +808,7 @@ impl RackPatch {
                 PanelPin::module(1, 6, ModuleParam::Level, "Click"),
                 PanelPin::module(1, 3, ModuleParam::Drive, "Drive"),
             ],
-        }
+            ..RackPatchSpec::default()
+        })
     }
 }

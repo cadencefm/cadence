@@ -249,8 +249,8 @@ fn non_mutating_and_live_operations_preserve_active_preset_preview_and_write_and
         .authored_project()
         .voice_patch(rack_id)
         .unwrap()
-        .zones[0]
-        .modules
+        .first_zone()
+        .modules()
         .iter()
         .find(|m| !m.kind.tag().is_bypassable())
         .expect("voice patch has a non-bypassable module")
@@ -260,8 +260,8 @@ fn non_mutating_and_live_operations_preserve_active_preset_preview_and_write_and
         .authored_project()
         .voice_patch(rack_id)
         .unwrap()
-        .zones[0]
-        .id;
+        .first_zone()
+        .id();
 
     // 1. Open PresetBrowser and preview an alternate preset.
     app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
@@ -392,15 +392,15 @@ fn from_here_forks_multi_edit_material_batches_and_stays_armed_across_non_materi
         .authored_project()
         .voice_patch(rack_id)
         .unwrap()
-        .zones[0]
-        .id;
+        .first_zone()
+        .id();
     let vco_id = app
         .document()
         .authored_project()
         .voice_patch(rack_id)
         .unwrap()
-        .zones[0]
-        .modules[0]
+        .first_zone()
+        .modules()[0]
         .id;
     app.author(ParamOp::SetParam {
         address: ParamRef::Module {
@@ -685,14 +685,18 @@ fn paired_node_drags_coalesce_across_localization_and_midi_cc_rec_matches_ui_com
     ));
     let loaded_rack = unloaded_rack + 1;
     let mut loaded_patch = RackPatch::default_sampler();
-    if let ModuleKind::Sampler(smp) = &mut loaded_patch.zones[0].modules[0].kind {
-        smp.path = Some("tone.wav".into());
-        smp.sample_start = 0;
-        smp.sample_end = 4096;
-        smp.loop_mode = SampleLoopMode::Off;
-        smp.loop_start = 0;
-        smp.loop_end = 0;
-    }
+    loaded_patch
+        .try_edit_zone_at(0, |z| {
+            z.update_first_sampler(|smp| {
+                smp.path = Some("tone.wav".into());
+                smp.sample_start = 0;
+                smp.sample_end = 4096;
+                smp.loop_mode = SampleLoopMode::Off;
+                smp.loop_start = 0;
+                smp.loop_end = 0;
+            })
+        })
+        .unwrap();
     proj.racks.push(cadence_core::mixer::Rack::voice(
         loaded_rack,
         "LoadedSampler",
@@ -712,8 +716,13 @@ fn paired_node_drags_coalesce_across_localization_and_midi_cc_rec_matches_ui_com
         })
         .unwrap()
         .id;
-    let loaded_zone = proj.voice_patch(loaded_rack).unwrap().zones[0].id;
-    let loaded_mod = proj.voice_patch(loaded_rack).unwrap().zones[0].modules[0].id;
+    let loaded_zone = proj.voice_patch(loaded_rack).unwrap().first_zone().id();
+    let loaded_mod = proj
+        .voice_patch(loaded_rack)
+        .unwrap()
+        .first_zone()
+        .modules()[0]
+        .id;
     let loop_end_addr = ParamRef::Module {
         rack: loaded_rack,
         zone: loaded_zone,
@@ -741,15 +750,15 @@ fn paired_node_drags_coalesce_across_localization_and_midi_cc_rec_matches_ui_com
         .authored_project()
         .voice_patch(unloaded_rack)
         .unwrap()
-        .zones[0]
-        .id;
+        .first_zone()
+        .id();
     let empty_mod = app
         .document()
         .authored_project()
         .voice_patch(unloaded_rack)
         .unwrap()
-        .zones[0]
-        .modules[0]
+        .first_zone()
+        .modules()[0]
         .id;
     app.author(ParamOp::Hand(HandGesture::Pair(
         (
@@ -790,8 +799,8 @@ fn paired_node_drags_coalesce_across_localization_and_midi_cc_rec_matches_ui_com
         .authored_project()
         .voice_patch(loaded_rack)
         .unwrap()
-        .zones[0]
-        .modules[0]
+        .first_zone()
+        .modules()[0]
         .kind
     else {
         panic!("expected Sampler");
@@ -926,8 +935,8 @@ fn paired_node_drags_coalesce_across_localization_and_midi_cc_rec_matches_ui_com
         .authored_project()
         .voice_patch(loaded_rack)
         .unwrap()
-        .zones[0]
-        .modules[0]
+        .first_zone()
+        .modules()[0]
         .kind
     else {
         panic!("expected Sampler");

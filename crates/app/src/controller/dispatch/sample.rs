@@ -273,12 +273,7 @@ impl DurableDocument<'_> {
             .voice_patch(rack_id)
             .context("Sound Rack missing")?
             .clone();
-        let z = voice.zone_mut(zone).context("Rack zone missing")?;
-        let m = z.module_mut(module).context("Rack module missing")?;
-        match &mut m.kind {
-            ModuleKind::Sampler(smp) => mutate(smp),
-            _ => bail!("Module {} is not a Sampler", m.name),
-        }
+        voice.update_sampler(zone, module, mutate)?;
         Ok(Edit::UpdateRackVoice { id: rack_id, voice })
     }
 
@@ -468,12 +463,8 @@ impl DurableDocument<'_> {
             choke_group.or(Some(1)),
         )?;
 
-        let keys: Vec<_> = kit_patch.zones.iter().map(|z| z.low_midi).collect();
-        let first_zone = kit_patch
-            .zones
-            .first()
-            .context("No zones in sliced kit")?
-            .id;
+        let keys: Vec<_> = kit_patch.zones().iter().map(|z| z.low_midi()).collect();
+        let first_zone = kit_patch.first_zone().id();
         ensure!(
             keys.len() == pad_count,
             "Each playable slice needs a destination zone"

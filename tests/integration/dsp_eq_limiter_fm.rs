@@ -16,7 +16,7 @@ use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
 use cadence_core::rack::{
     cable_amount_range, compile_zone_graph, format_cable_amount, normalize_cable_amount, EnvModule,
     InPort, ModuleKind, ModuleKindTag, OutModule, PanelPin, PatchCable, RackModule, RackPatch,
-    RackZone, VcaModule, VcoModule, VoiceSettings, Waveform,
+    RackPatchSpec, RackZone, RackZoneSpec, VcaModule, VcoModule, Waveform,
 };
 use cadence_core::runtime::{AudioSnapshot, TransportIntent};
 use cadence_engine::audio::{render_schedule_pcm, AudioRuntime};
@@ -261,10 +261,16 @@ fn limiter_enforces_brickwall_ceiling_reports_live_gr_and_wires_fx_add_command()
         },
     ));
     let mut hot_rack = RackPatch::default_synth();
-    if let Some(ModuleKind::Env(env)) = hot_rack.zones[0].module_mut(4).map(|m| &mut m.kind) {
-        env.attack_ms = 1.0;
-        env.sustain = 1.0;
-    }
+    hot_rack
+        .try_edit_zone_at(0, |z| {
+            z.update_module_kind(4, |k| {
+                if let ModuleKind::Env(env) = k {
+                    env.attack_ms = 1.0;
+                    env.sustain = 1.0;
+                }
+            })
+        })
+        .unwrap();
     p.racks.push(Rack::voice(1, "HotLead", hot_rack));
     let mut lane = Lane::new(1, "Hot", 1);
     lane.placements.push(Placement::new(1, 1, 0, 32));
@@ -331,20 +337,9 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
         // Carrier VCO A (440 Hz Sine) -> VCA -> Out; Amp Env -> VCA.Cv.
         // Modulator VCO B (880 Hz Sine, +12 st) has NO audio cable to VCA/Out (pure silent modulator!),
         // patched ONLY into VCO A.FmIn via cable #4.
-        let zone = RackZone {
+        let zone = RackZone::from_spec(RackZoneSpec {
             id: 1,
             name: "FM".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
                     1,
@@ -384,19 +379,15 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
                 PatchCable::new(3, 4, 3, InPort::Cv, 1.0),
                 PatchCable::new(4, 2, 1, InPort::FmIn, fm_amount),
             ],
-        };
-        let rack = RackPatch {
-            kit_name: String::new(),
+            ..RackZoneSpec::default()
+        })
+        .unwrap();
+        RackPatch::from_spec(RackPatchSpec {
             zones: vec![zone],
-            gain_db: 0.0,
-            pan: 0.0,
-            tune_semitones: 0.0,
-            cutoff_hz: 20_000.0,
-            resonance: 0.0,
             panel_pins: vec![PanelPin::cable(1, 4, "FM")],
-        };
-        rack.validate().unwrap();
-        rack
+            ..RackPatchSpec::default()
+        })
+        .unwrap()
     };
 
     let base_rack = build_fm_rack(0.0);
@@ -405,7 +396,7 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
     // 1. Serde defaults & round-trip: PatchCable omitting `from_port` defaults to OutPort::Out,
     //    and RackPatch round-trips FM topology losslessly.
     let mut cable_val = serde_json::to_value(cadence_formats::dto::rack::PatchCableDto::from(
-        base_rack.zones[0].cables[3],
+        base_rack.first_zone().cables()[3],
     ))
     .unwrap();
     cable_val.as_object_mut().unwrap().remove("from_port");
@@ -413,12 +404,13 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
         serde_json::from_value::<cadence_formats::dto::rack::PatchCableDto>(cable_val)
             .expect("PatchCable JSON without from_port")
             .into();
-    assert_eq!(decoded_cable, base_rack.zones[0].cables[3]);
+    assert_eq!(decoded_cable, base_rack.first_zone().cables()[3]);
     let json =
         serde_json::to_string(&cadence_formats::dto::rack::RackPatchDto::from(&base_rack)).unwrap();
-    let decoded_rack = RackPatch::from(
+    let decoded_rack = RackPatch::try_from(
         serde_json::from_str::<cadence_formats::dto::rack::RackPatchDto>(&json).unwrap(),
-    );
+    )
+    .unwrap();
     assert_eq!(decoded_rack, base_rack);
 
     // 2. `InPort::FmIn` & `InstrumentParam::Cable` metadata, aliases, pinned shorthand, automatability.
@@ -449,7 +441,7 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
     //    `fm_amount == 0.0` remains a pure 440 Hz sine with negligible 1320/2200 Hz power!
     let sr = 48_000.0;
     let render_voice = |rack: &RackPatch| {
-        let zone = &rack.zones[0];
+        let zone = rack.first_zone();
         let graph = compile_zone_graph(zone).unwrap();
         let mut v = ModularVoice::new_boxed(
             &ZoneTriggerSpec {
@@ -458,7 +450,7 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
                 graph: &graph,
                 sample_rate: sr,
                 bpm: 120.0,
-                zone_pan: zone.pan,
+                zone_pan: zone.pan(),
                 rack_tune: 0.0,
                 is_preview: false,
             },

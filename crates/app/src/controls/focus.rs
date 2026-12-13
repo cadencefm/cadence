@@ -30,14 +30,14 @@ impl PatchbaySelection {
         };
         let Some(zone) = project
             .voice_patch(rack)
-            .and_then(|voice| voice.zones.get(ui.zone_cursor))
+            .and_then(|voice| voice.zones().get(ui.zone_cursor))
             .filter(|zone| zone.cable(cable).is_some())
         else {
             return Self::Missing;
         };
         Self::Cable(ParamRef::Cable {
             rack,
-            zone: zone.id,
+            zone: zone.id(),
             cable,
         })
     }
@@ -300,7 +300,7 @@ impl Controls<'_> {
         let rack = self.parameters.project().rack(id)?;
         let voice = rack.voice_patch()?;
         let (address, name) = match voice
-            .panel_pins
+            .panel_pins()
             .iter()
             .find(|p| voice.supports_automatable_param(p.target))
         {
@@ -364,15 +364,15 @@ mod tests {
         let project = Project::demo();
         let rack = project.voice_racks().next().unwrap().id;
         let mut ui = RackUiState::default();
-        let zone = &project.voice_patch(rack).unwrap().zones[0];
-        ui.patchbay_cable_id = Some(zone.cables[0].id);
+        let zone = project.voice_patch(rack).unwrap().first_zone();
+        ui.patchbay_cable_id = Some(zone.cables()[0].id);
         let valid = PatchbaySelection::resolve(&project, rack, &ui);
         assert_eq!(
             valid.cable(),
             Some(ParamRef::Cable {
                 rack,
-                zone: zone.id,
-                cable: zone.cables[0].id
+                zone: zone.id(),
+                cable: zone.cables()[0].id
             })
         );
         ui.patchbay_cable_id = Some(zone.next_cable_id());
@@ -380,7 +380,7 @@ mod tests {
             PatchbaySelection::resolve(&project, rack, &ui),
             PatchbaySelection::Missing
         ));
-        ui.patchbay_cable_id = Some(zone.cables[0].id);
+        ui.patchbay_cable_id = Some(zone.cables()[0].id);
         ui.zone_cursor = usize::MAX;
         assert!(matches!(
             PatchbaySelection::resolve(&project, rack, &ui),

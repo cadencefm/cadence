@@ -677,17 +677,17 @@ fn unified_sound_choice_and_rack_template_creation() {
             .unwrap()
             .clone()
     };
-    assert_eq!(by_name("Lead").zones.len(), 1);
+    assert_eq!(by_name("Lead").zones().len(), 1);
     assert!(!by_name("Lead").has_samplers());
     assert!(by_name("BlankSamp")
         .sampler_modules()
         .any(|(_, _, _, s)| s.path.is_none()));
-    assert_eq!(by_name("BlankKitInst").zones.len(), 1);
+    assert_eq!(by_name("BlankKitInst").zones().len(), 1);
     assert!(by_name("BlankKitInst").has_samplers());
-    assert_eq!(by_name("BlankMod").zones[0].modules.len(), 1);
-    assert_eq!(by_name("Kit909").zones.len(), 11);
+    assert_eq!(by_name("BlankMod").first_zone().modules().len(), 1);
+    assert_eq!(by_name("Kit909").zones().len(), 11);
     assert!(by_name("Kit909").has_samplers());
-    assert_eq!(by_name("StrKit").zones.len(), 2);
+    assert_eq!(by_name("StrKit").zones().len(), 2);
 
     // Unified SoundChoice inside RackOp::CreateRack loads preset cleanly.
     let op = cadence_app::RackOp::CreateRack {
@@ -697,7 +697,7 @@ fn unified_sound_choice_and_rack_template_creation() {
     };
     app.author(op).unwrap();
     assert!(app.document().project().voice_racks().any(|r| {
-        r.name == "PresetKit" && r.voice_patch().is_some_and(|p| p.zones.len() == 16)
+        r.name == "PresetKit" && r.voice_patch().is_some_and(|p| p.zones().len() == 16)
     }));
 }
 

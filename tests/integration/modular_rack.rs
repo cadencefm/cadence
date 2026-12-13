@@ -26,8 +26,8 @@ use cadence_core::rack::{
     compile_zone_graph, drum_midi, module_sample_key, normalize_cable_amount, DriveMode,
     DriveModule, EnvModule, FilterMode, FilterModule, InPort, LoFiModule, ModuleKind,
     ModuleKindTag, NoiseColor, NoiseModule, OutModule, PatchCable, PitchTracking, RackModule,
-    RackPatch, RackZone, ResonatorMode, ResonatorModule, SamplerModule, TriggerMode, VcaModule,
-    VcoModule, VoiceSettings, Waveform,
+    RackPatch, RackZone, RackZoneSpec, ResonatorMode, ResonatorModule, SamplerModule, TriggerMode,
+    VcaModule, VcoModule, VoiceSettings, Waveform,
 };
 use cadence_core::sampler::{load_sample_file, SampleLibrary};
 use cadence_engine::audio::{render_schedule_f32, render_schedule_pcm};
@@ -123,24 +123,13 @@ fn peak_mono(frames: &[[f32; 2]]) -> f64 {
 fn build_tr909_low_tom_rack(noise_level: f32) -> RackPatch {
     // Dual fixed-pitch VCOs (105 Hz + 70 Hz) with pitch-drop envelope -> Body LP12 -> Body VCA,
     // summed with a post-filter Noise -> Stick LP6 -> Stick VCA into HardClip Drive -> Out.
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "TR-909 LT".into(),
-        low_midi: 0,
-        high_midi: 127,
         root_midi: drum_midi::LT,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings {
-            pitch_tracking: PitchTracking::Fixed,
-            phase_reset: true,
-            ..VoiceSettings::default()
-        },
+        voice: VoiceSettings::default()
+            .with_pitch_tracking(PitchTracking::Fixed)
+            .with_phase_reset(true),
         modules: vec![
             RackModule::new(
                 1,
@@ -279,17 +268,10 @@ fn build_tr909_low_tom_rack(noise_level: f32) -> RackPatch {
             PatchCable::new(11, 9, 11, InPort::In, 1.0),
             PatchCable::new(12, 11, 12, InPort::In, 1.0),
         ],
-    };
-    RackPatch {
-        kit_name: String::new(),
-        zones: vec![zone],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    }
+        ..RackZoneSpec::default()
+    })
+    .unwrap();
+    RackPatch::single_zone(zone).unwrap()
 }
 
 #[test]
@@ -370,20 +352,10 @@ fn native_single_rack_tr909_low_tom_has_distinct_low_body_and_post_filter_stick_
 #[test]
 fn native_single_rack_tr909_clap_renders_four_distinct_bursts_and_delayed_tail() {
     let sr = 48_000u32;
-    let clap_zone = RackZone {
+    let clap_zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "TR-909 CP".into(),
-        low_midi: 0,
-        high_midi: 127,
         root_midi: drum_midi::CP,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
                 1,
@@ -453,17 +425,10 @@ fn native_single_rack_tr909_clap_renders_four_distinct_bursts_and_delayed_tail()
             PatchCable::new(6, 5, 6, InPort::Cv, 1.0),
             PatchCable::new(7, 6, 7, InPort::In, 1.0),
         ],
-    };
-    let clap_rack = RackPatch {
-        kit_name: String::new(),
-        zones: vec![clap_zone],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
+        ..RackZoneSpec::default()
+    })
+    .unwrap();
+    let clap_rack = RackPatch::single_zone(clap_zone).unwrap();
     clap_rack.validate().unwrap();
 
     // Render 8 steps (1.0 s at 120 BPM) from a SINGLE step-0 trigger.
@@ -519,64 +484,51 @@ fn lofi_ring_mod_z1_feedback_and_env_pitched_sampler_work_end_to_end() {
     let sr = 48_000u32;
 
     // 1. LoFi bit/rate quantizer: crushed 4-bit / 3 kHz vs clean bypass.
-    let make_lofi_rack = |bits: f32, rate_hz: f32, mix: f32| RackPatch {
-        kit_name: String::new(),
-        zones: vec![RackZone {
-            id: 1,
-            name: "LoFi".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
-            modules: vec![
-                RackModule::new(
-                    1,
-                    "VCO",
-                    ModuleKind::Vco(VcoModule {
-                        waveform: Waveform::Sine,
-                        pitch_tracking: PitchTracking::Fixed,
-                        fixed_hz: 440.0,
-                        level: 0.7,
-                        ..VcoModule::default()
-                    }),
-                ),
-                RackModule::new(
-                    2,
-                    "LoFi",
-                    ModuleKind::LoFi(LoFiModule { bits, rate_hz, mix }),
-                ),
-                RackModule::new(3, "VCA", ModuleKind::Vca(VcaModule::default())),
-                RackModule::new(
-                    4,
-                    "Env",
-                    ModuleKind::Env(EnvModule {
-                        attack_ms: 1.0,
-                        sustain: 1.0,
-                        ..EnvModule::default()
-                    }),
-                ),
-                RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
-            ],
-            cables: vec![
-                PatchCable::new(1, 1, 2, InPort::In, 1.0),
-                PatchCable::new(2, 2, 3, InPort::In, 1.0),
-                PatchCable::new(3, 4, 3, InPort::Cv, 1.0),
-                PatchCable::new(4, 3, 5, InPort::In, 1.0),
-            ],
-        }],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
+    let make_lofi_rack = |bits: f32, rate_hz: f32, mix: f32| {
+        RackPatch::single_zone(
+            RackZone::from_spec(RackZoneSpec {
+                id: 1,
+                name: "LoFi".into(),
+                modules: vec![
+                    RackModule::new(
+                        1,
+                        "VCO",
+                        ModuleKind::Vco(VcoModule {
+                            waveform: Waveform::Sine,
+                            pitch_tracking: PitchTracking::Fixed,
+                            fixed_hz: 440.0,
+                            level: 0.7,
+                            ..VcoModule::default()
+                        }),
+                    ),
+                    RackModule::new(
+                        2,
+                        "LoFi",
+                        ModuleKind::LoFi(LoFiModule { bits, rate_hz, mix }),
+                    ),
+                    RackModule::new(3, "VCA", ModuleKind::Vca(VcaModule::default())),
+                    RackModule::new(
+                        4,
+                        "Env",
+                        ModuleKind::Env(EnvModule {
+                            attack_ms: 1.0,
+                            sustain: 1.0,
+                            ..EnvModule::default()
+                        }),
+                    ),
+                    RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
+                ],
+                cables: vec![
+                    PatchCable::new(1, 1, 2, InPort::In, 1.0),
+                    PatchCable::new(2, 2, 3, InPort::In, 1.0),
+                    PatchCable::new(3, 4, 3, InPort::Cv, 1.0),
+                    PatchCable::new(4, 3, 5, InPort::In, 1.0),
+                ],
+                ..RackZoneSpec::default()
+            })
+            .unwrap(),
+        )
+        .unwrap()
     };
     let clean = render_single_hit(
         make_lofi_rack(24.0, 48_000.0, 0.0),
@@ -621,22 +573,10 @@ fn lofi_ring_mod_z1_feedback_and_env_pitched_sampler_work_end_to_end() {
 
     // 2. VCA 4-quadrant audio-rate Ring Mod: 300 Hz * 120 Hz -> sidebands at 180 Hz & 420 Hz,
     //    with 300 Hz carrier strongly suppressed!
-    let ring_rack = RackPatch {
-        kit_name: String::new(),
-        zones: vec![RackZone {
+    let ring_rack = RackPatch::single_zone(
+        RackZone::from_spec(RackZoneSpec {
             id: 1,
             name: "RingMod".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
                     1,
@@ -687,14 +627,11 @@ fn lofi_ring_mod_z1_feedback_and_env_pitched_sampler_work_end_to_end() {
                 PatchCable::new(4, 5, 4, InPort::Cv, 1.0),
                 PatchCable::new(5, 4, 6, InPort::In, 1.0),
             ],
-        }],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
+            ..RackZoneSpec::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
     let ring_frames = render_single_hit(ring_rack, 60, 4.0, 4, sr, Vec::new());
     let ring_mono: Vec<f64> = ring_frames[2_400..16_800]
         .iter()
@@ -724,22 +661,10 @@ fn lofi_ring_mod_z1_feedback_and_env_pitched_sampler_work_end_to_end() {
         if with_feedback {
             cables.push(PatchCable::new(6, 3, 2, InPort::In, 0.55));
         }
-        RackPatch {
-            kit_name: String::new(),
-            zones: vec![RackZone {
+        RackPatch::single_zone(
+            RackZone::from_spec(RackZoneSpec {
                 id: 1,
                 name: "Feedback".into(),
-                low_midi: 0,
-                high_midi: 127,
-                root_midi: 60,
-                low_vel: 0.0,
-                high_vel: 1.0,
-                gain_db: 0.0,
-                pan: 0.0,
-                choke_group: None,
-                muted: false,
-                solo: false,
-                voice: VoiceSettings::default(),
                 modules: vec![
                     RackModule::new(
                         1,
@@ -788,17 +713,14 @@ fn lofi_ring_mod_z1_feedback_and_env_pitched_sampler_work_end_to_end() {
                     RackModule::new(6, "Out", ModuleKind::Out(OutModule::default())),
                 ],
                 cables,
-            }],
-            gain_db: 0.0,
-            pan: 0.0,
-            tune_semitones: 0.0,
-            cutoff_hz: 20_000.0,
-            resonance: 0.0,
-            panel_pins: Vec::new(),
-        }
+                ..RackZoneSpec::default()
+            })
+            .unwrap(),
+        )
+        .unwrap()
     };
     let fb_rack = make_fb_rack(true);
-    let compiled_fb = compile_zone_graph(&fb_rack.zones[0]).unwrap();
+    let compiled_fb = compile_zone_graph(&fb_rack.zones()[0]).unwrap();
     assert!(
         compiled_fb.has_feedback(),
         "Drive -> Filter.In cycle must be marked as z-1 feedback"
@@ -842,22 +764,10 @@ fn lofi_ring_mod_z1_feedback_and_env_pitched_sampler_work_end_to_end() {
         w.finalize().unwrap();
     }
     let sample = load_sample_file(&wav_path, Some("./tone220.wav".into())).unwrap();
-    let pitched_smp_rack = RackPatch {
-        kit_name: String::new(),
-        zones: vec![RackZone {
+    let pitched_smp_rack = RackPatch::single_zone(
+        RackZone::from_spec(RackZoneSpec {
             id: 1,
             name: "PitchedSmp".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
                     1,
@@ -891,14 +801,11 @@ fn lofi_ring_mod_z1_feedback_and_env_pitched_sampler_work_end_to_end() {
                 PatchCable::new(1, 2, 1, InPort::PitchCv, 12.0),
                 PatchCable::new(2, 1, 3, InPort::In, 1.0),
             ],
-        }],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
+            ..RackZoneSpec::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
     let smp_frames = render_single_hit(
         pitched_smp_rack,
         60,
@@ -938,7 +845,9 @@ fn cable_modulation_macro_binding_and_json_round_trip() {
     // Cable 5 is Filter Env -> Acid Filter.Cv (pinned as "Env Mod" in canonical acid_303).
     let cable_param = InstrumentParam::Cable { zone: 1, cable: 5 };
     assert!(
-        rack.panel_pins.iter().any(|pin| pin.target == cable_param),
+        rack.panel_pins()
+            .iter()
+            .any(|pin| pin.target == cable_param),
         "acid_303 must pin Filter Env -> Filter.Cv cable"
     );
     let cable_addr = ParamRef::Cable {
@@ -1061,64 +970,51 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
     src.bars = cadence_core::domain::BarCount::new(1).unwrap();
     src.master.out.gain = 1.0;
 
-    let make_hat_rack = |decay_ms: f32| RackPatch {
-        kit_name: String::new(),
-        zones: vec![RackZone {
-            id: 1,
-            name: "Hat".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
-            modules: vec![
-                RackModule::new(
-                    1,
-                    "Noise",
-                    ModuleKind::Noise(NoiseModule {
-                        color: NoiseColor::White,
-                        highpass_hz: 6_000.0,
-                        lowpass_hz: 16_000.0,
-                        level: 0.65,
-                    }),
-                ),
-                RackModule::new(2, "VCA", ModuleKind::Vca(VcaModule::default())),
-                RackModule::new(
-                    3,
-                    "Env",
-                    ModuleKind::Env(EnvModule {
-                        mode: EnvMode::HoldDecay,
-                        attack_ms: 0.2,
-                        hold_ms: 0.0,
-                        decay_ms,
-                        sustain: 0.0,
-                        release_ms: 10.0,
-                        trigger_mode: TriggerMode::OneShot,
-                        delay_ms: 0.0,
-                        bursts: 1,
-                        burst_spacing_ms: 10.0,
-                    }),
-                ),
-                RackModule::new(4, "Out", ModuleKind::Out(OutModule::default())),
-            ],
-            cables: vec![
-                PatchCable::new(1, 1, 2, InPort::In, 1.0),
-                PatchCable::new(2, 3, 2, InPort::Cv, 1.0),
-                PatchCable::new(3, 2, 4, InPort::In, 1.0),
-            ],
-        }],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
+    let make_hat_rack = |decay_ms: f32| {
+        RackPatch::single_zone(
+            RackZone::from_spec(RackZoneSpec {
+                id: 1,
+                name: "Hat".into(),
+                modules: vec![
+                    RackModule::new(
+                        1,
+                        "Noise",
+                        ModuleKind::Noise(NoiseModule {
+                            color: NoiseColor::White,
+                            highpass_hz: 6_000.0,
+                            lowpass_hz: 16_000.0,
+                            level: 0.65,
+                        }),
+                    ),
+                    RackModule::new(2, "VCA", ModuleKind::Vca(VcaModule::default())),
+                    RackModule::new(
+                        3,
+                        "Env",
+                        ModuleKind::Env(EnvModule {
+                            mode: EnvMode::HoldDecay,
+                            attack_ms: 0.2,
+                            hold_ms: 0.0,
+                            decay_ms,
+                            sustain: 0.0,
+                            release_ms: 10.0,
+                            trigger_mode: TriggerMode::OneShot,
+                            delay_ms: 0.0,
+                            bursts: 1,
+                            burst_spacing_ms: 10.0,
+                        }),
+                    ),
+                    RackModule::new(4, "Out", ModuleKind::Out(OutModule::default())),
+                ],
+                cables: vec![
+                    PatchCable::new(1, 1, 2, InPort::In, 1.0),
+                    PatchCable::new(2, 3, 2, InPort::Cv, 1.0),
+                    PatchCable::new(3, 2, 4, InPort::In, 1.0),
+                ],
+                ..RackZoneSpec::default()
+            })
+            .unwrap(),
+        )
+        .unwrap()
     };
 
     let voice_specs: [(&str, RackPatch); 3] = [
@@ -1180,11 +1076,11 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
     assert_eq!(loaded_synth_kit.version, RACK_PRESET_VERSION);
     assert_eq!(loaded_synth_kit.category.as_deref(), Some("Kit"));
     assert_eq!(loaded_synth_kit.name, "Mini 909 Kit Synth");
-    assert_eq!(loaded_synth_kit.patch.zones.len(), 3);
+    assert_eq!(loaded_synth_kit.patch.zones().len(), 3);
     assert!(!loaded_synth_kit.patch.has_samplers());
-    assert_eq!(loaded_synth_kit.patch.zones[0].root_midi, drum_midi::BD);
-    assert_eq!(loaded_synth_kit.patch.zones[1].choke_group, Some(1));
-    assert_eq!(loaded_synth_kit.patch.zones[2].choke_group, Some(1));
+    assert_eq!(loaded_synth_kit.patch.zones()[0].root_midi(), drum_midi::BD);
+    assert_eq!(loaded_synth_kit.patch.zones()[1].choke_group(), Some(1));
+    assert_eq!(loaded_synth_kit.patch.zones()[2].choke_group(), Some(1));
 
     for vp in &summary.voice_presets {
         assert!(
@@ -1194,12 +1090,12 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
         );
         let voice_preset = load_preset(&vp.path).unwrap();
         assert_eq!(voice_preset.category.as_deref(), Some("Drum"));
-        assert_eq!(voice_preset.patch.zones.len(), 1);
-        assert_eq!(voice_preset.patch.zones[0].low_midi, 0);
-        assert_eq!(voice_preset.patch.zones[0].high_midi, 127);
-        assert_eq!(voice_preset.patch.zones[0].root_midi, vp.midi);
+        assert_eq!(voice_preset.patch.zones().len(), 1);
+        assert_eq!(voice_preset.patch.zones()[0].low_midi(), 0);
+        assert_eq!(voice_preset.patch.zones()[0].high_midi(), 127);
+        assert_eq!(voice_preset.patch.zones()[0].root_midi(), vp.midi);
         assert_eq!(
-            voice_preset.patch.zones[0].gain_db, 0.0,
+            voice_preset.patch.zones()[0].gain_db(), 0.0,
             "single-voice preset should lift bus trim onto rack.gain_db and keep zone.gain_db == 0.0"
         );
         assert!(!voice_preset.patch.has_samplers());
@@ -1219,21 +1115,21 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
     let loaded_preset = load_preset(&out_preset).unwrap();
     assert_eq!(loaded_preset.version, RACK_PRESET_VERSION);
     assert_eq!(loaded_preset.category.as_deref(), Some("Kit"));
-    assert_eq!(loaded_preset.patch.kit_name, "Mini 909 Kit");
-    assert_eq!(loaded_preset.patch.zones.len(), 3);
-    for (zone, voice) in loaded_preset.patch.zones.iter().zip(&summary.voices) {
-        assert_eq!(zone.low_midi, voice.midi);
-        assert_eq!(zone.high_midi, voice.midi);
-        assert_eq!(zone.root_midi, voice.midi);
-        assert_eq!(zone.choke_group, voice.choke_group);
+    assert_eq!(loaded_preset.patch.kit_name(), "Mini 909 Kit");
+    assert_eq!(loaded_preset.patch.zones().len(), 3);
+    for (zone, voice) in loaded_preset.patch.zones().iter().zip(&summary.voices) {
+        assert_eq!(zone.low_midi(), voice.midi);
+        assert_eq!(zone.high_midi(), voice.midi);
+        assert_eq!(zone.root_midi(), voice.midi);
+        assert_eq!(zone.choke_group(), voice.choke_group);
         assert_eq!(
-            zone.modules.len(),
+            zone.modules().len(),
             2,
             "each kit zone must be [Sampler -> Out]"
         );
-        assert_eq!(zone.cables.len(), 1);
-        assert!(matches!(zone.modules[0].kind, ModuleKind::Sampler(_)));
-        assert!(matches!(zone.modules[1].kind, ModuleKind::Out(_)));
+        assert_eq!(zone.cables().len(), 1);
+        assert!(matches!(zone.modules()[0].kind, ModuleKind::Sampler(_)));
+        assert!(matches!(zone.modules()[1].kind, ModuleKind::Out(_)));
     }
 
     let catalog = discover_from_roots(&[dir.path().join("presets")]);
@@ -1249,12 +1145,15 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
         kit_proj.master.out.gain = 1.0;
         // Make kit sample paths relative to `dir.path()` for clean Project validation!
         let mut patch = discovered.patch.clone();
-        for (_, _, smp) in patch.sampler_modules_mut() {
-            if let Some(p) = &smp.path {
+        patch.rewrite_sampler_paths(|_, _, path| {
+            let next = path.as_deref().map(|p| {
                 let name = Path::new(p).file_name().unwrap().to_string_lossy();
-                smp.path = Some(format!("rendered-kit/{name}"));
+                format!("rendered-kit/{name}")
+            });
+            if let Some(rel) = next {
+                *path = Some(rel);
             }
-        }
+        });
         kit_proj.racks.push(Rack::voice(1, "Mini909", patch));
         let mut events = vec![NoteEvent::midi(0, drum_midi::OH)
             .with_velocity(Velocity::new(0.9).unwrap())
@@ -1343,12 +1242,15 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
         (peak, rms_mono(&frames))
     };
     let mut baked_patch = discovered.patch.clone();
-    for (_, _, smp) in baked_patch.sampler_modules_mut() {
-        if let Some(p) = &smp.path {
+    baked_patch.rewrite_sampler_paths(|_, _, path| {
+        let next = path.as_deref().map(|p| {
             let name = Path::new(p).file_name().unwrap().to_string_lossy();
-            smp.path = Some(format!("rendered-kit/{name}"));
+            format!("rendered-kit/{name}")
+        });
+        if let Some(rel) = next {
+            *path = Some(rel);
         }
-    }
+    });
     let (baked_peak, baked_rms) = render_bd(baked_patch);
     let (synth_peak, synth_rms) = render_bd(loaded_synth_kit.patch.clone());
     let rms_diff_db = cadence_core::dsp::lin_to_db((synth_rms / baked_rms) as f32).abs();
@@ -1364,22 +1266,10 @@ fn rack_resonator_string_and_nonlinear_plate_roundtrip_and_render() {
     let sr = 44_100u32;
 
     // 1. Chromatic plucked `ResonatorMode::String` (A4 = MIDI 69 -> 440 Hz + 880 Hz harmonics).
-    let string_rack = RackPatch {
-        kit_name: String::new(),
-        zones: vec![RackZone {
+    let string_rack = RackPatch::single_zone(
+        RackZone::from_spec(RackZoneSpec {
             id: 1,
             name: "Pluck String".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
                     1,
@@ -1432,14 +1322,11 @@ fn rack_resonator_string_and_nonlinear_plate_roundtrip_and_render() {
                 PatchCable::new(3, 3, 4, InPort::In, 1.2),
                 PatchCable::new(4, 4, 5, InPort::In, 0.8),
             ],
-        }],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
+            ..RackZoneSpec::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
     let str_frames = render_single_hit(string_rack.clone(), 69, 1.0, 8, sr, Vec::new());
     let mono: Vec<f64> = str_frames[882..12_000]
         .iter()
@@ -1455,22 +1342,10 @@ fn rack_resonator_string_and_nonlinear_plate_roundtrip_and_render() {
 
     // 2. Nonlinear `z-1` `Drive(Tape)` feedback `ResonatorMode::Plate` -> `LoFi` cymbal path +
     //    Project JSON roundtrip.
-    let plate_rack = RackPatch {
-        kit_name: String::new(),
-        zones: vec![RackZone {
+    let plate_rack = RackPatch::single_zone(
+        RackZone::from_spec(RackZoneSpec {
             id: 1,
             name: "Bronze Plate".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
                     1,
@@ -1547,15 +1422,12 @@ fn rack_resonator_string_and_nonlinear_plate_roundtrip_and_render() {
                 PatchCable::new(6, 4, 6, InPort::In, 1.8),
                 PatchCable::new(7, 6, 7, InPort::In, 0.9),
             ],
-        }],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
-    let graph = compile_zone_graph(&plate_rack.zones[0]).unwrap();
+            ..RackZoneSpec::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let graph = compile_zone_graph(&plate_rack.zones()[0]).unwrap();
     assert!(
         graph.cables.iter().any(|c| c.feedback),
         "Plate -> Drive -> Plate cycle must compile a deterministic z-1 feedback edge"

@@ -31,9 +31,10 @@ fn temp_demo_app(name: &str) -> (tempfile::TempDir, App) {
 
 fn filter_param_addr(app: &App, rack_id: Id, param: ModuleParam) -> ParamRef {
     let rack = app.document().project().voice_patch(rack_id).unwrap();
-    let zone = rack.zones[0].id;
-    let module = rack.zones[0]
-        .modules
+    let zone = rack.first_zone().id();
+    let module = rack
+        .first_zone()
+        .modules()
         .iter()
         .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
         .expect("filter module")

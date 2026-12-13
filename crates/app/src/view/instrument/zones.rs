@@ -6,34 +6,34 @@ use cadence_core::params::format_pan;
 use cadence_core::rack::{ModuleKind, RackPatch, RackZone};
 
 pub(super) fn build_rack_zone_views(rack: &RackPatch, selected_zone: usize) -> Vec<RackZoneView> {
-    rack.zones
+    rack.zones()
         .iter()
         .enumerate()
         .map(|(i, z)| {
-            let note_range = if z.low_midi == z.high_midi {
-                note_name(z.low_midi)
+            let note_range = if z.low_midi() == z.high_midi() {
+                note_name(z.low_midi())
             } else {
-                format!("{}–{}", note_name(z.low_midi), note_name(z.high_midi))
+                format!("{}–{}", note_name(z.low_midi()), note_name(z.high_midi()))
             };
-            let vel_range = if z.low_vel <= 0.01 && z.high_vel >= 0.99 {
+            let vel_range = if z.low_vel() <= 0.01 && z.high_vel() >= 0.99 {
                 "FULL".into()
             } else {
-                format!("{:.0}–{:.0}%", z.low_vel * 100.0, z.high_vel * 100.0)
+                format!("{:.0}–{:.0}%", z.low_vel() * 100.0, z.high_vel() * 100.0)
             };
             let has_sampler = z
-                .modules
+                .modules()
                 .iter()
                 .any(|m| matches!(m.kind, ModuleKind::Sampler(_)));
             let (source_kind, source_tag) = if has_sampler {
                 (RackZoneSourceKind::Sampler, "SAMPLER")
             } else if z
-                .modules
+                .modules()
                 .iter()
                 .any(|m| matches!(m.kind, ModuleKind::Vco(_)))
             {
                 (RackZoneSourceKind::Synth, "SYNTH")
             } else if z
-                .modules
+                .modules()
                 .iter()
                 .any(|m| matches!(m.kind, ModuleKind::Noise(_)))
             {
@@ -41,7 +41,7 @@ pub(super) fn build_rack_zone_views(rack: &RackPatch, selected_zone: usize) -> V
             } else {
                 (RackZoneSourceKind::Modular, "RACK")
             };
-            let sample_label = z.modules.iter().find_map(|m| match &m.kind {
+            let sample_label = z.modules().iter().find_map(|m| match &m.kind {
                 ModuleKind::Sampler(s) => s.path.as_deref().and_then(|raw| {
                     let trimmed = raw.trim();
                     if trimmed.is_empty() {
@@ -63,31 +63,31 @@ pub(super) fn build_rack_zone_views(rack: &RackPatch, selected_zone: usize) -> V
                 if z.voice.legato {
                     parts.push("Legato".into());
                 }
-                if z.voice.glide_ms >= 0.5 {
-                    parts.push(format!("{:.0}ms", z.voice.glide_ms));
+                if z.voice.glide_ms() >= 0.5 {
+                    parts.push(format!("{:.0}ms", z.voice.glide_ms()));
                 }
                 parts.push(z.voice.pitch_tracking.label().to_string());
                 parts.join(" · ")
             };
             RackZoneView {
-                id: z.id,
-                name: z.name.clone(),
-                low_midi: z.low_midi,
-                high_midi: z.high_midi,
-                root_midi: z.root_midi,
-                root_note: midi_note_str(z.root_midi),
-                low_vel: z.low_vel,
-                high_vel: z.high_vel,
+                id: z.id(),
+                name: z.name().to_string(),
+                low_midi: z.low_midi(),
+                high_midi: z.high_midi(),
+                root_midi: z.root_midi(),
+                root_note: midi_note_str(z.root_midi()),
+                low_vel: z.low_vel(),
+                high_vel: z.high_vel(),
                 note_range,
                 vel_range,
                 voice_summary,
                 sample_label,
-                module_count: z.modules.len(),
-                cable_count: z.cables.len(),
+                module_count: z.modules().len(),
+                cable_count: z.cables().len(),
                 has_sampler,
                 source_kind,
                 source_tag,
-                choke_group: z.choke_group,
+                choke_group: z.choke_group(),
                 muted: z.muted,
                 solo: z.solo,
                 audible: rack.zone_audible(z),
@@ -112,12 +112,12 @@ pub(super) fn build_rack_module_pills(
             None => RackModulePillView {
                 module_id: None,
                 kind: None,
-                label: if rack.panel_pins.is_empty() {
+                label: if rack.panel_pins().is_empty() {
                     "Rack".into()
                 } else {
                     "Quick".into()
                 },
-                tag: if rack.panel_pins.is_empty() {
+                tag: if rack.panel_pins().is_empty() {
                     "RACK"
                 } else {
                     "PINS"
@@ -160,25 +160,25 @@ pub(super) fn format_selected_zone_summary(
     selected_zone: usize,
     zone_count: usize,
 ) -> String {
-    let lo = note_name(zone.low_midi);
-    let hi = note_name(zone.high_midi);
-    let gain = if zone.gain_db.abs() < 0.05 {
+    let lo = note_name(zone.low_midi());
+    let hi = note_name(zone.high_midi());
+    let gain = if zone.gain_db().abs() < 0.05 {
         "0.0 dB".to_string()
     } else {
-        format!("{:+.1} dB", zone.gain_db)
+        format!("{:+.1} dB", zone.gain_db())
     };
-    let pan = format_pan(zone.pan);
-    let choke = match zone.choke_group {
+    let pan = format_pan(zone.pan());
+    let choke = match zone.choke_group() {
         Some(g) => format!("Choke {g}"),
         None => "Choke —".into(),
     };
     format!(
         "ZONE {}/{zone_count} · {} · {lo}..{hi} · Vel {:.0}-{:.0}% · {}m/{}c · {gain} · {pan} · {choke}",
         selected_zone + 1,
-        zone.name,
-        zone.low_vel * 100.0,
-        zone.high_vel * 100.0,
-        zone.modules.len(),
-        zone.cables.len(),
+        zone.name(),
+        zone.low_vel() * 100.0,
+        zone.high_vel() * 100.0,
+        zone.modules().len(),
+        zone.cables().len(),
     )
 }

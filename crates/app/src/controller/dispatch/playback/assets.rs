@@ -363,20 +363,20 @@ impl AssetCatalogs {
 
     pub(crate) fn zone_samples(&self, rack: u64, zone: &RackZone) -> ZoneSamples {
         let mut samplers = zone
-            .modules
+            .modules()
             .iter()
             .filter(|m| matches!(m.kind, ModuleKind::Sampler(_)))
             .peekable();
         if samplers.peek().is_none()
             || zone
-                .modules
+                .modules()
                 .iter()
                 .any(|m| matches!(m.kind, ModuleKind::Vco(_) | ModuleKind::Noise(_)))
         {
             ZoneSamples::Optional
         } else if samplers.any(|m| {
             self.resolved
-                .sample(module_sample_key(rack, zone.id, m.id))
+                .sample(module_sample_key(rack, zone.id(), m.id))
                 .is_some()
         }) {
             ZoneSamples::Ready
@@ -392,7 +392,7 @@ impl AssetCatalogs {
         let Some(voice) = rack.voice_patch() else {
             return Ok(());
         };
-        let zone_count = voice.zones.len();
+        let zone_count = voice.zones().len();
         for (zone_id, zone, mod_id, smp) in voice.sampler_modules() {
             if smp.path.is_none() {
                 if zone_count <= 1 {
@@ -404,7 +404,7 @@ impl AssetCatalogs {
                 bail!(
                     "Rack '{}' zone '{}' has no sample assigned · choose a WAV in the Sample Browser",
                     rack.name,
-                    zone.name
+                    zone.name()
                 );
             }
             let key = module_sample_key(rack_id, zone_id, mod_id);
@@ -412,7 +412,7 @@ impl AssetCatalogs {
                 self.resolved().sample(key).is_some(),
                 "Rack '{}' zone '{}' sample is unavailable",
                 rack.name,
-                zone.name
+                zone.name()
             );
         }
         Ok(())

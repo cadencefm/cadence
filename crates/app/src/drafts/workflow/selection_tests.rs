@@ -216,7 +216,8 @@ fn reselecting_an_owner_does_not_replace_a_missing_parameter_or_zone() {
         Choice::BounceTarget(BounceTargetKind::ReplaceZone),
     );
     let patch = song.rack_mut(1).unwrap().voice_patch_mut().unwrap();
-    patch.zones[0].id = 2;
+    let old_id = patch.first_zone().id();
+    patch.reid_zone(old_id, 2).unwrap();
     select(
         &mut sheet,
         &song,

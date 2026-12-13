@@ -29,8 +29,8 @@ use cadence_core::music::NoteEvent;
 use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::rack::{
     EnvModule, FilterMode, FilterModule, InPort, LfoModule, ModuleKind, ModuleParam, OutModule,
-    PatchCable, RackModule, RackPatch, RackZone, SampleLoopMode, VcoModule, VoiceSettings,
-    Waveform,
+    PatchCable, RackModule, RackPatch, RackPatchSpec, RackZone, RackZoneSpec, SampleLoopMode,
+    VcoModule, Waveform,
 };
 use cadence_core::runtime::AudioSnapshot;
 use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata, SampleSlice};
@@ -1443,21 +1443,10 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
         .rack_mut(rack_id)
         .unwrap()
         .voice_patch_mut()
-        .unwrap() = RackPatch {
-        zones: vec![RackZone {
+        .unwrap() = RackPatch::from_spec(RackPatchSpec {
+        zones: vec![RackZone::from_spec(RackZoneSpec {
             id: 1,
             name: "Main".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
                     1,
@@ -1485,15 +1474,13 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
                 PatchCable::new(1, 1, 2, InPort::In, 1.0),
                 PatchCable::new(2, 2, 5, InPort::In, 1.0),
             ],
-        }],
-        kit_name: String::new(),
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
+            ..RackZoneSpec::default()
+        })
+        .unwrap()],
         cutoff_hz: 18_500.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
+        ..RackPatchSpec::default()
+    })
+    .unwrap();
     let mut app = App::new_in_memory(project, PathBuf::from("rack_dispatch.json")).unwrap();
     if !app.layout().zoomed() {
         app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
@@ -1637,8 +1624,13 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
     click_target(&mut ctrl, &mut app, &frame, &dl, patchbay_tab);
     let (frame, dl) = render_frame(&app);
     assert_eq!(active_rack(&frame).0, RackTab::Patchbay);
-    let cables_before = app.document().project().voice_patch(rack_id).unwrap().zones[0]
-        .cables
+    let cables_before = app
+        .document()
+        .project()
+        .voice_patch(rack_id)
+        .unwrap()
+        .first_zone()
+        .cables()
         .len();
     let out_pt = visible_hit_point(
         &dl,
@@ -1672,7 +1664,13 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
         dl.hits(),
     );
     assert!(patch_res.outcome.changed);
-    let cables_after = &app.document().project().voice_patch(rack_id).unwrap().zones[0].cables;
+    let cables_after = app
+        .document()
+        .project()
+        .voice_patch(rack_id)
+        .unwrap()
+        .first_zone()
+        .cables();
     assert_eq!(cables_after.len(), cables_before + 1);
     let added = cables_after.last().unwrap();
     assert_eq!(added.from_module, 4);
@@ -1681,8 +1679,12 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
 
     app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
-        app.document().project().voice_patch(rack_id).unwrap().zones[0]
-            .cables
+        app.document()
+            .project()
+            .voice_patch(rack_id)
+            .unwrap()
+            .first_zone()
+            .cables()
             .len(),
         cables_before
     );
@@ -3010,7 +3012,13 @@ fn rack_quick_module_cards_header_focus_direct_2d_handle_drag_and_effect_semanti
         "Quick Strip Envelope card must emit direct-manipulation RackHit::EnvPoint handles"
     );
 
-    let zone_id = app.document().project().voice_patch(rack_id).unwrap().zones[0].id;
+    let zone_id = app
+        .document()
+        .project()
+        .voice_patch(rack_id)
+        .unwrap()
+        .first_zone()
+        .id();
     let cutoff_addr = ParamRef::from_voice(
         rack_id,
         cadence_core::params::InstrumentParam::Module {
@@ -4580,20 +4588,20 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     //    with curated `panel_pins`, 0 `Sampler` modules, and 0 missing-asset warnings!
     let kit_rack = app.document().project().voice_racks().next().unwrap();
     let kit_patch = kit_rack.voice_patch().unwrap();
-    assert_eq!(kit_patch.zones.len(), 4);
-    assert_eq!(kit_patch.zones[0].name, "BD");
-    assert_eq!(kit_patch.zones[0].low_midi, 36);
-    assert_eq!(kit_patch.zones[1].name, "SD");
-    assert_eq!(kit_patch.zones[2].name, "CH");
-    assert_eq!(kit_patch.zones[2].choke_group, Some(1));
-    assert_eq!(kit_patch.zones[3].name, "OH");
-    assert_eq!(kit_patch.zones[3].choke_group, Some(1));
-    assert!(!kit_patch.panel_pins.is_empty());
+    assert_eq!(kit_patch.zones().len(), 4);
+    assert_eq!(kit_patch.zones()[0].name(), "BD");
+    assert_eq!(kit_patch.zones()[0].low_midi(), 36);
+    assert_eq!(kit_patch.zones()[1].name(), "SD");
+    assert_eq!(kit_patch.zones()[2].name(), "CH");
+    assert_eq!(kit_patch.zones()[2].choke_group(), Some(1));
+    assert_eq!(kit_patch.zones()[3].name(), "OH");
+    assert_eq!(kit_patch.zones()[3].choke_group(), Some(1));
+    assert!(!kit_patch.panel_pins().is_empty());
     assert!(
         kit_patch
-            .zones
+            .zones()
             .iter()
-            .flat_map(|z| z.modules.iter())
+            .flat_map(|z| z.modules().iter())
             .all(|m| !matches!(m.kind, ModuleKind::Sampler(_))),
         "Blank Synth Kit must contain zero Sampler modules"
     );
@@ -4611,14 +4619,11 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
 
     // Expand the kit up to MIDI 58 (23-semitone pad span `36..=58`) and verify Pattern Piano Roll auto-frames `(35, 59)`
     // instead of defaulting to `D4` (`MIDI 62`), AND GUI `DisplayList` renders `BD` (`36`) pitch labels visibly!
-    let mut top_perc = expanded_rack.zones[3].clone();
-    top_perc.id = 99;
-    top_perc.name = "Vibra".into();
-    top_perc.low_midi = 58;
-    top_perc.high_midi = 58;
-    top_perc.root_midi = 58;
-    top_perc.choke_group = None;
-    expanded_rack.zones.push(top_perc);
+    let mut top_perc = expanded_rack.zones()[3].clone().with_id(99).unwrap();
+    top_perc.set_name("Vibra").unwrap();
+    top_perc.try_set_key_range(58, 58, 58).unwrap();
+    top_perc.set_choke_group(None).unwrap();
+    expanded_rack.add_zone(top_perc).unwrap();
     app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::UpdateRackVoice {
             id: kit_rack_id,
@@ -4761,21 +4766,10 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     //    patch inspector and deletion feedback.
     app.press_keys(["3"]).unwrap();
     app.press_keys(["Ctrl+w", "o"]).unwrap();
-    let pb_rack = RackPatch {
-        zones: vec![RackZone {
+    let pb_rack = RackPatch::single_zone(
+        RackZone::from_spec(RackZoneSpec {
             id: 1,
             name: "PatchTest".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(1, "Carrier VCO", ModuleKind::Vco(VcoModule::default())),
                 RackModule::new(2, "Mod VCO", ModuleKind::Vco(VcoModule::default())),
@@ -4792,9 +4786,11 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
                 PatchCable::new(11, 2, 1, InPort::FmIn, 0.35),
                 PatchCable::new(12, 1, 5, InPort::In, 1.0),
             ],
-        }],
-        ..RackPatch::default()
-    };
+            ..RackZoneSpec::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
     app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::UpdateRackVoice {
             id: kit_rack_id,
@@ -4867,8 +4863,8 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
             .project()
             .voice_patch(kit_rack_id)
             .unwrap()
-            .zones[0]
-            .cables
+            .first_zone()
+            .cables()
             .last()
             .unwrap()
             .to_port,
@@ -4980,21 +4976,10 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         "the empty Sampler card must expose a visible, clickable Browse action"
     );
 
-    let resonator_only_rack = RackPatch {
-        zones: vec![RackZone {
+    let resonator_only_rack = RackPatch::single_zone(
+        RackZone::from_spec(RackZoneSpec {
             id: 1,
             name: "Modal Bell".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
                     1,
@@ -5004,10 +4989,11 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
                 RackModule::new(2, "Out", ModuleKind::Out(OutModule::default())),
             ],
             cables: vec![PatchCable::new(1, 1, 2, InPort::In, 1.0)],
-        }],
-        panel_pins: Vec::new(),
-        ..RackPatch::default()
-    };
+            ..RackZoneSpec::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
     app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::UpdateRackVoice {
             id: kit_rack_id,
@@ -5037,23 +5023,23 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     )
     .unwrap();
     app.press_keys(["c", "8"]).unwrap();
-    let zones_after = &app
+    let zones_after = app
         .document()
         .project()
         .voice_patch(kit_rack_id)
         .unwrap()
-        .zones;
+        .zones();
     assert_eq!(zones_after.len(), 5);
-    assert_eq!(zones_after[1].name, "BD");
-    assert_eq!(zones_after[1].low_midi, 36);
-    assert_eq!(zones_after[2].name, "SD");
-    assert_eq!(zones_after[2].low_midi, 37);
-    assert_eq!(zones_after[3].name, "CH");
-    assert_eq!(zones_after[3].low_midi, 42);
-    assert_eq!(zones_after[4].name, "OH");
-    assert_eq!(zones_after[4].low_midi, 46);
-    assert_eq!(zones_after[3].choke_group, zones_after[4].choke_group);
-    assert!(zones_after[3].choke_group.is_some());
+    assert_eq!(zones_after[1].name(), "BD");
+    assert_eq!(zones_after[1].low_midi(), 36);
+    assert_eq!(zones_after[2].name(), "SD");
+    assert_eq!(zones_after[2].low_midi(), 37);
+    assert_eq!(zones_after[3].name(), "CH");
+    assert_eq!(zones_after[3].low_midi(), 42);
+    assert_eq!(zones_after[4].name(), "OH");
+    assert_eq!(zones_after[4].low_midi(), 46);
+    assert_eq!(zones_after[3].choke_group(), zones_after[4].choke_group());
+    assert!(zones_after[3].choke_group().is_some());
 
     // Double-clicking a Drum Kit placement in `Arrange` after scrolling `pattern_pitch_scroll` on
     // another node must reset `pattern_pitch_scroll` to `0` and frame the kit pads cleanly:
@@ -5635,8 +5621,8 @@ fn rack_module_bypass_and_kit_zone_mute_solo_dispatch_via_hover_and_clicks() {
         HitTarget::Rack(RackHit::ZoneMute(0)),
     );
     let patch = app.document().project().voice_patch(rack_id).unwrap();
-    assert!(patch.zones[0].muted);
-    assert!(!patch.zone_audible(&patch.zones[0]));
+    assert!(patch.zones()[0].muted);
+    assert!(!patch.zone_audible(&patch.zones()[0]));
 
     let (frame2, dl2) = render_frame(&app);
     click_target(
@@ -5647,9 +5633,9 @@ fn rack_module_bypass_and_kit_zone_mute_solo_dispatch_via_hover_and_clicks() {
         HitTarget::Rack(RackHit::ZoneSolo(1)),
     );
     let patch = app.document().project().voice_patch(rack_id).unwrap();
-    assert!(patch.zones[1].solo);
-    assert!(patch.zone_audible(&patch.zones[1]));
-    assert!(!patch.zone_audible(&patch.zones[2]));
+    assert!(patch.zones()[1].solo);
+    assert!(patch.zone_audible(&patch.zones()[1]));
+    assert!(!patch.zone_audible(&patch.zones()[2]));
 
     // 2. Hover-first `w` and `s` on KitZoneCard(0) toggle zone mute and solo directly.
     let (frame3, dl3) = render_frame(&app);
@@ -5666,12 +5652,22 @@ fn rack_module_bypass_and_kit_zone_mute_solo_dispatch_via_hover_and_clicks() {
     );
     app.press_keys(["w"]).unwrap();
     assert!(
-        !app.document().project().voice_patch(rack_id).unwrap().zones[0].muted,
+        !app.document()
+            .project()
+            .voice_patch(rack_id)
+            .unwrap()
+            .first_zone()
+            .muted,
         "hover-first w on KitZoneCard(0) must unmute zone 0"
     );
     app.press_keys(["s"]).unwrap();
     assert!(
-        app.document().project().voice_patch(rack_id).unwrap().zones[0].solo,
+        app.document()
+            .project()
+            .voice_patch(rack_id)
+            .unwrap()
+            .first_zone()
+            .solo,
         "hover-first s on KitZoneCard(0) must solo zone 0"
     );
 
@@ -5712,7 +5708,11 @@ fn rack_module_bypass_and_kit_zone_mute_solo_dispatch_via_hover_and_clicks() {
     );
     app.press_keys(["w"]).unwrap();
     assert!(
-        app.document().project().voice_patch(rack_id).unwrap().zones[0]
+        app.document()
+            .project()
+            .voice_patch(rack_id)
+            .unwrap()
+            .first_zone()
             .module(target_mid)
             .is_some_and(|m| m.bypassed),
         "hover-first w on Rack module pill must bypass that module"
@@ -5728,7 +5728,11 @@ fn rack_module_bypass_and_kit_zone_mute_solo_dispatch_via_hover_and_clicks() {
         HitTarget::Rack(RackHit::ModuleBypass(target_mid)),
     );
     assert!(
-        !app.document().project().voice_patch(rack_id).unwrap().zones[0]
+        !app.document()
+            .project()
+            .voice_patch(rack_id)
+            .unwrap()
+            .first_zone()
             .module(target_mid)
             .is_some_and(|m| m.bypassed),
         "clicking BYP badge on bypassed Quick module card must re-enable it"

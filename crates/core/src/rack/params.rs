@@ -39,7 +39,8 @@ macro_rules! define_rack_params {
                 $name:literal,
                 $label:literal,
                 $module:literal,
-                $field:ident,
+                $getter:ident,
+                $setter:ident,
                 ($lo:expr, $hi:expr),
                 [ $($alias:literal),* $(,)? ]
             )
@@ -88,7 +89,7 @@ macro_rules! define_rack_params {
 
             pub fn read_native(self, rack: &RackPatch) -> f32 {
                 match self {
-                    $( Self::$variant => rack.$field, )+
+                    $( Self::$variant => rack.$getter(), )+
                 }
             }
 
@@ -103,22 +104,20 @@ macro_rules! define_rack_params {
             }
 
             pub fn write_native(self, rack: &mut RackPatch, value: f32) -> Result<()> {
-                self.validate_native(value)?;
                 match self {
-                    $( Self::$variant => rack.$field = value, )+
+                    $( Self::$variant => rack.$setter(value), )+
                 }
-                Ok(())
             }
         }
     };
 }
 
 define_rack_params! {
-    Gain      => ("gain",      "Gain",      "OUTPUT", gain_db,        (-24.0, 12.0),     ["rack_gain", "kit_gain", "level"]),
-    Pan       => ("pan",       "Pan",       "OUTPUT", pan,            (-1.0, 1.0),       ["rack_pan", "kit_pan"]),
-    Tune      => ("tune",      "Tune",      "PITCH",  tune_semitones, (-24.0, 24.0),     ["rack_tune", "kit_tune", "pitch"]),
-    Cutoff    => ("cutoff",    "Cutoff",    "FILTER", cutoff_hz,      (30.0, 20_000.0),  ["rack_cutoff", "kit_cutoff", "filter"]),
-    Resonance => ("resonance", "Resonance", "FILTER", resonance,      (0.0, 0.92),       ["res", "reso", "rack_res", "kit_res"]),
+    Gain      => ("gain",      "Gain",      "OUTPUT", gain_db,        set_gain_db,        (-24.0, 12.0),     ["rack_gain", "kit_gain", "level"]),
+    Pan       => ("pan",       "Pan",       "OUTPUT", pan,            set_pan,            (-1.0, 1.0),       ["rack_pan", "kit_pan"]),
+    Tune      => ("tune",      "Tune",      "PITCH",  tune_semitones, set_tune_semitones, (-24.0, 24.0),     ["rack_tune", "kit_tune", "pitch"]),
+    Cutoff    => ("cutoff",    "Cutoff",    "FILTER", cutoff_hz,      set_cutoff_hz,      (30.0, 20_000.0),  ["rack_cutoff", "kit_cutoff", "filter"]),
+    Resonance => ("resonance", "Resonance", "FILTER", resonance,      set_resonance,      (0.0, 0.92),       ["res", "reso", "rack_res", "kit_res"]),
 }
 
 impl RackParam {
@@ -345,14 +344,14 @@ impl ZoneParam {
 
     pub fn read_native(self, zone: &RackZone) -> f32 {
         match self {
-            Self::Gain => zone.gain_db,
-            Self::Pan => zone.pan,
+            Self::Gain => zone.gain_db(),
+            Self::Pan => zone.pan(),
             Self::VoiceMode => zone.voice.voice_mode.to_index() as f32,
             Self::Legato => f32::from(u8::from(zone.voice.legato)),
-            Self::Glide => zone.voice.glide_ms,
+            Self::Glide => zone.voice.glide_ms(),
             Self::PitchTracking => zone.voice.pitch_tracking.to_index() as f32,
             Self::PhaseReset => f32::from(u8::from(zone.voice.phase_reset)),
-            Self::RootMidi => f32::from(zone.root_midi),
+            Self::RootMidi => f32::from(zone.root_midi()),
         }
     }
 
@@ -400,13 +399,13 @@ impl ZoneParam {
     pub fn write_native(self, zone: &mut RackZone, value: f32) -> Result<()> {
         self.validate_native(value)?;
         match self {
-            Self::Gain => zone.gain_db = value,
-            Self::Pan => zone.pan = value,
+            Self::Gain => zone.set_gain_db(value)?,
+            Self::Pan => zone.set_pan(value)?,
             Self::VoiceMode => {
                 zone.voice.voice_mode = VoiceMode::from_index(value.round().max(0.0) as usize);
             }
             Self::Legato => zone.voice.legato = value >= 0.5,
-            Self::Glide => zone.voice.glide_ms = value,
+            Self::Glide => zone.voice.set_glide_ms(value)?,
             Self::PitchTracking => {
                 zone.voice.pitch_tracking =
                     PitchTracking::from_index(value.round().max(0.0) as usize);

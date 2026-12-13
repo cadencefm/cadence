@@ -718,7 +718,7 @@ impl Project {
                             !std::path::Path::new(path).is_absolute(),
                             "Rack {} zone {} sample path must be project-relative or a catalog label, not absolute ({path})",
                             rack.name,
-                            zone.name
+                            zone.name()
                         );
                     }
                 }

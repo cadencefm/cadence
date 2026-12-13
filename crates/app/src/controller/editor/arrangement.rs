@@ -284,8 +284,8 @@ mod arrangement_pickers {
                     .iter()
                     .filter_map(|r| {
                         let voice = r.voice_patch()?;
-                        let zones = voice.zones.len();
-                        let mods: usize = voice.zones.iter().map(|z| z.modules.len()).sum();
+                        let zones = voice.zones().len();
+                        let mods: usize = voice.zones().iter().map(|z| z.modules().len()).sum();
                         Some((r.id, r.name.clone(), format!("Rack · {zones}z/{mods}m")))
                     })
                     .collect(),

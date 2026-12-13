@@ -70,9 +70,9 @@ fn all_templates_and_demo_racks_validate_and_compile() {
     for (name, rack) in racks {
         rack.validate()
             .unwrap_or_else(|e| panic!("{name} failed validate: {e:#}"));
-        for zone in &rack.zones {
+        for zone in rack.zones() {
             let graph = compile_zone_graph(zone)
-                .unwrap_or_else(|e| panic!("{name} zone '{}' failed compile: {e:#}", zone.name));
+                .unwrap_or_else(|e| panic!("{name} zone '{}' failed compile: {e:#}", zone.name()));
             assert!(!graph.has_feedback(), "{name} should be acyclic");
             for c in graph.cables.iter() {
                 assert!(
@@ -92,7 +92,7 @@ fn all_templates_and_demo_racks_validate_and_compile() {
     let synth = RackPatch::default_synth();
     assert_eq!(
         synth
-            .panel_pins
+            .panel_pins()
             .iter()
             .map(|p| p.label.as_str())
             .collect::<Vec<_>>(),
@@ -102,7 +102,7 @@ fn all_templates_and_demo_racks_validate_and_compile() {
         ],
         "default_synth Quick Panel must put Cutoff first and continuous controls ahead of discrete Wave"
     );
-    let g_synth = compile_zone_graph(&synth.zones[0]).unwrap();
+    let g_synth = compile_zone_graph(synth.first_zone()).unwrap();
     assert_eq!(g_synth.lifetime_envs.len(), 1);
     assert_eq!(
         g_synth.ops[usize::from(g_synth.lifetime_envs[0])].module_id,
@@ -111,7 +111,7 @@ fn all_templates_and_demo_racks_validate_and_compile() {
     );
 
     let kick = RackPatch::demo_kick();
-    let g_kick = compile_zone_graph(&kick.zones[0]).unwrap();
+    let g_kick = compile_zone_graph(kick.first_zone()).unwrap();
     assert_eq!(
         g_kick.lifetime_envs.len(),
         2,
@@ -122,26 +122,24 @@ fn all_templates_and_demo_racks_validate_and_compile() {
 #[test]
 fn dag_compiler_handles_feedback_cycles_and_self_loops_deterministically() {
     let mut rack = RackPatch::default_synth();
-    {
-        let zone = &mut rack.zones[0];
+    rack.try_edit_zone_at(0, |zone| {
         // Add Drive module (#7) and create a cycle: Filter (#2) -> Drive (#7) -> Filter (#2),
         // plus a self-FM loop: VCO 1 (#1) -> VCO 1 (#1) FmIn!
-        zone.modules.push(RackModule::new(
+        zone.add_module(RackModule::new(
             7,
             "Drive",
             ModuleKind::Drive(DriveModule::default()),
-        ));
-        zone.cables.push(PatchCable::new(10, 2, 7, InPort::In, 0.8));
-        zone.cables
-            .push(PatchCable::new(11, 7, 2, InPort::In, -0.35));
-        zone.cables
-            .push(PatchCable::new(12, 1, 1, InPort::FmIn, 0.25));
-    }
+        ))?;
+        zone.add_cable(PatchCable::new(10, 2, 7, InPort::In, 0.8))?;
+        zone.add_cable(PatchCable::new(11, 7, 2, InPort::In, -0.35))?;
+        zone.add_cable(PatchCable::new(12, 1, 1, InPort::FmIn, 0.25))
+    })
+    .unwrap();
     rack.validate().unwrap();
 
-    let graph = compile_zone_graph(&rack.zones[0]).unwrap();
+    let graph = compile_zone_graph(rack.first_zone()).unwrap();
     assert!(graph.has_feedback());
-    assert_eq!(graph.ops.len(), rack.zones[0].modules.len());
+    assert_eq!(graph.ops.len(), rack.first_zone().modules().len());
 
     // Self-loop cable #12 MUST be marked feedback == true (from_slot == to_slot).
     let self_idx = graph.cable_index_for_id(12).unwrap();
@@ -166,94 +164,197 @@ fn dag_compiler_handles_feedback_cycles_and_self_loops_deterministically() {
 
 #[test]
 fn validation_rejects_port_mismatches_missing_or_duplicate_out_and_bad_pins() {
-    // 1. Missing Out module rejected.
+    // 1. Missing Out module rejected at construction and removal.
+    assert!(RackZone::from_spec(RackZoneSpec::default()).is_err());
     let mut no_out = RackPatch::blank_modular();
-    no_out.zones[0].modules.clear();
-    assert!(no_out.validate().is_err());
+    assert!(no_out.try_edit_zone_at(0, |z| z.remove_module(1)).is_err());
 
-    // 2. Duplicate Out module rejected.
+    // 2. Duplicate Out module rejected at mutator boundary.
     let mut two_outs = RackPatch::blank_modular();
-    two_outs.zones[0].modules.push(RackModule::new(
-        2,
-        "Out 2",
-        ModuleKind::Out(OutModule::default()),
-    ));
-    assert!(two_outs.validate().is_err());
+    assert!(two_outs
+        .try_edit_zone_at(0, |z| z.add_module(RackModule::new(
+            2,
+            "Out 2",
+            ModuleKind::Out(OutModule::default()),
+        )))
+        .is_err());
 
     // 3. Cable originating from Out module rejected.
     let mut from_out = RackPatch::default_synth();
-    from_out.zones[0]
-        .cables
-        .push(PatchCable::new(99, 6, 2, InPort::In, 0.5));
-    assert!(from_out.validate().is_err());
+    assert!(from_out
+        .try_edit_zone_at(0, |z| z.add_cable(PatchCable::new(
+            99,
+            6,
+            2,
+            InPort::In,
+            0.5
+        )))
+        .is_err());
 
     // 4. Incompatible port connections rejected across module kinds.
     let mut bad_port = RackPatch::default_synth();
     // VCO rejects InPort::In
-    bad_port.zones[0]
-        .cables
-        .push(PatchCable::new(99, 4, 1, InPort::In, 0.5));
-    assert!(bad_port.validate().is_err());
+    assert!(bad_port
+        .try_edit_zone_at(0, |z| z.add_cable(PatchCable::new(
+            99,
+            4,
+            1,
+            InPort::In,
+            0.5
+        )))
+        .is_err());
 
     // LoFi rejects InPort::Cv
     let mut bad_lofi = RackPatch::default_synth();
-    bad_lofi.zones[0].modules.push(RackModule::new(
-        7,
-        "LoFi",
-        ModuleKind::LoFi(LoFiModule::default()),
-    ));
-    bad_lofi.zones[0]
-        .cables
-        .push(PatchCable::new(99, 4, 7, InPort::Cv, 0.5));
-    assert!(bad_lofi.validate().is_err());
+    bad_lofi
+        .try_edit_zone_at(0, |z| {
+            z.add_module(RackModule::new(
+                7,
+                "LoFi",
+                ModuleKind::LoFi(LoFiModule::default()),
+            ))
+        })
+        .unwrap();
+    assert!(bad_lofi
+        .try_edit_zone_at(0, |z| z.add_cable(PatchCable::new(
+            99,
+            4,
+            7,
+            InPort::Cv,
+            0.5
+        )))
+        .is_err());
 
     // Resonator accepts In / PitchCv / Cv, rejects FmIn, and caps at MAX_RESONATORS_PER_ZONE.
     let mut res_ok = RackPatch::default_synth();
-    res_ok.zones[0].modules.push(RackModule::new(
-        7,
-        "Plate",
-        ModuleKind::Resonator(ResonatorModule::default()),
-    ));
-    res_ok.zones[0]
-        .cables
-        .push(PatchCable::new(90, 1, 7, InPort::In, 1.0));
-    res_ok.zones[0]
-        .cables
-        .push(PatchCable::new(91, 4, 7, InPort::Cv, 0.35));
-    res_ok.zones[0]
-        .cables
-        .push(PatchCable::new(92, 4, 7, InPort::PitchCv, 12.0));
+    res_ok
+        .try_edit_zone_at(0, |z| {
+            z.add_module(RackModule::new(
+                7,
+                "Plate",
+                ModuleKind::Resonator(ResonatorModule::default()),
+            ))?;
+            z.add_cable(PatchCable::new(90, 1, 7, InPort::In, 1.0))?;
+            z.add_cable(PatchCable::new(91, 4, 7, InPort::Cv, 0.35))?;
+            z.add_cable(PatchCable::new(92, 4, 7, InPort::PitchCv, 12.0))
+        })
+        .unwrap();
     assert!(res_ok.validate().is_ok());
 
     let mut bad_res_port = res_ok.clone();
-    bad_res_port.zones[0]
-        .cables
-        .push(PatchCable::new(93, 1, 7, InPort::FmIn, 0.5));
-    assert!(bad_res_port.validate().is_err());
+    assert!(bad_res_port
+        .try_edit_zone_at(0, |z| z.add_cable(PatchCable::new(
+            93,
+            1,
+            7,
+            InPort::FmIn,
+            0.5
+        )))
+        .is_err());
 
     let mut too_many_res = RackPatch::default_synth();
-    for k in 0..=MAX_RESONATORS_PER_ZONE {
-        too_many_res.zones[0].modules.push(RackModule::new(
-            (20 + k) as u16,
-            format!("Res {k}"),
-            ModuleKind::Resonator(ResonatorModule::default()),
-        ));
+    for k in 0..MAX_RESONATORS_PER_ZONE {
+        too_many_res
+            .try_edit_zone_at(0, |z| {
+                z.add_module(RackModule::new(
+                    (20 + k) as u16,
+                    format!("Res {k}"),
+                    ModuleKind::Resonator(ResonatorModule::default()),
+                ))
+            })
+            .unwrap();
     }
-    assert!(too_many_res.validate().is_err());
+    assert!(too_many_res
+        .try_edit_zone_at(0, |z| z.add_module(RackModule::new(
+            (20 + MAX_RESONATORS_PER_ZONE) as u16,
+            "Overflow Res",
+            ModuleKind::Resonator(ResonatorModule::default()),
+        )))
+        .is_err());
 
     // 5. Out-of-range cable amount & NaN rejected.
     let mut bad_amt = RackPatch::default_synth();
-    bad_amt.zones[0].cables[0].amount = 5.0; // Audio In max is 2.0
-    assert!(bad_amt.validate().is_err());
-    bad_amt.zones[0].cables[0].amount = f32::NAN;
-    assert!(bad_amt.validate().is_err());
+    let c0 = bad_amt.first_zone().cables()[0].id;
+    assert!(bad_amt
+        .try_edit_zone_at(0, |z| z.set_cable_amount(c0, 5.0))
+        .is_err()); // Audio In max is 2.0
+    assert!(bad_amt
+        .try_edit_zone_at(0, |z| z.set_cable_amount(c0, f32::NAN))
+        .is_err());
 
     // 6. Invalid PanelPin (wrong param for module kind or missing module) rejected.
     let mut bad_pin = RackPatch::default_synth();
-    bad_pin
-        .panel_pins
-        .push(PanelPin::module(1, 1, ModuleParam::Cutoff, "Wrong"));
-    assert!(bad_pin.validate().is_err());
+    assert!(bad_pin
+        .pin_control(PanelPin::module(1, 1, ModuleParam::Cutoff, "Wrong"), None)
+        .is_err());
+
+    // 7. Boundary rejections on RackZone, VoiceSettings, and RackPatch constructors/mutators.
+    assert!(VoiceSettings::default().with_glide_ms(-1.0).is_err());
+    assert!(VoiceSettings::default().with_glide_ms(f32::NAN).is_err());
+    assert!(VoiceSettings::default().with_glide_ms(2_500.0).is_err());
+
+    let valid_zone_spec = RackZone::blank_sample(1, "Pad").into_spec();
+    assert!(RackZone::from_spec(RackZoneSpec {
+        id: 0,
+        ..valid_zone_spec.clone()
+    })
+    .is_err());
+    assert!(RackZone::from_spec(RackZoneSpec {
+        low_midi: 70,
+        high_midi: 60,
+        ..valid_zone_spec.clone()
+    })
+    .is_err());
+    assert!(RackZone::from_spec(RackZoneSpec {
+        high_midi: 128,
+        ..valid_zone_spec.clone()
+    })
+    .is_err());
+    assert!(RackZone::from_spec(RackZoneSpec {
+        low_vel: 0.8,
+        high_vel: 0.2,
+        ..valid_zone_spec.clone()
+    })
+    .is_err());
+    assert!(RackZone::from_spec(RackZoneSpec {
+        low_vel: f32::NAN,
+        ..valid_zone_spec.clone()
+    })
+    .is_err());
+    assert!(RackZone::from_spec(RackZoneSpec {
+        choke_group: Some(0),
+        ..valid_zone_spec.clone()
+    })
+    .is_err());
+    assert!(RackZone::from_spec(RackZoneSpec {
+        choke_group: Some(MAX_CHOKE_GROUPS + 1),
+        ..valid_zone_spec.clone()
+    })
+    .is_err());
+    assert!(RackZone::from_spec(RackZoneSpec {
+        gain_db: f32::INFINITY,
+        ..valid_zone_spec.clone()
+    })
+    .is_err());
+
+    assert!(RackPatch::from_spec(RackPatchSpec::default()).is_err()); // empty zones
+    let overfull: Vec<RackZone> = (1..=(MAX_ZONES + 1) as u16)
+        .map(|id| RackZone::blank_sample(id, format!("Z{id}")))
+        .collect();
+    assert!(RackPatch::from_zones("Overfull", overfull).is_err());
+    assert!(RackPatch::from_zones(
+        "Dup",
+        vec![
+            RackZone::blank_sample(1, "A"),
+            RackZone::blank_sample(1, "B"),
+        ]
+    )
+    .is_err());
+    let mut single = RackPatch::default_synth();
+    assert!(single.remove_zone(1).is_err());
+    assert!(single.set_cutoff_hz(f32::NAN).is_err());
+    assert!(single.set_gain_db(100.0).is_err());
+    assert!(single.set_pan(2.0).is_err());
 }
 
 #[test]
@@ -330,14 +431,14 @@ fn module_sample_key_is_collision_free_and_multisample_auto_splits_roots() {
         ),
     ];
     let rack = RackPatch::from_multisample_entries(&entries).unwrap();
-    assert_eq!(rack.zones.len(), 3);
-    assert_eq!(rack.zones[0].low_midi, 0);
-    assert_eq!(rack.zones[0].root_midi, 48);
-    assert_eq!(rack.zones[1].root_midi, 60);
-    assert_eq!(rack.zones[2].root_midi, 72);
-    assert_eq!(rack.zones[2].high_midi, 127);
-    assert_eq!(rack.zones[0].high_midi + 1, rack.zones[1].low_midi);
-    assert_eq!(rack.zones[1].high_midi + 1, rack.zones[2].low_midi);
+    assert_eq!(rack.zones().len(), 3);
+    assert_eq!(rack.zones()[0].low_midi(), 0);
+    assert_eq!(rack.zones()[0].root_midi(), 48);
+    assert_eq!(rack.zones()[1].root_midi(), 60);
+    assert_eq!(rack.zones()[2].root_midi(), 72);
+    assert_eq!(rack.zones()[2].high_midi(), 127);
+    assert_eq!(rack.zones()[0].high_midi() + 1, rack.zones()[1].low_midi());
+    assert_eq!(rack.zones()[1].high_midi() + 1, rack.zones()[2].low_midi());
     assert_eq!(rack.sampler_modules().count(), 3);
 
     // Unified Rack parameter read/write/format for cable amounts.
@@ -351,23 +452,13 @@ fn module_sample_key_is_collision_free_and_multisample_auto_splits_roots() {
 #[test]
 fn compiled_post_gate_tail_slots_track_frontier_env_gated_vcas() {
     let make_zone = |modules: Vec<RackModule>, cables: Vec<PatchCable>| -> RackZone {
-        RackZone {
-            id: 1,
+        RackZone::from_spec(RackZoneSpec {
             name: "GateTest".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
             modules,
             cables,
-        }
+            ..RackZoneSpec::default()
+        })
+        .unwrap()
     };
 
     // 1. Out.Cv strictly driven by lifetime Env: env_gated_vcas is empty and only Out is post-gate,
@@ -531,39 +622,38 @@ fn frame_based_sampler_params_honor_total_frames_and_zone_param_is_discrete() {
 #[test]
 fn rack_module_bypass_and_zone_mute_solo_invariants() {
     let mut patch = RackPatch::default_synth();
-    let zone = &mut patch.zones[0];
     // Out module cannot be bypassed.
-    let out_idx = zone
-        .modules
-        .iter()
-        .position(|m| m.kind.tag() == ModuleKindTag::Out)
-        .unwrap();
-    zone.modules[out_idx].bypassed = true;
-    assert!(zone.validate().is_err());
-    zone.modules[out_idx].bypassed = false;
+    let out_id = patch.first_zone().out_module().unwrap().id;
+    assert!(patch
+        .try_edit_zone_at(0, |z| z.set_module_bypass(out_id, true))
+        .is_err());
 
     // Bypassing the Amp Env or VCA updates compiled lifetime_envs / env_gated_vcas cleanly.
-    let base_graph = compile_zone_graph(zone).unwrap();
+    let base_graph = compile_zone_graph(patch.first_zone()).unwrap();
     assert!(!base_graph.lifetime_envs.is_empty());
-    let vca_idx = zone
-        .modules
+    let vca_id = patch
+        .first_zone()
+        .modules()
         .iter()
-        .position(|m| m.kind.tag() == ModuleKindTag::Vca)
+        .find(|m| m.kind.tag() == ModuleKindTag::Vca)
+        .unwrap()
+        .id;
+    patch
+        .try_edit_zone_at(0, |z| z.set_module_bypass(vca_id, true))
         .unwrap();
-    zone.modules[vca_idx].bypassed = true;
-    zone.validate().unwrap();
-    let bypassed_vca_graph = compile_zone_graph(zone).unwrap();
+    patch.validate().unwrap();
+    let bypassed_vca_graph = compile_zone_graph(patch.first_zone()).unwrap();
     assert!(bypassed_vca_graph.env_gated_vcas.is_empty());
     assert!(bypassed_vca_graph.lifetime_envs.is_empty());
 
     // Zone mute / solo audibility rules: solo overrides mute across sibling zones.
     let mut kit = RackPatch::default_synth_kit();
-    assert!(kit.zones.len() >= 3);
-    assert!(kit.zone_audible(&kit.zones[0]));
-    kit.zones[0].muted = true;
-    assert!(!kit.zone_audible(&kit.zones[0]));
-    assert!(kit.zone_audible(&kit.zones[1]));
-    kit.zones[0].solo = true;
-    assert!(kit.zone_audible(&kit.zones[0]));
-    assert!(!kit.zone_audible(&kit.zones[1]));
+    assert!(kit.zones().len() >= 3);
+    assert!(kit.zone_audible(&kit.zones()[0]));
+    kit.edit_zone_at(0, |z| z.muted = true).unwrap();
+    assert!(!kit.zone_audible(&kit.zones()[0]));
+    assert!(kit.zone_audible(&kit.zones()[1]));
+    kit.edit_zone_at(0, |z| z.solo = true).unwrap();
+    assert!(kit.zone_audible(&kit.zones()[0]));
+    assert!(!kit.zone_audible(&kit.zones()[1]));
 }

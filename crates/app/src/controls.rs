@@ -792,7 +792,7 @@ impl Controls<'_> {
                                         group,
                                         label,
                                         InstrumentParam::Cable {
-                                            zone: zone.id,
+                                            zone: zone.id(),
                                             cable,
                                         },
                                     );
@@ -823,7 +823,7 @@ impl Controls<'_> {
                                         sample_display,
                                         ControlTarget::SamplerSource {
                                             rack: id,
-                                            zone: zone.id,
+                                            zone: zone.id(),
                                             module: m.id,
                                         },
                                     ));
@@ -834,7 +834,7 @@ impl Controls<'_> {
                                         group,
                                         param.label().into(),
                                         InstrumentParam::Module {
-                                            zone: zone.id,
+                                            zone: zone.id(),
                                             module: m.id,
                                             param,
                                         },
@@ -850,7 +850,7 @@ impl Controls<'_> {
                                             "VOICE",
                                             param.label().into(),
                                             InstrumentParam::Zone {
-                                                zone: zone.id,
+                                                zone: zone.id(),
                                                 param,
                                             },
                                         );
@@ -858,70 +858,56 @@ impl Controls<'_> {
                                 }
                             };
 
+                        let zone = &patch.zones()[zone_idx];
                         match rack_ui.tab {
-                            RackTab::Panel => {
-                                if let Some(zone) = patch.zones.get(zone_idx) {
-                                    match rack_ui.focused_module(zone) {
-                                        None => {
-                                            for pin in &patch.panel_pins {
-                                                if patch.contains_param(pin.target) {
-                                                    push_param(
-                                                        &mut result,
-                                                        "QUICK",
-                                                        pin.display_label().into(),
-                                                        pin.target,
-                                                    );
-                                                }
-                                            }
-                                            for param in RackParam::ALL {
-                                                let target = InstrumentParam::Rack { param };
-                                                if !patch
-                                                    .panel_pins
-                                                    .iter()
-                                                    .any(|p| p.target == target)
-                                                {
-                                                    push_param(
-                                                        &mut result,
-                                                        "RACK",
-                                                        param.label().into(),
-                                                        target,
-                                                    );
-                                                }
-                                            }
-                                            for target in
-                                                crate::view::rack_quick_fallback_params(patch, zone)
-                                            {
-                                                if patch.contains_param(target) {
-                                                    push_param(
-                                                        &mut result,
-                                                        "CARD",
-                                                        target.short_label().into(),
-                                                        target,
-                                                    );
-                                                }
-                                            }
+                            RackTab::Panel => match rack_ui.focused_module(zone) {
+                                None => {
+                                    for pin in patch.panel_pins() {
+                                        push_param(
+                                            &mut result,
+                                            "QUICK",
+                                            pin.display_label().into(),
+                                            pin.target,
+                                        );
+                                    }
+                                    for param in RackParam::ALL {
+                                        let target = InstrumentParam::Rack { param };
+                                        if !patch.panel_pins().iter().any(|p| p.target == target) {
+                                            push_param(
+                                                &mut result,
+                                                "RACK",
+                                                param.label().into(),
+                                                target,
+                                            );
                                         }
-                                        Some(mod_id) => {
-                                            push_module_controls(&mut result, zone, mod_id);
+                                    }
+                                    for target in
+                                        crate::view::rack_quick_fallback_params(patch, zone)
+                                    {
+                                        if patch.contains_param(target) {
+                                            push_param(
+                                                &mut result,
+                                                "CARD",
+                                                target.short_label().into(),
+                                                target,
+                                            );
                                         }
                                     }
                                 }
-                            }
+                                Some(mod_id) => {
+                                    push_module_controls(&mut result, zone, mod_id);
+                                }
+                            },
                             RackTab::Patchbay => {
-                                if let Some(zone) = patch.zones.get(zone_idx) {
-                                    if let Some(cid) = rack_ui.patchbay_cable_id {
-                                        push_cable(&mut result, zone, cid, "CABLE");
-                                    }
-                                    if let Some(mod_id) = rack_ui.patchbay_module(zone) {
-                                        push_module_controls(&mut result, zone, mod_id);
-                                    }
+                                if let Some(cid) = rack_ui.patchbay_cable_id {
+                                    push_cable(&mut result, zone, cid, "CABLE");
+                                }
+                                if let Some(mod_id) = rack_ui.patchbay_module(zone) {
+                                    push_module_controls(&mut result, zone, mod_id);
                                 }
                             }
                             RackTab::Zones => {
-                                if let Some(zone) = patch.zones.get(zone_idx) {
-                                    result
-                                        .extend(self.parameters.zone_control_descriptors(id, zone));
-                                }
+                                result.extend(self.parameters.zone_control_descriptors(id, zone));
                                 for param in RackParam::ALL {
                                     push_param(
                                         &mut result,

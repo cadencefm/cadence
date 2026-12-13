@@ -1188,7 +1188,7 @@ impl Project {
                 .voice_rack(rack)
                 .and_then(Rack::voice_patch)
                 .and_then(|p| p.zone(zone))
-                .map_or_else(|| format!("z{zone}"), |z| z.name.clone()),
+                .map_or_else(|| format!("z{zone}"), |z| z.name().to_string()),
             EntityRef::Module { rack, zone, module } => self
                 .voice_rack(rack)
                 .and_then(Rack::voice_patch)
@@ -1276,7 +1276,7 @@ impl Project {
     /// Human-readable short Voice Rack parameter label using zone/module/cable names.
     pub fn format_voice_param_short(&self, rack: Id, param: InstrumentParam) -> String {
         let patch = self.voice_rack(rack).and_then(Rack::voice_patch);
-        let multi_zone = patch.is_some_and(|p| p.zones.len() > 1);
+        let multi_zone = patch.is_some_and(|p| p.zones().len() > 1);
         match param {
             InstrumentParam::Rack { param } => format!("Rack {}", param.label()),
             InstrumentParam::Zone { zone, param } => {
@@ -1342,7 +1342,7 @@ impl Project {
                 let multi_zone = self
                     .voice_rack(rack)
                     .and_then(Rack::voice_patch)
-                    .is_some_and(|p| p.zones.len() > 1);
+                    .is_some_and(|p| p.zones().len() > 1);
                 if multi_zone {
                     let zname = self.entity_name(EntityRef::Zone { rack, zone });
                     format!("{rname}.{zname}.{mname} · {}", param.label())

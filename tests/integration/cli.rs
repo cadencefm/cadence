@@ -1766,19 +1766,23 @@ fn cli_check_reports_control_warnings_in_json_and_stderr_while_staying_valid() {
     let mut proj = Project::empty();
     proj.bars = cadence_core::domain::BarCount::new(1).unwrap();
     let mut rack = RackPatch::default_synth();
-    rack.panel_pins.clear();
-    let next_mod_id = rack.zones[0]
-        .modules
+    rack.clear_panel_pins();
+    let next_mod_id = rack
+        .first_zone()
+        .modules()
         .iter()
         .map(|m| m.id)
         .max()
         .unwrap_or(0)
         + 1;
-    rack.zones[0].modules.push(RackModule::new(
-        next_mod_id,
-        "Filter B",
-        ModuleKind::Filter(FilterModule::default()),
-    ));
+    rack.try_edit_zone_at(0, |z| {
+        z.add_module(RackModule::new(
+            next_mod_id,
+            "Filter B",
+            ModuleKind::Filter(FilterModule::default()),
+        ))
+    })
+    .unwrap();
     proj.racks.push(Rack::voice(1, "DualFilter", rack));
     proj.nodes.push(Node::named(
         1,

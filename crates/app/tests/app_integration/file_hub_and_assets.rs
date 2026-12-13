@@ -600,8 +600,12 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
 
     // Build an external PresetCatalog from a synthetic temp dir (Synth + Kit Rack) and wire into MemoryHostIo.
     let mut kit = RackPatch::default_kit();
-    kit.zones[0].name = "ExtKick".into();
-    kit.zones[0].set_midi_bounds(36, 36, Some(36));
+    kit.try_edit_zone_at(0, |z| {
+        z.set_name("ExtKick")?;
+        z.set_midi_bounds(36, 36, Some(36));
+        Ok(())
+    })
+    .unwrap();
     let kit_preset = RackPreset::new("Ext Kit", Some("Kit".into()), kit);
     cadence_formats::presets::save_preset(
         &tmp_presets.path().join("neon-acid.preset.json"),
@@ -844,7 +848,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     move_file_hub_cursor(&mut app, kit_idx);
     app.press_keys(["Enter"]).unwrap();
     let loaded_kit = app.document().project().voice_patch(kit_rack_id).unwrap();
-    assert!(loaded_kit.zones.iter().any(|z| z.name == "ExtKick"));
+    assert!(loaded_kit.zones().iter().any(|z| z.name() == "ExtKick"));
 
     // 5. `Action::ReloadPresets` reports preset count in status.
     app.session(cadence_app::SessionOp::ReloadPresets).unwrap();
@@ -1004,9 +1008,15 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
     std::fs::create_dir_all(&presets_dir).unwrap();
 
     let mut bright_patch = RackPatch::default_synth();
-    if let Some(ModuleKind::Filter(f)) = bright_patch.zones[0].module_mut(2).map(|m| &mut m.kind) {
-        f.cutoff_hz = 4_200.0;
-    }
+    bright_patch
+        .try_edit_zone_at(0, |z| {
+            z.update_module_kind(2, |kind| {
+                if let ModuleKind::Filter(f) = kind {
+                    f.cutoff_hz = 4_200.0;
+                }
+            })
+        })
+        .unwrap();
     let bright_preset = RackPreset::new("Bright Lead", Some("Leads".into()), bright_patch);
     let bright_path = dir.path().join("bright-lead.preset.json");
     cadence_formats::presets::save_preset(&bright_path, &bright_preset).unwrap();
@@ -1077,7 +1087,7 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
         .project()
         .voice_patch(synth_id)
         .unwrap()
-        .zones[0]
+        .first_zone()
         .module(2)
         .map(|m| &m.kind)
     else {

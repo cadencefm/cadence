@@ -96,13 +96,13 @@ impl Surface<'_> {
                 if self.workspace.rack_ui_for_rack(rack_id).tab == RackTab::Patchbay {
                     if let Some(zone) = self.workspace.active_rack_zone(self.project, rack_id) {
                         let out: Vec<(String, ParamRef)> = zone
-                            .cables
+                            .cables()
                             .iter()
                             .take(cadence_core::macros::MAX_PROJECT_MACROS)
                             .map(|c| {
                                 let addr = ParamRef::Cable {
                                     rack: rack_id,
-                                    zone: zone.id,
+                                    zone: zone.id(),
                                     cable: c.id,
                                 };
                                 (self.parameters.param_label(addr), addr)
@@ -316,7 +316,7 @@ impl Surface<'_> {
         let mut out: Vec<(String, ParamRef)> = Vec::new();
         // Prefer continuous performance pins first so hardware rotary knobs sweep smoothly
         // (e.g. Cutoff, Resonance, Env Mod, Drive, ADSR) instead of snapping enum selectors.
-        for pin in &voice.panel_pins {
+        for pin in voice.panel_pins() {
             if let Some(addr) = continuous(pin.target) {
                 out.push((format!("{} · {}", rack_obj.name, pin.display_label()), addr));
                 if out.len() >= cadence_core::macros::MAX_PROJECT_MACROS {
@@ -324,23 +324,22 @@ impl Surface<'_> {
                 }
             }
         }
-        if let Some(zone) = voice.zones.get(self.workspace.active_zone_index(id, voice)) {
-            for m in &zone.modules {
-                for &param in m.kind.tag().params() {
-                    let ip = InstrumentParam::Module {
-                        zone: zone.id,
-                        module: m.id,
-                        param,
-                    };
-                    if let Some(addr) = continuous(ip) {
-                        if !out.iter().any(|(_, a)| *a == addr) {
-                            out.push((
-                                format!("{} · {} {}", rack_obj.name, m.name, param.label()),
-                                addr,
-                            ));
-                            if out.len() >= cadence_core::macros::MAX_PROJECT_MACROS {
-                                return out;
-                            }
+        let zone = &voice.zones()[self.workspace.active_zone_index(id, voice)];
+        for m in zone.modules() {
+            for &param in m.kind.tag().params() {
+                let ip = InstrumentParam::Module {
+                    zone: zone.id(),
+                    module: m.id,
+                    param,
+                };
+                if let Some(addr) = continuous(ip) {
+                    if !out.iter().any(|(_, a)| *a == addr) {
+                        out.push((
+                            format!("{} · {} {}", rack_obj.name, m.name, param.label()),
+                            addr,
+                        ));
+                        if out.len() >= cadence_core::macros::MAX_PROJECT_MACROS {
+                            return out;
                         }
                     }
                 }
@@ -465,12 +464,12 @@ impl Surface<'_> {
                     .jam_rack(self.project)
                     .or_else(|| self.workspace.active_voice_rack(self.project))
                     .and_then(|id| self.project.voice_patch(id))
-                    .filter(|v| v.zones.len() > 1)
+                    .filter(|v| v.zones().len() > 1)
                     .and_then(|v| {
-                        v.zones
+                        v.zones()
                             .iter()
-                            .find(|z| (z.low_midi..=z.high_midi).contains(&note))
-                            .map(|z| z.name.clone())
+                            .find(|z| (z.low_midi()..=z.high_midi()).contains(&note))
+                            .map(|z| z.name().to_string())
                     })
                     .unwrap_or_else(|| note_name(note));
                 (zone_name, rgb, held)

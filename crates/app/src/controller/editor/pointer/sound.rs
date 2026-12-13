@@ -77,7 +77,7 @@ impl SoundOp {
                 })
             }
             Self::SelectRackModule(slot) | Self::BrowseRackModule(slot) => {
-                if slot > active.modules.len() {
+                if slot > active.modules().len() {
                     return Ok(SoundOutcome::Done);
                 }
                 workspace.select_panel_slot(project, rack, slot);
@@ -97,11 +97,11 @@ impl SoundOp {
                 SoundOutcome::Done
             }
             Self::SelectRackZone(index) | Self::SelectRackKitZone(index) => {
-                let Some(z) = patch.zones.get(index) else {
+                let Some(z) = patch.zones().get(index) else {
                     return Ok(SoundOutcome::Done);
                 };
                 let tab = matches!(self, Self::SelectRackKitZone(_)).then_some(RackTab::Panel);
-                workspace.select_zone(project, rack, crate::workspace::ZoneChoice::Id(z.id), tab);
+                workspace.select_zone(project, rack, crate::workspace::ZoneChoice::Id(z.id()), tab);
                 workspace
                     .zone_status(project, rack)
                     .map_or(SoundOutcome::Done, SoundOutcome::Message)
@@ -114,7 +114,7 @@ impl SoundOp {
                 })
             }
             Self::ToggleRackZoneMuted { zone_index } | Self::ToggleRackZoneSolo { zone_index } => {
-                let Some(z) = patch.zones.get(zone_index) else {
+                let Some(z) = patch.zones().get(zone_index) else {
                     return Ok(SoundOutcome::Done);
                 };
                 let flag = if matches!(self, Self::ToggleRackZoneMuted { .. }) {
@@ -124,7 +124,7 @@ impl SoundOp {
                 };
                 SoundOutcome::Author(RackOp::SetZoneSwitch {
                     rack,
-                    zone: z.id,
+                    zone: z.id(),
                     flag,
                     intent: SwitchIntent::Toggle,
                 })
@@ -231,7 +231,7 @@ impl SoundOp {
         let amount = cable_default_amount(to_kind, to_port);
         Ok(RackOp::ConnectCable {
             rack: rack_id,
-            zone: zone.id,
+            zone: zone.id(),
             from_module,
             to_module,
             to_port,

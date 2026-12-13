@@ -553,7 +553,7 @@ impl ModularVoice {
         self.smoothing = one_pole_coeff_ms(5.0, sr);
         self.voice_settings = zone.voice;
         self.sync_glide_coeff();
-        self.zone_root_midi = zone.root_midi.min(127);
+        self.zone_root_midi = zone.root_midi();
         self.target_zone_pan = sanitize_sample(zone_pan).clamp(-1.0, 1.0);
         self.target_rack_tune = f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0));
         self.clear_locks();
@@ -569,7 +569,7 @@ impl ModularVoice {
                 .copied()
                 .unwrap_or((graph.ops[s].module_id, s as u8));
             let orig_idx = usize::from(graph.ops[s].module_index);
-            if let Some(module) = zone.modules.get(orig_idx) {
+            if let Some(module) = zone.modules().get(orig_idx) {
                 self.nodes[s].stage_from_kind(&module.kind, sr);
                 self.bypass_target[s] = if module.bypassed && module.kind.tag().is_bypassable() {
                     1.0
@@ -581,7 +581,7 @@ impl ModularVoice {
                 self.bypass_target[s] = 0.0;
             }
             if let ModuleNode::Sampler(smp) = &mut self.nodes[s] {
-                let new_key = module_sample_key(rack_id, zone.id, self.ops[s].module_id);
+                let new_key = module_sample_key(rack_id, zone.id(), self.ops[s].module_id);
                 if smp.sample_key != new_key {
                     smp.sample_key = new_key;
                     smp.cached_bank_idx = None;
@@ -683,7 +683,7 @@ impl ModularVoice {
 
     #[inline]
     fn sync_glide_coeff(&mut self) {
-        let ms = self.voice_settings.glide_ms;
+        let ms = self.voice_settings.glide_ms();
         self.cached_glide_ms = ms;
         self.glide_coeff = glide_coeff_ms(ms, self.sample_rate);
     }
@@ -748,11 +748,11 @@ impl ModularVoice {
         };
         self.target_note_pitch = target_pitch;
         self.sync_glide_coeff();
-        if eff_retarget && self.voice_settings.glide_ms > 0.0 {
+        if eff_retarget && self.voice_settings.glide_ms() > 0.0 {
             // Continue gliding smoothly from the currently sounding/releasing voice pitch.
         } else if let Some(prev_pitch) = start.glide_from_pitch.filter(|p| {
             p.is_finite()
-                && self.voice_settings.glide_ms > 0.0
+                && self.voice_settings.glide_ms() > 0.0
                 && self.voice_settings.pitch_tracking != PitchTracking::Fixed
         }) {
             self.note_pitch = prev_pitch.clamp(0.0, 127.0);
@@ -900,7 +900,7 @@ impl ModularVoice {
         self.target_zone_pan = sanitize_sample(zone_pan).clamp(-1.0, 1.0);
         self.target_rack_tune = f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0));
 
-        for m in &zone.modules {
+        for m in zone.modules() {
             let Some(slot) = self.slot_for_module(m.id) else {
                 continue;
             };
@@ -916,7 +916,7 @@ impl ModularVoice {
             };
         }
 
-        for c in &zone.cables {
+        for c in zone.cables() {
             if self.is_cable_locked(c.id) {
                 continue;
             }
@@ -1049,7 +1049,7 @@ impl ModularVoice {
 
     #[inline]
     fn update_control_rate_states(&mut self) {
-        if self.cached_glide_ms.to_bits() != self.voice_settings.glide_ms.to_bits() {
+        if self.cached_glide_ms.to_bits() != self.voice_settings.glide_ms().to_bits() {
             self.sync_glide_coeff();
         }
         let sr = self.sample_rate;
@@ -1088,7 +1088,7 @@ impl ModularVoice {
 
         self.smooth_params();
 
-        if self.voice_settings.glide_ms > 0.0 {
+        if self.voice_settings.glide_ms() > 0.0 {
             smooth_step_f64(
                 &mut self.note_pitch,
                 self.target_note_pitch,

@@ -90,7 +90,7 @@ impl crate::view::FrameProjection<'_> {
             }
         } else if let Some(mid) = selected_module {
             path_modules.insert(mid);
-            for cable in &zone.cables {
+            for cable in zone.cables() {
                 if cable.from_module == mid || cable.to_module == mid {
                     path_modules.insert(cable.from_module);
                     path_modules.insert(cable.to_module);
@@ -99,7 +99,7 @@ impl crate::view::FrameProjection<'_> {
         }
 
         let mut columns = Vec::with_capacity(4);
-        let mut flat_nodes = Vec::with_capacity(zone.modules.len());
+        let mut flat_nodes = Vec::with_capacity(zone.modules().len());
         for (c, ids) in cols_ids.iter().enumerate() {
             let mut nodes = Vec::with_capacity(ids.len());
             for (r, &mid) in ids.iter().enumerate() {
@@ -107,7 +107,7 @@ impl crate::view::FrameProjection<'_> {
                     continue;
                 };
                 let tag = module.kind.tag();
-                let activity = snapshot.rack_module_peak(rack_id, zone.id, mid);
+                let activity = snapshot.rack_module_peak(rack_id, zone.id(), mid);
                 let is_audio_module = !matches!(tag, ModuleKindTag::Env | ModuleKindTag::Lfo);
                 let activity_norm = if is_audio_module {
                     cadence_core::dsp::lin_to_meter_norm(activity)
@@ -115,7 +115,7 @@ impl crate::view::FrameProjection<'_> {
                     sanitize_sample(activity).clamp(0.0, 1.0)
                 };
                 let (eff_module, _) =
-                    self.live_effective_module(rack_id, zone.id, module, live_cache);
+                    self.live_effective_module(rack_id, zone.id(), module, live_cache);
                 let node = PatchbayNodeView {
                     module_id: mid,
                     col: c,
@@ -147,8 +147,8 @@ impl crate::view::FrameProjection<'_> {
             });
         }
 
-        let mut cables = Vec::with_capacity(zone.cables.len());
-        for cable in &zone.cables {
+        let mut cables = Vec::with_capacity(zone.cables().len());
+        for cable in zone.cables() {
             let (Some(&(fc, fr)), Some(&(tc, tr))) = (
                 pos_map.get(&cable.from_module),
                 pos_map.get(&cable.to_module),
@@ -166,7 +166,7 @@ impl crate::view::FrameProjection<'_> {
                 .resolve_live_rack_param(
                     rack_id,
                     InstrumentParam::Cable {
-                        zone: zone.id,
+                        zone: zone.id(),
                         cable: cable.id,
                     },
                     live_cache,
@@ -184,7 +184,7 @@ impl crate::view::FrameProjection<'_> {
                 || (selected_cable.is_none()
                     && selected_module
                         .is_some_and(|mid| cable.from_module == mid || cable.to_module == mid));
-            let cable_activity = snapshot.rack_cable_peak(rack_id, zone.id, cable.id);
+            let cable_activity = snapshot.rack_cable_peak(rack_id, zone.id(), cable.id);
             let cable_kind = PatchbayCableKind::from_port(cable.to_port);
             let cable_activity_norm = match cable_kind {
                 PatchbayCableKind::Audio => cadence_core::dsp::lin_to_meter_norm(cable_activity),
@@ -252,8 +252,12 @@ fn format_patchbay_summary(
         }
     } else if let Some(mid) = selected_module {
         if let Some(m) = zone.module(mid) {
-            let out_n = zone.cables.iter().filter(|c| c.from_module == mid).count();
-            let in_n = zone.cables.iter().filter(|c| c.to_module == mid).count();
+            let out_n = zone
+                .cables()
+                .iter()
+                .filter(|c| c.from_module == mid)
+                .count();
+            let in_n = zone.cables().iter().filter(|c| c.to_module == mid).count();
             let live_detail = nodes
                 .iter()
                 .find(|n| n.module_id == mid)

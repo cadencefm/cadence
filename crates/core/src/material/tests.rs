@@ -888,7 +888,7 @@ fn rack_voice_and_patchbay_edits_enforce_invariants() {
             .unwrap()
             .voice_patch()
             .unwrap()
-            .zones
+            .zones()
             .len(),
         2
     );
@@ -899,11 +899,21 @@ fn rack_voice_and_patchbay_edits_enforce_invariants() {
     })
     .unwrap();
     assert_eq!(
-        p.voice_rack(rack_id).unwrap().voice_patch().unwrap().zones[0].id,
+        p.voice_rack(rack_id)
+            .unwrap()
+            .voice_patch()
+            .unwrap()
+            .zones()[0]
+            .id(),
         2
     );
     assert_eq!(
-        p.voice_rack(rack_id).unwrap().voice_patch().unwrap().zones[1].id,
+        p.voice_rack(rack_id)
+            .unwrap()
+            .voice_patch()
+            .unwrap()
+            .zones()[1]
+            .id(),
         1
     );
 
@@ -1012,7 +1022,7 @@ fn rack_voice_and_patchbay_edits_enforce_invariants() {
             .unwrap()
             .voice_patch()
             .unwrap()
-            .panel_pins[0]
+            .panel_pins()[0]
             .label,
         "Bits"
     );
@@ -1038,7 +1048,7 @@ fn rack_voice_and_patchbay_edits_enforce_invariants() {
         .unwrap()
         .voice_patch()
         .unwrap()
-        .panel_pins
+        .panel_pins()
         .iter()
         .all(|pin| pin.label != "Bits"));
 
@@ -1048,7 +1058,7 @@ fn rack_voice_and_patchbay_edits_enforce_invariants() {
         .unwrap()
         .voice_patch()
         .unwrap()
-        .panel_pins
+        .panel_pins()
         .len();
     p.apply(Edit::UnpinPanelControl {
         rack: rack_id,
@@ -1060,7 +1070,7 @@ fn rack_voice_and_patchbay_edits_enforce_invariants() {
             .unwrap()
             .voice_patch()
             .unwrap()
-            .panel_pins
+            .panel_pins()
             .len(),
         before_pins - 1
     );
@@ -1086,16 +1096,16 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
 
     let mut initial_rack = RackPatch::default_synth();
     initial_rack
-        .zones
-        .push(RackZone::sample_pad(2, "Snare", 38, "snare.wav"));
+        .add_zone(RackZone::sample_pad(2, "Snare", 38, "snare.wav"))
+        .unwrap();
     // `default_synth()` already pins cable 5 ("Env Mod"); also pin zone 2's Gain.
     assert!(initial_rack
-        .panel_pins
+        .panel_pins()
         .iter()
         .any(|pin| pin.target == InstrumentParam::Cable { zone: 1, cable: 5 }));
     initial_rack
-        .panel_pins
-        .push(PanelPin::zone(2, ZoneParam::Gain, "SnareLvl"));
+        .pin_control(PanelPin::zone(2, ZoneParam::Gain, "SnareLvl"), None)
+        .unwrap();
 
     let z1_filter_addr = ParamRef::Module {
         rack: kit_id,
@@ -1222,7 +1232,7 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
         .unwrap()
         .voice_patch()
         .unwrap()
-        .panel_pins
+        .panel_pins()
         .iter()
         .all(|pin| pin.label != "SnareLvl"));
 
@@ -1249,7 +1259,7 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
         .unwrap()
         .voice_patch()
         .unwrap()
-        .panel_pins
+        .panel_pins()
         .iter()
         .all(|pin| pin.target != InstrumentParam::Cable { zone: 1, cable: 5 }));
 
@@ -1644,16 +1654,15 @@ fn typed_rack_and_effect_edits_enforce_structural_invariants_and_round_trip() {
 }
 
 #[test]
-fn patch_score_sound_propagates_zone_compilation_errors() {
+fn dangling_cable_is_rejected_at_zone_boundary_before_score_patch() {
     let mut project = Project::demo();
-    let score = project.compile().unwrap();
-    // Corrupt zone 0 with a dangling cable referencing a non-existent module ID.
-    project.racks[0].voice_patch_mut().unwrap().zones[0]
-        .cables
-        .push(PatchCable::new(999, 1, 999, InPort::In, 1.0));
-    let err = project
-        .patch_score_sound(&score, &LiveFlags::default())
-        .expect_err("patch_score_sound must propagate compile_zones errors");
+    let err = project.racks[0]
+        .voice_patch_mut()
+        .unwrap()
+        .try_edit_zone_at(0, |z| {
+            z.add_cable(PatchCable::new(999, 1, 999, InPort::In, 1.0))
+        })
+        .expect_err("RackZone::add_cable must reject dangling cable target before compilation");
     assert!(
         format!("{err:#}").contains("999"),
         "error should identify dangling cable target, got: {err:#}"
@@ -5171,9 +5180,7 @@ fn transform_velocity_and_bypass_enforce_can_bypass_and_inheritance() {
 
 #[test]
 fn control_four_tier_resolution_and_check_control_warnings() {
-    use crate::rack::{
-        FilterMode, FilterModule, OutModule, SamplerModule, VcoModule, VoiceSettings,
-    };
+    use crate::rack::{FilterMode, FilterModule, OutModule, SamplerModule, VcoModule};
 
     // Synthetic 2-zone rack exercising all 4 resolution tiers, ambiguity, and non-automatable skip.
     let make_zone = |id: u16, extra_filter_name: &str, include_unique_extras: bool| {
@@ -5219,46 +5226,33 @@ fn control_four_tier_resolution_and_check_control_warnings() {
                 ModuleKind::Sampler(SamplerModule::default()),
             ));
         }
-        RackZone {
+        RackZone::from_spec(crate::rack::RackZoneSpec {
             id,
             name: format!("Zone {id}"),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
             modules,
             cables: vec![
                 PatchCable::new(1, 1, 2, InPort::In, 1.0),
                 PatchCable::new(2, 2, 4, InPort::In, 1.0),
             ],
-        }
+            ..crate::rack::RackZoneSpec::default()
+        })
+        .unwrap()
     };
 
-    let rack = RackPatch {
-        kit_name: String::new(),
+    let rack = RackPatch::from_spec(crate::rack::RackPatchSpec {
         zones: vec![
             make_zone(1, "Filter B", true),
             make_zone(2, "Filter C", false),
         ],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
         panel_pins: vec![
             // Tier 1 pin named "Cutoff" beats Tier 2 RackParam::Cutoff and Tier 3 ambiguous filters.
             PanelPin::module(1, 3, ModuleParam::Cutoff, "Cutoff"),
             // Non-automatable (Structural) pin must be skipped by Tier 1 resolution.
             PanelPin::module(1, 6, ModuleParam::LoopMode, "LoopPin"),
         ],
-    };
+        ..crate::rack::RackPatchSpec::default()
+    })
+    .unwrap();
     rack.validate().unwrap();
 
     // Tier 1: curated panel pin wins (case-insensitive).
@@ -5471,30 +5465,30 @@ fn control_four_tier_resolution_and_check_control_warnings() {
     // Explicit non-pinned cable resolution: bare `cN` reports Ambiguous across multi-zone racks,
     // qualified `zN.cN` resolves unambiguously, and bare `cN` resolves directly on single-zone racks.
     let multi_zone_rack = p.racks[0].voice_patch().unwrap();
-    let first_cable_id = multi_zone_rack.zones[0].cables[0].id;
+    let first_cable_id = multi_zone_rack.zones()[0].cables()[0].id;
     assert_eq!(
         crate::params::resolve_control_for_rack(&format!("c{first_cable_id}"), multi_zone_rack),
         Err(crate::params::ControlResolveError::Ambiguous(vec![
-            format!("z{}.c{first_cable_id}", multi_zone_rack.zones[0].id),
-            format!("z{}.c{first_cable_id}", multi_zone_rack.zones[1].id),
+            format!("z{}.c{first_cable_id}", multi_zone_rack.zones()[0].id()),
+            format!("z{}.c{first_cable_id}", multi_zone_rack.zones()[1].id()),
         ]))
     );
     assert_eq!(
         crate::params::resolve_control_for_rack(
-            &format!("z{}.c{first_cable_id}", multi_zone_rack.zones[0].id),
+            &format!("z{}.c{first_cable_id}", multi_zone_rack.zones()[0].id()),
             multi_zone_rack
         ),
         Ok(InstrumentParam::Cable {
-            zone: multi_zone_rack.zones[0].id,
+            zone: multi_zone_rack.zones()[0].id(),
             cable: first_cable_id
         })
     );
     let single_zone_rack = RackPatch::default_synth();
-    let single_cable_id = single_zone_rack.zones[0].cables[0].id;
+    let single_cable_id = single_zone_rack.zones()[0].cables()[0].id;
     assert_eq!(
         crate::params::resolve_control_for_rack(&format!("c{single_cable_id}"), &single_zone_rack),
         Ok(InstrumentParam::Cable {
-            zone: single_zone_rack.zones[0].id,
+            zone: single_zone_rack.zones()[0].id(),
             cable: single_cable_id
         })
     );
@@ -5871,7 +5865,11 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
     p.scale = vec![0, 2, 4, 5, 7, 9, 11];
     p.racks
         .push(test_voice_rack(1, "Synth", RackPatch::default_synth()));
-    p.racks[0].voice_patch_mut().unwrap().cutoff_hz = 2_000.0; // written constant for Sound precedence test
+    p.racks[0]
+        .voice_patch_mut()
+        .unwrap()
+        .set_cutoff_hz(2_000.0)
+        .unwrap(); // written constant for Sound precedence test
 
     p.nodes.push(Node::named(
         1,
@@ -6338,7 +6336,11 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
     // and patch_score_sound preserves compiled events identically while applying sound updates.
     let compiled_base = base.compile().unwrap();
     let mut sound_only = base.clone();
-    sound_only.racks[0].voice_patch_mut().unwrap().gain_db = -4.5;
+    sound_only.racks[0]
+        .voice_patch_mut()
+        .unwrap()
+        .set_gain_db(-4.5)
+        .unwrap();
     sound_only.macros[0].value = 0.8;
     sound_only.bpm = crate::domain::Bpm::new(128.0).unwrap();
     assert!(!base.timeline_compatible(&sound_only));
@@ -6348,7 +6350,7 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
         .unwrap();
     assert_eq!(patched.events, compiled_base.events);
     assert!((patched.bpm - 128.0).abs() < 1e-6);
-    assert!((patched.racks[0].rack.voice_patch().unwrap().gain_db - (-4.5)).abs() < 1e-6);
+    assert!((patched.racks[0].rack.voice_patch().unwrap().gain_db() - (-4.5)).abs() < 1e-6);
 }
 
 #[test]
@@ -6649,7 +6651,11 @@ fn patch_score_sound_updates_section_pinned_params_and_tracks_structural_compati
     let compiled = base.compile().unwrap();
     // Base edit on a section-pinned param must update step 0..16 in the recomputed ModLane.
     let mut edited = base.clone();
-    edited.racks[0].voice_patch_mut().unwrap().cutoff_hz = 2_400.0;
+    edited.racks[0]
+        .voice_patch_mut()
+        .unwrap()
+        .set_cutoff_hz(2_400.0)
+        .unwrap();
     assert!(base.sound_patch_compatible(&edited));
     let patched = edited
         .patch_score_sound(&compiled, &LiveFlags::default())
@@ -6659,16 +6665,24 @@ fn patch_score_sound_updates_section_pinned_params_and_tracks_structural_compati
 
     // Renaming a zone or editing a cable invalidates sound_patch_compatible.
     let mut renamed_zone = base.clone();
-    renamed_zone.racks[0].voice_patch_mut().unwrap().zones[0].name = "Renamed".into();
+    renamed_zone.racks[0]
+        .voice_patch_mut()
+        .unwrap()
+        .try_edit_zone_at(0, |z| z.set_name("Renamed"))
+        .unwrap();
     assert!(!base.sound_patch_compatible(&renamed_zone));
 
     let mut rewired = base.clone();
-    if let Some(c) = rewired.racks[0].voice_patch_mut().unwrap().zones[0]
-        .cables
-        .first_mut()
-    {
-        c.id += 50;
-    }
+    rewired.racks[0]
+        .voice_patch_mut()
+        .unwrap()
+        .try_edit_zone_at(0, |z| {
+            let mut c = z.cables()[0];
+            z.remove_cable(c.id)?;
+            c.id += 50;
+            z.add_cable(c)
+        })
+        .unwrap();
     assert!(!base.sound_patch_compatible(&rewired));
 
     // Changing a Modulation's node or a FilterPatch's env_node_id invalidates timeline_compatible.

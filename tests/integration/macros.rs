@@ -841,7 +841,7 @@ fn macro_works_with_sampler_and_multizone_kit_racks_too() {
             .project()
             .voice_patch(kit_id)
             .unwrap()
-            .zones
+            .zones()
             .len()
             > 1
     );
@@ -874,9 +874,9 @@ fn macro_works_with_sampler_and_multizone_kit_racks_too() {
         .voice_patch()
         .unwrap();
     assert!(
-        compiled_kit.cutoff_hz < 18_000.0 && compiled_kit.cutoff_hz > 200.0,
+        compiled_kit.cutoff_hz() < 18_000.0 && compiled_kit.cutoff_hz() > 200.0,
         "Macro 4 should modulate multi-zone Kit Rack bus cutoff in compiled ScoreWindow, got {}",
-        compiled_kit.cutoff_hz
+        compiled_kit.cutoff_hz()
     );
 }
 
@@ -892,10 +892,12 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
     // truncating SamplerModule against total_frames = 0.
     let smp_id = project.max_id() + 1;
     let mut chop_rack = RackPatch::default_sampler();
-    if let Some(ModuleKind::Sampler(s)) = chop_rack.zones[0].module_mut(1).map(|m| &mut m.kind) {
-        s.sample_start = 1000;
-        s.sample_end = 48_000;
-    }
+    chop_rack
+        .update_sampler(1, 1, |s| {
+            s.sample_start = 1000;
+            s.sample_end = 48_000;
+        })
+        .unwrap();
     project.racks.push(Rack::voice(smp_id, "Chop", chop_rack));
     let smp_start_param = InstrumentParam::Module {
         zone: 1,
@@ -916,7 +918,10 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
     project.macros.push(m1);
     let score = project.compile().unwrap();
     let smp_idx = score.rack_index(smp_id).unwrap();
-    let Some(ModuleKind::Sampler(compiled_smp)) = score.racks[smp_idx].voice().unwrap().zones[0]
+    let Some(ModuleKind::Sampler(compiled_smp)) = score.racks[smp_idx]
+        .voice()
+        .unwrap()
+        .first_zone()
         .module(1)
         .map(|m| &m.kind)
     else {

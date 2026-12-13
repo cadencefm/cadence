@@ -106,8 +106,8 @@ impl ScoreRack {
         let Some(voice) = self.rack.voice_patch() else {
             return Ok(());
         };
-        self.compiled_zones.reserve(voice.zones.len());
-        for zone in &voice.zones {
+        self.compiled_zones.reserve(voice.zones().len());
+        for zone in voice.zones() {
             self.compiled_zones.push(compile_zone_graph(zone)?);
         }
         Ok(())
@@ -562,33 +562,33 @@ impl ScoreWindow {
         for sr in &self.racks {
             if let Some(voice) = sr.rack.voice_patch() {
                 ensure!(
-                    sr.compiled_zones.len() == voice.zones.len(),
+                    sr.compiled_zones.len() == voice.zones().len(),
                     "Score rack '{}' compiled zone graph count mismatch",
                     sr.rack.name
                 );
-                for (zone, graph) in voice.zones.iter().zip(&sr.compiled_zones) {
+                for (zone, graph) in voice.zones().iter().zip(&sr.compiled_zones) {
                     ensure!(
-                        graph.zone_id == zone.id,
+                        graph.zone_id == zone.id(),
                         "Score rack '{}' compiled zone ID {} does not match zone {}",
                         sr.rack.name,
                         graph.zone_id,
-                        zone.id
+                        zone.id()
                     );
                     let op_count = graph.ops.len();
                     ensure!(
-                        op_count == zone.modules.len()
+                        op_count == zone.modules().len()
                             && graph.column_layout.len() == op_count
                             && usize::from(graph.out_slot) < op_count,
                         "Score rack '{}' zone '{}' has invalid compiled op bounds",
                         sr.rack.name,
-                        zone.name
+                        zone.name()
                     );
                     for op in &graph.ops {
                         ensure!(
-                            usize::from(op.module_index) < zone.modules.len(),
+                            usize::from(op.module_index) < zone.modules().len(),
                             "Score rack '{}' zone '{}' op module_index out of bounds",
                             sr.rack.name,
-                            zone.name
+                            zone.name()
                         );
                         let cable_end = usize::from(op.in_cable_start)
                             .checked_add(usize::from(op.in_cable_len));
@@ -596,7 +596,7 @@ impl ScoreWindow {
                             cable_end.is_some_and(|e| e <= graph.cables.len()),
                             "Score rack '{}' zone '{}' op cable slice out of bounds",
                             sr.rack.name,
-                            zone.name
+                            zone.name()
                         );
                     }
                     for cable in &graph.cables {
@@ -606,7 +606,7 @@ impl ScoreWindow {
                                 && cable.amount.is_finite(),
                             "Score rack '{}' zone '{}' compiled cable out of bounds",
                             sr.rack.name,
-                            zone.name
+                            zone.name()
                         );
                     }
                     for &slot in graph
@@ -620,7 +620,7 @@ impl ScoreWindow {
                             usize::from(slot) < op_count,
                             "Score rack '{}' zone '{}' compiled slot index out of bounds",
                             sr.rack.name,
-                            zone.name
+                            zone.name()
                         );
                     }
                 }

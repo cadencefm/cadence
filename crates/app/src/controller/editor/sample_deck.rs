@@ -564,9 +564,10 @@ mod tests {
         let mut project = Project::demo();
         let rack = project.voice_racks().next().unwrap().id;
         let voice = RackPatch::default_sampler();
-        let zone = voice.zones[0].id;
-        let module = voice.zones[0]
-            .modules
+        let zone = voice.first_zone().id();
+        let module = voice
+            .first_zone()
+            .modules()
             .iter()
             .find(|m| m.kind.tag() == ModuleKindTag::Sampler)
             .unwrap()

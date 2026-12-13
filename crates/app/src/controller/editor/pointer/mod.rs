@@ -229,7 +229,7 @@ pub(crate) fn select_module(app: &mut crate::App, rack: Id, module: u16) {
         .workspace()
         .active_rack_zone(project, rack)
         .unwrap();
-    let index = zone.modules.iter().position(|m| m.id == module).unwrap();
+    let index = zone.modules().iter().position(|m| m.id == module).unwrap();
     if app.editor().detail_rack() != Some(RackRef::Rack(rack)) {
         app.studio(StudioCommand::OpenRack(RackRef::Rack(rack)))
             .unwrap();
@@ -244,11 +244,7 @@ pub(crate) fn open_waveform(app: &mut crate::App, key: cadence_core::rack::Modul
     app.studio(StudioCommand::OpenRack(RackRef::Rack(key.rack_id)))
         .unwrap();
     let patch = app.document().project().voice_patch(key.rack_id).unwrap();
-    let zone = patch
-        .zones
-        .iter()
-        .position(|z| z.id == key.zone_id)
-        .unwrap();
+    let zone = patch.zone_index(key.zone_id).unwrap();
     app.pointer_lens(focused_test_source(app).sound(SoundOp::SelectRackZone(zone)))
         .unwrap();
     app.pointer_lens(focused_test_source(app).sound(SoundOp::OpenRackSampleDeck {

@@ -41,8 +41,9 @@ use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::rack::{
     drum_midi, normalize_cable_amount, EnvMode, EnvModule, FilterMode, FilterModule, InPort,
     LfoModule, LfoShape, ModuleKind, ModuleKindTag, ModuleParam, OutModule, PanelPin, PatchCable,
-    PitchTracking, RackModule, RackParam, RackPatch, RackZone, SampleLoopMode, SamplerModule,
-    TriggerMode, VcaModule, VcoModule, VoiceMode, VoiceSettings, Waveform, ZoneParam,
+    PitchTracking, RackModule, RackParam, RackPatch, RackPatchSpec, RackZone, RackZoneSpec,
+    SampleLoopMode, SamplerModule, TriggerMode, VcaModule, VcoModule, VoiceMode, VoiceSettings,
+    Waveform, ZoneParam,
 };
 
 const ROOT_MIDI: u8 = 45; // A2 (110 Hz)
@@ -141,16 +142,12 @@ fn rhythm_from_str(pattern: &str) -> Vec<bool> {
 }
 
 fn single_zone_rack(zone: RackZone, panel_pins: Vec<PanelPin>) -> RackPatch {
-    RackPatch {
-        kit_name: String::new(),
+    RackPatch::from_spec(RackPatchSpec {
         zones: vec![zone],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
         panel_pins,
-    }
+        ..RackPatchSpec::default()
+    })
+    .expect("valid single-zone rack")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -164,20 +161,15 @@ fn sample_zone(
     choke_group: Option<u8>,
     cutoff_hz: f32,
 ) -> RackZone {
-    RackZone {
+    RackZone::from_spec(RackZoneSpec {
         id,
         name: name.into(),
         low_midi: midi,
         high_midi: midi,
         root_midi: midi,
-        low_vel: 0.0,
-        high_vel: 1.0,
         gain_db,
         pan,
         choke_group,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
                 KIT_SAMPLER_MOD,
@@ -208,7 +200,9 @@ fn sample_zone(
             PatchCable::new(1, KIT_SAMPLER_MOD, KIT_FILTER_MOD, InPort::In, 1.0),
             PatchCable::new(2, KIT_FILTER_MOD, 3, InPort::In, 1.0),
         ],
-    }
+        ..RackZoneSpec::default()
+    })
+    .expect("valid sample zone")
 }
 
 fn tr808_kit() -> RackPatch {
@@ -216,7 +210,7 @@ fn tr808_kit() -> RackPatch {
     // Stable 1-based zone IDs: 1=BD, 2=SD, 3=LT, 4=MT, 5=HT, 6=RS, 7=CH, 8=CP,
     //                          9=CB, 10=CY, 11=OH, 12=LC, 13=MC, 14=HC, 15=CL, 16=MA.
     let base = "../../factory-samples/tr-808";
-    RackPatch {
+    RackPatch::from_spec(RackPatchSpec {
         kit_name: "TR-808".into(),
         zones: vec![
             sample_zone(
@@ -380,11 +374,6 @@ fn tr808_kit() -> RackPatch {
                 18_000.0,
             ),
         ],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
         panel_pins: vec![
             PanelPin::zone(ZONE_808_LC, ZoneParam::Pan, "LC Pan"),
             PanelPin::zone(ZONE_808_HC, ZoneParam::Pan, "HC Pan"),
@@ -407,26 +396,18 @@ fn tr808_kit() -> RackPatch {
                 "CB Cutoff",
             ),
         ],
-    }
+        ..RackPatchSpec::default()
+    })
+    .expect("valid TR-808 kit")
 }
 
 fn tr808_kick_rack() -> RackPatch {
     // Dedicated TR-808 BD instance routed into the same `808 Kit` channel so its Part
     // drives the `Synths` sidechain Duck cleanly without false triggers from congas/hats!
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "808 Kick".into(),
-        low_midi: 0,
-        high_midi: 127,
         root_midi: drum_midi::BD,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
                 1,
@@ -450,7 +431,9 @@ fn tr808_kick_rack() -> RackPatch {
             RackModule::new(2, "Out", ModuleKind::Out(OutModule::default())),
         ],
         cables: vec![PatchCable::new(1, 1, 2, InPort::In, 1.0)],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid 808 kick zone");
     single_zone_rack(
         zone,
         vec![
@@ -466,7 +449,7 @@ fn tr909_kit() -> RackPatch {
     // 11 authentic TR-909 zones using 100% MIT factory samples.
     // Stable 1-based zone IDs: 1=BD, 2=SD, 3=LT, 4=MT, 5=HT, 6=RS, 7=CH, 8=CP, 9=CR, 10=RD, 11=OH.
     let base = "../../factory-samples/tr-909";
-    RackPatch {
+    RackPatch::from_spec(RackPatchSpec {
         kit_name: "TR-909".into(),
         zones: vec![
             sample_zone(
@@ -580,9 +563,6 @@ fn tr909_kit() -> RackPatch {
                 15_500.0,
             ),
         ],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
         cutoff_hz: 16_000.0,
         resonance: 0.04,
         panel_pins: vec![
@@ -600,25 +580,16 @@ fn tr909_kit() -> RackPatch {
                 "CH Cutoff",
             ),
         ],
-    }
+        ..RackPatchSpec::default()
+    })
+    .expect("valid TR-909 kit")
 }
 
 fn electro_stab_rack() -> RackPatch {
     // Filtered Detroit electro chord stab using the MIT brass-pad.wav (root C4 = MIDI 60).
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Electro Stab".into(),
-        low_midi: 0,
-        high_midi: 127,
-        root_midi: 60,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
                 1,
@@ -674,7 +645,9 @@ fn electro_stab_rack() -> RackPatch {
             PatchCable::new(3, 3, 5, InPort::In, 1.0),
             PatchCable::new(4, 4, 3, InPort::Cv, 1.0),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid electro stab zone");
     single_zone_rack(
         zone,
         vec![
@@ -693,26 +666,11 @@ fn electro_stab_rack() -> RackPatch {
 fn acid_303_rack() -> RackPatch {
     // Authentic TB-303 Acid Lead: single raw Saw into 4-pole nonlinear AcidLowPass
     // with mono legato glide and native velocity > 0.85 accent squelch!
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Acid 303".into(),
-        low_midi: 0,
-        high_midi: 127,
-        root_midi: 60,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings {
-            voice_mode: VoiceMode::Mono,
-            legato: true,
-            glide_ms: 56.0,
-            pitch_tracking: PitchTracking::Chromatic,
-            phase_reset: true,
-        },
+        voice: VoiceSettings::new(VoiceMode::Mono, true, 56.0, PitchTracking::Chromatic, true)
+            .expect("valid acid 303 voice settings"),
         modules: vec![
             RackModule::new(
                 1,
@@ -770,7 +728,9 @@ fn acid_303_rack() -> RackPatch {
             PatchCable::new(4, 4, 3, InPort::Cv, 1.0),
             PatchCable::new(ACID_ENV_MOD_CABLE, 5, ACID_FILTER_MOD, InPort::Cv, 2.75),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid acid 303 zone");
     single_zone_rack(
         zone,
         vec![
@@ -789,26 +749,11 @@ fn acid_303_rack() -> RackPatch {
 
 fn fold_bass_rack() -> RackPatch {
     // Funky West-Coast Triangle+Sine electro bass designed to bloom through Drive(Fold).
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Fold Bass".into(),
-        low_midi: 0,
-        high_midi: 127,
-        root_midi: 60,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings {
-            voice_mode: VoiceMode::Mono,
-            legato: true,
-            glide_ms: 22.0,
-            pitch_tracking: PitchTracking::Chromatic,
-            phase_reset: true,
-        },
+        voice: VoiceSettings::new(VoiceMode::Mono, true, 22.0, PitchTracking::Chromatic, true)
+            .expect("valid fold bass voice settings"),
         modules: vec![
             RackModule::new(
                 1,
@@ -877,7 +822,9 @@ fn fold_bass_rack() -> RackPatch {
             PatchCable::new(5, 5, 4, InPort::Cv, 1.0),
             PatchCable::new(6, 6, FOLD_FILTER_MOD, InPort::Cv, 1.9),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid fold bass zone");
     single_zone_rack(
         zone,
         vec![
@@ -893,23 +840,11 @@ fn fold_bass_rack() -> RackPatch {
 
 fn gate_pad_rack() -> RackPatch {
     // Lush wide analog Detroit electro pad shaped rhythmically by the Filter(FilterEnv) insert.
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Gate Pad".into(),
-        low_midi: 0,
-        high_midi: 127,
-        root_midi: 60,
-        low_vel: 0.0,
-        high_vel: 1.0,
         gain_db: -11.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings {
-            phase_reset: false,
-            ..VoiceSettings::default()
-        },
+        voice: VoiceSettings::default().with_phase_reset(false),
         modules: vec![
             RackModule::new(
                 1,
@@ -993,7 +928,9 @@ fn gate_pad_rack() -> RackPatch {
             PatchCable::new(6, 6, 3, InPort::Cv, 0.12),
             PatchCable::new(7, 6, 2, InPort::PwCv, 0.18),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid gate pad zone");
     single_zone_rack(
         zone,
         vec![

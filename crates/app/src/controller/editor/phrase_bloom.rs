@@ -337,10 +337,10 @@ impl MaterialContext<'_> {
     /// Sorted list of MIDI zone keys when the active Voice Rack is a drum/pad kit.
     pub(crate) fn active_kit_zone_keys(&self) -> Option<Vec<u8>> {
         let voice = self.kit()?;
-        let mut keys: Vec<u8> = voice.zones.iter().map(|z| z.low_midi).collect();
+        let mut keys: Vec<u8> = voice.zones().iter().map(|z| z.low_midi()).collect();
         keys.sort_unstable();
         keys.dedup();
-        (!keys.is_empty()).then_some(keys)
+        Some(keys)
     }
 }
 

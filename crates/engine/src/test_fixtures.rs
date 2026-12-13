@@ -17,8 +17,8 @@ use cadence_core::params::{ParamRef, RackParam, ValueMode};
 use cadence_core::rack::{
     drum_midi, module_sample_key, EnvModule, FilterMode, FilterModule, InPort, LfoModule, LfoShape,
     ModuleKind, NoiseColor, NoiseModule, OutModule, PatchCable, PitchTracking, RackModule,
-    RackPatch, RackZone, ResonatorMode, ResonatorModule, SamplerModule, TriggerMode, VcaModule,
-    VcoModule, VoiceMode, VoiceSettings, Waveform,
+    RackPatch, RackZone, RackZoneSpec, ResonatorMode, ResonatorModule, SamplerModule, TriggerMode,
+    VcaModule, VcoModule, VoiceMode, VoiceSettings, Waveform,
 };
 use cadence_core::runtime::SampleBank;
 use cadence_core::sampler::{SampleData, SampleLoopMode, SampleMetadata};
@@ -72,20 +72,12 @@ fn hit(step: u32, degree: i16, velocity: f32, gate: f32) -> NoteEvent {
 }
 
 fn kit_rack() -> RackPatch {
-    let kick_zone = RackZone {
+    let kick_zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Kick".into(),
         low_midi: drum_midi::BD,
         high_midi: drum_midi::BD,
         root_midi: drum_midi::BD,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
                 1,
@@ -131,22 +123,19 @@ fn kit_rack() -> RackPatch {
             PatchCable::new(3, 4, 3, InPort::Cv, 1.0),
             PatchCable::new(4, 3, 5, InPort::In, 1.0),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .unwrap();
 
-    let open_hat_zone = RackZone {
+    let open_hat_zone = RackZone::from_spec(RackZoneSpec {
         id: 2,
         name: "OpenHat".into(),
         low_midi: drum_midi::OH,
         high_midi: drum_midi::OH,
         root_midi: drum_midi::OH,
-        low_vel: 0.0,
-        high_vel: 1.0,
         gain_db: -3.0,
         pan: 0.25,
         choke_group: Some(1),
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
                 1,
@@ -178,22 +167,19 @@ fn kit_rack() -> RackPatch {
             PatchCable::new(2, 3, 2, InPort::Cv, 1.0),
             PatchCable::new(3, 2, 4, InPort::In, 1.0),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .unwrap();
 
-    let closed_hat_zone = RackZone {
+    let closed_hat_zone = RackZone::from_spec(RackZoneSpec {
         id: 3,
         name: "ClosedHat".into(),
         low_midi: drum_midi::CH,
         high_midi: drum_midi::CH,
         root_midi: drum_midi::CH,
-        low_vel: 0.0,
-        high_vel: 1.0,
         gain_db: -4.0,
         pan: -0.2,
         choke_group: Some(1),
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
                 1,
@@ -225,186 +211,155 @@ fn kit_rack() -> RackPatch {
             PatchCable::new(2, 3, 2, InPort::Cv, 1.0),
             PatchCable::new(3, 2, 4, InPort::In, 1.0),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .unwrap();
 
-    RackPatch {
-        kit_name: "SyntheticKit".into(),
-        zones: vec![kick_zone, open_hat_zone, closed_hat_zone],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    }
+    RackPatch::from_zones(
+        "SyntheticKit",
+        vec![kick_zone, open_hat_zone, closed_hat_zone],
+    )
+    .unwrap()
 }
 
 fn mono_acid_bass_rack() -> RackPatch {
     let mut rack = RackPatch::acid_303();
-    rack.zones[0].voice.voice_mode = VoiceMode::Mono;
-    rack.zones[0].voice.glide_ms = 24.0;
-    rack.zones[0].voice.legato = true;
+    rack.edit_zone_at(0, |zone| {
+        zone.voice = zone
+            .voice
+            .with_voice_mode(VoiceMode::Mono)
+            .with_legato(true)
+            .with_glide_ms(24.0)
+            .unwrap();
+    })
+    .unwrap();
     rack
 }
 
 fn poly_air_rack() -> RackPatch {
-    RackPatch {
-        kit_name: String::new(),
-        zones: vec![RackZone {
-            id: 1,
-            name: "Air".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: -3.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings {
-                voice_mode: VoiceMode::Poly,
-                ..VoiceSettings::default()
-            },
-            modules: vec![
-                RackModule::new(
-                    1,
-                    "VCO",
-                    ModuleKind::Vco(VcoModule {
-                        waveform: Waveform::Saw,
-                        unison_voices: 3,
-                        unison_detune_cents: 12.0,
-                        unison_width: 0.75,
-                        level: 0.55,
-                        ..VcoModule::default()
-                    }),
-                ),
-                RackModule::new(
-                    2,
-                    "LFO",
-                    ModuleKind::Lfo(LfoModule {
-                        shape: LfoShape::Sine,
-                        rate_hz: 2.5,
-                        sync: false,
-                        retrigger: false,
-                        ..LfoModule::default()
-                    }),
-                ),
-                RackModule::new(
-                    3,
-                    "Filter",
-                    ModuleKind::Filter(FilterModule {
-                        mode: FilterMode::LowPass,
-                        cutoff_hz: 2_200.0,
-                        resonance: 0.35,
-                        ..FilterModule::default()
-                    }),
-                ),
-                RackModule::new(4, "VCA", ModuleKind::Vca(VcaModule::default())),
-                RackModule::new(
-                    5,
-                    "Env",
-                    ModuleKind::Env(EnvModule {
-                        attack_ms: 8.0,
-                        decay_ms: 120.0,
-                        sustain: 0.5,
-                        release_ms: 90.0,
-                        ..EnvModule::default()
-                    }),
-                ),
-                RackModule::new(6, "Out", ModuleKind::Out(OutModule::default())),
-            ],
-            cables: vec![
-                PatchCable::new(1, 1, 3, InPort::In, 1.0),
-                PatchCable::new(2, 2, 3, InPort::Cv, 0.4),
-                PatchCable::new(3, 3, 4, InPort::In, 1.0),
-                PatchCable::new(4, 5, 4, InPort::Cv, 1.0),
-                PatchCable::new(5, 4, 6, InPort::In, 1.0),
-            ],
-        }],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    }
+    let zone = RackZone::from_spec(RackZoneSpec {
+        id: 1,
+        name: "Air".into(),
+        gain_db: -3.0,
+        voice: VoiceSettings::default().with_voice_mode(VoiceMode::Poly),
+        modules: vec![
+            RackModule::new(
+                1,
+                "VCO",
+                ModuleKind::Vco(VcoModule {
+                    waveform: Waveform::Saw,
+                    unison_voices: 3,
+                    unison_detune_cents: 12.0,
+                    unison_width: 0.75,
+                    level: 0.55,
+                    ..VcoModule::default()
+                }),
+            ),
+            RackModule::new(
+                2,
+                "LFO",
+                ModuleKind::Lfo(LfoModule {
+                    shape: LfoShape::Sine,
+                    rate_hz: 2.5,
+                    sync: false,
+                    retrigger: false,
+                    ..LfoModule::default()
+                }),
+            ),
+            RackModule::new(
+                3,
+                "Filter",
+                ModuleKind::Filter(FilterModule {
+                    mode: FilterMode::LowPass,
+                    cutoff_hz: 2_200.0,
+                    resonance: 0.35,
+                    ..FilterModule::default()
+                }),
+            ),
+            RackModule::new(4, "VCA", ModuleKind::Vca(VcaModule::default())),
+            RackModule::new(
+                5,
+                "Env",
+                ModuleKind::Env(EnvModule {
+                    attack_ms: 8.0,
+                    decay_ms: 120.0,
+                    sustain: 0.5,
+                    release_ms: 90.0,
+                    ..EnvModule::default()
+                }),
+            ),
+            RackModule::new(6, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        cables: vec![
+            PatchCable::new(1, 1, 3, InPort::In, 1.0),
+            PatchCable::new(2, 2, 3, InPort::Cv, 0.4),
+            PatchCable::new(3, 3, 4, InPort::In, 1.0),
+            PatchCable::new(4, 5, 4, InPort::Cv, 1.0),
+            PatchCable::new(5, 4, 6, InPort::In, 1.0),
+        ],
+        ..RackZoneSpec::default()
+    })
+    .unwrap();
+    RackPatch::single_zone(zone).unwrap()
 }
 
 fn sampler_resonator_rack(sample_frames: usize) -> RackPatch {
-    RackPatch {
-        kit_name: String::new(),
-        zones: vec![RackZone {
-            id: 1,
-            name: "SamplerRes".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: -3.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
-            modules: vec![
-                RackModule::new(
-                    1,
-                    "Sampler",
-                    ModuleKind::Sampler(SamplerModule {
-                        path: Some("./synthetic_pad.wav".into()),
-                        root_midi: 60,
-                        sample_start: 0,
-                        sample_end: sample_frames,
-                        loop_mode: SampleLoopMode::PingPong,
-                        loop_start: 128,
-                        loop_end: sample_frames.saturating_sub(128).max(256),
-                        one_shot: false,
-                        ..SamplerModule::default()
-                    }),
-                ),
-                RackModule::new(2, "VCA", ModuleKind::Vca(VcaModule::default())),
-                RackModule::new(
-                    3,
-                    "Env",
-                    ModuleKind::Env(EnvModule {
-                        attack_ms: 4.0,
-                        decay_ms: 90.0,
-                        sustain: 0.35,
-                        release_ms: 60.0,
-                        ..EnvModule::default()
-                    }),
-                ),
-                RackModule::new(
-                    4,
-                    "Resonator",
-                    ModuleKind::Resonator(ResonatorModule {
-                        mode: ResonatorMode::String,
-                        decay_ms: 140.0,
-                        brightness: 0.6,
-                        structure: 0.45,
-                        mix: 0.5,
-                        ..ResonatorModule::default()
-                    }),
-                ),
-                RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
-            ],
-            cables: vec![
-                PatchCable::new(1, 1, 2, InPort::In, 1.0),
-                PatchCable::new(2, 3, 2, InPort::Cv, 1.0),
-                PatchCable::new(3, 2, 4, InPort::In, 1.0),
-                PatchCable::new(4, 4, 5, InPort::In, 1.0),
-            ],
-        }],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    }
+    let zone = RackZone::from_spec(RackZoneSpec {
+        id: 1,
+        name: "SamplerRes".into(),
+        gain_db: -3.0,
+        modules: vec![
+            RackModule::new(
+                1,
+                "Sampler",
+                ModuleKind::Sampler(SamplerModule {
+                    path: Some("./synthetic_pad.wav".into()),
+                    root_midi: 60,
+                    sample_start: 0,
+                    sample_end: sample_frames,
+                    loop_mode: SampleLoopMode::PingPong,
+                    loop_start: 128,
+                    loop_end: sample_frames.saturating_sub(128).max(256),
+                    one_shot: false,
+                    ..SamplerModule::default()
+                }),
+            ),
+            RackModule::new(2, "VCA", ModuleKind::Vca(VcaModule::default())),
+            RackModule::new(
+                3,
+                "Env",
+                ModuleKind::Env(EnvModule {
+                    attack_ms: 4.0,
+                    decay_ms: 90.0,
+                    sustain: 0.35,
+                    release_ms: 60.0,
+                    ..EnvModule::default()
+                }),
+            ),
+            RackModule::new(
+                4,
+                "Resonator",
+                ModuleKind::Resonator(ResonatorModule {
+                    mode: ResonatorMode::String,
+                    decay_ms: 140.0,
+                    brightness: 0.6,
+                    structure: 0.45,
+                    mix: 0.5,
+                    ..ResonatorModule::default()
+                }),
+            ),
+            RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        cables: vec![
+            PatchCable::new(1, 1, 2, InPort::In, 1.0),
+            PatchCable::new(2, 3, 2, InPort::Cv, 1.0),
+            PatchCable::new(3, 2, 4, InPort::In, 1.0),
+            PatchCable::new(4, 4, 5, InPort::In, 1.0),
+        ],
+        ..RackZoneSpec::default()
+    })
+    .unwrap();
+    RackPatch::single_zone(zone).unwrap()
 }
 
 /// Build a 4-bar (`64`-step) synthetic project exercising every studio effect kind,

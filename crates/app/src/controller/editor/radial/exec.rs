@@ -350,8 +350,8 @@ mod tests {
             .find(|r| r.is_voice())
             .unwrap();
         let rack_id = voice_rack.id;
-        let zone_id = voice_rack.voice_patch().unwrap().zones[0].id;
-        let mod_id = voice_rack.voice_patch().unwrap().zones[0].modules[0].id;
+        let zone_id = voice_rack.voice_patch().unwrap().first_zone().id();
+        let mod_id = voice_rack.voice_patch().unwrap().first_zone().modules()[0].id;
         let node_id = app.document().project().nodes[0].id;
         let rack = RackRef::Rack(app.document().project().racks[0].id);
         for target in [

@@ -448,8 +448,11 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
         .voice_racks()
         .find(|r| r.name == "LeadTake")
         .expect("LeadTake Sampler Voice Rack must be created");
-    let sampler_path = rack.voice_patch().expect("LeadTake voice patch").zones[0]
-        .modules
+    let sampler_path = rack
+        .voice_patch()
+        .expect("LeadTake voice patch")
+        .first_zone()
+        .modules()
         .iter()
         .find_map(|m| match &m.kind {
             ModuleKind::Sampler(smp) => smp.path.clone(),
@@ -633,8 +636,11 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
         .find(|r| r.name == "FreeClip")
         .expect("FreeClip Sampler Voice Rack must be created");
     let free_rack_id = free_rack.id;
-    let free_smp_frames = free_rack.voice_patch().expect("FreeClip voice patch").zones[0]
-        .modules
+    let free_smp_frames = free_rack
+        .voice_patch()
+        .expect("FreeClip voice patch")
+        .first_zone()
+        .modules()
         .iter()
         .find_map(|m| match &m.kind {
             ModuleKind::Sampler(smp) => Some(smp.sample_end),
@@ -703,8 +709,8 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
                         .project()
                         .voice_patch(free_rack_id)
                         .unwrap()
-                        .zones[0]
-                        .id,
+                        .first_zone()
+                        .id(),
                     zone_name: None,
                 }),
                 place_in_arrange: Some(false),

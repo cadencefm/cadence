@@ -543,29 +543,30 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
     };
 
     let build_synth_drum_zone = |id: u16, name: &str, midi: u8, choke: Option<u8>| -> RackZone {
-        let mut z = RackPatch::default_synth().zones.remove(0);
-        z.id = id;
-        z.name = name.into();
-        z.low_midi = midi;
-        z.high_midi = midi;
-        z.set_root_midi(midi);
-        z.choke_group = choke;
+        let mut z = RackPatch::default_synth()
+            .into_first_zone()
+            .with_id(id)
+            .unwrap();
+        z.set_name(name).unwrap();
+        z.set_midi_bounds(midi, midi, Some(midi));
+        z.set_choke_group(choke).unwrap();
         // Add a Noise source patched into the Filter so Snappy/Attack map cleanly to Noise.Level.
         let flt_id = z
-            .modules
+            .modules()
             .iter()
             .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
             .unwrap()
             .id;
         let noise_id = z.next_module_id();
-        z.modules.push(RackModule::new(
+        z.add_module(RackModule::new(
             noise_id,
             "Noise",
             ModuleKind::Noise(NoiseModule::default()),
-        ));
+        ))
+        .unwrap();
         let cid = z.next_cable_id();
-        z.cables
-            .push(PatchCable::new(cid, noise_id, flt_id, InPort::In, 1.0));
+        z.add_cable(PatchCable::new(cid, noise_id, flt_id, InPort::In, 1.0))
+            .unwrap();
         z
     };
 
@@ -593,16 +594,12 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
                 } else {
                     let mut z =
                         RackZone::sample_pad(zid, name, midi, format!("synthetic/{name}.wav"));
-                    z.choke_group = choke;
+                    z.set_choke_group(choke).unwrap();
                     z
                 }
             })
             .collect();
-        RackPatch {
-            kit_name: kit_name.into(),
-            zones,
-            ..RackPatch::default_kit()
-        }
+        RackPatch::from_zones(kit_name, zones).unwrap()
     };
 
     let build_catalog = |dir: &std::path::Path, use_synth: bool| -> PresetCatalog {
@@ -637,24 +634,15 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
             ("tr-808-ma", "MA"),
         ] {
             let alt_patch = if use_synth {
-                RackPatch {
-                    kit_name: String::new(),
-                    zones: vec![build_synth_drum_zone(1, label, 60, None)],
-                    panel_pins: Vec::new(),
-                    ..RackPatch::default_synth()
-                }
+                RackPatch::single_zone(build_synth_drum_zone(1, label, 60, None)).unwrap()
             } else {
-                RackPatch {
-                    kit_name: String::new(),
-                    zones: vec![RackZone::sample_pad(
-                        1,
-                        label,
-                        60,
-                        format!("synthetic/{label}.wav"),
-                    )],
-                    panel_pins: Vec::new(),
-                    ..RackPatch::default_sampler()
-                }
+                RackPatch::single_zone(RackZone::sample_pad(
+                    1,
+                    label,
+                    60,
+                    format!("synthetic/{label}.wav"),
+                ))
+                .unwrap()
             };
             crate::presets::save_preset(
                 &drums_dir.join(format!("{slug}.json")),
@@ -959,11 +947,11 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
         }
 
         let zone_id = |kit: &RackPatch, midi: u8| -> u16 {
-            kit.zones
+            kit.zones()
                 .iter()
-                .find(|z| z.low_midi <= midi && midi <= z.high_midi)
+                .find(|z| z.low_midi() <= midi && midi <= z.high_midi())
                 .unwrap()
-                .id
+                .id()
         };
         let find_zone_mod = |rack_id: u64, zone: u16, param: ZoneParam| {
             proj.modulations
@@ -1101,7 +1089,7 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
             // BD started at decay=127 (unspliced) and dipped below 0.72 -> OneShot Decay Env spliced!
             let bd_zone = kit808.zone(z808_bd).unwrap();
             let spliced_env = bd_zone
-                .modules
+                .modules()
                 .iter()
                 .find_map(|m| match &m.kind {
                     ModuleKind::Env(env) => Some(env),
@@ -1116,7 +1104,7 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
             let lt_smp = kit808
                 .zone(z808_lt)
                 .unwrap()
-                .modules
+                .modules()
                 .iter()
                 .find_map(|m| match &m.kind {
                     ModuleKind::Sampler(smp) => Some(smp),
@@ -1210,32 +1198,32 @@ fn rbs_comp_zero_makeup_and_sample_drum_calibration_avoids_double_envelope() {
         &RackPreset::new("Acid 303", Some("Bass".into()), RackPatch::acid_303()),
     )
     .unwrap();
-    let kit909 = RackPatch {
-        kit_name: "TR-909".into(),
-        zones: vec![RackZone::sample_pad(
+    let kit909 = RackPatch::from_zones(
+        "TR-909",
+        vec![RackZone::sample_pad(
             1,
             "BD",
             drum_midi::BD,
             "synthetic/909-bd.wav",
         )],
-        ..RackPatch::default_kit()
-    };
+    )
+    .unwrap();
     crate::presets::save_preset(
         &kits_dir.join("tr-909.json"),
         &RackPreset::new("TR-909", Some("Kit".into()), kit909),
     )
     .unwrap();
-    let kit808 = RackPatch {
-        kit_name: "TR-808".into(),
-        gain_db: -4.84,
-        zones: vec![RackZone::sample_pad(
+    let mut kit808 = RackPatch::from_zones(
+        "TR-808",
+        vec![RackZone::sample_pad(
             1,
             "BD",
             drum_midi::BD,
             "synthetic/808-bd.wav",
         )],
-        ..RackPatch::default_kit()
-    };
+    )
+    .unwrap();
+    kit808.set_gain_db(-4.84).unwrap();
     crate::presets::save_preset(
         &kits_dir.join("tr-808.json"),
         &RackPreset::new("TR-808", Some("Kit".into()), kit808),
@@ -1270,23 +1258,23 @@ fn rbs_comp_zero_makeup_and_sample_drum_calibration_avoids_double_envelope() {
     // 2. Imported TR-909 kit applies RBS_DRUM_MIX_TRIM_DB, scales spliced decay by 2.6x, and keeps BD tune <= +3.0 st.
     let rack303 = proj.racks.iter().find(|r| r.name == "TB-303 A").unwrap();
     assert_eq!(
-        rack303.voice_patch().unwrap().gain_db,
+        rack303.voice_patch().unwrap().gain_db(),
         calibration::RBS_303_RACK_GAIN_DB
     );
     let rack808 = proj.racks.iter().find(|r| r.name == "TR-808").unwrap();
     assert!(
-        (rack808.voice_patch().unwrap().gain_db - (-4.84 + calibration::RBS_DRUM_MIX_TRIM_DB))
+        (rack808.voice_patch().unwrap().gain_db() - (-4.84 + calibration::RBS_DRUM_MIX_TRIM_DB))
             .abs()
             < 1e-4,
         "TR-808 headroom trim must preserve preset base gain_db, got {}",
-        rack808.voice_patch().unwrap().gain_db
+        rack808.voice_patch().unwrap().gain_db()
     );
     let rack909 = proj.racks.iter().find(|r| r.name == "TR-909").unwrap();
     let k909 = rack909.voice_patch().unwrap();
-    assert_eq!(k909.gain_db, calibration::RBS_DRUM_MIX_TRIM_DB);
-    let bd = &k909.zones[0];
+    assert_eq!(k909.gain_db(), calibration::RBS_DRUM_MIX_TRIM_DB);
+    let bd = k909.first_zone();
     let smp = bd
-        .modules
+        .modules()
         .iter()
         .find_map(|m| match &m.kind {
             ModuleKind::Sampler(s) => Some(s),
@@ -1294,7 +1282,7 @@ fn rbs_comp_zero_makeup_and_sample_drum_calibration_avoids_double_envelope() {
         })
         .expect("expected Sampler module on 909 BD");
     let decay_env = bd
-        .modules
+        .modules()
         .iter()
         .find_map(|m| match &m.kind {
             ModuleKind::Env(e) => Some(e),
@@ -2422,71 +2410,66 @@ fn multi_vco_synth_drum_tune_automation_preserves_intervals_and_base_pitch() {
     use cadence_core::presets::RackPreset;
     use cadence_core::rack::{
         EnvMode, EnvModule, InPort, ModuleKind, ModuleParam, OutModule, PatchCable, PitchTracking,
-        RackModule, RackPatch, RackZone, TriggerMode, VcaModule, VcoModule, VoiceSettings,
-        Waveform,
+        RackModule, RackPatch, RackZone, RackZoneSpec, TriggerMode, VcaModule, VcoModule, Waveform,
     };
 
     // Build a custom multi-VCO TR-808 synth kit whose LT zone has TWO VCOs tuned a fifth apart
     // (base -3.0 st and +4.0 st, exact 7.0 st interval) so any absolute overwrite or single-VCO
     // automation immediately fails!
-    let make_zone = |id: u16, name: &str, midi: u8, vcos: &[(u16, &str, f32)]| RackZone {
-        id,
-        name: name.into(),
-        low_midi: midi,
-        high_midi: midi,
-        root_midi: midi,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
-        modules: vcos
-            .iter()
-            .map(|&(mid, mname, tune)| {
-                RackModule::new(
-                    mid,
-                    mname,
-                    ModuleKind::Vco(VcoModule {
-                        waveform: Waveform::Sine,
-                        tune_semitones: tune,
-                        pitch_tracking: PitchTracking::Fixed,
-                        fixed_hz: 110.0,
-                        ..VcoModule::default()
-                    }),
-                )
-            })
-            .chain([
-                RackModule::new(
-                    10,
-                    "Env",
-                    ModuleKind::Env(EnvModule {
-                        mode: EnvMode::HoldDecay,
-                        decay_ms: 120.0,
-                        trigger_mode: TriggerMode::OneShot,
-                        ..EnvModule::default()
-                    }),
-                ),
-                RackModule::new(11, "VCA", ModuleKind::Vca(VcaModule::default())),
-                RackModule::new(12, "Out", ModuleKind::Out(OutModule::default())),
-            ])
-            .collect(),
-        cables: vcos
-            .iter()
-            .enumerate()
-            .map(|(i, &(mid, _, _))| PatchCable::new((i + 1) as u16, mid, 11, InPort::In, 0.5))
-            .chain([
-                PatchCable::new(20, 10, 11, InPort::Cv, 1.0),
-                PatchCable::new(21, 11, 12, InPort::In, 1.0),
-            ])
-            .collect(),
+    let make_zone = |id: u16, name: &str, midi: u8, vcos: &[(u16, &str, f32)]| {
+        RackZone::from_spec(RackZoneSpec {
+            id,
+            name: name.into(),
+            low_midi: midi,
+            high_midi: midi,
+            root_midi: midi,
+            modules: vcos
+                .iter()
+                .map(|&(mid, mname, tune)| {
+                    RackModule::new(
+                        mid,
+                        mname,
+                        ModuleKind::Vco(VcoModule {
+                            waveform: Waveform::Sine,
+                            tune_semitones: tune,
+                            pitch_tracking: PitchTracking::Fixed,
+                            fixed_hz: 110.0,
+                            ..VcoModule::default()
+                        }),
+                    )
+                })
+                .chain([
+                    RackModule::new(
+                        10,
+                        "Env",
+                        ModuleKind::Env(EnvModule {
+                            mode: EnvMode::HoldDecay,
+                            decay_ms: 120.0,
+                            trigger_mode: TriggerMode::OneShot,
+                            ..EnvModule::default()
+                        }),
+                    ),
+                    RackModule::new(11, "VCA", ModuleKind::Vca(VcaModule::default())),
+                    RackModule::new(12, "Out", ModuleKind::Out(OutModule::default())),
+                ])
+                .collect(),
+            cables: vcos
+                .iter()
+                .enumerate()
+                .map(|(i, &(mid, _, _))| PatchCable::new((i + 1) as u16, mid, 11, InPort::In, 0.5))
+                .chain([
+                    PatchCable::new(20, 10, 11, InPort::Cv, 1.0),
+                    PatchCable::new(21, 11, 12, InPort::In, 1.0),
+                ])
+                .collect(),
+            ..RackZoneSpec::default()
+        })
+        .unwrap()
     };
 
-    let custom_kit = RackPatch {
-        kit_name: "TR-808 Synth".into(),
-        zones: vec![
+    let custom_kit = RackPatch::from_zones(
+        "TR-808 Synth",
+        vec![
             make_zone(
                 1,
                 "BD",
@@ -2500,8 +2483,8 @@ fn multi_vco_synth_drum_tune_automation_preserves_intervals_and_base_pitch() {
                 &[(1, "Body", -3.0), (2, "Knock", 4.0)],
             ),
         ],
-        ..RackPatch::default_kit()
-    };
+    )
+    .unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let kits_dir = tmp.path().join("kits");
     std::fs::create_dir_all(&kits_dir).unwrap();
@@ -2558,16 +2541,16 @@ fn multi_vco_synth_drum_tune_automation_preserves_intervals_and_base_pitch() {
     let lt_zone = rack
         .voice_patch()
         .unwrap()
-        .zones
+        .zones()
         .iter()
-        .find(|z| z.low_midi == cadence_core::rack::drum_midi::LT)
+        .find(|z| z.low_midi() == cadence_core::rack::drum_midi::LT)
         .expect("LT zone");
 
     let mut vco_mods = Vec::new();
     for vco_id in [1u16, 2u16] {
         let target = cadence_core::params::ParamRef::Module {
             rack: rack.id,
-            zone: lt_zone.id,
+            zone: lt_zone.id(),
             module: vco_id,
             param: ModuleParam::Tune,
         };

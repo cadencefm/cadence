@@ -230,7 +230,11 @@ mod tests {
         let mut project = Project::demo();
         let lane = project.lanes[0].id;
         let rack = project.racks[0].id;
-        project.racks[0].voice_patch_mut().unwrap().zones[0].name = "Written lead".into();
+        project.racks[0]
+            .voice_patch_mut()
+            .unwrap()
+            .try_edit_zone_at(0, |z| z.set_name("Written lead"))
+            .unwrap();
         let mut app = test_app(project);
         app.studio(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack)))
             .unwrap();
@@ -465,7 +469,14 @@ mod tests {
         let rack_id = project.voice_racks().next().unwrap().id;
         let mut app = test_app(project);
         let mut missing_patch = RackPatch::default_kit();
-        missing_patch.zones = vec![RackZone::sample_pad(1, "Missing", 36, "./missing.wav")];
+        missing_patch
+            .replace_zones(vec![RackZone::sample_pad(
+                1,
+                "Missing",
+                36,
+                "./missing.wav",
+            )])
+            .unwrap();
         let catalog = PresetCatalog::from_entries(
             vec![PathBuf::from("/virtual/presets")],
             vec![PresetEntry {

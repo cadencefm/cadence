@@ -716,8 +716,9 @@ impl super::FrameProjection<'_> {
                         let gain_str = cadence_core::dsp::format_gain_db(eff_gain);
                         let detail = match rack.and_then(|r| r.voice_patch()) {
                             Some(patch) => {
-                                let zones = patch.zones.len();
-                                let mods: usize = patch.zones.iter().map(|z| z.modules.len()).sum();
+                                let zones = patch.zones().len();
+                                let mods: usize =
+                                    patch.zones().iter().map(|z| z.modules().len()).sum();
                                 if send_cnt > 0 {
                                     format!("{gain_str} · {zones}z/{mods}m · {send_cnt}s")
                                 } else {
@@ -1119,8 +1120,8 @@ mod tests {
         proj.racks[r0_idx].out.gain = 0.0;
         proj.master.out.gain = 2.0; // +6.0 dB
         let r0_patch = proj.racks[r0_idx].voice_patch().unwrap();
-        let r0_zones = r0_patch.zones.len();
-        let r0_mods: usize = r0_patch.zones.iter().map(|z| z.modules.len()).sum();
+        let r0_zones = r0_patch.zones().len();
+        let r0_mods: usize = r0_patch.zones().iter().map(|z| z.modules().len()).sum();
         let duck_info = proj
             .ducks
             .first()

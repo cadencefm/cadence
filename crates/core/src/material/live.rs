@@ -735,19 +735,19 @@ impl Project {
         {
             (None, None) => true,
             (Some(a), Some(b)) => {
-                a.panel_pins == b.panel_pins
-                    && a.zones.len() == b.zones.len()
-                    && a.zones.iter().zip(&b.zones).all(|(za, zb)| {
-                        za.id == zb.id
-                            && za.name == zb.name
-                            && za.modules.len() == zb.modules.len()
-                            && za.modules.iter().zip(&zb.modules).all(|(ma, mb)| {
+                a.panel_pins() == b.panel_pins()
+                    && a.zones().len() == b.zones().len()
+                    && a.zones().iter().zip(b.zones()).all(|(za, zb)| {
+                        za.id() == zb.id()
+                            && za.name() == zb.name()
+                            && za.modules().len() == zb.modules().len()
+                            && za.modules().iter().zip(zb.modules()).all(|(ma, mb)| {
                                 ma.id == mb.id
                                     && ma.name == mb.name
                                     && ma.kind.tag() == mb.kind.tag()
                             })
-                            && za.cables.len() == zb.cables.len()
-                            && za.cables.iter().zip(&zb.cables).all(|(ca, cb)| {
+                            && za.cables().len() == zb.cables().len()
+                            && za.cables().iter().zip(zb.cables()).all(|(ca, cb)| {
                                 ca.id == cb.id
                                     && ca.from_module == cb.from_module
                                     && ca.from_port == cb.from_port
@@ -828,7 +828,11 @@ mod tests {
         // 2. Rack/chain/uniform-BPM edits: immediate (not timeline-compatible),
         //    AND fast-path sound-patch-compatible!
         let mut rack_edit = base.clone();
-        rack_edit.racks[0].voice_patch_mut().unwrap().gain_db = -3.0;
+        rack_edit.racks[0]
+            .voice_patch_mut()
+            .unwrap()
+            .set_gain_db(-3.0)
+            .unwrap();
         assert!(!base.timeline_compatible(&rack_edit));
         assert!(base.sound_patch_compatible(&rack_edit));
 

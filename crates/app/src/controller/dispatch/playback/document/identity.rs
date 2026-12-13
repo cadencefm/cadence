@@ -34,9 +34,9 @@ impl Retirement {
                 Edit::RemoveRackZone { rack, zone } => retired.push(Self::Zone(rack, zone)),
                 Edit::UpdateRackVoice { id, ref voice } if edits.len() > 1 => {
                     if let Some(previous) = project.voice_patch(id) {
-                        for zone in &previous.zones {
-                            if voice.zone(zone.id).is_none() {
-                                retired.push(Self::Zone(id, zone.id));
+                        for zone in previous.zones() {
+                            if voice.zone(zone.id()).is_none() {
+                                retired.push(Self::Zone(id, zone.id()));
                             }
                         }
                     }
@@ -95,8 +95,8 @@ impl Identities {
             };
             let live = self.racks.entry(rack.id).or_default();
             live.zones.retain(|&id, _| patch.zone(id).is_some());
-            for zone in &patch.zones {
-                live.zones.entry(zone.id).or_default();
+            for zone in patch.zones() {
+                live.zones.entry(zone.id()).or_default();
             }
 
             let mut cursor = self.history.0.get(&rack.id).copied().unwrap_or_default();

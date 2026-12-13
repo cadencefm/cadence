@@ -8,7 +8,9 @@ use cadence_core::dsp::extract_trimmed_voice_buffers;
 use cadence_core::mixer::{LiveFlags, Rack, RackRef, RackRole};
 use cadence_core::params::InstrumentParam;
 use cadence_core::presets::{RackPreset, RACK_PRESET_VERSION};
-use cadence_core::rack::{drum_midi, PanelPin, RackParam, RackPatch, RackZone, MAX_PANEL_PINS};
+use cadence_core::rack::{
+    drum_midi, PanelPin, RackParam, RackPatch, RackPatchSpec, RackZone, MAX_PANEL_PINS,
+};
 use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
 use cadence_engine::audio;
 use std::collections::HashSet;
@@ -172,10 +174,10 @@ fn resolve_rack_voice(rack: &Rack) -> Result<&RackPatch> {
         )
     })?;
     ensure!(
-        patch.zones.len() == 1,
+        patch.zones().len() == 1,
         "Voice Rack '{}' has {} zones; synth kit export requires a 1-zone Voice Rack per drum voice",
         rack.name,
-        patch.zones.len()
+        patch.zones().len()
     );
     Ok(patch)
 }
@@ -468,7 +470,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
 
             let mut zone =
                 RackZone::sample_pad((idx + 1) as u16, ch.name.clone(), midi, locator.clone());
-            zone.choke_group = choke_group;
+            zone.set_choke_group(choke_group)?;
             zones.push(zone);
             voices.push(RenderedVoiceSummary {
                 index: idx + 1,
@@ -485,17 +487,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             });
         }
 
-        let patch = RackPatch {
-            kit_name: kit_name.clone(),
-            zones,
-            gain_db: 0.0,
-            pan: 0.0,
-            tune_semitones: 0.0,
-            cutoff_hz: 20_000.0,
-            resonance: 0.0,
-            panel_pins: Vec::new(),
-        };
-        patch.validate()?;
+        let patch = RackPatch::from_zones(kit_name.clone(), zones)?;
         let preset = RackPreset {
             version: RACK_PRESET_VERSION,
             name: kit_name.clone(),
@@ -533,13 +525,12 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
 
             for (idx, (rack, patch, midi, choke_group)) in resolved_voices.iter().enumerate() {
                 let zone_id = (idx + 1) as u16;
-                let mut zone = patch.zones[0].clone();
-                zone.id = zone_id;
-                zone.name = rack.name.clone();
-                zone.low_midi = *midi;
-                zone.high_midi = *midi;
-                zone.set_root_midi(*midi);
-                zone.choke_group = zone.choke_group.or(*choke_group);
+                let mut zone = patch.first_zone().clone().with_id(zone_id)?;
+                zone.set_name(rack.name.clone())?;
+                zone.try_set_midi_bounds(*midi, *midi, Some(*midi))?;
+                if zone.choke_group().is_none() {
+                    zone.set_choke_group(*choke_group)?;
+                }
                 let ref_vel = voice_reference_velocity(&reference_score, rack.id);
                 let post_db = zone.fold_channel_mix(
                     patch,
@@ -550,7 +541,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 );
                 synth_zones.push(zone);
                 post_dbs.push(post_db);
-                per_voice_pins.push((zone_id, rack.name.as_str(), &patch.panel_pins));
+                per_voice_pins.push((zone_id, rack.name.as_str(), patch.panel_pins()));
             }
 
             let (rack_lo, rack_hi) = RackParam::Gain.range();
@@ -567,11 +558,12 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             };
             for (zone, post_db) in synth_zones.iter_mut().zip(post_dbs) {
                 let rem = post_db - kit_gain_db;
-                zone.gain_db = if rem.abs() < 1e-4 {
+                let zone_gain_db = if rem.abs() < 1e-4 {
                     0.0
                 } else {
                     rem.clamp(RackZone::MIN_GAIN_DB, RackZone::MAX_GAIN_DB)
                 };
+                zone.set_gain_db(zone_gain_db)?;
             }
 
             // Round-robin pick up to MAX_PANEL_PINS curated pins across all voices.
@@ -597,20 +589,17 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 }
             }
 
-            let mut patch = RackPatch {
+            let mut patch = RackPatch::from_spec(RackPatchSpec {
                 kit_name: synth_kit_name.clone(),
                 zones: synth_zones,
                 gain_db: kit_gain_db,
-                pan: 0.0,
-                tune_semitones: 0.0,
-                cutoff_hz: 20_000.0,
-                resonance: 0.0,
-                panel_pins,
-            };
-            patch.prune_invalid_pins();
-            patch.validate()?;
-            synth_zone_count = patch.zones.len();
-            synth_pin_count = patch.panel_pins.len();
+                ..RackPatchSpec::default()
+            })?;
+            for pin in panel_pins {
+                let _ = patch.pin_control(pin, None);
+            }
+            synth_zone_count = patch.zones().len();
+            synth_pin_count = patch.panel_pins().len();
 
             let preset = RackPreset {
                 version: RACK_PRESET_VERSION,
@@ -635,20 +624,24 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
 
             for (idx, (rack, patch, midi, _choke_group)) in resolved_voices.iter().enumerate() {
                 let mut voice_rack = (*patch).clone();
-                let zone = &mut voice_rack.zones[0];
-                zone.id = 1;
-                zone.low_midi = 0;
-                zone.high_midi = 127;
-                zone.set_root_midi(*midi);
-                zone.choke_group = None;
+                let first_id = voice_rack.first_zone().id();
+                if first_id != 1 {
+                    voice_rack.reid_zone(first_id, 1)?;
+                }
                 let ref_vel = voice_reference_velocity(&reference_score, rack.id);
-                let post_db = zone.fold_channel_mix(
-                    patch,
-                    rack.out.gain,
-                    rack.out.pan,
-                    project.master.out.gain,
-                    ref_vel,
-                );
+                let mut post_db = 0.0;
+                voice_rack.try_edit_zone_at(0, |zone| {
+                    zone.try_set_midi_bounds(0, 127, Some(*midi))?;
+                    zone.set_choke_group(None)?;
+                    post_db = zone.fold_channel_mix(
+                        patch,
+                        rack.out.gain,
+                        rack.out.pan,
+                        project.master.out.gain,
+                        ref_vel,
+                    );
+                    Ok(())
+                })?;
                 let (rack_lo, rack_hi) = RackParam::Gain.range();
                 let raw_rack_gain = post_db.clamp(rack_lo, rack_hi);
                 let rack_gain_db = if raw_rack_gain.abs() < 1e-4 {
@@ -657,16 +650,15 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                     raw_rack_gain
                 };
                 let rem = post_db - rack_gain_db;
-                zone.gain_db = if rem.abs() < 1e-4 {
+                let zone_gain_db = if rem.abs() < 1e-4 {
                     0.0
                 } else {
                     rem.clamp(RackZone::MIN_GAIN_DB, RackZone::MAX_GAIN_DB)
                 };
-                voice_rack.kit_name.clear();
-                voice_rack.gain_db = rack_gain_db;
-                voice_rack.pan = 0.0;
-                voice_rack.prune_invalid_pins();
-                voice_rack.validate()?;
+                voice_rack.try_edit_zone_at(0, |zone| zone.set_gain_db(zone_gain_db))?;
+                voice_rack.set_kit_name(String::new())?;
+                voice_rack.set_gain_db(rack_gain_db)?;
+                voice_rack.set_pan(0.0)?;
 
                 let preset_name = format!("{kit_name} {}", rack.name);
                 let base_slug = slugify_voice(&rack.name);
@@ -678,9 +670,9 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 }
                 let filename = format!("{kit_slug}-{voice_slug}.json");
                 let voice_path = out_voices_dir.join(filename);
-                let modules = voice_rack.zones[0].modules.len();
-                let cables = voice_rack.zones[0].cables.len();
-                let pins = voice_rack.panel_pins.len();
+                let modules = voice_rack.first_zone().modules().len();
+                let cables = voice_rack.first_zone().cables().len();
+                let pins = voice_rack.panel_pins().len();
 
                 let preset = RackPreset {
                     version: RACK_PRESET_VERSION,

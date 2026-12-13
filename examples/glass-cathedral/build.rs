@@ -28,8 +28,8 @@ use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::rack::{
     EnvMode, EnvModule, FilterMode, FilterModule, InPort, LfoModule, LfoShape, ModuleKind,
     ModuleParam, NoiseColor, NoiseModule, OutModule, PanelPin, PatchCable, PitchTracking,
-    RackModule, RackPatch, RackZone, TriggerMode, VcaModule, VcoModule, VoiceMode, VoiceSettings,
-    Waveform, ZoneParam,
+    RackModule, RackPatch, RackPatchSpec, RackZone, RackZoneSpec, TriggerMode, VcaModule,
+    VcoModule, VoiceMode, VoiceSettings, Waveform, ZoneParam,
 };
 
 // Stable module IDs referenced by Project Macros.
@@ -80,36 +80,20 @@ fn chord_ev(step: u32, degrees: &[i16], velocity: f32, gate: f32) -> NoteEvent {
 }
 
 fn single_zone_rack(zone: RackZone, panel_pins: Vec<PanelPin>) -> RackPatch {
-    RackPatch {
-        kit_name: String::new(),
+    RackPatch::from_spec(RackPatchSpec {
         zones: vec![zone],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
         panel_pins,
-    }
+        ..RackPatchSpec::default()
+    })
+    .expect("valid single-zone rack")
 }
 
 fn cathedral_pad_rack() -> RackPatch {
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Cathedral Pad".into(),
-        low_midi: 0,
-        high_midi: 127,
-        root_midi: 60,
-        low_vel: 0.0,
-        high_vel: 1.0,
         gain_db: -4.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings {
-            phase_reset: false,
-            ..VoiceSettings::default()
-        },
+        voice: VoiceSettings::default().with_phase_reset(false),
         modules: vec![
             RackModule::new(
                 1,
@@ -209,7 +193,9 @@ fn cathedral_pad_rack() -> RackPatch {
             PatchCable::new(7, 7, PAD_FILTER_MOD, InPort::Cv, 1.0),
             PatchCable::new(8, 8, PAD_FILTER_MOD, InPort::Cv, 0.28),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid cathedral pad zone");
     single_zone_rack(
         zone,
         vec![
@@ -228,20 +214,9 @@ fn cathedral_pad_rack() -> RackPatch {
 fn glass_marimba_rack() -> RackPatch {
     let cutoff_hz = 2300.0;
     let sweep_octaves = 1.60;
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Glass Marimba".into(),
-        low_midi: 0,
-        high_midi: 127,
-        root_midi: 60,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
                 1,
@@ -344,7 +319,9 @@ fn glass_marimba_rack() -> RackPatch {
             PatchCable::new(8, 9, 8, InPort::Cv, 1.0),
             PatchCable::new(9, 8, 10, InPort::In, 1.0),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid glass marimba zone");
     single_zone_rack(
         zone,
         vec![
@@ -362,20 +339,9 @@ fn glass_marimba_rack() -> RackPatch {
 fn crystal_chime_rack() -> RackPatch {
     let cutoff_hz = 2100.0;
     let sweep_octaves = 1.40;
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Crystal Chime".into(),
-        low_midi: 0,
-        high_midi: 127,
-        root_midi: 60,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
                 1,
@@ -478,7 +444,9 @@ fn crystal_chime_rack() -> RackPatch {
             PatchCable::new(8, 9, 8, InPort::Cv, 1.0),
             PatchCable::new(9, 8, 10, InPort::In, 1.0),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid crystal chime zone");
     single_zone_rack(
         zone,
         vec![
@@ -493,26 +461,11 @@ fn crystal_chime_rack() -> RackPatch {
 }
 
 fn cello_bass_rack() -> RackPatch {
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Warm Cello".into(),
-        low_midi: 0,
-        high_midi: 127,
-        root_midi: 60,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings {
-            voice_mode: VoiceMode::Mono,
-            legato: true,
-            glide_ms: 75.0,
-            pitch_tracking: PitchTracking::Chromatic,
-            phase_reset: true,
-        },
+        voice: VoiceSettings::new(VoiceMode::Mono, true, 75.0, PitchTracking::Chromatic, true)
+            .expect("valid cello voice settings"),
         modules: vec![
             RackModule::new(
                 1,
@@ -589,7 +542,9 @@ fn cello_bass_rack() -> RackPatch {
             PatchCable::new(6, 6, 5, InPort::Cv, 1.0),
             PatchCable::new(7, 7, CELLO_FILTER_MOD, InPort::Cv, 0.95),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid cello bass zone");
     single_zone_rack(
         zone,
         vec![
@@ -605,23 +560,11 @@ fn cello_bass_rack() -> RackPatch {
 }
 
 fn soft_pulse_rack() -> RackPatch {
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Soft Pulse".into(),
-        low_midi: 0,
-        high_midi: 127,
         root_midi: 38, // D2 soft warm thump
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings {
-            pitch_tracking: PitchTracking::Fixed,
-            ..VoiceSettings::default()
-        },
+        voice: VoiceSettings::default().with_pitch_tracking(PitchTracking::Fixed),
         modules: vec![
             RackModule::new(
                 1,
@@ -706,7 +649,9 @@ fn soft_pulse_rack() -> RackPatch {
             PatchCable::new(7, 8, 7, InPort::Cv, 1.0),
             PatchCable::new(8, 7, 9, InPort::In, 1.0),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid soft pulse zone");
     single_zone_rack(
         zone,
         vec![
@@ -720,23 +665,11 @@ fn soft_pulse_rack() -> RackPatch {
 }
 
 fn micro_click_rack() -> RackPatch {
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Micro Click".into(),
-        low_midi: 0,
-        high_midi: 127,
         root_midi: 90,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings {
-            pitch_tracking: PitchTracking::Fixed,
-            ..VoiceSettings::default()
-        },
+        voice: VoiceSettings::default().with_pitch_tracking(PitchTracking::Fixed),
         modules: vec![
             RackModule::new(
                 1,
@@ -789,7 +722,9 @@ fn micro_click_rack() -> RackPatch {
             PatchCable::new(3, 3, 5, InPort::In, 1.0),
             PatchCable::new(4, 4, 3, InPort::Cv, 1.0),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .expect("valid micro click zone");
     single_zone_rack(
         zone,
         vec![

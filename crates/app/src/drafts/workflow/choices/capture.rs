@@ -234,7 +234,7 @@ impl WorkflowDraft {
 
     pub(super) fn zone_racks(&self, project: &Project, out: &mut Rows<'_, Id>) {
         for r in project.voice_racks() {
-            let zones = r.voice_patch().map_or(0, |p| p.zones.len());
+            let zones = r.voice_patch().map_or(0, |p| p.zones().len());
             out.item(
                 Some(r.id),
                 r.name.clone(),
@@ -251,17 +251,17 @@ impl WorkflowDraft {
             .and_then(|id| project.voice_rack(id))
             .and_then(|r| r.voice_patch())
         {
-            for z in &patch.zones {
+            for z in patch.zones() {
                 out.item(
                     None,
-                    format!("z{} · {}", z.id, z.name),
+                    format!("z{} · {}", z.id(), z.name()),
                     format!(
                         "{}..{} (root {})",
-                        note_name(z.low_midi),
-                        note_name(z.high_midi),
-                        note_name(z.root_midi)
+                        note_name(z.low_midi()),
+                        note_name(z.high_midi()),
+                        note_name(z.root_midi())
                     ),
-                    z.id,
+                    z.id(),
                 );
             }
         }

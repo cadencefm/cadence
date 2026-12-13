@@ -16,8 +16,8 @@ use cadence_core::music::NoteEvent;
 use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
 use cadence_core::rack::{
     module_sample_key, EnvModule, FilterMode, FilterModule, InPort, ModuleKind, ModuleParam,
-    OutModule, PatchCable, RackModule, RackPatch, RackZone, SamplerModule, TriggerMode, VcaModule,
-    VcoModule, VoiceSettings, Waveform, ZoneParam,
+    OutModule, PatchCable, RackModule, RackPatch, RackZone, RackZoneSpec, SamplerModule,
+    TriggerMode, VcaModule, VcoModule, Waveform, ZoneParam,
 };
 use cadence_core::runtime::{AudioSnapshot, MidiMessage};
 use cadence_core::sampler::{SampleData, SampleMetadata};
@@ -91,20 +91,12 @@ fn build_hybrid_kit_project(sample_rel: &str) -> Project {
     p.bars = cadence_core::domain::BarCount::new(2).unwrap();
     p.master.out.gain = 1.0;
 
-    let bd_zone = RackZone {
+    let bd_zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "BD".into(),
         low_midi: 36,
         high_midi: 36,
         root_midi: 36,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
                 1,
@@ -153,22 +145,16 @@ fn build_hybrid_kit_project(sample_rel: &str) -> Project {
             PatchCable::new(3, 3, 5, InPort::In, 1.0),
             PatchCable::new(4, 4, 3, InPort::Cv, 1.0),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .unwrap();
 
-    let smp_zone = RackZone {
+    let smp_zone = RackZone::from_spec(RackZoneSpec {
         id: 2,
         name: "SMP".into(),
         low_midi: 48,
         high_midi: 48,
         root_midi: 48,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
                 1,
@@ -218,18 +204,11 @@ fn build_hybrid_kit_project(sample_rel: &str) -> Project {
             PatchCable::new(3, 3, 5, InPort::In, 1.0),
             PatchCable::new(4, 4, 3, InPort::Cv, 1.0),
         ],
-    };
+        ..RackZoneSpec::default()
+    })
+    .unwrap();
 
-    let kit = RackPatch {
-        kit_name: "HybridKit".into(),
-        zones: vec![bd_zone, smp_zone],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
+    let kit = RackPatch::from_zones("HybridKit", vec![bd_zone, smp_zone]).unwrap();
     let mut kit_rack = Rack::voice(10, "KIT", kit);
     kit_rack.out.gain = 1.0;
     p.racks = vec![kit_rack];
@@ -367,7 +346,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     .unwrap();
     {
         let kit = app.document().project().voice_patch(10).unwrap();
-        assert!((kit.zones[0].gain_db - 6.0).abs() < 1e-4);
+        assert!((kit.zones()[0].gain_db() - 6.0).abs() < 1e-4);
         let bd_cutoff = kit
             .read_param_native(InstrumentParam::Module {
                 zone: 1,
@@ -376,7 +355,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
             })
             .unwrap();
         assert!((bd_cutoff - 1200.0).abs() < 1.0);
-        assert!((kit.zones[1].pan - 1.0).abs() < 1e-4);
+        assert!((kit.zones()[1].pan() - 1.0).abs() < 1e-4);
     }
 
     // 2. Render audio diff: Zone Gain +6 dB, Zone Pan R100, Synth Zone Cutoff, and frame-based static Macro.

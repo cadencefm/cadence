@@ -109,7 +109,7 @@ impl Document {
                 )
             }
         };
-        let label = format!("{verb} zone {}", target.name);
+        let label = format!("{verb} zone {}", target.name());
         Ok(SongEdit::new(vec![edit], label))
     }
 

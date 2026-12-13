@@ -178,7 +178,7 @@ impl Draft {
         let rack_obj = self.wrap_rack(project)?;
         let patch = rack_obj.voice_patch()?;
         let mut names: Vec<String> = patch
-            .panel_pins
+            .panel_pins()
             .iter()
             .filter(|pin| patch.supports_automatable_param(pin.target))
             .map(|pin| pin.display_label().to_string())

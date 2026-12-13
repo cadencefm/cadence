@@ -9,29 +9,29 @@ use cadence_core::rack::{
     ModuleKind, PitchTracking, RackPatch, RackTemplate, RackZone, TriggerMode, MAX_ZONES,
 };
 
-fn is_full_keyboard_zone(z: &RackZone) -> bool {
-    z.low_midi == 0 && z.high_midi == 127
-}
-
 const FIRST_PAD: u8 = 36;
 
 pub(crate) fn next_free_midi(rack: &RackPatch) -> u8 {
-    let pads = || rack.zones.iter().filter(|z| !is_full_keyboard_zone(z));
+    let pads = || rack.zones().iter().filter(|z| !z.is_full_range());
     (FIRST_PAD..=127)
-        .find(|note| !pads().any(|zone| (zone.low_midi..=zone.high_midi).contains(note)))
+        .find(|note| !pads().any(|zone| (zone.low_midi()..=zone.high_midi()).contains(note)))
         .unwrap_or_else(|| {
-            pads()
-                .next_back()
-                .map_or(FIRST_PAD, |zone| zone.high_midi.saturating_add(1).min(127))
+            pads().next_back().map_or(FIRST_PAD, |zone| {
+                zone.high_midi().saturating_add(1).min(127)
+            })
         })
 }
 
 fn map_pad(zone: &mut RackZone, note: u8) {
-    zone.set_midi_bounds(note, note, Some(note));
-    for module in &mut zone.modules {
-        if let ModuleKind::Sampler(smp) = &mut module.kind {
-            smp.root_midi = note;
-        }
+    let clamped = note.min(127);
+    zone.set_midi_bounds(clamped, clamped, Some(clamped));
+    let sampler_ids: Vec<u16> = zone
+        .modules()
+        .iter()
+        .filter_map(|m| matches!(m.kind, ModuleKind::Sampler(_)).then_some(m.id))
+        .collect();
+    for mid in sampler_ids {
+        let _ = zone.update_sampler(mid, |smp| smp.root_midi = clamped);
     }
 }
 
@@ -45,20 +45,16 @@ pub(crate) enum AddZoneTemplate {
 
 fn default_synth_pad_zone(zone_id: u16, name: String, midi: u8) -> Result<RackZone> {
     let mut zone = RackPatch::default_synth()
-        .zones
-        .into_iter()
-        .next()
-        .context("Synth template has no voice zone")?;
+        .into_first_zone()
+        .with_id(zone_id)?;
     let midi = midi.min(127);
-    zone.id = zone_id;
-    zone.name = name;
-    zone.low_midi = midi;
-    zone.high_midi = midi;
-    zone.root_midi = midi;
+    zone.set_name(&name)?;
+    zone.set_midi_bounds(midi, midi, Some(midi));
     zone.voice.pitch_tracking = PitchTracking::Fixed;
     zone.voice.phase_reset = true;
-    for m in &mut zone.modules {
-        match &mut m.kind {
+    let mod_ids: Vec<u16> = zone.modules().iter().map(|m| m.id).collect();
+    for mid in mod_ids {
+        zone.update_module_kind(mid, |kind| match kind {
             ModuleKind::Vco(v) => {
                 v.pitch_tracking = PitchTracking::Fixed;
                 v.fixed_hz = cadence_core::dsp::midi_to_hz(f64::from(midi)) as f32;
@@ -71,7 +67,7 @@ fn default_synth_pad_zone(zone_id: u16, name: String, midi: u8) -> Result<RackZo
                 e.release_ms = 40.0;
             }
             _ => {}
-        }
+        })?;
     }
     Ok(zone)
 }
@@ -106,24 +102,18 @@ pub(in crate::controller) enum ZoneAddition {
 fn new_name(patch: &RackPatch, base: &str) -> String {
     crate::unique_name(
         base,
-        patch.zones.iter().map(|z| z.name.as_str()),
+        patch.zones().iter().map(|z| z.name()),
         Some(RackZone::MAX_NAME_CHARS),
     )
 }
 
 fn single_zone(preset: RackPreset) -> Result<(String, RackZone)> {
     ensure!(
-        preset.patch.zones.len() == 1,
+        preset.patch.zones().len() == 1,
         "Cannot use multi-zone preset '{}' as a single zone",
         preset.name
     );
-    let zone = preset
-        .patch
-        .zones
-        .into_iter()
-        .next()
-        .context("Preset has no zones")?;
-    Ok((preset.name, zone))
+    Ok((preset.name, preset.patch.into_first_zone()))
 }
 
 impl Document {
@@ -139,11 +129,11 @@ impl Document {
             .voice_patch(rack)
             .context("Sound Rack missing")?;
         ensure!(
-            patch.zones.len() < MAX_ZONES,
+            patch.zones().len() < MAX_ZONES,
             "Rack already has the maximum {MAX_ZONES} zones"
         );
         zone.validate()?;
-        let index = at.unwrap_or(patch.zones.len());
+        let index = at.unwrap_or(patch.zones().len());
         Ok(SongEdit::new(
             vec![Edit::AddRackZone {
                 rack,
@@ -166,25 +156,21 @@ impl Document {
             .authored_project()
             .voice_patch(id)
             .context("Sound Rack missing")?;
-        let ordinal = patch.zones.len() + 1;
-        let pad = patch
-            .zones
-            .iter()
-            .any(|zone| zone.low_midi == zone.high_midi);
+        let ordinal = patch.zones().len() + 1;
+        let pad = patch.zones().iter().any(|zone| zone.is_single_key());
         let mut ids = self.zone_ids(id)?;
         let (zone, label) = match addition {
             ZoneAddition::Folder(folder) => {
                 let imported = assets.import_multisample_folder(io, &folder)?;
                 let label = format!(
                     "Imported {} zones from {}",
-                    imported.zones.len(),
-                    imported.kit_name
+                    imported.zones().len(),
+                    imported.kit_name()
                 );
                 let mut voice = patch.clone();
-                voice.kit_name = imported.kit_name;
-                voice.zones = imported.zones;
-                voice.panel_pins.clear();
-                voice.validate()?;
+                voice.set_kit_name(imported.kit_name().to_string())?;
+                voice.replace_zones(imported.into_zones())?;
+                voice.clear_panel_pins();
                 return Ok(
                     SongEdit::new(vec![Edit::ReplaceRackVoice { id, voice }], label)
                         .rack(RackEdit::Zone(id, 0)),
@@ -219,18 +205,18 @@ impl Document {
                 }
                 let label = format!(
                     "Added zone {ordinal}: {name} ({})",
-                    format_midi_note(zone.root_midi)
+                    format_midi_note(zone.root_midi())
                 );
                 (zone, label)
             }
             ZoneAddition::Preset(spec) => {
-                let (name, mut zone) = single_zone(assets.resolve_rack_preset(io, &spec)?)?;
-                zone.id = ids.allocate()?;
+                let (name, zone) = single_zone(assets.resolve_rack_preset(io, &spec)?)?;
+                let mut zone = zone.with_id(ids.allocate()?)?;
                 zone.set_name(new_name(patch, &compact_text(&name, 28)))?;
                 if pad {
                     map_pad(&mut zone, next_free_midi(patch));
                 }
-                let label = format!("Added zone '{}' from preset '{name}'", zone.name);
+                let label = format!("Added zone '{}' from preset '{name}'", zone.name());
                 (zone, label)
             }
             ZoneAddition::Template(kind) => {
@@ -253,12 +239,9 @@ impl Document {
                     ),
                     AddZoneTemplate::BlankModular => {
                         let mut zone = RackPatch::blank_modular()
-                            .zones
-                            .into_iter()
-                            .next()
-                            .context("Modular template has no voice zone")?;
-                        zone.id = zone_id;
-                        zone.name = new_name(patch, &format!("Modular {ordinal}"));
+                            .into_first_zone()
+                            .with_id(zone_id)?;
+                        zone.set_name(new_name(patch, &format!("Modular {ordinal}")))?;
                         (zone, "Blank Modular")
                     }
                     AddZoneTemplate::BlankSynthKit => return self.seed_kit(id, patch),
@@ -266,7 +249,7 @@ impl Document {
                 if pad {
                     map_pad(&mut zone, next_free_midi(patch));
                 }
-                let label = format!("Added {kind_label} zone '{}' (z{zone_id})", zone.name);
+                let label = format!("Added {kind_label} zone '{}' (z{zone_id})", zone.name());
                 (zone, label)
             }
         };
@@ -284,30 +267,36 @@ impl Document {
             )
             .rack(RackEdit::Zone(id, 0)));
         }
-        let first = patch.zones.len();
+        let first = patch.zones().len();
         ensure!(
-            first + starter.zones.len() <= MAX_ZONES,
+            first + starter.zones().len() <= MAX_ZONES,
             "Rack needs {} free zone slots (maximum {MAX_ZONES} zones)",
-            starter.zones.len()
+            starter.zones().len()
         );
         let choke = (1..=cadence_core::rack::MAX_CHOKE_GROUPS)
-            .find(|group| !patch.zones.iter().any(|z| z.choke_group == Some(*group)))
+            .find(|group| {
+                !patch
+                    .zones()
+                    .iter()
+                    .any(|z| z.choke_group() == Some(*group))
+            })
             .context("No free choke group for the kit")?;
-        let mut edits = Vec::with_capacity(starter.zones.len());
+        let mut edits = Vec::with_capacity(starter.zones().len());
         let mut ids = self.zone_ids(id)?;
         let mut candidate = patch.clone();
-        for mut zone in starter.zones {
-            zone.id = ids.allocate()?;
-            zone.name = new_name(&candidate, &zone.name);
-            if candidate.zones.iter().any(|z| {
-                !is_full_keyboard_zone(z) && (z.low_midi..=z.high_midi).contains(&zone.root_midi)
+        for zone in starter.into_zones() {
+            let mut zone = zone.with_id(ids.allocate()?)?;
+            let unique = new_name(&candidate, zone.name());
+            zone.set_name(unique)?;
+            if candidate.zones().iter().any(|z| {
+                !z.is_full_range() && (z.low_midi()..=z.high_midi()).contains(&zone.root_midi())
             }) {
                 map_pad(&mut zone, next_free_midi(&candidate));
             }
-            if zone.choke_group.is_some() {
+            if zone.choke_group().is_some() {
                 zone.set_choke_group(Some(choke))?;
             }
-            candidate.zones.push(zone.clone());
+            candidate.add_zone(zone.clone())?;
             edits.push(Edit::AddRackZone {
                 rack: id,
                 zone,
@@ -333,118 +322,115 @@ impl Document {
             .authored_project()
             .voice_patch(id)
             .context("Sound Rack missing")?;
-        let idx = patch
-            .zones
-            .iter()
-            .position(|zone| zone.id == zone_id)
-            .context("Zone missing")?;
-        let source = &patch.zones[idx];
-        let mut voice = patch.clone();
-        let zone = &mut voice.zones[idx];
-        let mut gesture = None;
-        let label = match change {
-            ZoneEdit::Field { value, repeat } => {
-                let field = value.field();
-                gesture = repeat.map(|repeat| {
-                    (
-                        drag.key(CoalesceKey::Zone {
-                            rack: id,
-                            zone: zone_id,
-                            field,
-                        }),
-                        repeat,
-                    )
-                });
-                value.write(zone)?
-            }
-            ZoneEdit::Rename(name) => {
-                zone.set_name(&name)?;
-                format!("Renamed zone {zone_id} → {}", zone.name)
-            }
+        let idx = patch.zone_index(zone_id).context("Zone missing")?;
+        let source = &patch.zones()[idx];
+        match change {
             ZoneEdit::Duplicate(name) => {
-                let mut copy = source.clone();
-                copy.id = self.zone_ids(id)?.allocate()?;
+                let mut copy = source.clone().with_id(self.zone_ids(id)?.allocate()?)?;
                 let name = name
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
-                    .unwrap_or_else(|| new_name(patch, &format!("{} Copy", source.name)));
+                    .unwrap_or_else(|| new_name(patch, &format!("{} Copy", source.name())));
                 copy.set_name(&name)?;
-                if copy.low_midi == copy.high_midi {
+                if copy.is_single_key() {
                     map_pad(&mut copy, next_free_midi(patch));
                 }
-                return self.add_voice_zone(
+                self.add_voice_zone(
                     id,
                     copy,
                     Some(idx + 1),
                     format!("Duplicated zone → {}: {name}", idx + 2),
-                );
+                )
             }
             ZoneEdit::Remove => {
                 ensure!(
-                    patch.zones.len() > 1,
+                    patch.zones().len() > 1,
                     "Cannot remove the last zone in a Rack"
                 );
-                let label = format!("Removed zone '{}' (z{zone_id})", source.name);
-                return Ok(SongEdit::new(
+                let label = format!("Removed zone '{}' (z{zone_id})", source.name());
+                Ok(SongEdit::new(
                     vec![Edit::RemoveRackZone {
                         rack: id,
                         zone: zone_id,
                     }],
                     label,
                 )
-                .rack(RackEdit::Zone(id, idx)));
+                .rack(RackEdit::Zone(id, idx)))
             }
-            ZoneEdit::Sample(path) => {
-                let root = zone.root_midi;
-                assets.load_and_apply_zone_sample(io, zone, &path, root, true, false)?;
-                format!("Zone {} sample → {}", zone.name, path.trim())
+            other => {
+                let mut voice = patch.clone();
+                let mut gesture = None;
+                let label = voice.try_edit_zone_at(idx, |zone| match other {
+                    ZoneEdit::Field { value, repeat } => {
+                        let field = value.field();
+                        gesture = repeat.map(|repeat| {
+                            (
+                                drag.key(CoalesceKey::Zone {
+                                    rack: id,
+                                    zone: zone_id,
+                                    field,
+                                }),
+                                repeat,
+                            )
+                        });
+                        value.write(zone)
+                    }
+                    ZoneEdit::Rename(name) => {
+                        zone.set_name(&name)?;
+                        Ok(format!("Renamed zone {zone_id} → {}", zone.name()))
+                    }
+                    ZoneEdit::Sample(path) => {
+                        let root = zone.root_midi();
+                        assets.load_and_apply_zone_sample(io, zone, &path, root, true, false)?;
+                        Ok(format!("Zone {} sample → {}", zone.name(), path.trim()))
+                    }
+                    ZoneEdit::Preset(spec) => {
+                        let preset = match spec.trim().to_ascii_lowercase().as_str() {
+                            "blank" | "empty" => RackPreset::bare_default(RackTemplate::Sampler),
+                            _ => assets.resolve_rack_preset(io, &spec)?,
+                        };
+                        let (preset, src) = single_zone(preset)?;
+                        let src_spec = src.into_spec();
+                        zone.voice = src_spec.voice;
+                        zone.replace_graph(src_spec.modules, src_spec.cables)?;
+                        if zone.is_single_key() {
+                            let note = zone.root_midi();
+                            map_pad(zone, note);
+                        }
+                        Ok(format!(
+                            "Loaded preset '{preset}' into zone {}",
+                            zone.name()
+                        ))
+                    }
+                    ZoneEdit::Range(low, high, root) => {
+                        zone.try_set_midi_bounds(low, high, root)?;
+                        Ok(format!(
+                            "Zone {} range → {}..{} (root {})",
+                            zone.name(),
+                            note_name(zone.low_midi()),
+                            note_name(zone.high_midi()),
+                            note_name(zone.root_midi())
+                        ))
+                    }
+                    ZoneEdit::Velocity(low, high) => {
+                        zone.try_set_vel_bounds(low, high)?;
+                        Ok(format!(
+                            "Zone {} vel → {:.0}%..{:.0}%",
+                            zone.name(),
+                            zone.low_vel() * 100.,
+                            zone.high_vel() * 100.
+                        ))
+                    }
+                    ZoneEdit::Duplicate(_) | ZoneEdit::Remove => unreachable!(),
+                })?;
+                let plan = SongEdit::new(vec![Edit::UpdateRackVoice { id, voice }], label);
+                Ok(match gesture {
+                    Some((key, repeat)) => plan.gesture(key, repeat),
+                    None => plan,
+                })
             }
-            ZoneEdit::Preset(spec) => {
-                let preset = match spec.trim().to_ascii_lowercase().as_str() {
-                    "blank" | "empty" => RackPreset::bare_default(RackTemplate::Sampler),
-                    _ => assets.resolve_rack_preset(io, &spec)?,
-                };
-                let (preset, src) = single_zone(preset)?;
-                zone.voice = src.voice;
-                zone.modules = src.modules;
-                zone.cables = src.cables;
-                if zone.low_midi == zone.high_midi {
-                    let note = zone.root_midi;
-                    map_pad(zone, note);
-                }
-                let name = zone.name.clone();
-                voice.prune_invalid_pins();
-                format!("Loaded preset '{preset}' into zone {name}")
-            }
-            ZoneEdit::Range(low, high, root) => {
-                RackZone::validate_midi_bounds(low, high, root)?;
-                zone.set_midi_bounds(low, high, root);
-                format!(
-                    "Zone {} range → {}..{} (root {})",
-                    zone.name,
-                    note_name(zone.low_midi),
-                    note_name(zone.high_midi),
-                    note_name(zone.root_midi)
-                )
-            }
-            ZoneEdit::Velocity(low, high) => {
-                RackZone::validate_velocity_bounds(low, high)?;
-                zone.set_vel_bounds(low, high);
-                format!(
-                    "Zone {} vel → {:.0}%..{:.0}%",
-                    zone.name,
-                    zone.low_vel * 100.,
-                    zone.high_vel * 100.
-                )
-            }
-        };
-        voice.validate()?;
-        let plan = SongEdit::new(vec![Edit::UpdateRackVoice { id, voice }], label);
-        Ok(match gesture {
-            Some((key, repeat)) => plan.gesture(key, repeat),
-            None => plan,
-        })
+        }
     }
 }

@@ -5262,22 +5262,13 @@ fn unnamed_multi_zone_pad_kit_writes_fixed_midi_notes_and_snaps_jam_octave() {
 
     let mut project = Project::empty();
     let mut kick = RackZone::blank_sample(1, "Kick");
-    kick.low_midi = 36;
-    kick.high_midi = 36;
-    kick.root_midi = 36;
+    kick.set_midi_bounds(36, 36, Some(36));
     let mut snare = RackZone::blank_sample(2, "Snare");
-    snare.low_midi = 38;
-    snare.high_midi = 38;
-    snare.root_midi = 38;
+    snare.set_midi_bounds(38, 38, Some(38));
     project.racks.push(Rack::voice(
         2,
         "Custom Pads",
-        RackPatch {
-            kit_name: String::new(),
-            zones: vec![kick, snare],
-            panel_pins: Vec::new(),
-            ..RackPatch::default_synth()
-        },
+        RackPatch::from_zones("", vec![kick, snare]).unwrap(),
     ));
     project.nodes.push(Node::named(
         3,

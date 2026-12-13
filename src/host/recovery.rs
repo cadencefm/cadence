@@ -293,7 +293,7 @@ mod tests {
         let mut project = Project::demo();
         let rack_id = project.lanes[0].rack;
         let mut patch = RackPatch::default_sampler();
-        patch.sampler_modules_mut().next().unwrap().2.path = Some("./pulse.wav".into());
+        patch.rewrite_sampler_paths(|_, _, path| *path = Some("./pulse.wav".into()));
         *project.rack_mut(rack_id).unwrap() = Rack::voice(rack_id, "Original", patch);
         let mut original = app_at(project, &source.join("source.json"));
         let expected = source.join("pulse.wav").canonicalize().unwrap();

@@ -311,18 +311,14 @@ mod tests {
     fn preset_is_kit_composes_rack_is_kit_without_misclassifying_pitched_multisamples() {
         // Pitched multi-zone multisample (zones span key ranges, not single-key pads): NOT a kit.
         let mut multisample = RackPatch::default_sampler();
-        let mut low = multisample.zones[0].clone();
-        low.id = 1;
-        low.name = "Low".into();
-        low.low_midi = 24;
-        low.high_midi = 59;
-        let mut high = multisample.zones[0].clone();
-        high.id = 2;
-        high.name = "High".into();
-        high.low_midi = 60;
-        high.high_midi = 96;
-        multisample.zones = vec![low, high];
-        multisample.kit_name.clear();
+        let mut low = multisample.first_zone().clone().with_id(1).unwrap();
+        low.set_name("Low").unwrap();
+        low.set_midi_bounds(24, 59, None);
+        let mut high = multisample.first_zone().clone().with_id(2).unwrap();
+        high.set_name("High").unwrap();
+        high.set_midi_bounds(60, 96, None);
+        multisample.replace_zones(vec![low, high]).unwrap();
+        multisample.set_kit_name("").unwrap();
         assert!(!multisample.is_kit());
 
         let ms_preset = RackPreset::new("Grand Piano", Some("Keys".into()), multisample);
@@ -332,12 +328,14 @@ mod tests {
         );
 
         // Multi-pad drum kit (single-key pads) without a Kit category: IS a kit via patch.is_kit().
-        let mut pad_kit = RackPatch::default_kit();
-        pad_kit.kit_name.clear();
-        pad_kit.zones = vec![
-            RackZone::sample_pad(1, "BD", 36, "factory-samples/tr-808/01-bd.wav"),
-            RackZone::sample_pad(2, "SD", 38, "factory-samples/tr-808/02-sd.wav"),
-        ];
+        let pad_kit = RackPatch::from_zones(
+            "",
+            vec![
+                RackZone::sample_pad(1, "BD", 36, "factory-samples/tr-808/01-bd.wav"),
+                RackZone::sample_pad(2, "SD", 38, "factory-samples/tr-808/02-sd.wav"),
+            ],
+        )
+        .unwrap();
         assert!(pad_kit.is_kit());
         let pad_preset = RackPreset::new("Custom Pads", None, pad_kit);
         assert!(pad_preset.is_kit());

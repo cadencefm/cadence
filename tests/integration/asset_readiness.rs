@@ -29,9 +29,7 @@ fn sampled_project(path: &str) -> Project {
     .unwrap();
     let id = app.document().project().racks[0].id;
     let mut patch = app.document().project().voice_patch(id).unwrap().clone();
-    for (_, _, smp) in patch.sampler_modules_mut() {
-        smp.path = Some(path.into());
-    }
+    patch.rewrite_sampler_paths(|_, _, p| *p = Some(path.into()));
     app.author(cadence_app::RackOp::SetRackPatch { rack: id, patch })
         .unwrap();
     app.document().project().clone()
@@ -139,12 +137,15 @@ fn bundle_relocation_preserves_missing_references_and_shared_sample_identity() {
     tone(&a);
     tone(&b);
     let mut project = sampled_project("./drums/Kick hit.wav");
-    let mut kit = RackPatch::default_kit();
-    kit.zones = vec![
-        RackZone::sample_pad(1, "Shared", 36, "./drums/Kick hit.wav"),
-        RackZone::sample_pad(2, "Other", 37, "./pads/kick_hit.wav"),
-        RackZone::sample_pad(3, "Missing", 38, "./samples/Kick_hit.wav"),
-    ];
+    let kit = RackPatch::from_zones(
+        "",
+        vec![
+            RackZone::sample_pad(1, "Shared", 36, "./drums/Kick hit.wav"),
+            RackZone::sample_pad(2, "Other", 37, "./pads/kick_hit.wav"),
+            RackZone::sample_pad(3, "Missing", 38, "./samples/Kick_hit.wav"),
+        ],
+    )
+    .unwrap();
     project
         .racks
         .push(cadence_core::mixer::Rack::voice(99, "Kit", kit));
@@ -395,9 +396,7 @@ fn explicit_reopen_reloads_repaired_or_corrupt_sample_data() {
     assert!(app.ready());
     let id = app.document().project().racks[0].id;
     let mut patch = app.document().project().voice_patch(id).unwrap().clone();
-    for (_, _, smp) in patch.sampler_modules_mut() {
-        smp.path = Some("./missing.wav".into());
-    }
+    patch.rewrite_sampler_paths(|_, _, p| *p = Some("./missing.wav".into()));
     app.author(cadence_app::RackOp::SetRackPatch { rack: id, patch })
         .unwrap();
     assert!(!app.ready());

@@ -6,7 +6,7 @@ use cadence_core::dsp::{
 };
 use cadence_core::rack::{
     compile_zone_graph, DriveMode, EnvMode, NoiseColor, PatchCable, RackModule, RackPatch,
-    VoiceMode, Waveform,
+    RackZoneSpec, VoiceMode, Waveform,
 };
 use cadence_core::sampler::SampleMetadata;
 use std::f64::consts::TAU;
@@ -34,7 +34,7 @@ fn spec<'a>(
         graph,
         sample_rate,
         bpm,
-        zone_pan: zone.pan,
+        zone_pan: zone.pan(),
         rack_tune: 0.0,
         is_preview: false,
     }
@@ -72,33 +72,23 @@ fn dft_power(samples: &[f64], freq_hz: f64, sr: f64) -> f64 {
 }
 
 fn build_zone(modules: Vec<RackModule>, cables: Vec<PatchCable>) -> RackZone {
-    let zone = RackZone {
+    RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Test".into(),
-        low_midi: 0,
-        high_midi: 127,
-        root_midi: 60,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
         modules,
         cables,
-    };
-    zone.validate().expect("test zone must validate");
-    zone
+        ..RackZoneSpec::default()
+    })
+    .expect("test zone must validate")
 }
 
 #[test]
 fn dag_topological_order_is_independent_of_authored_module_order() {
-    let forward = RackPatch::default_synth().zones.remove(0);
-    let mut reversed = forward.clone();
-    reversed.modules.reverse();
-    reversed.cables.reverse();
+    let forward = RackPatch::default_synth().into_first_zone();
+    let mut rev_spec = forward.clone().into_spec();
+    rev_spec.modules.reverse();
+    rev_spec.cables.reverse();
+    let reversed = RackZone::from_spec(rev_spec).unwrap();
 
     let g_fwd = compile_zone_graph(&forward).unwrap();
     let g_rev = compile_zone_graph(&reversed).unwrap();
@@ -130,7 +120,7 @@ fn dag_topological_order_is_independent_of_authored_module_order() {
 #[test]
 fn zero_heap_allocations_during_trigger_retarget_update_and_processing() {
     let rack = RackPatch::acid_303();
-    let zone = &rack.zones[0];
+    let zone = rack.first_zone();
     let graph = compile_zone_graph(zone).unwrap();
     let mut voice = ModularVoice::new_boxed_inactive(48_000.0);
     let bank = Vec::new();
@@ -181,13 +171,13 @@ fn feedback_z1_self_fm_and_resonant_drive_loop_remain_stable_and_finite() {
     let mut self_fm_zone = pure_zone.clone();
     // Musical DX7 feedback regime (`amt = 0.25` -> ~0.83 rad feedback index -> rich saw-like harmonics).
     self_fm_zone
-        .cables
-        .push(PatchCable::new(2, 1, 1, InPort::FmIn, 0.25));
+        .add_cable(PatchCable::new(2, 1, 1, InPort::FmIn, 0.25))
+        .unwrap();
     let mut chaotic_fm_zone = pure_zone.clone();
     // Extreme chaotic self-FM (`amt = 0.85`) must remain strictly finite and bounded!
     chaotic_fm_zone
-        .cables
-        .push(PatchCable::new(2, 1, 1, InPort::FmIn, 0.85));
+        .add_cable(PatchCable::new(2, 1, 1, InPort::FmIn, 0.85))
+        .unwrap();
 
     let g_pure = compile_zone_graph(&pure_zone).unwrap();
     let g_fm = compile_zone_graph(&self_fm_zone).unwrap();
@@ -803,9 +793,13 @@ fn multi_burst_predelay_env_and_lofi_quantizer_and_drive_asymmetry() {
     let gl = compile_zone_graph(&lofi_zone).unwrap();
     let mut vl = ModularVoice::new_boxed(&spec(&lofi_zone, &gl, sr, 120.0), start(60, None));
     let mut dry_zone = lofi_zone.clone();
-    if let ModuleKind::LoFi(ref mut lf) = dry_zone.modules[1].kind {
-        lf.mix = 0.0;
-    }
+    dry_zone
+        .update_module_kind(2, |kind| {
+            if let ModuleKind::LoFi(lf) = kind {
+                lf.mix = 0.0;
+            }
+        })
+        .unwrap();
     let mut vdry = ModularVoice::new_boxed(&spec(&dry_zone, &gl, sr, 120.0), start(60, None));
     let mut diff_energy = 0.0;
     let mut lofi_buf = Vec::with_capacity(4800);
@@ -874,9 +868,13 @@ fn multi_burst_predelay_env_and_lofi_quantizer_and_drive_asymmetry() {
     let gd = compile_zone_graph(&drv_zone).unwrap();
     let mut vd = ModularVoice::new_boxed(&spec(&drv_zone, &gd, sr, 120.0), start(60, None));
     let mut sym_zone = drv_zone.clone();
-    if let ModuleKind::Drive(ref mut d) = sym_zone.modules[1].kind {
-        d.asymmetry = 0.0;
-    }
+    sym_zone
+        .update_module_kind(2, |kind| {
+            if let ModuleKind::Drive(d) = kind {
+                d.asymmetry = 0.0;
+            }
+        })
+        .unwrap();
     let mut vsym = ModularVoice::new_boxed(&spec(&sym_zone, &gd, sr, 120.0), start(60, None));
     let mut drv_buf = Vec::with_capacity(4800);
     let mut sym_buf = Vec::with_capacity(4800);
@@ -908,33 +906,46 @@ fn unison_detune_and_stereo_width() {
     let sr = 48_000.0;
     let bank = Vec::new();
 
-    let mut zone = RackPatch::default_synth().zones.remove(0);
-    if let ModuleKind::Vco(ref mut vco) = zone.modules[0].kind {
-        vco.waveform = Waveform::Sine;
-        vco.level = 0.8;
-        vco.unison_voices = 1;
-        vco.unison_detune_cents = 40.0;
-        vco.unison_width = 0.0;
-    }
-    if let ModuleKind::Filter(ref mut flt) = zone.modules[1].kind {
-        flt.cutoff_hz = 20_000.0;
-        flt.resonance = 0.0;
-        flt.drive = 0.0;
-    }
-    if let ModuleKind::Env(ref mut env) = zone.modules[3].kind {
-        env.attack_ms = 1.0;
-        env.decay_ms = 1.0;
-        env.sustain = 1.0;
-    }
+    let mut zone = RackPatch::default_synth().into_first_zone();
+    zone.update_module_kind(1, |kind| {
+        if let ModuleKind::Vco(vco) = kind {
+            vco.waveform = Waveform::Sine;
+            vco.level = 0.8;
+            vco.unison_voices = 1;
+            vco.unison_detune_cents = 40.0;
+            vco.unison_width = 0.0;
+        }
+    })
+    .unwrap();
+    zone.update_module_kind(2, |kind| {
+        if let ModuleKind::Filter(flt) = kind {
+            flt.cutoff_hz = 20_000.0;
+            flt.resonance = 0.0;
+            flt.drive = 0.0;
+        }
+    })
+    .unwrap();
+    zone.update_module_kind(4, |kind| {
+        if let ModuleKind::Env(env) = kind {
+            env.attack_ms = 1.0;
+            env.decay_ms = 1.0;
+            env.sustain = 1.0;
+        }
+    })
+    .unwrap();
     let g = compile_zone_graph(&zone).unwrap();
 
     // 7-voice unison produces detuned sidebands & stereo width when width=1.0, mono when width=0.0.
     let mut uni_zone = zone.clone();
-    if let ModuleKind::Vco(ref mut vco) = uni_zone.modules[0].kind {
-        vco.unison_voices = 7;
-        vco.unison_detune_cents = 40.0;
-        vco.unison_width = 1.0;
-    }
+    uni_zone
+        .update_module_kind(1, |kind| {
+            if let ModuleKind::Vco(vco) = kind {
+                vco.unison_voices = 7;
+                vco.unison_detune_cents = 40.0;
+                vco.unison_width = 1.0;
+            }
+        })
+        .unwrap();
     let mut v_wide = ModularVoice::new_boxed(&spec(&uni_zone, &g, sr, 120.0), start(69, None));
     let mut stereo_diff = 0.0;
     let mut wide_l = Vec::with_capacity(24_000);
@@ -956,9 +967,13 @@ fn unison_detune_and_stereo_width() {
         "unison lower -40c sideband must be audible"
     );
 
-    if let ModuleKind::Vco(ref mut vco) = uni_zone.modules[0].kind {
-        vco.unison_width = 0.0;
-    }
+    uni_zone
+        .update_module_kind(1, |kind| {
+            if let ModuleKind::Vco(vco) = kind {
+                vco.unison_width = 0.0;
+            }
+        })
+        .unwrap();
     let mut v_mono = ModularVoice::new_boxed(&spec(&uni_zone, &g, sr, 120.0), start(69, None));
     for _ in 0..4800 {
         let f = v_mono.next_frame(&bank, None);
@@ -973,16 +988,22 @@ fn unison_detune_and_stereo_width() {
 fn mono_legato_glide_adopts_envelope_progress_and_non_legato_retriggers_click_free() {
     let sr = 48_000.0;
     let bank = Vec::new();
-    let mut zone = RackPatch::default_synth().zones.remove(0);
-    zone.voice.voice_mode = VoiceMode::Mono;
-    zone.voice.legato = true;
-    zone.voice.glide_ms = 60.0;
-    if let ModuleKind::Env(ref mut amp) = zone.modules[3].kind {
-        amp.attack_ms = 100.0;
-        amp.decay_ms = 200.0;
-        amp.sustain = 0.8;
-        amp.release_ms = 400.0;
-    }
+    let mut zone = RackPatch::default_synth().into_first_zone();
+    zone.voice = zone
+        .voice
+        .with_voice_mode(VoiceMode::Mono)
+        .with_legato(true)
+        .with_glide_ms(60.0)
+        .unwrap();
+    zone.update_module_kind(4, |kind| {
+        if let ModuleKind::Env(amp) = kind {
+            amp.attack_ms = 100.0;
+            amp.decay_ms = 200.0;
+            amp.sustain = 0.8;
+            amp.release_ms = 400.0;
+        }
+    })
+    .unwrap();
     let g = compile_zone_graph(&zone).unwrap();
 
     let mut voice = ModularVoice::new_boxed(&spec(&zone, &g, sr, 120.0), start(38, None));
@@ -997,10 +1018,14 @@ fn mono_legato_glide_adopts_envelope_progress_and_non_legato_retriggers_click_fr
     // Legato retarget to MIDI 50 with new 200 ms attack and 20 ms release:
     // adopts 25% level and 75% * 200ms = 150ms (7200 frames) remaining attack, plus pitch glides!
     let mut next_zone = zone.clone();
-    if let ModuleKind::Env(ref mut amp) = next_zone.modules[3].kind {
-        amp.attack_ms = 200.0;
-        amp.release_ms = 20.0;
-    }
+    next_zone
+        .update_module_kind(4, |kind| {
+            if let ModuleKind::Env(amp) = kind {
+                amp.attack_ms = 200.0;
+                amp.release_ms = 20.0;
+            }
+        })
+        .unwrap();
     voice.retarget_from_zone(&spec(&next_zone, &g, sr, 120.0), start(50, None), true);
     let (stage_after, lvl_after) = voice.env_stage_and_level(4).unwrap();
     assert_eq!(stage_after, AdsrStage::Attack);
@@ -1044,7 +1069,7 @@ fn acid_303_accent_boosts_cutoff_and_snaps_filter_env_decay() {
     let sr = 48_000.0;
     let bank = Vec::new();
     let rack = RackPatch::acid_303();
-    let zone = &rack.zones[0];
+    let zone = rack.first_zone();
     let g = compile_zone_graph(zone).unwrap();
 
     let mut v_norm = ModularVoice::new_boxed(
@@ -1092,7 +1117,7 @@ fn acid_303_accent_boosts_cutoff_and_snaps_filter_env_decay() {
 fn continuous_updates_respect_per_voice_locks_and_on_trigger_policy() {
     let sr = 48_000.0;
     let bank = Vec::new();
-    let mut zone = RackPatch::default_synth().zones.remove(0);
+    let mut zone = RackPatch::default_synth().into_first_zone();
     let g = compile_zone_graph(&zone).unwrap();
 
     let mut voice = ModularVoice::new_boxed_inactive(sr);
@@ -1116,14 +1141,20 @@ fn continuous_updates_respect_per_voice_locks_and_on_trigger_policy() {
     voice.finalize_trigger(onset, false, false);
 
     // Edit base zone: lower cutoff to 200 Hz, change waveform (OnTrigger), raise resonance (unlocked Continuous), zero cable #5.
-    if let ModuleKind::Vco(ref mut vco) = zone.modules[0].kind {
-        vco.waveform = Waveform::Pulse;
-    }
-    if let ModuleKind::Filter(ref mut flt) = zone.modules[1].kind {
-        flt.cutoff_hz = 200.0;
-        flt.resonance = 0.75;
-    }
-    zone.cables[4].amount = 0.0;
+    zone.update_module_kind(1, |kind| {
+        if let ModuleKind::Vco(vco) = kind {
+            vco.waveform = Waveform::Pulse;
+        }
+    })
+    .unwrap();
+    zone.update_module_kind(2, |kind| {
+        if let ModuleKind::Filter(flt) = kind {
+            flt.cutoff_hz = 200.0;
+            flt.resonance = 0.75;
+        }
+    })
+    .unwrap();
+    zone.set_cable_amount(5, 0.0).unwrap();
 
     voice.update_continuous_from_zone(&zone, 0.0, 0.0, 120.0);
     for _ in 0..4800 {
@@ -1164,20 +1195,29 @@ fn continuous_updates_respect_per_voice_locks_and_on_trigger_policy() {
 #[test]
 fn extreme_parameters_and_un_enveloped_zones_stay_finite_and_terminate_across_sample_rates() {
     let bank = Vec::new();
-    let mut zone = RackPatch::acid_303().zones.remove(0);
-    if let ModuleKind::Vco(ref mut vco) = zone.modules[0].kind {
-        vco.unison_voices = 7;
-        vco.unison_detune_cents = 50.0;
-        vco.unison_width = 1.0;
-    }
-    if let ModuleKind::Filter(ref mut flt) = zone.modules[1].kind {
-        flt.resonance = 0.95;
-        flt.drive = 1.0;
-        flt.vel_amount = 4.0;
-    }
-    if let ModuleKind::Env(ref mut amp) = zone.modules[3].kind {
-        amp.release_ms = 10.0;
-    }
+    let mut zone = RackPatch::acid_303().into_first_zone();
+    zone.update_module_kind(1, |kind| {
+        if let ModuleKind::Vco(vco) = kind {
+            vco.unison_voices = 7;
+            vco.unison_detune_cents = 50.0;
+            vco.unison_width = 1.0;
+        }
+    })
+    .unwrap();
+    zone.update_module_kind(2, |kind| {
+        if let ModuleKind::Filter(flt) = kind {
+            flt.resonance = 0.95;
+            flt.drive = 1.0;
+            flt.vel_amount = 4.0;
+        }
+    })
+    .unwrap();
+    zone.update_module_kind(4, |kind| {
+        if let ModuleKind::Env(amp) = kind {
+            amp.release_ms = 10.0;
+        }
+    })
+    .unwrap();
     let g = compile_zone_graph(&zone).unwrap();
 
     for sr in [8_000.0, 44_100.0, 48_000.0, 96_000.0, 192_000.0, 384_000.0] {
@@ -1561,9 +1601,13 @@ fn voice_retirement_ignores_upstream_stateful_nodes_and_preserves_post_vca_tails
 
     // 3. Env-gated VCA with non-zero DC bias bleeds audible audio and must NOT retire prematurely.
     let mut biased_zone = upstream_zone.clone();
-    if let ModuleKind::Vca(v) = &mut biased_zone.modules[4].kind {
-        v.bias = 0.25;
-    }
+    biased_zone
+        .update_module_kind(5, |kind| {
+            if let ModuleKind::Vca(v) = kind {
+                v.bias = 0.25;
+            }
+        })
+        .unwrap();
     let g_bias = compile_zone_graph(&biased_zone).unwrap();
     let mut biased_voice = ModularVoice::new_boxed(
         &spec(&biased_zone, &g_bias, sr, 120.0),
@@ -1607,7 +1651,7 @@ fn sampler_voice_reuse_and_non_legato_retarget_preserve_pitch_and_sample_rate_ra
         vec![PatchCable::new(1, 1, 2, InPort::In, 1.0)],
     );
     let graph = compile_zone_graph(&zone).unwrap();
-    let sample_key = module_sample_key(1, zone.id, 1);
+    let sample_key = module_sample_key(1, zone.id(), 1);
     let bank: SampleBank = vec![(sample_key, sample)];
 
     let mut voice = ModularVoice::new_boxed(
@@ -1697,7 +1741,7 @@ fn voice_retirement_preserves_sampler_env_predelay_lfo_chopped_quiet_and_legato_
         ],
     );
     let g_pre = compile_zone_graph(&z_predelay).unwrap();
-    let smp_bank: SampleBank = vec![(module_sample_key(1, z_predelay.id, 1), short_sample)];
+    let smp_bank: SampleBank = vec![(module_sample_key(1, z_predelay.id(), 1), short_sample)];
     let mut v_pre =
         ModularVoice::new_boxed(&spec(&z_predelay, &g_pre, sr, 120.0), start(60, Some(9600)));
     let mut post_delay_peak = 0.0_f32;
@@ -1835,12 +1879,20 @@ fn voice_retirement_preserves_sampler_env_predelay_lfo_chopped_quiet_and_legato_
 
     // 4. Legato retarget raising post-VCA resonator decay from 50 ms to 4000 ms must extend tail_frames.
     let mut z_legato = z_quiet.clone();
-    if let ModuleKind::Resonator(r) = &mut z_legato.modules[3].kind {
-        r.decay_ms = 50.0;
-    }
-    if let ModuleKind::Out(o) = &mut z_legato.modules[4].kind {
-        o.gain_db = 0.0;
-    }
+    z_legato
+        .update_module_kind(4, |kind| {
+            if let ModuleKind::Resonator(r) = kind {
+                r.decay_ms = 50.0;
+            }
+        })
+        .unwrap();
+    z_legato
+        .update_module_kind(5, |kind| {
+            if let ModuleKind::Out(o) = kind {
+                o.gain_db = 0.0;
+            }
+        })
+        .unwrap();
     let g_leg = compile_zone_graph(&z_legato).unwrap();
     let mut v_leg =
         ModularVoice::new_boxed(&spec(&z_legato, &g_leg, sr, 120.0), start(60, Some(480)));
@@ -1848,9 +1900,13 @@ fn voice_retirement_preserves_sampler_env_predelay_lfo_chopped_quiet_and_legato_
         let _ = v_leg.next_frame(&empty_bank, None);
     }
     let mut z_legato_long = z_legato.clone();
-    if let ModuleKind::Resonator(r) = &mut z_legato_long.modules[3].kind {
-        r.decay_ms = 4000.0;
-    }
+    z_legato_long
+        .update_module_kind(4, |kind| {
+            if let ModuleKind::Resonator(r) = kind {
+                r.decay_ms = 4000.0;
+            }
+        })
+        .unwrap();
     let g_leg_long = compile_zone_graph(&z_legato_long).unwrap();
     v_leg.retarget_from_zone(
         &spec(&z_legato_long, &g_leg_long, sr, 120.0),
@@ -2392,9 +2448,13 @@ fn post_trigger_upward_resonator_decay_modulation_preserves_tail_zero_alloc() {
     //    BOTH before and AFTER StrikeEnv finishes!
     let sr = 48_000.0_f64;
     let mut long_zone = short_zone.clone();
-    if let ModuleKind::Resonator(ref mut res) = long_zone.modules[3].kind {
-        res.decay_ms = 5_000.0;
-    }
+    long_zone
+        .update_module_kind(4, |kind| {
+            if let ModuleKind::Resonator(res) = kind {
+                res.decay_ms = 5_000.0;
+            }
+        })
+        .unwrap();
     let mut voice_after_tail =
         ModularVoice::new_boxed(&spec(&short_zone, &graph, sr, 120.0), start(60, Some(480)));
     let mut late_peak = 0.0_f32;
@@ -2892,7 +2952,7 @@ fn out_node_clamps_gain_db_to_spot_bounds_and_sanitizes_nan() {
     let sr = 48_000.0;
     let bank = Vec::new();
     let measure_peak = |gain_db: f32| -> f32 {
-        let mut z = build_zone(
+        let z = build_zone(
             vec![
                 RackModule::new(
                     1,
@@ -2910,11 +2970,16 @@ fn out_node_clamps_gain_db_to_spot_bounds_and_sanitizes_nan() {
             vec![PatchCable::new(1, 1, 2, InPort::In, 1.0)],
         );
         let g = compile_zone_graph(&z).unwrap();
-        // Inject raw out-of-range / NaN gain_db directly into the runtime zone after graph compile.
-        if let ModuleKind::Out(ref mut out) = z.modules[1].kind {
-            out.gain_db = gain_db;
+        // Inject raw out-of-range / NaN gain_db directly into OutNode before trigger finalize.
+        let mut v = ModularVoice::new_boxed_inactive(sr);
+        v.begin_trigger_from_zone(&spec(&z, &g, sr, 120.0));
+        let out_slot = v.slot_for_module(2).expect("Out module slot");
+        if let ModuleNode::Out(ref mut node) = v.nodes[out_slot] {
+            node.target.gain_db = gain_db;
+        } else {
+            panic!("expected OutNode at slot {out_slot}");
         }
-        let mut v = ModularVoice::new_boxed(&spec(&z, &g, sr, 120.0), start(60, None));
+        v.finalize_trigger(start(60, None), false, false);
         let mut peak = 0.0_f32;
         for i in 0..4800 {
             let f = v.next_frame(&bank, None);
@@ -3269,37 +3334,47 @@ fn all_module_kinds_and_modes_satisfy_render_block_parity_and_zero_alloc() {
     // 2. Exhaustive FilterMode::ALL.
     for &mode in FilterMode::ALL {
         let mut z = synthetic_rack_zone_for_module_kind(ModuleKindTag::Filter);
-        if let ModuleKind::Filter(ref mut flt) = z.modules[1].kind {
-            flt.mode = mode;
-        }
+        z.update_module_kind(2, |kind| {
+            if let ModuleKind::Filter(flt) = kind {
+                flt.mode = mode;
+            }
+        })
+        .unwrap();
         cases.push((format!("FilterMode::{mode:?}"), z, false));
     }
     // 3. Exhaustive DriveMode::ALL.
     for mode in DriveMode::ALL {
         let mut z = synthetic_rack_zone_for_module_kind(ModuleKindTag::Drive);
-        if let ModuleKind::Drive(ref mut drv) = z.modules[1].kind {
-            drv.mode = mode;
-        }
+        z.update_module_kind(2, |kind| {
+            if let ModuleKind::Drive(drv) = kind {
+                drv.mode = mode;
+            }
+        })
+        .unwrap();
         cases.push((format!("DriveMode::{mode:?}"), z, false));
     }
     // 4. Exhaustive SampleLoopMode::ALL.
     for &loop_mode in SampleLoopMode::ALL {
         let mut z = synthetic_rack_zone_for_module_kind(ModuleKindTag::Sampler);
-        if let ModuleKind::Sampler(ref mut smp) = z.modules[0].kind {
+        z.update_sampler(1, |smp| {
             smp.loop_mode = loop_mode;
             smp.one_shot = loop_mode == SampleLoopMode::Off;
-        }
+        })
+        .unwrap();
         cases.push((format!("SampleLoopMode::{loop_mode:?}"), z, false));
     }
     // 5. Exhaustive VoiceMode::ALL (including Mono legato glide).
     for &voice_mode in VoiceMode::ALL {
         let mut z = synthetic_rack_zone_for_module_kind(ModuleKindTag::Filter);
-        z.voice.voice_mode = voice_mode;
-        z.voice.glide_ms = if voice_mode == VoiceMode::Mono {
-            24.0
-        } else {
-            0.0
-        };
+        z.voice = z
+            .voice
+            .with_voice_mode(voice_mode)
+            .with_glide_ms(if voice_mode == VoiceMode::Mono {
+                24.0
+            } else {
+                0.0
+            })
+            .unwrap();
         cases.push((
             format!("VoiceMode::{voice_mode:?}"),
             z,
@@ -3309,9 +3384,12 @@ fn all_module_kinds_and_modes_satisfy_render_block_parity_and_zero_alloc() {
     // 6. Exhaustive ResonatorMode::ALL.
     for &res_mode in ResonatorMode::ALL {
         let mut z = synthetic_rack_zone_for_module_kind(ModuleKindTag::Resonator);
-        if let ModuleKind::Resonator(ref mut res) = z.modules[3].kind {
-            res.mode = res_mode;
-        }
+        z.update_module_kind(4, |kind| {
+            if let ModuleKind::Resonator(res) = kind {
+                res.mode = res_mode;
+            }
+        })
+        .unwrap();
         cases.push((format!("ResonatorMode::{res_mode:?}"), z, false));
     }
     // 7. Feedback z^-1 loop topology (VCO self-FM + Filter -> Drive -> Filter.In).
@@ -4053,7 +4131,7 @@ fn module_bypass_passes_processor_audio_silences_sources_and_crossfades_click_fr
     }
     let active_rms = (active_energy / 2_400.0).sqrt();
 
-    zone.modules[2].bypassed = true; // Bypass Filter
+    zone.set_module_bypass(3, true).unwrap(); // Bypass Filter
     let graph_byp = compile_zone_graph(&zone).unwrap();
     let mut voice_byp =
         ModularVoice::new_boxed(&spec(&zone, &graph_byp, sr, 120.0), start(84, Some(4_800)));
@@ -4070,7 +4148,7 @@ fn module_bypass_passes_processor_audio_silences_sources_and_crossfades_click_fr
 
     // 2. Live mid-note bypass toggle crossfades with zero heap allocations and finite samples.
     let mut live_zone = zone.clone();
-    live_zone.modules[2].bypassed = false;
+    live_zone.set_module_bypass(3, false).unwrap();
     let mut live_voice = ModularVoice::new_boxed(
         &spec(&live_zone, &graph_active, sr, 120.0),
         start(84, Some(9_600)),
@@ -4081,7 +4159,7 @@ fn module_bypass_passes_processor_audio_silences_sources_and_crossfades_click_fr
             let f = live_voice.next_frame(&bank, None);
             assert!(f[0].is_finite() && f[1].is_finite());
         }
-        live_zone.modules[2].bypassed = true;
+        live_zone.set_module_bypass(3, true).unwrap();
         live_voice.update_continuous_from_zone(&live_zone, 0.0, 0.0, 120.0);
         for i in 0..2_400 {
             let f = live_voice.next_frame(&bank, None);
@@ -4099,7 +4177,7 @@ fn module_bypass_passes_processor_audio_silences_sources_and_crossfades_click_fr
 
     // 3. Bypassing a source (VCO) produces exact silence.
     let mut silent_zone = zone.clone();
-    silent_zone.modules[0].bypassed = true;
+    silent_zone.set_module_bypass(1, true).unwrap();
     let graph_silent = compile_zone_graph(&silent_zone).unwrap();
     let mut silent_voice = ModularVoice::new_boxed(
         &spec(&silent_zone, &graph_silent, sr, 120.0),
@@ -4117,7 +4195,7 @@ fn module_bypass_passes_processor_audio_silences_sources_and_crossfades_click_fr
 
     // 4. Bypassing the gating VCA still retires the voice cleanly via fallback release after note_off.
     let mut byp_vca_zone = zone.clone();
-    byp_vca_zone.modules[3].bypassed = true;
+    byp_vca_zone.set_module_bypass(4, true).unwrap();
     let graph_byp_vca = compile_zone_graph(&byp_vca_zone).unwrap();
     let mut byp_vca_voice = ModularVoice::new_boxed(
         &spec(&byp_vca_zone, &graph_byp_vca, sr, 120.0),

@@ -97,9 +97,16 @@ fn rack_press_never_selects_or_mutes_a_replacement_row() {
         ctrl.handle_event(button(pos, true), &mut app, &frame, dl.hits());
         let mut patch = app.document().project().voice_patch(rack).unwrap().clone();
         if zone {
-            patch.zones.swap(0, 1)
+            patch.swap_zones(0, 1).unwrap();
         } else {
-            patch.zones[0].modules.swap(0, 1)
+            patch
+                .try_edit_zone_at(0, |z| {
+                    let mut modules = z.modules().to_vec();
+                    let cables = z.cables().to_vec();
+                    modules.swap(0, 1);
+                    z.replace_graph(modules, cables)
+                })
+                .unwrap();
         }
         app.author(cadence_app::RackOp::SetRackPatch { rack, patch })
             .unwrap();
@@ -116,7 +123,14 @@ fn rack_press_never_selects_or_mutes_a_replacement_row() {
             ),
             before
         );
-        assert!(!app.document().project().voice_patch(rack).unwrap().zones[0].muted);
+        assert!(
+            !app.document()
+                .project()
+                .voice_patch(rack)
+                .unwrap()
+                .first_zone()
+                .muted
+        );
     }
 }
 

@@ -167,7 +167,14 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
     // 5. Verify `G → f → d` works on Rack Patchbay cable and Rack Zones (`ZoneParam::Gain`).
     app.studio(StudioCommand::SetRackTab(RackTab::Patchbay))
         .unwrap();
-    let first_cab = app.document().project().voice_patch(saw_id).unwrap().zones[0].cables[0].id;
+    let first_cab = app
+        .document()
+        .project()
+        .voice_patch(saw_id)
+        .unwrap()
+        .first_zone()
+        .cables()[0]
+        .id;
     app.pointer_lens(
         crate::common::focused_source(&app)
             .sound(cadence_app::pointer::SoundOp::SelectRackCable(first_cab)),
@@ -1068,12 +1075,18 @@ fn rack_zones_x_unlinks_focused_link_row_without_deleting_active_zone() {
         .project()
         .voice_patch(saw_id)
         .unwrap()
-        .zones
+        .zones()
         .len();
     assert_eq!(zones_before, 2);
 
     // Bind active zone's Gain to M4 so a LINKS MacroBinding row appears inside RackTab::Zones!
-    let zone0_id = app.document().project().voice_patch(saw_id).unwrap().zones[0].id;
+    let zone0_id = app
+        .document()
+        .project()
+        .voice_patch(saw_id)
+        .unwrap()
+        .first_zone()
+        .id();
     let zone_gain = ParamRef::Zone {
         rack: saw_id,
         zone: zone0_id,
@@ -1114,7 +1127,7 @@ fn rack_zones_x_unlinks_focused_link_row_without_deleting_active_zone() {
             .project()
             .voice_patch(saw_id)
             .unwrap()
-            .zones
+            .zones()
             .len(),
         zones_before,
         "x on a LINKS row in Rack Zones must NOT delete the active Zone"
@@ -1153,7 +1166,7 @@ fn jump_to_param_address_covers_all_target_kinds_including_unpinned_rack() {
         .voice_patch(saw_id)
         .unwrap()
         .clone();
-    unpinned.panel_pins.clear();
+    unpinned.clear_panel_pins();
     app.author(cadence_app::RackOp::SetRackPatch {
         rack: saw_id,
         patch: unpinned,
@@ -1164,18 +1177,23 @@ fn jump_to_param_address_covers_all_target_kinds_including_unpinned_rack() {
         .project()
         .voice_patch(saw_id)
         .unwrap()
-        .panel_pins
+        .panel_pins()
         .is_empty());
 
-    let zone0 = &app.document().project().voice_patch(saw_id).unwrap().zones[0];
-    let z0_id = zone0.id;
+    let zone0 = app
+        .document()
+        .project()
+        .voice_patch(saw_id)
+        .unwrap()
+        .first_zone();
+    let z0_id = zone0.id();
     let mod_id = zone0
-        .modules
+        .modules()
         .iter()
         .find(|m| m.kind.tag() == cadence_core::rack::ModuleKindTag::Filter)
         .expect("Filter module")
         .id;
-    let cab_id = zone0.cables[0].id;
+    let cab_id = zone0.cables()[0].id;
     let lead_rack = saw_id;
     let echo_ret = app
         .document()

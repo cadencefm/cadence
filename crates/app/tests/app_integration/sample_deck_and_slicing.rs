@@ -480,14 +480,14 @@ fn slice_to_rack_kit_creates_chromatic_kit_node_and_undoes_atomically() {
 
     let kit = app.document().project().voice_racks().last().unwrap();
     let kit_patch = kit.voice_patch().unwrap();
-    assert_eq!(kit_patch.zones.len(), 4);
-    assert_eq!(kit_patch.zones[0].name, "Kick");
-    assert_eq!(kit_patch.zones[0].low_midi, 36);
-    assert_eq!(kit_patch.zones[0].high_midi, 36);
-    assert_eq!(kit_patch.zones[0].choke_group, Some(1));
-    assert_eq!(kit_patch.zones[2].name, "Snare");
-    assert_eq!(kit_patch.zones[2].low_midi, 38);
-    if let ModuleKind::Sampler(smp) = &kit_patch.zones[2].modules[0].kind {
+    assert_eq!(kit_patch.zones().len(), 4);
+    assert_eq!(kit_patch.zones()[0].name(), "Kick");
+    assert_eq!(kit_patch.zones()[0].low_midi(), 36);
+    assert_eq!(kit_patch.zones()[0].high_midi(), 36);
+    assert_eq!(kit_patch.zones()[0].choke_group(), Some(1));
+    assert_eq!(kit_patch.zones()[2].name(), "Snare");
+    assert_eq!(kit_patch.zones()[2].low_midi(), 38);
+    if let ModuleKind::Sampler(smp) = &kit_patch.zones()[2].modules()[0].kind {
         assert_eq!(smp.sample_start, 44_100);
         assert_eq!(smp.sample_end, 66_150);
     } else {
@@ -517,15 +517,15 @@ fn slice_to_rack_kit_creates_chromatic_kit_node_and_undoes_atomically() {
         .project()
         .voice_patch(target_rack)
         .unwrap()
-        .zones[0]
-        .id;
+        .first_zone()
+        .id();
     let mod_id = app
         .document()
         .project()
         .voice_patch(target_rack)
         .unwrap()
-        .zones[0]
-        .modules[0]
+        .first_zone()
+        .modules()[0]
         .id;
     let mut slices: Vec<SampleSlice> = (0..4)
         .map(|i| SampleSlice {
@@ -558,8 +558,8 @@ fn slice_to_rack_kit_creates_chromatic_kit_node_and_undoes_atomically() {
     );
     let replaced = app.document().project().voice_racks().last().unwrap();
     let replaced_patch = replaced.voice_patch().unwrap();
-    assert_eq!(replaced_patch.zones.len(), 4);
-    assert_eq!(replaced_patch.zones[0].name, "Boom");
+    assert_eq!(replaced_patch.zones().len(), 4);
+    assert_eq!(replaced_patch.first_zone().name(), "Boom");
 }
 
 #[test]
@@ -629,7 +629,7 @@ fn offline_sample_ops_trim_normalize_reverse_fade_write_portable_wavs_and_undo_c
             .voice_racks()
             .find(|r| r.name == "EditTrack")
             .unwrap();
-        match &rack.voice_patch().unwrap().zones[0].modules[0].kind {
+        match &rack.voice_patch().unwrap().first_zone().modules()[0].kind {
             ModuleKind::Sampler(s) => s.clone(),
             _ => panic!("expected Sampler"),
         }
@@ -868,8 +868,8 @@ fn sample_deck_live_recording_monitor_targets_active_zone_and_lands_back_in_samp
                 .project()
                 .voice_patch(vocal_id)
                 .unwrap()
-                .zones[0]
-                .id,
+                .first_zone()
+                .id(),
             zone_name: None,
         }
     );

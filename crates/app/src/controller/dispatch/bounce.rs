@@ -152,7 +152,7 @@ impl BounceTarget {
             } => {
                 RackZone::validate_midi_bounds(*midi, *midi, None)?;
                 ensure!(
-                    patch(*rack)?.zones.len() < MAX_ZONES,
+                    patch(*rack)?.zones().len() < MAX_ZONES,
                     "Rack #{rack} already has the maximum {MAX_ZONES} zones"
                 );
                 Some(ZoneLanding {
@@ -289,14 +289,20 @@ pub(crate) fn parse_zone_midi_token(token: &str) -> Option<u8> {
 
 fn configure_recorded_zone(zone: &mut RackZone, module: u16) {
     const ATTACK_MS: f32 = 0.5;
-    if let Some(ModuleKind::Sampler(sampler)) = zone.module_mut(module).map(|m| &mut m.kind) {
+    let _ = zone.update_sampler(module, |sampler| {
         sampler.one_shot = true;
-    }
-    if let Some(env) = zone.modules.iter_mut().find_map(|m| match &mut m.kind {
-        ModuleKind::Env(env) => Some(env),
-        _ => None,
-    }) {
-        env.attack_ms = ATTACK_MS;
+    });
+    if let Some(env_id) = zone
+        .modules()
+        .iter()
+        .find(|m| matches!(m.kind, ModuleKind::Env(_)))
+        .map(|m| m.id)
+    {
+        let _ = zone.update_module_kind(env_id, |kind| {
+            if let ModuleKind::Env(env) = kind {
+                env.attack_ms = ATTACK_MS;
+            }
+        });
     }
 }
 
@@ -336,10 +342,10 @@ impl workspace::Workspace {
             return None;
         };
         let patch = project.voice_patch(rack_id)?;
-        if patch.zones.len() > 1 || self.rack_ui_for_rack(rack_id).tab == RackTab::Zones {
+        if patch.zones().len() > 1 || self.rack_ui_for_rack(rack_id).tab == RackTab::Zones {
             Some(BounceTarget::ReplaceZone {
                 rack: rack_id,
-                zone_id: patch.zones.get(self.active_zone_index(rack_id, patch))?.id,
+                zone_id: patch.zones()[self.active_zone_index(rack_id, patch)].id(),
                 zone_name: None,
             })
         } else {
@@ -454,10 +460,10 @@ impl Document {
         let label = match zone.slot {
             ZoneSlot::Existing(index) => rack
                 .voice_patch()
-                .and_then(|p| p.zones.get(index))
+                .and_then(|p| p.zones().get(index))
                 .context("Target zone missing")?
-                .name
-                .clone(),
+                .name()
+                .to_string(),
             ZoneSlot::Append(midi) => zone.name.map_or_else(|| note_name(midi), str::to_owned),
         };
         Ok((
@@ -775,12 +781,11 @@ impl DurableDocument<'_> {
                 .voice_patch()
                 .context("Target Sound Rack missing voice")?
                 .clone();
-            let (z_idx, mod_id) = match slot {
-                ZoneSlot::Existing(idx) => {
-                    let mid =
-                        AssetCatalogs::ensure_zone_sampler_module(&mut voice.zones[idx], None)?;
-                    let fallback = voice.zones[idx].root_midi;
-                    voice.zones[idx].apply_sample_metadata(
+            let (z_id, mod_id) = match slot {
+                ZoneSlot::Existing(idx) => voice.try_edit_zone_at(idx, |zone| {
+                    let mid = AssetCatalogs::ensure_zone_sampler_module(zone, None)?;
+                    let fallback = zone.root_midi();
+                    zone.apply_sample_metadata(
                         Some(mid),
                         spec.relative_path.clone(),
                         &sample.meta,
@@ -788,10 +793,11 @@ impl DurableDocument<'_> {
                         fallback,
                     );
                     if let Some(custom) = zone_name.filter(|s| !s.trim().is_empty()) {
-                        voice.zones[idx].set_name(custom)?;
+                        zone.set_name(custom)?;
                     }
-                    (idx, mid)
-                }
+                    configure_recorded_zone(zone, mid);
+                    Ok((zone.id(), mid))
+                })?,
                 ZoneSlot::Append(note) => {
                     let zname = zone_name
                         .map_or_else(|| format!("Take {}", note_name(note)), str::to_owned);
@@ -804,17 +810,14 @@ impl DurableDocument<'_> {
                         sample.frames,
                         note,
                     );
-                    zone.low_midi = note;
-                    zone.high_midi = note;
-                    zone.root_midi = note;
+                    zone.try_set_key_range(note, note, note)?;
                     let mid = AssetCatalogs::ensure_zone_sampler_module(&mut zone, None)?;
-                    voice.zones.push(zone);
-                    (voice.zones.len() - 1, mid)
+                    configure_recorded_zone(&mut zone, mid);
+                    let z_id = zone.id();
+                    voice.add_zone(zone)?;
+                    (z_id, mid)
                 }
             };
-            let zone = &mut voice.zones[z_idx];
-            configure_recorded_zone(zone, mod_id);
-            let z_id = zone.id;
             let focus = workspace::SampleFocus {
                 key: module_sample_key(rack_id, z_id, mod_id),
                 frames,
@@ -829,26 +832,20 @@ impl DurableDocument<'_> {
         }
 
         let mut voice = RackPatch::default_sampler();
-        let (z_id, mod_id) = {
-            let zone = voice
-                .zones
-                .first_mut()
-                .context("Sampler rack has no zone")?;
-            zone.root_midi = 60;
+        let (z_id, mod_id) = voice.try_edit_zone_at(0, |zone| {
+            zone.try_set_key_range(zone.low_midi(), zone.high_midi(), 60)?;
             let mid = AssetCatalogs::ensure_zone_sampler_module(zone, None)?;
-            if let Some(m) = zone.module_mut(mid) {
-                if let ModuleKind::Sampler(s) = &mut m.kind {
-                    s.path = Some(spec.relative_path.clone());
-                    s.sample_start = 0;
-                    s.sample_end = sample.frames;
-                    s.loop_mode = SampleLoopMode::Off;
-                    s.loop_start = 0;
-                    s.loop_end = sample.frames;
-                }
-            }
+            zone.update_sampler(mid, |s| {
+                s.path = Some(spec.relative_path.clone());
+                s.sample_start = 0;
+                s.sample_end = sample.frames;
+                s.loop_mode = SampleLoopMode::Off;
+                s.loop_start = 0;
+                s.loop_end = sample.frames;
+            })?;
             configure_recorded_zone(zone, mid);
-            (zone.id, mid)
-        };
+            Ok((zone.id(), mid))
+        })?;
 
         let want_lane = spec.create_lane || spec.place_in_arrange_at.is_some();
         ensure!(

@@ -797,7 +797,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         .workspace()
         .active_rack_zone(app.document().project(), rack_id)
         .unwrap()
-        .id;
+        .id();
     app.author(crate::RackOp::AddModule {
         rack: rack_id,
         zone: zone_id,
@@ -810,7 +810,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         .workspace()
         .active_rack_zone(app.document().project(), rack_id)
         .unwrap()
-        .modules
+        .modules()
         .iter()
         .find(|m| m.name == "TestLfo")
         .unwrap()
@@ -820,7 +820,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         .workspace()
         .active_rack_zone(app.document().project(), rack_id)
         .unwrap()
-        .modules
+        .modules()
         .iter()
         .find(|m| m.kind.tag() == ModuleKindTag::Filter)
         .unwrap()
@@ -831,7 +831,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         .workspace()
         .active_rack_zone(app.document().project(), rack_id)
         .unwrap()
-        .cables
+        .cables()
         .len();
     app.pointer_lens(
         crate::pointer::focused_test_source(&app).sound(SoundOp::ConnectRackCable {
@@ -846,7 +846,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         .workspace()
         .active_rack_zone(app.document().project(), rack_id)
         .unwrap()
-        .cables
+        .cables()
         .last()
         .copied()
         .unwrap();
@@ -877,7 +877,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
             .workspace()
             .active_rack_zone(app.document().project(), rack_id)
             .unwrap()
-            .cables
+            .cables()
             .len(),
         cables_before
     );
@@ -1391,7 +1391,13 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
 
     // 1. Sample CropEnd / LoopEnd `end: Some(0)` clamps to `start + min_span` instead of teleporting to end.
     let rack_id = app.document().project().voice_racks().next().unwrap().id;
-    let zone_id = app.document().project().voice_patch(rack_id).unwrap().zones[0].id;
+    let zone_id = app
+        .document()
+        .project()
+        .voice_patch(rack_id)
+        .unwrap()
+        .first_zone()
+        .id();
     app.author(crate::RackOp::AddModule {
         rack: rack_id,
         zone: zone_id,
@@ -1406,7 +1412,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
         .unwrap()
         .zone(zone_id)
         .unwrap()
-        .modules
+        .modules()
         .iter()
         .find(|m| matches!(m.kind, cadence_core::rack::ModuleKind::Sampler(_)))
         .unwrap()

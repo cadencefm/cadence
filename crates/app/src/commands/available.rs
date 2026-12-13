@@ -218,9 +218,9 @@ impl Catalog {
             .and_then(|id| view.playback.document().project().rack(id))
             .map(|r| {
                 let voice = r.voice_patch();
-                let zones = voice.map_or(0, |v| v.zones.len());
+                let zones = voice.map_or(0, |v| v.zones().len());
                 let mods: usize =
-                    voice.map_or(0, |v| v.zones.iter().map(|z| z.modules.len()).sum());
+                    voice.map_or(0, |v| v.zones().iter().map(|z| z.modules().len()).sum());
                 format!("{} (Rack · {zones}z/{mods}m)", r.name)
             })
             .unwrap_or_else(|| "Active Voice Rack".into());
@@ -896,8 +896,8 @@ impl Catalog {
                     || "Rack".into(),
                     |r| match r.voice_patch() {
                         Some(voice) => {
-                            let zones = voice.zones.len();
-                            let mods: usize = voice.zones.iter().map(|z| z.modules.len()).sum();
+                            let zones = voice.zones().len();
+                            let mods: usize = voice.zones().iter().map(|z| z.modules().len()).sum();
                             format!(
                                 "Voice · {zones}z/{mods}m → {} · {} FX",
                                 crate::workspace::mixer::label(

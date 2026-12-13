@@ -1131,9 +1131,9 @@ fn save_as_updates_asset_base_relativizes_preset_and_keeps_memory_samples_hermet
 
     let rack_id = app.document().project().voice_racks().next().unwrap().id;
     let mut voice = cadence_core::rack::RackPatch::default_sampler();
-    for (_, _, smp) in voice.sampler_modules_mut() {
-        smp.path = Some("./samples/kick.wav".into());
-    }
+    voice.rewrite_sampler_paths(|_, _, path| {
+        *path = Some("./samples/kick.wav".into());
+    });
     voice.validate().unwrap();
     app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::UpdateRackVoice { id: rack_id, voice },
@@ -1388,14 +1388,15 @@ fn zone_load_preset_prunes_dangling_panel_pins_and_pad_kit_add_zone_preserves_bo
     let (mut app, _io) = memory_app(Project::demo());
     let rack_id = app.document().project().voice_racks().next().unwrap().id;
     let patch = app.document().project().voice_patch(rack_id).unwrap();
-    let old_module_id = patch.zones[0]
-        .modules
+    let old_module_id = patch
+        .first_zone()
+        .modules()
         .iter()
         .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
         .expect("demo voice rack has Filter module")
         .id;
     assert!(
-        patch.panel_pins.iter().any(|p| matches!(
+        patch.panel_pins().iter().any(|p| matches!(
             p.target,
             InstrumentParam::Module { module, .. } if module == old_module_id
         )),
@@ -1414,7 +1415,7 @@ fn zone_load_preset_prunes_dangling_panel_pins_and_pad_kit_add_zone_preserves_bo
         "rack must remain valid after loading zone preset"
     );
     assert!(
-        !updated_patch.panel_pins.iter().any(|p| matches!(
+        !updated_patch.panel_pins().iter().any(|p| matches!(
             p.target,
             InstrumentParam::Module { module, .. } if module == old_module_id
         )),
@@ -1446,10 +1447,8 @@ fn zone_load_preset_prunes_dangling_panel_pins_and_pad_kit_add_zone_preserves_bo
         .next()
         .unwrap()
         .id;
-    let kit_voice = RackPatch {
-        zones: vec![RackZone::sample_pad(1, "Kick", 36, "WideInst_C4.wav")],
-        ..Default::default()
-    };
+    let kit_voice =
+        RackPatch::single_zone(RackZone::sample_pad(1, "Kick", 36, "WideInst_C4.wav")).unwrap();
     kit_app
         .author(cadence_app::MaterialEdit::Edit {
             edit: Edit::UpdateRackVoice {
@@ -1473,19 +1472,19 @@ fn zone_load_preset_prunes_dangling_panel_pins_and_pad_kit_add_zone_preserves_bo
         let _ = kit_app.poll_browser_updates();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let final_zones = &kit_app
+    let final_zones = kit_app
         .document()
         .project()
         .voice_patch(kit_rack_id)
         .unwrap()
-        .zones;
+        .zones();
     assert_eq!(final_zones.len(), 2, "pad kit should now have 2 zones");
     let pad = &final_zones[1];
-    assert_eq!(pad.low_midi, 37);
-    assert_eq!(pad.high_midi, 37);
-    assert_eq!(pad.root_midi, 37);
+    assert_eq!(pad.low_midi(), 37);
+    assert_eq!(pad.high_midi(), 37);
+    assert_eq!(pad.root_midi(), 37);
     let sampler_root = pad
-        .modules
+        .modules()
         .iter()
         .find_map(|m| match &m.kind {
             ModuleKind::Sampler(s) => Some(s.root_midi),

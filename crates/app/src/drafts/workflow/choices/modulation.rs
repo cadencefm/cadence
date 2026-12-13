@@ -28,7 +28,7 @@ impl WorkflowDraft {
     pub(super) fn modulation_targets(&self, project: &Project, out: &mut Rows<'_, ModTargetNode>) {
         for r in &project.racks {
             let detail = match r.voice_patch() {
-                Some(p) => format!("Sound Rack ({}z) · #{}", p.zones.len(), r.id),
+                Some(p) => format!("Sound Rack ({}z) · #{}", p.zones().len(), r.id),
                 None => format!("{} Rack · #{}", r.role().label(), r.id),
             };
             out.item(
@@ -155,7 +155,7 @@ impl WorkflowDraft {
         patch: &cadence_core::rack::RackPatch,
         out: &mut Rows<'_, ParamRef>,
     ) {
-        let multi_zone = patch.zones.len() > 1;
+        let multi_zone = patch.zones().len() > 1;
         for p in RackParam::ALL {
             out.item(
                 None,
@@ -167,35 +167,35 @@ impl WorkflowDraft {
                 },
             );
         }
-        for zone in &patch.zones {
+        for zone in patch.zones() {
             for zp in ZoneParam::ALL
                 .iter()
                 .copied()
                 .filter(|p| p.is_automatable())
             {
                 let label = if multi_zone {
-                    format!("z{} {} · {}", zone.id, zone.name, zp.label())
+                    format!("z{} {} · {}", zone.id(), zone.name(), zp.label())
                 } else {
                     format!("Zone · {}", zp.label())
                 };
                 out.item(
                     None,
                     label,
-                    format!("z{} · {}", zone.id, zp.name()),
+                    format!("z{} · {}", zone.id(), zp.name()),
                     ParamRef::Zone {
                         rack: rack_id,
-                        zone: zone.id,
+                        zone: zone.id(),
                         param: zp,
                     },
                 );
             }
-            for m in &zone.modules {
+            for m in zone.modules() {
                 for &mp in m.kind.tag().params() {
                     if !mp.is_automatable() {
                         continue;
                     }
                     let label = if multi_zone {
-                        format!("{}.{} · {}", zone.name, m.name, mp.label())
+                        format!("{}.{} · {}", zone.name(), m.name, mp.label())
                     } else {
                         format!("{} · {}", m.name, mp.label())
                     };
@@ -204,21 +204,21 @@ impl WorkflowDraft {
                         label,
                         format!(
                             "z{} m{} · {} · {}",
-                            zone.id,
+                            zone.id(),
                             m.id,
                             m.kind.tag().short_badge(),
                             mp.name()
                         ),
                         ParamRef::Module {
                             rack: rack_id,
-                            zone: zone.id,
+                            zone: zone.id(),
                             module: m.id,
                             param: mp,
                         },
                     );
                 }
             }
-            for c in &zone.cables {
+            for c in zone.cables() {
                 let from = zone
                     .module(c.from_module)
                     .map_or_else(|| format!("m{}", c.from_module), |m| m.name.clone());
@@ -228,10 +228,10 @@ impl WorkflowDraft {
                 out.item(
                     None,
                     format!("Cable c{} · {from} → {to}.{}", c.id, c.to_port.slug()),
-                    format!("z{} attenuverter", zone.id),
+                    format!("z{} attenuverter", zone.id()),
                     ParamRef::Cable {
                         rack: rack_id,
-                        zone: zone.id,
+                        zone: zone.id(),
                         cable: c.id,
                     },
                 );

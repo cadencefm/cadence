@@ -2799,21 +2799,14 @@ mod tests {
         .enumerate()
         .map(|(i, (midi, name))| {
             let mut z = RackZone::blank_sample((i + 1) as u16, name);
-            z.low_midi = midi;
-            z.high_midi = midi;
-            z.root_midi = midi;
+            z.set_midi_bounds(midi, midi, Some(midi));
             z
         })
         .collect();
         project.racks.push(cadence_core::mixer::Rack::voice(
             kit_id,
             "TR-909 Synth",
-            RackPatch {
-                kit_name: "TR-909 Synth".into(),
-                zones,
-                panel_pins: Vec::new(),
-                ..RackPatch::default_synth()
-            },
+            RackPatch::from_zones("TR-909 Synth", zones).unwrap(),
         ));
         project.racks.push(cadence_core::mixer::Rack::voice(
             synth_id,

@@ -41,15 +41,18 @@ fn send_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> cadence_ap
 }
 
 fn synth_zone(id: u16, name: &str, midi: u8, cutoff_hz: f32) -> RackZone {
-    let mut zone = RackPatch::default_synth().zones.remove(0);
-    zone.id = id;
-    zone.name = name.into();
-    zone.low_midi = midi;
-    zone.high_midi = midi;
-    zone.root_midi = midi;
-    if let Some(ModuleKind::Filter(f)) = zone.module_mut(2).map(|m| &mut m.kind) {
-        f.cutoff_hz = cutoff_hz;
-    }
+    let mut zone = RackPatch::default_synth()
+        .into_first_zone()
+        .with_id(id)
+        .unwrap();
+    zone.set_name(name).unwrap();
+    zone.set_midi_bounds(midi, midi, Some(midi));
+    zone.update_module_kind(2, |kind| {
+        if let ModuleKind::Filter(f) = kind {
+            f.cutoff_hz = cutoff_hz;
+        }
+    })
+    .unwrap();
     zone
 }
 
@@ -68,10 +71,16 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
 
     // Build synthetic Synth, Sampler, and Kit Rack presets on disk (100% self-contained).
     let mut bright_synth = RackPatch::default_synth();
-    if let Some(ModuleKind::Filter(f)) = bright_synth.zones[0].module_mut(2).map(|m| &mut m.kind) {
-        f.cutoff_hz = 6400.0;
-        f.resonance = 0.42;
-    }
+    bright_synth
+        .try_edit_zone_at(0, |z| {
+            z.update_module_kind(2, |kind| {
+                if let ModuleKind::Filter(f) = kind {
+                    f.cutoff_hz = 6400.0;
+                    f.resonance = 0.42;
+                }
+            })
+        })
+        .unwrap();
     cadence_formats::presets::save_preset(
         &presets_dir.join("bright-saw.preset.json"),
         &RackPreset::new("Bright Saw", Some("Lead".into()), bright_synth.clone()),
@@ -79,9 +88,15 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
     .unwrap();
 
     let mut sub_synth = RackPatch::default_synth();
-    if let Some(ModuleKind::Filter(f)) = sub_synth.zones[0].module_mut(2).map(|m| &mut m.kind) {
-        f.cutoff_hz = 320.0;
-    }
+    sub_synth
+        .try_edit_zone_at(0, |z| {
+            z.update_module_kind(2, |kind| {
+                if let ModuleKind::Filter(f) = kind {
+                    f.cutoff_hz = 320.0;
+                }
+            })
+        })
+        .unwrap();
     cadence_formats::presets::save_preset(
         &presets_dir.join("deep-sub.preset.json"),
         &RackPreset::new("Deep Sub", Some("Bass".into()), sub_synth),
@@ -89,14 +104,19 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
     .unwrap();
 
     let mut sampler_preset = RackPatch::default_sampler();
-    if let Some(ModuleKind::Sampler(s)) = sampler_preset.zones[0].module_mut(1).map(|m| &mut m.kind)
-    {
-        s.path = Some("tone.wav".into());
-    }
-    if let Some(ModuleKind::Filter(f)) = sampler_preset.zones[0].module_mut(2).map(|m| &mut m.kind)
-    {
-        f.cutoff_hz = 4200.0;
-    }
+    sampler_preset
+        .try_edit_zone_at(0, |z| {
+            z.update_sampler(1, |s| {
+                s.path = Some("tone.wav".into());
+            })?;
+            let _ = z.update_module_kind(2, |kind| {
+                if let ModuleKind::Filter(f) = kind {
+                    f.cutoff_hz = 4200.0;
+                }
+            });
+            Ok(())
+        })
+        .unwrap();
     cadence_formats::presets::save_preset(
         &presets_dir.join("clean-tone.preset.json"),
         &RackPreset::new("Clean Tone Sampler", Some("Sampler".into()), sampler_preset),
@@ -423,19 +443,14 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_section_valu
     //   3. A Project Macro (`M1`) with a zone-2 `MacroBinding`.
     let mut project = Project::demo();
     let kit_id = project.max_id() + 1;
-    let orig_kit = RackPatch {
-        kit_name: "PercKit".into(),
-        zones: vec![
+    let orig_kit = RackPatch::from_zones(
+        "PercKit",
+        vec![
             synth_zone(1, "Kick", 36, 7_000.0),
             synth_zone(2, "Snare", 37, 3_200.0),
         ],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
+    )
+    .unwrap();
     project.racks.push(Rack::voice(kit_id, "PercKit", orig_kit));
 
     let val_node_id = project.max_id() + 1;
@@ -487,35 +502,22 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_section_valu
 
     // Save two Kit Rack presets: a 1-zone preset (triggers zone-2 pruning during preview)
     // and an alternate 2-zone preset (still compatible with zone-2 Filter Cutoff).
-    let one_zone_kit = RackPatch {
-        kit_name: "One Zone".into(),
-        zones: vec![synth_zone(1, "SoloKick", 36, 900.0)],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
+    let one_zone_kit =
+        RackPatch::from_zones("One Zone", vec![synth_zone(1, "SoloKick", 36, 900.0)]).unwrap();
     cadence_formats::presets::save_preset(
         &presets_dir.join("one-zone-minimal.preset.json"),
         &RackPreset::new("One Zone Minimal", Some("Kit".into()), one_zone_kit),
     )
     .unwrap();
 
-    let two_zone_alt = RackPatch {
-        kit_name: "Two Zone Alt".into(),
-        zones: vec![
+    let two_zone_alt = RackPatch::from_zones(
+        "Two Zone Alt",
+        vec![
             synth_zone(1, "AltKick", 36, 7_000.0),
             synth_zone(2, "AltSnare", 37, 6_800.0),
         ],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
+    )
+    .unwrap();
     cadence_formats::presets::save_preset(
         &presets_dir.join("two-zone-alt.preset.json"),
         &RackPreset::new("Two Zone Alt", Some("Kit".into()), two_zone_alt),
@@ -909,10 +911,14 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
     ])
     .unwrap();
     assert_eq!(app.bindings().mode_name(), "STUDIO");
-    let Some(ModuleKind::Filter(flt)) =
-        app.document().project().voice_patch(rack_id).unwrap().zones[0]
-            .module(4)
-            .map(|m| &m.kind)
+    let Some(ModuleKind::Filter(flt)) = app
+        .document()
+        .project()
+        .voice_patch(rack_id)
+        .unwrap()
+        .first_zone()
+        .module(4)
+        .map(|m| &m.kind)
     else {
         panic!("expected Filter module 4 on demo Saw");
     };
@@ -980,7 +986,12 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
     app.press_keys(["Enter", "C", "2", "Enter"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "STUDIO");
     assert_eq!(
-        app.document().project().voice_patch(kit_id).unwrap().zones[0].low_midi,
+        app.document()
+            .project()
+            .voice_patch(kit_id)
+            .unwrap()
+            .first_zone()
+            .low_midi(),
         36
     );
 

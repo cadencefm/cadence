@@ -468,9 +468,10 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     let mut app = demo_app();
     let saw_id = app.document().project().racks[0].id;
     let saw_patch = app.document().project().voice_patch(saw_id).unwrap();
-    let saw_zone = saw_patch.zones[0].id;
-    let saw_filter = saw_patch.zones[0]
-        .modules
+    let saw_zone = saw_patch.first_zone().id();
+    let saw_filter = saw_patch
+        .first_zone()
+        .modules()
         .iter()
         .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
         .expect("Saw filter module")

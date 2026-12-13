@@ -173,11 +173,10 @@ impl workspace::Workspace {
                 if focus(self) {
                     return;
                 }
-                if let Some(module) = self.active_rack_zone(project, rack).and_then(|z| {
-                    z.modules
-                        .iter()
-                        .find(|m| m.kind.tag() == ModuleKindTag::Out)
-                }) {
+                if let Some(module) = self
+                    .active_rack_zone(project, rack)
+                    .and_then(|z| z.out_module())
+                {
                     self.focus_panel_module(project, rack, module.id);
                 }
             }
@@ -1174,27 +1173,27 @@ impl<'a> Links<'a> {
                             ));
                         }
                     };
-                    for pin in &patch.panel_pins {
+                    for pin in patch.panel_pins() {
                         push_param(pin.target, "Pinned");
                     }
                     for p in RackParam::ALL {
                         push_param(InstrumentParam::Rack { param: p }, "Rack");
                     }
-                    for zone in &patch.zones {
+                    for zone in patch.zones() {
                         for zp in ZoneParam::ALL {
                             push_param(
                                 InstrumentParam::Zone {
-                                    zone: zone.id,
+                                    zone: zone.id(),
                                     param: zp,
                                 },
-                                &zone.name,
+                                zone.name(),
                             );
                         }
-                        for m in &zone.modules {
+                        for m in zone.modules() {
                             for &mp in m.kind.tag().params() {
                                 push_param(
                                     InstrumentParam::Module {
-                                        zone: zone.id,
+                                        zone: zone.id(),
                                         module: m.id,
                                         param: mp,
                                     },
@@ -1202,10 +1201,10 @@ impl<'a> Links<'a> {
                                 );
                             }
                         }
-                        for c in &zone.cables {
+                        for c in zone.cables() {
                             push_param(
                                 InstrumentParam::Cable {
-                                    zone: zone.id,
+                                    zone: zone.id(),
                                     cable: c.id,
                                 },
                                 "Cable",

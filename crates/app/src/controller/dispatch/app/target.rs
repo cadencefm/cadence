@@ -543,7 +543,7 @@ impl App {
                         let zone_id = w
                             .active_rack_zone(project, rack)
                             .context("Select a zone")?
-                            .id;
+                            .id();
                         if scope == DetailRackZones {
                             self.edit_zone(Some(rack), Some(zone_id), zones::ZoneEdit::Remove)
                         } else {

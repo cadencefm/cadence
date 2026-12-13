@@ -149,7 +149,7 @@ impl crate::view::FrameProjection<'_> {
         self.resolve_live_rack_param(
             ctx.rack_id,
             InstrumentParam::Cable {
-                zone: ctx.zone.id,
+                zone: ctx.zone.id(),
                 cable: cable.id,
             },
             live_cache,
@@ -196,7 +196,8 @@ impl crate::view::FrameProjection<'_> {
                 live_waveform,
             };
         };
-        let (eff_mod, modded) = self.live_effective_module(rack_id, zone.id, base_mod, live_cache);
+        let (eff_mod, modded) =
+            self.live_effective_module(rack_id, zone.id(), base_mod, live_cache);
 
         match (&base_mod.kind, &eff_mod.kind) {
             (ModuleKind::Vco(_), ModuleKind::Vco(v)) => {
@@ -244,15 +245,16 @@ impl crate::view::FrameProjection<'_> {
     ) -> ModuleVisualView {
         let (osc_label, osc_curve) = ctx
             .zone
-            .modules
+            .modules()
             .iter()
             .find(|m| matches!(m.kind, ModuleKind::Vco(_)))
             .map(|m| {
-                let (eff, _) = self.live_effective_module(ctx.rack_id, ctx.zone.id, m, live_cache);
+                let (eff, _) =
+                    self.live_effective_module(ctx.rack_id, ctx.zone.id(), m, live_cache);
                 let ModuleKind::Vco(v) = &eff.kind else {
                     unreachable!()
                 };
-                let fm_src = ctx.zone.cables.iter().find_map(|c| {
+                let fm_src = ctx.zone.cables().iter().find_map(|c| {
                     if c.to_module == m.id && c.to_port == InPort::FmIn {
                         let eff_amt =
                             self.resolve_live_cable_amount(ctx, c, ModuleKindTag::Vco, live_cache);
@@ -284,7 +286,7 @@ impl crate::view::FrameProjection<'_> {
             filter_mod_cutoff_norm,
         ) = if let Some(fm) = ctx
             .zone
-            .modules
+            .modules()
             .iter()
             .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
         {
@@ -292,7 +294,7 @@ impl crate::view::FrameProjection<'_> {
                 unreachable!()
             };
             let (eff, modded) =
-                self.live_effective_module(ctx.rack_id, ctx.zone.id, fm, live_cache);
+                self.live_effective_module(ctx.rack_id, ctx.zone.id(), fm, live_cache);
             let ModuleKind::Filter(eff_f) = &eff.kind else {
                 unreachable!()
             };
@@ -355,9 +357,9 @@ impl crate::view::FrameProjection<'_> {
                     live_cache,
                 )
                 .map(|n| RackParam::Resonance.denormalize(n));
-            let eff_cut = live_cut.unwrap_or(ctx.rack.cutoff_hz);
-            let eff_res = live_res.unwrap_or(ctx.rack.resonance);
-            let base_norm = log_to_norm(ctx.rack.cutoff_hz, 20.0, ctx.high_hz);
+            let eff_cut = live_cut.unwrap_or(ctx.rack.cutoff_hz());
+            let eff_res = live_res.unwrap_or(ctx.rack.resonance());
+            let base_norm = log_to_norm(ctx.rack.cutoff_hz(), 20.0, ctx.high_hz);
             let mod_norm = live_cut.map(|hz| log_to_norm(hz, 20.0, ctx.high_hz));
             let lbl = format!("RACK FILTER · {}", format_hz(eff_cut));
             let sample_rack = |cut: f32, res: f32| {
@@ -369,7 +371,7 @@ impl crate::view::FrameProjection<'_> {
             };
             let curve = sample_rack(eff_cut, eff_res);
             let base_curve = if live_cut.is_some() || live_res.is_some() {
-                sample_rack(ctx.rack.cutoff_hz, ctx.rack.resonance)
+                sample_rack(ctx.rack.cutoff_hz(), ctx.rack.resonance())
             } else {
                 curve.clone()
             };
@@ -378,11 +380,12 @@ impl crate::view::FrameProjection<'_> {
 
         let (env_label, env_curve) = ctx
             .zone
-            .modules
+            .modules()
             .iter()
             .find(|m| matches!(m.kind, ModuleKind::Env(_)))
             .map(|m| {
-                let (eff, _) = self.live_effective_module(ctx.rack_id, ctx.zone.id, m, live_cache);
+                let (eff, _) =
+                    self.live_effective_module(ctx.rack_id, ctx.zone.id(), m, live_cache);
                 let ModuleKind::Env(e) = &eff.kind else {
                     unreachable!()
                 };
@@ -400,7 +403,7 @@ impl crate::view::FrameProjection<'_> {
             .unwrap_or((None, Vec::new()));
 
         ModuleVisualView::PinnedOverview {
-            pin_count: ctx.rack.panel_pins.len(),
+            pin_count: ctx.rack.panel_pins().len(),
             freq_high_hz: ctx.high_hz,
             freq_axis: super::super::FreqAxisView::for_high_hz(ctx.high_hz),
             osc_label,
@@ -424,7 +427,7 @@ impl crate::view::FrameProjection<'_> {
         live_waveform: Vec<f32>,
         live_cache: &mut LiveParamCache,
     ) -> ModuleVisualView {
-        let fm_src = ctx.zone.cables.iter().find_map(|c| {
+        let fm_src = ctx.zone.cables().iter().find_map(|c| {
             if c.to_module == base_mod.id && c.to_port == InPort::FmIn {
                 let eff_amt =
                     self.resolve_live_cable_amount(ctx, c, ModuleKindTag::Vco, live_cache);
@@ -469,7 +472,7 @@ impl crate::view::FrameProjection<'_> {
         s: &SamplerModule,
         live_waveform: Vec<f32>,
     ) -> ModuleVisualView {
-        let key = module_sample_key(ctx.rack_id, ctx.zone.id, base_mod.id);
+        let key = module_sample_key(ctx.rack_id, ctx.zone.id(), base_mod.id);
         if let Some(sample) = self.assets.resolved().sample(key) {
             let frames = sample.frames.max(1);
             let start = s.sample_start.min(frames.saturating_sub(1));
@@ -543,7 +546,7 @@ impl crate::view::FrameProjection<'_> {
         // polarity/scaling in the LFO waveform preview (respecting live cable modulation).
         let out_cables: Vec<&cadence_core::rack::PatchCable> = ctx
             .zone
-            .cables
+            .cables()
             .iter()
             .filter(|c| c.from_module == base_mod.id)
             .collect();
@@ -648,7 +651,7 @@ impl crate::view::FrameProjection<'_> {
     ) -> ModuleVisualView {
         let cv_cables: Vec<&cadence_core::rack::PatchCable> = ctx
             .zone
-            .cables
+            .cables()
             .iter()
             .filter(|c| c.to_module == base_mod.id && c.to_port == InPort::Cv)
             .collect();
@@ -965,7 +968,7 @@ fn build_resonator_visual(
             * semitones_to_ratio_f64(semi))
         .clamp(res_min, res_max),
         PitchTracking::Chromatic => {
-            midi_to_hz(f64::from(ctx.zone.root_midi) + semi).clamp(res_min, res_max)
+            midi_to_hz(f64::from(ctx.zone.root_midi()) + semi).clamp(res_min, res_max)
         }
     };
     let descs = resonator_mode_descriptors(
@@ -1025,7 +1028,7 @@ fn build_out_visual(
         "{} · {} · glide {:.0}ms{}",
         v.voice_mode.label(),
         v.pitch_tracking.label(),
-        v.glide_ms,
+        v.glide_ms(),
         if v.legato { " · legato" } else { "" }
     );
     ModuleVisualView::Out {

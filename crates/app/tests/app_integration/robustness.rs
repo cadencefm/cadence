@@ -494,7 +494,7 @@ fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
     apply_rack_modulation(&mut rack, attack_p, 1.0, 1000);
     apply_rack_modulation(&mut rack, decay_p, 1.0, 1000);
     apply_rack_modulation(&mut rack, release_p, 1.0, 1000);
-    let ModuleKind::Env(env) = rack.zones[0].module(4).unwrap().kind else {
+    let ModuleKind::Env(env) = rack.first_zone().module(4).unwrap().kind else {
         panic!("expected Amp Env")
     };
     assert!((env.attack_ms - 10_000.0).abs() < 1e-2);

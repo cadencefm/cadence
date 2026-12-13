@@ -318,9 +318,7 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
     p.racks.push(r_synth);
     if let Some(rel) = sample_rel_path {
         let mut smp_rack = RackPatch::default_sampler();
-        for (_, _, smp) in smp_rack.sampler_modules_mut() {
-            smp.path = Some(rel.into());
-        }
+        smp_rack.rewrite_sampler_paths(|_, _, path| *path = Some(rel.into()));
         let mut r_smp = Rack::voice(2, "Sampler", smp_rack);
         r_smp.out.sends.push(RackSend {
             target: 3,
@@ -436,9 +434,7 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
 fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
     let mut project = synthetic_parity_project(None);
     let mut bad_rack = cadence_core::rack::RackPatch::default_sampler();
-    for (_, _, smp) in bad_rack.sampler_modules_mut() {
-        smp.path = Some("/tmp/not-portable.wav".into());
-    }
+    bad_rack.rewrite_sampler_paths(|_, _, path| *path = Some("/tmp/not-portable.wav".into()));
     project.racks.push(cadence_core::mixer::Rack::voice(
         999,
         "BadSampler",
@@ -661,7 +657,7 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
     use cadence_core::music::NoteEvent;
     use cadence_core::rack::{
         module_sample_key, EnvModule, InPort, ModuleKind, OutModule, PatchCable, RackModule,
-        RackPatch, RackZone, SamplerModule, VcaModule, VcoModule, VoiceSettings, Waveform,
+        RackPatch, RackZone, RackZoneSpec, SamplerModule, VcaModule, VcoModule, Waveform,
     };
     use cadence_core::sampler::{SampleData, SampleMetadata};
     use std::sync::Arc;
@@ -698,65 +694,52 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
         power / slice.len() as f64
     };
 
-    let make_synth_rack = |pan: f32| RackPatch {
-        kit_name: String::new(),
-        zones: vec![RackZone {
-            id: 1,
-            name: "Synth".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
-            modules: vec![
-                RackModule::new(
-                    1,
-                    "VCO",
-                    ModuleKind::Vco(VcoModule {
-                        waveform: Waveform::Sine,
-                        level: 0.7,
-                        ..VcoModule::default()
-                    }),
-                ),
-                RackModule::new(2, "VCA", ModuleKind::Vca(VcaModule::default())),
-                RackModule::new(
-                    3,
-                    "Env",
-                    ModuleKind::Env(EnvModule {
-                        attack_ms: 1.0,
-                        decay_ms: 1.0,
-                        sustain: 1.0,
-                        ..EnvModule::default()
-                    }),
-                ),
-                RackModule::new(
-                    4,
-                    "Out",
-                    ModuleKind::Out(OutModule {
-                        gain_db: 0.0,
-                        pan,
-                        spread: 0.0,
-                    }),
-                ),
-            ],
-            cables: vec![
-                PatchCable::new(1, 1, 2, InPort::In, 1.0),
-                PatchCable::new(2, 2, 4, InPort::In, 1.0),
-                PatchCable::new(3, 3, 2, InPort::Cv, 1.0),
-            ],
-        }],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
+    let make_synth_rack = |pan: f32| {
+        RackPatch::single_zone(
+            RackZone::from_spec(RackZoneSpec {
+                id: 1,
+                name: "Synth".into(),
+                modules: vec![
+                    RackModule::new(
+                        1,
+                        "VCO",
+                        ModuleKind::Vco(VcoModule {
+                            waveform: Waveform::Sine,
+                            level: 0.7,
+                            ..VcoModule::default()
+                        }),
+                    ),
+                    RackModule::new(2, "VCA", ModuleKind::Vca(VcaModule::default())),
+                    RackModule::new(
+                        3,
+                        "Env",
+                        ModuleKind::Env(EnvModule {
+                            attack_ms: 1.0,
+                            decay_ms: 1.0,
+                            sustain: 1.0,
+                            ..EnvModule::default()
+                        }),
+                    ),
+                    RackModule::new(
+                        4,
+                        "Out",
+                        ModuleKind::Out(OutModule {
+                            gain_db: 0.0,
+                            pan,
+                            spread: 0.0,
+                        }),
+                    ),
+                ],
+                cables: vec![
+                    PatchCable::new(1, 1, 2, InPort::In, 1.0),
+                    PatchCable::new(2, 2, 4, InPort::In, 1.0),
+                    PatchCable::new(3, 3, 2, InPort::Cv, 1.0),
+                ],
+                ..RackZoneSpec::default()
+            })
+            .unwrap(),
+        )
+        .unwrap()
     };
 
     // 1. Synth mono equal-power pan across [-1, 1]
@@ -788,66 +771,53 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
         peaks: vec![(-0.5, 0.5); 64].into_boxed_slice(),
         meta: SampleMetadata::default(),
     });
-    let make_sampler_rack = |pan: f32| RackPatch {
-        kit_name: String::new(),
-        zones: vec![RackZone {
-            id: 1,
-            name: "Sampler".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
-            modules: vec![
-                RackModule::new(
-                    1,
-                    "Sampler",
-                    ModuleKind::Sampler(SamplerModule {
-                        path: Some("./pan_ref.wav".into()),
-                        root_midi: 60,
-                        one_shot: false,
-                        ..SamplerModule::default()
-                    }),
-                ),
-                RackModule::new(2, "VCA", ModuleKind::Vca(VcaModule::default())),
-                RackModule::new(
-                    3,
-                    "Env",
-                    ModuleKind::Env(EnvModule {
-                        attack_ms: 1.0,
-                        decay_ms: 1.0,
-                        sustain: 1.0,
-                        ..EnvModule::default()
-                    }),
-                ),
-                RackModule::new(
-                    4,
-                    "Out",
-                    ModuleKind::Out(OutModule {
-                        gain_db: 0.0,
-                        pan,
-                        spread: 0.0,
-                    }),
-                ),
-            ],
-            cables: vec![
-                PatchCable::new(1, 1, 2, InPort::In, 1.0),
-                PatchCable::new(2, 2, 4, InPort::In, 1.0),
-                PatchCable::new(3, 3, 2, InPort::Cv, 1.0),
-            ],
-        }],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
+    let make_sampler_rack = |pan: f32| {
+        RackPatch::single_zone(
+            RackZone::from_spec(RackZoneSpec {
+                id: 1,
+                name: "Sampler".into(),
+                modules: vec![
+                    RackModule::new(
+                        1,
+                        "Sampler",
+                        ModuleKind::Sampler(SamplerModule {
+                            path: Some("./pan_ref.wav".into()),
+                            root_midi: 60,
+                            one_shot: false,
+                            ..SamplerModule::default()
+                        }),
+                    ),
+                    RackModule::new(2, "VCA", ModuleKind::Vca(VcaModule::default())),
+                    RackModule::new(
+                        3,
+                        "Env",
+                        ModuleKind::Env(EnvModule {
+                            attack_ms: 1.0,
+                            decay_ms: 1.0,
+                            sustain: 1.0,
+                            ..EnvModule::default()
+                        }),
+                    ),
+                    RackModule::new(
+                        4,
+                        "Out",
+                        ModuleKind::Out(OutModule {
+                            gain_db: 0.0,
+                            pan,
+                            spread: 0.0,
+                        }),
+                    ),
+                ],
+                cables: vec![
+                    PatchCable::new(1, 1, 2, InPort::In, 1.0),
+                    PatchCable::new(2, 2, 4, InPort::In, 1.0),
+                    PatchCable::new(3, 3, 2, InPort::Cv, 1.0),
+                ],
+                ..RackZoneSpec::default()
+            })
+            .unwrap(),
+        )
+        .unwrap()
     };
     let sample_key = module_sample_key(1, 1, 1);
     let smp_center = measure_power(
@@ -874,7 +844,7 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
     use cadence_core::music::NoteEvent;
     use cadence_core::rack::{
         EnvModule, InPort, ModuleKind, OutModule, PatchCable, RackModule, RackPatch, RackZone,
-        VcaModule, VcoModule, VoiceSettings, Waveform,
+        RackZoneSpec, VcaModule, VcoModule, Waveform,
     };
 
     let sr = 24_000u32;
@@ -898,22 +868,10 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
             events,
         },
     ));
-    let wall_rack = RackPatch {
-        kit_name: String::new(),
-        zones: vec![RackZone {
+    let wall_rack = RackPatch::single_zone(
+        RackZone::from_spec(RackZoneSpec {
             id: 1,
             name: "Wall".into(),
-            low_midi: 0,
-            high_midi: 127,
-            root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
-            gain_db: 0.0,
-            pan: 0.0,
-            choke_group: None,
-            muted: false,
-            solo: false,
-            voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
                     1,
@@ -941,14 +899,11 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
                 PatchCable::new(2, 2, 4, InPort::In, 1.0),
                 PatchCable::new(3, 3, 2, InPort::Cv, 1.0),
             ],
-        }],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
+            ..RackZoneSpec::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
     p.racks.push(Rack::voice(1, "WallSynth", wall_rack));
     let mut lane = Lane::new(1, "Wall", 1);
     lane.placements.push(Placement::new(1, 1, 0, 16));
@@ -985,7 +940,7 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
     use cadence_core::music::NoteEvent;
     use cadence_core::rack::{
         EnvModule, InPort, ModuleKind, OutModule, PatchCable, RackModule, RackPatch, RackZone,
-        VcaModule, VcoModule, VoiceSettings, Waveform,
+        RackZoneSpec, VcaModule, VcoModule, Waveform,
     };
 
     let sr = 24_000u32;
@@ -995,72 +950,63 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
                      high_vel: f32,
                      gain_db: f32,
                      choke_group: Option<u8>,
-                     pan: f32| RackZone {
-        id,
-        name: name.into(),
-        low_midi: 60,
-        high_midi: 60,
-        root_midi: 60,
-        low_vel,
-        high_vel,
-        gain_db,
-        pan: 0.0,
-        choke_group,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
-        modules: vec![
-            RackModule::new(
-                1,
-                "VCO",
-                ModuleKind::Vco(VcoModule {
-                    waveform: Waveform::Sine,
-                    level: 0.6,
-                    ..VcoModule::default()
-                }),
-            ),
-            RackModule::new(2, "VCA", ModuleKind::Vca(VcaModule::default())),
-            RackModule::new(
-                3,
-                "Env",
-                ModuleKind::Env(EnvModule {
-                    attack_ms: 0.5,
-                    decay_ms: 10.0,
-                    sustain: 0.8,
-                    ..EnvModule::default()
-                }),
-            ),
-            RackModule::new(
-                4,
-                "Out",
-                ModuleKind::Out(OutModule {
-                    gain_db: 0.0,
-                    pan,
-                    spread: 0.0,
-                }),
-            ),
-        ],
-        cables: vec![
-            PatchCable::new(1, 1, 2, InPort::In, 1.0),
-            PatchCable::new(2, 2, 4, InPort::In, 1.0),
-            PatchCable::new(3, 3, 2, InPort::Cv, 1.0),
-        ],
+                     pan: f32| {
+        RackZone::from_spec(RackZoneSpec {
+            id,
+            name: name.into(),
+            low_midi: 60,
+            high_midi: 60,
+            root_midi: 60,
+            low_vel,
+            high_vel,
+            gain_db,
+            choke_group,
+            modules: vec![
+                RackModule::new(
+                    1,
+                    "VCO",
+                    ModuleKind::Vco(VcoModule {
+                        waveform: Waveform::Sine,
+                        level: 0.6,
+                        ..VcoModule::default()
+                    }),
+                ),
+                RackModule::new(2, "VCA", ModuleKind::Vca(VcaModule::default())),
+                RackModule::new(
+                    3,
+                    "Env",
+                    ModuleKind::Env(EnvModule {
+                        attack_ms: 0.5,
+                        decay_ms: 10.0,
+                        sustain: 0.8,
+                        ..EnvModule::default()
+                    }),
+                ),
+                RackModule::new(
+                    4,
+                    "Out",
+                    ModuleKind::Out(OutModule {
+                        gain_db: 0.0,
+                        pan,
+                        spread: 0.0,
+                    }),
+                ),
+            ],
+            cables: vec![
+                PatchCable::new(1, 1, 2, InPort::In, 1.0),
+                PatchCable::new(2, 2, 4, InPort::In, 1.0),
+                PatchCable::new(3, 3, 2, InPort::Cv, 1.0),
+            ],
+            ..RackZoneSpec::default()
+        })
+        .unwrap()
     };
 
     // Velocity split [0.0, 0.5) left-only vs [0.5, 1.0] right-only: velocity == 0.5 must ONLY trigger right!
     let z_low = tone_zone(1, "LowL", 0.0, 0.5, 0.0, None, -1.0);
     let z_high = tone_zone(2, "HighR", 0.5, 1.0, 6.0, Some(1), 1.0);
 
-    let kit = RackPatch {
-        kit_name: "SplitKit".into(),
-        zones: vec![z_low, z_high],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
-        panel_pins: Vec::new(),
-    };
+    let kit = RackPatch::from_zones("SplitKit", vec![z_low, z_high]).unwrap();
     let mut p = Project::empty();
     p.bpm = cadence_core::domain::Bpm::DEFAULT;
     p.bars = cadence_core::domain::BarCount::new(1).unwrap();
@@ -1092,15 +1038,21 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
     // Choke invariant: a second zone in choke_group Some(1) on MIDI 62 (degree 2 in C major)
     // triggered at step 1 must immediately choke the sustaining HighR voice on right channel.
     let mut z_choker = tone_zone(3, "ChokerL", 0.0, 1.0, 0.0, Some(1), -1.0);
-    z_choker.low_midi = 62;
-    z_choker.high_midi = 62;
-    z_choker.root_midi = 62;
-    if let ModuleKind::Env(env) = &mut z_choker.modules[2].kind {
-        env.decay_ms = 5.0;
-        env.sustain = 0.0;
-        env.release_ms = 5.0;
-    }
-    p.racks[0].voice_patch_mut().unwrap().zones.push(z_choker);
+    z_choker.try_set_key_range(62, 62, 62).unwrap();
+    z_choker
+        .update_module_kind(3, |kind| {
+            if let ModuleKind::Env(env) = kind {
+                env.decay_ms = 5.0;
+                env.sustain = 0.0;
+                env.release_ms = 5.0;
+            }
+        })
+        .unwrap();
+    p.racks[0]
+        .voice_patch_mut()
+        .unwrap()
+        .add_zone(z_choker)
+        .unwrap();
     p.nodes[0].body = NodeBody::Notes {
         length_steps: 4,
         events: vec![
@@ -1407,9 +1359,13 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
             .find(|e| e.id == slug)
             .unwrap_or_else(|| panic!("missing synth kit preset {slug}"));
         entry.patch.validate().expect("validate synth kit patch");
-        assert_eq!(entry.patch.zones.len(), expected_zones, "{slug} zone count");
-        assert_eq!(entry.patch.panel_pins.len(), 16, "{slug} panel_pins");
-        let total_modules: usize = entry.patch.zones.iter().map(|z| z.modules.len()).sum();
+        assert_eq!(
+            entry.patch.zones().len(),
+            expected_zones,
+            "{slug} zone count"
+        );
+        assert_eq!(entry.patch.panel_pins().len(), 16, "{slug} panel_pins");
+        let total_modules: usize = entry.patch.zones().iter().map(|z| z.modules().len()).sum();
         assert!(
             total_modules <= max_modules,
             "{slug} exceeded module cap: {total_modules} > {max_modules}"
@@ -1429,22 +1385,25 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
         for rack in src_proj.voice_racks() {
             let patch = rack.voice_patch().expect("voice rack patch");
             assert_eq!(
-                patch.pan, 0.0,
+                patch.pan(),
+                0.0,
                 "{kit_dir} {} rack pan must be 0.0",
                 rack.name
             );
             assert!(
-                !patch.panel_pins.is_empty(),
+                !patch.panel_pins().is_empty(),
                 "{kit_dir} {} must define at least 1 panel_pin",
                 rack.name
             );
-            for z in &patch.zones {
+            for z in patch.zones() {
                 assert_eq!(
-                    z.pan, 0.0,
+                    z.pan(),
+                    0.0,
                     "{kit_dir} {} zone {} pan must be 0.0",
-                    rack.name, z.name
+                    rack.name,
+                    z.name()
                 );
-                for m in &z.modules {
+                for m in z.modules() {
                     match &m.kind {
                         cadence_core::rack::ModuleKind::Out(out_m) => {
                             assert_eq!(

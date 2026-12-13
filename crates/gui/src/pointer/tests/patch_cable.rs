@@ -6,10 +6,9 @@ use cadence_core::rack::{InPort, RackPatch};
 fn patchbays() -> (App, TileId, TileId) {
     let mut project = Project::empty();
     let mut patch = RackPatch::default_synth();
-    let mut second = patch.zones[0].clone();
-    second.id = 2;
-    second.name = "Layer".into();
-    patch.zones.push(second);
+    let mut second = patch.first_zone().clone().with_id(2).unwrap();
+    second.set_name("Layer").unwrap();
+    patch.add_zone(second).unwrap();
     project.racks.push(Rack::voice(1, "Left", patch.clone()));
     project.racks.push(Rack::voice(2, "Right", patch));
     let mut app = App::new_in_memory(project, "patches.json".into()).unwrap();
@@ -135,8 +134,13 @@ fn patchbay_twins_scope_feedback_and_resolve_the_actual_release() {
         resized.hits(),
     );
     assert!(hit.outcome.changed);
-    let cable = app.document().project().voice_patch(1).unwrap().zones[0]
-        .cables
+    let cable = app
+        .document()
+        .project()
+        .voice_patch(1)
+        .unwrap()
+        .first_zone()
+        .cables()
         .last()
         .unwrap();
     assert_eq!(

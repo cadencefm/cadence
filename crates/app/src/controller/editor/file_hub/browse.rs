@@ -612,7 +612,7 @@ impl super::Listing<'_> {
 
             for preset in self.assets.presets().entries() {
                 let cat = preset.category.as_deref().unwrap_or(&preset.id);
-                let detail = format!("Rack ({}z) · {cat}", preset.patch.zones.len());
+                let detail = format!("Rack ({}z) · {cat}", preset.patch.zones().len());
                 if matches(&preset.name, &detail) || matches(&preset.id, &detail) {
                     entries.push(FileHubEntry {
                         section: "PRESET LIBRARY",
@@ -714,7 +714,7 @@ impl super::Listing<'_> {
                 let cat = p.category.as_deref().unwrap_or(&p.id);
                 return format!(
                     "Rack Preset ({}z) · \"{}\" [{}] · {}",
-                    p.patch.zones.len(),
+                    p.patch.zones().len(),
                     p.name,
                     cat,
                     p.path.display()

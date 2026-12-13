@@ -309,7 +309,7 @@ fn default_cutoff() -> f32 {
 pub struct VoiceSettings {
     pub voice_mode: VoiceMode,
     pub legato: bool,
-    pub glide_ms: f32,
+    glide_ms: f32,
     pub pitch_tracking: PitchTracking,
     pub phase_reset: bool,
 }
@@ -329,6 +329,79 @@ impl Default for VoiceSettings {
 impl VoiceSettings {
     pub const MIN_GLIDE_MS: f32 = 0.0;
     pub const MAX_GLIDE_MS: f32 = 2_000.0;
+
+    pub fn new(
+        voice_mode: VoiceMode,
+        legato: bool,
+        glide_ms: f32,
+        pitch_tracking: PitchTracking,
+        phase_reset: bool,
+    ) -> Result<Self> {
+        let settings = Self {
+            voice_mode,
+            legato,
+            glide_ms,
+            pitch_tracking,
+            phase_reset,
+        };
+        settings.validate()?;
+        Ok(settings)
+    }
+
+    #[inline]
+    pub const fn glide_ms(self) -> f32 {
+        self.glide_ms
+    }
+
+    pub fn set_glide_ms(&mut self, glide_ms: f32) -> Result<()> {
+        ensure!(
+            glide_ms.is_finite() && (Self::MIN_GLIDE_MS..=Self::MAX_GLIDE_MS).contains(&glide_ms),
+            "Voice glide_ms must be finite and within {}..={}",
+            Self::MIN_GLIDE_MS,
+            Self::MAX_GLIDE_MS
+        );
+        self.glide_ms = glide_ms;
+        Ok(())
+    }
+
+    /// Real-time-safe clamped glide setter for audio-thread modulation.
+    #[inline]
+    pub fn set_glide_ms_clamped(&mut self, glide_ms: f32) {
+        self.glide_ms = if glide_ms.is_finite() {
+            glide_ms.clamp(Self::MIN_GLIDE_MS, Self::MAX_GLIDE_MS)
+        } else {
+            Self::MIN_GLIDE_MS
+        };
+    }
+
+    #[inline]
+    pub const fn with_voice_mode(mut self, voice_mode: VoiceMode) -> Self {
+        self.voice_mode = voice_mode;
+        self
+    }
+
+    #[inline]
+    pub const fn with_legato(mut self, legato: bool) -> Self {
+        self.legato = legato;
+        self
+    }
+
+    pub fn with_glide_ms(mut self, glide_ms: f32) -> Result<Self> {
+        self.set_glide_ms(glide_ms)?;
+        Ok(self)
+    }
+
+    #[inline]
+    pub const fn with_pitch_tracking(mut self, pitch_tracking: PitchTracking) -> Self {
+        self.pitch_tracking = pitch_tracking;
+        self
+    }
+
+    #[inline]
+    pub const fn with_phase_reset(mut self, phase_reset: bool) -> Self {
+        self.phase_reset = phase_reset;
+        self
+    }
 
     pub fn validate(&self) -> Result<()> {
         ensure!(
@@ -450,9 +523,9 @@ impl RackModule {
     }
 }
 
-/// One key/velocity-split zone inside a [`RackPatch`] containing a modular patchbay.
+/// Unvalidated construction input for [`RackZone::from_spec`].
 #[derive(Clone, Debug, PartialEq)]
-pub struct RackZone {
+pub struct RackZoneSpec {
     pub id: u16,
     pub name: String,
     pub low_midi: u8,
@@ -470,6 +543,51 @@ pub struct RackZone {
     pub cables: Vec<PatchCable>,
 }
 
+impl Default for RackZoneSpec {
+    fn default() -> Self {
+        Self {
+            id: 1,
+            name: "Zone".into(),
+            low_midi: 0,
+            high_midi: 127,
+            root_midi: 60,
+            low_vel: 0.0,
+            high_vel: 1.0,
+            gain_db: 0.0,
+            pan: 0.0,
+            choke_group: None,
+            muted: false,
+            solo: false,
+            voice: VoiceSettings::default(),
+            modules: Vec::new(),
+            cables: Vec::new(),
+        }
+    }
+}
+
+/// One key/velocity-split zone inside a [`RackPatch`] containing a modular patchbay.
+///
+/// All structural, key/velocity bound, mix scalar, and module/cable graph invariants are
+/// enforced at construction and on every mutator.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RackZone {
+    id: u16,
+    name: String,
+    low_midi: u8,
+    high_midi: u8,
+    root_midi: u8,
+    low_vel: f32,
+    high_vel: f32,
+    gain_db: f32,
+    pan: f32,
+    choke_group: Option<u8>,
+    pub muted: bool,
+    pub solo: bool,
+    pub voice: VoiceSettings,
+    modules: Vec<RackModule>,
+    cables: Vec<PatchCable>,
+}
+
 impl RackZone {
     pub const MAX_NAME_CHARS: usize = 32;
     pub const MIN_GAIN_DB: f32 = -36.0;
@@ -477,11 +595,138 @@ impl RackZone {
     pub const MIN_PAN: f32 = -1.0;
     pub const MAX_PAN: f32 = 1.0;
 
+    /// Validate and construct a [`RackZone`] from raw fields.
+    pub fn from_spec(spec: RackZoneSpec) -> Result<Self> {
+        let zone = Self {
+            id: spec.id,
+            name: spec.name,
+            low_midi: spec.low_midi,
+            high_midi: spec.high_midi,
+            root_midi: spec.root_midi,
+            low_vel: spec.low_vel,
+            high_vel: spec.high_vel,
+            gain_db: spec.gain_db,
+            pan: spec.pan,
+            choke_group: spec.choke_group,
+            muted: spec.muted,
+            solo: spec.solo,
+            voice: spec.voice,
+            modules: spec.modules,
+            cables: spec.cables,
+        };
+        zone.validate()?;
+        Ok(zone)
+    }
+
+    /// Decompose this zone into a mutable [`RackZoneSpec`] for checked reconstruction.
+    pub fn into_spec(self) -> RackZoneSpec {
+        RackZoneSpec {
+            id: self.id,
+            name: self.name,
+            low_midi: self.low_midi,
+            high_midi: self.high_midi,
+            root_midi: self.root_midi,
+            low_vel: self.low_vel,
+            high_vel: self.high_vel,
+            gain_db: self.gain_db,
+            pan: self.pan,
+            choke_group: self.choke_group,
+            muted: self.muted,
+            solo: self.solo,
+            voice: self.voice,
+            modules: self.modules,
+            cables: self.cables,
+        }
+    }
+
+    /// Return a copy/value of this owned zone with a validated nonzero `id`.
+    pub fn with_id(mut self, id: u16) -> Result<Self> {
+        ensure!(id > 0, "Zone ID must be nonzero");
+        self.id = id;
+        Ok(self)
+    }
+
+    #[inline]
+    pub const fn id(&self) -> u16 {
+        self.id
+    }
+
+    #[inline]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[inline]
+    pub const fn low_midi(&self) -> u8 {
+        self.low_midi
+    }
+
+    #[inline]
+    pub const fn high_midi(&self) -> u8 {
+        self.high_midi
+    }
+
+    #[inline]
+    pub const fn root_midi(&self) -> u8 {
+        self.root_midi
+    }
+
+    #[inline]
+    pub const fn low_vel(&self) -> f32 {
+        self.low_vel
+    }
+
+    #[inline]
+    pub const fn high_vel(&self) -> f32 {
+        self.high_vel
+    }
+
+    #[inline]
+    pub const fn gain_db(&self) -> f32 {
+        self.gain_db
+    }
+
+    #[inline]
+    pub const fn pan(&self) -> f32 {
+        self.pan
+    }
+
+    #[inline]
+    pub const fn choke_group(&self) -> Option<u8> {
+        self.choke_group
+    }
+
+    #[inline]
+    pub fn modules(&self) -> &[RackModule] {
+        &self.modules
+    }
+
+    #[inline]
+    pub fn cables(&self) -> &[PatchCable] {
+        &self.cables
+    }
+
+    #[inline]
+    pub const fn is_single_key(&self) -> bool {
+        self.low_midi == self.high_midi
+    }
+
+    #[inline]
+    pub const fn is_full_range(&self) -> bool {
+        self.low_midi == 0 && self.high_midi == 127
+    }
+
     /// Blank full-range sample zone (`[Sampler -> Out]`, `0..=127`, root `C4`).
     pub fn blank_sample(id: u16, name: impl Into<String>) -> Self {
+        let cleaned = crate::sampler::sanitize_printable_label(&name.into(), Self::MAX_NAME_CHARS);
+        let name = if cleaned.is_empty() {
+            "Zone".into()
+        } else {
+            cleaned
+        };
         Self {
             id: id.max(1),
-            name: name.into(),
+            name,
             low_midi: 0,
             high_midi: 127,
             root_midi: 60,
@@ -625,16 +870,300 @@ impl RackZone {
         self.modules.iter().find(|m| m.id == id)
     }
 
-    pub fn module_mut(&mut self, id: u16) -> Option<&mut RackModule> {
-        self.modules.iter_mut().find(|m| m.id == id)
-    }
-
     pub fn cable(&self, id: u16) -> Option<&PatchCable> {
         self.cables.iter().find(|c| c.id == id)
     }
 
-    pub fn cable_mut(&mut self, id: u16) -> Option<&mut PatchCable> {
-        self.cables.iter_mut().find(|c| c.id == id)
+    pub fn sampler(&self, module_id: u16) -> Option<&SamplerModule> {
+        match &self.module(module_id)?.kind {
+            ModuleKind::Sampler(smp) => Some(smp),
+            _ => None,
+        }
+    }
+
+    pub fn add_module(&mut self, module: RackModule) -> Result<()> {
+        self.validate_new_module(&module)?;
+        self.modules.push(module);
+        Ok(())
+    }
+
+    pub fn insert_module_before_out(&mut self, module: RackModule) -> Result<()> {
+        self.validate_new_module(&module)?;
+        let out_pos = self
+            .modules
+            .iter()
+            .position(|m| matches!(m.kind, ModuleKind::Out(_)))
+            .unwrap_or(self.modules.len());
+        self.modules.insert(out_pos, module);
+        Ok(())
+    }
+
+    fn validate_new_module(&self, module: &RackModule) -> Result<()> {
+        module
+            .validate()
+            .with_context(|| format!("Zone '{}'", self.name))?;
+        ensure!(
+            self.module(module.id).is_none(),
+            "Module m{} already exists in zone '{}'",
+            module.id,
+            self.name
+        );
+        ensure!(
+            self.modules.len() < MAX_MODULES_PER_ZONE,
+            "Zone '{}' already has the maximum {MAX_MODULES_PER_ZONE} modules",
+            self.name
+        );
+        ensure!(
+            !matches!(module.kind, ModuleKind::Out(_)),
+            "Zone '{}' already has a mandatory Out module",
+            self.name
+        );
+        if matches!(module.kind, ModuleKind::Resonator(_)) {
+            let count = self
+                .modules
+                .iter()
+                .filter(|m| matches!(m.kind, ModuleKind::Resonator(_)))
+                .count();
+            ensure!(
+                count < MAX_RESONATORS_PER_ZONE,
+                "Zone '{}' exceeds maximum of {MAX_RESONATORS_PER_ZONE} Resonator modules",
+                self.name
+            );
+        }
+        Ok(())
+    }
+
+    pub fn remove_module(&mut self, module_id: u16) -> Result<RackModule> {
+        let pos = self
+            .modules
+            .iter()
+            .position(|m| m.id == module_id)
+            .with_context(|| {
+                format!("Module m{module_id} does not exist in zone '{}'", self.name)
+            })?;
+        ensure!(
+            !matches!(self.modules[pos].kind, ModuleKind::Out(_)),
+            "Cannot remove the mandatory Out module from zone '{}'",
+            self.name
+        );
+        let removed = self.modules.remove(pos);
+        self.cables
+            .retain(|c| c.from_module != module_id && c.to_module != module_id);
+        Ok(removed)
+    }
+
+    pub fn rename_module(&mut self, module_id: u16, name: impl AsRef<str>) -> Result<()> {
+        let trimmed = name.as_ref().trim();
+        crate::params::validate_entity_name(trimmed, 32, "Module")?;
+        let module = self
+            .modules
+            .iter_mut()
+            .find(|m| m.id == module_id)
+            .with_context(|| format!("Module m{module_id} does not exist"))?;
+        module.name = trimmed.to_string();
+        Ok(())
+    }
+
+    pub fn set_module_bypass(&mut self, module_id: u16, bypassed: bool) -> Result<()> {
+        let module = self
+            .modules
+            .iter_mut()
+            .find(|m| m.id == module_id)
+            .with_context(|| format!("Module m{module_id} does not exist"))?;
+        ensure!(
+            !(bypassed && !module.kind.tag().is_bypassable()),
+            "Mandatory Out module '{}' cannot be bypassed",
+            module.name
+        );
+        module.bypassed = bypassed;
+        Ok(())
+    }
+
+    /// Edit a module's parameters in place while preserving its module kind tag and invariants.
+    pub fn update_module_kind<R>(
+        &mut self,
+        module_id: u16,
+        f: impl FnOnce(&mut ModuleKind) -> R,
+    ) -> Result<R> {
+        let idx = self
+            .modules
+            .iter()
+            .position(|m| m.id == module_id)
+            .with_context(|| format!("Module m{module_id} does not exist"))?;
+        let mut next = self.modules[idx].kind.clone();
+        let old_tag = next.tag();
+        let out = f(&mut next);
+        ensure!(
+            next.tag() == old_tag,
+            "Module m{module_id} cannot change kind from {} to {}",
+            old_tag.label(),
+            next.tag().label()
+        );
+        next.validate()
+            .with_context(|| format!("Module '{}' (#{module_id})", self.modules[idx].name))?;
+        self.modules[idx].kind = next;
+        Ok(out)
+    }
+
+    /// Edit a specific `Sampler` module in place with full post-edit validation.
+    pub fn update_sampler<R>(
+        &mut self,
+        module_id: u16,
+        f: impl FnOnce(&mut SamplerModule) -> R,
+    ) -> Result<R> {
+        let idx = self
+            .modules
+            .iter()
+            .position(|m| m.id == module_id)
+            .with_context(|| format!("Module m{module_id} does not exist"))?;
+        let ModuleKind::Sampler(mut next) = self.modules[idx].kind.clone() else {
+            bail!(
+                "Module '{}' (#{module_id}) is not a Sampler",
+                self.modules[idx].name
+            );
+        };
+        let out = f(&mut next);
+        let wrapped = ModuleKind::Sampler(next);
+        wrapped
+            .validate()
+            .with_context(|| format!("Module '{}' (#{module_id})", self.modules[idx].name))?;
+        self.modules[idx].kind = wrapped;
+        Ok(out)
+    }
+
+    /// Edit the first `Sampler` module in this zone with full post-edit validation.
+    pub fn update_first_sampler<R>(
+        &mut self,
+        f: impl FnOnce(&mut SamplerModule) -> R,
+    ) -> Result<R> {
+        let id = self
+            .modules
+            .iter()
+            .find_map(|m| matches!(m.kind, ModuleKind::Sampler(_)).then_some(m.id))
+            .with_context(|| format!("Zone '{}' has no Sampler module", self.name))?;
+        self.update_sampler(id, f)
+    }
+
+    pub fn add_cable(&mut self, cable: PatchCable) -> Result<()> {
+        ensure!(
+            cable.id > 0,
+            "Zone '{}' cable ID must be nonzero",
+            self.name
+        );
+        ensure!(
+            self.cable(cable.id).is_none(),
+            "Cable c{} already exists in zone '{}'",
+            cable.id,
+            self.name
+        );
+        ensure!(
+            self.cables.len() < MAX_CABLES_PER_ZONE,
+            "Zone '{}' already has the maximum {MAX_CABLES_PER_ZONE} patch cables",
+            self.name
+        );
+        self.validate_cable_against_modules(&cable)?;
+        ensure!(
+            !self.cables.iter().any(|existing| {
+                existing.from_module == cable.from_module
+                    && existing.from_port == cable.from_port
+                    && existing.to_module == cable.to_module
+                    && existing.to_port == cable.to_port
+            }),
+            "Zone '{}' has duplicate cable between module #{} and #{}.{}",
+            self.name,
+            cable.from_module,
+            cable.to_module,
+            cable.to_port.slug()
+        );
+        self.cables.push(cable);
+        Ok(())
+    }
+
+    pub fn remove_cable(&mut self, cable_id: u16) -> Result<PatchCable> {
+        let pos = self
+            .cables
+            .iter()
+            .position(|c| c.id == cable_id)
+            .with_context(|| format!("Cable c{cable_id} does not exist in zone '{}'", self.name))?;
+        Ok(self.cables.remove(pos))
+    }
+
+    pub fn set_cable_amount(&mut self, cable_id: u16, amount: f32) -> Result<()> {
+        let (to_module, to_port) = {
+            let cable = self
+                .cable(cable_id)
+                .with_context(|| format!("Cable c{cable_id} does not exist"))?;
+            (cable.to_module, cable.to_port)
+        };
+        let to_kind = self
+            .module(to_module)
+            .context("Cable target module is missing")?
+            .kind
+            .tag();
+        let (lo, hi) = cable_amount_range(to_kind, to_port);
+        ensure!(
+            amount.is_finite() && (lo..=hi).contains(&amount),
+            "Cable c{cable_id} amount must be finite and within {lo}..={hi}"
+        );
+        if let Some(c) = self.cables.iter_mut().find(|c| c.id == cable_id) {
+            c.amount = amount;
+        }
+        Ok(())
+    }
+
+    /// Atomically replace this zone's module and cable graph after validating all invariants.
+    pub fn replace_graph(
+        &mut self,
+        modules: Vec<RackModule>,
+        cables: Vec<PatchCable>,
+    ) -> Result<()> {
+        let mut candidate = self.clone();
+        candidate.modules = modules;
+        candidate.cables = cables;
+        candidate.validate()?;
+        self.modules = candidate.modules;
+        self.cables = candidate.cables;
+        Ok(())
+    }
+
+    fn validate_cable_against_modules(&self, c: &PatchCable) -> Result<()> {
+        let from_mod = self.module(c.from_module).with_context(|| {
+            format!(
+                "Zone '{}' cable #{} references missing source module #{}",
+                self.name, c.id, c.from_module
+            )
+        })?;
+        ensure!(
+            from_mod.kind.has_output(),
+            "Zone '{}' cable #{} cannot originate from sink module '{}' (#{})",
+            self.name,
+            c.id,
+            from_mod.name,
+            from_mod.id
+        );
+        let to_mod = self.module(c.to_module).with_context(|| {
+            format!(
+                "Zone '{}' cable #{} references missing target module #{}",
+                self.name, c.id, c.to_module
+            )
+        })?;
+        ensure!(
+            to_mod.kind.accepts_in_port(c.to_port),
+            "Zone '{}' cable #{} cannot patch into {} port on {} module '{}'",
+            self.name,
+            c.id,
+            c.to_port.label(),
+            to_mod.kind.label(),
+            to_mod.name
+        );
+        let (lo, hi) = cable_amount_range(to_mod.kind.tag(), c.to_port);
+        ensure!(
+            c.amount.is_finite() && (lo..=hi).contains(&c.amount),
+            "Zone '{}' cable #{} amount must be finite and within {lo}..={hi}",
+            self.name,
+            c.id
+        );
+        Ok(())
     }
 
     pub fn out_module(&self) -> Option<&RackModule> {
@@ -757,7 +1286,10 @@ impl RackZone {
 
     pub fn validate_velocity_bounds(low: f32, high: f32) -> Result<()> {
         ensure!(
-            (0.0..=1.0).contains(&low) && (low..=1.0).contains(&high),
+            low.is_finite()
+                && high.is_finite()
+                && (0.0..=1.0).contains(&low)
+                && (low..=1.0).contains(&high),
             "Zone velocity range must satisfy 0 <= low <= high <= 1"
         );
         Ok(())
@@ -767,6 +1299,30 @@ impl RackZone {
         let trimmed = name.as_ref().trim();
         Self::validate_name(trimmed)?;
         self.name = trimmed.to_string();
+        Ok(())
+    }
+
+    pub fn set_gain_db(&mut self, gain_db: f32) -> Result<()> {
+        ensure!(
+            gain_db.is_finite() && (Self::MIN_GAIN_DB..=Self::MAX_GAIN_DB).contains(&gain_db),
+            "Zone '{}' gain_db must be within {}..={} dB",
+            self.name,
+            Self::MIN_GAIN_DB,
+            Self::MAX_GAIN_DB
+        );
+        self.gain_db = gain_db;
+        Ok(())
+    }
+
+    pub fn set_pan(&mut self, pan: f32) -> Result<()> {
+        ensure!(
+            pan.is_finite() && (Self::MIN_PAN..=Self::MAX_PAN).contains(&pan),
+            "Zone '{}' pan must be within {}..={}",
+            self.name,
+            Self::MIN_PAN,
+            Self::MAX_PAN
+        );
+        self.pan = pan;
         Ok(())
     }
 
@@ -786,7 +1342,7 @@ impl RackZone {
 
     pub fn set_root_midi(&mut self, midi: u8) {
         let clamped = midi.min(127);
-        let delta = i16::from(clamped) - i16::from(self.root_midi.min(127));
+        let delta = i16::from(clamped) - i16::from(self.root_midi);
         self.root_midi = clamped;
         if delta != 0 {
             for m in &mut self.modules {
@@ -805,6 +1361,26 @@ impl RackZone {
         if let Some(r) = root {
             self.set_root_midi(r);
         }
+    }
+
+    /// Set validated MIDI key bounds, shifting sampler roots when `root` is `Some`.
+    pub fn try_set_midi_bounds(&mut self, low: u8, high: u8, root: Option<u8>) -> Result<()> {
+        Self::validate_midi_bounds(low, high, root)?;
+        self.low_midi = low;
+        self.high_midi = high;
+        if let Some(r) = root {
+            self.set_root_midi(r);
+        }
+        Ok(())
+    }
+
+    /// Set validated MIDI key range and zone root directly without shifting sampler roots.
+    pub fn try_set_key_range(&mut self, low: u8, high: u8, root: u8) -> Result<()> {
+        Self::validate_midi_bounds(low, high, Some(root))?;
+        self.low_midi = low;
+        self.high_midi = high;
+        self.root_midi = root;
+        Ok(())
     }
 
     pub fn set_low_vel(&mut self, vel: f32) {
@@ -844,6 +1420,13 @@ impl RackZone {
         };
         self.low_vel = a.min(b);
         self.high_vel = a.max(b);
+    }
+
+    pub fn try_set_vel_bounds(&mut self, low: f32, high: f32) -> Result<()> {
+        Self::validate_velocity_bounds(low, high)?;
+        self.low_vel = low;
+        self.high_vel = high;
+        Ok(())
     }
 
     pub fn set_choke_group(&mut self, group: Option<u8>) -> Result<()> {
@@ -959,35 +1542,7 @@ impl RackZone {
                 self.name,
                 c.id
             );
-            let from_mod = self.module(c.from_module).with_context(|| {
-                format!(
-                    "Zone '{}' cable #{} references missing source module #{}",
-                    self.name, c.id, c.from_module
-                )
-            })?;
-            ensure!(
-                from_mod.kind.has_output(),
-                "Zone '{}' cable #{} cannot originate from sink module '{}' (#{})",
-                self.name,
-                c.id,
-                from_mod.name,
-                from_mod.id
-            );
-            let to_mod = self.module(c.to_module).with_context(|| {
-                format!(
-                    "Zone '{}' cable #{} references missing target module #{}",
-                    self.name, c.id, c.to_module
-                )
-            })?;
-            ensure!(
-                to_mod.kind.accepts_in_port(c.to_port),
-                "Zone '{}' cable #{} cannot patch into {} port on {} module '{}'",
-                self.name,
-                c.id,
-                c.to_port.label(),
-                to_mod.kind.label(),
-                to_mod.name
-            );
+            self.validate_cable_against_modules(c)?;
             ensure!(
                 seen_edges.insert((c.from_module, c.from_port, c.to_module, c.to_port)),
                 "Zone '{}' has duplicate cable between module #{} and #{}.{}",
@@ -996,24 +1551,14 @@ impl RackZone {
                 c.to_module,
                 c.to_port.slug()
             );
-            let (lo, hi) = cable_amount_range(to_mod.kind.tag(), c.to_port);
-            ensure!(
-                c.amount.is_finite() && (lo..=hi).contains(&c.amount),
-                "Zone '{}' cable #{} amount must be finite and within {lo}..={hi}",
-                self.name,
-                c.id
-            );
         }
         Ok(())
     }
 }
 
-/// Unified modular Eurorack instrument (`InstrumentInstance.rack`).
-///
-/// Single-sound synths and samplers are 1-zone Racks; drum kits and multisamples
-/// are N-zone Racks with key/velocity splits and choke groups.
+/// Unvalidated construction input for [`RackPatch::from_spec`].
 #[derive(Clone, Debug, PartialEq)]
-pub struct RackPatch {
+pub struct RackPatchSpec {
     pub kit_name: String,
     pub zones: Vec<RackZone>,
     pub gain_db: f32,
@@ -1022,6 +1567,39 @@ pub struct RackPatch {
     pub cutoff_hz: f32,
     pub resonance: f32,
     pub panel_pins: Vec<PanelPin>,
+}
+
+impl Default for RackPatchSpec {
+    fn default() -> Self {
+        Self {
+            kit_name: String::new(),
+            zones: Vec::new(),
+            gain_db: 0.0,
+            pan: 0.0,
+            tune_semitones: 0.0,
+            cutoff_hz: default_cutoff(),
+            resonance: 0.0,
+            panel_pins: Vec::new(),
+        }
+    }
+}
+
+/// Unified modular Eurorack instrument (`InstrumentInstance.rack`).
+///
+/// Single-sound synths and samplers are 1-zone Racks; drum kits and multisamples
+/// are N-zone Racks with key/velocity splits and choke groups. All zone count,
+/// zone ID uniqueness, bus parameter, and panel pin invariants are enforced at
+/// construction and on every mutator.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RackPatch {
+    kit_name: String,
+    zones: Vec<RackZone>,
+    gain_db: f32,
+    pan: f32,
+    tune_semitones: f32,
+    cutoff_hz: f32,
+    resonance: f32,
+    panel_pins: Vec<PanelPin>,
 }
 
 impl Default for RackPatch {
@@ -1054,6 +1632,385 @@ impl ZoneIds {
 }
 
 impl RackPatch {
+    /// Validate and construct a [`RackPatch`] from raw fields.
+    pub fn from_spec(spec: RackPatchSpec) -> Result<Self> {
+        let patch = Self {
+            kit_name: spec.kit_name,
+            zones: spec.zones,
+            gain_db: spec.gain_db,
+            pan: spec.pan,
+            tune_semitones: spec.tune_semitones,
+            cutoff_hz: spec.cutoff_hz,
+            resonance: spec.resonance,
+            panel_pins: spec.panel_pins,
+        };
+        patch.validate()?;
+        Ok(patch)
+    }
+
+    /// Construct a single-zone [`RackPatch`] with default bus parameters and no panel pins.
+    pub fn single_zone(zone: RackZone) -> Result<Self> {
+        Self::from_spec(RackPatchSpec {
+            zones: vec![zone],
+            ..RackPatchSpec::default()
+        })
+    }
+
+    /// Construct a multi-zone [`RackPatch`] with validated kit name and unique zones.
+    pub fn from_zones(kit_name: impl Into<String>, zones: Vec<RackZone>) -> Result<Self> {
+        Self::from_spec(RackPatchSpec {
+            kit_name: kit_name.into(),
+            zones,
+            ..RackPatchSpec::default()
+        })
+    }
+
+    /// Decompose this patch into a mutable [`RackPatchSpec`] for checked reconstruction.
+    pub fn into_spec(self) -> RackPatchSpec {
+        RackPatchSpec {
+            kit_name: self.kit_name,
+            zones: self.zones,
+            gain_db: self.gain_db,
+            pan: self.pan,
+            tune_semitones: self.tune_semitones,
+            cutoff_hz: self.cutoff_hz,
+            resonance: self.resonance,
+            panel_pins: self.panel_pins,
+        }
+    }
+
+    /// Consume this patch and return its owned zones (guaranteed non-empty).
+    pub fn into_zones(self) -> Vec<RackZone> {
+        self.zones
+    }
+
+    /// Consume this patch and return its first zone (guaranteed present by construction).
+    pub fn into_first_zone(mut self) -> RackZone {
+        self.zones.remove(0)
+    }
+
+    #[inline]
+    pub fn kit_name(&self) -> &str {
+        &self.kit_name
+    }
+
+    #[inline]
+    pub fn zones(&self) -> &[RackZone] {
+        &self.zones
+    }
+
+    #[inline]
+    pub fn first_zone(&self) -> &RackZone {
+        &self.zones[0]
+    }
+
+    #[inline]
+    pub const fn gain_db(&self) -> f32 {
+        self.gain_db
+    }
+
+    #[inline]
+    pub const fn pan(&self) -> f32 {
+        self.pan
+    }
+
+    #[inline]
+    pub const fn tune_semitones(&self) -> f32 {
+        self.tune_semitones
+    }
+
+    #[inline]
+    pub const fn cutoff_hz(&self) -> f32 {
+        self.cutoff_hz
+    }
+
+    #[inline]
+    pub const fn resonance(&self) -> f32 {
+        self.resonance
+    }
+
+    #[inline]
+    pub fn panel_pins(&self) -> &[PanelPin] {
+        &self.panel_pins
+    }
+
+    pub fn set_kit_name(&mut self, name: impl Into<String>) -> Result<()> {
+        let next = name.into();
+        ensure!(
+            next.chars().count() <= 64 && !next.chars().any(char::is_control),
+            "Rack kit_name must be <= 64 printable characters"
+        );
+        self.kit_name = next;
+        Ok(())
+    }
+
+    pub fn set_gain_db(&mut self, value: f32) -> Result<()> {
+        RackParam::Gain.validate_native(value)?;
+        self.gain_db = value;
+        Ok(())
+    }
+
+    pub fn set_pan(&mut self, value: f32) -> Result<()> {
+        RackParam::Pan.validate_native(value)?;
+        self.pan = value;
+        Ok(())
+    }
+
+    pub fn set_tune_semitones(&mut self, value: f32) -> Result<()> {
+        RackParam::Tune.validate_native(value)?;
+        self.tune_semitones = value;
+        Ok(())
+    }
+
+    pub fn set_cutoff_hz(&mut self, value: f32) -> Result<()> {
+        RackParam::Cutoff.validate_native(value)?;
+        self.cutoff_hz = value;
+        Ok(())
+    }
+
+    pub fn set_resonance(&mut self, value: f32) -> Result<()> {
+        RackParam::Resonance.validate_native(value)?;
+        self.resonance = value;
+        Ok(())
+    }
+
+    pub fn add_zone(&mut self, zone: RackZone) -> Result<()> {
+        self.insert_zone(None, zone)
+    }
+
+    pub fn insert_zone(&mut self, index: Option<usize>, zone: RackZone) -> Result<()> {
+        zone.validate()?;
+        ensure!(
+            self.zone(zone.id).is_none(),
+            "Zone z{} already exists on Rack",
+            zone.id
+        );
+        ensure!(
+            self.zones.len() < MAX_ZONES,
+            "Rack already has the maximum {MAX_ZONES} zones"
+        );
+        match index {
+            Some(at) => {
+                ensure!(
+                    at <= self.zones.len(),
+                    "Zone index {at} is out of range (0..={})",
+                    self.zones.len()
+                );
+                self.zones.insert(at, zone);
+            }
+            None => self.zones.push(zone),
+        }
+        Ok(())
+    }
+
+    pub fn remove_zone(&mut self, zone_id: u16) -> Result<RackZone> {
+        ensure!(
+            self.zones.len() > 1,
+            "Cannot remove the last zone from Rack"
+        );
+        let pos = self
+            .zone_index(zone_id)
+            .with_context(|| format!("Zone z{zone_id} does not exist"))?;
+        let removed = self.zones.remove(pos);
+        self.prune_invalid_pins();
+        Ok(removed)
+    }
+
+    pub fn reorder_zone(&mut self, zone_id: u16, target_index: usize) -> Result<()> {
+        let pos = self
+            .zone_index(zone_id)
+            .with_context(|| format!("Zone z{zone_id} does not exist"))?;
+        ensure!(
+            target_index < self.zones.len(),
+            "Target zone index {target_index} is out of range (0..{})",
+            self.zones.len()
+        );
+        let item = self.zones.remove(pos);
+        self.zones.insert(target_index, item);
+        Ok(())
+    }
+
+    pub fn swap_zones(&mut self, a: usize, b: usize) -> Result<()> {
+        ensure!(
+            a < self.zones.len() && b < self.zones.len(),
+            "Zone swap indices ({a}, {b}) out of range (0..{})",
+            self.zones.len()
+        );
+        self.zones.swap(a, b);
+        Ok(())
+    }
+
+    pub fn replace_zones(&mut self, zones: Vec<RackZone>) -> Result<()> {
+        ensure!(
+            !zones.is_empty() && zones.len() <= MAX_ZONES,
+            "Rack must have 1..={MAX_ZONES} zones"
+        );
+        let mut seen = HashSet::with_capacity(zones.len());
+        for zone in &zones {
+            zone.validate()?;
+            ensure!(
+                seen.insert(zone.id),
+                "Rack has duplicate zone ID {}",
+                zone.id
+            );
+        }
+        self.zones = zones;
+        self.prune_invalid_pins();
+        Ok(())
+    }
+
+    pub fn reid_zone(&mut self, old_id: u16, new_id: u16) -> Result<()> {
+        ensure!(new_id > 0, "Zone ID must be nonzero");
+        let pos = self
+            .zone_index(old_id)
+            .with_context(|| format!("Zone z{old_id} does not exist"))?;
+        if old_id != new_id {
+            ensure!(
+                self.zone(new_id).is_none(),
+                "Rack has duplicate zone ID {new_id}"
+            );
+            self.zones[pos].id = new_id;
+            self.prune_invalid_pins();
+        }
+        Ok(())
+    }
+
+    /// Edit a zone by ID while preserving all `RackPatch` invariants (including `panel_pins`).
+    pub fn edit_zone<R>(&mut self, zone_id: u16, f: impl FnOnce(&mut RackZone) -> R) -> Option<R> {
+        let zone = self.zones.iter_mut().find(|z| z.id == zone_id)?;
+        let out = f(zone);
+        self.prune_invalid_pins();
+        Some(out)
+    }
+
+    /// Fallibly edit a zone by ID while preserving all `RackPatch` invariants.
+    pub fn try_edit_zone<R>(
+        &mut self,
+        zone_id: u16,
+        f: impl FnOnce(&mut RackZone) -> Result<R>,
+    ) -> Result<R> {
+        let pos = self
+            .zone_index(zone_id)
+            .with_context(|| format!("Zone z{zone_id} does not exist"))?;
+        let res = f(&mut self.zones[pos]);
+        self.prune_invalid_pins();
+        res
+    }
+
+    /// Edit a zone by positional index while preserving all `RackPatch` invariants.
+    pub fn edit_zone_at<R>(
+        &mut self,
+        index: usize,
+        f: impl FnOnce(&mut RackZone) -> R,
+    ) -> Option<R> {
+        let zone = self.zones.get_mut(index)?;
+        let out = f(zone);
+        self.prune_invalid_pins();
+        Some(out)
+    }
+
+    /// Fallibly edit a zone by positional index while preserving all `RackPatch` invariants.
+    pub fn try_edit_zone_at<R>(
+        &mut self,
+        index: usize,
+        f: impl FnOnce(&mut RackZone) -> Result<R>,
+    ) -> Result<R> {
+        let zone = self
+            .zones
+            .get_mut(index)
+            .with_context(|| format!("Zone index {index} out of range"))?;
+        let res = f(zone);
+        self.prune_invalid_pins();
+        res
+    }
+
+    /// Visit every zone mutably while preserving `panel_pins` integrity afterwards.
+    pub fn for_each_zone_mut(&mut self, mut f: impl FnMut(&mut RackZone)) {
+        for zone in &mut self.zones {
+            f(zone);
+        }
+        self.prune_invalid_pins();
+    }
+
+    /// Edit a specific `Sampler` module inside a zone with full post-edit validation.
+    pub fn update_sampler<R>(
+        &mut self,
+        zone_id: u16,
+        module_id: u16,
+        f: impl FnOnce(&mut SamplerModule) -> R,
+    ) -> Result<R> {
+        self.try_edit_zone(zone_id, |z| z.update_sampler(module_id, f))
+    }
+
+    /// Rewrite sampler file paths across all zones (e.g. path relativization or rebasing).
+    pub fn rewrite_sampler_paths(&mut self, mut f: impl FnMut(u16, u16, &mut Option<String>)) {
+        for zone in &mut self.zones {
+            let zone_id = zone.id;
+            for module in &mut zone.modules {
+                let mod_id = module.id;
+                if let ModuleKind::Sampler(smp) = &mut module.kind {
+                    f(zone_id, mod_id, &mut smp.path);
+                }
+            }
+        }
+    }
+
+    /// Pin or reposition a validated quick-control on the performance panel.
+    pub fn pin_control(&mut self, pin: PanelPin, index: Option<usize>) -> Result<()> {
+        ensure!(
+            self.contains_param(pin.target),
+            "Panel pin '{}' references a missing zone, module, cable, or unsupported parameter",
+            pin.display_label()
+        );
+        let mut clean = pin;
+        clean.label = clean.label.trim().into();
+        ensure!(
+            clean.label.chars().count() <= 32 && !clean.label.chars().any(char::is_control),
+            "Panel pin label must be <= 32 printable characters"
+        );
+        let mut next = self.panel_pins.clone();
+        if let Some(existing) = next.iter().position(|p| p.target == clean.target) {
+            next.remove(existing);
+        }
+        ensure!(
+            next.len() < MAX_PANEL_PINS,
+            "Rack already has the maximum {MAX_PANEL_PINS} panel pins"
+        );
+        match index {
+            Some(at) => {
+                ensure!(
+                    at <= next.len(),
+                    "Panel pin index {at} is out of range (0..={})",
+                    next.len()
+                );
+                next.insert(at, clean);
+            }
+            None => next.push(clean),
+        }
+        self.panel_pins = next;
+        Ok(())
+    }
+
+    pub fn unpin_control(&mut self, index: usize) -> Result<PanelPin> {
+        ensure!(
+            index < self.panel_pins.len(),
+            "Panel pin index {index} is out of range"
+        );
+        Ok(self.panel_pins.remove(index))
+    }
+
+    pub fn set_panel_pins(&mut self, pins: Vec<PanelPin>) -> Result<()> {
+        let mut candidate = self.clone();
+        candidate.panel_pins = pins;
+        candidate.validate()?;
+        self.panel_pins = candidate.panel_pins;
+        Ok(())
+    }
+
+    pub fn clear_panel_pins(&mut self) {
+        self.panel_pins.clear();
+    }
+
     /// Single-point-of-truth iterator yielding every `Sampler` module across every zone
     /// as `(zone_id, &RackZone, module_id, &SamplerModule)`.
     pub fn sampler_modules(
@@ -1063,23 +2020,6 @@ impl RackPatch {
             zone.modules.iter().filter_map(move |m| match &m.kind {
                 ModuleKind::Sampler(smp) => Some((zone.id, zone, m.id, smp)),
                 _ => None,
-            })
-        })
-    }
-
-    /// Mutable single-point-of-truth iterator yielding every `Sampler` module across every zone
-    /// as `(zone_id, module_id, &mut SamplerModule)`.
-    pub fn sampler_modules_mut(
-        &mut self,
-    ) -> impl Iterator<Item = (u16, u16, &mut SamplerModule)> + '_ {
-        self.zones.iter_mut().flat_map(|zone| {
-            let zone_id = zone.id;
-            zone.modules.iter_mut().filter_map(move |m| {
-                let mod_id = m.id;
-                match &mut m.kind {
-                    ModuleKind::Sampler(smp) => Some((zone_id, mod_id, smp)),
-                    _ => None,
-                }
             })
         })
     }
@@ -1109,10 +2049,6 @@ impl RackPatch {
 
     pub fn zone(&self, zone_id: u16) -> Option<&RackZone> {
         self.zones.iter().find(|z| z.id == zone_id)
-    }
-
-    pub fn zone_mut(&mut self, zone_id: u16) -> Option<&mut RackZone> {
-        self.zones.iter_mut().find(|z| z.id == zone_id)
     }
 
     pub fn zone_index(&self, zone_id: u16) -> Option<usize> {
@@ -1336,49 +2272,17 @@ impl RackPatch {
         match target {
             InstrumentParam::Rack { param } => param.write_native(self, value),
             InstrumentParam::Zone { zone, param } => {
-                let z = self
-                    .zone_mut(zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                param.write_native(z, value)
+                self.try_edit_zone(zone, |z| param.write_native(z, value))
             }
             InstrumentParam::Module {
                 zone,
                 module,
                 param,
-            } => {
-                let z = self
-                    .zone_mut(zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                let m = z
-                    .module_mut(module)
-                    .with_context(|| format!("Module m{module} does not exist"))?;
-                m.kind.write_native(param, value)?;
-                Ok(())
-            }
+            } => self.try_edit_zone(zone, |z| {
+                z.update_module_kind(module, |kind| kind.write_native(param, value))?
+            }),
             InstrumentParam::Cable { zone, cable } => {
-                let z = self
-                    .zone_mut(zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                let (to_module, to_port) = {
-                    let c = z
-                        .cable(cable)
-                        .with_context(|| format!("Cable c{cable} does not exist"))?;
-                    (c.to_module, c.to_port)
-                };
-                let target_kind = z
-                    .module(to_module)
-                    .context("Cable target module is missing")?
-                    .kind
-                    .tag();
-                let (lo, hi) = cable_amount_range(target_kind, to_port);
-                ensure!(
-                    value.is_finite() && (lo..=hi).contains(&value),
-                    "Cable c{cable} amount must be finite and within {lo}..={hi}"
-                );
-                if let Some(c) = z.cable_mut(cable) {
-                    c.amount = value;
-                }
-                Ok(())
+                self.try_edit_zone(zone, |z| z.set_cable_amount(cable, value))
             }
         }
     }
@@ -1429,45 +2333,35 @@ impl RackPatch {
                 param.write_normalized(self, n);
                 true
             }
-            InstrumentParam::Zone { zone, param } => {
-                let Some(z) = self.zone_mut(zone) else {
-                    return false;
-                };
-                param.write_normalized(z, n);
-                true
-            }
+            InstrumentParam::Zone { zone, param } => self
+                .edit_zone(zone, |z| param.write_normalized(z, n))
+                .is_some(),
             InstrumentParam::Module {
                 zone,
                 module,
                 param,
-            } => {
-                let Some(z) = self.zone_mut(zone) else {
-                    return false;
-                };
-                let Some(m) = z.module_mut(module) else {
-                    return false;
-                };
-                m.kind.write_normalized(param, n, total_frames)
-            }
-            InstrumentParam::Cable { zone, cable } => {
-                let Some(z) = self.zone_mut(zone) else {
-                    return false;
-                };
-                let Some((to_module, to_port)) = z.cable(cable).map(|c| (c.to_module, c.to_port))
-                else {
-                    return false;
-                };
-                let Some(to_kind) = z.module(to_module).map(|m| m.kind.tag()) else {
-                    return false;
-                };
-                let val = crate::rack::modules::denormalize_cable_amount(to_kind, to_port, n);
-                if let Some(c) = z.cable_mut(cable) {
-                    c.amount = val;
-                    true
-                } else {
-                    false
-                }
-            }
+            } => self
+                .edit_zone(zone, |z| {
+                    z.update_module_kind(module, |kind| {
+                        kind.write_normalized(param, n, total_frames)
+                    })
+                    .unwrap_or(false)
+                })
+                .unwrap_or(false),
+            InstrumentParam::Cable { zone, cable } => self
+                .edit_zone(zone, |z| {
+                    let Some((to_module, to_port)) =
+                        z.cable(cable).map(|c| (c.to_module, c.to_port))
+                    else {
+                        return false;
+                    };
+                    let Some(to_kind) = z.module(to_module).map(|m| m.kind.tag()) else {
+                        return false;
+                    };
+                    let val = crate::rack::modules::denormalize_cable_amount(to_kind, to_port, n);
+                    z.set_cable_amount(cable, val).is_ok()
+                })
+                .unwrap_or(false),
         }
     }
 
@@ -1568,32 +2462,21 @@ impl RackPatch {
                 param.write_native(self, next)?;
                 Ok(next)
             }
-            InstrumentParam::Zone { zone, param } => {
-                let z = self
-                    .zone_mut(zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
+            InstrumentParam::Zone { zone, param } => self.try_edit_zone(zone, |z| {
                 let next = param.nudge_native(param.read_native(z), dir, coarse);
                 param.write_native(z, next)?;
                 Ok(next)
-            }
+            }),
             InstrumentParam::Module {
                 zone,
                 module,
                 param,
-            } => {
-                let z = self
-                    .zone_mut(zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                let m = z
-                    .module_mut(module)
-                    .with_context(|| format!("Module m{module} does not exist"))?;
-                let next = m.kind.nudge_param(param, dir, coarse, total_frames)?;
-                Ok(next)
-            }
-            InstrumentParam::Cable { zone, cable } => {
-                let z = self
-                    .zone_mut(zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
+            } => self.try_edit_zone(zone, |z| {
+                z.update_module_kind(module, |kind| {
+                    kind.nudge_param(param, dir, coarse, total_frames)
+                })?
+            }),
+            InstrumentParam::Cable { zone, cable } => self.try_edit_zone(zone, |z| {
                 let (to_module, to_port, current) = {
                     let c = z
                         .cable(cable)
@@ -1606,11 +2489,9 @@ impl RackPatch {
                     .kind
                     .tag();
                 let next = nudge_cable_amount(to_kind, to_port, current, dir, coarse);
-                if let Some(c) = z.cable_mut(cable) {
-                    c.amount = next;
-                }
+                z.set_cable_amount(cable, next)?;
                 Ok(next)
-            }
+            }),
         }
     }
 
@@ -1993,12 +2874,6 @@ mod tests {
         };
         assert!(!multisample.is_kit());
 
-        let empty_zones = RackPatch {
-            kit_name: "Empty".into(),
-            zones: Vec::new(),
-            panel_pins: Vec::new(),
-            ..RackPatch::default_synth()
-        };
-        assert!(!empty_zones.is_kit());
+        assert!(RackPatch::from_zones("Empty", Vec::new()).is_err());
     }
 }

@@ -492,7 +492,7 @@ impl DrumZoneControlSpec {
         is_sample: bool,
         init_raw: u8,
     ) -> Vec<(InstrumentParam, f32)> {
-        let zid = zone.id;
+        let zid = zone.id();
         let single = |param: Option<InstrumentParam>| param.into_iter().map(|p| (p, 0.0)).collect();
         match self.kind {
             DrumZoneParamKind::Gain { .. } => single(Some(InstrumentParam::Zone {
@@ -602,12 +602,10 @@ impl DrumZoneControlSpec {
             }
             InstrumentParam::Rack { param: rp } => rp.normalize(native),
             InstrumentParam::Cable { zone, cable } => kit
-                .zones
-                .iter()
-                .find(|z| z.id == zone)
+                .zone(zone)
                 .and_then(|z| {
-                    let c = z.cables.iter().find(|c| c.id == cable)?;
-                    let dst = z.modules.iter().find(|m| m.id == c.to_module)?;
+                    let c = z.cable(cable)?;
+                    let dst = z.module(c.to_module)?;
                     Some(normalize_cable_amount(dst.kind.tag(), c.to_port, native))
                 })
                 .unwrap_or(0.5),

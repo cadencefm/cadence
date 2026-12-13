@@ -252,7 +252,7 @@ mod tests {
     use cadence_core::params::{ParamRef, ValueMode};
     use cadence_core::rack::{
         EnvModule, FilterMode, FilterModule, InPort, ModuleKind, OutModule, PatchCable, RackModule,
-        RackPatch, RackZone, SampleLoopMode, VcoModule, VoiceSettings, Waveform,
+        RackPatch, RackPatchSpec, RackZone, RackZoneSpec, SampleLoopMode, VcoModule, Waveform,
     };
     use cadence_core::runtime::AudioSnapshot;
     use cadence_core::sampler::{
@@ -686,22 +686,14 @@ mod tests {
     #[test]
     fn rack_panel_patchbay_and_zones_emit_hits() {
         let mut project = Project::demo();
-        let rack = RackPatch {
+        let rack = RackPatch::from_spec(RackPatchSpec {
             zones: vec![
-                RackZone {
+                RackZone::from_spec(RackZoneSpec {
                     id: 1,
                     name: "Low".into(),
                     low_midi: 24,
                     high_midi: 59,
                     root_midi: 48,
-                    low_vel: 0.0,
-                    high_vel: 1.0,
-                    gain_db: 0.0,
-                    pan: 0.0,
-                    choke_group: None,
-                    muted: false,
-                    solo: false,
-                    voice: VoiceSettings::default(),
                     modules: vec![
                         RackModule::new(
                             1,
@@ -729,36 +721,28 @@ mod tests {
                         PatchCable::new(2, 2, 4, InPort::In, 1.0),
                         PatchCable::new(3, 3, 2, InPort::Cv, 0.5),
                     ],
-                },
-                RackZone {
+                    ..RackZoneSpec::default()
+                })
+                .unwrap(),
+                RackZone::from_spec(RackZoneSpec {
                     id: 2,
                     name: "High".into(),
                     low_midi: 60,
                     high_midi: 96,
                     root_midi: 72,
-                    low_vel: 0.0,
-                    high_vel: 1.0,
-                    gain_db: 0.0,
-                    pan: 0.0,
-                    choke_group: None,
-                    muted: false,
-                    solo: false,
-                    voice: VoiceSettings::default(),
                     modules: vec![
                         RackModule::new(1, "VCO", ModuleKind::Vco(VcoModule::default())),
                         RackModule::new(2, "Out", ModuleKind::Out(OutModule::default())),
                     ],
                     cables: vec![PatchCable::new(1, 1, 2, InPort::In, 1.0)],
-                },
+                    ..RackZoneSpec::default()
+                })
+                .unwrap(),
             ],
-            kit_name: String::new(),
-            gain_db: 0.0,
-            pan: 0.0,
-            tune_semitones: 0.0,
             cutoff_hz: 18_500.0,
-            resonance: 0.0,
-            panel_pins: Vec::new(),
-        };
+            ..RackPatchSpec::default()
+        })
+        .unwrap();
         let rack_id = project.voice_racks().next().unwrap().id;
         *project
             .rack_mut(rack_id)

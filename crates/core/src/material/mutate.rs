@@ -9,9 +9,6 @@ use super::{
 use crate::mixer::{EffectDevice, OutParam, Rack, RackRef, RackSend};
 use crate::music::{StepChange, StepCondition};
 use crate::params::{ConductorSlotParam, ParamRef};
-use crate::rack::{
-    ModuleKind, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE, MAX_PANEL_PINS, MAX_ZONES,
-};
 use crate::score::ScoreWindow;
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashSet;
@@ -743,37 +740,17 @@ impl Project {
             }
             Edit::AddRackZone { rack, zone, index } => {
                 let (name, patch) = self.require_voice_patch_mut(*rack)?;
-                ensure!(
-                    patch.zone(zone.id).is_none(),
-                    "Zone z{} already exists on '{name}'",
-                    zone.id
-                );
-                ensure!(
-                    patch.zones.len() < MAX_ZONES,
-                    "Rack '{name}' already has the maximum {MAX_ZONES} zones"
-                );
-                match index {
-                    Some(at) => {
-                        ensure!(
-                            *at <= patch.zones.len(),
-                            "Zone index {at} is out of range (0..={})",
-                            patch.zones.len()
-                        );
-                        patch.zones.insert(*at, zone.clone());
-                    }
-                    None => patch.zones.push(zone.clone()),
-                }
+                let name = name.to_string();
+                patch
+                    .insert_zone(*index, zone.clone())
+                    .with_context(|| format!("Rack '{name}'"))?;
             }
             Edit::RemoveRackZone { rack, zone } => {
                 let (name, patch) = self.require_voice_patch_mut(*rack)?;
-                ensure!(
-                    patch.zones.len() > 1,
-                    "Cannot remove the last zone from '{name}'"
-                );
-                let pos = patch
-                    .zone_index(*zone)
-                    .with_context(|| format!("Zone z{zone} does not exist on '{name}'"))?;
-                patch.zones.remove(pos);
+                let name = name.to_string();
+                patch
+                    .remove_zone(*zone)
+                    .with_context(|| format!("Rack '{name}'"))?;
                 self.prune_stale_voice_refs(*rack);
             }
             Edit::ReorderRackZone {
@@ -782,60 +759,18 @@ impl Project {
                 target_index,
             } => {
                 let (name, patch) = self.require_voice_patch_mut(*rack)?;
-                let pos = patch
-                    .zone_index(*zone)
-                    .with_context(|| format!("Zone z{zone} does not exist on '{name}'"))?;
-                ensure!(
-                    *target_index < patch.zones.len(),
-                    "Target zone index {target_index} is out of range (0..{})",
-                    patch.zones.len()
-                );
-                let item = patch.zones.remove(pos);
-                patch.zones.insert(*target_index, item);
+                let name = name.to_string();
+                patch
+                    .reorder_zone(*zone, *target_index)
+                    .with_context(|| format!("Rack '{name}'"))?;
             }
             Edit::AddRackModule { rack, zone, module } => {
                 let (_, patch) = self.require_voice_patch_mut(*rack)?;
-                let z = patch
-                    .zone_mut(*zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                ensure!(
-                    z.module(module.id).is_none(),
-                    "Module m{} already exists in zone '{}'",
-                    module.id,
-                    z.name
-                );
-                ensure!(
-                    z.modules.len() < MAX_MODULES_PER_ZONE,
-                    "Zone '{}' already has the maximum {MAX_MODULES_PER_ZONE} modules",
-                    z.name
-                );
-                ensure!(
-                    !matches!(module.kind, ModuleKind::Out(_)),
-                    "Zone '{}' already has a mandatory Out module",
-                    z.name
-                );
-                z.modules.push(module.clone());
+                patch.try_edit_zone(*zone, |z| z.add_module(module.clone()))?;
             }
             Edit::RemoveRackModule { rack, zone, module } => {
                 let (_, patch) = self.require_voice_patch_mut(*rack)?;
-                let z = patch
-                    .zone_mut(*zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                let pos = z
-                    .modules
-                    .iter()
-                    .position(|m| m.id == *module)
-                    .with_context(|| {
-                        format!("Module m{module} does not exist in zone '{}'", z.name)
-                    })?;
-                ensure!(
-                    !matches!(z.modules[pos].kind, ModuleKind::Out(_)),
-                    "Cannot remove the mandatory Out module from zone '{}'",
-                    z.name
-                );
-                z.modules.remove(pos);
-                z.cables
-                    .retain(|c| c.from_module != *module && c.to_module != *module);
+                patch.try_edit_zone(*zone, |z| z.remove_module(*module).map(|_| ()))?;
                 self.prune_stale_voice_refs(*rack);
             }
             Edit::RenameRackModule {
@@ -845,13 +780,7 @@ impl Project {
                 name,
             } => {
                 let (_, patch) = self.require_voice_patch_mut(*rack)?;
-                let z = patch
-                    .zone_mut(*zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                let m = z
-                    .module_mut(*module)
-                    .with_context(|| format!("Module m{module} does not exist"))?;
-                m.name = name.trim().into();
+                patch.try_edit_zone(*zone, |z| z.rename_module(*module, name))?;
             }
             Edit::SetRackModuleBypass {
                 rack,
@@ -860,104 +789,41 @@ impl Project {
                 bypassed,
             } => {
                 let (_, patch) = self.require_voice_patch_mut(*rack)?;
-                let z = patch
-                    .zone_mut(*zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                let m = z
-                    .module_mut(*module)
-                    .with_context(|| format!("Module m{module} does not exist"))?;
-                ensure!(
-                    !(*bypassed && !m.kind.tag().is_bypassable()),
-                    "Mandatory Out module '{}' cannot be bypassed",
-                    m.name
-                );
-                m.bypassed = *bypassed;
+                patch.try_edit_zone(*zone, |z| z.set_module_bypass(*module, *bypassed))?;
             }
             Edit::SetRackZoneMuted { rack, zone, muted } => {
                 let (_, patch) = self.require_voice_patch_mut(*rack)?;
-                let z = patch
-                    .zone_mut(*zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                z.muted = *muted;
+                patch.try_edit_zone(*zone, |z| {
+                    z.muted = *muted;
+                    Ok(())
+                })?;
             }
             Edit::SetRackZoneSolo { rack, zone, solo } => {
                 let (_, patch) = self.require_voice_patch_mut(*rack)?;
-                let z = patch
-                    .zone_mut(*zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                z.solo = *solo;
+                patch.try_edit_zone(*zone, |z| {
+                    z.solo = *solo;
+                    Ok(())
+                })?;
             }
             Edit::ConnectCable { rack, zone, cable } => {
                 let (_, patch) = self.require_voice_patch_mut(*rack)?;
-                let z = patch
-                    .zone_mut(*zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                ensure!(
-                    z.cable(cable.id).is_none(),
-                    "Cable c{} already exists in zone '{}'",
-                    cable.id,
-                    z.name
-                );
-                ensure!(
-                    z.cables.len() < MAX_CABLES_PER_ZONE,
-                    "Zone '{}' already has the maximum {MAX_CABLES_PER_ZONE} patch cables",
-                    z.name
-                );
-                z.cables.push(*cable);
+                patch.try_edit_zone(*zone, |z| z.add_cable(*cable))?;
             }
             Edit::DisconnectCable { rack, zone, cable } => {
                 let (_, patch) = self.require_voice_patch_mut(*rack)?;
-                let z = patch
-                    .zone_mut(*zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                let pos = z
-                    .cables
-                    .iter()
-                    .position(|c| c.id == *cable)
-                    .with_context(|| {
-                        format!("Cable c{cable} does not exist in zone '{}'", z.name)
-                    })?;
-                z.cables.remove(pos);
+                patch.try_edit_zone(*zone, |z| z.remove_cable(*cable).map(|_| ()))?;
                 self.prune_stale_voice_refs(*rack);
             }
             Edit::PinPanelControl { rack, pin, index } => {
                 let (name, patch) = self.require_voice_patch_mut(*rack)?;
-                ensure!(
-                    patch.contains_param(pin.target),
-                    "Panel pin target does not exist on '{name}'"
-                );
-                let mut clean = pin.clone();
-                clean.label = clean.label.trim().into();
-                if let Some(existing) = patch
-                    .panel_pins
-                    .iter()
-                    .position(|p| p.target == clean.target)
-                {
-                    patch.panel_pins.remove(existing);
-                }
-                ensure!(
-                    patch.panel_pins.len() < MAX_PANEL_PINS,
-                    "Rack '{name}' already has the maximum {MAX_PANEL_PINS} panel pins"
-                );
-                match index {
-                    Some(at) => {
-                        ensure!(
-                            *at <= patch.panel_pins.len(),
-                            "Panel pin index {at} is out of range (0..={})",
-                            patch.panel_pins.len()
-                        );
-                        patch.panel_pins.insert(*at, clean);
-                    }
-                    None => patch.panel_pins.push(clean),
-                }
+                let name = name.to_string();
+                patch
+                    .pin_control(pin.clone(), *index)
+                    .with_context(|| format!("Rack '{name}'"))?;
             }
             Edit::UnpinPanelControl { rack, index } => {
                 let (_, patch) = self.require_voice_patch_mut(*rack)?;
-                ensure!(
-                    *index < patch.panel_pins.len(),
-                    "Panel pin index {index} is out of range"
-                );
-                patch.panel_pins.remove(*index);
+                patch.unpin_control(*index)?;
             }
             Edit::RemoveRack { id } => {
                 let removed_effects: Vec<Id> = self

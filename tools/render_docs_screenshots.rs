@@ -1162,84 +1162,97 @@ fn main() {
             .iter_mut()
             .find(|r| r.name == "Acid 303")
             .expect("Acid 303 in Iron Circuit");
-        let zone = &mut acid.voice_patch_mut().expect("Acid 303 voice").zones[0];
-        let vco_id = zone.resolve_module_id("VCO").expect("VCO module");
-        let filter_id = zone
-            .resolve_module_id("Acid Filter")
-            .expect("Acid Filter module");
-        let vca_id = zone.resolve_module_id("VCA").expect("VCA module");
+        let fb_cable_id = acid
+            .voice_patch_mut()
+            .expect("Acid 303 voice")
+            .try_edit_zone_at(0, |zone| {
+                let vco_id = zone.resolve_module_id("VCO").expect("VCO module");
+                let filter_id = zone
+                    .resolve_module_id("Acid Filter")
+                    .expect("Acid Filter module");
+                let vca_id = zone.resolve_module_id("VCA").expect("VCA module");
 
-        let sub_fm_id = zone.next_module_id();
-        zone.modules.push(RackModule::new(
-            sub_fm_id,
-            "Sub FM",
-            ModuleKind::Vco(VcoModule {
-                waveform: Waveform::Sine,
-                tune_semitones: 12.0,
-                level: 0.72,
-                ..VcoModule::default()
-            }),
-        ));
-        let lfo_id = zone.next_module_id();
-        zone.modules.push(RackModule::new(
-            lfo_id,
-            "Sync LFO",
-            ModuleKind::Lfo(LfoModule {
-                shape: LfoShape::Triangle,
-                rate_hz: 2.2,
-                sync: true,
-                division_steps: 2.0,
-                retrigger: true,
-                bipolar: true,
-            }),
-        ));
-        let drive_id = zone.next_module_id();
-        zone.modules.push(RackModule::new(
-            drive_id,
-            "Fold Drive",
-            ModuleKind::Drive(DriveModule {
-                mode: DriveMode::Fold,
-                drive: 0.62,
-                asymmetry: 0.25,
-                tone_hz: 8_800.0,
-                output_db: -1.5,
-                mix: 0.85,
-            }),
-        ));
-        let lofi_id = zone.next_module_id();
-        zone.modules.push(RackModule::new(
-            lofi_id,
-            "Bit Crush",
-            ModuleKind::LoFi(LoFiModule {
-                bits: 8.0,
-                rate_hz: 10_000.0,
-                mix: 0.78,
-            }),
-        ));
+                let sub_fm_id = zone.next_module_id();
+                zone.add_module(RackModule::new(
+                    sub_fm_id,
+                    "Sub FM",
+                    ModuleKind::Vco(VcoModule {
+                        waveform: Waveform::Sine,
+                        tune_semitones: 12.0,
+                        level: 0.72,
+                        ..VcoModule::default()
+                    }),
+                ))?;
+                let lfo_id = zone.next_module_id();
+                zone.add_module(RackModule::new(
+                    lfo_id,
+                    "Sync LFO",
+                    ModuleKind::Lfo(LfoModule {
+                        shape: LfoShape::Triangle,
+                        rate_hz: 2.2,
+                        sync: true,
+                        division_steps: 2.0,
+                        retrigger: true,
+                        bipolar: true,
+                    }),
+                ))?;
+                let drive_id = zone.next_module_id();
+                zone.add_module(RackModule::new(
+                    drive_id,
+                    "Fold Drive",
+                    ModuleKind::Drive(DriveModule {
+                        mode: DriveMode::Fold,
+                        drive: 0.62,
+                        asymmetry: 0.25,
+                        tone_hz: 8_800.0,
+                        output_db: -1.5,
+                        mix: 0.85,
+                    }),
+                ))?;
+                let lofi_id = zone.next_module_id();
+                zone.add_module(RackModule::new(
+                    lofi_id,
+                    "Bit Crush",
+                    ModuleKind::LoFi(LoFiModule {
+                        bits: 8.0,
+                        rate_hz: 10_000.0,
+                        mix: 0.78,
+                    }),
+                ))?;
 
-        // Re-route Acid Filter -> Fold Drive -> VCA (with parallel Bit Crush) + FM/LFO + z-1 feedback.
-        zone.cables
-            .retain(|c| !(c.from_module == filter_id && c.to_module == vca_id));
-        for (from, to, port, amt) in [
-            (sub_fm_id, vco_id, InPort::FmIn, 0.35_f32),
-            (lfo_id, vco_id, InPort::PitchCv, 0.25),
-            (lfo_id, filter_id, InPort::Cv, 0.45),
-            (filter_id, drive_id, InPort::In, 1.0),
-            (drive_id, vca_id, InPort::In, 1.0),
-            (drive_id, lofi_id, InPort::In, 0.65),
-            (lofi_id, vca_id, InPort::In, 0.45),
-        ] {
-            let cid = zone.next_cable_id();
-            zone.cables.push(PatchCable::new(cid, from, to, port, amt));
-        }
-        let fb_cable_id = zone.next_cable_id();
-        zone.cables.push(PatchCable::new(
-            fb_cable_id,
-            drive_id,
-            vco_id,
-            InPort::FmIn,
-            -0.28,
-        ));
+                // Re-route Acid Filter -> Fold Drive -> VCA (with parallel Bit Crush) + FM/LFO + z-1 feedback.
+                let old_cables: Vec<u16> = zone
+                    .cables()
+                    .iter()
+                    .filter(|c| c.from_module == filter_id && c.to_module == vca_id)
+                    .map(|c| c.id)
+                    .collect();
+                for cid in old_cables {
+                    zone.remove_cable(cid)?;
+                }
+                for (from, to, port, amt) in [
+                    (sub_fm_id, vco_id, InPort::FmIn, 0.35_f32),
+                    (lfo_id, vco_id, InPort::PitchCv, 0.25),
+                    (lfo_id, filter_id, InPort::Cv, 0.45),
+                    (filter_id, drive_id, InPort::In, 1.0),
+                    (drive_id, vca_id, InPort::In, 1.0),
+                    (drive_id, lofi_id, InPort::In, 0.65),
+                    (lofi_id, vca_id, InPort::In, 0.45),
+                ] {
+                    let cid = zone.next_cable_id();
+                    zone.add_cable(PatchCable::new(cid, from, to, port, amt))?;
+                }
+                let fb_cable_id = zone.next_cable_id();
+                zone.add_cable(PatchCable::new(
+                    fb_cable_id,
+                    drive_id,
+                    vco_id,
+                    InPort::FmIn,
+                    -0.28,
+                ))?;
+                Ok(fb_cable_id)
+            })
+            .expect("expand Acid 303 zone");
         project
             .validate()
             .expect("expanded Acid 303 Rack validates");
@@ -1259,8 +1272,8 @@ fn main() {
             .unwrap()
             .voice_patch()
             .expect("Acid 303 voice")
-            .zones[0]
-            .id;
+            .first_zone()
+            .id();
         let compiled_pb = project.compile().expect("compile expanded Iron Circuit");
         let mut pb_lib = SampleLibrary::from_roots_only(&[], Some(&iron_path));
         let pb_samples = load_project_samples(&compiled_pb, &mut pb_lib);
@@ -1773,28 +1786,27 @@ fn main() {
             cadence_formats::project::load_project(&demo_path).expect("load Afterglow");
         let rack_id = 999_001;
         let mut patch = cadence_core::rack::RackPatch::default_sampler();
-        patch.kit_name = "Brass Pad".into();
-        if let Some(cadence_core::rack::ModuleKind::Sampler(smp)) = patch
-            .zones
-            .first_mut()
-            .and_then(|z| z.modules.first_mut())
-            .map(|m| &mut m.kind)
-        {
-            smp.path = Some("samples/brass-pad.wav".into());
-            smp.sample_start = 2_400;
-            smp.sample_end = 71_500;
-            smp.loop_mode = cadence_core::sampler::SampleLoopMode::Forward;
-            smp.loop_start = 16_800;
-            smp.loop_end = 56_400;
-            smp.loop_xfade_ms = 18.0;
-            smp.one_shot = false;
-            smp.slices = vec![
-                cadence_core::sampler::SampleSlice::new(2_400, Some("Attack".into())),
-                cadence_core::sampler::SampleSlice::new(16_800, Some("Swell".into())),
-                cadence_core::sampler::SampleSlice::new(38_400, Some("Sustain".into())),
-                cadence_core::sampler::SampleSlice::new(56_400, Some("Tail".into())),
-            ];
-        }
+        patch.set_kit_name("Brass Pad").expect("valid kit name");
+        patch
+            .try_edit_zone_at(0, |z| {
+                z.update_first_sampler(|smp| {
+                    smp.path = Some("samples/brass-pad.wav".into());
+                    smp.sample_start = 2_400;
+                    smp.sample_end = 71_500;
+                    smp.loop_mode = cadence_core::sampler::SampleLoopMode::Forward;
+                    smp.loop_start = 16_800;
+                    smp.loop_end = 56_400;
+                    smp.loop_xfade_ms = 18.0;
+                    smp.one_shot = false;
+                    smp.slices = vec![
+                        cadence_core::sampler::SampleSlice::new(2_400, Some("Attack".into())),
+                        cadence_core::sampler::SampleSlice::new(16_800, Some("Swell".into())),
+                        cadence_core::sampler::SampleSlice::new(38_400, Some("Sustain".into())),
+                        cadence_core::sampler::SampleSlice::new(56_400, Some("Tail".into())),
+                    ];
+                })
+            })
+            .expect("configure Brass Pad sampler");
         project.racks.push(Rack::voice(rack_id, "Brass Pad", patch));
         project.validate().expect("Afterglow + Brass Pad validates");
 

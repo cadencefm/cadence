@@ -479,7 +479,7 @@ impl Playback {
             .or_else(|| {
                 workspace
                     .active_rack_zone(self.doc.authored_project(), id)
-                    .map(|z| z.id)
+                    .map(|z| z.id())
             })
             .context("Active zone missing")?;
         self.doc

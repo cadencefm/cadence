@@ -327,15 +327,11 @@ impl LensSource {
                     && workspace.lens_at(DeckKind::Rack, tile).is_some_and(|deck| {
                         deck.target == crate::layout::Target::Rack(RackRef::Rack(*rack))
                             && deck.state.rack.tab == *tab
-                            && document
-                                .project()
-                                .voice_patch(*rack)
-                                .and_then(|patch| {
-                                    patch
-                                        .zones
-                                        .get(patch.clamp_zone_index(deck.state.rack.zone_cursor))
-                                })
-                                .is_some_and(|z| z.id == *zone)
+                            && document.project().voice_patch(*rack).is_some_and(|patch| {
+                                patch.zones()[patch.clamp_zone_index(deck.state.rack.zone_cursor)]
+                                    .id()
+                                    == *zone
+                            })
                     })
             }
             Subject::Sample {
@@ -556,10 +552,11 @@ impl HoveredContext {
                 if w.detail() == Detail::Rack(RackRef::Rack(rack_id)) {
                     if let Some(zone) = w
                         .active_rack_zone(project, rack_id)
-                        .filter(|z| z.id == zone_id)
+                        .filter(|z| z.id() == zone_id)
                     {
                         if panel_slot.is_some() {
-                            if let Some(index) = zone.modules.iter().position(|m| m.id == module_id)
+                            if let Some(index) =
+                                zone.modules().iter().position(|m| m.id == module_id)
                             {
                                 return Some(RevealOutcome::Cursor(Cursor::Panel(index + 1)));
                             }

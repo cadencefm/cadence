@@ -709,7 +709,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
     assert!(a.document().project().voice_racks().any(|r| {
         r.name == "EightOhEight"
             && r.voice_patch()
-                .is_some_and(|p| p.zones.len() == 16 && p.has_samplers())
+                .is_some_and(|p| p.zones().len() == 16 && p.has_samplers())
     }));
 
     // 3. `Action::CreateLane` + `Action::UpdateLane` and `Action::PlacedLane` support voice slots.

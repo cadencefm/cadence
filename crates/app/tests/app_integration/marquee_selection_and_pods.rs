@@ -16,7 +16,7 @@ use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
 use cadence_core::rack::{
     DriveModule, EnvModule, FilterModule, InPort, LfoModule, LoFiModule, ModuleKind, ModuleKindTag,
     ModuleParam, NoiseModule, OutModule, PanelPin, PatchCable, RackModule, RackPatch, RackZone,
-    ResonatorModule, SamplerModule, VcaModule, VcoModule, VoiceSettings,
+    ResonatorModule, SamplerModule, VcaModule, VcoModule,
 };
 
 fn rack_view_of(app: &cadence_app::App) -> VoiceRackView {
@@ -55,20 +55,9 @@ fn rack_quick_cards_focused_module_semantic_pods_routing_pod_and_all_effect_pods
 
     // Build a multi-module Rack zone covering all 11 module kinds with outgoing patchbay cables
     // and explicit panel pins so Quick Strip cards, focused pods, and routing pods are exercised.
-    let zone = RackZone {
+    let zone = RackZone::from_spec(cadence_core::rack::RackZoneSpec {
         id: 1,
         name: "Full Synth".into(),
-        low_midi: 0,
-        high_midi: 127,
-        root_midi: 60,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(1, "VCO A", ModuleKind::Vco(VcoModule::default())),
             RackModule::new(
@@ -101,15 +90,11 @@ fn rack_quick_cards_focused_module_semantic_pods_routing_pod_and_all_effect_pods
             PatchCable::new(4, 6, 7, InPort::In, 1.00),
             PatchCable::new(5, 7, 11, InPort::In, 1.00),
         ],
-    };
-    let rack = RackPatch {
-        kit_name: String::new(),
+        ..cadence_core::rack::RackZoneSpec::default()
+    })
+    .unwrap();
+    let rack = RackPatch::from_spec(cadence_core::rack::RackPatchSpec {
         zones: vec![zone],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
-        cutoff_hz: 20_000.0,
-        resonance: 0.0,
         panel_pins: vec![
             PanelPin {
                 label: "Cutoff".into(),
@@ -132,7 +117,9 @@ fn rack_quick_cards_focused_module_semantic_pods_routing_pod_and_all_effect_pods
                 },
             },
         ],
-    };
+        ..cadence_core::rack::RackPatchSpec::default()
+    })
+    .unwrap();
     app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::UpdateRackVoice {
             id: rack_id,

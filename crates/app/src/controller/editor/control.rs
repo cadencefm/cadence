@@ -297,13 +297,13 @@ impl crate::Editor {
                     .and_then(|patch| patch.zone(zone))
                     .context("Zone missing")?;
                 let module_id = zone
-                    .modules
+                    .modules()
                     .iter()
                     .find(|m| matches!(m.kind, ModuleKind::Sampler(_)))
                     .map(|m| m.id);
                 ControlOpenOutcome::Browse(browser::BrowserTarget::AssignModule {
                     rack,
-                    zone_id: zone.id,
+                    zone_id: zone.id(),
                     module_id,
                 })
             }

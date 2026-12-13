@@ -315,38 +315,27 @@ fn rack_preview(
     let Some(voice) = rack.voice_patch() else {
         return Ok(AuditionPlan::Silent);
     };
-    let zone = match voice.zones.as_slice() {
-        [] => {
-            return Ok(AuditionPlan::Notice(format!(
-                "{} has no zones to audition",
-                rack.name
-            )))
-        }
-        [zone] => zone,
-        zones => zones
-            .get(workspace.active_zone_index(rack_id, voice))
-            .context("Active zone missing")?,
-    };
+    let zone = &voice.zones()[workspace.active_zone_index(rack_id, voice)];
     let availability = assets.zone_samples(rack_id, zone);
-    let (midi, velocity, label) = if voice.zones.len() > 1 {
+    let (midi, velocity, label) = if voice.zones().len() > 1 {
         ensure!(
             availability != assets::ZoneSamples::Missing,
             "Zone '{}' sample is unavailable · assign a WAV in the Sample Browser",
-            zone.name
+            zone.name()
         );
-        let midi = zone.root_midi.clamp(zone.low_midi, zone.high_midi);
+        let midi = zone.root_midi().clamp(zone.low_midi(), zone.high_midi());
         (
             midi,
             ZONE_VELOCITY,
             format!(
                 "zone {} ({})",
-                zone.name,
+                zone.name(),
                 crate::zones::format_midi_note(midi)
             ),
         )
     } else {
         let midi = match availability {
-            assets::ZoneSamples::Ready => zone.root_midi,
+            assets::ZoneSamples::Ready => zone.root_midi(),
             assets::ZoneSamples::Optional => project
                 .root_midi
                 .clamp(*PREVIEW_PITCH.start(), *PREVIEW_PITCH.end()),
@@ -366,7 +355,7 @@ fn rack_preview(
     Ok(VoicePreview::toggle(
         PreviewAuditionTarget::RackVoiceNote {
             rack_id,
-            zone_id: Some(zone.id),
+            zone_id: Some(zone.id()),
             preset_id: preset_id.map(str::to_owned),
             midi,
         },

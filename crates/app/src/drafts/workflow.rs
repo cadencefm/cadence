@@ -2277,11 +2277,11 @@ mod tests {
             .unwrap()
             .voice_patch_mut()
             .unwrap();
-        let zone_id = patch.zones[0].id;
-        let mut other = patch.zones[0].clone();
-        other.id = patch.zones.iter().map(|z| z.id).max().unwrap() + 1;
-        other.name = "Other".into();
-        patch.zones.insert(1, other);
+        let zone_id = patch.first_zone().id();
+        let next_id = patch.zones().iter().map(|z| z.id()).max().unwrap() + 1;
+        let mut other = patch.first_zone().clone().with_id(next_id).unwrap();
+        other.set_name("Other").unwrap();
+        patch.insert_zone(Some(1), other).unwrap();
         let mut draft = WorkflowDraft::bounce(
             &project,
             WorkflowContext::default(),
@@ -2301,7 +2301,7 @@ mod tests {
             .unwrap()
             .voice_patch_mut()
             .unwrap();
-        patch.zones.swap(0, 1);
+        patch.swap_zones(0, 1).unwrap();
         assert!(matches!(
             draft.plan(&project).unwrap(),
             WorkflowPlan::Bounce {
@@ -2317,8 +2317,8 @@ mod tests {
             .unwrap()
             .voice_patch_mut()
             .unwrap()
-            .zones
-            .remove(1);
+            .remove_zone(zone_id)
+            .unwrap();
         assert!(draft.plan(&project).is_err());
         assert!(matches!(
             ctrl_enter(&mut draft, &project),

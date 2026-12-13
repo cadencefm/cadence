@@ -678,11 +678,24 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         // 2. FileHub (Quick, Browse Dark & Light, Import Preset Library, Search, Export summary)
         let presets_dir = TempTestDir::new("filehub-presets");
         let mut lead_rack = RackPatch::default_synth();
-        for m in &mut lead_rack.zones[0].modules {
-            if let ModuleKind::Filter(f) = &mut m.kind {
-                f.cutoff_hz = 1850.0;
-            }
-        }
+        lead_rack
+            .try_edit_zone_at(0, |z| {
+                let filter_ids: Vec<u16> = z
+                    .modules()
+                    .iter()
+                    .filter(|m| matches!(m.kind, ModuleKind::Filter(_)))
+                    .map(|m| m.id)
+                    .collect();
+                for id in filter_ids {
+                    z.update_module_kind(id, |k| {
+                        if let ModuleKind::Filter(f) = k {
+                            f.cutoff_hz = 1850.0;
+                        }
+                    })?;
+                }
+                Ok(())
+            })
+            .unwrap();
         cadence_formats::presets::save_preset(
             &presets_dir.path().join("acid-lead.preset.json"),
             &RackPreset::new("Acid Lead", Some("Lead".into()), lead_rack),

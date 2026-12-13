@@ -31,7 +31,7 @@ impl crate::material::Project {
                     .map(move |(zone_id, zone, module, sampler)| SampleBinding {
                         key: module_sample_key(rack.id, zone_id, module),
                         rack_name: &rack.name,
-                        zone_name: &zone.name,
+                        zone_name: zone.name(),
                         locator: sampler.path.as_deref(),
                     })
             })
@@ -115,7 +115,7 @@ pub fn load_project_samples_with(
         let Some(voice) = sr.voice() else {
             continue;
         };
-        let zone_count = voice.zones.len();
+        let zone_count = voice.zones().len();
         for (zone_id, zone, mod_id, smp) in voice.sampler_modules() {
             let key = module_sample_key(sr.id(), zone_id, mod_id);
             let path = smp.path.as_deref();
@@ -131,13 +131,13 @@ pub fn load_project_samples_with(
                     if zone_count <= 1 {
                         "No sample assigned; load a sample before rendering".to_string()
                     } else {
-                        format!("Zone {} has no sample assigned", zone.name)
+                        format!("Zone {} has no sample assigned", zone.name())
                     }
                 }
             };
             report.issues.push(SampleIssue {
                 key,
-                rack_name: issue_label(sr.name(), zone_count, &zone.name),
+                rack_name: issue_label(sr.name(), zone_count, zone.name()),
                 path: path.map(str::to_string),
                 message,
             });
@@ -188,7 +188,7 @@ pub fn ensure_sample_bank_ready(score: &ScoreWindow, bank: &SampleBank) -> Resul
         let Some(voice) = sr.voice() else {
             continue;
         };
-        let zone_count = voice.zones.len();
+        let zone_count = voice.zones().len();
         for (zone_id, zone, mod_id, smp) in voice.sampler_modules() {
             let key = module_sample_key(sr.id(), zone_id, mod_id);
             let path = smp.path.clone();
@@ -211,7 +211,7 @@ pub fn ensure_sample_bank_ready(score: &ScoreWindow, bank: &SampleBank) -> Resul
             if let Some(message) = message {
                 issues.push(SampleIssue {
                     key,
-                    rack_name: issue_label(sr.name(), zone_count, &zone.name),
+                    rack_name: issue_label(sr.name(), zone_count, zone.name()),
                     path,
                     message: message.to_string(),
                 });
@@ -262,9 +262,7 @@ mod tests {
             (3, None),
         ] {
             let mut voice = RackPatch::default_sampler();
-            if let Some((_, _, smp)) = voice.sampler_modules_mut().next() {
-                smp.path = path.map(str::to_string);
-            }
+            voice.rewrite_sampler_paths(|_, _, slot| *slot = path.map(str::to_string));
             project
                 .racks
                 .push(Rack::voice(id, format!("Sampler {id}"), voice));
@@ -327,7 +325,7 @@ mod tests {
         let mk_score = |path: &str| {
             let mut project = Project::empty();
             let mut voice = RackPatch::default_sampler();
-            voice.sampler_modules_mut().next().unwrap().2.path = Some(path.into());
+            voice.rewrite_sampler_paths(|_, _, slot| *slot = Some(path.into()));
             project.racks.push(Rack::voice(1, "Smp", voice));
             project.compile().unwrap()
         };

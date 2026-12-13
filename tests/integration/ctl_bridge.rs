@@ -109,18 +109,37 @@ fn build_loud_synth_project() -> (Project, u64) {
     ));
     let make_loud_rack = |cutoff_hz: f32| {
         let mut rack = RackPatch::default_synth();
-        for m in &mut rack.zones[0].modules {
-            match &mut m.kind {
-                ModuleKind::Env(e) if m.name == "Amp Env" => {
-                    e.attack_ms = 1.0;
-                    e.sustain = 1.0;
-                }
-                ModuleKind::Filter(f) => {
-                    f.cutoff_hz = cutoff_hz;
-                }
-                _ => {}
+        rack.try_edit_zone_at(0, |z| {
+            let amp_env_ids: Vec<u16> = z
+                .modules()
+                .iter()
+                .filter(|m| matches!(m.kind, ModuleKind::Env(_)) && m.name == "Amp Env")
+                .map(|m| m.id)
+                .collect();
+            let filter_ids: Vec<u16> = z
+                .modules()
+                .iter()
+                .filter(|m| matches!(m.kind, ModuleKind::Filter(_)))
+                .map(|m| m.id)
+                .collect();
+            for id in amp_env_ids {
+                z.update_module_kind(id, |k| {
+                    if let ModuleKind::Env(e) = k {
+                        e.attack_ms = 1.0;
+                        e.sustain = 1.0;
+                    }
+                })?;
             }
-        }
+            for id in filter_ids {
+                z.update_module_kind(id, |k| {
+                    if let ModuleKind::Filter(f) = k {
+                        f.cutoff_hz = cutoff_hz;
+                    }
+                })?;
+            }
+            Ok(())
+        })
+        .unwrap();
         rack
     };
     p.racks
@@ -253,7 +272,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
 
 #[test]
 fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io() {
-    use cadence_core::rack::{ModuleKind, SampleLoopMode};
+    use cadence_core::rack::SampleLoopMode;
     use cadence_core::sampler::{
         decode_sample_bytes, encode_wav_with_metadata_bytes, SampleMetadata, SampleSlice,
     };
@@ -364,14 +383,7 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
     // the fresh instance must read back all 4 persisted RIFF slice markers purely from memory!
     let mut project2 = app.document().project().clone();
     if let Some(patch2) = project2.rack_mut(rack_id).and_then(|r| r.voice_patch_mut()) {
-        if let Some(ModuleKind::Sampler(s)) = patch2.zones[0]
-            .modules
-            .iter_mut()
-            .map(|m| &mut m.kind)
-            .find(|k| matches!(k, ModuleKind::Sampler(_)))
-        {
-            s.slices.clear();
-        }
+        let _ = patch2.try_edit_zone_at(0, |z| z.update_first_sampler(|s| s.slices.clear()));
     }
     let app2 = App::new_with_host_io(
         project2,
@@ -680,8 +692,8 @@ fn shared_voice_project(master_gain: f32) -> Project {
     project.bars = cadence_core::domain::BarCount::new(2).unwrap();
     project.master.out.gain = master_gain;
     let mut synth = RackPatch::default_synth();
-    synth.gain_db = 12.0;
-    synth.zones[0].gain_db = 6.0;
+    synth.set_gain_db(12.0).unwrap();
+    synth.try_edit_zone_at(0, |z| z.set_gain_db(6.0)).unwrap();
     project.racks.push(Rack::voice(1, "Keys", synth));
     for (id, name, note, start) in [(1, "Keys", 48, 0), (2, "Answer", 76, 16)] {
         project.nodes.push(Node::named(

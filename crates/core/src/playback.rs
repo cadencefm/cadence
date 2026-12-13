@@ -433,10 +433,10 @@ mod tests {
                 let rack_id = rack.id;
                 rack.voice_patch()
                     .into_iter()
-                    .flat_map(move |voice| voice.zones.iter())
+                    .flat_map(move |voice| voice.zones().iter())
                     .flat_map(move |z| {
-                        let z_id = z.id;
-                        let mod_targets = z.modules.iter().flat_map(move |m| {
+                        let z_id = z.id();
+                        let mod_targets = z.modules().iter().flat_map(move |m| {
                             let m_id = m.id;
                             m.kind
                                 .tag()
@@ -455,7 +455,7 @@ mod tests {
                                     )
                                 })
                         });
-                        let cable_targets = z.cables.iter().map(move |c| {
+                        let cable_targets = z.cables().iter().map(move |c| {
                             (
                                 rack_id,
                                 InstrumentParam::Cable {

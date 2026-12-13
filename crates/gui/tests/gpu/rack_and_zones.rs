@@ -18,8 +18,8 @@ use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
 use cadence_core::rack::{
     DriveModule, EnvModule, FilterMode, FilterModule, InPort, LfoModule, LfoShape, LoFiModule,
     ModuleKind, ModuleParam, NoiseColor, NoiseModule, OutModule, PanelPin, PatchCable,
-    PitchTracking, RackModule, RackPatch, RackTemplate, RackZone, ResonatorMode, ResonatorModule,
-    SamplerModule, TriggerMode, VcaModule, VcoModule, VoiceSettings, Waveform,
+    PitchTracking, RackModule, RackPatch, RackPatchSpec, RackTemplate, RackZone, RackZoneSpec,
+    ResonatorMode, ResonatorModule, SamplerModule, TriggerMode, VcaModule, VcoModule, Waveform,
 };
 use cadence_core::runtime::MidiMessage;
 use cadence_core::sampler::{SampleLibrary, SampleLoopMode};
@@ -28,20 +28,9 @@ use cadence_gui::theme::Theme;
 
 /// Showcase Eurorack modular Rack containing all 11 module kinds + a feedback `z-1` cable.
 fn build_full_modular_rack(sample_rel_path: &str) -> RackPatch {
-    let zone = RackZone {
+    let zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
         name: "Lead Voice".into(),
-        low_midi: 0,
-        high_midi: 127,
-        root_midi: 60,
-        low_vel: 0.0,
-        high_vel: 1.0,
-        gain_db: 0.0,
-        pan: 0.0,
-        choke_group: None,
-        muted: false,
-        solo: false,
-        voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
                 1,
@@ -205,15 +194,12 @@ fn build_full_modular_rack(sample_rel_path: &str) -> RackPatch {
             // Cycle back-edge rendered as dashed `z-1` feedback cable
             PatchCable::new(13, 8, 1, InPort::FmIn, -0.32),
         ],
-    };
-    RackPatch {
-        kit_name: String::new(),
+        ..RackZoneSpec::default()
+    })
+    .unwrap();
+    RackPatch::from_spec(RackPatchSpec {
         zones: vec![zone],
-        gain_db: 0.0,
-        pan: 0.0,
-        tune_semitones: 0.0,
         cutoff_hz: 18_500.0,
-        resonance: 0.0,
         panel_pins: vec![
             PanelPin {
                 label: "Cutoff".into(),
@@ -260,7 +246,9 @@ fn build_full_modular_rack(sample_rel_path: &str) -> RackPatch {
                 },
             },
         ],
-    }
+        ..RackPatchSpec::default()
+    })
+    .unwrap()
 }
 
 #[test]
@@ -817,8 +805,14 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
                 .sound(cadence_app::pointer::SoundOp::SelectRackKitZone(0)),
         )
         .unwrap();
-        let first_mod_id =
-            app.document().project().voice_patch(fk_id).unwrap().zones[0].modules[0].id;
+        let first_mod_id = app
+            .document()
+            .project()
+            .voice_patch(fk_id)
+            .unwrap()
+            .first_zone()
+            .modules()[0]
+            .id;
         app.pointer_lens(crate::common::focused_source(&app).sound(
             cadence_app::pointer::SoundOp::ToggleRackModuleBypass {
                 module_id: first_mod_id,
@@ -892,9 +886,16 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
         );
 
         let mut smp_rack = RackPatch::default_synth();
-        smp_rack.zones[0].modules[0] =
-            RackModule::new(1, "Drum Smp", ModuleKind::Sampler(SamplerModule::default()));
-        smp_rack.panel_pins.clear();
+        smp_rack
+            .try_edit_zone_at(0, |z| {
+                let mut modules = z.modules().to_vec();
+                let cables = z.cables().to_vec();
+                modules[0] =
+                    RackModule::new(1, "Drum Smp", ModuleKind::Sampler(SamplerModule::default()));
+                z.replace_graph(modules, cables)
+            })
+            .unwrap();
+        smp_rack.clear_panel_pins();
         empty_app
             .author(cadence_app::RackOp::CreateRack {
                 name: "Split Sampler".into(),
