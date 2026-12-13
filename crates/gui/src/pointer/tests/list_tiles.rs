@@ -71,6 +71,7 @@ fn pan_and_zoom_unfocused(app: &mut App, left: TileId, kind: DeckKind) {
                 mods,
             },
             app,
+            &cadence_core::runtime::AudioSnapshot::default(),
             &frame,
             hits,
         );
@@ -134,6 +135,7 @@ fn mixer_zoom_and_reset_target_the_hovered_pinned_twin() {
                 mods: Default::default(),
             },
             &mut app,
+            &cadence_core::runtime::AudioSnapshot::default(),
             &frame,
             hits,
         );

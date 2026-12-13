@@ -308,6 +308,7 @@ fn rack_switch_context_menus_preserve_sound_and_fast_primary_clicks_each_toggle_
                 mods: PointerMods::default(),
             },
             &mut app,
+            &cadence_core::runtime::AudioSnapshot::default(),
             &frame,
             dl.hits(),
         );

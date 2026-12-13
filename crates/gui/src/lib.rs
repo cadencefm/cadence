@@ -81,6 +81,7 @@ pub trait FrameCapture {
     fn apply_pointer_gesture(
         &mut self,
         _app: &mut App,
+        _snapshot: &AudioSnapshot,
         _frame: &cadence_app::view::FrameView,
         _gesture: pointer::SyntheticPointerGesture,
     ) -> Option<pointer::PointerResult> {
@@ -654,13 +655,18 @@ impl FrameCapture for LiveFrameCapture<'_> {
     fn apply_pointer_gesture(
         &mut self,
         app: &mut App,
+        snapshot: &AudioSnapshot,
         frame: &cadence_app::view::FrameView,
         gesture: pointer::SyntheticPointerGesture,
     ) -> Option<pointer::PointerResult> {
         let _ = self.gpu.populate_live_display_list(frame, None);
-        let res =
-            self.pointer
-                .apply_synthetic_gesture(gesture, app, frame, self.gpu.display_list.hits());
+        let res = self.pointer.apply_synthetic_gesture(
+            gesture,
+            app,
+            snapshot,
+            frame,
+            self.gpu.display_list.hits(),
+        );
         if res.cursor != *self.last_cursor {
             *self.last_cursor = res.cursor;
             self.gpu

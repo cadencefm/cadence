@@ -575,6 +575,7 @@ fn gpu_renders_independently_zoomed_bank_and_macros_across_ui_scales() {
                             mods: PointerMods::default(),
                         },
                         &mut app,
+                        &cadence_core::runtime::AudioSnapshot::default(),
                         &frame,
                         list.hits(),
                     );
@@ -595,6 +596,7 @@ fn gpu_renders_independently_zoomed_bank_and_macros_across_ui_scales() {
                             mods: PointerMods::default(),
                         },
                         &mut app,
+                        &cadence_core::runtime::AudioSnapshot::default(),
                         &next,
                         next_list.hits(),
                     );

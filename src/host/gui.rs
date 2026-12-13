@@ -550,40 +550,11 @@ impl HostBridge for EngineBridge<'_> {
                     .as_deref_mut()
                     .ok_or_else(|| anyhow::anyhow!("Live GPU window is not initialized yet"))?;
                 let frame_view = app_mut.frame_view(snap, &self.status_label);
-                let res = if let cadence_gui::pointer::SyntheticPointerGesture::DoubleClick {
-                    x,
-                    y,
-                    button,
-                    mods,
-                } = gesture
-                {
-                    let click =
-                        cadence_gui::pointer::SyntheticPointerGesture::Click { x, y, button, mods };
-                    let mut r1 = cap
-                        .apply_pointer_gesture(app_mut, &frame_view, click)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "Live GUI frame capture does not support pointer dispatch"
-                            )
-                        })?;
-                    let frame_view2 = app_mut.frame_view(snap, &self.status_label);
-                    let r2 = cap
-                        .apply_pointer_gesture(app_mut, &frame_view2, click)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "Live GUI frame capture does not support pointer dispatch"
-                            )
-                        })?;
-                    r1.merge(r2);
-                    r1
-                } else {
-                    cap.apply_pointer_gesture(app_mut, &frame_view, gesture)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "Live GUI frame capture does not support pointer dispatch"
-                            )
-                        })?
-                };
+                let res = cap
+                    .apply_pointer_gesture(app_mut, snap, &frame_view, gesture)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Live GUI frame capture does not support pointer dispatch")
+                    })?;
                 Ok(Some(PointerDispatchResult::from_gui_result(res)))
             }
         }

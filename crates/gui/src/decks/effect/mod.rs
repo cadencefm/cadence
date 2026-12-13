@@ -235,6 +235,7 @@ pub(super) fn draw_card_header(
         title,
         (!summary.is_empty()).then_some(summary),
         title_col,
+        theme.text.secondary,
         false,
         theme,
     );
@@ -354,6 +355,29 @@ pub(super) fn draw_lp_response_card(
     }
 }
 
+/// Choose the richest title + GR readout pair that fits inside `hdr_w` without truncation
+/// at the active `Theme` typography metrics.
+fn fit_gr_header_text(meter: &GrMeter, hdr_w: f32, theme: &Theme) -> (&'static str, String) {
+    let cw = theme.char_width(theme.font.caption);
+    let pad = 6.0;
+    let fits = |title: &str, label: &str| {
+        let title_w = title.chars().count() as f32 * cw + pad;
+        let label_w = label.chars().count() as f32 * cw + pad;
+        title_w + pad + label_w <= hdr_w
+    };
+    let with_hold = meter.readout(true);
+    let compact = meter.readout(false);
+    if fits("GAIN REDUCTION", &with_hold) {
+        ("GAIN REDUCTION", with_hold)
+    } else if fits("GR", &with_hold) {
+        ("GR", with_hold)
+    } else if fits("GAIN REDUCTION", &compact) {
+        ("GAIN REDUCTION", compact)
+    } else {
+        ("GR", compact)
+    }
+}
+
 /// Shared right-hand Gain Reduction (`0..-24 dB`) panel composing unified
 /// [`crate::widgets::studio::GrMeter`] alongside calibrated dB scale ticks.
 fn draw_gr_meter_panel(
@@ -369,15 +393,22 @@ fn draw_gr_meter_panel(
         meter
     };
     let rinner = draw_card_panel(dl, card, theme);
-    let (rhdr, rbody) = rinner.split_top(18.0);
-    let gr_label = meter.readout(card.w >= 120.0);
+    let hdr_h = theme
+        .line_height(theme.font.caption)
+        .max(theme.scale_px(18.0));
+    let (rhdr, rbody) = rinner.split_top(hdr_h);
+    let (title, gr_label) = fit_gr_header_text(&meter, rhdr.w, theme);
     let gr_col = meter.readout_color(theme);
-    let title = if card.w >= 140.0 {
-        "GAIN REDUCTION"
-    } else {
-        "GR"
-    };
-    draw_card_header(dl, rhdr, title, &gr_label, gr_col, theme);
+    crate::decks::vis::draw_card_header(
+        dl,
+        rhdr,
+        title,
+        Some(&gr_label),
+        theme.text.muted,
+        gr_col,
+        true,
+        theme,
+    );
 
     let meter_area = rbody.inset(4.0, 2.0);
     if meter_area.h >= 36.0 {
@@ -506,5 +537,55 @@ impl TransferPlot {
             HitTarget::Effect(EffectHit::DynamicsThresholdHandle),
         );
         [px, py]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::{FontFamily, UiMetrics};
+    use crate::widgets::studio::GrAlert;
+
+    #[test]
+    fn gr_meter_panel_colors_readout_and_avoids_truncation_across_scales() {
+        let viewport = Rect::new(0.0, 0.0, 1440.0, 860.0);
+        let meter = GrMeter::new(4.2, 6.8).alert(GrAlert::Compressor);
+        let expected_readout = meter.readout(true);
+
+        for scale in [1.0_f32, 1.5] {
+            let ui = UiMetrics::for_family(viewport, scale, FontFamily::default());
+            let theme = Theme::cadence_dark().with_font_tokens(ui.font);
+            let card_w = (viewport.w * 0.18).clamp(theme.scale_px(108.0), theme.scale_px(168.0));
+            let card = Rect::new(0.0, 0.0, card_w, theme.scale_px(220.0));
+            let mut dl = DisplayList::new(viewport.w, viewport.h, scale);
+            draw_gr_meter_panel(&mut dl, card, meter, false, &theme);
+
+            let readout_run = dl
+                .base
+                .texts
+                .iter()
+                .find(|t| t.text == expected_readout)
+                .unwrap_or_else(|| {
+                    let texts: Vec<&str> = dl.base.texts.iter().map(|t| t.text.as_str()).collect();
+                    panic!("scale={scale}: expected untruncated peak readout {expected_readout:?}, got {texts:?}");
+                });
+            assert_eq!(
+                readout_run.color.srgb(),
+                meter.readout_color(&theme).srgb(),
+                "scale={scale}: GR dB readout must carry meter alert color"
+            );
+
+            let title_run = dl
+                .base
+                .texts
+                .iter()
+                .find(|t| t.text == "GR" || t.text == "GAIN REDUCTION")
+                .expect("GR header title");
+            assert_eq!(
+                title_run.color.srgb(),
+                theme.text.muted.srgb(),
+                "scale={scale}: GR title stays neutral while dB readout carries alert color"
+            );
+        }
     }
 }

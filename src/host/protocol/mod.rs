@@ -1085,6 +1085,7 @@ pub(crate) fn dispatch_pointer_on_frame(
         &mut controller,
         gesture,
         app,
+        snapshot,
         &frame_view,
         logical_width,
         logical_height,

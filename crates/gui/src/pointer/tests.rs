@@ -261,6 +261,7 @@ fn drag_slop_promotion_shift_fine_precision_and_single_undo() {
             steps: 6,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         &hits,
     );
@@ -292,6 +293,7 @@ fn drag_slop_promotion_shift_fine_precision_and_single_undo() {
             steps: 6,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         &hits,
     );
@@ -397,6 +399,7 @@ fn magnetic_patchbay_port_snapping_and_overlay_rendering() {
             steps: 4,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         &hits,
     );
@@ -501,6 +504,7 @@ fn wheel_zoom_modifier_routing_and_pinch_dispatch() {
             },
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         &hits,
     );
@@ -520,6 +524,7 @@ fn wheel_zoom_modifier_routing_and_pinch_dispatch() {
             },
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &after_h,
         &hits,
     );
@@ -536,6 +541,7 @@ fn wheel_zoom_modifier_routing_and_pinch_dispatch() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &after_v,
         &hits,
     );
@@ -553,6 +559,7 @@ fn wheel_zoom_modifier_routing_and_pinch_dispatch() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &after_pinch,
         &hits,
     );
@@ -591,6 +598,7 @@ fn right_click_returns_anchored_radial_without_mutating_toggles() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         &hits,
     );
@@ -660,6 +668,7 @@ fn effect_2d_eq_handle_drag_updates_freq_and_gain_atomically() {
             steps: 6,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         &hits,
     );
@@ -717,6 +726,7 @@ fn patchbay_node_double_click_opens_module_in_panel_tab() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -832,6 +842,7 @@ fn exercise_score_drag(px_per_step: f32, move_steps: u32, resize_steps: u32) {
             steps: 8,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         &hits,
     );
@@ -855,6 +866,7 @@ fn exercise_score_drag(px_per_step: f32, move_steps: u32, resize_steps: u32) {
             steps: 4,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         &hits,
     );
@@ -917,6 +929,7 @@ fn control_row_and_macro_dial_scrub_and_hover_overlay_balance() {
             steps: 5,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         &hits,
     );
@@ -983,6 +996,7 @@ fn chrome_click_and_overlay_backdrop_dismiss_and_non_finite_rect_guard() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         &hits,
     );
@@ -1001,6 +1015,7 @@ fn chrome_click_and_overlay_backdrop_dismiss_and_non_finite_rect_guard() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &help_frame,
         help.hits(),
     );
@@ -1030,6 +1045,7 @@ fn dispatch_pointer_gesture_on_frame_exercises_live_display_list_hits() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         1440.0,
         900.0,
@@ -1074,6 +1090,7 @@ fn non_destructive_radial_petal_click_piano_roll_zoom_hit_shift_wheel_and_hover_
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         1440.0,
         900.0,
@@ -1297,6 +1314,7 @@ fn marking_menu_ray_flick_sculpt_park_subring_chain_and_sibling_reanchor() {
             steps: 6,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &parked_frame,
         parked_dl.hits(),
     );
@@ -1322,6 +1340,7 @@ fn marking_menu_ray_flick_sculpt_park_subring_chain_and_sibling_reanchor() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &open_frame,
         open_dl.hits(),
     );
@@ -1343,6 +1362,7 @@ fn marking_menu_ray_flick_sculpt_park_subring_chain_and_sibling_reanchor() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &ch1_frame,
         ch1_dl.hits(),
     );
@@ -1437,6 +1457,7 @@ fn middle_click_toggles_phrase_bloom_or_target_pie_middle_drag_grab_pans_and_thr
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &pat_frame,
         1440.0,
         900.0,
@@ -1453,6 +1474,7 @@ fn middle_click_toggles_phrase_bloom_or_target_pie_middle_drag_grab_pans_and_thr
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &compose_frame,
         1440.0,
         900.0,
@@ -1675,6 +1697,7 @@ fn key_hold_cursor_pie_flick_tap_park_alt_reset_alt_duplicate_and_conductor_orbi
             },
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &mf,
         1440.0,
         900.0,
@@ -1736,6 +1759,7 @@ fn key_hold_cursor_pie_flick_tap_park_alt_reset_alt_duplicate_and_conductor_orbi
             steps: 4,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &of,
         odl.hits(),
     );
@@ -1772,6 +1796,7 @@ fn key_hold_cursor_pie_flick_tap_park_alt_reset_alt_duplicate_and_conductor_orbi
             },
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &of2,
         odl2.hits(),
     );
@@ -1837,6 +1862,7 @@ fn bank_material_click_and_double_click_never_jump_scroll_and_preview_then_open_
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f0,
         dl0.hits(),
     );
@@ -1884,6 +1910,7 @@ fn bank_material_click_and_double_click_never_jump_scroll_and_preview_then_open_
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f1,
         dl1.hits(),
     );
@@ -2014,6 +2041,7 @@ fn arrange_overview_and_roll_resolve_hovered_placement_and_lane_for_q_right_clic
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_roll,
         1440.0,
         900.0,
@@ -2325,6 +2353,7 @@ fn bsp_workspace_preset_gutter_resize_header_dock_and_tile_controls() {
             steps: 6,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f1,
         dl1.hits(),
     );
@@ -2360,6 +2389,7 @@ fn bsp_workspace_preset_gutter_resize_header_dock_and_tile_controls() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_resized,
         dl_resized.hits(),
     );
@@ -2389,6 +2419,7 @@ fn bsp_workspace_preset_gutter_resize_header_dock_and_tile_controls() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_pinned,
         dl_pinned.hits(),
     );
@@ -2417,6 +2448,7 @@ fn bsp_workspace_preset_gutter_resize_header_dock_and_tile_controls() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_split,
         dl_split.hits(),
     );
@@ -2532,6 +2564,7 @@ fn bsp_workspace_preset_gutter_resize_header_dock_and_tile_controls() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_docked,
         dl_docked.hits(),
     );
@@ -2598,6 +2631,7 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
             steps: 6,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f0,
         dl0.hits(),
     );
@@ -2631,6 +2665,7 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
             steps: 5,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f0,
         dl0.hits(),
     );
@@ -2653,6 +2688,7 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
             steps: 4,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f1,
         dl1.hits(),
     );
@@ -2714,6 +2750,7 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_tree,
         dl_tree.hits(),
     );
@@ -2731,6 +2768,7 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_tree,
         dl_tree.hits(),
     );
@@ -2789,6 +2827,7 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
             steps: 5,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_branch,
         dl_branch.hits(),
     );
@@ -2822,6 +2861,7 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_byp,
         dl_byp.hits(),
     );
@@ -2906,6 +2946,7 @@ fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f0,
         dl0.hits(),
     );
@@ -3030,6 +3071,7 @@ fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f2,
         dl2.hits(),
     );
@@ -3064,6 +3106,7 @@ fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f2,
         dl2.hits(),
     );
@@ -3117,6 +3160,7 @@ fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
             steps: 4,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f3,
         dl3.hits(),
     );
@@ -3155,6 +3199,7 @@ fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
             steps: 4,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f4,
         dl4.hits(),
     );
@@ -3253,6 +3298,7 @@ fn arrange_form_rail_sibling_pass_fork_and_mixer_routing_gutter() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f0,
         dl0.hits(),
     );
@@ -3279,6 +3325,7 @@ fn arrange_form_rail_sibling_pass_fork_and_mixer_routing_gutter() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f1,
         dl1.hits(),
     );
@@ -3363,6 +3410,7 @@ fn arrange_form_rail_sibling_pass_fork_and_mixer_routing_gutter() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f2,
         dl2.hits(),
     );
@@ -3382,6 +3430,7 @@ fn arrange_form_rail_sibling_pass_fork_and_mixer_routing_gutter() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f2,
         dl2.hits(),
     );
@@ -3443,6 +3492,7 @@ fn song_graph_follow_sync_mode_pills_and_cross_tile_macro_assign() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f0,
         dl0.hits(),
     );
@@ -3467,6 +3517,7 @@ fn song_graph_follow_sync_mode_pills_and_cross_tile_macro_assign() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_comp,
         dl_comp.hits(),
     );
@@ -3514,6 +3565,7 @@ fn song_graph_follow_sync_mode_pills_and_cross_tile_macro_assign() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_sig,
         dl_sig.hits(),
     );
@@ -3629,6 +3681,7 @@ fn song_graph_follow_sync_mode_pills_and_cross_tile_macro_assign() {
             steps: 6,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_mac,
         dl_mac.hits(),
     );
@@ -3812,6 +3865,7 @@ fn piano_roll_empty_click_add_tile_picker_maximized_pill_and_take_arm_button_wor
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_zoom,
         dl_zoom.hits(),
     );
@@ -3830,6 +3884,7 @@ fn piano_roll_empty_click_add_tile_picker_maximized_pill_and_take_arm_button_wor
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_zoom,
         dl_zoom.hits(),
     );
@@ -3855,6 +3910,7 @@ fn piano_roll_empty_click_add_tile_picker_maximized_pill_and_take_arm_button_wor
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_split,
         dl_split.hits(),
     );
@@ -3887,6 +3943,7 @@ fn piano_roll_empty_click_add_tile_picker_maximized_pill_and_take_arm_button_wor
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_take,
         dl_take.hits(),
     );
@@ -3987,6 +4044,7 @@ fn mixer_bus_and_master_double_click_opens_sound_rack_chain_and_add_effect_radia
                 mods: PointerMods::default(),
             },
             &mut app,
+            &cadence_core::runtime::AudioSnapshot::default(),
             &f_mix,
             1440.0,
             900.0,
@@ -4019,6 +4077,7 @@ fn mixer_bus_and_master_double_click_opens_sound_rack_chain_and_add_effect_radia
                 mods: PointerMods::default(),
             },
             &mut app,
+            &cadence_core::runtime::AudioSnapshot::default(),
             &f_rack,
             dl_rack.hits(),
         );
@@ -4046,6 +4105,7 @@ fn mixer_bus_and_master_double_click_opens_sound_rack_chain_and_add_effect_radia
                 mods: PointerMods::default(),
             },
             &mut app,
+            &cadence_core::runtime::AudioSnapshot::default(),
             &f_after,
             dl_after.hits(),
         );
@@ -4077,6 +4137,7 @@ fn mixer_bus_and_master_double_click_opens_sound_rack_chain_and_add_effect_radia
                 mods: PointerMods::default(),
             },
             &mut app,
+            &cadence_core::runtime::AudioSnapshot::default(),
             &f_mod,
             dl_mod.hits(),
         );
@@ -4172,6 +4233,7 @@ fn normalized_material_output_drags_to_mixer_and_undo_removes_only_the_wire() {
             steps: 8,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         hits,
     );
@@ -4464,6 +4526,7 @@ fn piano_roll_drag_uses_the_pressed_tile_when_two_pattern_lenses_are_visible() {
                 steps: 3,
             },
             app,
+            &cadence_core::runtime::AudioSnapshot::default(),
             &frame,
             dl.hits(),
         );
@@ -4530,6 +4593,7 @@ fn piano_roll_drag_preserves_the_stationary_tone_when_crossing_a_chord() {
             steps: 2,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -4614,6 +4678,7 @@ fn piano_roll_drag_and_duplicate_target_the_later_hit_of_a_repeated_pitch() {
                 steps: 4,
             },
             app,
+            &cadence_core::runtime::AudioSnapshot::default(),
             &frame,
             dl.hits(),
         );
@@ -4661,6 +4726,7 @@ fn piano_roll_drag_and_duplicate_target_the_later_hit_of_a_repeated_pitch() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -4719,6 +4785,7 @@ fn shift_marquee_then_dragging_one_gate_resizes_the_selection_and_undoes_once() 
     ctrl.apply_synthetic_gesture(
         drag(roll.x + width * 0.75, y, roll.x + width * 2.25, y, true),
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -4739,6 +4806,7 @@ fn shift_marquee_then_dragging_one_gate_resizes_the_selection_and_undoes_once() 
     ctrl.apply_synthetic_gesture(
         drag(x, y, x + width * 0.5, y, false),
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -4780,6 +4848,7 @@ fn device_readout_opens_audio_and_number_keys_select_lenses_without_replacing_th
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -4860,7 +4929,13 @@ fn pinch_and_pan_change_only_the_hovered_score_in_a_pair_of_pinned_scores() {
                 mods,
             },
         };
-        ctrl.apply_synthetic_gesture(action, app, &frame, dl.hits());
+        ctrl.apply_synthetic_gesture(
+            action,
+            app,
+            &cadence_core::runtime::AudioSnapshot::default(),
+            &frame,
+            dl.hits(),
+        );
     };
     for i in 0..3 {
         gesture(&mut app, i);

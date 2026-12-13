@@ -81,11 +81,8 @@ impl PianoRollPitchLayout {
         };
         let grid_h = grid.h.max(1.0);
         let base_row_h = (grid_h / rows as f32).max(5.0);
-        let row_h = if (vz - 1.0).abs() <= 1e-4 {
-            base_row_h
-        } else {
-            (base_row_h * vz).clamp(5.0, 48.0)
-        };
+        let max_row_h = (base_row_h * 2.5).max(48.0);
+        let row_h = (base_row_h * vz).clamp(5.0, max_row_h);
         let visible_rows = (grid_h / row_h).floor().max(1.0) as usize;
         let max_top = rows.saturating_sub(visible_rows);
         let base_top = if max_top == 0 {
@@ -2055,16 +2052,11 @@ fn draw_notes_roll(
             };
 
             if !sub_notes.is_empty() {
-                // Projection orders the step's events by offset. A stem owns
-                // its onset through the next onset or the end of this step.
-                let mut events = sub_notes.iter().filter(|e| e.primary).peekable();
-                while let Some(ev) = events.next() {
+                // Group simultaneous voices at the same (step_rel, offset) so chord stacks
+                // share one non-zero stem owned through the next distinct onset in the step.
+                for (ev, end) in subdivided_velocity_stems(sub_notes) {
                     let sx = vgrid.x + (ev.step_rel as f32 + ev.offset) * step_w;
-                    let end = events
-                        .peek()
-                        .filter(|next| next.step_rel == ev.step_rel)
-                        .map_or(1.0, |next| next.offset);
-                    let span = (end - ev.offset) * step_w;
+                    let span = ((end - ev.offset) * step_w).max(theme.stroke.hairline * 2.0);
                     let width = span.min((step_w * 0.4).max(theme.space.md));
                     let cell = Rect::new(sx, vgrid.y, width, vgrid.h);
                     let hit = view.playheads.iter().any(|ph| {
@@ -2136,6 +2128,54 @@ fn draw_notes_roll(
             draw_playheads(dl, vgrid, view, theme);
         });
     }
+}
+
+/// Collapse simultaneous voices at the same `(step_rel, offset)` into one velocity stem
+/// per onset, preferring the focused chord tone, then selected, then primary, and pairing
+/// each onset with the start of the next distinct onset in the same step (or `1.0`).
+fn subdivided_velocity_stems(
+    sub_notes: &[cadence_app::view::SubStepNoteView],
+) -> Vec<(&cadence_app::view::SubStepNoteView, f32)> {
+    const OFFSET_EPS: f32 = 1e-4;
+    let mut ordered: Vec<&cadence_app::view::SubStepNoteView> = sub_notes.iter().collect();
+    ordered.sort_by(|a, b| {
+        a.step_rel
+            .cmp(&b.step_rel)
+            .then_with(|| a.offset.total_cmp(&b.offset))
+            .then_with(|| a.voice.cmp(&b.voice))
+    });
+
+    let rank = |ev: &cadence_app::view::SubStepNoteView| {
+        (
+            ev.focused_voice,
+            ev.selected,
+            ev.primary,
+            std::cmp::Reverse(ev.voice),
+        )
+    };
+
+    let mut groups: Vec<&cadence_app::view::SubStepNoteView> = Vec::new();
+    for ev in ordered {
+        if let Some(last) = groups.last_mut() {
+            if last.step_rel == ev.step_rel && (ev.offset - last.offset).abs() <= OFFSET_EPS {
+                if rank(ev) > rank(last) {
+                    *last = ev;
+                }
+                continue;
+            }
+        }
+        groups.push(ev);
+    }
+
+    let mut out = Vec::with_capacity(groups.len());
+    for (idx, &ev) in groups.iter().enumerate() {
+        let end = groups
+            .get(idx + 1)
+            .filter(|next| next.step_rel == ev.step_rel)
+            .map_or(1.0, |next| next.offset);
+        out.push((ev, end.max(ev.offset + OFFSET_EPS)));
+    }
+    out
 }
 
 struct PhraseComposeHaloGeometry {
@@ -4150,5 +4190,63 @@ mod tests {
         assert_eq!(kit_100, 82.0);
         assert_eq!(kit_150, 123.0);
         assert!(kit_85 < kit_100 && kit_100 < kit_150);
+    }
+
+    #[test]
+    fn piano_roll_row_height_is_monotonically_non_decreasing_across_zoom() {
+        let grid = Rect::new(0.0, 0.0, 800.0, 1200.0);
+        for rows in 8..=20u8 {
+            let mut prev = 0.0_f32;
+            for step in 5..=20 {
+                let vz = step as f32 * 0.1;
+                let layout = PianoRollPitchLayout::new((48, 48 + rows - 1), grid, vz, Some(54), 0);
+                assert!(
+                    layout.row_h >= prev - 1e-4,
+                    "rows={rows} vz={vz:.1}: row_h {} regressed below {prev}",
+                    layout.row_h
+                );
+                prev = layout.row_h;
+            }
+        }
+    }
+
+    #[test]
+    fn subdivided_velocity_stems_group_equal_offsets_and_prefer_focused_chord_tone() {
+        use cadence_app::view::SubStepNoteView;
+        let mk = |step_rel, offset, voice, midi, velocity, primary, focused| SubStepNoteView {
+            step_index: step_rel,
+            step_rel,
+            voice,
+            offset,
+            midi,
+            note_name: cadence_core::music::note_name(midi),
+            velocity,
+            gate: 0.5,
+            primary,
+            selected: focused,
+            focused_voice: focused,
+        };
+        let sub_notes = vec![
+            mk(0, 0.0, 0, 60, 0.70, true, false),
+            mk(0, 0.0, 1, 64, 0.92, false, true), // focused chord tone at identical offset!
+            mk(0, 0.5, 0, 67, 0.60, true, false),
+        ];
+        let stems = subdivided_velocity_stems(&sub_notes);
+        assert_eq!(stems.len(), 2, "two distinct onsets must produce two stems");
+        assert_eq!(
+            stems[0].0.voice, 1,
+            "stem at offset 0.0 must select the focused chord tone"
+        );
+        assert!(
+            (stems[0].1 - 0.5).abs() < 1e-4,
+            "first onset must span to next distinct onset 0.5, got {}",
+            stems[0].1
+        );
+        assert!(
+            stems[0].1 > stems[0].0.offset,
+            "equal-offset chord must still yield positive stem span"
+        );
+        assert_eq!(stems[1].0.voice, 0);
+        assert!((stems[1].1 - 1.0).abs() < 1e-4);
     }
 }

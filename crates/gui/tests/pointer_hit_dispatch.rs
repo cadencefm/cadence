@@ -155,6 +155,7 @@ fn click_target(
             mods: PointerMods::default(),
         },
         app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         frame,
         dl.hits(),
     )
@@ -177,6 +178,7 @@ fn double_click_target(
             mods: PointerMods::default(),
         },
         app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         frame,
         VIEWPORT_W,
         VIEWPORT_H,
@@ -205,6 +207,7 @@ fn drag_target(
             steps,
         },
         app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         frame,
         dl.hits(),
     )
@@ -581,6 +584,7 @@ fn arrange_ruler_mute_solo_placement_move_resize_open_and_zoom_dispatch() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -711,6 +715,7 @@ fn arrange_ruler_mute_solo_placement_move_resize_open_and_zoom_dispatch() {
             },
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -729,6 +734,7 @@ fn arrange_ruler_mute_solo_placement_move_resize_open_and_zoom_dispatch() {
             },
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &after_h,
         dl_h.hits(),
     );
@@ -815,6 +821,7 @@ fn full_length_value_curve_keeps_short_pulses_and_pinch_position() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -978,6 +985,7 @@ fn pattern_rhythm_pad_velocity_gate_coalesced_drags_and_zoom_dispatch() {
             },
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -996,6 +1004,7 @@ fn pattern_rhythm_pad_velocity_gate_coalesced_drags_and_zoom_dispatch() {
             },
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &after_h,
         dl_h.hits(),
     );
@@ -1136,6 +1145,7 @@ fn material_patchbay_gestures_preserve_pinned_siblings_and_the_panel() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &before,
         dl.hits(),
     );
@@ -1171,6 +1181,7 @@ fn material_patchbay_gestures_preserve_pinned_siblings_and_the_panel() {
                 mods,
             },
             &mut app,
+            &cadence_core::runtime::AudioSnapshot::default(),
             &frame,
             dl.hits(),
         );
@@ -1201,6 +1212,7 @@ fn material_patchbay_gestures_preserve_pinned_siblings_and_the_panel() {
                 mods: PointerMods::default(),
             },
             &mut app,
+            &cadence_core::runtime::AudioSnapshot::default(),
             &frame,
             dl.hits(),
         );
@@ -1365,6 +1377,7 @@ fn wheel_and_zoom_use_the_hovered_sound_rack_twin_without_changing_focus() {
                     mods,
                 },
                 app,
+                &cadence_core::runtime::AudioSnapshot::default(),
                 &frame,
                 dl.hits(),
             );
@@ -1654,6 +1667,7 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
             steps: 8,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -2111,6 +2125,7 @@ fn exercise_sample_gestures(scale: f32) {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -2192,6 +2207,7 @@ fn exercise_sample_gestures(scale: f32) {
             },
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -2210,6 +2226,7 @@ fn exercise_sample_gestures(scale: f32) {
             },
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &after_h,
         dl_h.hits(),
     );
@@ -2302,6 +2319,7 @@ fn exercise_bank_and_graph_gestures(scale: f32) {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -2337,6 +2355,7 @@ fn exercise_bank_and_graph_gestures(scale: f32) {
             },
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &after_cable,
         dl_cable.hits(),
     );
@@ -2355,6 +2374,7 @@ fn exercise_bank_and_graph_gestures(scale: f32) {
             },
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &after_gh,
         dl_gh.hits(),
     );
@@ -2419,6 +2439,7 @@ fn overlays_preset_browser_tabs_backdrop_isolation_file_hub_finder_and_confirm()
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -2556,6 +2577,7 @@ fn right_click_radial_anchors_without_mutating_toggles() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -2603,6 +2625,7 @@ fn right_click_mixer_radial_petal_drag_scrubs_fader_with_single_undo_and_crown_p
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -2638,6 +2661,7 @@ fn right_click_mixer_radial_petal_drag_scrubs_fader_with_single_undo_and_crown_p
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame_root,
         dl_root.hits(),
     );
@@ -2679,6 +2703,7 @@ fn right_click_mixer_radial_petal_drag_scrubs_fader_with_single_undo_and_crown_p
             steps: 8,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame_sculpt,
         dl_sculpt.hits(),
     );
@@ -2706,6 +2731,7 @@ fn right_click_mixer_radial_petal_drag_scrubs_fader_with_single_undo_and_crown_p
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame_bind,
         dl_bind.hits(),
     );
@@ -2721,6 +2747,7 @@ fn right_click_mixer_radial_petal_drag_scrubs_fader_with_single_undo_and_crown_p
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame_after,
         dl_after.hits(),
     );
@@ -2801,6 +2828,7 @@ fn record_badges_take_cards_value_canvas_insets_and_double_click_exact_edit() {
             },
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -2853,6 +2881,7 @@ fn record_badges_take_cards_value_canvas_insets_and_double_click_exact_edit() {
             steps: 1,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -2869,6 +2898,7 @@ fn record_badges_take_cards_value_canvas_insets_and_double_click_exact_edit() {
             steps: 1,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         dl.hits(),
     );
@@ -3576,6 +3606,7 @@ fn dwell_free_radial_center_cancel_subring_center_back_right_click_pop_and_sculp
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_sub2,
         dl_sub2.hits(),
     );
@@ -3596,6 +3627,7 @@ fn dwell_free_radial_center_cancel_subring_center_back_right_click_pop_and_sculp
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_root2,
         dl_root2.hits(),
     );
@@ -3812,6 +3844,7 @@ fn shift_drag_marquee_overlay_multi_note_and_multi_placement_drag_and_alt_duplic
             steps: 4,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_arr,
         dl_arr.hits(),
     );
@@ -4072,6 +4105,7 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_narrow,
         dl_narrow.hits(),
     );
@@ -4099,6 +4133,7 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_rad0,
         dl_rad0.hits(),
     );
@@ -4112,6 +4147,7 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_rad1,
         dl_rad1.hits(),
     );
@@ -4821,6 +4857,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
             steps: 8,
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_pb_drag,
         dl_pb_drag.hits(),
     );
@@ -5297,6 +5334,7 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_sec,
         dl_sec.hits(),
     );
@@ -5365,6 +5403,7 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_pl,
         dl_pl.hits(),
     );
@@ -5411,6 +5450,7 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_pat,
         dl_pat.hits(),
     );
@@ -5456,6 +5496,7 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &f_rep,
         dl_rep.hits(),
     );

@@ -42,12 +42,14 @@ pub(crate) fn draw_card_panel(dl: &mut DisplayList, rect: Rect, theme: &Theme) -
 
 /// Draw a clip-safe visualizer card header with a left-aligned bold title and optional
 /// right-aligned summary label (strictly styled from `&Theme`, zero text overlap).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_card_header(
     dl: &mut DisplayList,
     hdr: Rect,
     title: &str,
     right_summary: Option<&str>,
     title_col: Color,
+    right_col: Color,
     right_bold: bool,
     theme: &Theme,
 ) {
@@ -85,7 +87,7 @@ pub(crate) fn draw_card_header(
                     trim_label(summary, max_r),
                     font,
                     right_bold,
-                    theme.text.secondary,
+                    right_col,
                     TextAlign::Right,
                 );
             }
@@ -162,6 +164,7 @@ pub(crate) fn draw_badge_header(
                 title,
                 show_right,
                 title_color,
+                theme.text.secondary,
                 false,
                 theme,
             );

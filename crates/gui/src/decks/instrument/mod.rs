@@ -180,7 +180,16 @@ pub(super) fn draw_simple_card_header(
     color: Color,
     theme: &Theme,
 ) {
-    crate::decks::vis::draw_card_header(dl, hdr, title, right, color, true, theme);
+    crate::decks::vis::draw_card_header(
+        dl,
+        hdr,
+        title,
+        right,
+        color,
+        theme.text.secondary,
+        true,
+        theme,
+    );
 }
 
 pub(super) fn draw_badge_header(

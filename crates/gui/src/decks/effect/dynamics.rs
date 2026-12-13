@@ -42,7 +42,7 @@ pub(super) fn draw_compressor_visual(
         *ratio,
         *makeup_db,
     );
-    let gr_w = (area.w * 0.16).clamp(96.0, 132.0);
+    let gr_w = (area.w * 0.18).clamp(theme.scale_px(108.0), theme.scale_px(168.0));
     let (left_card, right_card) = presentation.split_side_card(area, gr_w);
 
     // Left: Input-vs-Output dB Transfer Curve (-48..+6 dB float headroom).
@@ -284,7 +284,7 @@ pub(super) fn draw_limiter_visual(
         *modulated,
         *ceiling_norm,
     );
-    let gr_w = (area.w * 0.16).clamp(96.0, 132.0);
+    let gr_w = (area.w * 0.18).clamp(theme.scale_px(108.0), theme.scale_px(168.0));
     let (left_card, right_card) = presentation.split_side_card(area, gr_w);
 
     // Left: Brickwall Limiter Transfer Curve + Ceiling Line (-48..0 dB).

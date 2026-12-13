@@ -755,6 +755,7 @@ impl PointerController {
         &mut self,
         gesture: SyntheticPointerGesture,
         app: &mut App,
+        snapshot: &AudioSnapshot,
         frame: &FrameView,
         hits: &HitMap,
     ) -> PointerResult {
@@ -776,12 +777,11 @@ impl PointerController {
             }
             SyntheticPointerGesture::DoubleClick { x, y, button, mods } => {
                 let click = SyntheticPointerGesture::Click { x, y, button, mods };
-                let mut result = self.apply_synthetic_gesture(click, app, frame, hits);
+                let mut result = self.apply_synthetic_gesture(click, app, snapshot, frame, hits);
                 if let Some(scale) = hits.frame_scale() {
                     // The first click can preview a different item, rearrange the
                     // list, dismiss the overlay, or replace the whole workflow.
-                    let refreshed =
-                        app.frame_view(&AudioSnapshot::default(), &frame.chrome.audio_status);
+                    let refreshed = app.frame_view(snapshot, &frame.chrome.audio_status);
                     let same_sheet = match (&frame.overlay_stamp, &refreshed.overlay_stamp) {
                         (Some(first), Some(next)) => first.same_rows(next),
                         (None, None) => true,
@@ -795,9 +795,15 @@ impl PointerController {
                     let theme = Theme::from_id(refreshed.chrome.theme);
                     let list =
                         build_display_list(&refreshed, viewport.w, viewport.h, scale, &theme);
-                    result.merge(self.apply_synthetic_gesture(click, app, &refreshed, list.hits()));
+                    result.merge(self.apply_synthetic_gesture(
+                        click,
+                        app,
+                        snapshot,
+                        &refreshed,
+                        list.hits(),
+                    ));
                 } else {
-                    result.merge(self.apply_synthetic_gesture(click, app, frame, hits));
+                    result.merge(self.apply_synthetic_gesture(click, app, snapshot, frame, hits));
                 }
                 return result;
             }
@@ -1694,10 +1700,12 @@ impl PointerController {
 
 /// Build a [`DisplayList`] for `frame` at the given viewport geometry and dispatch one
 /// [`SyntheticPointerGesture`] through `controller` against its co-emitted [`HitMap`].
+#[allow(clippy::too_many_arguments)]
 pub fn dispatch_pointer_gesture_on_frame(
     controller: &mut PointerController,
     gesture: SyntheticPointerGesture,
     app: &mut App,
+    snapshot: &AudioSnapshot,
     frame: &FrameView,
     logical_width: f32,
     logical_height: f32,
@@ -1705,7 +1713,7 @@ pub fn dispatch_pointer_gesture_on_frame(
 ) -> PointerResult {
     let theme = Theme::from_id(frame.chrome.theme);
     let dl = build_display_list(frame, logical_width, logical_height, scale_factor, &theme);
-    controller.apply_synthetic_gesture(gesture, app, frame, dl.hits())
+    controller.apply_synthetic_gesture(gesture, app, snapshot, frame, dl.hits())
 }
 
 // ── Internal Routing & Resolution Helpers ─────────────────────────────────────

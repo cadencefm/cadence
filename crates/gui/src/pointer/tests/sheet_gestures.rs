@@ -76,6 +76,7 @@ fn double_click_resolves_the_previewed_preset_again_on_the_second_frame() {
             mods: PointerMods::default(),
         },
         &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
         &frame,
         WIDTH,
         HEIGHT,
@@ -415,4 +416,86 @@ fn confirmation_and_file_hub_buttons_match_rendered_shortcuts_and_hits() {
         cancel_pos,
     );
     assert!(!app.bindings().confirming());
+}
+
+#[test]
+fn synthetic_double_click_cancels_second_click_when_first_dismisses_sheet_and_preserves_live_snapshot(
+) {
+    // 1. First click on a single-click Picker row picks and dismisses the overlay:
+    // synthetic DoubleClick must cancel the second click via the `same_sheet` guard so
+    // nothing on the canvas underneath gets clicked.
+    let mut app = demo_app();
+    let lane_id = app.document().project().lanes[0].id;
+    app.pointer_score(cadence_app::pointer::ScoreOp::OpenLaneReplaceRack { lane_id })
+        .unwrap();
+    let (frame, dl) = scene(&app);
+    assert!(matches!(frame.overlay, Some(OverlayView::Picker(_))));
+    let [x, y] = center(&dl, OverlayHit::Row(0));
+    let mut ctrl = PointerController::new();
+    let res = dispatch_pointer_gesture_on_frame(
+        &mut ctrl,
+        SyntheticPointerGesture::DoubleClick {
+            x,
+            y,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &cadence_core::runtime::AudioSnapshot::default(),
+        &frame,
+        WIDTH,
+        HEIGHT,
+        1.0,
+    );
+    assert!(
+        app.frame_view(&Default::default(), "").overlay.is_none(),
+        "first click must have picked and closed the picker"
+    );
+    assert!(
+        ctrl.last_click.is_none(),
+        "cancelled second click must clear last_click after sheet dismissal"
+    );
+    assert!(res.redraw);
+
+    // 2. Synthetic DoubleClick threads the caller's live AudioSnapshot into the refreshed
+    // second frame (never downgrading to AudioSnapshot::default() mid-gesture).
+    let mut app_live = demo_app();
+    let live_snap = cadence_core::runtime::AudioSnapshot {
+        playing: true,
+        absolute_step: 80,
+        ..Default::default()
+    };
+    let live_frame = app_live.frame_view(&live_snap, "Live");
+    assert!(live_frame.chrome.playing);
+    let dl_live = build_display_list(
+        &live_frame,
+        WIDTH,
+        HEIGHT,
+        1.0,
+        &Theme::from_id(live_frame.chrome.theme),
+    );
+    let [px, py] = dl_live
+        .hits()
+        .find_target(HitTarget::Chrome(ChromeHit::PlayToggle))
+        .expect("Play button hit")
+        .bounds
+        .center();
+    let mut ctrl_live = PointerController::new();
+    let live_res = ctrl_live.apply_synthetic_gesture(
+        SyntheticPointerGesture::DoubleClick {
+            x: px,
+            y: py,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app_live,
+        &live_snap,
+        &live_frame,
+        dl_live.hits(),
+    );
+    assert!(live_res.redraw);
+    assert!(
+        !live_res.outcome.transport.is_empty(),
+        "synthetic DoubleClick on PlayToggle must dispatch transport intent"
+    );
 }

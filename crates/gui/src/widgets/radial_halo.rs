@@ -343,7 +343,7 @@ pub fn compute_radial_layout_with_hits(
                 .min(42.0 * s),
         )
         .ceil();
-    let max_w = ((236.0 * es).min((viewport.w * 0.36).max(140.0))).ceil();
+    let max_w = ((272.0 * es).min((viewport.w * 0.42).max(160.0))).ceil();
     let base_w = (156.0 * es).ceil().min(max_w);
 
     let inner_void_r = ((if view.compact { 34.0 } else { 40.0 }) * orbit_s).ceil();
@@ -1099,15 +1099,27 @@ fn draw_petal_capsule(
                 };
                 let style = PillStyle::badge(b_accent, theme);
                 let avail_w = dock.center().w;
-                let label_need =
-                    mono_text_width_ui(&petal.label, ui.font.body, ui).min(avail_w * 0.56);
-                let bw = measure_pill_width_ui(badge_txt, style, ui)
-                    .min((avail_w - label_need - 6.0 * s).max(avail_w * 0.44));
-                let bh = ui.font.line_height(ui.font.small).min(rect.h - 6.0);
-                let r = dock.right(bw);
-                let _ = dock.right(4.0 * s);
-                let pill_rect = Rect::new(r.x, rect.y + (rect.h - bh) * 0.5, bw, bh);
-                draw_pill_ui(dl, pill_rect, badge_txt, style, ui);
+                let full_label_w = mono_text_width_ui(&petal.label, ui.font.body, ui);
+                let raw_bw = measure_pill_width_ui(badge_txt, style, ui);
+                let spare_after_label = (avail_w - full_label_w - 6.0 * s).max(0.0);
+                let bw = if raw_bw <= spare_after_label {
+                    raw_bw
+                } else {
+                    let min_label_w = full_label_w.min(avail_w * 0.72);
+                    let cap = (avail_w - min_label_w - 6.0 * s).max(0.0);
+                    if cap >= raw_bw.min(theme.scale_px(44.0)) {
+                        raw_bw.min(cap)
+                    } else {
+                        0.0
+                    }
+                };
+                if bw > 0.0 {
+                    let bh = ui.font.line_height(ui.font.small).min(rect.h - 6.0);
+                    let r = dock.right(bw);
+                    let _ = dock.right(4.0 * s);
+                    let pill_rect = Rect::new(r.x, rect.y + (rect.h - bh) * 0.5, bw, bh);
+                    draw_pill_ui(dl, pill_rect, badge_txt, style, ui);
+                }
             }
             draw_mono_text_ui(
                 dl,
@@ -1509,5 +1521,82 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn stage_radial_fire_on_boundary_preserves_legible_label_at_desktop_and_narrow_widths() {
+        let halo = RadialHaloView {
+            title: "STAGE".into(),
+            subtitle: None,
+            breadcrumb: vec!["STAGE".into()],
+            can_go_back: false,
+            compact: false,
+            anchor: RadialAnchor::FocusedDeck,
+            value_input_text: None,
+            value_input_hint: None,
+            petals: vec![
+                RadialPetalView {
+                    bindable: false,
+                    tag: Some('f'),
+                    label: "Fire on Boundary".into(),
+                    kind: RadialPetalKindView::Action {
+                        badge: Some("Shift+Space".into()),
+                        destructive: false,
+                    },
+                    is_selected: true,
+                },
+                RadialPetalView {
+                    bindable: false,
+                    tag: Some('x'),
+                    label: "Discard Staged".into(),
+                    kind: RadialPetalKindView::Action {
+                        badge: None,
+                        destructive: false,
+                    },
+                    is_selected: false,
+                },
+            ],
+            selected: Some(0),
+        };
+
+        // Desktop 1440x860 @ 100%: full label renders untruncated alongside badge.
+        let desktop = Rect::new(0.0, 0.0, 1440.0, 860.0);
+        let ui = UiMetrics::for_family(desktop, 1.0, FontFamily::default());
+        let theme = Theme::cadence_dark().with_font_tokens(ui.font);
+        let mut dl = DisplayList::new(desktop.w, desktop.h, 1.0);
+        dl.begin_overlay();
+        draw_radial_halo(&mut dl, desktop, None, &halo, &ui, 1.0, &theme);
+        assert!(
+            dl.overlay
+                .texts
+                .iter()
+                .any(|t| t.text == "Fire on Boundary"),
+            "desktop 1440x860 must render 'Fire on Boundary' without truncation: {:?}",
+            dl.overlay.texts.iter().map(|t| &t.text).collect::<Vec<_>>()
+        );
+
+        // Narrow tile 420x360 @ 100%: label preserves at least 12 readable chars instead of being crushed by badge.
+        let narrow = Rect::new(0.0, 0.0, 420.0, 360.0);
+        let ui_n = UiMetrics::for_family(narrow, 1.0, FontFamily::default());
+        let theme_n = Theme::cadence_dark().with_font_tokens(ui_n.font);
+        let mut dl_n = DisplayList::new(narrow.w, narrow.h, 1.0);
+        dl_n.begin_overlay();
+        draw_radial_halo(&mut dl_n, narrow, None, &halo, &ui_n, 1.0, &theme_n);
+        let label_run = dl_n
+            .overlay
+            .texts
+            .iter()
+            .find(|t| t.text.starts_with("Fire on B"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "narrow radial must preserve legible 'Fire on B...' label: {:?}",
+                    dl_n.overlay
+                        .texts
+                        .iter()
+                        .map(|t| &t.text)
+                        .collect::<Vec<_>>()
+                )
+            });
+        assert!(label_run.text.chars().count() >= 12);
     }
 }

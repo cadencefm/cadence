@@ -55,6 +55,7 @@ fn velocity_stem_edits_the_root_until_a_lower_chord_tone_is_selected() {
             PointerController::new().apply_synthetic_gesture(
                 SyntheticPointerGesture::Click { x, y, button, mods },
                 &mut app,
+                &cadence_core::runtime::AudioSnapshot::default(),
                 &frame,
                 dl.hits(),
             );
@@ -82,6 +83,7 @@ fn velocity_stem_edits_the_root_until_a_lower_chord_tone_is_selected() {
                 steps: 3,
             },
             &mut app,
+            &cadence_core::runtime::AudioSnapshot::default(),
             &frame,
             dl.hits(),
         );
