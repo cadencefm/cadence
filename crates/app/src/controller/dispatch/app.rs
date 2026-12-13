@@ -576,138 +576,109 @@ impl App {
         self.assets.inspect_assets(self.document().compiled())
     }
 
+    fn run_session(&mut self, run: impl FnOnce(&mut Self) -> Result<Outcome>) -> Result<Outcome> {
+        let result = run(self);
+        self.sync_viewports();
+        result
+    }
+
     /// Execute a workspace, viewport, selection, or navigation transition.
     /// Structurally cannot mutate the document, cancel a preview trial, or touch host I/O.
     pub fn view(&mut self, op: impl Into<ViewOp>) -> Result<Outcome> {
-        let result = self.execute_view(op.into());
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.execute_view(op.into()))
     }
 
     /// Execute a live performance, transport, loop, mix-flag, audition, or take-cursor transition.
     /// Preserves active browser preview trials and never acquires document-commit authority.
     pub fn live(&mut self, op: impl Into<LiveOp>) -> Result<Outcome> {
-        let result = self.execute_live(op.into());
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.execute_live(op.into()))
     }
 
     /// Execute an authored song mutation through the single transactional publication boundary.
     /// Suspends any active browser preview trial (restoring it on error) before committing.
     pub fn author(&mut self, op: impl Into<SongOp>) -> Result<Outcome> {
-        let result = self.execute_authored(op.into());
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.execute_authored(op.into()))
     }
 
     /// Execute a hardware, MIDI, audio-input, or recording-capture operation.
     /// Preserves active browser preview trials and cannot mutate the document.
     pub fn hardware(&mut self, op: impl Into<HardwareOp>) -> Result<Outcome> {
-        let result = self.execute_hardware(op.into());
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.execute_hardware(op.into()))
     }
 
     /// Execute a session persistence, asset-catalog, export, bounce, dialog, or quit operation.
     /// Only this capability holds [`HostIo`], document-replacement, and quit authority.
     pub fn session(&mut self, op: impl Into<SessionOp>) -> Result<Outcome> {
-        let result = self.execute_session(op.into());
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.execute_session(op.into()))
     }
 
     /// Execute a material/pattern canvas pointer operation.
     pub fn pointer_material(&mut self, op: pointer::MaterialOp) -> Result<Outcome> {
-        let result = self.execute_material_pointer(op);
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.execute_material_pointer(op))
     }
 
     /// Execute a score/arrangement/orbit pointer operation.
     pub fn pointer_score(&mut self, op: pointer::ScoreOp) -> Result<Outcome> {
-        let result = self.execute_score_pointer(op);
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.execute_score_pointer(op))
     }
 
     /// Execute a mixer strip pointer operation.
     pub fn pointer_mixer(&mut self, op: pointer::MixerOp) -> Result<Outcome> {
-        let result = self.execute_mixer_pointer(op);
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.execute_mixer_pointer(op))
     }
 
     /// Execute a Sound Rack chain pointer operation.
     pub fn pointer_chain(&mut self, op: pointer::ChainOp) -> Result<Outcome> {
-        let result = self.execute_chain_pointer(op);
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.execute_chain_pointer(op))
     }
 
     /// Execute an object-deck control pointer operation.
     pub fn pointer_control(&mut self, op: pointer::ControlOp) -> Result<Outcome> {
-        let result = self.execute_control_pointer(op);
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.execute_control_pointer(op))
     }
 
     /// Execute a continuous pointer drag/scrub operation.
     pub fn pointer_drag(&mut self, op: pointer::DragOp) -> Result<Outcome> {
-        let result = self.execute_drag_pointer(op);
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.execute_drag_pointer(op))
     }
 
     /// Execute a source-addressed lens pointer operation (graph, sound rack, or sample deck).
     pub fn pointer_lens(&mut self, op: pointer::LensOp) -> Result<Outcome> {
-        let result = self.execute_lens_pointer(op);
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.execute_lens_pointer(op))
     }
 
     /// Execute a performance/bank/macro/take/devices pointer operation.
     pub fn pointer_performance(&mut self, op: pointer::PerformanceOp) -> Result<Outcome> {
-        let result = self.execute_performance_pointer(op);
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.execute_performance_pointer(op))
     }
 
     /// Execute a modal overlay, sheet, or radial ring pointer operation.
     pub fn pointer_overlay(&mut self, op: pointer::OverlayOp) -> Result<Outcome> {
-        let result = self.execute_overlay_pointer(op);
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.execute_overlay_pointer(op))
     }
 
     /// Handle a decoded keyboard event.
     pub fn key(&mut self, key: impl Into<DecodedKey>) -> Result<Outcome> {
-        let result = self.press(key.into());
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.press(key.into()))
     }
 
     /// Execute a named Studio command from the command catalog or palette.
     pub fn studio(&mut self, command: StudioCommand) -> Result<Outcome> {
-        let result = self.execute_studio(command);
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.execute_studio(command))
     }
 
     /// Execute an inline sample-browser action.
     pub fn browser(&mut self, action: BrowserAction) -> Result<Outcome> {
-        let result = self
-            .editor
-            .browser_action(self.document(), action)
-            .and_then(|outcome| self.execute_browser_action(outcome));
-        self.sync_viewports();
-        result
+        self.run_session(|app| {
+            app.editor
+                .browser_action(app.document(), action)
+                .and_then(|outcome| app.execute_browser_action(outcome))
+        })
     }
 
     /// Open a contextual radial menu for `target`.
     pub fn open_menu(&mut self, target: RadialTarget, origin: RadialOrigin) -> Result<Outcome> {
-        let result = self.open_radial(target, origin);
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.open_radial(target, origin))
     }
 
     /// Begin a pointer drag gesture so subsequent parameter edits coalesce into one undo entry.
@@ -724,16 +695,12 @@ impl App {
 
     /// Toggle mute or solo on a lane, rack, or rack zone using the target's true authority domain.
     pub fn toggle_mix(&mut self, target: MixTarget, flag: MixFlag) -> Result<Outcome> {
-        let result = self.change_mix(target, flag, SwitchIntent::Toggle);
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.change_mix(target, flag, SwitchIntent::Toggle))
     }
 
     /// Toggle bypass on a transform stage, module, effect, or rack modulator.
     pub fn toggle_bypass(&mut self, target: BypassTarget) -> Result<Outcome> {
-        let result = self.change_bypass(target, SwitchIntent::Toggle);
-        self.sync_viewports();
-        result
+        self.run_session(|app| app.change_bypass(target, SwitchIntent::Toggle))
     }
 
     pub fn observe_midi_ports(
@@ -755,33 +722,39 @@ impl App {
     }
 
     fn midi_input(&mut self, event: cadence_core::runtime::MidiInputEvent) -> Result<Outcome> {
-        use midi::Incoming;
-        let mut outcome = match self.hardware.receive_midi(self.io.as_ref(), event)? {
-            Incoming::Lost(out) => {
+        use midi::MidiInputOutcome;
+        let mut outcome = match self.hardware.resolve_midi_input(
+            self.io.as_ref(),
+            &self.editor,
+            &self.playback,
+            &self.assets,
+            event,
+        )? {
+            MidiInputOutcome::Lost { outcome, warning } => {
                 self.playback.finish_gesture();
-                if let Some(warning) = self.midi().input_warning() {
-                    self.feedback.show(warning.to_owned());
+                if let Some(warning) = warning {
+                    self.feedback.show(warning);
                 }
-                out
+                outcome
             }
-            Incoming::Learned(update) => self.device_outcome(update),
-            Incoming::Released(out) => out,
-            Incoming::Message {
-                message,
+            MidiInputOutcome::Device(update) => self.device_outcome(update),
+            MidiInputOutcome::Done(outcome) => outcome,
+            MidiInputOutcome::Steps {
                 source,
                 value,
+                steps,
             } => {
                 let mut result = Outcome::default();
                 let mut label = String::new();
-                for op in self.midi_surface().routes(message) {
-                    let (out, text) = self.perform_midi(op)?;
+                for step in steps {
+                    let (out, text) = self.apply_midi_step(step)?;
                     if !text.is_empty() {
                         label = text;
                     }
                     result.merge(out);
                 }
                 if !label.is_empty() {
-                    self.hardware.log_message(source, value, label)
+                    self.hardware.log_message(source, value, label);
                 }
                 result
             }
@@ -790,21 +763,42 @@ impl App {
         Ok(outcome)
     }
 
-    fn perform_midi(&mut self, op: midi::Operation) -> Result<(Outcome, String)> {
+    fn apply_midi_step(&mut self, step: midi::MidiStep) -> Result<(Outcome, String)> {
         use cadence_core::midi_map::MidiFeedback;
-        use midi::{MidiTransportOp, Operation, Turn};
-        let (mut out, line1, line2) = match op {
-            Operation::Unmapped => return Ok((Outcome::default(), "unmapped".into())),
-            Operation::Launch { lane, entry } => {
-                let name = self.playback.lane_launch_label(lane, entry.node);
-                let out = self.execute_live(LiveOp::Launch {
-                    lane,
-                    entry,
-                    at: None,
-                })?;
-                (out, "Launch Slot".into(), name)
+        use midi::{MidiStep, MidiTransportOp};
+        let (mut out, line1, line2) = match step {
+            MidiStep::Unmapped => return Ok((Outcome::default(), "unmapped".into())),
+            MidiStep::Immediate {
+                mut outcome,
+                status,
+                display,
+                log_label,
+            } => {
+                if let Some(status) = status {
+                    self.feedback.show(status);
+                }
+                if let Some((line1, line2)) = display {
+                    if outcome.midi_feedback.is_empty() {
+                        outcome.midi_feedback.push(MidiFeedback::Display {
+                            line1,
+                            line2,
+                            value_bar: None,
+                        });
+                    }
+                }
+                return Ok((outcome, log_label));
             }
-            Operation::Transport { op, label } => {
+            MidiStep::Live { op, line1, line2 } => (self.execute_live(op)?, line1, line2),
+            MidiStep::Switch { lane, flag, intent } => {
+                let out = self.execute_live(LiveOp::Mix {
+                    target: LiveMixTarget::Lane(lane),
+                    flag,
+                    intent,
+                })?;
+                let (name, state) = self.midi_surface().switch_display(lane, flag);
+                (out, name, state)
+            }
+            MidiStep::Transport { op, label } => {
                 let out = match op {
                     MidiTransportOp::Play => self.execute_live(LiveOp::Play { playing: true })?,
                     MidiTransportOp::PlayPause => self.play_or_stop_preview()?,
@@ -821,133 +815,78 @@ impl App {
                 };
                 (out, label.into(), self.status().to_owned())
             }
-            Operation::Switch { lane, flag, intent } => {
-                let out = self.execute_live(LiveOp::Mix {
-                    target: LiveMixTarget::Lane(lane),
-                    flag,
-                    intent,
-                })?;
-                let (name, state) = self.midi_surface().switch_display(lane, flag);
-                (out, name, state)
+            MidiStep::Author {
+                op,
+                status,
+                line1,
+                line2,
+            } => {
+                let out = self.execute_authored(op)?;
+                self.set_status(status);
+                (out, line1, line2)
             }
-            Operation::Section(index) => {
-                let Some(section) = self.document().project().sections.get(index) else {
-                    return Ok((Outcome::default(), String::new()));
-                };
-                let name = section.name.clone();
-                let out = self.execute_live(LiveOp::JumpSection {
-                    section: section.id,
-                    at: None,
-                })?;
-                (out, format!("Section {}", index + 1), name)
-            }
-            Operation::Tap => {
-                if let Some(bpm) = self.hardware.tap() {
-                    let out = self.execute_authored(ScoreEdit::SetTempo { bpm }.into())?;
-                    self.set_status(format!("Tap Tempo → {bpm:.1} BPM"));
-                    (out, "Tap Tempo".into(), format!("{bpm:.1} BPM"))
-                } else {
-                    self.set_status("Tap Tempo: tap again…");
-                    (
-                        Outcome::default(),
-                        "Tap Tempo".into(),
-                        "Tap again...".into(),
-                    )
-                }
-            }
-            Operation::Navigate(delta) => {
-                let out = if self.editor.devices_focused() {
-                    self.hardware.step_device_row(delta);
-                    Outcome::default()
-                } else {
-                    let nav = self.editor.navigate(
-                        self.playback.document(),
-                        &self.assets,
-                        navigation::Motion::By(delta),
-                    );
-                    self.execute_navigate(nav)?
-                };
+            MidiStep::Navigate(delta) => {
+                let nav = self.editor.navigate(
+                    self.playback.document(),
+                    &self.assets,
+                    navigation::Motion::By(delta),
+                );
+                let out = self.execute_navigate(nav)?;
                 let (name, value) = self.midi_surface().selection_display(self.status());
                 (out, name, value)
             }
-            Operation::Confirm => {
-                let out = if self.editor.macros_focused() {
-                    self.midi_learn(None)?
-                } else if self.editor.devices_focused() {
-                    let dev = self.editor.device_verb(
-                        &self.playback,
-                        &self.assets,
-                        &self.hardware,
-                        commands::TargetVerb::ActivateOrOpen,
-                    )?;
-                    self.execute_device_verb(dev)?
-                } else if self.editor.deck_focused() {
-                    self.execute_open_current()?
-                } else {
-                    self.play_or_stop_preview()?
-                };
-                (out, "Confirm".into(), self.status().to_owned())
-            }
-            Operation::Control {
-                mapping,
-                address,
-                raw,
-                continuous,
-            } => {
-                let params = Parameters::for_authored_edit(
+            MidiStep::ConfirmLearn => (
+                self.midi_learn(None)?,
+                "Confirm".into(),
+                self.status().to_owned(),
+            ),
+            MidiStep::ConfirmDevice => {
+                let dev = self.editor.device_verb(
                     &self.playback,
                     &self.assets,
-                    self.editor.workspace().arrange().step,
-                );
-                let position = match self.hardware.turn(&mapping, raw, params, address) {
-                    Turn::Ignore => return Ok((Outcome::default(), String::new())),
-                    Turn::PickupWait(fb, label) => {
-                        self.feedback.show(label.clone());
-                        return Ok((
-                            Outcome {
-                                midi_feedback: vec![fb],
-                                ..Outcome::default()
-                            },
-                            label,
-                        ));
-                    }
-                    Turn::Apply(position) => position,
-                };
-                let change = midi::ControlMove {
-                    address,
-                    position,
-                    continuous,
-                };
+                    &self.hardware,
+                    commands::TargetVerb::ActivateOrOpen,
+                )?;
+                let out = self.execute_device_verb(dev)?;
+                (out, "Confirm".into(), self.status().to_owned())
+            }
+            MidiStep::ConfirmOpenCurrent => (
+                self.execute_open_current()?,
+                "Confirm".into(),
+                self.status().to_owned(),
+            ),
+            MidiStep::ConfirmPlayOrStopPreview => (
+                self.play_or_stop_preview()?,
+                "Confirm".into(),
+                self.status().to_owned(),
+            ),
+            MidiStep::Control { source, change } => {
                 let mut out = self.apply_controller(change)?;
                 let display = self.midi_surface().controller_label(
-                    address,
-                    position,
-                    continuous && self.midi().recording() && self.playback.playing(),
+                    change.address,
+                    change.position,
+                    change.continuous && self.midi().recording() && self.playback.playing(),
                 )?;
-                let text = change.echo(mapping.source, display, &mut out);
+                let text = change.echo(source, display, &mut out);
                 return Ok((out, text));
             }
-            Operation::Note {
-                channel,
+            MidiStep::Note {
+                mut outcome,
                 note,
                 velocity,
+                lane,
+                record,
             } => {
-                let attack = self
-                    .editor
-                    .jam_attack(self.document().project(), note, velocity.as_f32(), true)?
-                    .context("MIDI note: select a lane or Voice Rack to play")?;
-                let lane = attack.lane_id;
-                let mut out = self.hardware.press_note(channel, attack);
-                let label = if self.midi().recording() {
+                let label = if record {
                     match self.record_midi_note(note, velocity, lane) {
-                        Ok(recorded) => out.merge(recorded),
+                        Ok(recorded) => outcome.merge(recorded),
                         Err(error) => self.set_status(format!("MIDI Rec skipped: {error:#}")),
                     }
                     self.status().to_owned()
                 } else {
                     format!("Play {}", cadence_core::music::note_name(note))
                 };
-                return Ok((out, label));
+                return Ok((outcome, label));
             }
         };
         let label = format!("{line1} · {line2}");
@@ -1050,49 +989,37 @@ impl App {
     }
 
     fn unlearn_midi_target(&mut self) -> Result<Outcome> {
-        let target = self.hardware.finish_learning().or_else(|| {
-            self.midi_surface()
-                .learn_target_from_focus()
-                .map(|(t, _)| t)
-        });
-        let Some(target) = target else {
-            self.set_status("No MIDI target selected to unlearn");
-            return Ok(Outcome::default());
-        };
-        let result = self.hardware.unlearn(self.io.as_ref(), target);
-        Ok(self.device_outcome(result))
+        match self.hardware.request_unlearn_midi(
+            self.io.as_ref(),
+            &self.editor,
+            &self.playback,
+            &self.assets,
+        ) {
+            midi::MidiUnlearnOutcome::NoneSelected(message) => {
+                self.set_status(message);
+                Ok(Outcome::default())
+            }
+            midi::MidiUnlearnOutcome::Updated(update) => Ok(self.device_outcome(*update)),
+        }
     }
 
     fn midi_learn(&mut self, address: Option<ParamRef>) -> Result<Outcome> {
-        if address.is_none() && self.hardware.finish_learning().is_some() {
-            self.set_status("MIDI Learn cancelled");
-            return Ok(Outcome {
-                midi_feedback: vec![cadence_core::midi_map::MidiFeedback::Display {
-                    line1: "Cadence".into(),
-                    line2: "Learn cancelled".into(),
-                    value_bar: None,
-                }],
-                ..Outcome::default()
-            });
+        match self.hardware.request_midi_learn(
+            &self.editor,
+            &self.playback,
+            &self.assets,
+            address,
+        )? {
+            midi::MidiLearnOutcome::Cancelled { outcome, status } => {
+                self.set_status(status);
+                Ok(*outcome)
+            }
+            midi::MidiLearnOutcome::Notice(message) => {
+                self.set_status(message);
+                Ok(Outcome::default())
+            }
+            midi::MidiLearnOutcome::Start(choice) => self.request_device(choice),
         }
-        let (target, label) = if let Some(address) = address {
-            self.midi_surface().learning_parameter(address)?
-        } else if let Some(pair) = self.midi_surface().learn_target_from_focus() {
-            pair
-        } else {
-            self.set_status(if self.editor.devices_focused() {
-                match self.hardware.capture().devices().tab {
-                    DevicesTab::Audio => {
-                        "Switch to the MIDI tab or focus a parameter for MIDI Learn"
-                    }
-                    DevicesTab::Midi => "Select a MIDI mapping to re-learn or add one",
-                }
-            } else {
-                "Focus a parameter, mixer strip, or bank launch slot to MIDI Learn"
-            });
-            return Ok(Outcome::default());
-        };
-        self.request_device(devices::DeviceChoice::Learn(target, label))
     }
 
     pub fn commands(&self) -> CommandView<'_> {
@@ -1693,8 +1620,8 @@ impl App {
     }
 
     fn sync_loaded_samples(&mut self) {
-        self.assets
-            .sync_score(self.playback.document().compiled(), self.io.as_ref());
+        self.playback
+            .sync_loaded_samples(&mut self.assets, self.io.as_ref());
     }
 
     pub fn prepare_take_samples(
@@ -1709,25 +1636,20 @@ impl App {
     }
 
     pub fn required_sample_issues(&self) -> Vec<&SampleIssue> {
-        self.assets
-            .resolved()
-            .required_issues(self.playback.document().compiled())
+        self.playback.required_sample_issues(&self.assets)
     }
     pub fn ready(&self) -> bool {
-        self.assets.ready(self.document().compiled())
+        self.playback.ready(&self.assets)
     }
     pub fn ensure_samples_ready(&self) -> Result<()> {
-        self.assets
-            .resolved()
-            .ensure_ready(self.playback.document().compiled())
+        self.playback.ensure_samples_ready(&self.assets)
     }
     fn reload_sample_library_from_config(&mut self) {
-        self.assets.rediscover_samples(
-            self.io.as_ref(),
-            self.playback.document().save_path(),
+        self.playback.reload_sample_library(
+            &mut self.assets,
             self.hardware.config(),
+            self.io.as_ref(),
         );
-        self.sync_loaded_samples();
     }
 
     /// Single authoritative dirty-checked quit flow shared by Action Palette,
@@ -2113,8 +2035,10 @@ impl App {
     }
 
     fn load_preset(&mut self, rack: Id, spec: &str) -> Result<Outcome> {
-        let preset = self.assets.resolve_rack_preset(self.io.as_ref(), spec)?;
-        self.install_preset(rack, preset)
+        let (edit, refresh) =
+            self.playback
+                .plan_load_preset(rack, spec, &self.assets, self.io.as_ref())?;
+        self.finish_install_preset(rack, edit, refresh)
     }
 
     fn install_preset(
@@ -2122,8 +2046,17 @@ impl App {
         rack: Id,
         preset: cadence_core::presets::RackPreset,
     ) -> Result<Outcome> {
-        let refresh = preset.patch.has_samplers();
-        let mut outcome = self.publish(self.document().install_preset(rack, preset)?)?;
+        let (edit, refresh) = self.playback.plan_install_preset(rack, preset)?;
+        self.finish_install_preset(rack, edit, refresh)
+    }
+
+    fn finish_install_preset(
+        &mut self,
+        rack: Id,
+        edit: document::SongEdit,
+        refresh: bool,
+    ) -> Result<Outcome> {
+        let mut outcome = self.publish(edit)?;
         if refresh {
             if !outcome.samples_changed {
                 self.sync_loaded_samples();
@@ -2141,15 +2074,13 @@ impl App {
     }
 
     fn voice_target(&self, rack: Option<Id>) -> Result<Id> {
-        self.editor
-            .workspace()
-            .resolve_voice_rack_id(self.document().authored_project(), rack)
+        self.playback.voice_target(self.editor.workspace(), rack)
     }
 
     fn add_zone(&mut self, rack: Option<Id>, change: ZoneAddition) -> Result<Outcome> {
-        let id = self.voice_target(rack)?;
-        let plan = self.playback.document().plan_zone_addition(
-            id,
+        let plan = self.playback.plan_add_zone(
+            self.editor.workspace(),
+            rack,
             change,
             &mut self.assets,
             self.io.as_ref(),
@@ -2163,21 +2094,11 @@ impl App {
         zone: Option<u16>,
         change: ZoneEdit,
     ) -> Result<Outcome> {
-        let id = self.voice_target(rack)?;
-        let doc = self.playback.document();
-        let zone = zone
-            .or_else(|| {
-                self.editor
-                    .workspace()
-                    .active_rack_zone(doc.authored_project(), id)
-                    .map(|z| z.id)
-            })
-            .context("Active zone missing")?;
-        let plan = doc.plan_zone_edit(
-            id,
+        let plan = self.playback.plan_edit_zone(
+            &self.editor,
+            rack,
             zone,
             change,
-            self.editor.input().drag(),
             &mut self.assets,
             self.io.as_ref(),
         )?;
@@ -2190,16 +2111,14 @@ impl App {
         role: RackRole,
         sound: Option<workflow::SoundChoice>,
     ) -> Result<Outcome> {
-        let voice = if role.is_voice() {
-            let choice = sound.unwrap_or(workflow::SoundChoice::Template(RackTemplate::Synth));
-            Some(
-                self.assets
-                    .materialize_sound_choice(self.io.as_ref(), &choice, false)?,
-            )
-        } else {
-            None
-        };
-        self.publish(self.document().create_rack(name, role, voice)?)
+        let plan = self.playback.plan_create_rack(
+            name,
+            role,
+            sound,
+            &mut self.assets,
+            self.io.as_ref(),
+        )?;
+        self.publish(plan)
     }
 
     fn score_planner(&self) -> dispatch::score::ScorePlanner<'_> {
@@ -2656,36 +2575,50 @@ impl App {
         self.hardware.recording_input()
     }
 
-    pub fn disarm_recording(&mut self, request: &Arc<RecordingRequest>) {
-        if self.recording_input().disarm(request) {
-            self.set_status("Recording stopped before input began");
-        }
-    }
-
-    /// Rejecting an arm must only pause a transport started by that arm.
-    pub fn reject_recording_arm(&mut self, request: &Arc<RecordingRequest>, message: String) {
-        if self.recording_input().disarm(request) {
-            if request.starts_transport() {
-                self.playback.pause_transport();
+    fn apply_recording_outcome(
+        &mut self,
+        outcome: crate::controller::hardware::RecordingOutcome,
+    ) -> Result<Outcome> {
+        use crate::controller::hardware::RecordingOutcome;
+        match outcome {
+            RecordingOutcome::Idle => Ok(Outcome::default()),
+            RecordingOutcome::Message(message) => {
+                self.set_status(message);
+                Ok(Outcome::default())
             }
-            self.report_recording_error(message);
-        }
-    }
-
-    pub fn reject_capture(&mut self, request: &Arc<RecordingRequest>, message: String) {
-        if self.recording_input().disarm(request) {
-            self.report_recording_error(message);
-        }
-    }
-
-    fn report_recording_error(&mut self, message: String) {
-        if self.recording_input().fail(message) {
-            self.feedback.clear();
+            RecordingOutcome::ClearFeedback => {
+                self.feedback.clear();
+                Ok(Outcome::default())
+            }
+            RecordingOutcome::Pause { clear_feedback } => {
+                self.playback.pause_transport();
+                if clear_feedback {
+                    self.feedback.clear();
+                }
+                Ok(Outcome::default())
+            }
+            RecordingOutcome::OfferRecovery(ticket) => {
+                self.editor
+                    .open_confirm_overlay(ConfirmAction::RecoverRecording(ticket));
+                Ok(Outcome::default())
+            }
+            RecordingOutcome::Dispatched {
+                outcome,
+                status,
+                dismiss_recovery,
+            } => {
+                if let Some(ticket) = dismiss_recovery {
+                    self.editor.dismiss_recording_recovery(&ticket);
+                }
+                self.set_status(status);
+                Ok(*outcome)
+            }
+            RecordingOutcome::Start(opts) => self.start_recording(opts),
         }
     }
 
     fn offer_recording_recovery(&mut self) -> bool {
-        let Some(ticket) = self.recording().pending_write() else {
+        let Some(ticket) = self.hardware.pending_recording_recovery() else {
             return false;
         };
         self.editor
@@ -2693,26 +2626,35 @@ impl App {
         true
     }
 
+    pub fn disarm_recording(&mut self, request: &Arc<RecordingRequest>) {
+        let outcome = self.hardware.disarm_recording(request);
+        let _ = self.apply_recording_outcome(outcome);
+    }
+
+    /// Rejecting an arm must only pause a transport started by that arm.
+    pub fn reject_recording_arm(&mut self, request: &Arc<RecordingRequest>, message: String) {
+        let outcome = self.hardware.reject_recording_arm(request, message);
+        let _ = self.apply_recording_outcome(outcome);
+    }
+
+    pub fn reject_capture(&mut self, request: &Arc<RecordingRequest>, message: String) {
+        let outcome = self.hardware.reject_capture(request, message);
+        let _ = self.apply_recording_outcome(outcome);
+    }
+
     fn retry_recording(&mut self, ticket: &RecordingWrite) -> Result<Outcome> {
         let document =
             DurableDocument::new(self.playback.document(), &self.assets, self.io.as_ref());
-        let retry = self.hardware.recording_input().retry(ticket, &document)?;
-        self.editor.dismiss_recording_recovery(ticket);
-        self.set_status("Saving retained recording…");
-        Ok(Outcome {
-            recording_write: Some(retry),
-            ..Outcome::default()
-        })
+        let outcome = self.hardware.retry_recording(ticket, &document)?;
+        self.apply_recording_outcome(outcome)
     }
 
     pub fn recording_for_exit(&mut self) -> Result<Option<RecordingWrite>> {
-        let Some(ticket) = self.recording().pending_write() else {
-            return Ok(None);
-        };
-        if self.recording().recovery_notice().is_some() {
-            return Ok(self.retry_recording(&ticket)?.recording_write);
-        }
-        Ok(Some(ticket))
+        let document =
+            DurableDocument::new(self.playback.document(), &self.assets, self.io.as_ref());
+        let (ticket, outcome) = self.hardware.recording_for_exit(&document)?;
+        let _ = self.apply_recording_outcome(outcome)?;
+        Ok(ticket)
     }
 
     pub fn publish_recording(
@@ -2724,14 +2666,16 @@ impl App {
             DurableDocument::new(self.playback.document(), &self.assets, self.io.as_ref());
         let landing = match self
             .hardware
-            .recording_input()
-            .publish(ticket, &document, write)
+            .publish_recording_capture(ticket, &document, write)
         {
             Ok(landing) => landing,
-            Err(error) => {
-                if self.recording().pending_write().as_ref() == Some(ticket) {
+            Err((error, recovery)) => {
+                if !matches!(
+                    recovery,
+                    crate::controller::hardware::RecordingOutcome::Idle
+                ) {
                     self.feedback.clear();
-                    self.offer_recording_recovery();
+                    let _ = self.apply_recording_outcome(recovery);
                 }
                 return Err(error);
             }
@@ -2743,20 +2687,17 @@ impl App {
             .and_then(|edit| self.publish(edit))
             .with_context(|| format!("WAV saved at {}", path.display()));
         if let Err(error) = &result {
-            self.report_recording_error(format!("{error:#}"));
+            let outcome = self.hardware.report_recording_error(format!("{error:#}"));
+            let _ = self.apply_recording_outcome(outcome);
         }
         result
     }
 
     fn toggle_recording(&mut self) -> Result<Outcome> {
-        if self.recording().is_active() || self.recording().needs_recovery() {
-            return self.stop_recording();
-        }
-        if self.config().audio_input_device.is_none() {
-            self.set_status(recording::INPUT_REQUIRED);
-            return Ok(Outcome::default());
-        }
-        self.start_recording(StartRecordingOpts::default())
+        let document =
+            DurableDocument::new(self.playback.document(), &self.assets, self.io.as_ref());
+        let outcome = self.hardware.toggle_recording(&document)?;
+        self.apply_recording_outcome(outcome)
     }
 
     fn start_recording(&mut self, options: StartRecordingOpts) -> Result<Outcome> {
@@ -2784,21 +2725,15 @@ impl App {
     }
 
     fn stop_recording(&mut self) -> Result<Outcome> {
-        if let Some(ticket) = self.recording().pending_write() {
-            return self.retry_recording(&ticket);
-        }
-        let (out, label) = self.hardware.finish_recording(false);
-        self.set_status(label);
-        Ok(out)
+        let document =
+            DurableDocument::new(self.playback.document(), &self.assets, self.io.as_ref());
+        let outcome = self.hardware.stop_recording(&document)?;
+        self.apply_recording_outcome(outcome)
     }
 
     fn cancel_recording(&mut self) -> Outcome {
-        if self.offer_recording_recovery() {
-            return Outcome::default();
-        }
-        let (out, label) = self.hardware.finish_recording(true);
-        self.set_status(label);
-        out
+        let outcome = self.hardware.cancel_recording();
+        self.apply_recording_outcome(outcome).unwrap_or_default()
     }
 
     fn arm_take(&mut self, intent: SwitchIntent) -> Result<Outcome> {

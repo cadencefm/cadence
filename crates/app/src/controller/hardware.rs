@@ -5,5 +5,5 @@ pub(crate) mod midi;
 pub(crate) mod preferences;
 
 mod owner;
-pub(super) use owner::DeviceResolution;
+pub(super) use owner::{DeviceResolution, RecordingOutcome};
 pub(crate) use owner::{Hardware, MappingReview};

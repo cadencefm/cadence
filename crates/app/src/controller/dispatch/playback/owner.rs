@@ -1,4 +1,5 @@
 use super::*;
+use crate::controller::dispatch::zones::{ZoneAddition, ZoneEdit};
 use crate::live_session::{LiveUpdate, MixFlag, SwitchIntent};
 use cadence_core::follow::{FollowMode, FollowState};
 use cadence_core::playback::{LiveProjection, PlaybackRequest};
@@ -384,6 +385,122 @@ impl Playback {
     ) -> Result<document::PublishedEdit> {
         let plan = edit.prepare(&self.doc, &self.session, workspace)?;
         plan.publish(&mut self.doc, &mut self.session, workspace.selection())
+    }
+
+    pub(in crate::controller::dispatch) fn sync_loaded_samples(
+        &self,
+        assets: &mut AssetCatalogs,
+        io: &dyn HostIo,
+    ) {
+        assets.sync_score(self.doc.compiled(), io);
+    }
+
+    pub(in crate::controller::dispatch) fn required_sample_issues<'a>(
+        &self,
+        assets: &'a AssetCatalogs,
+    ) -> Vec<&'a cadence_core::assets::SampleIssue> {
+        assets.resolved().required_issues(self.doc.compiled())
+    }
+
+    pub(in crate::controller::dispatch) fn ready(&self, assets: &AssetCatalogs) -> bool {
+        assets.ready(self.doc.compiled())
+    }
+
+    pub(in crate::controller::dispatch) fn ensure_samples_ready(
+        &self,
+        assets: &AssetCatalogs,
+    ) -> Result<()> {
+        assets.resolved().ensure_ready(self.doc.compiled())
+    }
+
+    pub(in crate::controller::dispatch) fn reload_sample_library(
+        &self,
+        assets: &mut AssetCatalogs,
+        config: &cadence_core::config::UserConfig,
+        io: &dyn HostIo,
+    ) {
+        assets.rediscover_samples(io, self.doc.save_path(), config);
+        self.sync_loaded_samples(assets, io);
+    }
+
+    pub(in crate::controller::dispatch) fn voice_target(
+        &self,
+        workspace: &workspace::Workspace,
+        rack: Option<Id>,
+    ) -> Result<Id> {
+        workspace.resolve_voice_rack_id(self.doc.authored_project(), rack)
+    }
+
+    pub(in crate::controller::dispatch) fn plan_load_preset(
+        &self,
+        rack: Id,
+        spec: &str,
+        assets: &AssetCatalogs,
+        io: &dyn HostIo,
+    ) -> Result<(document::SongEdit, bool)> {
+        let preset = assets.resolve_rack_preset(io, spec)?;
+        self.plan_install_preset(rack, preset)
+    }
+
+    pub(in crate::controller::dispatch) fn plan_install_preset(
+        &self,
+        rack: Id,
+        preset: cadence_core::presets::RackPreset,
+    ) -> Result<(document::SongEdit, bool)> {
+        let has_samplers = preset.patch.has_samplers();
+        let edit = self.doc.install_preset(rack, preset)?;
+        Ok((edit, has_samplers))
+    }
+
+    pub(in crate::controller::dispatch) fn plan_add_zone(
+        &self,
+        workspace: &workspace::Workspace,
+        rack: Option<Id>,
+        change: ZoneAddition,
+        assets: &mut AssetCatalogs,
+        io: &dyn HostIo,
+    ) -> Result<document::SongEdit> {
+        let id = self.voice_target(workspace, rack)?;
+        self.doc.plan_zone_addition(id, change, assets, io)
+    }
+
+    pub(in crate::controller::dispatch) fn plan_edit_zone(
+        &self,
+        editor: &Editor,
+        rack: Option<Id>,
+        zone: Option<u16>,
+        change: ZoneEdit,
+        assets: &mut AssetCatalogs,
+        io: &dyn HostIo,
+    ) -> Result<document::SongEdit> {
+        let workspace = editor.workspace();
+        let id = self.voice_target(workspace, rack)?;
+        let zone = zone
+            .or_else(|| {
+                workspace
+                    .active_rack_zone(self.doc.authored_project(), id)
+                    .map(|z| z.id)
+            })
+            .context("Active zone missing")?;
+        self.doc
+            .plan_zone_edit(id, zone, change, editor.input().drag(), assets, io)
+    }
+
+    pub(in crate::controller::dispatch) fn plan_create_rack(
+        &self,
+        name: String,
+        role: RackRole,
+        sound: Option<workflow::SoundChoice>,
+        assets: &mut AssetCatalogs,
+        io: &dyn HostIo,
+    ) -> Result<document::SongEdit> {
+        let voice = if role.is_voice() {
+            let choice = sound.unwrap_or(workflow::SoundChoice::Template(RackTemplate::Synth));
+            Some(assets.materialize_sound_choice(io, &choice, false)?)
+        } else {
+            None
+        };
+        self.doc.create_rack(name, role, voice)
     }
 
     pub(in crate::controller::dispatch) fn write_project(

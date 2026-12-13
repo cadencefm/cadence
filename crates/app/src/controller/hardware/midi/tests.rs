@@ -1881,3 +1881,106 @@ fn learned_exact_channel_cc107_shadows_omni_profile_play_pause_default() {
     assert!(app.playback().playing());
     assert!(app.parameters().macro_position(0).abs() < 1e-4);
 }
+
+#[test]
+fn midi_pickup_reads_authored_project_during_active_preset_preview() {
+    use cadence_core::midi_map::{MidiMapping, MidiSource, MidiTarget, MidiValueMode};
+    use cadence_core::params::ParamRef;
+    use cadence_core::presets::{PresetCatalog, PresetEntry};
+    use cadence_core::rack::{ModuleKind, ModuleParam};
+
+    let mut project = Project::demo();
+    let rack = project.lanes[0].rack;
+    let zone = project.voice_patch(rack).unwrap().zones[0].id;
+    let module = project.voice_patch(rack).unwrap().zones[0].modules[0].id;
+    let addr = ParamRef::Module {
+        rack,
+        zone,
+        module,
+        param: ModuleParam::Level,
+    };
+
+    // Authored patch has Level = 0.90; preview preset has the same module ID at Level = 0.10.
+    let mut authored_patch = project.voice_patch(rack).unwrap().clone();
+    if let ModuleKind::Vco(vco) = &mut authored_patch.zones[0].modules[0].kind {
+        vco.level = 0.90;
+    }
+    let mut preview_patch = authored_patch.clone();
+    if let ModuleKind::Vco(vco) = &mut preview_patch.zones[0].modules[0].kind {
+        vco.level = 0.10;
+    }
+    *project
+        .voice_rack_mut(rack)
+        .unwrap()
+        .voice_patch_mut()
+        .unwrap() = authored_patch;
+
+    let mut app = App::new_in_memory(project, "pickup-preview.json".into()).unwrap();
+    let catalog = PresetCatalog::from_entries(
+        Vec::new(),
+        vec![PresetEntry {
+            id: "quiet-preview".into(),
+            name: "Quiet Preview".into(),
+            category: Some("Lead".into()),
+            path: std::path::PathBuf::from("quiet-preview.json"),
+            patch: preview_patch,
+        }],
+        Vec::new(),
+    );
+    app.session(crate::SessionOp::SupplyPresets(catalog))
+        .unwrap();
+
+    let mut cfg = app.config().clone();
+    cfg.midi_pickup = true;
+    let mut mapping = MidiMapping::new(
+        777,
+        MidiSource::Cc {
+            channel: Some(0),
+            cc: 40,
+        },
+        MidiValueMode::Absolute,
+        MidiTarget::Param { address: addr },
+    );
+    mapping.pickup = true;
+    cfg.midi_mappings.push(mapping);
+    app.apply_config(cfg).unwrap();
+
+    // Open PresetBrowser and preview "Quiet Preview" (Level = 0.10 in preview, 0.90 authored).
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack)))
+        .unwrap();
+    app.studio(StudioCommand::BrowsePresets(Some(rack)))
+        .unwrap();
+    app.press_key("Down").unwrap();
+    assert!(app.document().preview_active());
+
+    // Sending CC value ~10% matches the preview patch (0.10) but NOT authored (0.90).
+    // Pickup MUST read authored_project() (90%), wait for pickup, and preserve the preview!
+    app.hardware(MidiMessage::Control {
+        channel: 0,
+        controller: 40,
+        value: 13,
+    })
+    .unwrap();
+    assert!(
+        app.status().contains("Pickup") && app.status().contains("90%"),
+        "MIDI pickup must compare against authored 90% instead of preview 10%, got: {}",
+        app.status()
+    );
+    assert!(
+        app.document().preview_active(),
+        "PickupWait must preserve active preset preview"
+    );
+
+    // Sending CC value ~90% (115/127 ≈ 0.905) catches up against authored 90% and applies.
+    app.hardware(MidiMessage::Control {
+        channel: 0,
+        controller: 40,
+        value: 115,
+    })
+    .unwrap();
+    assert!(
+        !app.status().contains("Pickup"),
+        "matching authored 90% must catch up and apply, got: {}",
+        app.status()
+    );
+}

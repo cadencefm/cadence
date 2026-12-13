@@ -20,6 +20,85 @@ pub(in crate::controller) enum MidiTransportOp {
     KeepAllOverrides,
 }
 
+/// Narrow outcomes emitted by [`Hardware::resolve_midi_input`].
+/// `Hardware` never commits document transactions or mutates workspace state directly.
+pub(in crate::controller) enum MidiInputOutcome {
+    Lost {
+        outcome: Outcome,
+        warning: Option<String>,
+    },
+    Device(super::super::devices::DeviceUpdate),
+    Done(Outcome),
+    Steps {
+        source: String,
+        value: String,
+        steps: Vec<MidiStep>,
+    },
+}
+
+/// One resolved hardware MIDI gesture ready for the session facade to dispatch.
+pub(in crate::controller) enum MidiStep {
+    Unmapped,
+    Immediate {
+        outcome: Outcome,
+        status: Option<String>,
+        display: Option<(String, String)>,
+        log_label: String,
+    },
+    Live {
+        op: LiveOp,
+        line1: String,
+        line2: String,
+    },
+    Switch {
+        lane: Id,
+        flag: MixFlag,
+        intent: SwitchIntent,
+    },
+    Transport {
+        op: MidiTransportOp,
+        label: &'static str,
+    },
+    Author {
+        op: SongOp,
+        status: String,
+        line1: String,
+        line2: String,
+    },
+    Navigate(isize),
+    ConfirmLearn,
+    ConfirmDevice,
+    ConfirmOpenCurrent,
+    ConfirmPlayOrStopPreview,
+    Control {
+        source: MidiSource,
+        change: ControlMove,
+    },
+    Note {
+        outcome: Outcome,
+        note: u8,
+        velocity: cadence_core::domain::Velocity,
+        lane: Option<Id>,
+        record: bool,
+    },
+}
+
+/// Narrow outcome emitted by [`Hardware::request_midi_learn`].
+pub(in crate::controller) enum MidiLearnOutcome {
+    Cancelled {
+        outcome: Box<Outcome>,
+        status: &'static str,
+    },
+    Notice(&'static str),
+    Start(super::super::devices::DeviceChoice),
+}
+
+/// Narrow outcome emitted by [`Hardware::request_unlearn_midi`].
+pub(in crate::controller) enum MidiUnlearnOutcome {
+    NoneSelected(&'static str),
+    Updated(Box<super::super::devices::DeviceUpdate>),
+}
+
 pub(in crate::controller) enum Operation {
     Launch {
         lane: Id,

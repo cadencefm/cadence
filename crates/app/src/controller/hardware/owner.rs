@@ -9,6 +9,24 @@ pub(in crate::controller) enum DeviceResolution {
     Review(Arc<MappingReview>),
 }
 
+/// Narrow audio-recording lifecycle outcomes emitted by [`Hardware`].
+/// `Hardware` never commits document transactions or mutates workspace overlays directly.
+pub(in crate::controller) enum RecordingOutcome {
+    Idle,
+    Message(String),
+    ClearFeedback,
+    Pause {
+        clear_feedback: bool,
+    },
+    OfferRecovery(RecordingWrite),
+    Dispatched {
+        outcome: Box<Outcome>,
+        status: String,
+        dismiss_recovery: Option<RecordingWrite>,
+    },
+    Start(StartRecordingOpts),
+}
+
 /// A decision about the exact set of user bindings offered to the musician.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MappingReview {
@@ -177,6 +195,157 @@ impl Hardware {
         RecordingInput::bind(&mut self.capture)
     }
 
+    pub(in crate::controller) fn disarm_recording(
+        &mut self,
+        request: &Arc<RecordingRequest>,
+    ) -> RecordingOutcome {
+        if self.recording_input().disarm(request) {
+            RecordingOutcome::Message("Recording stopped before input began".into())
+        } else {
+            RecordingOutcome::Idle
+        }
+    }
+
+    /// Rejecting an arm must only pause a transport started by that arm.
+    pub(in crate::controller) fn reject_recording_arm(
+        &mut self,
+        request: &Arc<RecordingRequest>,
+        message: String,
+    ) -> RecordingOutcome {
+        if !self.recording_input().disarm(request) {
+            return RecordingOutcome::Idle;
+        }
+        let clear_feedback = self.recording_input().fail(message);
+        if request.starts_transport() {
+            RecordingOutcome::Pause { clear_feedback }
+        } else if clear_feedback {
+            RecordingOutcome::ClearFeedback
+        } else {
+            RecordingOutcome::Idle
+        }
+    }
+
+    pub(in crate::controller) fn reject_capture(
+        &mut self,
+        request: &Arc<RecordingRequest>,
+        message: String,
+    ) -> RecordingOutcome {
+        if self.recording_input().disarm(request) {
+            self.report_recording_error(message)
+        } else {
+            RecordingOutcome::Idle
+        }
+    }
+
+    pub(in crate::controller) fn report_recording_error(
+        &mut self,
+        message: String,
+    ) -> RecordingOutcome {
+        if self.recording_input().fail(message) {
+            RecordingOutcome::ClearFeedback
+        } else {
+            RecordingOutcome::Idle
+        }
+    }
+
+    pub(in crate::controller) fn pending_recording_recovery(&self) -> Option<RecordingWrite> {
+        self.capture.recording().pending_write()
+    }
+
+    pub(in crate::controller) fn retry_recording(
+        &mut self,
+        ticket: &RecordingWrite,
+        document: &DurableDocument<'_>,
+    ) -> Result<RecordingOutcome> {
+        let retry = self.recording_input().retry(ticket, document)?;
+        Ok(RecordingOutcome::Dispatched {
+            outcome: Box::new(Outcome {
+                recording_write: Some(retry),
+                ..Outcome::default()
+            }),
+            status: "Saving retained recording…".into(),
+            dismiss_recovery: Some(ticket.clone()),
+        })
+    }
+
+    pub(in crate::controller) fn recording_for_exit(
+        &mut self,
+        document: &DurableDocument<'_>,
+    ) -> Result<(Option<RecordingWrite>, RecordingOutcome)> {
+        let Some(ticket) = self.capture.recording().pending_write() else {
+            return Ok((None, RecordingOutcome::Idle));
+        };
+        if self.capture.recording().recovery_notice().is_some() {
+            let outcome = self.retry_recording(&ticket, document)?;
+            let write = match &outcome {
+                RecordingOutcome::Dispatched { outcome, .. } => outcome.recording_write.clone(),
+                _ => None,
+            };
+            return Ok((write, outcome));
+        }
+        Ok((Some(ticket), RecordingOutcome::Idle))
+    }
+
+    pub(in crate::controller) fn publish_recording_capture(
+        &mut self,
+        ticket: &RecordingWrite,
+        document: &DurableDocument<'_>,
+        write: impl FnOnce(&CapturedAudio, &Path) -> Result<cadence_core::sampler::RecordedWavStats>,
+    ) -> std::result::Result<bounce::SampleLandingSpec, (anyhow::Error, RecordingOutcome)> {
+        match self.recording_input().publish(ticket, document, write) {
+            Ok(landing) => Ok(landing),
+            Err(error) => {
+                let recovery = if self.capture.recording().pending_write().as_ref() == Some(ticket)
+                {
+                    RecordingOutcome::OfferRecovery(ticket.clone())
+                } else {
+                    RecordingOutcome::Idle
+                };
+                Err((error, recovery))
+            }
+        }
+    }
+
+    pub(in crate::controller) fn toggle_recording(
+        &mut self,
+        document: &DurableDocument<'_>,
+    ) -> Result<RecordingOutcome> {
+        if self.capture.recording().is_active() || self.capture.recording().needs_recovery() {
+            return self.stop_recording(document);
+        }
+        if self.config().audio_input_device.is_none() {
+            return Ok(RecordingOutcome::Message(recording::INPUT_REQUIRED.into()));
+        }
+        Ok(RecordingOutcome::Start(StartRecordingOpts::default()))
+    }
+
+    pub(in crate::controller) fn stop_recording(
+        &mut self,
+        document: &DurableDocument<'_>,
+    ) -> Result<RecordingOutcome> {
+        if let Some(ticket) = self.capture.recording().pending_write() {
+            return self.retry_recording(&ticket, document);
+        }
+        let (outcome, label) = self.finish_recording(false);
+        Ok(RecordingOutcome::Dispatched {
+            outcome: Box::new(outcome),
+            status: label.into(),
+            dismiss_recovery: None,
+        })
+    }
+
+    pub(in crate::controller) fn cancel_recording(&mut self) -> RecordingOutcome {
+        if let Some(ticket) = self.capture.recording().pending_write() {
+            return RecordingOutcome::OfferRecovery(ticket);
+        }
+        let (outcome, label) = self.finish_recording(true);
+        RecordingOutcome::Dispatched {
+            outcome: Box::new(outcome),
+            status: label.into(),
+            dismiss_recovery: None,
+        }
+    }
+
     pub(in crate::controller) fn reserve_capture(&mut self) -> Result<capture_session::Arm<'_>> {
         ensure!(
             self.config().audio_input_device.is_some(),
@@ -186,10 +355,7 @@ impl Hardware {
         self.capture.reserve_recording()
     }
 
-    pub(in crate::controller) fn finish_recording(
-        &mut self,
-        cancel: bool,
-    ) -> (Outcome, &'static str) {
+    fn finish_recording(&mut self, cancel: bool) -> (Outcome, &'static str) {
         let command = if cancel {
             self.capture.cancel_recording()
         } else {
@@ -265,12 +431,10 @@ impl Hardware {
     ) {
         lights.emit(&mut self.capture, out)
     }
-    pub(in crate::controller) fn finish_learning(
-        &mut self,
-    ) -> Option<cadence_core::midi_map::MidiTarget> {
+    fn finish_learning(&mut self) -> Option<cadence_core::midi_map::MidiTarget> {
         self.capture.take_midi_learn()
     }
-    pub(in crate::controller) fn unlearn(
+    fn unlearn(
         &mut self,
         io: &dyn HostIo,
         target: cadence_core::midi_map::MidiTarget,
@@ -301,7 +465,231 @@ impl Hardware {
         self.capture.reset_midi_pickup();
     }
 
-    pub(in crate::controller) fn receive_midi(
+    pub(in crate::controller) fn resolve_midi_input(
+        &mut self,
+        io: &dyn HostIo,
+        editor: &Editor,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+        event: cadence_core::runtime::MidiInputEvent,
+    ) -> Result<midi::MidiInputOutcome> {
+        use midi::{Incoming, MidiInputOutcome, MidiStep, Operation, Turn};
+        let (message, source, value) = match self.receive_midi(io, event)? {
+            Incoming::Lost(outcome) => {
+                let warning = self.capture.midi().input_warning().map(str::to_owned);
+                return Ok(MidiInputOutcome::Lost { outcome, warning });
+            }
+            Incoming::Learned(update) => return Ok(MidiInputOutcome::Device(update)),
+            Incoming::Released(outcome) => return Ok(MidiInputOutcome::Done(outcome)),
+            Incoming::Message {
+                message,
+                source,
+                value,
+            } => (message, source, value),
+        };
+
+        let authored_params =
+            Parameters::for_authored_edit(playback, assets, editor.workspace().arrange().step);
+        let ops =
+            midi::Surface::new_authored(editor, playback, self, authored_params).routes(message);
+        let mut steps = Vec::with_capacity(ops.len());
+        for op in ops {
+            match op {
+                Operation::Unmapped => steps.push(MidiStep::Unmapped),
+                Operation::Launch { lane, entry } => steps.push(MidiStep::Live {
+                    op: LiveOp::Launch {
+                        lane,
+                        entry,
+                        at: None,
+                    },
+                    line1: "Launch Slot".into(),
+                    line2: playback.lane_launch_label(lane, entry.node),
+                }),
+                Operation::Transport { op, label } => steps.push(MidiStep::Transport { op, label }),
+                Operation::Switch { lane, flag, intent } => {
+                    steps.push(MidiStep::Switch { lane, flag, intent })
+                }
+                Operation::Section(index) => {
+                    if let Some(section) =
+                        playback.document().authored_project().sections.get(index)
+                    {
+                        steps.push(MidiStep::Live {
+                            op: LiveOp::JumpSection {
+                                section: section.id,
+                                at: None,
+                            },
+                            line1: format!("Section {}", index + 1),
+                            line2: section.name.clone(),
+                        });
+                    }
+                }
+                Operation::Tap => {
+                    if let Some(bpm) = self.tap() {
+                        steps.push(MidiStep::Author {
+                            op: ScoreEdit::SetTempo { bpm }.into(),
+                            status: format!("Tap Tempo → {bpm:.1} BPM"),
+                            line1: "Tap Tempo".into(),
+                            line2: format!("{bpm:.1} BPM"),
+                        });
+                    } else {
+                        steps.push(MidiStep::Immediate {
+                            outcome: Outcome::default(),
+                            status: Some("Tap Tempo: tap again…".into()),
+                            display: Some(("Tap Tempo".into(), "Tap again...".into())),
+                            log_label: "Tap Tempo · Tap again...".into(),
+                        });
+                    }
+                }
+                Operation::Navigate(delta) => {
+                    if editor.devices_focused() {
+                        self.step_device_row(delta);
+                        let (name, value) = self.selected_device_label();
+                        let log_label = format!("{name} · {value}");
+                        steps.push(MidiStep::Immediate {
+                            outcome: Outcome::default(),
+                            status: None,
+                            display: Some((name, value)),
+                            log_label,
+                        });
+                    } else {
+                        steps.push(MidiStep::Navigate(delta));
+                    }
+                }
+                Operation::Confirm => {
+                    if editor.macros_focused() {
+                        steps.push(MidiStep::ConfirmLearn);
+                    } else if editor.devices_focused() {
+                        steps.push(MidiStep::ConfirmDevice);
+                    } else if editor.deck_focused() {
+                        steps.push(MidiStep::ConfirmOpenCurrent);
+                    } else {
+                        steps.push(MidiStep::ConfirmPlayOrStopPreview);
+                    }
+                }
+                Operation::Control {
+                    mapping,
+                    address,
+                    raw,
+                    continuous,
+                } => {
+                    let params = Parameters::for_authored_edit(
+                        playback,
+                        assets,
+                        editor.workspace().arrange().step,
+                    );
+                    match self.turn(&mapping, raw, params, address) {
+                        Turn::Ignore => {}
+                        Turn::PickupWait(fb, label) => steps.push(MidiStep::Immediate {
+                            outcome: Outcome {
+                                midi_feedback: vec![fb],
+                                ..Outcome::default()
+                            },
+                            status: Some(label.clone()),
+                            display: None,
+                            log_label: label,
+                        }),
+                        Turn::Apply(position) => steps.push(MidiStep::Control {
+                            source: mapping.source,
+                            change: midi::ControlMove {
+                                address,
+                                position,
+                                continuous,
+                            },
+                        }),
+                    }
+                }
+                Operation::Note {
+                    channel,
+                    note,
+                    velocity,
+                } => {
+                    let attack = editor
+                        .jam_attack(playback.document().project(), note, velocity.as_f32(), true)?
+                        .context("MIDI note: select a lane or Voice Rack to play")?;
+                    let lane = attack.lane_id;
+                    let outcome = self.press_note(channel, attack);
+                    let record = self.capture.midi().recording();
+                    steps.push(MidiStep::Note {
+                        outcome,
+                        note,
+                        velocity,
+                        lane,
+                        record,
+                    });
+                }
+            }
+        }
+        Ok(MidiInputOutcome::Steps {
+            source,
+            value,
+            steps,
+        })
+    }
+
+    pub(in crate::controller) fn request_unlearn_midi(
+        &mut self,
+        io: &dyn HostIo,
+        editor: &Editor,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+    ) -> midi::MidiUnlearnOutcome {
+        let target = self.finish_learning().or_else(|| {
+            let params = Parameters::for_edit(playback, assets, editor.workspace().arrange().step);
+            midi::Surface::new(editor, playback, self, params)
+                .learn_target_from_focus()
+                .map(|(t, _)| t)
+        });
+        let Some(target) = target else {
+            return midi::MidiUnlearnOutcome::NoneSelected("No MIDI target selected to unlearn");
+        };
+        midi::MidiUnlearnOutcome::Updated(Box::new(self.unlearn(io, target)))
+    }
+
+    pub(in crate::controller) fn request_midi_learn(
+        &mut self,
+        editor: &Editor,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+        address: Option<ParamRef>,
+    ) -> Result<midi::MidiLearnOutcome> {
+        if address.is_none() && self.finish_learning().is_some() {
+            return Ok(midi::MidiLearnOutcome::Cancelled {
+                outcome: Box::new(Outcome {
+                    midi_feedback: vec![MidiFeedback::Display {
+                        line1: "Cadence".into(),
+                        line2: "Learn cancelled".into(),
+                        value_bar: None,
+                    }],
+                    ..Outcome::default()
+                }),
+                status: "MIDI Learn cancelled",
+            });
+        }
+        let params = Parameters::for_edit(playback, assets, editor.workspace().arrange().step);
+        let surface = midi::Surface::new(editor, playback, self, params);
+        let (target, label) = if let Some(address) = address {
+            surface.learning_parameter(address)?
+        } else if let Some(pair) = surface.learn_target_from_focus() {
+            pair
+        } else {
+            let notice = if editor.devices_focused() {
+                match self.capture.devices().tab {
+                    DevicesTab::Audio => {
+                        "Switch to the MIDI tab or focus a parameter for MIDI Learn"
+                    }
+                    DevicesTab::Midi => "Select a MIDI mapping to re-learn or add one",
+                }
+            } else {
+                "Focus a parameter, mixer strip, or bank launch slot to MIDI Learn"
+            };
+            return Ok(midi::MidiLearnOutcome::Notice(notice));
+        };
+        Ok(midi::MidiLearnOutcome::Start(DeviceChoice::Learn(
+            target, label,
+        )))
+    }
+
+    fn receive_midi(
         &mut self,
         io: &dyn HostIo,
         event: cadence_core::runtime::MidiInputEvent,
@@ -354,7 +742,7 @@ impl Hardware {
         })
     }
 
-    pub(in crate::controller) fn press_note(&mut self, channel: u8, attack: RackNoteOn) -> Outcome {
+    fn press_note(&mut self, channel: u8, attack: RackNoteOn) -> Outcome {
         self.capture.press_midi_note(channel, attack)
     }
 
@@ -367,7 +755,7 @@ impl Hardware {
         self.capture.push_midi_log(source, value, label);
     }
 
-    pub(in crate::controller) fn turn(
+    fn turn(
         &mut self,
         mapping: &cadence_core::midi_map::MidiMapping,
         raw: u8,
@@ -399,11 +787,11 @@ impl Hardware {
         )
     }
 
-    pub(in crate::controller) fn tap(&mut self) -> Option<f64> {
+    fn tap(&mut self) -> Option<f64> {
         midi::tapped_tempo(self.capture.tap_tempo(std::time::Instant::now()))
     }
 
-    pub(in crate::controller) fn step_device_row(&mut self, delta: isize) {
+    fn step_device_row(&mut self, delta: isize) {
         match self.capture.devices().tab {
             DevicesTab::Audio => {
                 self.capture.step_audio_row(delta);

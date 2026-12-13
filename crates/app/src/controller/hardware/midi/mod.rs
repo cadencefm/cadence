@@ -14,7 +14,9 @@ use cadence_core::midi_map::{FeedbackProtocol, MidiMapping, MidiPadMode, MidiPro
 use cadence_core::music::note_name;
 use cadence_core::runtime::{MidiMessage, MidiPortScan};
 
-pub(in crate::controller) use dispatch::MidiTransportOp;
+pub(in crate::controller) use dispatch::{
+    MidiInputOutcome, MidiLearnOutcome, MidiStep, MidiTransportOp, MidiUnlearnOutcome,
+};
 pub(in crate::controller) use feedback::Feedback;
 use std::cell::OnceCell;
 
@@ -41,6 +43,24 @@ impl<'a> Surface<'a> {
             workspace: editor.workspace(),
             playback,
             project: playback.document().project(),
+            parameters,
+            hardware,
+            mappings: OnceCell::new(),
+            focused: OnceCell::new(),
+        }
+    }
+
+    pub(in crate::controller::hardware) fn new_authored(
+        editor: &'a Editor,
+        playback: &'a Playback,
+        hardware: &'a Hardware,
+        parameters: Parameters<'a>,
+    ) -> Self {
+        Self {
+            editor,
+            workspace: editor.workspace(),
+            playback,
+            project: playback.document().authored_project(),
             parameters,
             hardware,
             mappings: OnceCell::new(),
