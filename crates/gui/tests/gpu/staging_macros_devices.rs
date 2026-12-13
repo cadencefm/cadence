@@ -605,7 +605,7 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
 
         // 1. Zoomed 8-slot Macros console (Dark & Light)
         app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
-        app.set_macro_slot(0);
+        app.apply(cadence_app::Cursor::Macro(0));
         app.set_zoomed(true);
         let fv_macros = app.frame_view(&snap, STATUS);
         assert_eq!(fv_macros.chrome.active_macro_count, 6);
@@ -628,7 +628,7 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
 
         // 2. Split-pane 1D strip
         app.set_zoomed(false);
-        app.set_macro_slot(1);
+        app.apply(cadence_app::Cursor::Macro(1));
         let px_split = render_checked(
             gpu,
             "macros-03-split-strip.png",
@@ -724,14 +724,14 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
         })
         .unwrap();
         app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
-        app.set_macro_slot(0);
+        app.apply(cadence_app::Cursor::Macro(0));
         let fv_live = app.frame_view(&snap, STATUS);
         assert_eq!(fv_live.chrome.live_values, 1);
         let px_live = render_checked(gpu, "macros-05-live-value.png", &fv_live, &dark, 0.25);
         assert_ne!(px_live, px_scroll);
 
         // 5. Score/Conductor macro target badges (`LANE`, `SONG`, `SEC`, `MOD`) on M4.
-        app.set_macro_slot(3);
+        app.apply(cadence_app::Cursor::Macro(3));
         app.set_zoomed(true);
         let fv_score = app.frame_view(&snap, STATUS);
         render_checked(

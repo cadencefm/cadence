@@ -440,12 +440,12 @@ mod tests {
         app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         let first = app.layout().focus();
         app.toggle_tile_pin(first).unwrap();
-        app.set_note_voice(usize::MAX);
+        app.apply(crate::Cursor::Voice(usize::MAX));
         app.lock_pattern_pitch_viewport_for_edit(Some(84));
         app.split_tile(first, SplitAxis::Horizontal, Some(DeckKind::Pattern))
             .unwrap();
         let second = app.layout().focus();
-        app.set_note_voice(0);
+        app.apply(crate::Cursor::Voice(0));
         let frame = app.frame_view(&AudioSnapshot::default(), "");
         let voice = |id| {
             let deck = frame.decks.iter().find(|deck| deck.id == id).unwrap();
@@ -457,7 +457,7 @@ mod tests {
         };
         assert_eq!(voice(first), (1, true));
         assert_eq!(voice(second), (0, false));
-        app.set_cursor(usize::MAX);
+        app.apply(crate::Cursor::Step(usize::MAX));
         assert_eq!((app.cursor(), app.note_voice()), (3, 0));
     }
 

@@ -193,7 +193,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
 
     // Save portable bundle purely in memory.
     let report = app
-        .save_portable_bundle_to(Path::new("/virtual/studio/bundle"))
+        .apply(cadence_app::SaveBundle("/virtual/studio/bundle".into()))
         .unwrap();
     assert!(io.read_file(&report.project_path).is_some());
 

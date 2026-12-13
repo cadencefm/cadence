@@ -307,7 +307,7 @@ impl App {
             edits,
             format!("Created node '{resolved_name}'"),
         ))?;
-        self.apply(StudioCommand::OpenNode(new_id))?;
+        self.reveal_after_edit(StudioCommand::OpenNode(new_id));
         Ok(out)
     }
 
@@ -567,7 +567,13 @@ impl App {
                 name,
                 category,
             } => {
-                return self.request_draft_preset_save(*rack, name, category);
+                return self.apply(Request::SaveAsset(
+                    crate::controller::dispatch::AssetSave::Draft {
+                        rack: *rack,
+                        name: name.to_owned(),
+                        category: category.to_owned(),
+                    },
+                ));
             }
             WorkflowPlan::Bounce {
                 scope,
@@ -784,17 +790,20 @@ impl App {
         }
         if let Some(id) = selected.placement {
             self.show_workspace(Workspace::Arrange);
-            self.apply(StudioCommand::OpenPlacement(id))?;
-            if selected.new_node && matches!(plan, WorkflowPlan::PlacedLane(_)) {
+            if self.reveal_after_edit(StudioCommand::OpenPlacement(id))
+                && selected.new_node
+                && matches!(plan, WorkflowPlan::PlacedLane(_))
+            {
                 if let Some(node) = selected.node {
-                    self.apply(StudioCommand::OpenNode(node))?;
-                    self.set_status("Lane created · click or drag to write notes");
+                    if self.reveal_after_edit(StudioCommand::OpenNode(node)) {
+                        self.set_status("Lane created · click or drag to write notes");
+                    }
                 }
             }
         } else if let Some(id) = selected.lane {
-            self.apply(StudioCommand::InspectLane(id))?;
+            self.reveal_after_edit(StudioCommand::InspectLane(id));
         } else if let Some(rack_ref) = selected.rack {
-            self.apply(StudioCommand::OpenRack(rack_ref))?;
+            self.reveal_after_edit(StudioCommand::OpenRack(rack_ref));
         } else if let Some(start_step) = selected.section_start {
             self.show_workspace(Workspace::Arrange);
             self.move_score_cursor(None, start_step);
@@ -1062,7 +1071,7 @@ mod tests {
         assert!(inline_notes.name.is_none());
 
         // 2. Section + EditSection commit and preserve all 4 ConductorSlots (key, harmony, tempo, feel).
-        app.set_arrange_cursor(None, next_free_step);
+        app.apply(crate::Cursor::Score(None, next_free_step));
         let sections_before = app.project().sections.len();
         app.begin_workflow(WorkflowKind::Section).unwrap();
         // Step through Name -> Start -> Duration -> SectionKey -> SectionHarmony -> SectionTempo -> SectionFeel.

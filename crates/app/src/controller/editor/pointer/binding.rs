@@ -111,11 +111,10 @@ impl App {
                     min: 0.0,
                     max: 1.0,
                 })?;
-                self.editor.workspace.focus_macro(
-                    self.playback.project(),
-                    usize::from(index),
-                    None,
-                );
+                self.apply(crate::Cursor::MacroBinding {
+                    index,
+                    binding: None,
+                });
                 Ok(outcome)
             }
             BindingSource::Values(node) => {

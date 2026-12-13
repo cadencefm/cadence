@@ -871,14 +871,14 @@ impl App {
                 generated,
             ))?;
 
-            if stay_on_sample_deck {
-                self.open_sample_deck_for(rack_id, z_id, mod_id)?;
-                self.restart_sample_viewport();
-            } else {
-                self.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))?;
-                self.select_zone_index(rack_id, z_idx, None);
-            }
-            self.set_status(spec.status_summary);
+            self.reveal_landing(
+                rack_id,
+                z_id,
+                mod_id,
+                stay_on_sample_deck,
+                Some(z_idx),
+                spec.status_summary,
+            );
             return Ok(out);
         }
 
@@ -1001,14 +1001,40 @@ impl App {
         if let Some(placement_id) = created_placement {
             self.set_selected_placement(Some(placement_id));
         }
-        if stay_on_sample_deck {
-            self.open_sample_deck_for(rack_id, z_id, mod_id)?;
-            self.restart_sample_viewport();
-        } else {
-            self.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))?;
-        }
-        self.set_status(spec.status_summary);
+        self.reveal_landing(
+            rack_id,
+            z_id,
+            mod_id,
+            stay_on_sample_deck,
+            None,
+            spec.status_summary,
+        );
         Ok(out)
+    }
+
+    fn reveal_landing(
+        &mut self,
+        rack: Id,
+        zone: u16,
+        module: u16,
+        sample: bool,
+        zone_index: Option<usize>,
+        summary: String,
+    ) {
+        if sample {
+            if let Err(error) = self.open_sample_deck_for(rack, zone, module) {
+                self.set_status(format!("{summary} · could not open lens · {error:#}"));
+                return;
+            }
+            self.restart_sample_viewport();
+        } else if self.reveal_after_edit(StudioCommand::OpenRack(RackRef::Rack(rack))) {
+            if let Some(index) = zone_index {
+                self.select_zone_index(rack, index, None);
+            }
+        } else {
+            return;
+        }
+        self.set_status(summary);
     }
 }
 

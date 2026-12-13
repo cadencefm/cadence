@@ -422,7 +422,15 @@ impl Workspace {
         self.fallback_rack_ui.ui.select_tab(tab);
     }
 
-    pub(crate) fn select_panel_slot(&mut self, project: &Project, rack: Id, slot: usize) {
+    pub(in crate::controller::editor) fn focus_loaded_patch(
+        &mut self,
+        project: &Project,
+        rack: Id,
+    ) {
+        self.select_panel_slot(project, rack, 0);
+    }
+
+    pub(super) fn select_panel_slot(&mut self, project: &Project, rack: Id, slot: usize) {
         let Some(patch) = project.voice_patch(rack) else {
             return;
         };

@@ -480,7 +480,7 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
         .id;
     app.apply(StudioCommand::OpenRack(RackRef::Rack(synth_id)))
         .unwrap();
-    app.set_control_cursor(5);
+    app.apply(cadence_app::Cursor::Control(5));
     app.press_keys(["?", "Down", "Down", "Down", "Esc"])
         .unwrap();
     assert_eq!(

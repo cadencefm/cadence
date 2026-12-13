@@ -117,7 +117,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
 
     // Adjust MIDI Low upward on a single-note pad (36..36 -> pushes high up to keep low <= high!).
     let low_midi_row = find_control_index(&app, ZoneControl::LowMidi);
-    app.set_control_cursor(low_midi_row);
+    app.apply(cadence_app::Cursor::Control(low_midi_row));
     app.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
         row: low_midi_row,
         delta: 1,
@@ -140,9 +140,15 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
         assert_eq!((kit.zones[0].low_midi, kit.zones[0].high_midi), (37, 49));
     }
     // Adjust Vel Low and Vel High via ValueInput while keeping 0 <= low_vel <= high_vel <= 1.
-    app.set_control_cursor(find_control_index(&app, ZoneControl::LowVel));
+    app.apply(cadence_app::Cursor::Control(find_control_index(
+        &app,
+        ZoneControl::LowVel,
+    )));
     app.press_keys(["Enter", "5", "%", "Enter"]).unwrap();
-    app.set_control_cursor(find_control_index(&app, ZoneControl::HighVel));
+    app.apply(cadence_app::Cursor::Control(find_control_index(
+        &app,
+        ZoneControl::HighVel,
+    )));
     app.press_keys(["Enter", "9", "5", "%", "Enter"]).unwrap();
     // Adjust Zone Gain (+2.0 dB), Zone Pan (+0.10), Choke Group (None -> Group 1).
     let zone0_id = app.voice_patch(kit_id).unwrap().zones[0].id;
@@ -173,7 +179,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     // Switch to Panel tab, select Zone 0 VCO pill (1), and adjust Tune (+1 st)!
     app.apply(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
-    app.set_rack_panel_slot(1);
+    app.apply(cadence_app::Cursor::Panel(1));
     let tune_addr = app
         .control_descriptors()
         .iter()
@@ -215,7 +221,10 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     }
 
     // Direct edit via Enter on Name row!
-    app.set_control_cursor(find_control_index(&app, ZoneControl::Name));
+    app.apply(cadence_app::Cursor::Control(find_control_index(
+        &app,
+        ZoneControl::Name,
+    )));
     app.press_keys([
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("SubKick"),
@@ -374,7 +383,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     audio_app
         .apply(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
-    audio_app.set_rack_panel_slot(1);
+    audio_app.apply(cadence_app::Cursor::Panel(1));
     let smp_controls = audio_app.control_descriptors();
     assert!(smp_controls.iter().any(|c| matches!(
         c.target,
@@ -771,7 +780,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(samp_id)));
     assert_eq!(app.rack_ui().tab, RackTab::Panel);
 
-    app.set_rack_panel_slot(1);
+    app.apply(cadence_app::Cursor::Panel(1));
     let controls = app.control_descriptors();
     assert_eq!(controls[0].group, "SOURCE");
     assert_eq!(controls[0].label, "Sample");
@@ -785,7 +794,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     ));
     assert_eq!(controls[0].display, "(Click Browse…)");
 
-    app.set_control_cursor(0);
+    app.apply(cadence_app::Cursor::Control(0));
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "SAMPLES");
     app.press_keys(["Enter"]).unwrap();
@@ -859,7 +868,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
         .iter()
         .all(|m| !matches!(m.kind, ModuleKind::Sampler(_))));
 
-    app.set_control_cursor(path_idx);
+    app.apply(cadence_app::Cursor::Control(path_idx));
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(
         app.mode_name(),
@@ -951,7 +960,7 @@ fn rack_zone_repeat_nudges_coalesce_without_sample_resync() {
         zone: zone_id,
         param: cadence_core::rack::ZoneParam::Gain,
     };
-    app.set_control_cursor(gain_row);
+    app.apply(cadence_app::Cursor::Control(gain_row));
     app.begin_pointer_drag();
     let base_norm = app.read_param_normalized(gain_addr).unwrap();
     for step in 1..=5 {

@@ -433,7 +433,7 @@ fn mixer_view_in_second_visit() {
 fn palette_opens_orbit_on_the_selected_repeat() {
     use cadence_app::KeyStep;
     let mut app = two_visit_app();
-    app.set_arrange_cursor(Some(21), 36);
+    app.apply(cadence_app::Cursor::Score(Some(21), 36));
     app.press_keys([
         KeyStep::stroke("`"),
         KeyStep::text("Open Orbit"),
@@ -1216,7 +1216,7 @@ fn orbit_hover_retains_the_pinned_visit_while_score_points_to_another_repeat() {
     let tile = app.layout().find_kind(DeckKind::Orbit).unwrap();
     app.apply_pointer_op(WorkspaceOp::ToggleTilePin(tile))
         .unwrap();
-    app.set_arrange_cursor(Some(21), 0);
+    app.apply(cadence_app::Cursor::Score(Some(21), 0));
     let fv = app.frame_view(&AudioSnapshot::default(), "");
     let ring = fv
         .decks
@@ -1268,7 +1268,7 @@ fn score_twins_keep_distinct_visits_marquees_and_folded_rows() {
     let mut app = App::new_in_memory(project, "positions.json".into()).unwrap();
     let first = app.layout().find_kind(DeckKind::Arrange).unwrap();
     app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
-    app.set_arrange_cursor(Some(20), 0);
+    app.apply(cadence_app::Cursor::Score(Some(20), 0));
     app.toggle_fold_shared_lanes().unwrap();
     let select = |app: &mut App, row, step| {
         app.apply_pointer_op(ScoreOp::MarqueeSelectArrange {

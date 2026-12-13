@@ -556,8 +556,9 @@ impl App {
                 .focus_sliced_block(lane_id, placement_id, node_id);
         }
         self.set_selected_rack(RackRef::Rack(target_rack_id));
-        self.apply(StudioCommand::OpenRack(RackRef::Rack(target_rack_id)))?;
-        self.select_zone_index(target_rack_id, 0, Some(RackTab::Zones));
+        if self.reveal_after_edit(StudioCommand::OpenRack(RackRef::Rack(target_rack_id))) {
+            self.select_zone_index(target_rack_id, 0, Some(RackTab::Zones));
+        }
         Ok(out)
     }
 

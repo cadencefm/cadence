@@ -16,10 +16,10 @@ impl StudioCommand {
             }
             ToggleHelp if app.show_help() => app.editor.close_help(),
             ToggleHelp => return Self::HELP.execute(app),
-            Cut => return app.cut_selection(),
+            Cut => return app.on_authored_song(App::cut_selection),
             Copy => return app.copy_selection(),
-            Paste => return app.paste_selection(),
-            PasteInPlace => return app.paste_in_place(),
+            Paste => return app.on_authored_song(App::paste_selection),
+            PasteInPlace => return app.on_authored_song(App::paste_in_place),
             SelectAllContext => return app.select_all_context(),
             OpenSaveAs => return app.save_as_command().execute(app),
             PlayOrStopPreview => return app.playback_toggle().execute(app),
@@ -110,8 +110,7 @@ impl StudioCommand {
             OpenPlacement(placement) => return Action::SelectPlacement { placement }.execute(app),
             OpenMacro { index, binding } => {
                 app.visit_deck(layout::Deck::song(DeckKind::Macros), |app| {
-                    app.editor
-                        .focus_macro(app.playback.project(), index, binding);
+                    app.apply(crate::Cursor::MacroBinding { index, binding });
                 })?;
             }
             OpenSection(id) => app.open_section_detail(id, true),
@@ -127,7 +126,9 @@ impl StudioCommand {
             SaveConfig => {
                 app.save_config()?;
             }
-            SaveActive if app.take_focused() => return app.quick_save_take(),
+            SaveActive if app.take_focused() => {
+                return Action::SaveTake { path: None }.execute(app)
+            }
             SaveActive => return app.request_save(None),
             ReviewStage => return app.apply(Request::ReviewStage),
             MidiLearn => return Ok(app.toggle_midi_learn()),
@@ -179,7 +180,7 @@ impl StudioCommand {
             }
             SetDevicesTab(tab) => {
                 app.hardware.select_devices_tab(tab);
-                app.set_control_cursor(0);
+                app.apply(crate::Cursor::Control(0));
                 app.set_status(format!("Devices · {}", tab.label()));
             }
             SetRackTab(tab) => {

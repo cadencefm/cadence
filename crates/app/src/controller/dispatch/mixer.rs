@@ -91,40 +91,25 @@ impl App {
         role: RackRole,
         sound: Option<workflow::SoundChoice>,
     ) -> Result<Outcome> {
-        ensure!(
-            role != RackRole::Master,
-            "Master Rack already exists and cannot be duplicated"
-        );
-        match role {
+        let make = match role {
             RackRole::Voice => {
                 let choice = sound.unwrap_or(workflow::SoundChoice::Template(RackTemplate::Synth));
                 let patch = self.materialize_sound_choice(&choice, false)?;
-                self.create_voice_rack(name, patch)
+                return self.create_voice_rack(name, patch);
             }
-            RackRole::Bus => {
-                let id = self.document().fresh_ids(1)?[0];
-                let out = self.commit(
-                    vec![Edit::CreateRack {
-                        rack: Rack::bus(id, name),
-                    }],
-                    format!("Created Bus Rack {id}"),
-                )?;
-                self.apply(StudioCommand::OpenRack(RackRef::Rack(id)))?;
-                Ok(out)
-            }
-            RackRole::Return => {
-                let id = self.document().fresh_ids(1)?[0];
-                let out = self.commit(
-                    vec![Edit::CreateRack {
-                        rack: Rack::return_rack(id, name),
-                    }],
-                    format!("Created Return Rack {id}"),
-                )?;
-                self.apply(StudioCommand::OpenRack(RackRef::Rack(id)))?;
-                Ok(out)
-            }
-            RackRole::Master => unreachable!(),
-        }
+            RackRole::Bus => Rack::bus,
+            RackRole::Return => Rack::return_rack,
+            RackRole::Master => bail!("Master Rack already exists and cannot be duplicated"),
+        };
+        let id = self.document().fresh_ids(1)?[0];
+        let out = self.commit(
+            vec![Edit::CreateRack {
+                rack: make(id, name),
+            }],
+            format!("Created {} Rack {id}", role.label()),
+        )?;
+        self.reveal_after_edit(StudioCommand::OpenRack(RackRef::Rack(id)));
+        Ok(out)
     }
 
     pub(super) fn apply_rename_rack(&mut self, rack: Id, name: String) -> Result<Outcome> {

@@ -5,6 +5,14 @@ use anyhow::Result;
 use cadence_core::follow::FollowMode;
 pub(crate) use store::{InputEdit, OutputEdit, Preferences};
 
+pub(crate) enum DirectoryEdit {
+    Add(String),
+    Remove(usize),
+}
+
+/// Only a committed preference change may refresh the configured preset roots.
+pub(in crate::controller) struct PresetRootsChanged(());
+
 #[derive(Clone, Copy)]
 enum Adjustment {
     Move { direction: i32, coarse: bool },
@@ -42,58 +50,37 @@ impl App {
         Outcome::default()
     }
 
-    pub(crate) fn add_config_dir(&mut self, kind: SettingsDirKind, raw: String) -> Result<()> {
-        let trimmed = raw.trim();
-        self.hardware.preferences.add_directory(kind, trimmed)?;
-        self.maybe_persist_config();
-        match kind {
-            SettingsDirKind::SampleDirs => {
-                self.reload_sample_library_from_config();
-                self.set_status(format!(
-                    "Added sample dir '{trimmed}' · {} sample{} indexed",
-                    self.assets.sample_count(),
-                    if self.assets.sample_count() == 1 {
-                        ""
-                    } else {
-                        "s"
-                    }
-                ));
-            }
-            SettingsDirKind::PresetDirs => {
-                self.preset_roots_changed();
-                let count = self.presets().entries().len();
-                self.set_status(format!(
-                    "Added preset dir '{trimmed}' · {count} presets discovered"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn remove_config_dir(&mut self, kind: SettingsDirKind, idx: usize) -> bool {
-        let Some(removed) = self.hardware.preferences.remove_directory(kind, idx) else {
-            return false;
+    pub(in crate::controller) fn edit_config_directory(
+        &mut self,
+        kind: SettingsDirKind,
+        edit: DirectoryEdit,
+    ) -> Result<Outcome> {
+        let Some((verb, path)) = self.hardware.preferences.edit_directory(kind, edit)? else {
+            return Ok(Outcome::default());
         };
         self.maybe_persist_config();
         self.repair_settings();
+        let mut out = Outcome::default();
         match kind {
             SettingsDirKind::SampleDirs => {
                 self.reload_sample_library_from_config();
+                out.samples_changed = true;
                 self.set_status(format!(
-                    "Removed sample dir '{removed}' · {} samples indexed",
+                    "{verb} sample dir '{path}' · {} samples indexed",
                     self.assets.sample_count()
                 ));
             }
             SettingsDirKind::PresetDirs => {
-                self.preset_roots_changed();
-                let count = self.presets().entries().len();
+                self.preset_roots_changed(PresetRootsChanged(()));
                 self.set_status(format!(
-                    "Removed preset dir '{removed}' · {count} presets discovered"
+                    "{verb} preset dir '{path}' · {} presets discovered",
+                    self.presets().entries().len()
                 ));
             }
         }
-        true
+        Ok(out)
     }
+
     /// Apply persisted global user preferences (called on startup and after Settings edits).
     pub fn apply_config(&mut self, cfg: cadence_core::config::UserConfig) -> Result<()> {
         self.activate_config(Preferences::try_from(cfg)?)
@@ -120,7 +107,7 @@ impl App {
             .and_then(|path| self.io.load_midi_profile(path).ok());
         self.activate_midi_profile(profile);
         if preset_dirs_changed {
-            self.preset_roots_changed();
+            self.preset_roots_changed(PresetRootsChanged(()));
         }
         self.feedback.restore(prev_status);
         Ok(())

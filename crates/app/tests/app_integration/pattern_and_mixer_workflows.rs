@@ -992,8 +992,9 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
             _ => panic!("expected rhythm"),
         })
         .collect();
-    app.set_cursor(0);
-    app.copy_span(4).unwrap();
+    app.apply(cadence_app::Cursor::Step(0));
+    app.apply(cadence_app::SessionCommand::copy_span(4))
+        .unwrap();
 
     app.apply(Action::CreateNode {
         name: Some("LitRhy".into()),
@@ -1004,7 +1005,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     .unwrap();
     let lit_rhy_id = app.selected_node().unwrap();
     let before_rev = app.revision();
-    app.set_cursor(2);
+    app.apply(cadence_app::Cursor::Step(2));
     app.press_keys(["Ctrl+Shift+V"]).unwrap();
     assert_eq!(
         app.revision(),
@@ -1017,7 +1018,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         panic!("expected literal Rhythm");
     }
     // Single step Ctrl+C/Ctrl+V: empty cell (step 0 is a rest) pastes in place; occupied step pastes after!
-    app.set_cursor(2);
+    app.apply(cadence_app::Cursor::Step(2));
     app.press_keys(["Ctrl+c"]).unwrap();
     assert!(
         app.status().split(" · ").any(|hint| hint
@@ -1027,7 +1028,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         "expected updated copy hint, got: {}",
         app.status()
     );
-    app.set_cursor(0);
+    app.apply(cadence_app::Cursor::Step(0));
     app.press_keys(["Ctrl+v"]).unwrap(); // step 0 is empty (rest) -> pastes at step 0
     assert_eq!(app.cursor(), 0);
     assert!(
@@ -1084,10 +1085,11 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     })
     .unwrap();
     let env_id = app.selected_node().unwrap();
-    app.set_cursor(0);
-    app.copy_span(4).unwrap(); // captures offsets 0 (0.2) and 2 (0.9) across span=4
+    app.apply(cadence_app::Cursor::Step(0));
+    app.apply(cadence_app::SessionCommand::copy_span(4))
+        .unwrap(); // captures offsets 0 (0.2) and 2 (0.9) across span=4
     let rev_before_val_paste = app.revision();
-    app.set_cursor(8);
+    app.apply(cadence_app::Cursor::Step(8));
     app.press_keys(["Ctrl+Shift+V"]).unwrap(); // writes 8:0.2, 10:0.9 and clears stale 9:0.7!
     assert_eq!(app.revision(), rev_before_val_paste + 1);
     assert!(
@@ -1119,9 +1121,9 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
 
     // Values `Ctrl+v` empty-cell vs occupied-cell: step 4 has no explicit point -> lands at step 4;
     // pressing `Ctrl+v` again while step 4 now has an explicit point advances to step 5.
-    app.set_cursor(0);
+    app.apply(cadence_app::Cursor::Step(0));
     app.press_keys(["Ctrl+c"]).unwrap();
-    app.set_cursor(4);
+    app.apply(cadence_app::Cursor::Step(4));
     app.press_keys(["Ctrl+v"]).unwrap();
     assert_eq!(app.cursor(), 4);
     if let NodeBody::Values { points, .. } = &app.node(env_id).unwrap().body {
@@ -1364,7 +1366,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx0))
         .unwrap();
-    app.set_control_cursor(fx0_ctrl_idx);
+    app.apply(cadence_app::Cursor::Control(fx0_ctrl_idx));
     app.press_keys(["q", "c", "d"]).unwrap();
     assert_eq!(app.rack(extra_rack_id).unwrap().chain[1].id, fx0);
     assert!(matches!(
@@ -1402,7 +1404,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::EffectRack(id) if id == fx0))
         .expect("EffectRack control in Detail::Effect");
-    app.set_control_cursor(rack_ctrl);
+    app.apply(cadence_app::Cursor::Control(rack_ctrl));
     let owner_before = app.effect(fx0).unwrap().0;
     app.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
         row: rack_ctrl,
@@ -1447,7 +1449,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         rack: RackRef::Rack(extra_rack_id),
     })
     .unwrap();
-    app.set_control_cursor(0);
+    app.apply(cadence_app::Cursor::Control(0));
     app.press_keys(["w"]).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
     app.press_keys(["w"]).unwrap();
@@ -1493,7 +1495,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
             )
         })
         .expect("Send control on AuxBus");
-    app.set_control_cursor(send_ctrl);
+    app.apply(cadence_app::Cursor::Control(send_ctrl));
     app.press_keys(["x"]).unwrap();
     assert!(app.rack(extra_rack_id).unwrap().out.sends.is_empty());
     assert!(!app
@@ -1532,7 +1534,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Duck {id,field: Some(cadence_app::DuckField::Depth)} if id == duck_id))
         .expect("duck depth control");
-    app.set_control_cursor(depth_idx);
+    app.apply(cadence_app::Cursor::Control(depth_idx));
     let rev_before_duck_nudge = app.revision();
     app.begin_pointer_drag();
     for _ in 0..3 {
@@ -1680,7 +1682,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert_eq!(bridge.length_steps, 4 * 16);
     // Arrange cursor is now at Bridge's start; edit via `r` (`WorkflowKind::EditSection`):
     // the form renames and resizes the section and moves the instance under the cursor.
-    app.set_arrange_cursor(None, 8 * 16);
+    app.apply(cadence_app::Cursor::Score(None, 8 * 16));
     app.press_keys([
         cadence_app::KeyStep::text("rBridgeOut"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -1701,7 +1703,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert_eq!(placed_at(&app), [9 * 16]);
     assert_eq!(edited.length_steps, 2 * 16);
     // Delete via `Shift+X` in Arrange (Confirm guarded) + undo!
-    app.set_arrange_cursor(None, 9 * 16);
+    app.apply(cadence_app::Cursor::Score(None, 9 * 16));
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     app.press_keys(["y"]).unwrap();
@@ -2205,7 +2207,9 @@ fn effect_rename_action_shortcuts_and_commands() {
         .iter()
         .position(|d| d.id == fx_id)
         .unwrap();
-    app.set_mixer_slot(cadence_app::MixerSlot::Insert(insert_idx));
+    app.apply(cadence_app::Cursor::Mixer(cadence_app::MixerSlot::Insert(
+        insert_idx,
+    )));
     app.press_keys([
         cadence_app::KeyStep::text("rPunch EQ"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -2220,7 +2224,7 @@ fn effect_rename_action_shortcuts_and_commands() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx_id))
         .expect("Effect row in Detail::Rack");
-    app.set_control_cursor(fx_row);
+    app.apply(cadence_app::Cursor::Control(fx_row));
     app.press_keys([
         cadence_app::KeyStep::text("rFinal EQ"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -2252,7 +2256,9 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_rack_detail() {
     // 1. Mixer (`4`): `w` toggles bypass (and ignores repeat); `q -> c -> r` opens MoveEffect.
     app.apply(Action::SelectRack { rack: bus_ref }).unwrap();
     app.press_keys(["4"]).unwrap();
-    app.set_mixer_slot(cadence_app::MixerSlot::Insert(insert_idx));
+    app.apply(cadence_app::Cursor::Mixer(cadence_app::MixerSlot::Insert(
+        insert_idx,
+    )));
     assert!(!app.effect(fx_id).unwrap().1.bypassed);
     app.press_keys(["w"]).unwrap();
     assert!(app.effect(fx_id).unwrap().1.bypassed);
@@ -2279,7 +2285,7 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_rack_detail() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx_id))
         .expect("Effect row");
-    app.set_control_cursor(fx_row);
+    app.apply(cadence_app::Cursor::Control(fx_row));
     app.press_keys(["w"]).unwrap();
     assert!(!app.effect(fx_id).unwrap().1.bypassed);
     app.press_keys(["q", "c", "r"]).unwrap();
@@ -2291,7 +2297,7 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_rack_detail() {
         .iter()
         .position(|c| c.group == "ROUTING")
         .expect("ROUTING row");
-    app.set_control_cursor(routing_row);
+    app.apply(cadence_app::Cursor::Control(routing_row));
     app.press_keys(["w"]).unwrap();
     assert!(app.flags().rack_muted(bus_ref));
 }
@@ -2371,7 +2377,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         .contains(&cadence_app::MixerSlot::Output));
 
     // 2. Focus synthetic Mod-only send (index 1) in Mixer: MIDI-learnable!
-    app.set_mixer_slot(cadence_app::MixerSlot::Send(1));
+    app.apply(cadence_app::Cursor::Mixer(cadence_app::MixerSlot::Send(1)));
     let learn = app.learn_target_from_focus().expect("MIDI learn target");
     assert_eq!(
         learn.0,
@@ -2431,7 +2437,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Param(a) if a == macro_send_addr))
         .expect("Macro-only synthetic send in Detail::Rack");
-    app.set_control_cursor(send_row);
+    app.apply(cadence_app::Cursor::Control(send_row));
     let detail_learn = app
         .learn_target_from_focus()
         .expect("MIDI learn target in Detail::Rack");
@@ -2517,7 +2523,7 @@ fn filter_env_source_picker_includes_long_nodes_and_gs_jumps_to_node() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::FilterEnvSource(id) if id == fx_id))
         .expect("FilterEnvSource row");
-    app.set_control_cursor(src_row);
+    app.apply(cadence_app::Cursor::Control(src_row));
 
     // 1. Pressing `g -> e -> s` while on Groove Bank keeps us on Filter with an informative status.
     app.press_keys(["g", "e", "s"]).unwrap();
@@ -2583,7 +2589,7 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::RackOutput(id) if id == r0_id))
         .expect("RackOutput control");
-    app.set_control_cursor(out_row);
+    app.apply(cadence_app::Cursor::Control(out_row));
     app.press_keys(["Enter"]).unwrap();
     let pv = app.picker_view().expect("bus route picker open");
     assert!(pv.items.iter().any(|(name, _, _)| name == "SubBus"));
@@ -2612,7 +2618,7 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Duck {id,field: Some(cadence_app::DuckField::Depth)} if id == duck_id))
         .expect("duck depth control");
-    app.set_control_cursor(depth_row);
+    app.apply(cadence_app::Cursor::Control(depth_row));
     app.press_keys(["Enter", "7", "2", "%", "Enter"]).unwrap();
     let duck = app
         .project()
@@ -2627,7 +2633,7 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Duck {id,field: Some(cadence_app::DuckField::Recovery)} if id == duck_id))
         .expect("duck recovery control");
-    app.set_control_cursor(rec_row);
+    app.apply(cadence_app::Cursor::Control(rec_row));
     app.press_keys([
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("320ms"),
@@ -2652,7 +2658,9 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
         .filter(|d| d.target == r0_ref)
         .position(|d| d.id == duck_id)
         .unwrap();
-    app.set_mixer_slot(cadence_app::MixerSlot::Duck(duck_idx));
+    app.apply(cadence_app::Cursor::Mixer(cadence_app::MixerSlot::Duck(
+        duck_idx,
+    )));
     app.press_keys(["Enter", "5", "5", "%", "Enter"]).unwrap();
     let duck = app
         .project()
@@ -3025,10 +3033,11 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     .unwrap();
     let node_id = app.project().lanes[0].placements[0].node;
     app.apply(Action::SelectNode { node: node_id }).unwrap();
-    app.set_cursor(0);
-    app.copy_span(4).unwrap();
+    app.apply(cadence_app::Cursor::Step(0));
+    app.apply(cadence_app::SessionCommand::copy_span(4))
+        .unwrap();
     // Moving to empty bar-2 downbeat (0-based step 16 = step 17) and pressing `Ctrl+v` lands at step 17!
-    app.set_cursor(16);
+    app.apply(cadence_app::Cursor::Step(16));
     app.press_keys(["Ctrl+v"]).unwrap();
     assert_eq!(app.cursor(), 16);
     assert_eq!(app.status(), "Pasted 4 note steps at step 17");
@@ -3044,9 +3053,9 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
         panic!("expected Notes node");
     }
     // Pressing `Ctrl+v` while on occupied step 16 advances to step 17 and pastes after.
-    app.set_cursor(0);
+    app.apply(cadence_app::Cursor::Step(0));
     app.press_keys(["Ctrl+c"]).unwrap();
-    app.set_cursor(16);
+    app.apply(cadence_app::Cursor::Step(16));
     app.press_keys(["Ctrl+v"]).unwrap();
     assert_eq!(app.cursor(), 17);
     assert_eq!(app.status(), "Pasted note step at step 18");
@@ -3056,9 +3065,9 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
             .any(|e| e.step == 17 && e.pitch == Pitch::degree(1)));
     }
     // `Ctrl+Shift+V` always overwrites at the cursor even when occupied.
-    app.set_cursor(2);
+    app.apply(cadence_app::Cursor::Step(2));
     app.press_keys(["Ctrl+c"]).unwrap();
-    app.set_cursor(16);
+    app.apply(cadence_app::Cursor::Step(16));
     app.press_keys(["Ctrl+Shift+V"]).unwrap();
     assert_eq!(app.cursor(), 16);
     if let NodeBody::Notes { events, .. } = &app.node(node_id).unwrap().body {

@@ -167,8 +167,8 @@ fn key(step: u32, tone: u8) -> EventKey {
 fn view_menu_commands_and_typed_queries_are_observational() {
     let mut a = app(project());
     let original = a.project().clone();
-    a.set_arrange_cursor(None, 41);
-    a.set_cursor(3);
+    a.apply(cadence_app::Cursor::Score(None, 41));
+    a.apply(cadence_app::Cursor::Step(3));
     for (keys, view) in [
         (["v", "e"], ArrangeView::Overview),
         (["v", "r"], ArrangeView::Roll),
@@ -237,7 +237,7 @@ fn evaluated_navigation_has_step_chord_lane_and_page_semantics() {
         view: ArrangeView::Roll,
     })
     .unwrap();
-    a.set_arrange_cursor(Some(33), 0);
+    a.apply(cadence_app::Cursor::Score(Some(33), 0));
     let ev_key = |placement: Id, step: u32, tone: u8| EventKey {
         placement,
         song_step: step,
@@ -259,23 +259,23 @@ fn evaluated_navigation_has_step_chord_lane_and_page_semantics() {
         (a.arrange_ui().step, a.arrange_ui().event.unwrap().tone),
         (1, 0)
     );
-    a.set_arrange_cursor(Some(33), 3);
+    a.apply(cadence_app::Cursor::Score(Some(33), 3));
     assert_eq!(a.arrange_ui().step, 3);
     assert!(a.arrange_ui().event.is_none());
-    a.set_arrange_cursor(Some(23), 3);
+    a.apply(cadence_app::Cursor::Score(Some(23), 3));
     assert_eq!(a.selected_lane(), Some(23));
     assert_eq!(a.arrange_ui().step, 3);
-    a.set_arrange_cursor(Some(33), 3);
+    a.apply(cadence_app::Cursor::Score(Some(33), 3));
     assert_eq!(a.selected_lane(), Some(33));
     assert_eq!(a.arrange_ui().step, 3);
-    a.set_arrange_cursor(None, 35);
+    a.apply(cadence_app::Cursor::Score(None, 35));
     assert_eq!(a.arrange_ui().step, 35);
-    a.set_arrange_cursor(None, 127);
+    a.apply(cadence_app::Cursor::Score(None, 127));
     assert_eq!(a.arrange_ui().step, 127);
-    a.set_arrange_cursor(None, 0);
+    a.apply(cadence_app::Cursor::Score(None, 0));
     assert_eq!(a.arrange_ui().step, 0);
     a.press_keys(["v", "w"]).unwrap();
-    a.set_arrange_cursor(None, 16);
+    a.apply(cadence_app::Cursor::Score(None, 16));
     assert_eq!(a.arrange_ui().step, 16);
     assert_eq!(a.revision(), 0);
 }
@@ -387,7 +387,7 @@ fn incoming_tail_inspects_and_edits_its_owner_across_a_different_placement() {
         view: ArrangeView::Roll,
     })
     .unwrap();
-    a.set_arrange_cursor(Some(23), 17);
+    a.apply(cadence_app::Cursor::Score(Some(23), 17));
     assert_eq!(a.selected_placement(), Some(25));
     assert_eq!(a.arrange_ui().step, 17);
     let note = a.selected_arrangement_event().unwrap();
@@ -426,7 +426,7 @@ fn follow_home_and_instrument_controls_preserve_parked_event_selection() {
     assert_eq!(a.arrange_ui().step, 43);
     assert!(a.is_arrangement_inspection());
     a.press_keys(["Esc"]).unwrap();
-    a.set_arrange_cursor(None, 44);
+    a.apply(cadence_app::Cursor::Score(None, 44));
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     a.press_keys(["t", "w"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
@@ -464,7 +464,7 @@ fn pitch_bank_anchor_stays_parked_through_rests_and_resets_for_another_lane() {
     assert_eq!(a.arrange_ui().pitch_anchor, Some(pitch));
     let original = a.project().clone();
     a.press_keys(["v", "r"]).unwrap();
-    a.set_arrange_cursor(None, 65);
+    a.apply(cadence_app::Cursor::Score(None, 65));
     assert_eq!(a.arrange_ui().step, 65);
     assert!(a.selected_arrangement_event().is_none());
     assert_eq!(a.arrange_ui().pitch_anchor, Some(pitch));
@@ -474,7 +474,7 @@ fn pitch_bank_anchor_stays_parked_through_rests_and_resets_for_another_lane() {
         Some(pitch),
         "playback cannot drag the pitch bank"
     );
-    a.set_arrange_cursor(Some(33), 65);
+    a.apply(cadence_app::Cursor::Score(Some(33), 65));
     assert_eq!(
         a.arrange_ui().pitch_anchor,
         Some(a.selected_arrangement_event().unwrap().midi)
@@ -1335,7 +1335,7 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
 
     // Entering a note while stopped spells it in the song key, as the Pattern deck shows it.
     app.observe_transport(0, 0, false, false);
-    app.set_cursor(8);
+    app.apply(cadence_app::Cursor::Step(8));
     app.handle_midi(MidiMessage::NoteOn {
         channel: 0,
         note: 62,
@@ -1554,7 +1554,7 @@ fn a_section_key_goes_to_its_next_instance_and_wraps_to_the_first() {
 
     // Moving the cursor into a section instance lets `LoopSection` (`t -> e`) target that instance.
     app.apply(Action::Stop).unwrap();
-    app.set_arrange_cursor(None, 70);
+    app.apply(cadence_app::Cursor::Score(None, 70));
     app.press_keys(["t", "e"]).unwrap();
     assert_eq!(app.playing_loop().or(app.loop_region()), Some((64, 96)));
 }
@@ -1680,7 +1680,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
 
     // The cursor on a section's block selects it, like a placement of the song.
     let lead_lane_id = app.project().lanes[0].id;
-    app.set_arrange_cursor(Some(lead_lane_id), 64);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane_id), 64));
     assert_eq!(
         app.selected_placement(),
         Some(app.project().sections[0].items[0].id())
@@ -1702,7 +1702,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
     assert!(app.pattern_canvas_focused());
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     // One bar to the left is bar 4, which the song plays itself.
-    app.set_arrange_cursor(Some(lead_lane_id), 48);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane_id), 48));
     assert_eq!(app.arrange_ui().step, 48);
     assert!(
         app.selected_placement().is_some(),
@@ -1857,7 +1857,7 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
 
     // Arrange marks the block as this instance's own, and the keys edit it here only.
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.set_arrange_cursor(Some(lane), 0);
+    app.apply(cadence_app::Cursor::Score(Some(lane), 0));
     let frame = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
     let arrange = frame
         .decks
@@ -1914,7 +1914,7 @@ fn a_sections_block_can_be_made_one_instances_own() {
     let notes_before = song_notes(&app);
 
     // In the second Verse, make the block that Verse's own. Nothing changes in sound.
-    app.set_arrange_cursor(None, 64);
+    app.apply(cadence_app::Cursor::Score(None, 64));
     app.apply(Action::OwnSectionBlock { placement: None })
         .unwrap();
     assert_eq!(app.project().instances[1].overrides.len(), 1);
@@ -1963,7 +1963,7 @@ fn a_sections_block_can_be_made_one_instances_own() {
     .unwrap();
     assert_eq!(app.project().instances[1].start_step, 96);
     assert_eq!(app.project().instances[1].overrides.len(), 1);
-    app.set_arrange_cursor(None, 96);
+    app.apply(cadence_app::Cursor::Score(None, 96));
     app.press_keys(["x"]).unwrap();
     assert!(app.project().instances[1].overrides.is_empty());
 }
@@ -1987,7 +1987,7 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
     let verse = app.project().sections[0].id;
 
     // With the cursor inside the Verse, the palette offers to capture and to detach.
-    app.set_arrange_cursor(None, 4);
+    app.apply(cadence_app::Cursor::Score(None, 4));
     app.press_keys([
         cadence_app::KeyStep::text("`capture verse"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -1996,7 +1996,7 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
     assert_eq!(app.project().sections[0].items.len(), 1);
 
     // Elsewhere it offers to place the section there.
-    app.set_arrange_cursor(None, 4 * 16 + 3);
+    app.apply(cadence_app::Cursor::Score(None, 4 * 16 + 3));
     app.press_keys([
         cadence_app::KeyStep::text("`verse here"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -2025,7 +2025,7 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
     );
 
     // Away from every instance, the section can be redefined from the cursor's bar.
-    app.set_arrange_cursor(None, 6 * 16);
+    app.apply(cadence_app::Cursor::Score(None, 6 * 16));
     app.press_keys([
         cadence_app::KeyStep::text("`redefine verse"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -2169,7 +2169,7 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     app.apply(Action::Redo).unwrap();
 
     // Moving the remaining block along in the second verse moves it in both verses, and the cursor with it.
-    app.set_arrange_cursor(None, 64);
+    app.apply(cadence_app::Cursor::Score(None, 64));
     let rem_item_id = verse(&app).items[0].id();
     app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: lead_lane0,
@@ -2187,7 +2187,7 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     let lead_lane = app.project().lanes[0].id;
     let bass_lane = app.project().lanes[1].id;
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.set_arrange_cursor(Some(lead_lane), 8);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 8));
     assert_eq!(app.selected_lane(), Some(lead_lane));
     assert_eq!(
         app.selected_placement(),
@@ -2281,7 +2281,7 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
 
     // In the second verse, Enter opens the block in Material Rack and projects B05 in Score's inline bar.
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.set_arrange_cursor(Some(lead_lane), 64);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 64));
     assert_eq!(app.selected_placement(), Some(block));
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.selected_placement(), Some(block));
@@ -2398,7 +2398,7 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
 
     // Copy and paste put a copy after it in the section, so in both verses.
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.set_arrange_cursor(Some(lead_lane), 64);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 64));
     app.press_keys(["Ctrl+c", "Ctrl+v"]).unwrap();
     let on_lead: Vec<_> = verse(&app)
         .items
@@ -2425,7 +2425,7 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         3
     );
     app.apply(Action::Undo).unwrap();
-    app.set_arrange_cursor(Some(lead_lane), 96);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 96));
     let overlap = app.press_keys(["Ctrl+Shift+V"]).unwrap_err();
     assert!(
         overlap.to_string().contains("lie over each other"),
@@ -2644,7 +2644,7 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
 
     // Open the shared section block in Score and toggle its Own / Shared scope via inline bar op.
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.set_arrange_cursor(None, 96);
+    app.apply(cadence_app::Cursor::Score(None, 96));
     app.press_keys(["Enter"]).unwrap();
     assert!(
         !app.status().contains(":section"),
@@ -2770,7 +2770,7 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
 
     // Score inline bar represents the Play block cleanly by node name.
     let play_item_id = app.project().sections[0].items[0].id();
-    app.set_arrange_cursor(Some(lead_lane), 0);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0));
     app.apply(Action::SelectPlacement {
         placement: play_item_id,
     })
@@ -3005,7 +3005,7 @@ fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pick
 
     // Slide the section item left into pickup territory (start_step = -4) via pointer drag!
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.set_arrange_cursor(Some(lead_lane), 16);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 16));
     let sec_item_0 = app.project().sections[0].items[0].id();
     app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: lead_lane,
@@ -3030,7 +3030,7 @@ fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pick
     );
 
     // Own the pickup in instance 2 (cursor at step 44 inside the pickup overhang before inst 2!).
-    app.set_arrange_cursor(Some(lead_lane), 44);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 44));
     app.apply(Action::OwnSectionBlock {
         placement: Some(shared_pickup_id),
     })
@@ -3542,7 +3542,7 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
 
     // Focus Arrange on bar 1 of Lead (Song placement showing through Verse).
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.set_arrange_cursor(Some(lead_lane), 0);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0));
 
     // 1. Capture the Song placement under Verse into `Section.items`.
     app.press_keys([
@@ -3560,7 +3560,7 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
     );
 
     // 2. Make the highlighted section block this instance's own override (`‡`) and revert back to shared (`§`).
-    app.set_arrange_cursor(Some(lead_lane), 0);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0));
     app.apply(Action::OwnSectionBlock { placement: None })
         .unwrap();
     assert_eq!(app.project().instances[0].overrides.len(), 1);
@@ -3573,7 +3573,7 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
     // 3. Silence the lane at cursor (inserting an `Item::Silence` override),
     //    which surfaces `is_silence: true` in ArrangeDeckView, can be resized/moved/deleted,
     //    and toggles cleanly back off when repeated.
-    app.set_arrange_cursor(Some(lead_lane), 0);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0));
     app.press_keys([
         cadence_app::KeyStep::text("`Silence Lane at Cursor"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -3630,7 +3630,7 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
     );
 
     // 4. `q -> t -> f` opens the transform wrap authoring draft directly from Arrange without switching decks!
-    app.set_arrange_cursor(Some(lead_lane), 0);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0));
     let node_before = app.project().section(verse_id).unwrap().items[0]
         .as_play()
         .unwrap()
@@ -3661,7 +3661,7 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
     ));
 
     // 5. Detach the covering section instance back into Song placements.
-    app.set_arrange_cursor(Some(lead_lane), 0);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0));
     app.press_keys([
         cadence_app::KeyStep::text("`detach verse"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -3698,7 +3698,7 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
     let kick_lane = app.project().lanes[0].id;
     let bass_lane = app.project().lanes[3].id;
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.set_arrange_cursor(Some(kick_lane), 0);
+    app.apply(cadence_app::Cursor::Score(Some(kick_lane), 0));
     let snap = AudioSnapshot::default();
 
     // Unfolded Overview exposes shared-rack brackets on Kick/Hats/Clap.
@@ -3733,7 +3733,7 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
     assert!(kit_notes_unfolded > 0);
 
     // Fold on Bass (unshared rack) leaves folding unchanged with clear status message.
-    app.set_arrange_cursor(Some(bass_lane), 0);
+    app.apply(cadence_app::Cursor::Score(Some(bass_lane), 0));
     app.toggle_fold_shared_lanes().unwrap();
     assert!(app.arrange_ui().folded_racks.is_empty());
     assert!(
@@ -3743,7 +3743,7 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
     );
 
     // Fold on Kick (shared Kit) collapses Kick+Hats+Clap into one row with `folded_count: Some(3)`.
-    app.set_arrange_cursor(Some(kick_lane), 0);
+    app.apply(cadence_app::Cursor::Score(Some(kick_lane), 0));
     app.toggle_fold_shared_lanes().unwrap();
     assert!(app.arrange_ui().folded_racks.contains(&kit_id));
 
@@ -3955,7 +3955,7 @@ fn edit_section_draft_edits_section_harmony_field() {
 
     // Press `r` on Chorus in Arrange -> EDIT SECTION draft exposes Key, Harmony, Tempo, and Feel.
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.set_arrange_cursor(None, 0);
+    app.apply(cadence_app::Cursor::Score(None, 0));
     app.press_keys(["r"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     let wf_view = app.authoring_view().expect("EDIT SECTION workflow");
@@ -4042,7 +4042,7 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
 
     // 1. Silence Lane at Cursor via Palette.
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.set_arrange_cursor(Some(lead_lane), 0);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0));
     run_palette(&mut app, "Silence Lane at Cursor", "Silence Lane at Cursor");
     assert!(
         app.project().instances[0]
@@ -4055,7 +4055,7 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     app.apply(Action::Undo).unwrap();
 
     // 2. Fold / Unfold Shared Rack Lanes via Palette.
-    app.set_arrange_cursor(Some(kick_lane), 0);
+    app.apply(cadence_app::Cursor::Score(Some(kick_lane), 0));
     run_palette(
         &mut app,
         "Fold / Unfold Shared Rack Lanes",
@@ -4070,7 +4070,7 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     assert!(!app.arrange_ui().folded_racks.contains(&kit_id));
 
     // 3. Wrap / Add Transform via Palette from Arrange, Bank, and Pattern.
-    app.set_arrange_cursor(Some(lead_lane), 0);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0));
     run_palette(&mut app, "Wrap / Add Transform", "Wrap / Add Transform");
     assert_eq!(app.mode_name(), "AUTHORING");
     app.press_keys(["Esc"]).unwrap();
@@ -4162,7 +4162,7 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
         })
         .unwrap();
         app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-        app.set_arrange_cursor(Some(lane), 144 * 16);
+        app.apply(cadence_app::Cursor::Score(Some(lane), 144 * 16));
         app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
             target: ViewportTarget::active(DeckKind::Arrange),
             factor: 1.5 / app.score_viewport().zoom,
@@ -4474,7 +4474,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     .unwrap();
     let chorus_id = app.project().sections[0].id;
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.set_arrange_cursor(Some(lead_lane), 128);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 128));
     assert_eq!(app.selected_placement(), Some(song_pl_id));
 
     app.apply(Action::CaptureSection {
@@ -4592,7 +4592,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     app.apply(Action::RevertSectionBlock { placement: own_id })
         .unwrap();
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.set_arrange_cursor(Some(lead_lane), 128);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 128));
     // Shrink Chorus item to 4 bars at bars 13..=16 (local 64..128), then duplicate into bars 17..=20 (tail!).
     app.apply(Action::UpdatePlacement {
         placement: sec_item_id,
@@ -4605,7 +4605,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
         voice: None,
     })
     .unwrap();
-    app.set_arrange_cursor(Some(lead_lane), 192);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 192));
     assert_eq!(app.selected_placement(), Some(sec_item_id));
     app.press_keys(["d"]).unwrap();
     assert_eq!(
@@ -4625,7 +4625,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     assert_eq!(app.project().sections[0].items[2].start_step(), 192);
 
     // DetachSection syncs selection onto the newly detached Song placement under the cursor.
-    app.set_arrange_cursor(Some(lead_lane), 192);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 192));
     app.apply(Action::DetachSection {
         section: chorus_id,
         at_step: Some(128),
@@ -4669,7 +4669,7 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
     .unwrap();
 
     let dirty_cursors = |app: &mut App| {
-        app.set_mixer_slot(MixerSlot::Output);
+        app.apply(cadence_app::Cursor::Mixer(MixerSlot::Output));
         if !app.project().lanes.is_empty() {
             app.select_bank_slot(1, 1);
         }

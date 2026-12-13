@@ -392,7 +392,7 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
     // 3. Delete Lane from Arrange (`1`) when NO section is under cursor (`X` -> `y`).
     app.apply(Action::SetBars { bars: 24 }).unwrap();
     app.press_keys(["1"]).unwrap();
-    app.set_arrange_cursor(None, 20 * 16); // Past both Seed (bars 1-4) and Motion (bars 5-16) sections.
+    app.apply(cadence_app::Cursor::Score(None, 20 * 16)); // Past both Seed (bars 1-4) and Motion (bars 5-16) sections.
     let lane_count = app.project().lanes.len();
     let del_lane_id = app.selected_lane().unwrap();
     app.press_keys(["X"]).unwrap();
@@ -460,7 +460,7 @@ fn score_inline_lane_and_placement_rebind_rename_transpose_and_lane_reorder() {
     app.press_keys(["1"]).unwrap();
     let lane0_id = app.project().lanes[0].id;
     let lane1_id = app.project().lanes[1].id;
-    app.set_arrange_cursor(Some(lane0_id), 20 * 16);
+    app.apply(cadence_app::Cursor::Score(Some(lane0_id), 20 * 16));
     app.press_keys([
         cadence_app::KeyStep::text("rSynthLead"),
         cadence_app::KeyStep::stroke("Enter"),

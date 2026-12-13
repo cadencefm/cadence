@@ -377,6 +377,97 @@ fn assign_velocity(events: &mut [NoteEvent], slot: StepVoiceSlot, clamped: Veloc
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoteField {
+    Offset,
+    Sculpt(NoteSculptField),
+}
+
+impl NoteField {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Offset => "sub-step offset",
+            Self::Sculpt(field) => field.label(),
+        }
+    }
+
+    pub(super) fn parse(self, raw: &str) -> Result<(f32, String)> {
+        match self {
+            Self::Offset => {
+                let value = parse_sub_step_offset(raw)?;
+                Ok((value, format_sub_step_offset(value)))
+            }
+            Self::Sculpt(field) => {
+                let value = field.parameter().parse_native(raw)?;
+                Ok((value, field.display(value)))
+            }
+        }
+    }
+}
+
+/// Exact entry stays attached to one voice, including its occurrence and
+/// the scope in which the musician opened the field.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct NoteTarget {
+    document: crate::generation::Generation,
+    tile: crate::layout::TileId,
+    node: Id,
+    scope: crate::layout::MaterialEditScope,
+    occurrence: Option<crate::layout::MaterialOccurrence>,
+    step: usize,
+    voice: StepVoiceInfo,
+}
+
+impl NoteTarget {
+    pub(super) fn capture(app: &App, node: Id, step: usize) -> Result<Self> {
+        ensure!(
+            app.selected_node() == Some(node) && app.can_edit_current_node_notes(),
+            "Open a literal Notes node, Variation, or Placement scope first"
+        );
+        let events = app.notes_at_step_for_edit(step)?;
+        let voice = app
+            .selected_voice_at(step, &events)
+            .context("Empty step · add a note first")?;
+        let material = app.lenses().material_state();
+        Ok(Self {
+            document: app.document().generation(),
+            tile: app.layout().focus(),
+            node,
+            scope: material.edit_scope,
+            occurrence: material.occurrence,
+            step,
+            voice,
+        })
+    }
+
+    pub(super) fn offset(&self) -> f32 {
+        self.voice.properties.offset
+    }
+
+    pub(super) fn display(&self, field: NoteSculptField) -> String {
+        field.display(field.value(self.voice.properties))
+    }
+
+    pub(in crate::controller) fn edit(
+        self,
+        session: crate::controller::dispatch::Dispatch<'_>,
+        field: NoteField,
+        value: f32,
+    ) -> Result<Outcome> {
+        let app = session.session();
+        ensure!(
+            Self::capture(app, self.node, self.step).as_ref().ok() == Some(&self),
+            "The note or its edit scope changed. Reopen the field."
+        );
+        match field {
+            NoteField::Sculpt(field) => {
+                app.edit_note_field(self.step, field, NoteEdit::Sculpt { value, key: None })
+            }
+            NoteField::Offset => app.write_voice_offset(self.step, self.voice.slot, value, None),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum NoteEdit {
     Step {
@@ -659,12 +750,8 @@ impl App {
         self.material_context().can_edit_current_node_notes()
     }
 
-    pub(crate) fn current_step_voices(&self) -> Vec<StepVoiceInfo> {
-        self.material_context().voices_at(self.cursor())
-    }
-
     pub(crate) fn clamp_note_voice(&mut self) {
-        self.set_note_voice(self.note_voice());
+        self.apply(crate::Cursor::Voice(self.note_voice()));
     }
 
     fn selected_voice_at(&self, step: usize, events: &[NoteEvent]) -> Option<StepVoiceInfo> {
@@ -685,9 +772,11 @@ impl App {
         let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
         let voices = step_voices_sorted_in_key(root_midi, scale, events);
         if let Some(pos) = voices.iter().position(|v| v.slot == slot) {
-            self.set_note_voice(pos);
+            self.apply(crate::Cursor::Voice(pos));
         } else {
-            self.set_note_voice(self.note_voice().min(voices.len().saturating_sub(1)));
+            self.apply(crate::Cursor::Voice(
+                self.note_voice().min(voices.len().saturating_sub(1)),
+            ));
         }
         if let Some(readout) = format_voice_readout(&voices, self.note_voice(), prefers_flats) {
             self.set_status(format!("Step {} · {readout}", self.cursor() + 1));
@@ -699,7 +788,7 @@ impl App {
     pub(crate) fn delete_selected_voice(&mut self) -> Result<Outcome> {
         let mut events = self.current_notes()?;
         if events.is_empty() {
-            self.set_note_voice(0);
+            self.apply(crate::Cursor::Voice(0));
             self.set_status(format!("Step {} is already empty", self.cursor() + 1));
             return Ok(Outcome::default());
         }
@@ -712,7 +801,9 @@ impl App {
         let (root_midi, scale) = self.editing_key();
         let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
         let voices = step_voices_sorted_in_key(root_midi, scale, &events);
-        self.set_note_voice(self.note_voice().min(voices.len().saturating_sub(1)));
+        self.apply(crate::Cursor::Voice(
+            self.note_voice().min(voices.len().saturating_sub(1)),
+        ));
         self.set_status(
             format_voice_readout(&voices, self.note_voice(), prefers_flats).map_or_else(
                 || format!("Step {} cleared", self.cursor() + 1),
@@ -999,7 +1090,7 @@ impl App {
             } => field.nudge(current, direction, coarse),
         };
         let written = field.write(&mut events, voice.slot, next)?;
-        self.set_cursor(step);
+        self.apply(crate::Cursor::Step(step));
         let out = match edit {
             NoteEdit::Step { coalesce, .. } => {
                 self.commit_step_coalesced(events.clone(), coalesce)?
@@ -1092,7 +1183,7 @@ impl App {
     /// on `step` with `DEFAULT_VELOCITY` and `DEFAULT_GATE`.
     pub(crate) fn select_or_insert_step_note(&mut self, step: usize, midi: u8) -> Result<Outcome> {
         self.suspend_follow();
-        self.set_cursor(step);
+        self.apply(crate::Cursor::Step(step));
         if !self.can_edit_current_node_notes() {
             self.clamp_note_voice();
             self.set_status("Derived material is read-only · open a source or freeze to edit");
@@ -1103,7 +1194,7 @@ impl App {
         let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
         let voices = step_voices_sorted_in_key(root_midi, scale, &events);
         if let Some(pos) = voices.iter().position(|v| v.midi == midi) {
-            self.set_note_voice(pos);
+            self.apply(crate::Cursor::Voice(pos));
             let vel = voices[pos].properties.velocity.as_f32();
             if let Some(readout) = format_voice_readout(&voices, pos, prefers_flats) {
                 self.set_status(format!("Step {} · {readout}", self.cursor() + 1));
@@ -1159,7 +1250,7 @@ impl App {
         ensure!(gate.is_finite(), "Gate must be finite");
         let clamped_gate = NoteGate::clamped(gate);
         self.suspend_follow();
-        self.set_cursor(step);
+        self.apply(crate::Cursor::Step(step));
         if !self.can_edit_current_node_notes() {
             self.clamp_note_voice();
             self.set_status("Derived material is read-only · open a source or freeze to edit");
@@ -1652,7 +1743,7 @@ impl App {
         midi: u8,
     ) -> Result<Outcome> {
         self.suspend_follow();
-        self.set_cursor(step);
+        self.apply(crate::Cursor::Step(step));
         if !self.can_edit_current_node_notes() {
             return Ok(Outcome::default());
         }
@@ -1662,7 +1753,7 @@ impl App {
         if voices.get(voice).is_none_or(|v| v.midi != midi) {
             return Ok(Outcome::default());
         }
-        self.set_note_voice(voice);
+        self.apply(crate::Cursor::Voice(voice));
         self.delete_selected_voice()
     }
 
@@ -1699,7 +1790,10 @@ impl App {
         let dst_step = to_step.min(max_step);
         let to_midi = to_midi.min(127);
         if src_step == dst_step && from_midi == to_midi {
-            self.focus_material_voice(dst_step, from_voice);
+            self.apply(crate::Cursor::Note {
+                step: dst_step,
+                voice: from_voice,
+            });
             return Ok(Outcome::default());
         }
 
@@ -1749,10 +1843,10 @@ impl App {
                 midi: to_midi,
                 velocity,
             })?);
-            self.focus_material_voice(
-                dst_step,
-                dst_voices.iter().position(is_moved_voice).unwrap_or(0),
-            );
+            self.apply(crate::Cursor::Note {
+                step: dst_step,
+                voice: dst_voices.iter().position(is_moved_voice).unwrap_or(0),
+            });
             return Ok(out);
         }
 
@@ -1797,10 +1891,10 @@ impl App {
             midi: to_midi,
             velocity,
         })?);
-        self.focus_material_voice(
-            dst_step,
-            updated_voices.iter().position(is_moved_voice).unwrap_or(0),
-        );
+        self.apply(crate::Cursor::Note {
+            step: dst_step,
+            voice: updated_voices.iter().position(is_moved_voice).unwrap_or(0),
+        });
         Ok(out)
     }
 
@@ -1862,7 +1956,7 @@ impl App {
             edits.push(self.edits_for_notes_at_step(s, events)?);
         }
         self.suspend_follow();
-        self.focus_material_voice(step, voice);
+        self.apply(crate::Cursor::Note { step, voice });
         let selection = grouped.then(|| self.editor.workspace.pattern_selection().clone());
         let label = match adjustment {
             VoiceAdjustment::Gate(_) => "Resized",
@@ -1900,7 +1994,7 @@ impl App {
             return Ok(Outcome::default());
         };
         let step = index.min(period.saturating_sub(1));
-        self.set_cursor(step);
+        self.apply(crate::Cursor::Step(step));
         let clamped = match unit {
             ValueUnit::Normalized => value.clamp(0.0, 1.0),
             ValueUnit::Degrees => value.round().clamp(
@@ -1936,7 +2030,10 @@ impl App {
             transform::Change::Replace { node, label } => {
                 let out = self.apply(Write::Material(vec![Edit::PutNode { node }], label))?;
                 if matches!(op, crate::radial::PatternQuickTransform::HalveLength) {
-                    self.focus_material_voice(self.cursor(), 0);
+                    self.apply(crate::Cursor::Note {
+                        step: self.cursor(),
+                        voice: 0,
+                    });
                 }
                 Ok(out)
             }
@@ -1951,15 +2048,13 @@ impl App {
         grid: bool,
         coalesce: bool,
     ) -> Result<Outcome> {
-        let mut events = self.current_notes()?;
+        let events = self.current_notes()?;
         if events.is_empty() {
             self.set_status("Empty step · add a note first");
             return Ok(Outcome::default());
         }
-        let slot = self
-            .selected_slot_in(&events)
-            .unwrap_or(StepVoiceSlot::Event(0));
-        let idx = slot.event_index().min(events.len() - 1);
+        let slot = self.selected_slot_in(&events).context("Voice missing")?;
+        let idx = slot.event_index();
         let cur = events[idx].offset;
         let next = if grid {
             const EPS: f32 = 1e-3;
@@ -1968,7 +2063,7 @@ impl App {
                     .iter()
                     .copied()
                     .find(|&pos| pos > cur + EPS)
-                    .unwrap_or(*SUB_STEP_GRID.last().unwrap())
+                    .unwrap_or(SUB_STEP_GRID[SUB_STEP_GRID.len() - 1])
             } else {
                 SUB_STEP_GRID
                     .iter()
@@ -1981,26 +2076,29 @@ impl App {
             (((cur + f32::from(direction) * 0.05) * 100.0).round() / 100.0)
                 .clamp(0.0, MAX_SUB_STEP_OFFSET)
         };
-        events[idx].offset = (next * 10_000.0).round() / 10_000.0;
-        let out = self.commit_step_coalesced(events.clone(), coalesce)?;
-        self.retrack_slot(&events, slot);
-        Ok(out)
+        self.write_voice_offset(self.cursor(), slot, next, Some(coalesce))
     }
 
-    /// Set the focused note event's exact sub-step offset (`0.0..=0.99`).
-    pub(crate) fn set_selected_voice_offset(&mut self, offset: f32) -> Result<Outcome> {
-        let mut events = self.current_notes()?;
-        if events.is_empty() {
-            self.set_status("Empty step · add a note first");
-            return Ok(Outcome::default());
-        }
-        let slot = self
-            .selected_slot_in(&events)
-            .unwrap_or(StepVoiceSlot::Event(0));
-        let idx = slot.event_index().min(events.len() - 1);
-        events[idx].offset = (offset.clamp(0.0, 0.99) * 10_000.0).round() / 10_000.0;
-        let edit = self.edits_for_current_notes(events.clone())?;
-        let out = self.apply(Write::Step(edit))?;
+    fn write_voice_offset(
+        &mut self,
+        step: usize,
+        slot: StepVoiceSlot,
+        offset: f32,
+        gesture: Option<bool>,
+    ) -> Result<Outcome> {
+        let mut events = self.notes_at_step_for_edit(step)?;
+        let event = events
+            .get_mut(slot.event_index())
+            .context("Voice missing")?;
+        event.offset = (offset * 10_000.0).round() / 10_000.0;
+        let out = match gesture {
+            Some(coalesce) => self.commit_step_coalesced(events.clone(), coalesce)?,
+            None => {
+                let edit = self.edits_for_notes_at_step(step, events.clone())?;
+                self.apply(Write::Step(edit))?
+            }
+        };
+        self.apply(crate::Cursor::Step(step));
         self.retrack_slot(&events, slot);
         Ok(out)
     }
@@ -2209,7 +2307,7 @@ mod tests {
         app.set_selected_rack(RackRef::Rack(rack_id));
         app.choose_node(Some(node_id));
         app.set_selected_placement(Some(pl_id));
-        app.set_arrange_cursor(None, 16);
+        app.apply(crate::Cursor::Score(None, 16));
 
         // In Definition scope tied to the Chorus placement, editing_key resolves G major (67).
         assert_eq!(app.editing_key(), (67, g_major.as_slice()));
@@ -2219,7 +2317,7 @@ mod tests {
 
         // In Placement exception scope, painting G4 (MIDI 67) writes a degree-1 exception.
         app.set_scope(EditScope::Placement(pl_id));
-        app.set_cursor(0);
+        app.apply(crate::Cursor::Step(0));
         app.apply_pointer_op(crate::pointer::DragOp::PaintPatternNote {
             step: 0,
             midi: 67,
@@ -2273,7 +2371,7 @@ mod tests {
         app.set_selected_rack(RackRef::Rack(rack_id));
         app.choose_node(Some(var_id));
         app.set_scope(EditScope::Definition);
-        app.set_cursor(0);
+        app.apply(crate::Cursor::Step(0));
 
         app.edit_selected_voice_probability(-0.25, false).unwrap();
         app.edit_selected_voice_retrigger(2).unwrap();
@@ -2386,7 +2484,7 @@ mod tests {
         assert_eq!(ev1.len(), 1);
         assert!((ev1[0].offset - 0.0).abs() < 1e-4);
 
-        // Exact fractional offset via ValueInputTarget::NoteOffset + Ctrl+z Undo!
+        // An exact fractional offset is a single undoable edit.
         app.begin_note_offset_value_input().unwrap();
         app.press_keys([KeyStep::text("2/3"), KeyStep::stroke("Enter")])
             .unwrap();

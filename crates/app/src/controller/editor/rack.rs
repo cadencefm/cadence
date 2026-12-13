@@ -181,7 +181,7 @@ impl App {
             return false;
         }
         if self.detail() == Detail::Rack(rack) {
-            self.set_control_cursor(self.control_cursor());
+            self.apply(crate::Cursor::Control(self.control_cursor()));
         }
         true
     }
@@ -531,7 +531,7 @@ impl App {
             .iter()
             .position(|c| matches!(c.target, ControlTarget::Param(a) if a == addr))
         {
-            self.set_control_cursor(new_idx);
+            self.apply(crate::Cursor::Control(new_idx));
         }
         Ok(out)
     }
@@ -1491,7 +1491,7 @@ mod tests {
 
         let mut seen = [false; 12];
         for slot in 0..12 {
-            app.set_rack_panel_slot(slot);
+            app.apply(crate::Cursor::Panel(slot));
             let rv = voice_rack_view(&app);
             match rv.visual {
                 ModuleVisualView::PinnedOverview {
@@ -1595,7 +1595,7 @@ mod tests {
                 )
             })
             .expect("SamplePath control present on Zones tab");
-        app.set_control_cursor(sample_idx);
+        app.apply(crate::Cursor::Control(sample_idx));
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
         assert_eq!(
@@ -1622,7 +1622,7 @@ mod tests {
                 )
             })
             .expect("Name control present on Zones tab");
-        app.set_control_cursor(name_idx);
+        app.apply(crate::Cursor::Control(name_idx));
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
         assert_eq!(
@@ -1731,7 +1731,7 @@ mod tests {
                 )
             })
             .unwrap();
-        app.set_control_cursor(root_idx);
+        app.apply(crate::Cursor::Control(root_idx));
         let orig_root = app.voice_patch(rack_id).unwrap().zones[0].root_midi;
         app.apply_pointer_op(crate::pointer::DragOp::NudgeControlRow {
             row: root_idx,
@@ -1917,8 +1917,8 @@ mod tests {
         let lead_id = app.project().voice_racks().next().unwrap().id;
         app.apply(StudioCommand::OpenRack(RackRef::Rack(lead_id)))
             .unwrap();
-        app.set_rack_panel_slot(0);
-        app.set_control_cursor(0);
+        app.apply(crate::Cursor::Panel(0));
+        app.apply(crate::Cursor::Control(0));
         assert!(!app.voice_patch(lead_id).unwrap().panel_pins.is_empty());
         // Row 0 on Quick pill is a QUICK pin → `r` renames the pin label!
         let pin0_target = app.voice_patch(lead_id).unwrap().panel_pins[0].target;

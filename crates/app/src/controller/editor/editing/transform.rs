@@ -268,7 +268,7 @@ mod tests {
             app.apply_pattern_quick_transform(node, PatternQuickTransform::DoubleLength)
                 .unwrap();
             assert_eq!(app.node_period(node), 6);
-            app.set_cursor(5);
+            app.apply(crate::Cursor::Step(5));
             app.apply_pattern_quick_transform(node, PatternQuickTransform::HalveLength)
                 .unwrap();
             assert_eq!(app.cursor(), 2);

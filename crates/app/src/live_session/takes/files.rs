@@ -15,10 +15,24 @@ enum Change {
 
 /// Permission is specific to the displayed performance. A growing recording
 /// must be reviewed again if additional musical changes have landed.
-#[derive(Debug, PartialEq)]
-pub(crate) struct PendingTake {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TakeStamp {
     generation: u64,
     events: Option<usize>,
+}
+
+impl TakeSession {
+    pub(crate) fn stamp(&self) -> TakeStamp {
+        TakeStamp {
+            generation: self.generation(),
+            events: self.event_count(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct PendingTake {
+    stamp: TakeStamp,
     change: Change,
 }
 
@@ -29,8 +43,7 @@ impl PendingTake {
 
     fn new(takes: &TakeSession, change: Change) -> Self {
         Self {
-            generation: takes.generation(),
-            events: takes.event_count(),
+            stamp: takes.stamp(),
             change,
         }
     }
@@ -54,7 +67,7 @@ impl PendingTake {
         if self.loading() {
             return "Save or discard the current take before loading another".into();
         }
-        let count = self.events.unwrap_or_default();
+        let count = self.stamp.events.unwrap_or_default();
         format!(
             "Discard unsaved take ({count} event{})?",
             if count == 1 { "" } else { "s" }
@@ -63,7 +76,7 @@ impl PendingTake {
 
     pub(crate) fn check(&self, takes: &TakeSession) -> Result<()> {
         ensure!(
-            self.generation == takes.generation() && self.events == takes.event_count(),
+            self.stamp == takes.stamp(),
             "Take changed. Review the current performance again."
         );
         Ok(())

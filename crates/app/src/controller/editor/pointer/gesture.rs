@@ -52,7 +52,7 @@ impl PointerDragSession {
         }
     }
 
-    pub(super) fn group_key(self) -> CoalesceKey {
+    pub(in crate::controller) fn group_key(self) -> CoalesceKey {
         CoalesceKey::PointerDrag(self.generation)
     }
 

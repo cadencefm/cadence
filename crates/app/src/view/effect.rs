@@ -1735,7 +1735,7 @@ mod tests {
                 )
             })
             .expect("MacroBinding LINKS control");
-        app.set_control_cursor(macro_row);
+        app.apply(crate::Cursor::Control(macro_row));
         app.press_keys(["Enter"]).unwrap();
         assert!(app.macros_focused());
         assert_eq!(app.macro_ui().slot(), 2);

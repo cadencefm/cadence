@@ -28,7 +28,7 @@ impl MixerOp {
             }
             Self::OpenRack(rack) => app.apply(StudioCommand::OpenRack(rack)),
             Self::SelectMixerSlot(slot) => {
-                app.set_mixer_slot(slot);
+                app.apply(crate::Cursor::Mixer(slot));
                 app.set_status(app.mixer_slot_status());
                 Ok(Outcome::default())
             }

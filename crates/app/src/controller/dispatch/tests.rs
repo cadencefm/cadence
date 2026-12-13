@@ -616,15 +616,15 @@ fn commands_resolve_lens_focus_and_overlay_targets() {
     assert!(!app.layout().zoomed());
 
     // Mixer slot & Macro slot & Arrange cursor.
-    app.set_mixer_slot(MixerSlot::Pan);
+    app.apply(crate::Cursor::Mixer(MixerSlot::Pan));
     assert_eq!(app.mixer_ui().slot(), MixerSlot::Pan);
     app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
-    app.set_macro_slot(3);
+    app.apply(crate::Cursor::Macro(3));
     assert_eq!(app.macro_ui().slot(), 3);
 
     let lane0 = app.project().lanes[0].id;
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.set_arrange_cursor(Some(lane0), 16);
+    app.apply(crate::Cursor::Score(Some(lane0), 16));
     assert_eq!(app.selected_lane(), Some(lane0));
     assert_eq!(app.arrange_ui().step, 16);
 
@@ -652,9 +652,9 @@ fn commands_resolve_lens_focus_and_overlay_targets() {
     assert_eq!(app.rack_ui().tab, RackTab::Patchbay);
     app.apply(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
-    app.set_rack_panel_slot(1);
+    app.apply(crate::Cursor::Panel(1));
     assert_eq!(app.rack_ui().panel_slot, 1);
-    app.set_control_cursor(1);
+    app.apply(crate::Cursor::Control(1));
     assert!(app.control_cursor() <= 1);
 
     app.apply(StudioCommand::InspectLane(lane0)).unwrap();

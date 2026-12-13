@@ -422,11 +422,11 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
         .unwrap();
     app.apply_pointer_op(MaterialOp::TogglePatternNote { step: 2, midi: 67 })
         .unwrap();
-    assert_eq!(app.current_step_voices().len(), 2);
+    assert_eq!(app.material_context().voices_at(app.cursor()).len(), 2);
     app.apply_pointer_op(MaterialOp::TogglePatternNote { step: 2, midi: 60 })
         .unwrap();
     assert_eq!(app.note_voice(), 0);
-    assert_eq!(app.current_step_voices().len(), 2);
+    assert_eq!(app.material_context().voices_at(app.cursor()).len(), 2);
 
     // Coalesced gate & velocity drags
     app.begin_pointer_drag();
@@ -439,9 +439,25 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
         .unwrap();
     }
     app.end_pointer_drag();
-    assert!((app.current_step_voices()[0].properties.gate.as_f32() - 2.5).abs() < 1e-4);
+    assert!(
+        (app.material_context().voices_at(app.cursor())[0]
+            .properties
+            .gate
+            .as_f32()
+            - 2.5)
+            .abs()
+            < 1e-4
+    );
     app.apply(Action::Undo).unwrap();
-    assert!((app.current_step_voices()[0].properties.gate.as_f32() - DEFAULT_GATE).abs() < 1e-4);
+    assert!(
+        (app.material_context().voices_at(app.cursor())[0]
+            .properties
+            .gate
+            .as_f32()
+            - DEFAULT_GATE)
+            .abs()
+            < 1e-4
+    );
 
     app.begin_pointer_drag();
     for v in [0.4f32, 0.6, 0.95] {
@@ -453,10 +469,24 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
         .unwrap();
     }
     app.end_pointer_drag();
-    assert!((app.current_step_voices()[1].properties.velocity.as_f32() - 0.95).abs() < 1e-4);
+    assert!(
+        (app.material_context().voices_at(app.cursor())[1]
+            .properties
+            .velocity
+            .as_f32()
+            - 0.95)
+            .abs()
+            < 1e-4
+    );
     app.apply(Action::Undo).unwrap();
     assert!(
-        (app.current_step_voices()[1].properties.velocity.as_f32() - DEFAULT_VELOCITY).abs() < 1e-4
+        (app.material_context().voices_at(app.cursor())[1]
+            .properties
+            .velocity
+            .as_f32()
+            - DEFAULT_VELOCITY)
+            .abs()
+            < 1e-4
     );
 
     // Rhythm toggle
@@ -1381,7 +1411,7 @@ fn pattern_flat_key_readouts_and_pitch_viewport_lock_stay_consistent() {
 fn arrange_playhead_clock_ignores_paged_bar_window_and_lens_pickers_stay_unified() {
     let mut app = demo_app();
     // Scroll Arrange viewport forward to bar 17 while playhead stays at bar 1 (step 0).
-    app.set_arrange_cursor(None, 16 * 16);
+    app.apply(crate::Cursor::Score(None, 16 * 16));
     app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
         target: ViewportTarget::active(DeckKind::Arrange),
         factor: 2.0,

@@ -28,8 +28,8 @@ mod sample;
 pub use sample::SampleDeckUiState;
 pub(crate) use sample::{SampleSetting, SampleZoom, GRID_DIVISIONS};
 mod score;
-pub(crate) use score::ScoreRange;
 pub use score::{ArrangeSelection, ArrangeUiState};
+pub(crate) use score::{PlacementVisit, ScoreRange};
 mod subject;
 pub(crate) use subject::MaterialContext;
 mod tiles;
@@ -44,6 +44,104 @@ use std::collections::HashSet;
 pub(crate) use viewport::ViewportAnchors;
 pub use zoom::{ListZoom, WHEEL_ZOOM_BASE_FACTOR};
 pub(crate) use zoom::{Zoom, ZoomChange};
+
+/// A destination within the addressed lens. The lens owns all bounds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cursor {
+    /// Select a lane at the current musical time without leaving Follow.
+    Lane(Id),
+    /// Place the editing cursor at an explicit song position.
+    Score(Option<Id>, u32),
+    Step(usize),
+    Voice(usize),
+    Note {
+        step: usize,
+        voice: usize,
+    },
+    Source(usize),
+    Control(usize),
+    Panel(usize),
+    Mixer(crate::MixerSlot),
+    Macro(usize),
+    MacroBinding {
+        index: u8,
+        binding: Option<usize>,
+    },
+}
+
+impl Cursor {
+    pub(in crate::controller) fn place(self, session: crate::controller::dispatch::Dispatch<'_>) {
+        let app = session.session();
+        match self {
+            Self::Lane(lane) => {
+                if app.lane(lane).is_none() {
+                    return;
+                }
+                app.seed_cursor_from_playhead_for_deck(DeckKind::Arrange);
+                let step = app.arrange_ui().step;
+                app.editor.workspace.anchor_score_selection(
+                    app.playback.project(),
+                    Some(lane),
+                    step,
+                );
+                app.move_score_cursor(Some(lane), step);
+            }
+            Self::Score(lane, step) => {
+                app.suspend_follow();
+                app.move_score_cursor(lane, step);
+            }
+            Self::Step(step) => app.editor.workspace.move_material_cursor(
+                app.playback.project(),
+                step,
+                app.note_voice(),
+            ),
+            Self::Voice(voice) => app.editor.workspace.move_material_cursor(
+                app.playback.project(),
+                app.cursor(),
+                voice,
+            ),
+            Self::Note { step, voice } => {
+                app.editor
+                    .workspace
+                    .move_material_cursor(app.playback.project(), step, voice)
+            }
+            Self::Source(row) => app
+                .editor
+                .workspace
+                .select_source(app.playback.project(), row),
+            Self::Control(row) => app
+                .editor
+                .workspace
+                .focus_control(&app.control_descriptors(), row),
+            Self::Panel(slot) => {
+                if let Some(rack) = app
+                    .detail_voice_rack_id()
+                    .or_else(|| app.selected_voice_rack_id())
+                {
+                    app.editor
+                        .workspace
+                        .select_panel_slot(app.playback.project(), rack, slot);
+                }
+                app.reset_midi_pickup();
+            }
+            Self::Mixer(slot) => app
+                .editor
+                .workspace
+                .select_mixer_slot(app.playback.project(), slot),
+            Self::MacroBinding { index, binding } => {
+                app.editor
+                    .workspace
+                    .focus_macro(app.playback.project(), index.into(), binding)
+            }
+            Self::Macro(slot) => {
+                app.editor
+                    .workspace
+                    .focus_macro(app.playback.project(), slot, None);
+                app.set_status(app.macro_slot_status(app.macro_ui().slot()));
+            }
+        }
+    }
+}
 
 /// Uniform semantic focus coordinate reported by the active Lens so `Follow`/`Pin`,
 /// `Uses N` cross-highlighting, `Compare`, and global verbs compose without deck ladders.
@@ -228,7 +326,7 @@ impl Workspace {
     }
 
     /// Update the active object/rack tile's control-row cursor.
-    pub(crate) fn focus_control(&mut self, controls: &[crate::Control], requested: usize) {
+    fn focus_control(&mut self, controls: &[crate::Control], requested: usize) {
         let cursor = requested.min(controls.len().saturating_sub(1));
         if let Some(id) = self.layout.active_object_tile_id() {
             if let Some(deck) = self.layout.deck_mut(id) {

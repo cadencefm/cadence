@@ -340,7 +340,7 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
         app.set_zoomed(true);
         app.apply(StudioCommand::SetRackTab(RackTab::Panel))
             .unwrap();
-        app.set_rack_panel_slot(0);
+        app.apply(cadence_app::Cursor::Panel(0));
 
         let fv_pinned = app.frame_view(&snap, STATUS);
         let iv_pinned = fv_pinned
@@ -431,7 +431,7 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
                     })
                     .unwrap_or_else(|| panic!("module pill '{mod_name}' missing"))
             };
-            app.set_rack_panel_slot(slot);
+            app.apply(cadence_app::Cursor::Panel(slot));
             let fv = app.frame_view(&snap, STATUS);
             if mod_name == "VCO 1" {
                 let is_fm = fv.decks.iter().any(|d| match &d.view {
@@ -905,7 +905,7 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
         empty_app
             .apply(StudioCommand::SetRackTab(RackTab::Panel))
             .unwrap();
-        empty_app.set_rack_panel_slot(0);
+        empty_app.apply(cadence_app::Cursor::Panel(0));
         let fv_smp_split = empty_app.frame_view(&empty_snap, STATUS);
         let _ = render_checked(
             gpu,

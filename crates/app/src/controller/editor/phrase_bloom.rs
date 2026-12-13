@@ -640,7 +640,10 @@ impl App {
             updated.sort_by_key(|e| (event_start_tick(e), event_dur_ticks(e)));
             let next_tick = rest_end % total_ticks;
             let (next_step, _) = tick_to_step_offset(next_tick, period);
-            self.focus_material_voice(next_step as usize, 0);
+            self.apply(crate::Cursor::Note {
+                step: next_step as usize,
+                voice: 0,
+            });
             self.editor
                 .workspace
                 .set_sub_ticks(next_tick % TICKS_PER_STEP);
@@ -676,7 +679,10 @@ impl App {
         updated.push(new_ev);
         updated.sort_by_key(|e| (event_start_tick(e), event_dur_ticks(e)));
 
-        self.focus_material_voice(write_step as usize, 0);
+        self.apply(crate::Cursor::Note {
+            step: write_step as usize,
+            voice: 0,
+        });
         self.editor.workspace.remember_bloom_pitch(primary_midi);
         self.editor
             .workspace
@@ -795,7 +801,10 @@ impl App {
 
         updated.sort_by_key(|e| (event_start_tick(e), event_dur_ticks(e)));
         let (focus_step, _) = tick_to_step_offset(target_start, period);
-        self.focus_material_voice(focus_step as usize, 0);
+        self.apply(crate::Cursor::Note {
+            step: focus_step as usize,
+            voice: 0,
+        });
         self.editor
             .workspace
             .set_sub_ticks(target_start % TICKS_PER_STEP);
@@ -845,7 +854,10 @@ impl App {
         }
         let cur_step = cur.step as usize;
 
-        self.focus_material_voice(cur_step, 0);
+        self.apply(crate::Cursor::Note {
+            step: cur_step,
+            voice: 0,
+        });
         self.editor
             .workspace
             .set_sub_ticks(cur_start % TICKS_PER_STEP);

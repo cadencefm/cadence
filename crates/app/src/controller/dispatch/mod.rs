@@ -3,6 +3,9 @@ use crate::layout::TileId;
 use crate::live_session::{MixFlag, SwitchIntent};
 use crate::*;
 
+mod group;
+pub(crate) use group::{GroupOperation, SelectionEdit};
+pub(crate) mod clipboard;
 mod macros;
 mod material;
 mod menu;
@@ -17,10 +20,13 @@ mod session;
 mod studio;
 pub(crate) mod zones;
 
+use crate::confirmation::{ApprovedReplacement, TakeDisposition};
+use crate::live_session::PendingTake;
+use crate::perform::TakeDestination;
 use cadence_core::rack::ModuleSampleKey;
 pub(crate) use material::{push_modulation, TimingChange, TimingField};
 pub(crate) use mixer::push_rack_send;
-pub(crate) use rack::ExplicitPreset;
+pub(crate) use playback::assets::publication::AssetSave;
 pub(crate) use sample::{RegionChange, SliceGesture};
 
 #[cfg(test)]
@@ -48,7 +54,27 @@ pub(crate) enum Request {
     ClearLaneSwitches(MixFlag),
     Jam(bool),
     Timing(TimingChange),
+    OpenScoreHit {
+        lane: Id,
+        placement: Id,
+        step: u32,
+    },
+    ExactNote {
+        target: editing::NoteTarget,
+        field: editing::NoteField,
+        native: f32,
+    },
+    SelectSteps(workspace::MaterialRange),
+    SelectScore(workspace::ScoreRange),
+    PickMaterial(usize, workspace::MaterialPick),
+    Selection(SelectionEdit),
+    CopySpan(usize),
     KeepSelectedTake,
+    SaveTake(TakeDestination),
+    ConfirmTake(ApprovedReplacement<PendingTake>, TakeDisposition),
+    SaveAsset(AssetSave),
+    LoadMidiProfile(PathBuf),
+    Directory(SettingsDirKind, preferences::DirectoryEdit),
     TogglePlay,
     ReviewStage,
     FireFromJam,
@@ -91,6 +117,12 @@ pub(crate) enum Request {
 /// Closed set of inputs accepted by [`App::apply`]. Hosts supply [`Action`].
 /// Gestures and prepared edits are constructed inside the session.
 pub struct SessionCommand(Request);
+
+impl From<SelectionEdit> for SessionCommand {
+    fn from(edit: SelectionEdit) -> Self {
+        Self(Request::Selection(edit))
+    }
+}
 
 impl From<Action> for SessionCommand {
     fn from(action: Action) -> Self {
@@ -139,6 +171,10 @@ impl From<document::Write> for SessionCommand {
 }
 
 impl SessionCommand {
+    pub fn copy_span(count: usize) -> Self {
+        Self(Request::CopySpan(count))
+    }
+
     /// Use an explicit preset library across project changes until the next rescan.
     pub fn supply_presets(presets: PresetCatalog) -> Self {
         Self(Request::SupplyPresets(presets))
@@ -161,6 +197,40 @@ impl SessionCommand {
             Request::ClearLaneSwitches(flag) => app.clear_every_lane_flag(flag),
             Request::Jam(enabled) => app.set_performance_mode(enabled),
             Request::Timing(change) => change.execute(app),
+            Request::SaveTake(target) => app.publish_take(target),
+            Request::ConfirmTake(approval, disposition) => {
+                app.confirm_take_change(approval, disposition)
+            }
+            Request::SaveAsset(save) => save.execute(app),
+            Request::Directory(kind, edit) => app.edit_config_directory(kind, edit),
+            Request::LoadMidiProfile(path) => app.load_midi_profile_from_path(&path),
+            Request::OpenScoreHit {
+                lane,
+                placement,
+                step,
+            } => app.visit_placement(workspace::PlacementVisit::Hit {
+                lane,
+                placement,
+                step,
+            }),
+            Request::ExactNote {
+                target,
+                field,
+                native,
+            } => app.on_authored_song(|app| target.edit(Dispatch(app), field, native)),
+            Request::SelectSteps(range) => {
+                app.suspend_follow();
+                app.select_material_range(range);
+                Ok(Outcome::default())
+            }
+            Request::SelectScore(range) => {
+                app.suspend_follow();
+                app.select_score_range(range);
+                Ok(Outcome::default())
+            }
+            Request::PickMaterial(step, pick) => app.pick_material(step, pick),
+            Request::Selection(edit) => edit.execute(app),
+            Request::CopySpan(count) => app.copy_span(count),
             Request::KeepSelectedTake => app.keep_take_selection(),
             Request::TogglePlay => app.apply_play(!app.live().playing),
             Request::ReviewStage => app.toggle_stage_key(),
@@ -210,10 +280,57 @@ impl SessionCommand {
     }
 }
 
+/// Save a portable copy and return the file report to the calling host.
+pub struct SaveBundle(pub PathBuf);
+
+/// A command has one result type. Cursor changes are infallible, while
+/// musical operations can fail or produce effects for the host.
+pub trait Command: sealed::Execute {}
+impl<T: sealed::Execute> Command for T {}
+
+mod sealed {
+    use super::*;
+
+    pub trait Execute {
+        type Output;
+        fn run(self, session: Dispatch<'_>) -> Self::Output;
+    }
+
+    impl<T: Into<SessionCommand>> Execute for T {
+        type Output = Result<Outcome>;
+        fn run(self, session: Dispatch<'_>) -> Self::Output {
+            self.into().execute(session.0)
+        }
+    }
+
+    impl Execute for SaveBundle {
+        type Output = Result<cadence_core::store::BundleReport>;
+        fn run(self, session: Dispatch<'_>) -> Self::Output {
+            session.0.save_bundle(&self.0)
+        }
+    }
+
+    impl Execute for Cursor {
+        type Output = ();
+        fn run(self, session: Dispatch<'_>) {
+            self.place(session)
+        }
+    }
+}
+
+/// Only the dispatcher can grant a command access to the live session.
+pub struct Dispatch<'a>(&'a mut App);
+
+impl<'a> Dispatch<'a> {
+    pub(super) fn session(self) -> &'a mut App {
+        self.0
+    }
+}
+
 impl App {
     /// Execute one typed command and reconcile the visible workspace on either outcome.
-    pub fn apply(&mut self, command: impl Into<SessionCommand>) -> Result<Outcome> {
-        let result = command.into().execute(self);
+    pub fn apply<C: Command>(&mut self, command: C) -> C::Output {
+        let result = command.run(Dispatch(self));
         self.sync_viewports();
         result
     }
@@ -275,7 +392,7 @@ impl Action {
             Action::LoadGrooveBank { path } => app.load_filter_groove_bank_from_path(&path),
             Action::ReloadPresets => app.apply_reload_presets(),
             Action::ReloadGrooveBank => app.reload_filter_groove_bank(),
-            Action::SaveBundle { dir } => app.apply_save_bundle(dir),
+            Action::SaveBundle { dir } => app.save_bundle(&dir).map(|_| Outcome::default()),
             Action::Inspect { node } => Ok(Outcome {
                 inspection: Some(InspectionReport::Node(Box::new(app.inspect(node)))),
                 ..Outcome::default()
@@ -305,7 +422,9 @@ impl Action {
             Action::ToggleFollow => Ok(app.toggle_follow()),
             Action::Save { path } => app.apply_save(path),
             Action::SaveTake { path: None } => app.quick_save_take(),
-            Action::SaveTake { path: Some(path) } => app.save_explicit_take(ExplicitTake(path)),
+            Action::SaveTake { path: Some(path) } => {
+                app.publish_take(TakeDestination::Explicit(ExplicitTake(path)))
+            }
             Action::DiscardTake => app.request_discard_take(),
             Action::Load { path } => app.apply_load(path),
             Action::ImportExternal { path } => app.apply_import_external(path),
@@ -321,7 +440,9 @@ impl Action {
             Action::SavePreset { rack, path } => app.apply_save_preset(rack, path),
             Action::SelectNode { node } => navigation::select_node(app, node),
             Action::SelectLane { lane } => navigation::open_lane(app, lane),
-            Action::SelectPlacement { placement } => navigation::select_placement(app, placement),
+            Action::SelectPlacement { placement } => {
+                app.visit_placement(workspace::PlacementVisit::Named(placement))
+            }
             Action::SelectRack { rack } => navigation::open_rack(app, rack),
             Action::SelectEffect { device } => navigation::open_effect(app, device),
             Action::Edit { edit } => app.commit_edit(edit),

@@ -1242,7 +1242,7 @@ fn file_hub_recognizes_a_generated_bundle_with_no_external_audio() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::empty(), dir.path().join("song.json"));
     let bundle = app
-        .save_portable_bundle_to(&dir.path().join("Blank"))
+        .apply(cadence_app::SaveBundle(dir.path().join("Blank")))
         .unwrap();
     assert!(bundle.samples_dir.is_dir());
     assert_eq!(bundle.samples_copied, 0);

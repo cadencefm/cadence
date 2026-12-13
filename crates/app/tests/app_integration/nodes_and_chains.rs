@@ -274,7 +274,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     // Interactive pointer note move on Variation preserves probability (0.50) & retrigger (4)!
     app.apply(Action::SelectNode { node: var_id }).unwrap();
     app.press_keys(["2"]).unwrap();
-    app.set_cursor(0);
+    app.apply(cadence_app::Cursor::Step(0));
     let from_midi = app.project().midi_of(cadence_core::music::Pitch::degree(4));
     let to_midi = app.project().midi_of(cadence_core::music::Pitch::degree(5));
     app.apply_pointer_op(cadence_app::pointer::DragOp::MovePatternNote {

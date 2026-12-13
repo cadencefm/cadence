@@ -293,7 +293,7 @@ impl Workspace {
         true
     }
 
-    pub(crate) fn select_mixer_slot(&mut self, project: &Project, slot: MixerSlot) {
+    pub(super) fn select_mixer_slot(&mut self, project: &Project, slot: MixerSlot) {
         let state = self.mixer_mut();
         state.slot = slot;
         state.detail_follow = true;

@@ -616,7 +616,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     })
     .unwrap();
     let samp_id = app.selected_voice_rack_id().unwrap();
-    app.set_rack_panel_slot(1);
+    app.apply(cadence_app::Cursor::Panel(1));
     let loop_row = app
         .control_descriptors()
         .iter()

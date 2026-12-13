@@ -745,7 +745,7 @@ fn mixer_shortcut_follows_active_lane_rack_and_cursor_syncs_section_blocks() {
     let mut app = App::new_in_memory(Project::demo(), "gm-rack.json".into()).unwrap();
     // Demo lanes: lane 1 -> Lead (rack 1), lane 2 -> Bass (rack 2), lane 3 -> Drums (rack 3).
     app.press_keys(["1"]).unwrap();
-    app.set_arrange_cursor(Some(2), 0); // Lane 2 (Bass -> rack 2)
+    app.apply(cadence_app::Cursor::Score(Some(2), 0)); // Lane 2 (Bass -> rack 2)
     app.press_keys(["4"]).unwrap();
     assert_eq!(app.selected_rack(), RackRef::Rack(2));
 
@@ -759,7 +759,7 @@ fn mixer_shortcut_follows_active_lane_rack_and_cursor_syncs_section_blocks() {
 
     // Back to Arrange on Lane 3 (Drums -> rack 3): `4` focuses rack 3.
     app.press_keys(["1"]).unwrap();
-    app.set_arrange_cursor(Some(3), 0);
+    app.apply(cadence_app::Cursor::Score(Some(3), 0));
     app.press_keys(["4"]).unwrap();
     assert_eq!(app.selected_rack(), RackRef::Rack(3));
 
@@ -771,12 +771,12 @@ fn mixer_shortcut_follows_active_lane_rack_and_cursor_syncs_section_blocks() {
         at_step: Some(64),
     })
     .unwrap();
-    app.set_arrange_cursor(Some(3), 64);
+    app.apply(cadence_app::Cursor::Score(Some(3), 64));
     app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Master,
     ))
     .unwrap();
-    app.set_arrange_cursor(Some(2), 64);
+    app.apply(cadence_app::Cursor::Score(Some(2), 64));
     let bass_lane = app.project().lane(2).unwrap();
     assert_eq!(app.selected_lane(), Some(bass_lane.id));
     assert_eq!(app.selected_node(), Some(5)); // Bass notes

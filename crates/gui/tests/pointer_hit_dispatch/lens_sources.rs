@@ -245,7 +245,7 @@ fn rack_switch_context_menus_preserve_sound_and_fast_primary_clicks_each_toggle_
         let switch = if matches!(switch, RackHit::ModuleBypass(_)) {
             app.apply_pointer_op(crate::focused_source(&app).sound(SoundOp::SelectRackKitZone(0)))
                 .unwrap();
-            app.set_rack_panel_slot(1);
+            app.apply(cadence_app::Cursor::Panel(1));
             let (_, dl) = render_frame(&app);
             dl.hits()
                 .entries()

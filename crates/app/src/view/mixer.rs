@@ -728,7 +728,7 @@ mod tests {
         let strip = app.all_racks()[0];
         app.apply_pointer_op(MixerOp::SelectMixerRack(strip))
             .unwrap();
-        app.set_mixer_slot(MixerSlot::Pan);
+        app.apply(crate::Cursor::Mixer(MixerSlot::Pan));
         app.apply_pointer_op(WorkspaceOp::ToggleTilePin(first))
             .unwrap();
         app.apply_pointer_op(WorkspaceOp::SplitTile {

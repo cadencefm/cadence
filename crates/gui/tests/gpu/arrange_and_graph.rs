@@ -170,7 +170,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         roll_project.lanes[0].placements = vec![Placement::new(place_id, swung_node, 0, 128)];
 
         let mut roll_app = App::new_in_memory(roll_project, demo_path.clone()).unwrap();
-        roll_app.set_arrange_cursor(Some(lane_id), 0);
+        roll_app.apply(cadence_app::Cursor::Score(Some(lane_id), 0));
         roll_app
             .apply(Action::SetArrangeView {
                 view: ArrangeView::Roll,
@@ -206,7 +206,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         cur_app
             .apply(StudioCommand::GoDeck(DeckKind::Arrange))
             .unwrap();
-        cur_app.set_arrange_cursor(None, 14 * 16);
+        cur_app.apply(cadence_app::Cursor::Score(None, 14 * 16));
         let snap_split = AudioSnapshot {
             playing: true,
             absolute_step: 150,
@@ -1039,7 +1039,7 @@ fn gpu_renders_a_section_placed_twice_as_two_bands_with_conductor_badges() {
             at_step: Some(4 * 16),
         })
         .unwrap();
-        app.set_arrange_cursor(None, 8 * 16);
+        app.apply(cadence_app::Cursor::Score(None, 8 * 16));
         app.apply(Action::OwnSectionBlock { placement: None })
             .unwrap();
         let frame = app.frame_view(&snap, STATUS);
@@ -1737,7 +1737,7 @@ fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
         // Open Bridge7 pattern focused on the 2nd sub-step triplet pill (offset 1/3).
         app.apply(Action::SelectNode { node: 2 }).unwrap();
         app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
-        app.set_note_voice(1);
+        app.apply(cadence_app::Cursor::Voice(1));
         let fv_pat = app.frame_view(&snap_bridge, STATUS);
         assert_eq!(fv_pat.chrome.mode_kind, UiModeKind::Normal);
         let pat_ok = fv_pat.decks.iter().any(|d| match &d.view {

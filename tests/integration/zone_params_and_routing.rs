@@ -695,7 +695,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     app.apply(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
     // Pill 0 is always Rack overview, so pill 1 = VCO (#1), pill 2 = Filter (#2).
-    app.set_rack_panel_slot(2);
+    app.apply(cadence_app::Cursor::Panel(2));
     let bd_cutoff_addr = ParamRef::Module {
         rack: 10,
         zone: 1,
@@ -707,7 +707,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Param(a) if a == bd_cutoff_addr))
         .expect("Cutoff control on BD Filter Panel");
-    app.set_control_cursor(cutoff_idx);
+    app.apply(cadence_app::Cursor::Control(cutoff_idx));
     // Live modulated readout in RackLensView reflects Macro 1 on BD Cutoff!
     let fv_inst = app.frame_view(&snap, "test");
     let rack_deck = fv_inst
@@ -901,7 +901,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     assert_eq!(app.rack_ui().tab, RackTab::Panel);
 
     // Step from Rack overview (pill 0) -> VCO (pill 1) -> Filter (pill 2) on BD zone (`z1`) and verify Drive control!
-    app.set_rack_panel_slot(2);
+    app.apply(cadence_app::Cursor::Panel(2));
     let drive_addr = ParamRef::Module {
         rack: 10,
         zone: 1,
@@ -913,7 +913,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Param(a) if a == drive_addr))
         .expect("Drive control on BD Filter Panel");
-    app.set_control_cursor(drive_idx);
+    app.apply(cadence_app::Cursor::Control(drive_idx));
 
     // Undo coalescing on continuous pointer drag: 4 drag updates => ONE undo step!
     let read_drive = |app: &App| {
@@ -963,7 +963,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     // Collect every ModuleParam exposed across all 5 module pills (slots 1..=5 after pill 0 Rack overview) of SMP (`Sampler`, `Filter`, `VCA`, `Amp Env`, `Out`).
     let mut exposed = Vec::new();
     for slot in 1..=5 {
-        app.set_rack_panel_slot(slot);
+        app.apply(cadence_app::Cursor::Panel(slot));
         for c in app.control_descriptors() {
             if let ControlTarget::Param(ParamRef::Module {
                 rack: 10,
@@ -1302,7 +1302,7 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
         .iter()
         .position(|c| c.group == "SENDS" && c.controlled)
         .expect("modulated Send row in Detail::Rack");
-    app.set_control_cursor(send_row);
+    app.apply(cadence_app::Cursor::Control(send_row));
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "VALUE ENTRY");
     assert!(app.value_input_view().unwrap().subtitle.contains("SEND"));

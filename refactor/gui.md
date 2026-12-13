@@ -120,6 +120,8 @@ Follow the [entire binding review](bindings.md) for overlays, including split br
 
 ## Pointer routing
 
+**Cursor routing from b6bcc292.** The combined run caught a vertical lane selection suspending horizontal Follow. [The pointer workflow](../crates/gui/src/pointer/tests.rs#L3545) exercises that distinction. Pointer, hover and keyboard lane selection submit the same typed cursor move. Explicit time movement retains independent Follow policy.
+
 **Material gestures from 8d877384.** [The projected step](../crates/app/src/view/pattern.rs#L493) supplies the velocity stem's voice, gate and value for drawing and hit testing. Codex reviewed the complete [gesture test module](../crates/gui/src/pointer/tests/material_gestures.rs#L10) at 476a8fe1. Its two synthetic projects exercise a root above its lower chord tone, the selected tone, a [change of occurrence](../crates/gui/src/pointer/tests/material_gestures.rs#L88) during a drag and exact restoration by Undo. The separate renderer and event handlers remain open for native pointer capture and grouped selections over subdivided onsets. The [subdivision path](../crates/gui/src/decks/pattern.rs#L2058) still draws one primary stem per onset.
 
 **Viewports from 476a8fe1.** [Wheel and pinch](../crates/gui/src/pointer/scroll.rs#L175) resolve the actual hit independently of hover. Middle drag holds its original address. [Fractional deltas](../crates/gui/src/pointer/scroll.rs#L114) stay with the surface that received them. The control socket no longer supplies a synthetic Move before zoom. Verify native momentum crossing splitters and same-kind retargets during a pan.

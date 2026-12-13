@@ -118,7 +118,7 @@ impl App {
         }
     }
 
-    pub(crate) fn install_midi_profile(
+    pub(super) fn install_midi_profile(
         &mut self,
         profile: cadence_core::midi_map::MidiProfile,
         path: &Path,
@@ -134,22 +134,6 @@ impl App {
             message.push_str(&format!(" · settings not saved: {error:#}"));
         }
         message
-    }
-
-    /// Activate a loaded profile and retain pending settings on a configuration write error.
-    pub(crate) fn load_midi_profile_from_path(&mut self, path: &Path) -> Result<Outcome> {
-        let profile = self.io.as_ref().load_midi_profile(path)?;
-        let message = format!(
-            "Loaded MIDI profile '{}' ({} bindings)",
-            profile.name,
-            profile.mappings.len()
-        );
-        let status = self.install_midi_profile(profile, path, message);
-        self.set_status(status);
-        Ok(Outcome {
-            midi_feedback: self.force_midi_feedback_sync(),
-            ..Outcome::default()
-        })
     }
 
     /// An unassigned keyboard note previews the default sound. Only a real

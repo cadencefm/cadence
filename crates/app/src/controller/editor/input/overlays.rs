@@ -24,22 +24,22 @@ impl App {
         {
             SettingsAction::Handled => {}
             SettingsAction::Submit(kind, path) => {
-                if let Err(error) = self.add_config_dir(kind, path) {
-                    self.set_status(format!("{error:#}"));
-                    return Ok(Outcome::default());
+                match self.apply(Request::Directory(
+                    kind,
+                    preferences::DirectoryEdit::Add(path),
+                )) {
+                    Ok(out) => {
+                        self.editor.overlays.finish_directory();
+                        return Ok(out);
+                    }
+                    Err(error) => self.set_status(format!("{error:#}")),
                 }
-                self.editor.overlays.finish_directory();
-                return Ok(Outcome {
-                    samples_changed: kind == SettingsDirKind::SampleDirs,
-                    ..Outcome::default()
-                });
             }
             SettingsAction::Remove(kind, index) => {
-                let removed = self.remove_config_dir(kind, index);
-                return Ok(Outcome {
-                    samples_changed: removed && kind == SettingsDirKind::SampleDirs,
-                    ..Outcome::default()
-                });
+                return self.apply(Request::Directory(
+                    kind,
+                    preferences::DirectoryEdit::Remove(index),
+                ))
             }
             SettingsAction::PickFolder(kind) => return self.request_settings_directory(kind),
             SettingsAction::ResetConfig => self.reset_config()?,

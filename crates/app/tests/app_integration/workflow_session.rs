@@ -209,7 +209,7 @@ fn nested_cancel_and_overlap_rejection_leave_music_and_navigation_intact() {
         node: existing_node,
     })
     .unwrap();
-    a.set_cursor(7);
+    a.apply(cadence_app::Cursor::Step(7));
     let before = a.project().clone();
     let revision = a.revision();
     a.press_keys([
@@ -249,7 +249,7 @@ fn new_menu_works_in_every_workspace() {
     a.press_keys(["1", "Enter"]).unwrap();
     assert_eq!(a.project().lanes.len(), 1);
     let lane = a.project().lanes[0].id;
-    a.set_arrange_cursor(Some(lane), 0);
+    a.apply(cadence_app::Cursor::Score(Some(lane), 0));
     a.press_keys(["Enter"]).unwrap();
     assert_eq!(a.mode_name(), "PICK");
     a.press_keys(["Esc"]).unwrap();

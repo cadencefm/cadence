@@ -127,7 +127,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         let chord_id = node_id_named(&app, "ChordVisual");
         app.apply(Action::SelectNode { node: chord_id }).unwrap();
         app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
-        app.set_note_voice(1);
+        app.apply(cadence_app::Cursor::Voice(1));
         app.press_keys(["c"]).unwrap();
         let fv_edit = app.frame_view(&snap, STATUS);
         assert_eq!(fv_edit.chrome.mode_kind, UiModeKind::Compose);
@@ -449,7 +449,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
                 )
             })
             .expect("Cutoff control");
-        app.set_control_cursor(cutoff_idx);
+        app.apply(cadence_app::Cursor::Control(cutoff_idx));
         let fv_inst_edit = app.frame_view(&snap, STATUS);
         assert_eq!(fv_inst_edit.chrome.mode_kind, UiModeKind::Normal);
         render_checked(
@@ -625,8 +625,8 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
                 sound: Some(SoundChoice::Template(RackTemplate::Sampler)),
             })
             .unwrap();
-        take_app.set_rack_panel_slot(1);
-        take_app.set_control_cursor(0);
+        take_app.apply(cadence_app::Cursor::Panel(1));
+        take_app.apply(cadence_app::Cursor::Control(0));
         take_app
             .press_keys([
                 cadence_app::KeyStep::stroke("Enter"),

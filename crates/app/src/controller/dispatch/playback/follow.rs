@@ -161,7 +161,7 @@ impl App {
                     .pattern_view_page(self.transport().step)
                     .and_then(|page| page.anchor)
                 {
-                    self.set_cursor(step);
+                    self.apply(crate::Cursor::Step(step));
                 }
             }
             _ => {}

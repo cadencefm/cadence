@@ -192,9 +192,43 @@ impl App {
         }
     }
 
-    pub(super) fn apply_save_bundle(&mut self, dir: PathBuf) -> Result<Outcome> {
-        self.save_portable_bundle_to(&dir)?;
-        Ok(Outcome::default())
+    /// Save a self-contained portable project bundle (`project.json` + copied `samples/`).
+    pub(super) fn save_bundle(
+        &mut self,
+        target_dir: &Path,
+    ) -> Result<cadence_core::store::BundleReport> {
+        let bundle = self.durable_document().portable_bundle()?;
+        let report = self.io.save_portable_bundle(&bundle, target_dir)?;
+        let missing_note = if report.missing_samples.is_empty() {
+            String::new()
+        } else {
+            format!(" ({} missing)", report.missing_samples.len())
+        };
+        self.set_status(format!(
+            "Bundled → {} ({} sample{}{})",
+            report.project_path.display(),
+            report.samples_copied,
+            if report.samples_copied == 1 { "" } else { "s" },
+            missing_note
+        ));
+        self.note_project_success(&report.project_path);
+        Ok(report)
+    }
+
+    /// Activate a loaded profile and retain pending settings on a configuration write error.
+    pub(super) fn load_midi_profile_from_path(&mut self, path: &Path) -> Result<Outcome> {
+        let profile = self.io.as_ref().load_midi_profile(path)?;
+        let message = format!(
+            "Loaded MIDI profile '{}' ({} bindings)",
+            profile.name,
+            profile.mappings.len()
+        );
+        let status = self.install_midi_profile(profile, path, message);
+        self.set_status(status);
+        Ok(Outcome {
+            midi_feedback: self.force_midi_feedback_sync(),
+            ..Outcome::default()
+        })
     }
 
     pub(super) fn apply_set_midi_profile(&mut self, profile: String) -> Result<Outcome> {

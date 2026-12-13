@@ -563,7 +563,7 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
         .unwrap();
     app.apply(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
-    app.set_rack_panel_slot(1); // focus VCO 1 module panel
+    app.apply(cadence_app::Cursor::Panel(1)); // focus VCO 1 module panel
     assert!(app.control_descriptors().iter().any(|c| matches!(
         c.target,
         ControlTarget::Param(ParamRef::Module {

@@ -1296,11 +1296,11 @@ impl App {
                 .iter()
                 .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == device))
             {
-                self.set_control_cursor(new_idx);
+                self.apply(crate::Cursor::Control(new_idx));
             }
         }
         if self.mixer_canvas_focused() && self.selected_rack() == owner {
-            self.set_mixer_slot(MixerSlot::Insert(next));
+            self.apply(crate::Cursor::Mixer(MixerSlot::Insert(next)));
         }
         Ok(out)
     }

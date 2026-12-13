@@ -178,7 +178,9 @@ impl App {
             }],
             format!("Created node '{resolved_name}'"),
         )?;
-        self.focus_new_material(id, tile)?;
+        if let Err(error) = self.focus_new_material(id, tile) {
+            self.set_status(format!("Edit committed · could not open lens · {error:#}"));
+        }
         Ok(out)
     }
 
@@ -311,7 +313,7 @@ impl App {
             }],
             format!("Created variation '{resolved_name}' over '{base_name}'"),
         )?;
-        self.apply(StudioCommand::OpenNode(id))?;
+        self.reveal_after_edit(StudioCommand::OpenNode(id));
         Ok(out)
     }
 
@@ -362,7 +364,7 @@ impl App {
             vec![edit],
             format!("Detached '{source_name}' → '{resolved_name}'"),
         )?;
-        self.apply(StudioCommand::OpenNode(id))?;
+        self.reveal_after_edit(StudioCommand::OpenNode(id));
         Ok(out)
     }
 
@@ -469,7 +471,7 @@ impl App {
             ),
         )?;
         self.show_workspace(Workspace::Arrange);
-        self.apply(StudioCommand::OpenPlacement(id))?;
+        self.reveal_after_edit(StudioCommand::OpenPlacement(id));
         Ok(out)
     }
 
@@ -592,7 +594,7 @@ impl App {
         }
         let out = self.commit(edits, format!("Created lane {name}"))?;
         self.show_workspace(Workspace::Arrange);
-        self.apply(StudioCommand::OpenPlacement(placement_id))?;
+        self.reveal_after_edit(StudioCommand::OpenPlacement(placement_id));
         Ok(out)
     }
 
@@ -717,7 +719,7 @@ impl App {
             .iter()
             .position(|c| matches!(c.target, ControlTarget::Chain { node: n, .. } if n == node))
         {
-            self.set_control_cursor(row);
+            self.apply(crate::Cursor::Control(row));
         }
     }
 
@@ -965,7 +967,7 @@ impl App {
             .extract_rhythm(source, id, Some(resolved_name.clone()))?;
         let label = format!("Extracted rhythm '{resolved_name}' from '{source_name}'");
         let out = self.commit(vec![Edit::PutNode { node: extracted }], label)?;
-        self.apply(StudioCommand::OpenNode(id))?;
+        self.reveal_after_edit(StudioCommand::OpenNode(id));
         Ok(out)
     }
 
@@ -983,7 +985,7 @@ impl App {
             .extract_contour(source, id, Some(resolved_name.clone()))?;
         let label = format!("Extracted contour '{resolved_name}' from '{source_name}'");
         let out = self.commit(vec![Edit::PutNode { node: extracted }], label)?;
-        self.apply(StudioCommand::OpenNode(id))?;
+        self.reveal_after_edit(StudioCommand::OpenNode(id));
         Ok(out)
     }
 
@@ -1005,7 +1007,9 @@ impl App {
             }],
             "Forked definition; referenced inputs remain shared".into(),
         )?;
-        self.focus_new_material(id, tile)?;
+        if let Err(error) = self.focus_new_material(id, tile) {
+            self.set_status(format!("Edit committed · could not open lens · {error:#}"));
+        }
         Ok(out)
     }
 
@@ -1042,7 +1046,7 @@ impl App {
             }],
             "Froze finite range; generating dependencies removed".into(),
         )?;
-        self.apply(StudioCommand::OpenNode(id))?;
+        self.reveal_after_edit(StudioCommand::OpenNode(id));
         Ok(out)
     }
 

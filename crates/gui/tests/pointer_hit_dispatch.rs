@@ -1290,7 +1290,7 @@ fn wheel_and_zoom_use_the_hovered_sound_rack_twin_without_changing_focus() {
             .unwrap();
         app.apply(StudioCommand::SetRackTab(tab)).unwrap();
         if tab == RackTab::Panel {
-            app.set_rack_panel_slot(1);
+            app.apply(cadence_app::Cursor::Panel(1));
         }
         let original = labels(&render_frame(&app).0, first);
         app.apply_pointer_op(WorkspaceOp::SplitTile {
@@ -2796,7 +2796,7 @@ fn rack_quick_module_cards_header_focus_direct_2d_handle_drag_and_effect_semanti
     app.set_zoomed(true);
     app.apply(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
-    app.set_rack_panel_slot(0);
+    app.apply(cadence_app::Cursor::Panel(0));
 
     let (frame_quick, dl_quick) = render_frame(&app);
     assert_eq!(dl_quick.current_clip(), dl_quick.viewport);

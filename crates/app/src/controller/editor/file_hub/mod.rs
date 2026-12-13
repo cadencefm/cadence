@@ -509,7 +509,11 @@ impl FileHubState {
             .active_voice_rack_id()
             .and_then(|id| app.rack(id))
             .map_or("rack", |rack| rack.name.as_str());
-        let preset_path = crate::confirmation::preset_destination(&dir, preset_name)
+        let preset_path =
+            crate::controller::dispatch::playback::assets::publication::preset_destination(
+                &dir,
+                preset_name,
+            )
             .display()
             .to_string();
         let midi_profile_path = app

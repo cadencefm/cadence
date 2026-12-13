@@ -27,7 +27,7 @@ Review workspace dependency directions, feature edges, shipped binaries and actu
 - [ ] [`src/host/io.rs`](../src/host/io.rs)
 - [ ] [`src/host/gui.rs`](../src/host/gui.rs)
 
-**Dialog and write authority from 2ba2a728.** [Native replies](../crates/app/src/controller/editor/file_hub/dialog.rs#L208) check the session, initiating sheet and subject and consume the request on every result. [Host hooks](../src/host/mod.rs#L795) exercise Save and Quit, cancellation, duplicate results and an unavailable chooser. Disk checks cover aliasing through a redirected parent, refusal of redirected leaf names and reserved destinations. [Output resolution](../crates/app/src/host_io.rs#L215) cannot identify every case alias of a future file. Test on both case-sensitive and case-insensitive volumes. [Existing assets](../crates/app/src/confirmation/asset.rs#L125) are compared before replacement. Verify a late competing change cannot be lost between comparison and rename. Include project, groove and native replacement routes.
+**Dialog and write authority from 2ba2a728.** [Native replies](../crates/app/src/controller/editor/file_hub/dialog.rs#L208) check the session, initiating sheet and subject and consume the request on every result. [Host hooks](../src/host/mod.rs#L795) exercise Save and Quit, cancellation, duplicate results and an unavailable chooser. Disk checks cover aliasing through a redirected parent, refusal of redirected leaf names and reserved destinations. [Output resolution](../crates/app/src/host_io.rs#L215) cannot identify every case alias of a future file. Test on both case-sensitive and case-insensitive volumes. [Existing assets](../crates/app/src/controller/dispatch/playback/assets/publication.rs#L115) are compared before replacement. Verify a late competing change cannot be lost between comparison and rename. Include project, groove and native replacement routes.
 
 ## Audio, MIDI and export
 
@@ -57,6 +57,8 @@ Codex from 2ba2a728 ran the release editor in a separate session with normal aud
 - Rewound under Brass Pad, played a two-bar take and muted Lead. The trial stayed active across Stop. After cancelling the preview and declining a typed discard, the saved journal started from the exact project saved to disk and recorded one mute at step 16. Retrying the same short name failed without changing the bytes. Wire floats still use different decimal precision from disk. See [issue 90](https://github.com/cadencefm/cadence/issues/90).
 
 ## Remote adapters
+
+**Publication from b6bcc292.** File Hub, native chooser and explicit session paths submit [typed operations](../crates/app/src/controller/dispatch/mod.rs#L188) with distinct replacement authority. The host receives portable bundle reports without access to a second writer. Check growing takes against delayed native choices and keep the platform-specific dialog review open.
 
 **Dispatch review from 61c7be39.** The [action declaration](../src/host/protocol/wire.rs#L624) defines the wire fields for both exhaustive conversions. [Field conversions](../src/host/protocol/wire.rs#L484) delegate to the domain codecs, including optional and repeated values. An unknown effect now fails on decode. The [script runner](../src/host/script.rs#L52) applies single actions, action lists and duration advances through the same outcome and browser handling. Clock advancement requires the typed action. Compare cancellation and host errors across replay, interactive keys, pointer simulation and the [control socket](../src/host/protocol/mod.rs#L1494).
 

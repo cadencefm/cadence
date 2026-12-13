@@ -63,18 +63,18 @@ use controller::dispatch::{Request, TimingChange, TimingField};
 pub use controller::editor::{phrase_bloom, pointer, rack, radial, selection};
 pub(crate) use controller::{
     dispatch::playback::{document, follow, overrides, perform, preview, sections, transport},
-    dispatch::recording,
+    dispatch::{clipboard, recording, GroupOperation, SelectionEdit},
     editor::{
-        arrangement, browser, clipboard, editing, file_hub, groove_browser, input, navigation,
-        picker, preset_browser, sample_deck, song_props, value_editor, workspace, zones,
+        arrangement, browser, editing, file_hub, groove_browser, input, navigation, picker,
+        preset_browser, sample_deck, song_props, value_editor, workspace, zones,
     },
     hardware::{capture_session, devices, midi, preferences},
 };
 pub use controller::{
-    dispatch::{BypassTarget, MixTarget, SessionCommand},
+    dispatch::{BypassTarget, Command, MixTarget, SaveBundle, SessionCommand},
     App,
 };
-pub use workspace::{ArrangeUiState, BankUiState, MixerUiState};
+pub use workspace::{ArrangeUiState, BankUiState, Cursor, MixerUiState};
 
 pub use action::{Action, ChainSite, PlacedSound, SampleEditOp};
 pub use arrangement::{ArrangeView, EventInspectionView, EventSourceView};

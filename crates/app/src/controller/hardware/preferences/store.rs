@@ -1,5 +1,5 @@
 //! Validated preferences and save policy. Writes use the injected host.
-use super::{Adjustment, Effect, Timing};
+use super::{Adjustment, DirectoryEdit, Effect, Timing};
 use crate::generation::Generation;
 use crate::layout::WorkspacePreset;
 use crate::state::{SettingsCoreRow as Row, SettingsDirKind};
@@ -120,26 +120,32 @@ impl Preferences {
         self.config.record_recent_project_canonical(path);
     }
 
-    pub(super) fn add_directory(&mut self, kind: SettingsDirKind, path: &str) -> Result<()> {
-        const MAX_PATH_BYTES: usize = 512;
-        ensure!(
-            !path.is_empty() && path.len() <= MAX_PATH_BYTES && !path.chars().any(char::is_control),
-            "Directory path must be 1..={MAX_PATH_BYTES} printable bytes"
-        );
-        let paths = kind.paths_mut(&mut self.config);
-        if !paths.iter().any(|p| p == path) {
-            paths.push(path.to_owned());
-        }
-        Ok(())
-    }
-
-    pub(super) fn remove_directory(
+    pub(super) fn edit_directory(
         &mut self,
         kind: SettingsDirKind,
-        index: usize,
-    ) -> Option<String> {
+        edit: DirectoryEdit,
+    ) -> Result<Option<(&'static str, String)>> {
         let paths = kind.paths_mut(&mut self.config);
-        (index < paths.len()).then(|| paths.remove(index))
+        Ok(match edit {
+            DirectoryEdit::Add(raw) => {
+                const MAX_PATH_BYTES: usize = 512;
+                let path = raw.trim();
+                ensure!(
+                    !path.is_empty()
+                        && path.len() <= MAX_PATH_BYTES
+                        && !path.chars().any(char::is_control),
+                    "Directory path must be 1..={MAX_PATH_BYTES} printable bytes"
+                );
+                if paths.iter().any(|p| p == path) {
+                    return Ok(None);
+                }
+                paths.push(path.to_owned());
+                Some(("Added", path.to_owned()))
+            }
+            DirectoryEdit::Remove(index) => {
+                (index < paths.len()).then(|| ("Removed", paths.remove(index)))
+            }
+        })
     }
 
     pub(super) fn remember_window(

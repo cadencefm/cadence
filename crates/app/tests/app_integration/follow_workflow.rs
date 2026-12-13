@@ -24,8 +24,8 @@ fn follow(app: &mut App) {
 #[test]
 fn follow_queries_and_toggles_do_not_move_editors_or_create_undo_entries() {
     let mut a = app(4);
-    a.set_arrange_cursor(None, 16);
-    a.set_cursor(3);
+    a.apply(cadence_app::Cursor::Score(None, 16));
+    a.apply(cadence_app::Cursor::Step(3));
     let project = a.project().clone();
     let selected = (
         a.selected_node(),
@@ -77,7 +77,7 @@ fn manual_navigation_returns_to_saved_editing_page_and_tw_resumes() {
         PointerOp::Material(MaterialOp::SelectPatternStep { step: 31 }),
     ] {
         let mut a = app(4);
-        a.set_cursor(2);
+        a.apply(cadence_app::Cursor::Step(2));
         follow(&mut a);
         a.observe_transport(83, 83 + 1, true, false);
         a.apply_pointer_op(op.clone()).unwrap();
@@ -117,7 +117,7 @@ fn manual_navigation_returns_to_saved_editing_page_and_tw_resumes() {
         },
     ] {
         let mut a = app(2);
-        a.set_cursor(32);
+        a.apply(cadence_app::Cursor::Step(32));
         follow(&mut a);
         a.apply_pointer_op(op.clone()).unwrap();
         assert_eq!(a.follow_mode(), FollowMode::Suspended, "{op:?}");
@@ -131,7 +131,7 @@ fn manual_navigation_returns_to_saved_editing_page_and_tw_resumes() {
         anchor: None,
     })
     .unwrap();
-    a.set_arrange_cursor(None, 16);
+    a.apply(cadence_app::Cursor::Score(None, 16));
     follow(&mut a);
     a.observe_transport(200, 200 + 1, true, false);
     // Playhead-seeded handoff: horizontal scroll (+1 bar) in Arrange Placements pans +1 bar from the live
@@ -161,7 +161,7 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     //    without mutating `arrange_ui.step` or `selected_lane`.
     let mut a = app(4);
     a.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    a.set_arrange_cursor(None, 0);
+    a.apply(cadence_app::Cursor::Score(None, 0));
     let lane0 = a.selected_lane();
     a.press_keys(["t", "w"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
@@ -207,7 +207,7 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
         view: ArrangeView::Overview,
     })
     .unwrap();
-    a.set_arrange_cursor(None, 0);
+    a.apply(cadence_app::Cursor::Score(None, 0));
     a.press_keys(["t", "w"]).unwrap();
     a.observe_transport(98, 99, true, false);
     let ov_follow_start = a.arrange_view_page(98, a.arrange_visible_bars()).start;
@@ -225,7 +225,7 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
         view: ArrangeView::Roll,
     })
     .unwrap();
-    a.set_arrange_cursor(None, 0);
+    a.apply(cadence_app::Cursor::Score(None, 0));
     a.press_keys(["t", "w"]).unwrap();
     a.observe_transport(100, 101, true, false);
     let roll_follow_start = a.arrange_view_page(100, a.arrange_visible_bars()).start;
@@ -241,7 +241,7 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
 
     // 3. Pattern canvas: horizontal scroll pans `pattern_step_scroll` from Follow page while keeping `cursor` stationary.
     let mut p = app(4);
-    p.set_cursor(2);
+    p.apply(cadence_app::Cursor::Step(2));
     p.press_keys(["t", "w"]).unwrap();
     p.observe_transport(83, 84, true, false);
     p.apply_pointer_op(ViewportOp::ScrollDeck {
@@ -267,7 +267,7 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     // 4. Jam mode must not suspend follow or overwrite parked arrange step.
     let mut j = app(4);
     j.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    j.set_arrange_cursor(None, 16);
+    j.apply(cadence_app::Cursor::Score(None, 16));
     j.press_keys(["t", "w"]).unwrap();
     j.observe_transport(144, 145, true, false);
     j.apply(cadence_app::SessionCommand::jam(true)).unwrap();
@@ -280,7 +280,7 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
 #[test]
 fn point_entry_edits_saved_position_and_invalid_transactions_do_not_suspend() {
     let mut a = app(2);
-    a.set_cursor(32);
+    a.apply(cadence_app::Cursor::Step(32));
     follow(&mut a);
     a.observe_transport(83, 83 + 1, true, false);
     assert_eq!(a.pattern_view_page(83).unwrap().start, 16);
@@ -426,8 +426,8 @@ fn source_local_navigation_and_back_do_not_restore_old_follow_mode() {
 #[test]
 fn cached_song_gaps_and_preview_clocks_remain_separate() {
     let mut a = app(4);
-    a.set_arrange_cursor(None, 16);
-    a.set_cursor(3);
+    a.apply(cadence_app::Cursor::Score(None, 16));
+    a.apply(cadence_app::Cursor::Step(3));
     follow(&mut a);
     a.observe_transport(83, 83 + 1, false, false);
     a.observe_transport(20, 20 + 1, false, false);
@@ -498,6 +498,6 @@ fn document_boundaries_clear_old_anchors_but_keep_the_preference() {
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.apply(Action::SelectNode { node: 4 }).unwrap();
     follow(&mut a);
-    a.set_cursor(3);
+    a.apply(cadence_app::Cursor::Step(3));
     assert_eq!(a.pattern_view_page(20).unwrap().origin, PageOrigin::Editing);
 }

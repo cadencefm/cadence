@@ -156,7 +156,7 @@ fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallba
     // 3. Clearing `HoveredContext` falls back cleanly to focused deck selection (`W` mutes lane 0 on Arrange,
     //    `V` opens `LENS · SCORE`).
     app.set_hovered_context(None);
-    app.set_arrange_cursor(Some(lane0), 0);
+    app.apply(cadence_app::Cursor::Score(Some(lane0), 0));
     let muted_before = app.flags().lane_muted(lane0);
     app.press_keys(["w"]).unwrap();
     assert_ne!(app.flags().lane_muted(lane0), muted_before);

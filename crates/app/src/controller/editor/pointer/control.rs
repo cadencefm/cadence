@@ -59,7 +59,7 @@ impl ControlOp {
                 Ok(out)
             }
             Self::SelectControlRow(row) => {
-                app.set_control_cursor(row);
+                app.apply(crate::Cursor::Control(row));
                 Ok(Outcome::default())
             }
             Self::OpenFocusedControl => app.open_current(),

@@ -89,12 +89,12 @@ fn bundle_reopens_the_authored_media_during_a_trial_in_both_virtual_hosts() {
             .unwrap();
         fs.insert_file("occupied/project.json", b"unrelated".to_vec());
         assert!(app
-            .save_portable_bundle_to(Path::new("/music/occupied"))
+            .apply(cadence_app::SaveBundle("/music/occupied".into()))
             .is_err());
         assert_eq!(fs.read_file("occupied/project.json").unwrap(), b"unrelated");
         assert!(!fs.exists(Path::new("occupied/samples")));
         let report = app
-            .save_portable_bundle_to(Path::new("/music/copied"))
+            .apply(cadence_app::SaveBundle("/music/copied".into()))
             .unwrap();
         assert_eq!(report.samples_copied, 1);
         assert!(app.durable_document().preview_active());
@@ -157,7 +157,7 @@ fn bundle_relocation_preserves_missing_references_and_shared_sample_identity() {
     assert_eq!(reopened.sample_issues().len(), 1);
     assert_eq!(reopened.sample_issues()[0].key.zone_id, 3);
     let second = reopened
-        .save_portable_bundle_to(&root.path().join("second"))
+        .apply(cadence_app::SaveBundle(root.path().join("second")))
         .unwrap();
     assert_eq!(second.samples_copied, 2);
     assert_eq!(second.missing_samples, ["./samples/Kick_hit.wav"]);

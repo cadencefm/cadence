@@ -231,8 +231,9 @@ impl TileWorkspace {
         at: MaterialOccurrence,
         output: Id,
         cursor: usize,
+        selected: Option<Id>,
     ) -> Result<()> {
-        let is_silence = self.arrange().placement != Some(at.placement);
+        let is_silence = selected != Some(at.placement);
         let target = layout::Target::Node(output);
         let available = self
             .layout
@@ -431,6 +432,74 @@ impl App {
         }
     }
 
+    /// Resolve the visit first. Only an admitted lens can change the
+    /// Score position, suspended Follow state or return trail.
+    pub(in crate::controller) fn visit_placement(
+        &mut self,
+        visit: super::PlacementVisit,
+    ) -> Result<Outcome> {
+        use super::PlacementVisit;
+        let project = self.playback.project();
+        let (block, step) = match visit {
+            PlacementVisit::Named(id) | PlacementVisit::Local(id) => {
+                let block = self.block(id).context("Placement missing")?;
+                let step = block.start_step().max(0) as u32;
+                (
+                    block,
+                    step.min(project.arrangement_steps().saturating_sub(1) as u32),
+                )
+            }
+            PlacementVisit::Hit {
+                lane,
+                placement,
+                step,
+            } => {
+                if !self.lenses().score_hit(project, lane, placement, step) {
+                    return Ok(Outcome::default());
+                }
+                let block = super::score::block_at(project, Some(lane), step, placement)
+                    .context("Placement missing")?;
+                (block, step)
+            }
+        };
+        let lane = block.lane;
+        let id = block.id();
+        let rack = project.lane(lane).context("Lane missing")?.rack;
+        let local = matches!(visit, PlacementVisit::Local(_));
+        let material = match block.as_play() {
+            Some(place) => TileWorkspace::material_at(
+                project,
+                lane,
+                step,
+                place,
+                block.home.instance().map(|v| v.id),
+            ),
+            None => TileWorkspace::score_material_at(project, lane, step),
+        };
+        let origin = self.navigation();
+        let workspace = &mut self.editor.workspace;
+        if let Some((at, output, cursor)) = material {
+            workspace.inspect_placement(at, output, cursor, Some(id))?;
+            workspace.layout.set_zoom(false);
+        } else {
+            ensure!(!local, "Placement has no material to edit");
+            workspace.show_lens(Deck::song(DeckKind::Arrange))?;
+        }
+        if matches!(visit, PlacementVisit::Hit { .. }) {
+            workspace.anchor_score_selection(project, Some(lane), step);
+        }
+        workspace.focus_resolved_block(&block, rack, step);
+        workspace.set_score_inline(crate::layout::ScoreInlineFocus::Placement(id));
+        if local {
+            workspace.begin_material(EditScope::Placement(id));
+        }
+        workspace.push_navigation(origin);
+        self.suspend_follow();
+        self.clear_status();
+        self.finish_tile_navigation();
+        Ok(Outcome::default())
+    }
+
     pub(crate) fn focus_material_occurrence(
         &mut self,
         at: MaterialOccurrence,
@@ -439,7 +508,7 @@ impl App {
     ) -> Result<()> {
         self.editor
             .workspace
-            .inspect_placement(at, output, cursor)?;
+            .inspect_placement(at, output, cursor, self.selected_placement())?;
         self.clear_status();
         self.editor.workspace.layout.set_zoom(false);
         self.finish_tile_navigation();
@@ -983,7 +1052,7 @@ mod tests {
         }
         app.focus_tile(score);
         let lane = app.project().lanes[0].id;
-        app.set_arrange_cursor(Some(lane), 0);
+        app.apply(crate::Cursor::Score(Some(lane), 0));
         assert!(app.selected_placement().is_some());
         app.set_zoomed(true);
         let before = app.layout().clone();
@@ -1089,7 +1158,7 @@ mod tests {
         app.toggle_tile_pin(tile1).unwrap();
         app.apply(StudioCommand::SetRackTab(RackTab::Panel))
             .unwrap();
-        app.set_rack_panel_slot(1);
+        app.apply(crate::Cursor::Panel(1));
         app.apply_pointer_op(
             crate::pointer::focused_test_source(&app)
                 .sound(crate::pointer::SoundOp::SetRackStripScroll(0)),

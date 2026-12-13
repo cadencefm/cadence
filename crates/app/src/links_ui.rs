@@ -348,7 +348,7 @@ impl App {
             ParamRef::Rack { rack, .. } => {
                 self.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))?;
                 self.apply(StudioCommand::SetRackTab(RackTab::Panel))?;
-                self.set_rack_panel_slot(0);
+                self.apply(crate::Cursor::Panel(0));
                 self.focus_control_for_param(target);
             }
             ParamRef::Zone { rack, zone, .. } => {
@@ -451,7 +451,7 @@ impl App {
             .iter()
             .position(|c| matches!(c.target, ControlTarget::Param(a) if a == target))
         {
-            self.set_control_cursor(pos);
+            self.apply(crate::Cursor::Control(pos));
             return true;
         }
         false

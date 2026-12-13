@@ -44,7 +44,7 @@ impl SoundOp {
         match self {
             Self::SelectRackTab(tab) => app.apply(StudioCommand::SetRackTab(tab)),
             Self::SelectRackModule(slot) | Self::BrowseRackModule(slot) => {
-                app.set_rack_panel_slot(slot);
+                app.apply(crate::Cursor::Panel(slot));
                 if matches!(self, Self::BrowseRackModule(_)) {
                     return app.browse_samples();
                 }

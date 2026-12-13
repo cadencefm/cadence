@@ -145,7 +145,7 @@ fn rack_quick_cards_focused_module_semantic_pods_routing_pod_and_all_effect_pods
         .unwrap();
     app.apply(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
-    app.set_rack_panel_slot(0);
+    app.apply(cadence_app::Cursor::Panel(0));
 
     // 1. Quick Strip (`slot == 0`): side-by-side self-contained module cards in signal-flow order,
     //    `Env Mod` cable pin owned by `Acid Filter` card, `Out` controls isolated into `quick_out_controls`,
@@ -195,7 +195,7 @@ fn rack_quick_cards_focused_module_semantic_pods_routing_pod_and_all_effect_pods
     //    outgoing cables (e.g. VCO A -> Acid Filter) or Out bus routing populate `PATCH SENDS & ROUTING`.
     let pill_count = quick_rack.modules.len();
     for slot in 1..pill_count {
-        app.set_rack_panel_slot(slot);
+        app.apply(cadence_app::Cursor::Panel(slot));
         let rv = rack_view_of(&app);
         let pill = &rv.modules[slot];
         assert!(

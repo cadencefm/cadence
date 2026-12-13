@@ -329,7 +329,7 @@ impl App {
         let section_id = placed.as_ref().map_or(id, |p| p.section);
         let instance_id = placed.as_ref().map(|p| p.instance);
         if let Some(p) = &placed {
-            self.set_arrange_cursor(None, p.start_step);
+            self.apply(crate::Cursor::Score(None, p.start_step));
         }
         self.set_score_inline(crate::layout::ScoreInlineFocus::Section(section_id));
         let detail = Detail::Orbit(instance_id);
@@ -1324,7 +1324,7 @@ mod tests {
         // Slide the captured Chorus block 4 steps earlier into pickup territory (bar 8.4, step 124).
         let sec_item_id = captured.id;
         app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-        app.set_arrange_cursor(Some(lead_lane), 128);
+        app.apply(crate::Cursor::Score(Some(lead_lane), 128));
         assert_eq!(app.selected_placement(), Some(sec_item_id));
         app.apply_pointer_op(crate::pointer::DragOp::MoveArrangePlacement {
             lane_id: lead_lane,

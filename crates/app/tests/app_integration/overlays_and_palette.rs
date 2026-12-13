@@ -325,7 +325,7 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
         .iter()
         .position(|c| c.group != "QUICK")
         .expect("non-QUICK control row");
-    app.set_control_cursor(non_pin_idx);
+    app.apply(cadence_app::Cursor::Control(non_pin_idx));
     app.press_keys(["r"]).unwrap();
     assert_eq!(app.mode_name(), "VALUE ENTRY");
     let vi = match crate::common::snap_view(&app).overlay {
@@ -799,7 +799,7 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
             )
         })
         .expect("Cutoff control");
-    app.set_control_cursor(cutoff_idx);
+    app.apply(cadence_app::Cursor::Control(cutoff_idx));
     app.press_keys(["Enter", "1"]).unwrap();
     assert_eq!(app.mode_name(), "VALUE ENTRY");
     assert_eq!(app.command_line(), None, "Must NOT open Action Palette");
@@ -877,7 +877,7 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
             )
         })
         .expect("LowMidi control");
-    app.set_control_cursor(low_idx);
+    app.apply(cadence_app::Cursor::Control(low_idx));
     app.press_keys(["Enter", "C", "2", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(app.voice_patch(kit_id).unwrap().zones[0].low_midi, 36);
@@ -886,7 +886,7 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
     app.press_keys(["4"]).unwrap();
     app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(r0))
         .unwrap();
-    app.set_mixer_slot(MixerSlot::Fader);
+    app.apply(cadence_app::Cursor::Mixer(MixerSlot::Fader));
     app.press_keys([
         cadence_app::KeyStep::stroke("e"),
         cadence_app::KeyStep::text("-6db"),
@@ -898,7 +898,7 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
         cadence_core::dsp::lin_to_db(app.rack(app.project().racks[0].id).unwrap().out.gain);
     assert!((gain_db - (-6.0)).abs() < 0.15, "gain_db={gain_db}");
 
-    app.set_mixer_slot(MixerSlot::Pan);
+    app.apply(cadence_app::Cursor::Mixer(MixerSlot::Pan));
     app.press_keys(["e", "R", "5", "0", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
     let pan = app.rack(app.project().racks[0].id).unwrap().out.pan;

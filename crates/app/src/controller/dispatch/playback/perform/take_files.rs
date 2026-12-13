@@ -28,25 +28,13 @@ impl App {
         let path = self
             .suggested_take_path()
             .context("Choose a different filename in Save Take As")?;
-        self.propose_take_save(path)
-    }
-
-    pub(crate) fn propose_take_save(&mut self, path: PathBuf) -> Result<Outcome> {
         self.publish_take(TakeDestination::Proposed(path))
     }
 
-    pub(in crate::controller::dispatch) fn save_explicit_take(
+    pub(in crate::controller::dispatch) fn publish_take(
         &mut self,
-        path: ExplicitTake,
+        destination: TakeDestination,
     ) -> Result<Outcome> {
-        self.publish_take(TakeDestination::Explicit(path))
-    }
-
-    pub(crate) fn save_chosen_take(&mut self, path: ChosenFile<TakeFile>) -> Result<Outcome> {
-        self.publish_take(TakeDestination::Chosen(path))
-    }
-
-    fn publish_take(&mut self, destination: TakeDestination) -> Result<Outcome> {
         let (target, events) = self.playback.session.publish_take(
             self.io.as_ref(),
             &self.playback.doc,
@@ -80,7 +68,7 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn confirm_take_change(
+    pub(in crate::controller::dispatch) fn confirm_take_change(
         &mut self,
         approval: ApprovedReplacement<PendingTake>,
         disposition: TakeDisposition,

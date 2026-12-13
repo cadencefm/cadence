@@ -140,7 +140,7 @@ impl App {
             }
             HoveredEntity::ArrangeLane { lane_id } => {
                 if !self.has_arrange_multi_selection() {
-                    self.set_arrange_cursor(Some(lane_id), self.arrange_ui().step);
+                    self.apply(crate::Cursor::Lane(lane_id));
                 }
             }
             HoveredEntity::ArrangeSection { instance_id } => {
@@ -150,13 +150,13 @@ impl App {
                         .instance(instance_id)
                         .map(|inst| inst.start_step)
                     {
-                        self.set_arrange_cursor(None, start);
+                        self.apply(crate::Cursor::Score(None, start));
                     }
                 }
             }
             HoveredEntity::ArrangeStep { step } => {
                 if !self.has_arrange_multi_selection() {
-                    self.set_arrange_cursor(None, step);
+                    self.apply(crate::Cursor::Score(None, step));
                 }
             }
             HoveredEntity::PatternNote {
@@ -166,12 +166,12 @@ impl App {
                 ..
             } => {
                 if self.selected_node() == Some(node_id) && !self.has_pattern_multi_selection() {
-                    self.focus_material_voice(step, voice);
+                    self.apply(crate::Cursor::Note { step, voice });
                 }
             }
             HoveredEntity::PatternStep { node_id, step } => {
                 if self.selected_node() == Some(node_id) && !self.has_pattern_multi_selection() {
-                    self.set_cursor(step);
+                    self.apply(crate::Cursor::Step(step));
                 }
             }
             HoveredEntity::PatternSource { node_id } => {
@@ -180,7 +180,7 @@ impl App {
                     .map(|n| n.body.sources())
                     .and_then(|s| s.into_iter().position(|id| id == node_id))
                 {
-                    self.set_source_cursor(pos);
+                    self.apply(crate::Cursor::Source(pos));
                 }
             }
             HoveredEntity::RackModule {
@@ -195,7 +195,7 @@ impl App {
                         if panel_slot.is_some() {
                             if let Some(index) = zone.modules.iter().position(|m| m.id == module_id)
                             {
-                                self.set_rack_panel_slot(index + 1);
+                                self.apply(crate::Cursor::Panel(index + 1));
                             }
                         } else if patchbay_pos.is_some() {
                             self.editor.workspace.reveal_patchbay_module(
@@ -235,7 +235,7 @@ impl App {
                 }
             }
             HoveredEntity::ControlRow { row, .. } => {
-                self.set_control_cursor(row);
+                self.apply(crate::Cursor::Control(row));
             }
             HoveredEntity::Effect { device_id, .. } => {
                 if let Some(pos) = self
@@ -243,7 +243,7 @@ impl App {
                     .iter()
                     .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == device_id))
                 {
-                    self.set_control_cursor(pos);
+                    self.apply(crate::Cursor::Control(pos));
                 }
             }
             HoveredEntity::MixerRack { rack, slot } => {
@@ -253,7 +253,7 @@ impl App {
                     .select_mixer_strip(self.playback.project(), rack)
                 {
                     if let Some(slot) = slot {
-                        self.set_mixer_slot(slot);
+                        self.apply(crate::Cursor::Mixer(slot));
                     }
                 }
             }
@@ -277,11 +277,7 @@ impl App {
                 self.editor.workspace.focus_bank_pane(pane);
             }
             HoveredEntity::MacroSlot { index, binding } => {
-                self.editor.workspace.focus_macro(
-                    self.playback.project(),
-                    usize::from(index),
-                    binding,
-                );
+                self.apply(crate::Cursor::MacroBinding { index, binding });
             }
             HoveredEntity::Lens(hit) => return hit.reveal(self, hov.tile),
             HoveredEntity::TakeBar { bar_index } => {
@@ -396,10 +392,10 @@ impl App {
             NormalVerb::ActivateOrOpen => self.execute_hover_activate_or_open(modifiers),
             NormalVerb::GoBack => {
                 if self.pattern_canvas_focused() && self.has_pattern_multi_selection() {
-                    return Some(self.delete_pattern_multi_selection());
+                    return Some(self.apply(SelectionEdit::DeleteMaterial));
                 }
                 if self.arrange_canvas_focused() && self.has_arrange_multi_selection() {
-                    return Some(self.delete_arrange_multi_selection());
+                    return Some(self.apply(SelectionEdit::DeletePlacements));
                 }
                 let has_pending_live = self
                     .live()
@@ -437,7 +433,7 @@ impl App {
         };
         let max_step = self.project().arrangement_steps().saturating_sub(1) as u32;
         let step = target_step.min(max_step);
-        self.set_arrange_cursor(None, step);
+        self.apply(crate::Cursor::Score(None, step));
         self.apply(Action::CueSong {
             step: step as usize,
             play: true,
@@ -883,7 +879,7 @@ impl App {
         match scope {
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
                 if !derive && self.arrange_selection().has_placements() {
-                    return Some(self.duplicate_arrange_multi_selection());
+                    return Some(self.apply(SelectionEdit::DuplicatePlacements));
                 }
                 Some(self.duplicate_selected_placement())
             }
@@ -893,7 +889,7 @@ impl App {
             | NormalScope::PatternDerived
             | NormalScope::PatternGenerator => {
                 if !derive && self.has_pattern_multi_selection() {
-                    return Some(self.duplicate_pattern_multi_selection());
+                    return Some(self.apply(SelectionEdit::DuplicateMaterial));
                 }
                 if derive {
                     Some(self.begin_authoring(Draft::derive(self.selected_node())))
@@ -1274,7 +1270,7 @@ impl App {
             }
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
                 if self.arrange_selection().has_placements() {
-                    return Some(self.delete_arrange_multi_selection());
+                    return Some(self.apply(SelectionEdit::DeletePlacements));
                 }
                 if let Some(lane) = self.selected_lane() {
                     if self.live().lane_state(lane).is_some()
@@ -1289,13 +1285,13 @@ impl App {
             }
             NormalScope::PatternValues => {
                 if self.has_pattern_multi_selection() {
-                    return Some(self.delete_pattern_multi_selection());
+                    return Some(self.apply(SelectionEdit::DeleteMaterial));
                 }
                 Some(self.delete_value_point())
             }
             NormalScope::PatternNotes => {
                 if self.has_pattern_multi_selection() {
-                    return Some(self.delete_pattern_multi_selection());
+                    return Some(self.apply(SelectionEdit::DeleteMaterial));
                 }
                 Some(self.delete_selected_voice())
             }
@@ -1305,7 +1301,7 @@ impl App {
             }
             NormalScope::PatternRhythm | NormalScope::PatternGenerator => {
                 if self.has_pattern_multi_selection() {
-                    return Some(self.delete_pattern_multi_selection());
+                    return Some(self.apply(SelectionEdit::DeleteMaterial));
                 }
                 Some(self.toggle_material())
             }

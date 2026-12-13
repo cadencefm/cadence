@@ -254,7 +254,7 @@ impl App {
 
     fn reconcile_zone_controls(&mut self, id: Id) {
         if self.detail_voice_rack_id() == Some(id) {
-            self.set_control_cursor(self.control_cursor());
+            self.apply(crate::Cursor::Control(self.control_cursor()));
         }
     }
 }

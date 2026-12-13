@@ -499,7 +499,7 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
     // 3. Open Macros Deck, select M2, arm MIDI Learn onto Project Macro 2 (`MidiTarget::ProjectMacro { slot: 1 }`)!
     app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
     assert!(app.macros_focused());
-    app.set_macro_slot(1);
+    app.apply(cadence_app::Cursor::Macro(1));
     assert_eq!(app.macro_ui().slot(), 1);
     app.apply(Action::SetMacro {
         index: 1,
@@ -1101,7 +1101,7 @@ fn midi_macro_cc_sweeps_and_keyboard_nudges_coalesce_via_sound_only_fast_path() 
 
     // 2. Coalesced Macro dial drags on Macros deck collapse cleanly without resyncing SampleBank.
     app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
-    app.set_macro_slot(0);
+    app.apply(cadence_app::Cursor::Macro(0));
     app.begin_pointer_drag();
     for step in 1..=5 {
         let out_drag = app

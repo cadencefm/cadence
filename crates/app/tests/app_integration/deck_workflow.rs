@@ -89,8 +89,8 @@ fn home_stops_globally_and_preserves_entry_cursor_and_score() {
         let mut a = app();
         let before = a.project().clone();
         let revision = a.revision();
-        a.set_arrange_cursor(None, 64);
-        a.set_cursor(3);
+        a.apply(cadence_app::Cursor::Score(None, 64));
+        a.apply(cadence_app::Cursor::Step(3));
         a.observe_transport(51, 51 + 1, true, false);
         a.press_keys([cadence_app::KeyStep::text("`title unfinished")])
             .unwrap();
@@ -136,9 +136,9 @@ fn end_and_start_navigation_follow_focus_without_seeking_transport() {
     assert_eq!(a.cursor(), 4);
     a.press_keys(["1"]).unwrap();
     let end_step = (a.project().bars.get() as u32 - 1) * 16;
-    a.set_arrange_cursor(None, end_step);
+    a.apply(cadence_app::Cursor::Score(None, end_step));
     assert_eq!(a.arrange_ui().step, end_step);
-    a.set_arrange_cursor(None, 0);
+    a.apply(cadence_app::Cursor::Score(None, 0));
     assert_eq!(a.arrange_ui().step, 0);
     a.press_keys([
         cadence_app::KeyStep::text("/"),
@@ -301,7 +301,7 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
         .iter()
         .position(|c| c.label.eq_ignore_ascii_case("Cutoff"))
         .expect("Cutoff control on pinned rack deck");
-    a.set_control_cursor(cutoff_idx);
+    a.apply(cadence_app::Cursor::Control(cutoff_idx));
     a.press_keys([
         cadence_app::KeyStep::stroke("e"),
         cadence_app::KeyStep::text("2.4khz"),
@@ -342,7 +342,7 @@ fn nested_back_restores_complete_canvas_and_control_context() {
         },
     })
     .unwrap();
-    a.set_arrange_cursor(None, 48);
+    a.apply(cadence_app::Cursor::Score(None, 48));
     a.apply(Action::CreateNode {
         name: Some("Both motifs".into()),
         body: NodeBody::Apply {
@@ -353,10 +353,11 @@ fn nested_back_restores_complete_canvas_and_control_context() {
         },
     })
     .unwrap();
-    a.set_cursor(3);
-    a.set_source_cursor(1);
+    a.press_keys(["/", "m", "o", "t", "i", "f", "Enter", "2"])
+        .unwrap();
+    a.apply(cadence_app::Cursor::Step(3));
+    a.apply(cadence_app::Cursor::Source(1));
     assert_eq!(a.source_cursor(), 1);
-    a.set_query("motif");
     a.press_keys(["z", "z"]).unwrap();
     assert!(a.workspace_zoomed());
     let initial = (
@@ -390,12 +391,12 @@ fn nested_back_restores_complete_canvas_and_control_context() {
     a.apply(Action::PinDeck { pinned: true }).unwrap();
     a.press_keys(["z", "z"]).unwrap();
     assert!(a.deck_zoomed());
-    a.set_control_cursor(
+    a.apply(cadence_app::Cursor::Control(
         a.control_descriptors()
             .iter()
             .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx_id))
             .unwrap(),
-    );
+    ));
     let control = a.control_cursor();
     a.press_keys(["Enter"]).unwrap();
     assert_eq!(a.detail(), Detail::Effect(fx_id));
@@ -509,7 +510,7 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
             placement: Some(placement),
         })
         .unwrap();
-        a.set_cursor(37);
+        a.apply(cadence_app::Cursor::Step(37));
         let before = a.project().clone();
         let revision = a.revision();
         if use_search {
@@ -686,7 +687,7 @@ fn a_placement_lens_replaces_forks_reshapes_and_deletes_only_that_placement() {
     a.press_keys(["1"]).unwrap();
     // Bass lane: one placement from bar 5 (step 64).
     let bass_lane = a.project().lanes[1].id;
-    a.set_arrange_cursor(Some(bass_lane), 64);
+    a.apply(cadence_app::Cursor::Score(Some(bass_lane), 64));
     a.press_keys(["Enter"]).unwrap();
     let id = a
         .selected_placement()
@@ -744,7 +745,7 @@ fn a_placement_lens_replaces_forks_reshapes_and_deletes_only_that_placement() {
 
     // Forking the placement on Score produces a unique fork node without touching siblings.
     a.press_keys(["1"]).unwrap();
-    a.set_arrange_cursor(Some(bass_lane), 64);
+    a.apply(cadence_app::Cursor::Score(Some(bass_lane), 64));
     a.press_keys(["q", "f", "f"]).unwrap();
     let forked = node_of(&a);
     assert_ne!(forked, original);
@@ -824,7 +825,7 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
             )
         })
         .expect("Sub module Level control visible");
-    a.set_control_cursor(sub_level_idx);
+    a.apply(cadence_app::Cursor::Control(sub_level_idx));
 
     // Set Sub Level to 0% and verify modeless nudges step 1% (delta=1) and 5% (delta=5) in STUDIO mode.
     let sub_param = InstrumentParam::Module {
@@ -895,7 +896,7 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
             )
         })
         .expect("VCO A Fine control visible");
-    a.set_control_cursor(fine_idx);
+    a.apply(cadence_app::Cursor::Control(fine_idx));
     let fine_param = InstrumentParam::Module {
         zone: 1,
         module: 1,
@@ -1003,7 +1004,7 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
         .unwrap()
         .id;
     // Place cursor at bar 9 (inside Motion bars 5..16, steps 64..256).
-    b.set_arrange_cursor(None, 8 * 16);
+    b.apply(cadence_app::Cursor::Score(None, 8 * 16));
     b.apply(Action::SelectNode { node: harmony_id }).unwrap();
     b.set_from_here(true);
     assert!(b.from_here());

@@ -2,7 +2,6 @@ use crate::*;
 pub(crate) mod arrangement;
 mod authoring;
 pub(crate) mod browser;
-pub(crate) mod clipboard;
 pub(crate) mod editing;
 pub(crate) mod file_hub;
 pub(crate) mod groove_browser;
@@ -42,6 +41,32 @@ impl Editor {
         self.overlays.close_help();
     }
 
+    pub(super) fn copy(&mut self, clip: clipboard::Clip) {
+        self.workspace.copy(clip);
+    }
+
+    pub(super) fn select_written_notes(
+        &mut self,
+        project: &Project,
+        notes: std::collections::BTreeSet<(usize, u8)>,
+        steps: (usize, usize),
+        pitches: Option<(u8, u8)>,
+    ) {
+        self.workspace
+            .select_written_notes(project, notes, steps, pitches);
+    }
+
+    pub(super) fn focus_written_range(
+        &mut self,
+        project: &Project,
+        ids: Option<std::collections::BTreeSet<Id>>,
+        steps: (u32, u32),
+        first: Option<(Id, Id, u32)>,
+    ) {
+        self.workspace
+            .focus_written_range(project, ids, steps, first);
+    }
+
     pub(super) fn inspect_definition(&mut self) {
         self.workspace.begin_definition();
         self.workspace.clear_material_query();
@@ -59,10 +84,6 @@ impl Editor {
         self.workspace.change_graph_mode(mode);
     }
 
-    pub(super) fn focus_macro(&mut self, project: &Project, index: u8, binding: Option<usize>) {
-        self.workspace.focus_macro(project, index.into(), binding);
-    }
-
     pub(super) fn reveal_trial(&mut self, at: workspace::RackCheckpoint, patch: &RackPatch) {
         self.workspace.preview_rack_patch(at, patch);
     }
@@ -77,7 +98,7 @@ impl Editor {
     }
 
     pub(super) fn focus_loaded_patch(&mut self, project: &Project, rack: Id) {
-        self.workspace.select_panel_slot(project, rack, 0);
+        self.workspace.focus_loaded_patch(project, rack);
     }
 
     pub(super) fn promote_created_rack(&mut self, rack: Id) {
@@ -392,7 +413,7 @@ impl App {
         self.editor.workspace.pattern_scope()
     }
 
-    pub fn set_scope(&mut self, scope: EditScope) {
+    pub(in crate::controller) fn set_scope(&mut self, scope: EditScope) {
         self.editor.workspace.set_pattern_scope(scope);
     }
 
@@ -425,52 +446,20 @@ impl App {
         self.editor.workspace.pattern_state().position.step()
     }
 
-    pub fn set_cursor(&mut self, step: usize) {
-        self.focus_material_voice(step, self.note_voice());
-    }
-
-    pub(crate) fn focus_material_voice(&mut self, step: usize, voice: usize) {
-        self.editor
-            .workspace
-            .move_material_cursor(self.playback.project(), step, voice);
-    }
-
     pub fn note_voice(&self) -> usize {
         self.editor.workspace.pattern_state().position.voice()
-    }
-
-    pub fn set_note_voice(&mut self, voice: usize) {
-        self.focus_material_voice(self.cursor(), voice);
     }
 
     pub fn control_cursor(&self) -> usize {
         self.editor.workspace.control_cursor()
     }
 
-    pub fn set_control_cursor(&mut self, control_cursor: usize) {
-        self.editor
-            .workspace
-            .focus_control(&self.control_descriptors(), control_cursor);
-    }
-
     pub fn source_cursor(&self) -> usize {
         self.editor.workspace.pattern_state().position.source()
     }
 
-    pub fn set_source_cursor(&mut self, source_cursor: usize) {
-        self.editor
-            .workspace
-            .select_source(self.playback.project(), source_cursor);
-    }
-
     pub fn query(&self) -> &str {
         self.bank_ui().query().as_str()
-    }
-
-    pub fn set_query(&mut self, query: impl Into<String>) {
-        self.editor
-            .workspace
-            .accept_material_query(query.into().into());
     }
 
     pub(crate) fn has_preview_browser(&self) -> bool {
@@ -720,9 +709,7 @@ impl App {
         let scroll = self.editor.overlays.prepare_help(entries, tab, scroll);
         self.open_card_overlay(OverlayCard::Help, scroll);
     }
-}
 
-impl App {
     /// Supply measured cell capacity before projecting a live or pointer frame.
     pub fn set_inspection_viewport(&mut self, viewport: view::InspectionViewport) {
         if self.editor.overlays.inspection_viewport() != viewport {

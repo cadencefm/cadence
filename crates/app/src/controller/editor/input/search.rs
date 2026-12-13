@@ -95,7 +95,8 @@ mod tests {
     #[test]
     fn typing_search_keeps_the_accepted_filter_until_submit_and_can_restore_it() {
         let mut app = App::new_in_memory(Project::demo(), "bank.json".into()).unwrap();
-        app.set_query("motif");
+        app.press_keys(["/", "m", "o", "t", "i", "f", "Enter"])
+            .unwrap();
         app.press_keys(["/", "b", "a", "s", "s"]).unwrap();
         assert_eq!(app.search_line(), Some("bass"));
         assert_eq!(app.query(), "motif");

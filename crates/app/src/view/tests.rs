@@ -1775,7 +1775,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
     let ctrls = app.control_descriptors_for(Detail::Effect(delay_id));
     assert_eq!(ctrls[0].label, "Mode");
     assert_eq!(ctrls[0].display, "Ping-Pong");
-    app.set_control_cursor(0);
+    app.apply(crate::Cursor::Control(0));
     assert_eq!(
         app.learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
@@ -1814,7 +1814,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
     let dctrls = app.control_descriptors_for(Detail::Effect(drive_id));
     assert_eq!(dctrls[0].label, "Mode");
     assert_eq!(dctrls[0].display, "Tape");
-    app.set_control_cursor(0);
+    app.apply(crate::Cursor::Control(0));
     assert_eq!(
         app.learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
@@ -2153,7 +2153,7 @@ fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
     assert_eq!(app.arrange_page_steps(), 160);
 
     // Cursor on bar 11 (step 160): viewport clamps back to bar 3 (step 32), showing bars 3..=12 full width.
-    app.set_arrange_cursor(None, 160);
+    app.apply(crate::Cursor::Score(None, 160));
     let fv = app.frame_view(&AudioSnapshot::default(), "silent");
     let arrange = fv
         .decks
@@ -2171,7 +2171,7 @@ fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
         view: crate::ArrangeView::Overview,
     })
     .unwrap();
-    app.set_arrange_cursor(None, 0);
+    app.apply(crate::Cursor::Score(None, 0));
     app.apply_pointer_op(ViewportOp::ScrollDeck {
         target: ViewportTarget::active(DeckKind::Arrange),
         delta_x: 100.0,
@@ -2209,7 +2209,7 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
     //    then glides +1 bar per bar keeping 2 bars of trailing lookahead.
     for bar in 0..10usize {
         if bar > 0 {
-            app.set_arrange_cursor(None, (bar * 16) as u32);
+            app.apply(crate::Cursor::Score(None, (bar * 16) as u32));
         }
         let fv = app.frame_view(&AudioSnapshot::default(), "silent");
         let arr = fv
@@ -2230,7 +2230,7 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
     }
 
     // 2. Reverse cursor 1 bar (bar 10 -> bar 9): stays inside interior dead-zone (viewport unchanged).
-    app.set_arrange_cursor(None, 8 * 16);
+    app.apply(crate::Cursor::Score(None, 8 * 16));
     let fv_back1 = app.frame_view(&AudioSnapshot::default(), "silent");
     let arr_back1 = fv_back1
         .decks
@@ -2243,7 +2243,7 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
     assert_eq!(arr_back1.page_start_step, 4 * 16);
 
     // 3. Playhead Follow glides bar-by-bar and hands off seamlessly when scrolling suspends Follow.
-    app.set_arrange_cursor(None, 0);
+    app.apply(crate::Cursor::Score(None, 0));
     app.apply(crate::Action::SetFollow { enabled: true })
         .unwrap();
     let mut last_start = 0usize;
@@ -2422,7 +2422,7 @@ fn pattern_follow_stays_active_and_tracks_playhead_while_zoomed() {
     let mut app = demo_app();
     // Node 4 = Moving lead (period 320, active across bars 5..=16, steps 64..256).
     app.apply(crate::Action::SelectNode { node: 4 }).unwrap();
-    app.set_cursor(0);
+    app.apply(crate::Cursor::Step(0));
     app.apply(crate::Action::SetFollow { enabled: true })
         .unwrap();
     assert_eq!(app.follow_mode(), cadence_core::follow::FollowMode::Active);
@@ -3831,7 +3831,7 @@ fn header_device_readout_uses_only_observed_output_metadata() {
 #[test]
 fn header_uses_the_transport_clock_and_the_louder_output_channel() {
     let mut app = demo_app();
-    app.set_arrange_cursor(None, 64);
+    app.apply(crate::Cursor::Score(None, 64));
     let mut snapshot = AudioSnapshot {
         sample_rate: 48_000,
         absolute_step: 1,

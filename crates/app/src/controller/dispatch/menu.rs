@@ -155,7 +155,7 @@ impl RadialCommand {
             RadialCommand::PatternTieMerge => app.apply_phrase_tie_merge(),
             RadialCommand::PatternTupletSplit { divisor } => app.apply_phrase_tuplet_split(divisor),
             RadialCommand::PatternNoteTweak { step, tweak } => {
-                app.set_cursor(step);
+                app.apply(crate::Cursor::Step(step));
                 match tweak {
                     PatternNoteTweak::VelocityUp => app.edit_selected_voice_velocity(0.10, false),
                     PatternNoteTweak::VelocityDown => {
@@ -174,11 +174,11 @@ impl RadialCommand {
                 }
             }
             RadialCommand::InsertPatternNote { step } => {
-                app.set_cursor(step);
+                app.apply(crate::Cursor::Step(step));
                 app.stack_chord_voice()
             }
             RadialCommand::DeletePatternNote { step } => {
-                app.set_cursor(step);
+                app.apply(crate::Cursor::Step(step));
                 app.delete_selected_voice()
             }
             RadialCommand::ToggleRhythmStep { node_id, step } => {
@@ -196,7 +196,7 @@ impl RadialCommand {
             }
             RadialCommand::DeleteValuePoint { node_id, step } => {
                 app.choose_node(Some(node_id));
-                app.set_cursor(step);
+                app.apply(crate::Cursor::Step(step));
                 app.delete_value_point()
             }
             RadialCommand::AssignValueToParam { node_id } => {

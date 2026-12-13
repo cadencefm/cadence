@@ -540,7 +540,7 @@ impl App {
         self.choose_node(Some(source.node));
         self.show_workspace(Workspace::Pattern);
         self.set_scope(EditScope::Definition);
-        self.set_cursor(source.step);
+        self.apply(crate::Cursor::Step(source.step));
         self.editor.workspace.clear_material_query();
         self.set_status(format!(
             "{} · source offset {} / step {}",
@@ -558,7 +558,7 @@ impl App {
         self.set_arrangement_event_context(&note);
         self.show_workspace(Workspace::Pattern);
         self.set_scope(EditScope::Placement(note.key.placement));
-        self.set_cursor(note.local_step as usize);
+        self.apply(crate::Cursor::Step(note.local_step as usize));
         self.set_status("Placement-local occurrence · underlying node stays unchanged");
         Ok(Outcome::default())
     }

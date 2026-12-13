@@ -50,6 +50,12 @@ pub struct ArrangeUiState {
     selection: Arc<ArrangeSelection>,
 }
 
+pub(crate) enum PlacementVisit {
+    Named(Id),
+    Local(Id),
+    Hit { lane: Id, placement: Id, step: u32 },
+}
+
 pub(super) fn block_at(project: &Project, lane: Option<Id>, step: u32, id: Id) -> Option<Block> {
     let view = lane
         .and_then(|lane| {
@@ -472,11 +478,19 @@ impl Workspace {
         let block =
             block_at(project, self.arrange().lane, step, id).context("Placement missing")?;
         let lane = project.lane(block.lane).context("Lane missing")?;
-        self.position_mut().step = step.min(project.arrangement_steps().saturating_sub(1) as u32);
-        self.position_mut().set_event(None);
-        self.focus_block(block.lane, id, block.as_play().map(|p| p.node));
-        self.select_rack(RackRef::Rack(lane.rack));
+        self.focus_resolved_block(
+            &block,
+            lane.rack,
+            step.min(project.arrangement_steps().saturating_sub(1) as u32),
+        );
         Ok(())
+    }
+
+    pub(super) fn focus_resolved_block(&mut self, block: &Block, rack: Id, step: u32) {
+        self.position_mut().step = step;
+        self.position_mut().set_event(None);
+        self.focus_block(block.lane, block.id(), block.as_play().map(|p| p.node));
+        self.select_rack(RackRef::Rack(rack));
     }
 
     pub(crate) fn set_score_cursor(&mut self, project: &Project, lane: Option<Id>, step: u32) {
@@ -550,9 +564,17 @@ impl Workspace {
             Some(block) => (block.as_play()?, block.home.instance()),
             None => (at.as_play()?, at.instance),
         };
-        let visit = owner
-            .map(|v| v.id)
-            .or_else(|| project.instance_at(u64::from(step)).map(|(i, _)| i.id));
+        Self::material_at(project, lane, step, place, owner.map(|v| v.id))
+    }
+
+    pub(super) fn material_at(
+        project: &Project,
+        lane: Id,
+        step: u32,
+        place: &cadence_core::material::Placement,
+        owner: Option<Id>,
+    ) -> Option<(MaterialOccurrence, Id, usize)> {
+        let visit = owner.or_else(|| project.instance_at(u64::from(step)).map(|(i, _)| i.id));
         let occurrence = MaterialOccurrence {
             visit,
             lane,

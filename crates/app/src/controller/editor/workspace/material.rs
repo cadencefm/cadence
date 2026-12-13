@@ -342,7 +342,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn move_material_cursor(&mut self, project: &Project, step: usize, voice: usize) {
+    pub(super) fn move_material_cursor(&mut self, project: &Project, step: usize, voice: usize) {
         self.position_material(project, step, voice, false);
     }
 
@@ -369,7 +369,7 @@ impl Workspace {
             .map(|v| v.midi)
     }
 
-    pub(crate) fn select_source(&mut self, project: &Project, source: usize) {
+    pub(super) fn select_source(&mut self, project: &Project, source: usize) {
         let count = self
             .subject
             .node()

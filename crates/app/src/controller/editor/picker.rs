@@ -1500,9 +1500,10 @@ impl App {
             };
             (addr, name, detail)
         });
-        self.editor
-            .workspace
-            .focus_macro(self.playback.project(), usize::from(slot), None);
+        self.apply(crate::Cursor::MacroBinding {
+            index: slot,
+            binding: None,
+        });
         self.open_picker(Picker::indexed(
             format!("BIND TARGET → M{} {mname}", usize::from(slot) + 1),
             rows,
@@ -1984,7 +1985,7 @@ impl App {
                 if let Some(pos) = self.control_descriptors().iter().position(
                     |c| matches!(c.target, ControlTarget::FilterEnvSource(d) if d == device),
                 ) {
-                    self.set_control_cursor(pos);
+                    self.apply(crate::Cursor::Control(pos));
                 }
                 Ok(Outcome::default())
             }
@@ -2373,11 +2374,10 @@ impl App {
                     .project()
                     .macro_control(slot)
                     .and_then(|m| m.bindings.iter().position(|b| b.target == target));
-                self.editor.workspace.focus_macro(
-                    self.playback.project(),
-                    usize::from(slot),
+                self.apply(crate::Cursor::MacroBinding {
+                    index: slot,
                     binding,
-                );
+                });
                 res
             }
             Purpose::LinkMenu { actions } => {

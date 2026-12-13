@@ -136,28 +136,22 @@ impl DragOp {
                 items,
                 delta_lane,
                 delta_steps,
-            } => {
-                let key = app.input().drag().group_key();
-                app.move_or_duplicate_arrange_group(
-                    &items,
-                    delta_lane,
-                    delta_steps,
-                    false,
-                    Some(key),
-                )
-            }
+            } => app.apply(SelectionEdit::Placements {
+                items,
+                delta_lane,
+                delta_steps,
+                operation: GroupOperation::Move,
+            }),
             Self::MovePatternMultiNotes {
                 delta_step,
                 delta_midi,
             } => {
                 app.lock_pattern_pitch_viewport_for_edit(None);
-                let key = app.input().drag().group_key();
-                app.move_or_duplicate_selected_pattern_notes(
+                app.apply(SelectionEdit::Notes {
                     delta_step,
                     delta_midi,
-                    false,
-                    Some(key),
-                )
+                    operation: GroupOperation::Move,
+                })
             }
             Self::PaintPatternNote { step, midi, gate } => {
                 app.lock_pattern_pitch_viewport_for_edit(Some(midi));
@@ -202,7 +196,7 @@ impl DragOp {
             ),
             Self::SetValuePoint { index, value } => Self::set_value_point(app, index, value),
             Self::NudgeControlRow { row, delta } => {
-                app.set_control_cursor(row);
+                app.apply(crate::Cursor::Control(row));
                 app.nudge_control(delta, false, app.input().drag().is_active())
             }
             Self::SetParamNormalized { address, norm } => {
@@ -234,9 +228,10 @@ impl DragOp {
                 )
             }
             Self::SetMacroValue { index, value } => {
-                app.editor
-                    .workspace
-                    .focus_macro(app.playback.project(), usize::from(index), None);
+                app.apply(crate::Cursor::MacroBinding {
+                    index,
+                    binding: None,
+                });
                 let target = ParamRef::Macro { index };
                 let key = app.input().drag().param_key(target);
                 app.apply(Request::MacroPosition(index, value, Some(key)))

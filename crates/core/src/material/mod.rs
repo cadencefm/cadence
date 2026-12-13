@@ -11,6 +11,7 @@ mod eval_events;
 mod live;
 mod meter;
 mod mutate;
+pub use mutate::SheetEdits;
 mod set;
 mod sheets;
 mod trace;

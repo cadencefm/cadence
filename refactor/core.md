@@ -16,6 +16,8 @@ Keep identity, validated names, pitch, tempo, gates and configuration semantics 
 
 ## Material and ownership
 
+**Grouped sheet edits from b6bcc292.** Codex removed the app's partial edit interpreter. [SheetEdits](../crates/core/src/material/mutate.rs#L21) uses core mutation to prepare successive placement and Silence writes, preserving earlier changes to the same section or visit. The intermediate project stays private. Only the combined edit list reaches document validation and history. Check pickup overlaps and repeated section uses alongside the remaining sheet traversal review.
+
 Project and its material graph own references, placements, conductor sheets and mutations. Verify references through branch, unlink, remove, scope override, mute, bypass and undo. Distinguish silence blocking lower sheets from absent placement. Demo creation must obey the same domain constraints.
 
 **Launch validation from 41339bb7.** Codex traced stored slots, [direct and staged launches](../crates/app/src/live_session/staging.rs#L97), take headers and [replayed events](../crates/core/src/take.rs#L924) to [Project](../crates/core/src/material/set.rs#L221). Each checks the destination lane, playable output and signed offset bound. Verify pending launches across intervening graph edits when reviewing the performance clock.

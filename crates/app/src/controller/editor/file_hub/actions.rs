@@ -3,44 +3,12 @@ use super::{
     browse::{classify_json, is_take_jsonl_path},
     ExportScopeKind, FileEntryKind, FileHubState, SaveRow,
 };
+use crate::controller::dispatch::AssetSave;
 use crate::*;
-use cadence_core::store::BundleReport;
 
 impl App {
-    /// Save a self-contained portable project bundle (`project.json` + copied `samples/`).
-    pub fn save_portable_bundle_to(&mut self, target_dir: &Path) -> Result<BundleReport> {
-        let bundle = self.durable_document().portable_bundle()?;
-        let report = self.io.save_portable_bundle(&bundle, target_dir)?;
-        let missing_note = if report.missing_samples.is_empty() {
-            String::new()
-        } else {
-            format!(" ({} missing)", report.missing_samples.len())
-        };
-        self.set_status(format!(
-            "Bundled → {} ({} sample{}{})",
-            report.project_path.display(),
-            report.samples_copied,
-            if report.samples_copied == 1 { "" } else { "s" },
-            missing_note
-        ));
-        self.note_project_success(&report.project_path);
-        Ok(report)
-    }
-
-    /// Load a custom MIDI controller profile through FileHub (Open tab, Import tab, or
-    /// native Finder dialog), closing FileHub on success while preserving FileHub state on error.
-    pub(super) fn load_file_hub_midi_profile(&mut self, path: &Path) -> Result<Outcome> {
-        let out = self.load_midi_profile_from_path(path)?;
-        self.editor.overlays.take_file_hub();
-        Ok(out)
-    }
-
-    /// Load a Filter Groove Bank JSON file through FileHub (Browse tab, Import tab, or
-    /// native Finder dialog), closing FileHub on success while preserving FileHub state on error.
-    pub(super) fn load_file_hub_groove_bank(&mut self, path: &Path) -> Result<Outcome> {
-        let out = self.apply(Action::LoadGrooveBank {
-            path: path.to_owned(),
-        })?;
+    fn import_to_session(&mut self, command: impl Into<SessionCommand>) -> Result<Outcome> {
+        let out = self.apply(command.into())?;
         self.editor.overlays.take_file_hub();
         Ok(out)
     }
@@ -53,10 +21,11 @@ impl App {
             .context("Select a Voice Rack to load a Rack Preset")?;
         let preset_name = preset.name.clone();
         let rack_name = self.rack(rack_id).context("Rack missing")?.name.clone();
-        let out = self.apply(Request::InstallPreset(rack_id, preset))?;
-        self.editor.overlays.take_file_hub();
-        if self.detail() != Detail::Rack(RackRef::Rack(rack_id)) || !self.deck_focused() {
-            self.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))?;
+        let out = self.import_to_session(Request::InstallPreset(rack_id, preset))?;
+        if (self.detail() != Detail::Rack(RackRef::Rack(rack_id)) || !self.deck_focused())
+            && !self.reveal_after_edit(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        {
+            return Ok(out);
         }
         let missing_count = self.assets.missing_in_rack(rack_id);
         self.set_status(if missing_count > 0 {
@@ -94,8 +63,12 @@ impl App {
             return self.request_open_project(path.to_owned());
         }
         match classify_json(path, summary.as_ref()) {
-            FileEntryKind::MidiProfile => self.load_file_hub_midi_profile(path),
-            FileEntryKind::FilterGrooveBank => self.load_file_hub_groove_bank(path),
+            FileEntryKind::MidiProfile => {
+                self.import_to_session(Request::LoadMidiProfile(path.to_owned()))
+            }
+            FileEntryKind::FilterGrooveBank => self.import_to_session(Action::LoadGrooveBank {
+                path: path.to_owned(),
+            }),
             FileEntryKind::RackPreset => {
                 let preset = self.io.load_preset(path)?;
                 self.load_file_hub_preset(preset)
@@ -148,13 +121,14 @@ impl App {
                 let path = hub.path_for(row, self.document()).to_owned();
                 return match row {
                     SaveRow::Project | SaveRow::ProjectAs => self.request_save_to(path),
-                    SaveRow::Bundle => {
-                        self.save_portable_bundle_to(&path)?;
-                        Ok(Outcome::default())
+                    SaveRow::Bundle => self.apply(Action::SaveBundle { dir: path }),
+                    SaveRow::Preset => self.apply(Request::SaveAsset(AssetSave::Preset(path))),
+                    SaveRow::MidiProfile => {
+                        self.apply(Request::SaveAsset(AssetSave::Profile(path)))
                     }
-                    SaveRow::Preset => self.request_rack_preset_save(&path),
-                    SaveRow::MidiProfile => self.request_midi_profile_save(&path),
-                    SaveRow::Take => self.propose_take_save(path),
+                    SaveRow::Take => self.apply(Request::SaveTake(
+                        crate::perform::TakeDestination::Proposed(path),
+                    )),
                 };
             }
         }

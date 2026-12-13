@@ -49,13 +49,6 @@ pub(super) fn select_node(app: &mut App, id: Id) -> Result<Outcome> {
     Ok(Outcome::default())
 }
 
-pub(super) fn select_placement(app: &mut App, id: Id) -> Result<Outcome> {
-    let lane = app.set_placement_context(id)?;
-    app.set_score_inline(crate::layout::ScoreInlineFocus::Placement(id));
-    app.focus_score_material(lane, app.arrange_ui().step)?;
-    Ok(Outcome::default())
-}
-
 pub(super) fn open_rack(app: &mut App, rack: RackRef) -> Result<Outcome> {
     let rack_obj = app.rack_ref(rack).context("Rack missing")?;
     let name = rack_obj.name.clone();
@@ -71,7 +64,7 @@ pub(super) fn open_rack(app: &mut App, rack: RackRef) -> Result<Outcome> {
     })?;
     app.set_rack_chain_focus(rack, RackChainFocus::Overview);
     if switched {
-        app.set_control_cursor(0);
+        app.apply(crate::Cursor::Control(0));
     }
     app.set_status(if is_voice {
         format!("Rack '{name}'")
@@ -87,7 +80,7 @@ pub(super) fn open_effect(app: &mut App, device: Id) -> Result<Outcome> {
     app.visit_deck(Deck::new(DeckKind::Effect, Target::Effect(device)), |app| {
         app.set_selected_rack(owner)
     })?;
-    app.set_control_cursor(0);
+    app.apply(crate::Cursor::Control(0));
     app.set_status(format!("Effect '{name}'"));
     Ok(Outcome::default())
 }
@@ -127,7 +120,7 @@ pub(super) fn open_lane(app: &mut App, id: Id) -> Result<Outcome> {
         app.editor.repair_score_event(app.playback.document());
         app.set_score_inline(crate::layout::ScoreInlineFocus::Lane(id));
     })?;
-    app.set_control_cursor(0);
+    app.apply(crate::Cursor::Control(0));
     app.set_status(format!("Lane '{lane_name}' · Sound Rack '{rack_name}'"));
     Ok(Outcome::default())
 }

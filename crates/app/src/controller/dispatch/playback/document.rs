@@ -955,6 +955,22 @@ impl App {
         self.commit_song(edits, label, EditEffects::default())
     }
 
+    pub(in crate::controller::dispatch) fn commit_score_group(
+        &mut self,
+        edits: Vec<Edit>,
+        label: String,
+        key: Option<CoalesceKey>,
+    ) -> Result<Outcome> {
+        self.commit_song(
+            edits,
+            label,
+            EditEffects {
+                gesture: key.map(|key| (key, true)),
+                ..EditEffects::default()
+            },
+        )
+    }
+
     pub(in crate::controller::dispatch) fn commit_generated_sample(
         &mut self,
         edits: Vec<Edit>,
@@ -1480,7 +1496,7 @@ impl App {
                 .iter()
                 .position(|&(t, _)| t == target)
             {
-                self.set_mixer_slot(MixerSlot::Send(new_idx));
+                self.apply(crate::Cursor::Mixer(MixerSlot::Send(new_idx)));
             }
         }
         if focused_detail_send {
@@ -1489,7 +1505,7 @@ impl App {
                 .iter()
                 .position(|c| matches!(c.target, ControlTarget::Param(a) if a == address))
             {
-                self.set_control_cursor(new_idx);
+                self.apply(crate::Cursor::Control(new_idx));
             }
         }
         Ok(out)

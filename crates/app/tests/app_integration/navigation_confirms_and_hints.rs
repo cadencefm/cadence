@@ -55,7 +55,10 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     .unwrap();
 
     // Focus the trailing placement in Arrange and press `d`.
-    app.set_arrange_cursor(Some(lane0_id), with_exc.start_step as u32);
+    app.apply(cadence_app::Cursor::Score(
+        Some(lane0_id),
+        with_exc.start_step as u32,
+    ));
 
     let count_before = app.lane(lane0_id).unwrap().placements.len();
     let bars_before = app.project().bars.get();
@@ -90,7 +93,10 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     // Duplicating a placement whose next bar is already occupied rejects cleanly without mutating state.
     if app.lane(lane0_id).unwrap().placements.len() >= 2 {
         let first = app.lane(lane0_id).unwrap().placements[0].clone();
-        app.set_arrange_cursor(Some(lane0_id), first.start_step as u32);
+        app.apply(cadence_app::Cursor::Score(
+            Some(lane0_id),
+            first.start_step as u32,
+        ));
         let rev_before = app.revision();
         assert!(app.press_keys(["d"]).is_err());
         assert_eq!(app.revision(), rev_before);
@@ -98,7 +104,7 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
 
     // On an empty bar with no placement under cursor, `d` reports a helpful status and does not fail.
     app.apply(Action::SetBars { bars: 64 }).unwrap();
-    app.set_arrange_cursor(Some(lane0_id), 63 * 16);
+    app.apply(cadence_app::Cursor::Score(Some(lane0_id), 63 * 16));
     assert_eq!(app.selected_placement(), None);
     let rev_before = app.revision();
     app.press_keys(["d"]).unwrap();
@@ -367,7 +373,10 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
     // 3. `X` on Arrange Section opens Confirm overlay with section name & bar range.
     app.press_keys(["1"]).unwrap();
     let sec = app.project().sections[0].clone();
-    app.set_arrange_cursor(None, app.project().instances_of(sec.id)[0].start_step);
+    app.apply(cadence_app::Cursor::Score(
+        None,
+        app.project().instances_of(sec.id)[0].start_step,
+    ));
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     let (_, prompt) = app.confirm_prompt().unwrap();
@@ -466,7 +475,10 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
     let pl_lane = app.project().lanes[0].id;
     let pl_step = app.project().lanes[0].placements.last().unwrap().start_step;
     app.press_keys(["1"]).unwrap();
-    app.set_arrange_cursor(Some(pl_lane), pl_step.max(0) as u32);
+    app.apply(cadence_app::Cursor::Score(
+        Some(pl_lane),
+        pl_step.max(0) as u32,
+    ));
     app.apply(Action::SelectPlacement { placement: pl_id })
         .unwrap();
     assert_eq!(app.selected_placement(), Some(pl_id));

@@ -474,7 +474,7 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
             )
         })
         .expect("Out Gain control on Detail::Rack");
-    a.set_control_cursor(gain_row);
+    a.apply(cadence_app::Cursor::Control(gain_row));
     let gain_ctrl = &a.control_descriptors()[gain_row];
     assert_eq!(gain_ctrl.label, "Gain");
     assert_eq!(gain_ctrl.display, "+0.0 dB");

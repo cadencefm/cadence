@@ -370,7 +370,7 @@ impl App {
             format!("Rec step {} ← {}", index + 1, note_name(midi))
         } else {
             self.hardware.capture.record_midi_step(None);
-            self.set_cursor((index + 1) % length);
+            self.apply(crate::Cursor::Step((index + 1) % length));
             format!("Step {}/{length} ← {}", index + 1, note_name(midi))
         };
         self.set_status(label.clone());

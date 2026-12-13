@@ -400,7 +400,9 @@ impl App {
             } else if self.deck_focused() {
                 let controls = self.control_descriptors();
                 if !controls.is_empty() {
-                    self.set_control_cursor(self.control_cursor().saturating_add_signed(movement));
+                    self.apply(crate::Cursor::Control(
+                        self.control_cursor().saturating_add_signed(movement),
+                    ));
                     if let Some(c) = controls.get(self.control_cursor()) {
                         line1 = c.label.clone();
                         line2 = c.display.clone();

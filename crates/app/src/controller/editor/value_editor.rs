@@ -133,10 +133,9 @@ enum ValueInputTarget {
         unit: ValueUnit,
         current_value: f32,
     },
-    NoteOffset,
-    NoteSculpt {
-        step: usize,
-        field: crate::radial::NoteSculptField,
+    Note {
+        target: editing::NoteTarget,
+        field: editing::NoteField,
     },
     Param {
         address: ParamRef,
@@ -202,10 +201,9 @@ enum ParsedValueOp {
         unit: ValueUnit,
         value: f32,
     },
-    NoteOffset(f32),
-    NoteSculpt {
-        step: usize,
-        field: crate::radial::NoteSculptField,
+    Note {
+        target: editing::NoteTarget,
+        field: editing::NoteField,
         native: f32,
     },
     Param {
@@ -778,21 +776,14 @@ impl App {
     }
 
     pub(crate) fn begin_note_offset_value_input(&mut self) -> Result<Outcome> {
-        ensure!(
-            self.can_edit_current_node_notes(),
-            "Open a literal Notes node, Variation, or Placement scope first"
-        );
-        let events = self.current_notes()?;
-        ensure!(
-            !events.is_empty(),
-            "Empty step · add a note before editing its offset"
-        );
-        let voices = self.current_step_voices();
-        let current_offset = voices
-            .get(self.note_voice().min(voices.len().saturating_sub(1)))
-            .map_or(events[0].offset, |v| v.properties.offset);
+        let node = self.selected_node().context("Select a node")?;
+        let target = editing::NoteTarget::capture(self, node, self.cursor())?;
+        let current_offset = target.offset();
         self.open_value_input_state(
-            ValueInputTarget::NoteOffset,
+            ValueInputTarget::Note {
+                target,
+                field: editing::NoteField::Offset,
+            },
             ValueInputPrompt {
                 title: "Sub-Step Offset".into(),
                 subtitle: format!("PATTERN STEP {}", self.cursor() + 1),
@@ -810,20 +801,16 @@ impl App {
         step: usize,
         field: crate::radial::NoteSculptField,
     ) -> Result<Outcome> {
-        ensure!(
-            self.can_edit_current_node_notes(),
-            "Open a literal Notes node, Variation, or Placement scope first"
-        );
-        let Some((_, _, current_display)) = self.read_note_sculpt_field(node_id, step, field)
-        else {
-            self.set_status("Empty step · add a note first");
-            return Ok(Outcome::default());
-        };
+        let target = editing::NoteTarget::capture(self, node_id, step)?;
+        let current_display = target.display(field);
         let units_hint = field.parameter().units_hint();
         let title = field.label().to_string();
         let status = format!("Exact {title} ({units_hint})");
         self.open_value_input_state(
-            ValueInputTarget::NoteSculpt { step, field },
+            ValueInputTarget::Note {
+                target,
+                field: editing::NoteField::Sculpt(field),
+            },
             ValueInputPrompt {
                 title,
                 subtitle: format!("PATTERN STEP {}", step + 1),
@@ -1120,13 +1107,14 @@ impl App {
                 )
             }
             EntityRef::Macro(index) => {
-                self.editor
-                    .workspace
-                    .focus_macro(project, usize::from(index), None);
                 let cur = project
                     .macro_control(index)
                     .map(|m| m.name.clone())
                     .unwrap_or_else(|| cadence_core::macros::MacroControl::default_name(index));
+                self.apply(crate::Cursor::MacroBinding {
+                    index,
+                    binding: None,
+                });
                 (
                     "Macro",
                     format!("PROJECT MACRO M{}", usize::from(index) + 1),
@@ -1326,26 +1314,15 @@ impl App {
                     },
                 })
             }
-            ValueInputTarget::NoteOffset => {
-                if trimmed.is_empty() {
-                    return keep(Some("Kept current sub-step offset".into()));
-                }
-                let offset = crate::editing::parse_sub_step_offset(trimmed)?;
-                Ok(ParsedValueInput {
-                    preview: Some(crate::editing::format_sub_step_offset(offset)),
-                    op: ParsedValueOp::NoteOffset(offset),
-                })
-            }
-            ValueInputTarget::NoteSculpt { step, field } => {
+            ValueInputTarget::Note { target, field } => {
                 if trimmed.is_empty() {
                     return keep(Some(format!("Kept current {}", field.label())));
                 }
-                let native = field.parameter().parse_native(trimmed)?;
-                let preview = field.display(native);
+                let (native, preview) = field.parse(trimmed)?;
                 Ok(ParsedValueInput {
                     preview: Some(preview),
-                    op: ParsedValueOp::NoteSculpt {
-                        step: *step,
+                    op: ParsedValueOp::Note {
+                        target: target.clone(),
                         field: *field,
                         native,
                     },
@@ -1958,12 +1935,15 @@ impl App {
                 ));
                 Ok(outcome)
             }
-            ParsedValueOp::NoteOffset(offset) => self.set_selected_voice_offset(offset),
-            ParsedValueOp::NoteSculpt {
-                step,
+            ParsedValueOp::Note {
+                target,
                 field,
                 native,
-            } => self.set_note_sculpt_field_native_with_key(step, field, native, None),
+            } => self.apply(Request::ExactNote {
+                target,
+                field,
+                native,
+            }),
             ParsedValueOp::Param { address, native } => self.set_param_by_hand(address, native),
             ParsedValueOp::ResetParam(address) => self.reset_param_default(address),
             ParsedValueOp::ZoneField { rack, parsed } => {
@@ -2688,10 +2668,10 @@ mod tests {
             })
             .expect("demo placed Values(Degrees) node")
             .id;
-        app.set_arrange_cursor(None, 16);
+        app.apply(crate::Cursor::Score(None, 16));
         app.apply(StudioCommand::OpenNode(val_node_id)).unwrap();
         app.press_keys(["g", "p"]).unwrap();
-        app.set_cursor(0);
+        app.apply(crate::Cursor::Step(0));
         app.set_from_here(true);
         app.begin_value_input().unwrap();
         app.press_keys([KeyStep::text("3"), KeyStep::stroke("Enter")])

@@ -1,5 +1,5 @@
 //! Publication and replacement consent for standalone instruments and profiles.
-use super::{ApprovedReplacement, ConfirmAction};
+use crate::confirmation::{ApprovedReplacement, ConfirmAction};
 use crate::drafts::WorkflowPlan;
 use crate::file_hub::{ChosenFile, MidiProfileFile, RackPresetFile, SaveRow};
 use crate::generation::Generation;
@@ -10,15 +10,6 @@ use cadence_core::presets::{RackPreset, MAX_PRESET_BYTES};
 use cadence_core::store::WriteMode;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-impl App {
-    /// Resolve an asset or render destination without granting permission to replace it.
-    /// The final name belongs to the output. A link at that name is never followed.
-    pub fn resolve_output_path(&self, requested: &Path) -> Result<PathBuf> {
-        self.host_io()
-            .resolve_output_path(requested, self.document().current_save_path())
-    }
-}
 
 /// SavePreset and File Hub offer the same default destination for a named rack.
 pub(crate) fn preset_destination(base: &Path, name: &str) -> PathBuf {
@@ -67,7 +58,7 @@ pub(crate) struct PendingAsset {
 }
 
 impl PendingAsset {
-    pub(super) fn prompt(&self) -> (&'static str, String) {
+    pub(crate) fn prompt(&self) -> (&'static str, String) {
         let (title, name) = match &self.save.content {
             Content::Preset { preset, .. } => ("REPLACE RACK PRESET FILE", &preset.name),
             Content::Profile { profile, .. } => ("REPLACE MIDI PROFILE FILE", &profile.name),
@@ -173,7 +164,55 @@ impl Save {
     }
 }
 
+/// Editor writes retain the authority of the surface that requested them.
+pub(crate) enum AssetSave {
+    Preset(PathBuf),
+    Profile(PathBuf),
+    ChosenPreset(ChosenFile<RackPresetFile>),
+    ChosenProfile(ChosenFile<MidiProfileFile>),
+    Draft {
+        rack: Id,
+        name: String,
+        category: String,
+    },
+    Replace(ApprovedReplacement<PendingAsset>),
+}
+
+impl AssetSave {
+    pub(in crate::controller::dispatch) fn execute(self, app: &mut App) -> Result<Outcome> {
+        let (save, authority) = match self {
+            Self::Preset(path) => (
+                app.active_preset_save(&path)?,
+                Authority::Proposed(Sheet::Hub),
+            ),
+            Self::Profile(path) => (app.profile_save(&path)?, Authority::Proposed(Sheet::Hub)),
+            Self::ChosenPreset(file) => (
+                app.active_preset_save(&file.into_path())?,
+                Authority::Chosen,
+            ),
+            Self::ChosenProfile(file) => (app.profile_save(&file.into_path())?, Authority::Chosen),
+            Self::Draft {
+                rack,
+                name,
+                category,
+            } => (
+                app.draft_save(rack, &name, &category)?,
+                Authority::Proposed(Sheet::Draft),
+            ),
+            Self::Replace(approval) => return app.replace_asset(approval),
+        };
+        app.publish_asset(save, authority)
+    }
+}
+
 impl App {
+    /// Resolve an asset or render destination without granting permission to replace it.
+    /// The final name belongs to the output. A link at that name is never followed.
+    pub fn resolve_output_path(&self, requested: &Path) -> Result<PathBuf> {
+        self.host_io()
+            .resolve_output_path(requested, self.document().current_save_path())
+    }
+
     fn preset_save(&self, rack: Id, label: Option<(&str, &str)>, path: &Path) -> Result<Save> {
         let target = self.resolve_output_path(path)?;
         let snapshot = self.durable_document();
@@ -219,59 +258,15 @@ impl App {
         self.preset_save(rack, Some((name, category)), &path)
     }
 
-    pub(crate) fn save_explicit_preset(
-        &mut self,
-        action: crate::controller::dispatch::ExplicitPreset,
-    ) -> Result<Outcome> {
-        let (rack, path) = action.into_parts();
-        let save = self.preset_save(rack, None, &path)?;
-        self.publish_asset(save, Authority::Chosen)
-    }
-
-    pub(crate) fn save_chosen_rack_preset(
-        &mut self,
-        file: ChosenFile<RackPresetFile>,
-    ) -> Result<Outcome> {
-        self.publish_asset(
-            self.active_preset_save(&file.into_path())?,
-            Authority::Chosen,
-        )
-    }
-
-    pub(crate) fn save_chosen_midi_profile(
-        &mut self,
-        file: ChosenFile<MidiProfileFile>,
-    ) -> Result<Outcome> {
-        self.publish_asset(self.profile_save(&file.into_path())?, Authority::Chosen)
-    }
-
-    pub(crate) fn request_rack_preset_save(&mut self, path: &Path) -> Result<Outcome> {
-        self.publish_asset(
-            self.active_preset_save(path)?,
-            Authority::Proposed(Sheet::Hub),
-        )
-    }
-
-    pub(crate) fn request_midi_profile_save(&mut self, path: &Path) -> Result<Outcome> {
-        self.publish_asset(self.profile_save(path)?, Authority::Proposed(Sheet::Hub))
-    }
-
-    pub(crate) fn request_draft_preset_save(
+    pub(in crate::controller::dispatch) fn apply_save_preset(
         &mut self,
         rack: Id,
-        name: &str,
-        category: &str,
+        path: PathBuf,
     ) -> Result<Outcome> {
-        self.publish_asset(
-            self.draft_save(rack, name, category)?,
-            Authority::Proposed(Sheet::Draft),
-        )
+        self.publish_asset(self.preset_save(rack, None, &path)?, Authority::Chosen)
     }
 
-    pub(super) fn replace_asset(
-        &mut self,
-        approved: ApprovedReplacement<PendingAsset>,
-    ) -> Result<Outcome> {
+    fn replace_asset(&mut self, approved: ApprovedReplacement<PendingAsset>) -> Result<Outcome> {
         let save = match approved.plan().origin {
             Sheet::Hub => {
                 let hub = self

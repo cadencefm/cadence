@@ -27,8 +27,8 @@ fn app() -> App {
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    app.set_arrange_cursor(None, 64);
-    app.set_cursor(3);
+    app.apply(cadence_app::Cursor::Score(None, 64));
+    app.apply(cadence_app::Cursor::Step(3));
     app.observe_transport(43, 44, true, false);
     app
 }
@@ -240,7 +240,7 @@ fn restart_preserves_active_loop_overrides_and_solo_audition_parked_context() {
 fn cue_uses_arrange_position_and_explicit_bar_is_validated_before_audition_exit() {
     let mut a = app();
     a.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
-    a.set_cursor(3);
+    a.apply(cadence_app::Cursor::Step(3));
     a.observe_transport(43, 44, false, false);
     let before = a.project().clone();
     let revision = a.revision();

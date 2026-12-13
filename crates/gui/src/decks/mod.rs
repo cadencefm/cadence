@@ -790,7 +790,7 @@ mod tests {
             .position(|m| m.module_id == Some(3))
             .expect("Env slot");
 
-        app.set_rack_panel_slot(filter_slot);
+        app.apply(cadence_app::Cursor::Panel(filter_slot));
         let dl_filter = build_dl(&app.frame_view(&snap, STATUS));
         for tab in [RackTab::Panel, RackTab::Patchbay, RackTab::Zones] {
             assert_target_topmost(&dl_filter, HitTarget::Rack(RackHit::Tab(tab)));
@@ -806,7 +806,7 @@ mod tests {
         assert!(matches!(filter_handle.shape, HitShape::Circle { .. }));
         assert_target_topmost(&dl_filter, filter_handle.target);
 
-        app.set_rack_panel_slot(env_slot);
+        app.apply(cadence_app::Cursor::Panel(env_slot));
         let dl_env = build_dl(&app.frame_view(&snap, STATUS));
         let env_pt = *dl_env
             .hits()

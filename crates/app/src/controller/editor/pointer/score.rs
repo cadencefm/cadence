@@ -115,7 +115,7 @@ impl ScoreOp {
                 app.editor
                     .workspace
                     .anchor_score_selection(app.playback.project(), None, clamped);
-                app.set_arrange_cursor(None, clamped);
+                app.apply(crate::Cursor::Score(None, clamped));
                 app.apply(Action::CueSong {
                     step: clamped as usize,
                     play: app.live().playing,
@@ -135,7 +135,6 @@ impl ScoreOp {
                         (inst.start_step, name)
                     })
                 {
-                    app.set_arrange_cursor(None, start_step);
                     app.open_section_detail(instance_id, false);
                     let bar = app
                         .project()
@@ -170,7 +169,7 @@ impl ScoreOp {
                         None => 0,
                     };
                     let (inst_id, start_step, _, name) = &instances[next_idx];
-                    app.set_arrange_cursor(None, *start_step);
+                    app.apply(crate::Cursor::Score(None, *start_step));
                     app.open_section_detail(*inst_id, false);
                     let bar = app
                         .project()
@@ -222,7 +221,7 @@ impl ScoreOp {
                     start_step,
                     length_steps: default_len,
                 })?;
-                app.set_arrange_cursor(None, start_step);
+                app.apply(crate::Cursor::Score(None, start_step));
                 app.editor.workspace.reveal_form();
                 Ok(out)
             }
@@ -273,22 +272,10 @@ impl ScoreOp {
                 app.nudge_param(addr, delta, false, app.input().drag().is_active())
             }
             Self::SelectArrangeLane { lane_id } => {
-                if app.lane(lane_id).is_some() {
-                    app.seed_cursor_from_playhead_for_deck(DeckKind::Arrange);
-                    app.editor.workspace.anchor_score_selection(
-                        app.playback.project(),
-                        Some(lane_id),
-                        app.arrange_ui().step,
-                    );
-                    app.select_lane(Some(lane_id));
-                    app.select_at_cursor();
-                }
+                app.apply(crate::Cursor::Lane(lane_id));
                 Ok(Outcome::default())
             }
-            Self::OpenArrangeLane { lane_id } => {
-                app.apply(StudioCommand::InspectLane(lane_id))?;
-                Ok(Outcome::default())
-            }
+            Self::OpenArrangeLane { lane_id } => app.apply(StudioCommand::InspectLane(lane_id)),
             Self::ToggleLaneMute { lane_id } => {
                 app.apply(MixTarget::Lane(lane_id).toggle(MixFlag::Mute))
             }
@@ -299,7 +286,13 @@ impl ScoreOp {
                 app.create_and_place_pattern_on_lane(lane_id, step)
             }
             Self::QuickAddLane => app.quick_add_lane(),
-            Self::SelectArrangePlacement {
+            Self::SelectOrbitPlacement {
+                lane_id,
+                placement_id,
+                start_step,
+                open: false,
+            }
+            | Self::SelectArrangePlacement {
                 lane_id,
                 placement_id,
                 start_step,
@@ -311,12 +304,17 @@ impl ScoreOp {
                 lane_id,
                 placement_id,
                 start_step,
-            } => {
-                if app.select_arrange_placement(lane_id, placement_id, start_step) {
-                    app.open_score_material(lane_id, start_step)?;
-                }
-                Ok(Outcome::default())
             }
+            | Self::SelectOrbitPlacement {
+                lane_id,
+                placement_id,
+                start_step,
+                open: true,
+            } => app.apply(Request::OpenScoreHit {
+                lane: lane_id,
+                placement: placement_id,
+                step: start_step,
+            }),
             Self::DuplicateArrangePlacement {
                 lane_id,
                 placement_id,
@@ -327,42 +325,28 @@ impl ScoreOp {
                 end_row,
                 start_step,
                 end_step,
-            } => {
-                app.suspend_follow();
-                app.select_score_range(crate::workspace::ScoreRange::Box {
-                    rows: (start_row, end_row),
-                    steps: (start_step, end_step),
-                });
-                Ok(Outcome::default())
-            }
+            } => app.apply(Request::SelectScore(crate::workspace::ScoreRange::Box {
+                rows: (start_row, end_row),
+                steps: (start_step, end_step),
+            })),
             Self::ExtendArrangeSelection {
                 lane_id,
                 start_step,
                 end_step,
-            } => {
-                app.suspend_follow();
-                app.select_score_range(crate::workspace::ScoreRange::Extend {
-                    lane: lane_id,
-                    steps: (start_step, end_step),
-                });
-                Ok(Outcome::default())
-            }
+            } => app.apply(Request::SelectScore(crate::workspace::ScoreRange::Extend {
+                lane: lane_id,
+                steps: (start_step, end_step),
+            })),
             Self::DuplicateArrangePlacementsGroup {
                 items,
                 delta_lane,
                 delta_steps,
-            } => app.move_or_duplicate_arrange_group(&items, delta_lane, delta_steps, true, None),
-            Self::SelectOrbitPlacement {
-                lane_id,
-                placement_id,
-                start_step,
-                open,
-            } => {
-                if app.select_arrange_placement(lane_id, placement_id, start_step) && open {
-                    app.open_score_material(lane_id, start_step)?;
-                }
-                Ok(Outcome::default())
-            }
+            } => app.apply(SelectionEdit::Placements {
+                items,
+                delta_lane,
+                delta_steps,
+                operation: GroupOperation::Duplicate,
+            }),
             Self::OpenOrbitLens { instance_id } => {
                 app.open_orbit(instance_id);
                 Ok(Outcome::default())

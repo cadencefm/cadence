@@ -66,7 +66,7 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
     let ControlTarget::Param(cutoff_addr) = app.control_descriptors()[cutoff_idx].target else {
         unreachable!();
     };
-    app.set_control_cursor(cutoff_idx);
+    app.apply(cadence_app::Cursor::Control(cutoff_idx));
 
     app.press_keys([
         cadence_app::KeyStep::text("gfd/Bind to Macro"),
@@ -151,7 +151,7 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::MacroBinding { index: 1, .. }))
         .expect("MacroBinding control in gi LINKS");
-    app.set_control_cursor(link_idx);
+    app.apply(cadence_app::Cursor::Control(link_idx));
     app.press_keys(["x"]).unwrap();
     assert!(app
         .project()
@@ -186,7 +186,7 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
             )
         })
         .expect("Zone Gain control");
-    app.set_control_cursor(zone_gain_idx);
+    app.apply(cadence_app::Cursor::Control(zone_gain_idx));
     app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
@@ -195,7 +195,7 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
     app.press_keys(["4"]).unwrap();
     app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(saw_ref))
         .unwrap();
-    app.set_mixer_slot(MixerSlot::Fader);
+    app.apply(cadence_app::Cursor::Mixer(MixerSlot::Fader));
     app.press_keys([
         cadence_app::KeyStep::text("gfd/Bind to Macro"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -241,7 +241,7 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
             )
         })
         .expect("Delay Mix control");
-    app.set_control_cursor(mix_idx);
+    app.apply(cadence_app::Cursor::Control(mix_idx));
     app.press_keys([
         cadence_app::KeyStep::text("gfd/Bind to Macro"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -315,7 +315,7 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
             )
         })
         .expect("Cutoff control on Saw");
-    app.set_control_cursor(cutoff_idx);
+    app.apply(cadence_app::Cursor::Control(cutoff_idx));
 
     app.press_keys([
         cadence_app::KeyStep::text("gfd/Add per-note Control"),
@@ -393,7 +393,7 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
             )
         })
         .expect("ControlStage row in Detail::Rack LINKS");
-    app.set_control_cursor(ctrl_row);
+    app.apply(cadence_app::Cursor::Control(ctrl_row));
     app.press_keys(["Enter"]).unwrap();
     assert!(app.pattern_canvas_focused());
     assert_eq!(app.selected_node(), Some(curve_id));
@@ -401,7 +401,7 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
     // Re-open Detail::Rack, focus ControlStage, `G → f → d` -> Bypass Control cutoff.
     app.apply(StudioCommand::OpenRack(RackRef::Rack(saw_id)))
         .unwrap();
-    app.set_control_cursor(ctrl_row);
+    app.apply(cadence_app::Cursor::Control(ctrl_row));
     app.press_keys([
         cadence_app::KeyStep::text("gfd/Bypass Control"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -423,7 +423,7 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
     );
 
     // Re-enable via `G → f → d` -> Enable Control cutoff.
-    app.set_control_cursor(ctrl_row);
+    app.apply(cadence_app::Cursor::Control(ctrl_row));
     app.press_keys([
         cadence_app::KeyStep::text("gfd/Enable Control"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -433,7 +433,7 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
     assert!(!app.node(stage_id).unwrap().body.is_bypassed());
 
     // Direct `x` unwraps the Control stage and collects both unnamed nodes; `u` restores them!
-    app.set_control_cursor(ctrl_row);
+    app.apply(cadence_app::Cursor::Control(ctrl_row));
     app.press_keys(["x"]).unwrap();
     assert_eq!(
         app.lane(lead_lane_id)
@@ -497,7 +497,7 @@ fn modulation_workflow_targets_focused_mixer_channel_unconfigured_macros_and_aut
         RackRef::Rack(bass_rack),
     ))
     .unwrap();
-    app.set_mixer_slot(MixerSlot::Pan);
+    app.apply(cadence_app::Cursor::Mixer(MixerSlot::Pan));
     let mods_before = app.project().modulations.len();
     app.press_keys(["Ctrl+n", "y", "Enter", "Enter", "Enter", "Enter"])
         .unwrap();
@@ -516,7 +516,7 @@ fn modulation_workflow_targets_focused_mixer_channel_unconfigured_macros_and_aut
         RackRef::Rack(music_rack),
     ))
     .unwrap();
-    app.set_mixer_slot(MixerSlot::Send(0));
+    app.apply(cadence_app::Cursor::Mixer(MixerSlot::Send(0)));
     app.press_keys(["Ctrl+n", "y", "Enter", "Enter", "Enter", "Enter"])
         .unwrap();
     assert_eq!(
@@ -660,18 +660,18 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
         .expect("Detail::Effect MacroBinding row");
 
     // `G → f → d` opens Links menu on both Effect LINKS rows.
-    app.set_control_cursor(mod_idx);
+    app.apply(cadence_app::Cursor::Control(mod_idx));
     app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
-    app.set_control_cursor(mac_idx);
+    app.apply(cadence_app::Cursor::Control(mac_idx));
     app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
     // `Enter` on Effect MacroBinding jumps directly to Macros on exact slot & binding index!
-    app.set_control_cursor(mac_idx);
+    app.apply(cadence_app::Cursor::Control(mac_idx));
     app.press_keys(["Enter"]).unwrap();
     assert!(app.macros_focused());
     assert_eq!(app.macro_ui().slot(), 1);
@@ -679,13 +679,13 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
 
     // `G → e → s` and `Enter` on Effect ModulationLink jump cleanly to the driving Values node!
     app.apply(StudioCommand::OpenEffect(delay_id)).unwrap();
-    app.set_control_cursor(mod_idx);
+    app.apply(cadence_app::Cursor::Control(mod_idx));
     app.press_keys(["g", "e", "s"]).unwrap();
     assert!(app.pattern_canvas_focused());
     assert_eq!(app.selected_node(), Some(val_node));
 
     app.apply(StudioCommand::OpenEffect(delay_id)).unwrap();
-    app.set_control_cursor(mod_idx);
+    app.apply(cadence_app::Cursor::Control(mod_idx));
     app.press_keys(["Enter"]).unwrap();
     assert!(app.pattern_canvas_focused());
     assert_eq!(app.selected_node(), Some(val_node));
@@ -697,7 +697,7 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::ModulationLink { .. }))
         .unwrap();
-    app.set_control_cursor(mod_idx);
+    app.apply(cadence_app::Cursor::Control(mod_idx));
     app.press_keys(["x"]).unwrap();
     assert!(!app
         .project()
@@ -710,7 +710,7 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::MacroBinding { index: 1, .. }))
         .unwrap();
-    app.set_control_cursor(mac_idx);
+    app.apply(cadence_app::Cursor::Control(mac_idx));
     app.press_keys(["x"]).unwrap();
     assert!(app
         .project()
@@ -765,7 +765,7 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
         .any(|(_, l)| l.contains("Send → Echo")));
 
     // `G → f → d` opens links menu, `Enter` jumps to exact Macro binding, and `x` unbinds.
-    app.set_control_cursor(rack_macro_rows[1].0);
+    app.apply(cadence_app::Cursor::Control(rack_macro_rows[1].0));
     app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
@@ -779,7 +779,7 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
         rack: RackRef::Rack(lead_rack),
     })
     .unwrap();
-    app.set_control_cursor(rack_macro_rows[2].0);
+    app.apply(cadence_app::Cursor::Control(rack_macro_rows[2].0));
     app.press_keys(["x"]).unwrap();
     assert_eq!(app.project().macro_control(2).unwrap().bindings.len(), 2);
 }
@@ -858,7 +858,7 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::FilterEnvSource(d) if d == filter_id))
         .expect("FilterEnvSource row");
-    app.set_control_cursor(env_src_idx);
+    app.apply(cadence_app::Cursor::Control(env_src_idx));
     // Bind custom Values node as Filter env source.
     app.apply(Action::SetFilterEnvSource {
         device: filter_id,
@@ -870,7 +870,7 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
         EffectKind::Filter(fp) if fp.env_node_id == Some(val_node)
     ));
     // `G → f → d` opens FilterEnv links menu with Jump + Unlink options.
-    app.set_control_cursor(env_src_idx);
+    app.apply(cadence_app::Cursor::Control(env_src_idx));
     app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     let fp_picker = app.picker_view().unwrap();
@@ -897,7 +897,7 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
 
     // Direct `x` on FilterEnvSource unlinks cleanly back to Groove Bank!
     app.apply(StudioCommand::OpenEffect(filter_id)).unwrap();
-    app.set_control_cursor(env_src_idx);
+    app.apply(cadence_app::Cursor::Control(env_src_idx));
     app.press_keys(["x"]).unwrap();
     assert!(matches!(
         app.effect(filter_id).unwrap().1.kind,
@@ -931,7 +931,7 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
             )
         })
         .expect("Cutoff control");
-    app.set_control_cursor(cutoff_idx);
+    app.apply(cadence_app::Cursor::Control(cutoff_idx));
     app.press_keys([
         cadence_app::KeyStep::text("gfd/Add per-note Control"),
         "Enter".into(),
@@ -995,7 +995,7 @@ fn rack_zones_x_unlinks_focused_link_row_without_deleting_active_zone() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::MacroBinding { index: 3, .. }))
         .expect("MacroBinding LINKS row inside RackTab::Zones");
-    app.set_control_cursor(link_idx);
+    app.apply(cadence_app::Cursor::Control(link_idx));
     app.press_keys(["x"]).unwrap();
 
     // Must unlink the Macro binding WITHOUT deleting the active Zone!

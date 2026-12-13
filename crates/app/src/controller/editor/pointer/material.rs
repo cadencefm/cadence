@@ -137,50 +137,47 @@ pub enum MaterialOp {
 impl MaterialOp {
     pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
         match self {
-            Self::SelectPatternStep { step } => app.pick_material(step, MaterialPick::Step),
+            Self::SelectPatternStep { step } => {
+                app.apply(Request::PickMaterial(step, MaterialPick::Step))
+            }
             Self::SelectPatternNote { step, voice } => {
-                app.pick_material(step, MaterialPick::Voice(voice))
+                app.apply(Request::PickMaterial(step, MaterialPick::Voice(voice)))
             }
-            Self::ClickPatternNoteCell { step, midi, voice } => {
-                app.pick_material(step, MaterialPick::Cell { midi, voice })
-            }
+            Self::ClickPatternNoteCell { step, midi, voice } => app.apply(Request::PickMaterial(
+                step,
+                MaterialPick::Cell { midi, voice },
+            )),
             Self::MarqueeSelectPatternNotes {
                 start_step,
                 end_step,
                 min_midi,
                 max_midi,
-            } => {
-                app.suspend_follow();
-                app.select_material_range(MaterialRange::Notes {
-                    start: (start_step, min_midi),
-                    end: (end_step, max_midi),
-                });
-                Ok(Outcome::default())
-            }
+            } => app.apply(Request::SelectSteps(MaterialRange::Notes {
+                start: (start_step, min_midi),
+                end: (end_step, max_midi),
+            })),
             Self::MarqueeSelectPatternSteps {
                 start_step,
                 end_step,
-            } => {
-                app.suspend_follow();
-                app.select_material_range(MaterialRange::Steps(start_step, end_step));
-                Ok(Outcome::default())
-            }
+            } => app.apply(Request::SelectSteps(MaterialRange::Steps(
+                start_step, end_step,
+            ))),
             Self::ExtendPatternNoteSelection { step, midi } => {
-                app.suspend_follow();
-                app.select_material_range(MaterialRange::ExtendNotes(step, midi));
-                Ok(Outcome::default())
+                app.apply(Request::SelectSteps(MaterialRange::ExtendNotes(step, midi)))
             }
             Self::ExtendPatternStepSelection { step } => {
-                app.suspend_follow();
-                app.select_material_range(MaterialRange::ExtendSteps(step));
-                Ok(Outcome::default())
+                app.apply(Request::SelectSteps(MaterialRange::ExtendSteps(step)))
             }
             Self::DuplicatePatternMultiNotes {
                 delta_step,
                 delta_midi,
             } => {
                 app.lock_pattern_pitch_viewport_for_edit(None);
-                app.move_or_duplicate_selected_pattern_notes(delta_step, delta_midi, true, None)
+                app.apply(SelectionEdit::Notes {
+                    delta_step,
+                    delta_midi,
+                    operation: GroupOperation::Duplicate,
+                })
             }
             Self::TogglePatternNote { step, midi } => {
                 app.lock_pattern_pitch_viewport_for_edit(Some(midi));

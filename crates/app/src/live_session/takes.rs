@@ -1,6 +1,6 @@
 //! Take journals, selection and the lifetime of a rolling performance.
 mod files;
-pub(crate) use files::PendingTake;
+pub(crate) use files::{PendingTake, TakeStamp};
 mod summary;
 pub use summary::TakeEventMarker;
 use summary::TakeSummaryCache;

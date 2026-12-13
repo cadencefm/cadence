@@ -345,7 +345,7 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx_id))
         .expect("Filter insert row on Master rack");
-    app.set_control_cursor(fx_row);
+    app.apply(cadence_app::Cursor::Control(fx_row));
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.detail(), Detail::Effect(fx_id));
 
@@ -354,7 +354,7 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
         .iter()
         .position(|c| c.group == "ENVELOPE" && c.label == "Source")
         .expect("Filter env Source control");
-    app.set_control_cursor(src_row);
+    app.apply(cadence_app::Cursor::Control(src_row));
 
     // Cycle through every candidate via cadence_app::pointer::DragOp::NudgeControlRow — never errors and skips Values(Degrees).
     let mut seen = Vec::new();

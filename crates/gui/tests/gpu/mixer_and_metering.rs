@@ -459,7 +459,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             0.25,
         );
 
-        auto_app.set_mixer_slot(MixerSlot::Pan);
+        auto_app.apply(cadence_app::Cursor::Mixer(MixerSlot::Pan));
         auto_app
             .apply(Action::SetParam {
                 address: ParamRef::Out {
@@ -478,7 +478,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         assert!(frame_diff_ratio(&px_fader, &px_pan) > 0.002);
         render_checked(gpu, "mixer-10-focused-pan-light.png", &fv_pan, &light, 0.20);
 
-        auto_app.set_mixer_slot(MixerSlot::Insert(0));
+        auto_app.apply(cadence_app::Cursor::Mixer(MixerSlot::Insert(0)));
         let fv_ins = auto_app.frame_view(&auto_snap, STATUS);
         assert!(fv_ins.decks.iter().any(|d| matches!(
             &d.view,
@@ -610,7 +610,7 @@ fn mixer_hover_and_focus_share_one_control_frame() {
                 ] {
                     let mut halo = None;
                     for active in [other, slot] {
-                        app.set_mixer_slot(active);
+                        app.apply(cadence_app::Cursor::Mixer(active));
                         let mut frame = app.frame_view(&snapshot, STATUS);
                         frame.chrome.ui_scale = percent as f32 / 100.0;
                         let scaled = populate_display_list(

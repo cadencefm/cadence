@@ -461,8 +461,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
         .find(|lane| lane.rack == saw_id)
         .unwrap()
         .id;
-    app.set_arrange_cursor(Some(lead), 0);
-    app.select_at_cursor();
+    app.apply(cadence_app::Cursor::Score(Some(lead), 0));
     assert_eq!(
         app.focused_macro_targets()
             .first()
@@ -896,7 +895,7 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
     // 2. MIDI Learn rejects non-automatable controls on Rack Deck (e.g. Sampler LoopMode).
     app.apply(StudioCommand::OpenRack(RackRef::Rack(samp_id)))
         .unwrap();
-    app.set_rack_panel_slot(1);
+    app.apply(cadence_app::Cursor::Panel(1));
     let loop_row = app
         .control_descriptors()
         .iter()
@@ -910,14 +909,14 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
             )
         })
         .expect("LoopMode row on Sampler module faceplate");
-    app.set_control_cursor(loop_row);
+    app.apply(cadence_app::Cursor::Control(loop_row));
     assert!(
         app.learn_target_from_focus().is_none(),
         "MIDI Learn must reject non-automatable ModuleParam::LoopMode"
     );
 
     // Step back to Quick pins pill (slot 0) where Cutoff lives.
-    app.set_rack_panel_slot(0);
+    app.apply(cadence_app::Cursor::Panel(0));
     let cutoff_row = app
         .control_descriptors()
         .iter()
@@ -931,7 +930,7 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
             )
         })
         .expect("Cutoff row on Quick panel");
-    app.set_control_cursor(cutoff_row);
+    app.apply(cadence_app::Cursor::Control(cutoff_row));
     assert!(app.learn_target_from_focus().is_some());
 }
 

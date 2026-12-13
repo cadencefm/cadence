@@ -1,6 +1,7 @@
 //! Catalog discovery, decoded sample readiness and waveform projections.
 mod decoder;
 mod library;
+pub(crate) mod publication;
 mod waveforms;
 pub(crate) use decoder::{SampleIntent, SampleRequest};
 
@@ -409,7 +410,10 @@ impl App {
         self.playback.publish_grooves(&self.assets.catalogs);
     }
 
-    pub(in crate::controller) fn preset_roots_changed(&mut self) {
+    pub(in crate::controller) fn preset_roots_changed(
+        &mut self,
+        _: crate::preferences::PresetRootsChanged,
+    ) {
         if matches!(self.assets.catalogs.presets, Presets::Explicit(_)) {
             return;
         }
@@ -423,7 +427,7 @@ impl App {
         }
     }
 
-    pub(crate) fn preset_saved(&mut self) {
+    fn preset_saved(&mut self) {
         if matches!(self.assets.catalogs.presets, Presets::Discovered(_)) {
             self.assets.catalogs.presets = self.scan_presets();
         }

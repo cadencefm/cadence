@@ -98,15 +98,14 @@ impl PerformanceOp {
                 Ok(Outcome::default())
             }
             Self::SelectMacro { index } => {
-                app.set_macro_slot(usize::from(index));
+                app.apply(crate::Cursor::Macro(usize::from(index)));
                 Ok(Outcome::default())
             }
             Self::SelectMacroBinding { index, binding } => {
-                app.editor.workspace.focus_macro(
-                    app.playback.project(),
-                    usize::from(index),
-                    Some(binding),
-                );
+                app.apply(crate::Cursor::MacroBinding {
+                    index,
+                    binding: Some(binding),
+                });
                 Ok(Outcome::default())
             }
             Self::ActivateMacroFocused => app.activate_macro_focused(),

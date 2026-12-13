@@ -4,6 +4,18 @@ use super::*;
 use cadence_core::domain::{NoteGate, Velocity};
 
 impl App {
+    /// The edit has already succeeded. A full workspace may reject the visit
+    /// without turning a successful write into a retryable failure.
+    pub(crate) fn reveal_after_edit(&mut self, command: StudioCommand) -> bool {
+        match self.apply(command) {
+            Ok(_) => true,
+            Err(error) => {
+                self.set_status(format!("Edit committed · could not open lens · {error:#}"));
+                false
+            }
+        }
+    }
+
     /// Route a new definition directly into the invoking lens. Creation
     /// detaches inspection from the previous placement, including in a pin.
     pub(in crate::controller) fn focus_new_material(
@@ -49,11 +61,7 @@ impl App {
             )?;
             self.editor.workspace.push_navigation(origin);
         } else {
-            self.set_placement_context(id)?;
-            self.show_workspace(Workspace::Pattern);
-            self.editor
-                .workspace
-                .begin_material(EditScope::Placement(id));
+            self.visit_placement(workspace::PlacementVisit::Local(id))?;
         }
         if let Some(node_id) = self.selected_node() {
             self.sync_kit_octave_for_node(node_id, EditScope::Placement(id), true);
@@ -161,7 +169,7 @@ impl App {
         }
         let next =
             (self.source_cursor() as isize + delta).clamp(0, sources.len() as isize - 1) as usize;
-        self.set_source_cursor(next);
+        self.apply(crate::Cursor::Source(next));
         if let Some(src) = self.node(sources[next]) {
             self.set_status(format!(
                 "Source {}/{}: {} ({})",
@@ -207,10 +215,10 @@ impl App {
                     }
                     return;
                 }
-                self.set_control_cursor(if end { usize::MAX } else { 0 });
+                self.apply(crate::Cursor::Control(if end { usize::MAX } else { 0 }));
             }
             Some(layout::DeckKind::Pattern) => {
-                self.set_cursor(if end { usize::MAX } else { 0 });
+                self.apply(crate::Cursor::Step(if end { usize::MAX } else { 0 }));
             }
             Some(layout::DeckKind::Sample) => {
                 self.navigate_sample_deck_edge(end);
@@ -230,7 +238,7 @@ impl App {
                 } else {
                     0
                 };
-                self.move_score_cursor(None, target);
+                self.apply(crate::Cursor::Score(None, target));
             }
             Some(layout::DeckKind::Mixer) => {
                 let racks = self.all_racks();
@@ -253,7 +261,7 @@ impl App {
                 self.move_take_cursor(if end { usize::MAX } else { 0 });
             }
             Some(layout::DeckKind::Macros) => {
-                self.set_macro_slot(if end { usize::MAX } else { 0 });
+                self.apply(crate::Cursor::Macro(if end { usize::MAX } else { 0 }));
             }
             _ => return,
         }
@@ -262,7 +270,7 @@ impl App {
 
     pub(crate) fn normalize_focus(&mut self) {
         self.editor.workspace.repair_focus(self.playback.document());
-        self.set_control_cursor(self.control_cursor());
+        self.apply(crate::Cursor::Control(self.control_cursor()));
     }
     /// Reset `pattern_pitch_scroll` and align keyboard octave onto a multi-zone Kit's pad span
     /// whenever the session's active `selected_node` switches to a different node (SPOT).
@@ -278,51 +286,6 @@ impl App {
             self.sync_kit_octave_for_node(id, scope, true);
         }
     }
-    pub(crate) fn open_score_material(&mut self, lane: Id, step: u32) -> Result<()> {
-        let origin = self.navigation();
-        self.focus_score_material(lane, step)?;
-        self.editor.workspace.push_navigation(origin);
-        Ok(())
-    }
-
-    pub(in crate::controller) fn focus_score_material(
-        &mut self,
-        lane: Id,
-        step: u32,
-    ) -> Result<()> {
-        let Some((at, output, cursor)) =
-            crate::workspace::Workspace::score_material_at(self.project(), lane, step)
-        else {
-            self.show_workspace(Workspace::Arrange);
-            return Ok(());
-        };
-        self.focus_material_occurrence(at, output, cursor)
-    }
-
-    pub(in crate::controller) fn set_placement_context(&mut self, id: Id) -> Result<Id> {
-        let block = self.block(id).context("Placement missing")?;
-        self.push_back();
-        let prev_node = self.selected_node();
-        self.suspend_follow();
-        self.focus_score_block(id, block.start_step().max(0) as u32)?;
-        if block.as_play().is_some() {
-            self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Placement(id));
-        }
-        Ok(block.lane)
-    }
-
-    pub fn set_rack_panel_slot(&mut self, slot: usize) {
-        if let Some(rack) = self
-            .detail_voice_rack_id()
-            .or_else(|| self.selected_voice_rack_id())
-        {
-            self.editor
-                .workspace
-                .select_panel_slot(self.playback.project(), rack, slot);
-        }
-        self.reset_midi_pickup();
-    }
-
     /// Entity focused in the Graph deck, dispatching Signal Graph vs Composition Graph cleanly.
     pub(crate) fn focused_graph_entity(&self) -> Option<crate::view::GraphTarget> {
         match self.lenses().graph().mode() {
@@ -339,23 +302,6 @@ impl App {
         self.lenses().graph().current().position()
     }
 
-    pub fn set_mixer_slot(&mut self, slot: MixerSlot) {
-        self.editor
-            .workspace
-            .select_mixer_slot(self.playback.project(), slot);
-    }
-
-    pub fn set_macro_slot(&mut self, slot: usize) {
-        self.editor
-            .workspace
-            .focus_macro(self.playback.project(), slot, None);
-        self.set_status(self.macro_slot_status(self.macro_ui().slot()));
-    }
-
-    pub fn set_arrange_cursor(&mut self, lane: Option<Id>, step: u32) {
-        self.suspend_follow();
-        self.move_score_cursor(lane, step);
-    }
     pub(crate) fn move_score_cursor(&mut self, lane: Option<Id>, step: u32) {
         let previous = self.selected_node();
         self.editor
@@ -374,7 +320,9 @@ impl App {
                 return;
             }
             Some(kind) if kind.is_object() => {
-                self.set_control_cursor(self.control_cursor().saturating_add_signed(delta));
+                self.apply(crate::Cursor::Control(
+                    self.control_cursor().saturating_add_signed(delta),
+                ));
                 return;
             }
             Some(layout::DeckKind::Arrange) => {
@@ -386,12 +334,13 @@ impl App {
                         .and_then(|sel| groups.iter().position(|g| g.lane_ids.contains(&sel)))
                         .unwrap_or(0) as isize;
                     let next = (cur + delta).clamp(0, groups.len() as isize - 1) as usize;
-                    self.select_lane(Some(groups[next].primary_lane_id));
+                    self.apply(crate::Cursor::Lane(groups[next].primary_lane_id));
                 }
-                self.select_at_cursor();
             }
             Some(layout::DeckKind::Pattern) => {
-                self.set_cursor(self.cursor().saturating_add_signed(delta));
+                self.apply(crate::Cursor::Step(
+                    self.cursor().saturating_add_signed(delta),
+                ));
             }
             Some(layout::DeckKind::Mixer) => {
                 let ids = self.all_racks();
@@ -412,7 +361,7 @@ impl App {
     }
     /// Select what plays under the Arrange cursor on the selected lane. Anything that
     /// moves the cursor calls this, so the selection is always the block the cursor is on.
-    pub fn select_at_cursor(&mut self) {
+    pub(crate) fn select_at_cursor(&mut self) {
         let prev_node = self.selected_node();
         self.editor
             .workspace
@@ -600,7 +549,7 @@ impl App {
                             let sources = node.body.sources();
                             if !sources.is_empty() {
                                 let idx = self.source_cursor().min(sources.len() - 1);
-                                self.set_source_cursor(idx);
+                                self.apply(crate::Cursor::Source(idx));
                                 return self.apply(StudioCommand::OpenNode(sources[idx]));
                             }
                         }

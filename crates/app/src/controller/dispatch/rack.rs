@@ -6,18 +6,6 @@ use cadence_core::rack::{
     MAX_RESONATORS_PER_ZONE,
 };
 
-/// An explicit SavePreset action carries the target rack and destination together.
-pub(crate) struct ExplicitPreset {
-    rack: Id,
-    path: PathBuf,
-}
-
-impl ExplicitPreset {
-    pub(crate) fn into_parts(self) -> (Id, PathBuf) {
-        (self.rack, self.path)
-    }
-}
-
 impl DurableDocument<'_> {
     pub(crate) fn rack_preset(
         &self,
@@ -50,10 +38,6 @@ impl DurableDocument<'_> {
 }
 
 impl App {
-    pub(super) fn apply_save_preset(&mut self, rack: Id, path: PathBuf) -> Result<Outcome> {
-        self.save_explicit_preset(ExplicitPreset { rack, path })
-    }
-
     /// Ensure `zone` has a `Sampler` module (returning `preferred` if it is a `Sampler`, else
     /// the first existing `Sampler`, else adding a new `Sampler` wired `Sampler -> Out.In`).
     pub(crate) fn ensure_zone_sampler_module(
@@ -356,7 +340,7 @@ impl App {
         if had_no_voice_racks {
             self.editor.promote_created_rack(id);
         }
-        self.apply(StudioCommand::OpenRack(RackRef::Rack(id)))?;
+        self.reveal_after_edit(StudioCommand::OpenRack(RackRef::Rack(id)));
         Ok(out)
     }
 

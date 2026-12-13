@@ -403,7 +403,7 @@ fn main() {
         let mut app = load_mit_project_app("examples/demo/project.json");
         app.apply(Action::SetMonitor { visible: true }).unwrap();
         let step = 400; // Lead downbeat in Drop 1
-        app.set_arrange_cursor(None, step as u32);
+        app.apply(cadence_app::Cursor::Score(None, step as u32));
         app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternNote {
             step: 16,
@@ -689,7 +689,7 @@ fn main() {
                 _ => None,
             })
             .unwrap_or(0);
-        app.set_control_cursor(zone_row);
+        app.apply(cadence_app::Cursor::Control(zone_row));
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let rv = fv
@@ -733,7 +733,7 @@ fn main() {
         open_rack_by_name(&mut app, "Anthem Lead");
         app.apply(StudioCommand::SetRackTab(RackTab::Panel))
             .unwrap();
-        app.set_rack_panel_slot(0);
+        app.apply(cadence_app::Cursor::Panel(0));
         app.set_zoomed(true);
         // Highlight the live-modulated Cutoff row in the balanced 2-column Overview layout.
         let cutoff_row = app
@@ -745,7 +745,7 @@ fn main() {
                 _ => None,
             })
             .unwrap_or(0);
-        app.set_control_cursor(cutoff_row);
+        app.apply(cadence_app::Cursor::Control(cutoff_row));
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         assert_eq!(fv.chrome.mode_kind, UiModeKind::Normal);
@@ -799,7 +799,7 @@ fn main() {
         if !app.layout().zoomed() {
             app.set_zoomed(true);
         }
-        app.set_control_cursor(1); // Focus Cutoff (live-modulated parameter)
+        app.apply(cadence_app::Cursor::Control(1)); // Focus Cutoff (live-modulated parameter)
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let ev = fv
@@ -834,14 +834,14 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/iron-circuit/project.json");
         let step = 502;
-        app.set_arrange_cursor(None, step as u32);
+        app.apply(cadence_app::Cursor::Score(None, step as u32));
         app.apply(Action::SetFollow { enabled: true }).unwrap();
         app.observe_transport(step, step + 1, true, false);
         let snap =
             snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.30, &iron_scopes);
         // Select M6 Pad Gate — M6 has Hz->kHz, oct, ms, INV badge + live MOD sweep!
         app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
-        app.set_macro_slot(5);
+        app.apply(cadence_app::Cursor::Macro(5));
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let mv = fv
@@ -910,7 +910,7 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
         let step = 404; // Bar 26 Drop 1
-        app.set_arrange_cursor(None, step as u32);
+        app.apply(cadence_app::Cursor::Score(None, step as u32));
         app.apply(Action::SetFollow { enabled: true }).unwrap();
 
         // Launch a live override on Bell (`Bell Shimmer`) on Drop 1 downbeat (Bar 25.1.1)
@@ -995,7 +995,7 @@ fn main() {
         .unwrap();
         app.set_config_persist_on_change(false);
         let step = 404; // Bar 26 Drop 1
-        app.set_arrange_cursor(None, step as u32);
+        app.apply(cadence_app::Cursor::Score(None, step as u32));
         app.apply(Action::SetFollow { enabled: true }).unwrap();
         app.observe_transport(step, step + 1, true, false);
         let snap = snapshot_from_telemetry(
@@ -1498,7 +1498,7 @@ fn main() {
         let take_path = repo_root().join("examples/fivefold-live/takes/set.take.jsonl");
         app.apply(Action::LoadTake { path: take_path }).unwrap();
         let step = 15 * 16 + 4; // Bar 16.2 — peak of Clap Build + Noise Lift into Prism
-        app.set_arrange_cursor(None, step as u32);
+        app.apply(cadence_app::Cursor::Score(None, step as u32));
         app.apply(Action::SetFollow { enabled: true }).unwrap();
         app.observe_transport(step, step + 1, false, false);
         app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
@@ -1530,7 +1530,7 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
         let step = 404;
-        app.set_arrange_cursor(None, step as u32);
+        app.apply(cadence_app::Cursor::Score(None, step as u32));
         app.apply(Action::SetFollow { enabled: true }).unwrap();
         app.observe_transport(step, step + 1, true, false);
         app.apply(StudioCommand::OpenPalette).unwrap();
@@ -1565,7 +1565,7 @@ fn main() {
         .unwrap();
         app.set_config_persist_on_change(false);
         let step = 404;
-        app.set_arrange_cursor(None, step as u32);
+        app.apply(cadence_app::Cursor::Score(None, step as u32));
         app.apply(Action::SetFollow { enabled: true }).unwrap();
         app.observe_transport(step, step + 1, true, false);
         app.apply(StudioCommand::OpenSettings).unwrap();
@@ -1764,8 +1764,7 @@ fn main() {
             .find(|lane| lane.name == "Arp")
             .expect("Arp lane")
             .id;
-        app.set_arrange_cursor(Some(lane_id), step as u32);
-        app.select_at_cursor();
+        app.apply(cadence_app::Cursor::Score(Some(lane_id), step as u32));
         app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
             WorkspacePreset::SoundDesign,
         ))

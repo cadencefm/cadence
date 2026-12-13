@@ -2,8 +2,9 @@
 //! parameter writes, and stale reference pruning.
 
 use super::{
-    ContextMode, Edit, Id, LiveFlags, MacroControl, Node, NodeBody, NodeType, Project, ValuePoint,
-    MAX_LITERAL_STEPS, MAX_PROJECT_MACROS, MAX_TRANSACTION_EDITS,
+    Block, BlockKind, ContextMode, Edit, Home, Id, LiveFlags, MacroControl, Node, NodeBody,
+    NodeType, Placement, Project, ValuePoint, MAX_LITERAL_STEPS, MAX_PROJECT_MACROS,
+    MAX_TRANSACTION_EDITS,
 };
 use crate::mixer::{EffectDevice, OutParam, Rack, RackRef, RackSend};
 use crate::music::{StepChange, StepCondition};
@@ -14,6 +15,75 @@ use crate::rack::{
 use crate::score::ScoreWindow;
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashSet;
+
+/// Build one multi-placement transaction. Later writes see earlier changes
+/// to a section or visit without exposing an intermediate song to playback.
+pub struct SheetEdits {
+    candidate: Project,
+    edits: Vec<Edit>,
+}
+
+impl SheetEdits {
+    pub fn new(project: &Project) -> Self {
+        Self {
+            candidate: project.clone(),
+            edits: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, edit: Edit) -> Result<()> {
+        self.candidate.mutate(&edit)?;
+        self.edits.push(edit);
+        Ok(())
+    }
+
+    pub fn extend_to(&mut self, bars: usize) -> Result<()> {
+        if bars > self.candidate.bars.get() {
+            self.push(Edit::SetBars { bars })?;
+        }
+        Ok(())
+    }
+
+    /// Paste onto the winning sheet, including a visit that begins with a pickup.
+    pub fn paste(&mut self, lane: Id, placement: Placement) -> Result<()> {
+        let step = u64::try_from(placement.start_step).context("Paste target is before bar 1")?;
+        let home = self
+            .candidate
+            .sheets()
+            .at(lane, step)
+            .and_then(|played| {
+                self.candidate
+                    .block(played.id(), played.instance.map(|visit| visit.id))
+            })
+            .map_or(Home::Song, |block| block.home);
+        let edit = self
+            .candidate
+            .put_block(home, lane, placement)
+            .context("The section this block belongs to is gone")?;
+        self.push(edit)
+    }
+
+    /// Move within the original sheet, retaining its timing and ownership.
+    pub fn move_block(&mut self, block: Block, lane: Id, start_step: i32) -> Result<()> {
+        let edit = match block.kind {
+            BlockKind::Play { mut placement, .. } => {
+                placement.start_step = start_step;
+                self.candidate.put_block(block.home, lane, placement)
+            }
+            BlockKind::Silence {
+                id, length_steps, ..
+            } => self
+                .candidate
+                .put_silence(block.home, id, lane, start_step, length_steps),
+        }
+        .context("The section this block belongs to is gone")?;
+        self.push(edit)
+    }
+
+    pub fn into_edits(self) -> Vec<Edit> {
+        self.edits
+    }
+}
 
 impl Project {
     fn prune_address_refs(&mut self, mut remove_addr: impl FnMut(ParamRef) -> bool) {

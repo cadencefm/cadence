@@ -10,7 +10,7 @@ fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
     app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
     // Focus Cutoff or first parameter on the Sound Rack deck.
-    app.set_control_cursor(0);
+    app.apply(crate::Cursor::Control(0));
     let target_addr = match app.control_descriptors()[0].target {
         ControlTarget::Param(addr) => addr,
         _ => panic!("expected param control"),
@@ -170,7 +170,7 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
         .unwrap()
         .id;
     app.apply(StudioCommand::OpenNode(note_node_id)).unwrap();
-    app.set_cursor(0);
+    app.apply(crate::Cursor::Step(0));
 
     // Enable MIDI record.
     app.toggle_midi_record();
@@ -323,7 +323,7 @@ fn lead_pitches(app: &App, step: u32) -> Vec<u8> {
 fn midi_step_entry_writes_the_local_placement_clock_beyond_the_source_period() {
     let mut app = pinned_midi_phrase(MaterialEditScope::PlacementLocal(101));
     let original = app.project().nodes.clone();
-    app.set_cursor(14);
+    app.apply(crate::Cursor::Step(14));
     let out = play_recorded_note(&mut app, 64);
     assert!(out.changed, "{}", app.status());
     assert!(matches!(
@@ -981,7 +981,7 @@ fn midi_note_recording_supports_variation_and_surfaces_errors_on_non_note_nodes(
     })
     .unwrap();
     app.apply(StudioCommand::OpenNode(var_id)).unwrap();
-    app.set_cursor(2);
+    app.apply(crate::Cursor::Step(2));
     app.toggle_midi_record();
 
     // Recording a MIDI note into a Variation writes Edit::SetVariationStep onto step 2.

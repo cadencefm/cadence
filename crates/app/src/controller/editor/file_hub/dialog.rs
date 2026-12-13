@@ -1,6 +1,8 @@
 //! A native chooser can complete exactly once, for the state that opened it.
 use super::{ExportMode, ExportScopeKind, FileHubState, FileHubTab, SaveRow};
+use crate::controller::dispatch::AssetSave;
 use crate::generation::Generation;
+use crate::live_session::TakeStamp;
 use crate::state::OverlayStamp;
 use crate::*;
 
@@ -61,11 +63,11 @@ enum Source {
     Sheet,
     Rack(Option<Id>),
     Midi(Generation),
-    Take(u64),
+    Take(TakeStamp),
     Export {
         grooves: Generation,
         region: Option<(u32, u32)>,
-        take: Option<u64>,
+        take: Option<TakeStamp>,
     },
 }
 
@@ -88,7 +90,7 @@ impl FileDialogKind {
                 Source::Rack(app.active_voice_rack_id())
             }
             Self::SaveMidiProfile { .. } => Source::Midi(app.preferences().midi_generation()),
-            Self::SaveTake { .. } => Source::Take(app.takes().generation()),
+            Self::SaveTake { .. } => Source::Take(app.takes().stamp()),
             Self::ExportWav { .. } | Self::ExportStemsDir => {
                 let scope = app.overlays().file_hub().map(|hub| hub.export_scope);
                 Source::Export {
@@ -96,8 +98,7 @@ impl FileDialogKind {
                     region: scope
                         .filter(|s| *s == ExportScopeKind::LoopRegion)
                         .and_then(|_| app.playing_loop()),
-                    take: (scope == Some(ExportScopeKind::ActiveTake))
-                        .then(|| app.takes().generation()),
+                    take: (scope == Some(ExportScopeKind::ActiveTake)).then(|| app.takes().stamp()),
                 }
             }
             Self::SaveProjectAs { .. }
@@ -226,10 +227,10 @@ impl App {
     fn save_chosen_asset<T>(
         &mut self,
         path: PathBuf,
-        write: fn(&mut Self, ChosenFile<T>) -> Result<Outcome>,
+        write: impl FnOnce(ChosenFile<T>) -> Request,
     ) -> Result<Outcome> {
         let display = path.display().to_string();
-        let out = write(self, ChosenFile::new(path))?;
+        let out = self.apply(write(ChosenFile::new(path)))?;
         if let Some(hub) = self.editor.overlays.file_hub_mut() {
             hub.set_save_path(display);
         }
@@ -243,36 +244,35 @@ impl App {
             }
             FileDialogKind::SaveProjectAs { .. } => self.save_chosen_project(ChosenFile::new(path)),
             FileDialogKind::SaveBundleDir => {
-                self.save_portable_bundle_to(&path)?;
+                let out = self.apply(Action::SaveBundle { dir: path.clone() })?;
                 if let Some(hub) = self.editor.overlays.file_hub_mut() {
                     hub.set_save_path(path.display().to_string());
                 }
-                Ok(Outcome::default())
+                Ok(out)
             }
-            FileDialogKind::SaveRackPreset { .. } => {
-                self.save_chosen_asset(path, Self::save_chosen_rack_preset)
-            }
-            FileDialogKind::SaveMidiProfile { .. } => {
-                self.save_chosen_asset(path, Self::save_chosen_midi_profile)
-            }
-            FileDialogKind::SaveTake { .. } => self.save_chosen_asset(path, Self::save_chosen_take),
+            FileDialogKind::SaveRackPreset { .. } => self.save_chosen_asset(path, |file| {
+                Request::SaveAsset(AssetSave::ChosenPreset(file))
+            }),
+            FileDialogKind::SaveMidiProfile { .. } => self.save_chosen_asset(path, |file| {
+                Request::SaveAsset(AssetSave::ChosenProfile(file))
+            }),
+            FileDialogKind::SaveTake { .. } => self.save_chosen_asset(path, |file| {
+                Request::SaveTake(crate::perform::TakeDestination::Chosen(file))
+            }),
             FileDialogKind::ExportWav { .. } => {
                 self.apply_export_dialog_result(ExportMode::MasterWav, ChosenFile::new(path))
             }
             FileDialogKind::ExportStemsDir => {
                 self.apply_export_dialog_result(ExportMode::MasterAndStems, ChosenFile::new(path))
             }
-            FileDialogKind::PickSampleDir => {
-                self.add_config_dir(SettingsDirKind::SampleDirs, path.display().to_string())?;
-                Ok(Outcome {
-                    samples_changed: true,
-                    ..Outcome::default()
-                })
-            }
-            FileDialogKind::PickPresetDir => {
-                self.add_config_dir(SettingsDirKind::PresetDirs, path.display().to_string())?;
-                Ok(Outcome::default())
-            }
+            FileDialogKind::PickSampleDir => self.apply(Request::Directory(
+                SettingsDirKind::SampleDirs,
+                preferences::DirectoryEdit::Add(path.display().to_string()),
+            )),
+            FileDialogKind::PickPresetDir => self.apply(Request::Directory(
+                SettingsDirKind::PresetDirs,
+                preferences::DirectoryEdit::Add(path.display().to_string()),
+            )),
             FileDialogKind::PickWorkflowSampleFolder => self.apply_workflow_sample_folder(path),
         }
     }

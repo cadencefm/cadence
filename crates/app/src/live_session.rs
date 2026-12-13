@@ -8,7 +8,7 @@ mod clock;
 mod song;
 pub(crate) use song::{PreparedPlayback, Ride};
 mod takes;
-pub(crate) use takes::PendingTake;
+pub(crate) use takes::{PendingTake, TakeStamp};
 pub use takes::{TakeEventMarker, TakeSession};
 #[cfg(test)]
 mod tests;

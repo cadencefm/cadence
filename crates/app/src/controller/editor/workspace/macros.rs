@@ -124,7 +124,7 @@ impl Workspace {
         Some(self.macros_at_mut(tile)?.zoom.apply(change))
     }
 
-    pub(crate) fn focus_macro(&mut self, project: &Project, slot: usize, binding: Option<usize>) {
+    pub(super) fn focus_macro(&mut self, project: &Project, slot: usize, binding: Option<usize>) {
         self.macros_mut().focus(project, slot, binding);
     }
 

@@ -26,7 +26,7 @@ fn velocity_stem_edits_the_root_until_a_lower_chord_tone_is_selected() {
     })
     .unwrap();
     app.set_zoomed(true);
-    app.set_cursor(0);
+    app.apply(cadence_app::Cursor::Step(0));
     let original = app.project().clone();
     let velocities = |app: &App| {
         let NodeBody::Notes { events, .. } = &app.project().node(id).unwrap().body else {

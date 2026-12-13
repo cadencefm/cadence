@@ -1,12 +1,11 @@
 //! The active confirmation owns its available responses. The keyboard and
 //! pointer select a response without reproducing its save or discard policy.
-mod asset;
 use crate::commands::ConfirmVerb;
+use crate::controller::dispatch::playback::assets::publication::PendingAsset;
+use crate::controller::dispatch::{AssetSave, Request};
 use crate::groove_browser::GrooveExport;
 use crate::{find_import_format_for_path, Action, App, Document, Id, Outcome, TakeSession};
 use anyhow::Result;
-pub(crate) use asset::preset_destination;
-use asset::PendingAsset;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -178,7 +177,10 @@ impl App {
                 let ConfirmAction::Take(pending) = action else {
                     anyhow::bail!("Take confirmation expired");
                 };
-                self.confirm_take_change(ApprovedReplacement(pending), TakeDisposition::Save)
+                self.apply(Request::ConfirmTake(
+                    ApprovedReplacement(pending),
+                    TakeDisposition::Save,
+                ))
             }
             Response::RetryRecording => {
                 let ConfirmAction::RecoverRecording(ticket) = action else {
@@ -206,7 +208,9 @@ impl App {
             ConfirmAction::ReplaceGrooveBank(plan) => {
                 self.replace_groove_bank(ApprovedReplacement(plan))
             }
-            ConfirmAction::ReplaceAsset(plan) => self.replace_asset(ApprovedReplacement(plan)),
+            ConfirmAction::ReplaceAsset(plan) => self.apply(Request::SaveAsset(
+                AssetSave::Replace(ApprovedReplacement(plan)),
+            )),
             ConfirmAction::RecoverRecording(ticket) => {
                 self.discard_recording(ApprovedReplacement(Arc::new(ticket)))
             }
@@ -228,9 +232,10 @@ impl App {
             ConfirmAction::New(title) => self.apply(Action::New { title }),
             ConfirmAction::Open(path) => self.apply(Action::Load { path }),
             ConfirmAction::ImportExternal(path) => self.apply(Action::ImportExternal { path }),
-            ConfirmAction::Take(pending) => {
-                self.confirm_take_change(ApprovedReplacement(pending), TakeDisposition::Discard)
-            }
+            ConfirmAction::Take(pending) => self.apply(Request::ConfirmTake(
+                ApprovedReplacement(pending),
+                TakeDisposition::Discard,
+            )),
             ConfirmAction::DeleteRack(rack) => self.apply(Action::DeleteRack { rack }),
             ConfirmAction::DeleteEffect(device) => self.apply(Action::DeleteEffect { device }),
             ConfirmAction::DeleteNode(node) => self.apply(Action::DeleteNode { node }),
