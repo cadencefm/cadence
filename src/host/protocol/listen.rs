@@ -304,13 +304,13 @@ pub(super) fn bars(
             .map(RenderEffectReportDto::from)
             .collect(),
     };
-    Ok(serde_json::to_value(Report::new(
+    super::state_json::to_canonical_value(&Report::new(
         path,
         sample_rate,
         levels,
         &render.output,
         capture,
-    ))?)
+    ))
 }
 
 #[cfg(test)]
@@ -325,8 +325,10 @@ mod tests {
         let frames: Vec<_> = (0..4800)
             .map(|i| [if i % 2 == 0 { 1.25 } else { -1.25 }; 2])
             .collect();
-        let report =
-            serde_json::to_value(live(&frames, 48_000, 12_000, &path, 0).unwrap()).unwrap();
+        let report = super::super::state_json::to_canonical_value(
+            &live(&frames, 48_000, 12_000, &path, 0).unwrap(),
+        )
+        .unwrap();
         assert_eq!(report["source"]["frames"], 4800);
         assert_eq!(report["source"]["clipped"], true);
         assert_eq!(report["frames"], 1200);

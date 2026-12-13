@@ -233,26 +233,38 @@ impl ArrangeUiState {
         }
     }
 
-    fn explicit_event(&self, doc: &Document) -> Option<ArrangementNote> {
-        let note =
-            arrangement_view::event_by_key(doc.project(), doc.compiled(), doc.flags(), self.event?)
-                .ok()??;
+    fn explicit_event_in(
+        &self,
+        project: &Project,
+        score: &cadence_core::score::ScoreWindow,
+        flags: &LiveFlags,
+    ) -> Option<ArrangementNote> {
+        let note = arrangement_view::event_by_key(project, score, flags, self.event?).ok()??;
         (Some(note.lane) == self.lane).then_some(note)
     }
 
-    pub fn selected_event(&self, doc: &Document) -> Option<ArrangementNote> {
-        self.explicit_event(doc).or_else(|| {
-            arrangement_view::event_at(
-                doc.project(),
-                doc.compiled(),
-                doc.flags(),
-                self.lane?,
-                self.step,
-                None,
-            )
-            .ok()
-            .flatten()
+    fn selected_event_in(
+        &self,
+        project: &Project,
+        score: &cadence_core::score::ScoreWindow,
+        flags: &LiveFlags,
+    ) -> Option<ArrangementNote> {
+        self.explicit_event_in(project, score, flags).or_else(|| {
+            arrangement_view::event_at(project, score, flags, self.lane?, self.step, None)
+                .ok()
+                .flatten()
         })
+    }
+
+    pub fn selected_event(&self, doc: &Document) -> Option<ArrangementNote> {
+        self.selected_event_in(doc.project(), doc.compiled(), doc.flags())
+    }
+
+    pub fn selected_durable_event(
+        &self,
+        doc: &crate::DurableDocument<'_>,
+    ) -> Option<ArrangementNote> {
+        self.selected_event_in(doc.project(), doc.score(), doc.flags())
     }
 
     fn repair(&mut self, project: &Project, last: u32) {

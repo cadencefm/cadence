@@ -131,7 +131,7 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
             "ducks": project.ducks.len(),
             "active_bpm": active_bpm,
             "active_time_signature": active_time_signature,
-            "ready": app.ready(),
+            "ready": document.ready(),
             "mode": app.bindings().mode_name(),
             "draft_open": app.bindings().authoring(),
             "value_entry_open": app.bindings().editing_value(),
@@ -157,7 +157,7 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
                 state.get(&key)
             };
             ensure!(
-                actual == Some(&value),
+                expect_matches(actual, &value),
                 "Key script line {} ({}): expected {}={}, got {:?}",
                 line_no + 1,
                 step.label,
@@ -179,6 +179,26 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
         "title": document.project().title.as_str(),
         "preview_active": document.preview_active(),
     }))
+}
+
+/// Match a script `expect` assertion strictly by default, with an opt-in
+/// `{"approx": <num>, "eps": <num>}` matcher for bounded floating-point comparisons.
+fn expect_matches(actual: Option<&serde_json::Value>, expected: &serde_json::Value) -> bool {
+    if let Some(obj) = expected.as_object() {
+        if obj.len() == 2 {
+            if let (Some(target), Some(eps)) = (
+                obj.get("approx").and_then(serde_json::Value::as_f64),
+                obj.get("eps").and_then(serde_json::Value::as_f64),
+            ) {
+                if target.is_finite() && eps.is_finite() && eps >= 0.0 {
+                    return actual
+                        .and_then(serde_json::Value::as_f64)
+                        .is_some_and(|v| v.is_finite() && (v - target).abs() <= eps);
+                }
+            }
+        }
+    }
+    actual == Some(expected)
 }
 
 #[cfg(test)]
@@ -361,5 +381,129 @@ mod tests {
             format!("{err:#}").contains("Interactive file dialog is unavailable in headless mode"),
             "expected headless file dialog error, got: {err:#}"
         );
+    }
+
+    #[test]
+    fn wire_state_json_matches_disk_f32_shortest_decimals_exactly() {
+        let mut project = Project::demo();
+        project.racks[0].out.gain = 0.7_f32;
+        project.racks[0].out.pan = -0.15_f32;
+        project.feel = Some(0.15_f32);
+        project.validate().unwrap();
+
+        let mut disk_bytes = Vec::new();
+        cadence_formats::project::write_project_json(&mut disk_bytes, &project).unwrap();
+        let disk_value: serde_json::Value = serde_json::from_slice(&disk_bytes).unwrap();
+        let wire_value = state_json::project_to_json(&project).unwrap();
+
+        assert_eq!(wire_value, disk_value);
+        assert_eq!(
+            wire_value.pointer("/racks/0/out/gain").unwrap().to_string(),
+            "0.7"
+        );
+        assert_eq!(
+            wire_value.pointer("/racks/0/out/pan").unwrap().to_string(),
+            "-0.15"
+        );
+        assert_eq!(wire_value.pointer("/feel").unwrap().to_string(), "0.15");
+
+        let app = test_app(project);
+        let full = state_json::full_state_response_json(&app, None, None);
+        assert_eq!(full["project"], disk_value);
+        assert_eq!(
+            full.pointer("/project/racks/0/out/gain")
+                .unwrap()
+                .to_string(),
+            "0.7"
+        );
+    }
+
+    #[test]
+    fn script_expect_supports_opt_in_approx_matcher_while_keeping_plain_numbers_exact() {
+        let mut project = Project::demo();
+        project.racks[0].out.gain = 0.7_f32;
+        let mut app = test_app(project);
+
+        // Plain shortest decimal matches exactly.
+        replay_key_script_str(
+            &mut app,
+            r#"{"label":"exact f32 decimal","expect":{"/racks/0/out/gain":0.7,"/bars":16}}"#,
+        )
+        .unwrap();
+
+        // Plain numbers and integers remain strictly exact (no implicit fuzzing).
+        assert!(replay_key_script_str(
+            &mut app,
+            r#"{"label":"plain near float fails","expect":{"/racks/0/out/gain":0.70001}}"#,
+        )
+        .is_err());
+        assert!(replay_key_script_str(
+            &mut app,
+            r#"{"label":"plain integer fails","expect":{"/bars":17}}"#,
+        )
+        .is_err());
+
+        // Opt-in {"approx": ..., "eps": ...} passes within eps and fails outside eps.
+        replay_key_script_str(
+            &mut app,
+            r#"{"label":"opt-in approx passes","expect":{"/racks/0/out/gain":{"approx":0.7005,"eps":0.001}}}"#,
+        )
+        .unwrap();
+        assert!(replay_key_script_str(
+            &mut app,
+            r#"{"label":"opt-in approx fails outside eps","expect":{"/racks/0/out/gain":{"approx":0.71,"eps":0.001}}}"#,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn preview_trial_with_missing_sample_never_leaks_into_durable_state_readiness() {
+        use cadence_core::presets::{PresetCatalog, PresetEntry};
+        use cadence_core::rack::{RackPatch, RackZone};
+
+        let project = Project::demo();
+        let rack_id = project.voice_racks().next().unwrap().id;
+        let mut app = test_app(project);
+        let mut missing_patch = RackPatch::default_kit();
+        missing_patch.zones = vec![RackZone::sample_pad(1, "Missing", 36, "./missing.wav")];
+        let catalog = PresetCatalog::from_entries(
+            vec![PathBuf::from("/virtual/presets")],
+            vec![PresetEntry {
+                id: "missing_kit".into(),
+                name: "Missing Kit".into(),
+                category: Some("Kit".into()),
+                path: PathBuf::from("/virtual/presets/missing_kit.preset.json"),
+                patch: missing_patch,
+            }],
+            Vec::new(),
+        );
+        app.session(cadence_app::SessionOp::SupplyPresets(catalog))
+            .unwrap();
+        assert!(app.durable_document().ready());
+
+        // Start a preset browser trial referencing an unavailable sample.
+        app.studio(cadence_app::StudioCommand::BrowsePresets(Some(rack_id)))
+            .unwrap();
+        assert!(app.durable_document().preview_active());
+        assert!(
+            !app.ready(),
+            "live preview session sees the preview kit's missing sample"
+        );
+
+        // Durable wire state (full + compact) and script expectations must keep authored readiness.
+        let full = state_json::full_state_response_json(&app, None, None);
+        let compact = state_json::compact_state_response_json(&app, None, None);
+        assert_eq!(full["preview_active"], true);
+        assert_eq!(full["ready"], true);
+        assert_eq!(full["sample_issues"], serde_json::json!([]));
+        assert_eq!(full["required_sample_issues"], serde_json::json!([]));
+        assert_eq!(compact["preview_active"], true);
+        assert_eq!(compact["ready"], true);
+
+        replay_key_script_str(
+            &mut app,
+            r#"{"label":"durable ready stays true during preview","expect":{"preview_active":true,"ready":true}}"#,
+        )
+        .unwrap();
     }
 }

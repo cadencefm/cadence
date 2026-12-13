@@ -295,6 +295,14 @@ impl<'a> DurableDocument<'a> {
         self.samples().issues()
     }
 
+    pub fn required_sample_issues(&self) -> Vec<&'a cadence_core::assets::SampleIssue> {
+        self.samples().required_issues(self.score())
+    }
+
+    pub fn ready(&self) -> bool {
+        self.required_sample_issues().is_empty()
+    }
+
     pub fn ensure_samples_ready(&self) -> Result<()> {
         self.samples().ensure_ready(self.score())
     }

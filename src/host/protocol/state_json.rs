@@ -21,14 +21,26 @@ use cadence_formats::dto::rack::{DuckDto, LiveFlagsDto, RackDto};
 use cadence_formats::dto::{ChoiceDto, ParamRefDto, RackRefDto};
 use serde_json::{json, Value};
 
+/// Convert any serializable DTO to a `serde_json::Value` through UTF-8 JSON bytes so `f32`
+/// fields use `ryu`'s shortest decimal form identically to on-disk JSON rather than
+/// `serde_json::to_value`'s direct `f32 -> f64` widening.
+pub(in crate::host) fn to_canonical_value<T: serde::Serialize>(value: &T) -> Result<Value> {
+    let bytes = serde_json::to_vec(value)?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn to_canonical_or_null<T: serde::Serialize>(value: &T) -> Value {
+    to_canonical_value(value).unwrap_or(Value::Null)
+}
+
 /// Wire string slug for [`Workspace`].
 pub fn workspace_json(workspace: Workspace) -> Value {
-    serde_json::to_value(WorkspaceDto::from(workspace)).unwrap_or(Value::Null)
+    to_canonical_or_null(&WorkspaceDto::from(workspace))
 }
 
 /// Encode a pure [`Project`] as a `serde_json::Value` using the authoritative [`ProjectDto`].
 pub fn project_to_json(project: &Project) -> Result<Value> {
-    Ok(serde_json::to_value(ProjectDto::from(project))?)
+    to_canonical_value(&ProjectDto::from(project))
 }
 
 /// Encode an [`AssetsInspection`] as structured wire JSON.
@@ -37,8 +49,8 @@ pub fn assets_inspection_json(assets: &AssetsInspection) -> Value {
     let required: Vec<SampleIssueDto> = assets.required.iter().map(SampleIssueDto::from).collect();
     json!({
         "ready": assets.ready,
-        "issues": issues,
-        "required": required,
+        "issues": to_canonical_or_null(&issues),
+        "required": to_canonical_or_null(&required),
         "repair": assets.repair,
     })
 }
@@ -51,17 +63,20 @@ pub fn node_inspection_json(info: &NodeInspection) -> Value {
             .map_err(Clone::clone)
     });
     json!({
-        "node": info.node.as_ref().map(NodeDto::from),
+        "node": info.node.as_ref().map(|n| to_canonical_or_null(&NodeDto::from(n))),
         "period": info.period,
         "dependencies": info.dependencies,
-        "consumers": info.consumers.as_ref().map(|cs| cs.iter().map(ConsumerDto::from).collect::<Vec<_>>()),
-        "preview": preview,
-        "placement": info.placement.as_ref().map(PlacementDto::from),
-        "lane": info.lane.as_ref().map(LaneDto::from),
-        "rack": info.rack.as_ref().map(RackDto::from),
-        "scope": EditScopeDto::from(info.scope),
-        "modulations": info.modulations.iter().map(ModulationDto::from).collect::<Vec<_>>(),
-        "ducks": info.ducks.iter().map(DuckDto::from).collect::<Vec<_>>(),
+        "consumers": info.consumers.as_ref().map(|cs| {
+            let dtos: Vec<ConsumerDto> = cs.iter().map(ConsumerDto::from).collect();
+            to_canonical_or_null(&dtos)
+        }),
+        "preview": to_canonical_or_null(&preview),
+        "placement": info.placement.as_ref().map(|p| to_canonical_or_null(&PlacementDto::from(p))),
+        "lane": info.lane.as_ref().map(|l| to_canonical_or_null(&LaneDto::from(l))),
+        "rack": info.rack.as_ref().map(|r| to_canonical_or_null(&RackDto::from(r))),
+        "scope": to_canonical_or_null(&EditScopeDto::from(info.scope)),
+        "modulations": to_canonical_or_null(&info.modulations.iter().map(ModulationDto::from).collect::<Vec<_>>()),
+        "ducks": to_canonical_or_null(&info.ducks.iter().map(DuckDto::from).collect::<Vec<_>>()),
         "required_rack_ids": info.required_rack_ids,
     })
 }
@@ -72,23 +87,23 @@ pub fn inspection_to_json(report: &InspectionReport) -> Value {
         InspectionReport::Assets(assets) => assets_inspection_json(assets),
         InspectionReport::Node(info) => node_inspection_json(info),
         InspectionReport::ArrangementEvent(insp) => {
-            serde_json::to_value(ArrangementInspectionDto::from(insp.as_ref()))
-                .unwrap_or(Value::Null)
+            to_canonical_or_null(&ArrangementInspectionDto::from(insp.as_ref()))
         }
     }
 }
 
 /// Encode a [`LiveStateSnapshot`] as structured wire JSON.
 pub fn live_state_snapshot_json(live: &LiveStateSnapshot) -> Value {
+    let active: Vec<OverrideDto> = live.active.iter().copied().map(OverrideDto::from).collect();
     json!({
         "playing": live.playing,
         "step": live.step,
         "next_step": live.next_step,
         "sequence": live.sequence,
-        "active": live.active.iter().copied().map(OverrideDto::from).collect::<Vec<_>>(),
+        "active": to_canonical_or_null(&active),
         "live_values": live.live_values.iter().map(|(target, value)| json!({
-            "target": ParamRefDto::from(*target),
-            "value": value,
+            "target": to_canonical_or_null(&ParamRefDto::from(*target)),
+            "value": to_canonical_or_null(value),
         })).collect::<Vec<_>>(),
         "pending": live.pending.iter().map(|p| json!({
             "id": p.id,
@@ -117,7 +132,7 @@ pub fn live_state_json(app: &App) -> Value {
 }
 
 /// Document fields describe what Save would write. Selection, inspection,
-/// sample readiness and transport continue to describe the running session.
+/// and transport continue to describe the running session.
 pub(in crate::host) fn add_document_fields(state: &mut Value, document: &DurableDocument<'_>) {
     let project = document.project();
     state["revision"] = json!(document.revision());
@@ -133,50 +148,48 @@ pub fn full_state_response_json(
     id: Option<Value>,
     inspection: Option<&InspectionReport>,
 ) -> Value {
-    let issues: Vec<SampleIssueDto> = app
-        .assets()
-        .resolved()
-        .issues()
+    let document = app.durable_document();
+    let issues: Vec<SampleIssueDto> = document
+        .sample_issues()
         .iter()
         .map(SampleIssueDto::from)
         .collect();
-    let required_issues: Vec<SampleIssueDto> = app
+    let required_issues: Vec<SampleIssueDto> = document
         .required_sample_issues()
         .into_iter()
         .map(SampleIssueDto::from)
         .collect();
-    let document = app.durable_document();
     let mut reply = json!({
         "id": id,
         "ok": true,
         "mode": app.bindings().mode_name(),
         "message": app.status(),
         "status": app.status(),
-        "project": ProjectDto::from(document.project()),
-        "flags": LiveFlagsDto::from(document.flags()),
+        "project": to_canonical_or_null(&ProjectDto::from(document.project())),
+        "flags": to_canonical_or_null(&LiveFlagsDto::from(document.flags())),
         "selection": {
-            "workspace": WorkspaceDto::from(app.editor().workspace().workspace()),
-            "arrange_view": ArrangeViewDto::from(app.editor().workspace().arrange().view),
+            "workspace": to_canonical_or_null(&WorkspaceDto::from(app.editor().workspace().workspace())),
+            "arrange_view": to_canonical_or_null(&ArrangeViewDto::from(app.editor().workspace().arrange().view)),
             "arrange_step": app.editor().workspace().arrange().step,
-            "event": app.editor().workspace().arrange().selected_event(app.document()).map(|n| EventKeyDto::from(n.key)),
+            "event": app.editor().workspace().arrange().selected_durable_event(&document).map(|n| to_canonical_or_null(&EventKeyDto::from(n.key))),
             "node": app.editor().workspace().selection().node(),
             "lane": app.editor().workspace().selection().lane(),
             "placement": app.editor().workspace().selection().placement(),
-            "rack": RackRefDto::from(app.editor().workspace().selection().rack()),
-            "scope": EditScopeDto::from(app.editor().workspace().pattern_scope()),
+            "rack": to_canonical_or_null(&RackRefDto::from(app.editor().workspace().selection().rack())),
+            "scope": to_canonical_or_null(&EditScopeDto::from(app.editor().workspace().pattern_scope())),
             "deck": {
-                "target": DetailDto::from(app.editor().workspace().detail()),
+                "target": to_canonical_or_null(&DetailDto::from(app.editor().workspace().detail())),
                 "visible": app.editor().workspace().deck_visible(),
                 "pinned": app.editor().workspace().deck_pinned(),
                 "zoomed": app.editor().workspace().deck_zoomed(),
             }
         },
         "inspection": inspection.map(inspection_to_json),
-        "ready": app.ready(),
-        "sample_issues": issues,
-        "required_sample_issues": required_issues,
+        "ready": document.ready(),
+        "sample_issues": to_canonical_or_null(&issues),
+        "required_sample_issues": to_canonical_or_null(&required_issues),
         "audition": app.playback().performance().audition.map(|a|a.node),
-        "follow": ChoiceDto(app.playback().follow_mode()),
+        "follow": to_canonical_or_null(&ChoiceDto(app.playback().follow_mode())),
         "live": live_state_json(app),
     });
     add_document_fields(&mut reply, &document);
@@ -189,6 +202,7 @@ pub fn compact_state_response_json(
     id: Option<Value>,
     inspection: Option<&InspectionReport>,
 ) -> Value {
+    let document = app.durable_document();
     let mut reply = json!({
         "id": id,
         "ok": true,
@@ -197,11 +211,11 @@ pub fn compact_state_response_json(
         "step": app.playback().transport_step(),
         "status": app.status(),
         "message": app.status(),
-        "ready": app.ready(),
+        "ready": document.ready(),
         "rack_meters": json!([]),
         "effect_meters": json!([]),
     });
-    add_document_fields(&mut reply, &app.durable_document());
+    add_document_fields(&mut reply, &document);
     if let Some(insp) = inspection {
         reply["inspection"] = inspection_to_json(insp);
     }
