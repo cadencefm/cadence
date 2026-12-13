@@ -14,29 +14,32 @@ fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("song.json");
     let mut app = hermetic_app(Project::demo(), path.clone());
-    let lead = app.project().lanes[0].id;
-    let rack = RackRef::Rack(app.project().racks[0].id);
+    let lead = app.document().project().lanes[0].id;
+    let rack = RackRef::Rack(app.document().project().racks[0].id);
 
-    let rev0 = app.revision();
+    let rev0 = app.document().revision();
     app.apply(Action::SetLaneMuted {
         lane: lead,
         muted: true,
     })
     .unwrap();
     app.apply(Action::SetRackSolo { rack, solo: true }).unwrap();
-    assert_eq!(app.revision(), rev0, "flags never bump revision");
-    assert!(app.dirty(), "flags mark document dirty for save");
+    assert_eq!(app.document().revision(), rev0, "flags never bump revision");
+    assert!(app.document().dirty(), "flags mark document dirty for save");
 
     // Material edit + undo preserves live flags.
     app.apply(Action::SetTempo { bpm: 144.0 }).unwrap();
-    assert_eq!(app.revision(), rev0 + 1);
+    assert_eq!(app.document().revision(), rev0 + 1);
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project().bpm.as_f64(), 136.0);
-    assert!(app.flags().lane_muted(lead));
-    assert!(app.flags().rack_solo(rack));
+    assert_eq!(app.document().project().bpm.as_f64(), 136.0);
+    assert!(app.document().flags().lane_muted(lead));
+    assert!(app.document().flags().rack_solo(rack));
 
     // Save writes exactly one trailing newline and reloads cleanly via load_document.
-    app.save_project(&path).unwrap();
+    app.apply(cadence_app::Action::Save {
+        path: (path).to_owned(),
+    })
+    .unwrap();
     let raw_text = std::fs::read_to_string(&path).unwrap();
     assert!(raw_text.ends_with('\n'));
     assert!(
@@ -45,7 +48,7 @@ fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
     );
 
     let (loaded, flags) = load_document(&path).unwrap();
-    assert_eq!(&loaded, app.project());
+    assert_eq!(&loaded, app.document().project());
     assert!(flags.lane_muted(lead));
     assert!(flags.rack_solo(rack));
 
@@ -61,9 +64,9 @@ fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
 #[test]
 fn launching_nodes_never_bumps_revision_and_launchable_lifecycle_holds() {
     let mut app = demo_app();
-    let lead = app.project().lanes[0].id;
-    let entry = app.project().lanes[0].launch[0];
-    let rev = app.revision();
+    let lead = app.document().project().lanes[0].id;
+    let entry = app.document().project().lanes[0].launch[0];
+    let rev = app.document().revision();
     app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::Launch {
         lane: lead,
@@ -71,7 +74,11 @@ fn launching_nodes_never_bumps_revision_and_launchable_lifecycle_holds() {
         at: None,
     })
     .unwrap();
-    assert_eq!(app.revision(), rev, "launching never bumps revision");
+    assert_eq!(
+        app.document().revision(),
+        rev,
+        "launching never bumps revision"
+    );
     assert!(
         !app.apply(Action::Undo).unwrap().changed,
         "launching creates no undo entry"
@@ -79,7 +86,7 @@ fn launching_nodes_never_bumps_revision_and_launchable_lifecycle_holds() {
 
     // Adding a launchable registers it on `lane.launch`, updating preserves uniqueness,
     // and deleting the node removes it from every `lane.launch` in the same transaction.
-    let bass_lane = app.project().lanes[1].id;
+    let bass_lane = app.document().project().lanes[1].id;
     app.apply(Action::CreateNode {
         name: Some("Spare".into()),
         body: NodeBody::Notes {
@@ -89,6 +96,7 @@ fn launching_nodes_never_bumps_revision_and_launchable_lifecycle_holds() {
     })
     .unwrap();
     let spare_id = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -105,6 +113,8 @@ fn launching_nodes_never_bumps_revision_and_launchable_lifecycle_holds() {
     })
     .unwrap();
     assert!(app
+        .document()
+        .project()
         .lane(bass_lane)
         .unwrap()
         .launch
@@ -112,7 +122,8 @@ fn launching_nodes_never_bumps_revision_and_launchable_lifecycle_holds() {
         .any(|e| e.node == spare_id && e.phase == PhaseMode::Restart));
     app.apply(Action::DeleteNode { node: spare_id }).unwrap();
     assert!(
-        app.project()
+        app.document()
+            .project()
             .lanes
             .iter()
             .all(|l| !l.launch.iter().any(|e| e.node == spare_id)),

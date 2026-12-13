@@ -368,12 +368,12 @@ fn import_uses_the_incoming_kits_samples_and_automated_filter_bank() -> anyhow::
         )
     };
     let render = |app: &App| {
-        let score = app.compiled_project();
+        let score = app.document().compiled();
         render_schedule_pcm(
             &[(0, score)],
             0,
-            app.project().arrangement_steps() as u64,
-            app.sample_bank(),
+            app.document().project().arrangement_steps() as u64,
+            app.assets().resolved().bank(),
             RATE,
         )
         .map(|(_, pcm)| pcm)
@@ -381,47 +381,60 @@ fn import_uses_the_incoming_kits_samples_and_automated_filter_bank() -> anyhow::
     let expected = open(&incoming)?;
     let pcm = render(&expected)?;
     assert!(pcm.iter().any(|frame| *frame != [0, 0]));
-    assert_eq!(expected.filter_grooves().preset(3).steps, [0, 122, 0, 61]);
-    assert_eq!(expected.filter_grooves().preset(7).steps, [61, 0, 122, 0]);
-    assert!(expected.project().modulations.iter().any(|m| matches!(
-        m.target,
-        ParamRef::Effect {
-            param: EffectParam::EnvPattern,
-            ..
-        }
-    )));
+    assert_eq!(
+        expected.assets().filter_grooves().preset(3).steps,
+        [0, 122, 0, 61]
+    );
+    assert_eq!(
+        expected.assets().filter_grooves().preset(7).steps,
+        [61, 0, 122, 0]
+    );
+    assert!(expected
+        .document()
+        .project()
+        .modulations
+        .iter()
+        .any(|m| matches!(
+            m.target,
+            ParamRef::Effect {
+                param: EffectParam::EnvPattern,
+                ..
+            }
+        )));
     let target = incoming.join("song.rbs");
     let mut app = open(&first)?;
     app.apply(Action::SetTitle {
         title: "Unsaved title".into(),
     })?;
-    let original = app.project().clone();
+    let original = app.document().project().clone();
     let before = render(&app)?;
     assert_eq!(before.len(), pcm.len());
     assert!(before != pcm);
-    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Import))
-        .unwrap();
+    app.apply(cadence_app::StudioCommand::FileHub(
+        cadence_app::FileHubTarget::Tab(FileHubTab::Import),
+    ))
+    .unwrap();
     let request = app.press_key("F")?.file_dialog.unwrap();
-    app.finish_file_dialog(&request, Some(target.clone()))?;
-    assert!(app.in_confirm_mode());
+    app.apply(request.complete(Some(target.clone())))?;
+    assert!(app.bindings().confirming());
     app.press_key("Esc")?;
-    assert_eq!(app.mode_name(), "FILES");
+    assert_eq!(app.bindings().mode_name(), "FILES");
     let invalid = incoming.join("invalid.rbs");
     fs::write(&invalid, b"invalid song")?;
     assert!(app.apply(Action::ImportExternal { path: invalid }).is_err());
-    assert_eq!(app.project(), &original);
+    assert_eq!(app.document().project(), &original);
     assert_eq!(
-        app.presets().find("tr-808").unwrap().path,
+        app.assets().presets().find("tr-808").unwrap().path,
         first.join("presets/tr-808.json")
     );
     assert!(render(&app)? == before);
 
     let request = app.press_key("F")?.file_dialog.unwrap();
-    app.finish_file_dialog(&request, Some(target.clone()))?;
+    app.apply(request.complete(Some(target.clone())))?;
     app.press_key("y")?;
     assert!(render(&app)? == pcm);
     app.apply(Action::Undo)?;
-    assert_eq!(app.project(), &original);
+    assert_eq!(app.document().project(), &original);
     assert!(render(&app)? == before);
     app.apply(Action::Redo)?;
     assert!(render(&app)? == pcm);
@@ -435,29 +448,32 @@ fn import_uses_the_incoming_kits_samples_and_automated_filter_bank() -> anyhow::
         },
     ] {
         app.apply(action)?;
-        assert_eq!(app.project(), expected.project());
+        assert_eq!(app.document().project(), expected.document().project());
         assert_eq!(
-            app.presets().find("tr-808").unwrap().path,
+            app.assets().presets().find("tr-808").unwrap().path,
             incoming.join("presets/tr-808.json")
         );
         assert_eq!(
-            app.presets().find("tr-909").unwrap().path,
+            app.assets().presets().find("tr-909").unwrap().path,
             shared.join("tr-909.json")
         );
-        let loaded = app.sample_bank();
+        let loaded = app.assets().resolved().bank();
         for path in [incoming.join("kick.wav"), shared.join("second.wav")] {
             assert!(loaded
                 .iter()
                 .any(|(_, sample)| sample.resolved_path == path));
         }
         for slot in [3, 7] {
-            let pattern = expected.filter_grooves().compiled(slot);
+            let pattern = expected.assets().filter_grooves().compiled(slot);
             assert_eq!(
-                app.compiled_project().mixer.resolve_filter_groove(slot),
+                app.document().compiled().mixer.resolve_filter_groove(slot),
                 pattern
             );
             assert_eq!(
-                app.audio_project().mixer.resolve_filter_groove(slot),
+                app.playback()
+                    .audio_score()
+                    .mixer
+                    .resolve_filter_groove(slot),
                 pattern
             );
         }

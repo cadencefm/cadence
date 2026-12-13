@@ -5,7 +5,7 @@ use crate::devices::{
 };
 use crate::midi::MidiDeckRow;
 use crate::MidiLogEntry;
-use cadence_core::midi_map::{MidiSource, MidiTarget};
+use cadence_core::midi_map::MidiSource;
 use cadence_core::mixer::OutParam;
 use cadence_core::params::ParamRef;
 use cadence_core::runtime::{
@@ -351,28 +351,24 @@ impl crate::view::FrameProjection<'_> {
             param: OutParam::Gain,
         } = address
         {
-            let Some(base_norm) = self.app.read_param_normalized(address) else {
+            let Some(base_norm) = self.parameters.read_param_normalized(address) else {
                 return (None, false);
             };
             let base_gain = OutParam::Gain.denormalize(base_norm);
-            let (eff_gain, _, is_dynamic) = self
-                .app
-                .evaluate_effective_rack_gain_at(rack, base_gain, query_time, cache);
+            let (eff_gain, _, is_dynamic) =
+                self.evaluate_effective_rack_gain_at(rack, base_gain, query_time, cache);
             return (Some(OutParam::Gain.normalize(eff_gain)), is_dynamic);
         }
-        if let Some(live) = self
-            .app
-            .evaluate_live_param_cached(address, query_time, cache)
-        {
+        if let Some(live) = self.evaluate_live_param_cached(address, query_time, cache) {
             (Some(live), true)
         } else {
-            (self.app.read_param_normalized(address), false)
+            (self.parameters.read_param_normalized(address), false)
         }
     }
 
     pub(super) fn build_midi_view(&self) -> MidiDeckView {
         let snapshot = self.snapshot;
-        let active_tab = self.app.devices().tab;
+        let active_tab = self.capture.devices().tab;
         let tabs = [
             (
                 DevicesTab::Audio,
@@ -394,17 +390,17 @@ impl crate::view::FrameProjection<'_> {
                 midi_out_error: None,
                 in_port: None,
                 out_port: None,
-                in_count: self.app.midi().input_ports().len(),
-                out_count: self.app.midi().output_ports().len(),
+                in_count: self.capture.midi().input_ports().len(),
+                out_count: self.capture.midi().output_ports().len(),
                 profile_name: String::new(),
                 custom_profile_path: None,
                 feedback_label: "",
-                pad_mode_label: self.app.config().midi_pad_mode.label(),
-                pickup: self.app.config().midi_pickup,
-                recording: self.app.midi().recording(),
+                pad_mode_label: self.config.midi_pad_mode.label(),
+                pickup: self.config.midi_pickup,
+                recording: self.capture.midi().recording(),
                 cc_last_recorded: None,
                 learn_target: None,
-                user_mapping_count: self.app.config().midi_mappings.len(),
+                user_mapping_count: self.config.midi_mappings.len(),
                 device_rows: Vec::new(),
                 pads: Vec::new(),
                 macros: Vec::new(),
@@ -417,9 +413,9 @@ impl crate::view::FrameProjection<'_> {
 
         let query_time = self.query_time;
         let mut live_cache = LiveParamCache::for_snapshot(snapshot);
-        let profile = self.app.active_midi_profile();
-        let effective = self.app.effective_midi_mappings();
-        let pad_states = self.app.compute_pad_states();
+        let profile = self.midi.profile();
+        let effective = self.midi.mappings();
+        let pad_states = self.midi.compute_pad_states();
         let pads = pad_states
             .into_iter()
             .enumerate()
@@ -432,23 +428,17 @@ impl crate::view::FrameProjection<'_> {
             })
             .collect();
 
-        let macro_targets = self.app.focused_macro_targets();
+        let macro_targets = self.midi.focused_macro_targets();
         let mut project_macro_count = 0usize;
         let macros = (0..8)
             .map(|slot| {
-                let cc_badge = effective
-                    .iter()
-                    .find(|(m, _)| m.target == MidiTarget::ProjectMacro { slot })
-                    .or_else(|| {
-                        effective
-                            .iter()
-                            .find(|(m, _)| m.target == MidiTarget::FocusedMacro { slot })
-                    })
-                    .map(|(m, _)| m.source.short_badge());
-                if let Some(mac_idx) = self.app.focused_macro_resolves_project_macro(slot) {
-                    if let Some(mac) = self.app.project().macro_control(mac_idx) {
+                let cc_badge = self.midi.midi_badge_for_macro(slot);
+                if let Some(mac_idx) = self.midi.focused_macro_resolves_project_macro(slot) {
+                    if let Some(mac) = self.playback.document().project().macro_control(mac_idx) {
                         project_macro_count += 1;
-                        let live = self.app.live_macro_modulation_at(mac_idx, query_time);
+                        let live = self
+                            .parameters
+                            .live_macro_modulation_at(mac_idx, query_time);
                         let norm = live.as_ref().map_or(mac.value, |driven| driven.value);
                         return MidiMacroTileView {
                             slot,
@@ -466,7 +456,9 @@ impl crate::view::FrameProjection<'_> {
                     let (norm_opt, automated) =
                         self.resolve_midi_live_param_norm(*address, query_time, &mut live_cache);
                     let norm = norm_opt.unwrap_or(0.0);
-                    let display = self.app.format_param_normalized_value(*address, norm);
+                    let display = self
+                        .parameters
+                        .format_param_normalized_value(*address, norm);
                     MidiMacroTileView {
                         slot,
                         label: label.clone(),
@@ -493,26 +485,32 @@ impl crate::view::FrameProjection<'_> {
             .collect();
 
         let cursor = self
-            .app
+            .capture
             .midi()
             .cursor()
             .min(MidiDeckRow::last_index(effective.len()));
         let custom_profile_path = self
-            .app
+            .capture
             .midi()
             .custom_profile()
-            .and(self.app.config().midi_profile_path.as_ref())
+            .and(self.config.midi_profile_path.as_ref())
             .map(|p| p.display().to_string());
 
-        let in_value = match self.app.midi().input_port() {
+        let in_value = match self.capture.midi().input_port() {
             Some(p) => p.to_owned(),
-            None => format!("Off ({} available)", self.app.midi().input_ports().len()),
+            None => format!(
+                "Off ({} available)",
+                self.capture.midi().input_ports().len()
+            ),
         };
-        let out_value = match self.app.midi().output_port() {
+        let out_value = match self.capture.midi().output_port() {
             Some(p) => p.to_owned(),
-            None => format!("Off ({} available)", self.app.midi().output_ports().len()),
+            None => format!(
+                "Off ({} available)",
+                self.capture.midi().output_ports().len()
+            ),
         };
-        let profile_value = if self.app.midi().custom_profile().is_some() {
+        let profile_value = if self.capture.midi().custom_profile().is_some() {
             format!("{} [CUSTOM]", profile.name)
         } else {
             profile.name.clone()
@@ -525,7 +523,7 @@ impl crate::view::FrameProjection<'_> {
                 profile.feedback.label()
             ),
         };
-        let out_detail = match &self.app.devices().midi_out_error {
+        let out_detail = match &self.capture.devices().midi_out_error {
             Some(err) => format!("OUT ERROR: {err}"),
             None => "LED/OLED feedback".into(),
         };
@@ -535,23 +533,23 @@ impl crate::view::FrameProjection<'_> {
                 label: "IN",
                 value: in_value,
                 detail: self
-                    .app
+                    .capture
                     .midi()
                     .input_warning()
                     .unwrap_or("Choose the MIDI port")
                     .to_owned(),
-                active: self.app.midi().input_port().is_some(),
+                active: self.capture.midi().input_port().is_some(),
                 selected: cursor == MidiDeckRow::In.index(),
-                alert: self.app.midi().input_warning().is_some(),
+                alert: self.capture.midi().input_warning().is_some(),
             },
             MidiDeviceRowView {
                 kind: MidiDeviceRowKind::Output,
                 label: "OUT",
                 value: out_value,
                 detail: out_detail,
-                active: self.app.midi().output_port().is_some(),
+                active: self.capture.midi().output_port().is_some(),
                 selected: cursor == MidiDeckRow::Out.index(),
-                alert: self.app.devices().midi_out_error.is_some(),
+                alert: self.capture.devices().midi_out_error.is_some(),
             },
             MidiDeviceRowView {
                 kind: MidiDeviceRowKind::Profile,
@@ -565,23 +563,22 @@ impl crate::view::FrameProjection<'_> {
             MidiDeviceRowView {
                 kind: MidiDeviceRowKind::Pads,
                 label: "Pads",
-                value: self.app.config().midi_pad_mode.label().into(),
+                value: self.config.midi_pad_mode.label().into(),
                 detail: "Notes, sections or mutes".into(),
-                active: self.app.config().midi_pad_mode
-                    != cadence_core::midi_map::MidiPadMode::Notes,
+                active: self.config.midi_pad_mode != cadence_core::midi_map::MidiPadMode::Notes,
                 selected: cursor == MidiDeckRow::Pads.index(),
                 alert: false,
             },
             MidiDeviceRowView {
                 kind: MidiDeviceRowKind::Pickup,
                 label: "Pickup",
-                value: if self.app.config().midi_pickup {
+                value: if self.config.midi_pickup {
                     "On (Soft Takeover)".into()
                 } else {
                     "Off (Immediate)".into()
                 },
                 detail: "Prevent parameter jumps on absolute knobs".into(),
-                active: self.app.config().midi_pickup,
+                active: self.config.midi_pickup,
                 selected: cursor == MidiDeckRow::Pickup.index(),
                 alert: false,
             },
@@ -592,28 +589,29 @@ impl crate::view::FrameProjection<'_> {
             .enumerate()
             .map(|(i, (m, is_user))| {
                 let target_live_norm = |cache: &mut LiveParamCache| {
-                    self.app
+                    self.midi
                         .resolve_target_project_macro(m.target)
                         .map(|idx| {
-                            self.app
+                            self.parameters
                                 .live_macro_modulation_at(idx, query_time)
                                 .map(|driven| driven.value)
                                 .unwrap_or_else(|| {
-                                    self.app
+                                    self.playback
+                                        .document()
                                         .project()
                                         .macro_control(idx)
                                         .map_or(0.0, |mc| mc.value)
                                 })
                         })
                         .or_else(|| {
-                            self.app.resolve_target_param(m.target).and_then(|addr| {
+                            self.midi.resolve_target_param(m.target).and_then(|addr| {
                                 self.resolve_midi_live_param_norm(addr, query_time, cache).0
                             })
                         })
                 };
                 let live_norm = match m.source {
                     MidiSource::Cc { cc, .. } => self
-                        .app
+                        .capture
                         .midi()
                         .cc_value(cc)
                         .map(|v| f32::from(v) / 127.0)
@@ -621,8 +619,8 @@ impl crate::view::FrameProjection<'_> {
                     _ => target_live_norm(&mut live_cache),
                 };
                 let target_label =
-                    if let Some(idx) = self.app.resolve_target_project_macro(m.target) {
-                        if let Some(mc) = self.app.project().macro_control(idx) {
+                    if let Some(idx) = self.midi.resolve_target_project_macro(m.target) {
+                        if let Some(mc) = self.playback.document().project().macro_control(idx) {
                             format!("M{} · {}", usize::from(idx) + 1, mc.name)
                         } else {
                             m.label.clone()
@@ -635,7 +633,7 @@ impl crate::view::FrameProjection<'_> {
                     flags.push("INV");
                 }
                 if m.pickup
-                    && self.app.config().midi_pickup
+                    && self.config.midi_pickup
                     && m.mode == cadence_core::midi_map::MidiValueMode::Absolute
                 {
                     flags.push("PICKUP");
@@ -653,7 +651,7 @@ impl crate::view::FrameProjection<'_> {
                     live_norm,
                     is_user: *is_user,
                     selected: cursor == MidiDeckRow::COUNT + i,
-                    learning: self.app.midi().learn_target() == Some(m.target),
+                    learning: self.capture.midi().learn_target() == Some(m.target),
                 }
             })
             .collect();
@@ -662,25 +660,33 @@ impl crate::view::FrameProjection<'_> {
             active_tab,
             tabs,
             audio: Box::new(AudioDeckView::empty()),
-            midi_out_error: self.app.devices().midi_out_error.clone(),
-            in_port: self.app.midi().input_port().map(str::to_owned),
-            out_port: self.app.midi().output_port().map(str::to_owned),
-            in_count: self.app.midi().input_ports().len(),
-            out_count: self.app.midi().output_ports().len(),
+            midi_out_error: self.capture.devices().midi_out_error.clone(),
+            in_port: self.capture.midi().input_port().map(str::to_owned),
+            out_port: self.capture.midi().output_port().map(str::to_owned),
+            in_count: self.capture.midi().input_ports().len(),
+            out_count: self.capture.midi().output_ports().len(),
             profile_name: profile.name,
             custom_profile_path,
             feedback_label: profile.feedback.label(),
-            pad_mode_label: self.app.config().midi_pad_mode.label(),
-            pickup: self.app.config().midi_pickup,
-            recording: self.app.midi().recording(),
-            cc_last_recorded: self.app.midi_cc_last_recorded().map(str::to_owned),
-            learn_target: self.app.midi().learn_target().map(|t| t.default_label()),
-            user_mapping_count: self.app.config().midi_mappings.len(),
+            pad_mode_label: self.config.midi_pad_mode.label(),
+            pickup: self.config.midi_pickup,
+            recording: self.capture.midi().recording(),
+            cc_last_recorded: self
+                .capture
+                .midi()
+                .last_recorded_target()
+                .map(str::to_owned),
+            learn_target: self
+                .capture
+                .midi()
+                .learn_target()
+                .map(|t| t.default_label()),
+            user_mapping_count: self.config.midi_mappings.len(),
             device_rows,
             pads,
             macros,
             project_macro_count,
-            log: self.app.midi().log().cloned().collect(),
+            log: self.capture.midi().log().cloned().collect(),
             mappings,
             cursor,
         }
@@ -688,15 +694,15 @@ impl crate::view::FrameProjection<'_> {
 
     pub(super) fn audio_device_summary(&self) -> AudioDeviceSummary {
         let snapshot = self.snapshot;
-        ActiveOutput::observed(&self.app.devices().inventory, snapshot).summary()
+        ActiveOutput::observed(&self.capture.devices().inventory, snapshot).summary()
     }
 
     fn build_audio_deck_view(&self) -> AudioDeckView {
         let snapshot = self.snapshot;
-        let inv = &self.app.devices().inventory;
+        let inv = &self.capture.devices().inventory;
         let health = snapshot.health;
         let cursor = self
-            .app
+            .capture
             .devices()
             .cursor
             .min(AudioDeckRow::ALL.len().saturating_sub(1));
@@ -726,22 +732,21 @@ impl crate::view::FrameProjection<'_> {
             0.0
         };
 
-        let latency_sr = self.app.effective_audio_sample_rate(snapshot.sample_rate);
-        let active_out_info = self.app.active_output_device_info();
+        let latency_sr = self
+            .hardware
+            .effective_audio_sample_rate(snapshot.sample_rate);
+        let active_out_info = self.hardware.active_output_device_info();
         let active_out_ch = if channels > 0 {
             channels
         } else {
             active_out_info.map_or(0, |d| d.channels)
         };
 
-        let output_value = match &self.app.config().audio_output_device {
+        let output_value = match &self.config.audio_output_device {
             Some(name) => name.clone(),
             None => "System Default".into(),
         };
-        let output_detail = match (
-            self.app.config().audio_output_device.as_deref(),
-            active_output,
-        ) {
+        let output_detail = match (self.config.audio_output_device.as_deref(), active_output) {
             (None, Some(active)) => {
                 if active_out_ch > 0 {
                     format!("Active: {active} · {active_out_ch} ch")
@@ -772,7 +777,7 @@ impl crate::view::FrameProjection<'_> {
             }
         };
 
-        let inp = self.app.capture().observed_input(snapshot.input);
+        let inp = self.capture.observed_input(snapshot.input);
         let input_status = if inp.status != AudioInputStatus::Inactive {
             inp.status
         } else if inv.input_last_error.is_some() {
@@ -788,12 +793,11 @@ impl crate::view::FrameProjection<'_> {
                 ..health
             },
             sample_rate,
-            self.app.config().audio_input_latency_ms,
+            self.config.audio_input_latency_ms,
         );
 
         let input_value = self
-            .app
-            .config()
+            .config
             .audio_input_device
             .clone()
             .unwrap_or_else(|| "None".into());
@@ -817,17 +821,17 @@ impl crate::view::FrameProjection<'_> {
             )
         };
 
-        let input_mode_value = self.app.config().audio_input_mode.label().to_string();
+        let input_mode_value = self.config.audio_input_mode.label().to_string();
         let input_mode_detail = "Stereo 1+2, mono channel 1 or mono channel 2".to_string();
 
-        let input_monitor_value = self.app.config().audio_input_monitor.label().to_string();
+        let input_monitor_value = self.config.audio_input_monitor.label().to_string();
         let input_monitor_detail = if inp.monitoring {
             "Live monitoring is active".to_string()
         } else {
             "Auto monitors the input only while armed".to_string()
         };
 
-        let latency_trim_value = format!("{:+.1} ms", self.app.config().audio_input_latency_ms);
+        let latency_trim_value = format!("{:+.1} ms", self.config.audio_input_latency_ms);
         let latency_trim_detail = match rt_latency_ms {
             Some(rt) => {
                 format!("Est. round-trip {rt:.1} ms")
@@ -835,7 +839,7 @@ impl crate::view::FrameProjection<'_> {
             None => "Manual offset on top of hardware buffer latency".into(),
         };
 
-        let rate_value = match self.app.config().audio_sample_rate {
+        let rate_value = match self.config.audio_sample_rate {
             Some(sr) => format_sample_rate(sr),
             None => "Auto (Device)".into(),
         };
@@ -846,12 +850,11 @@ impl crate::view::FrameProjection<'_> {
         };
 
         let effective_frames = self
-            .app
-            .config()
+            .config
             .audio_buffer_size
             .or_else(|| (buffer_frames > 0).then_some(buffer_frames))
             .unwrap_or_else(|| default_auto_buffer_frames(latency_sr));
-        let buffer_value = match self.app.config().audio_buffer_size {
+        let buffer_value = match self.config.audio_buffer_size {
             Some(frames) => format_buffer_latency(frames, latency_sr),
             None => format!(
                 "Auto ({})",
@@ -864,7 +867,7 @@ impl crate::view::FrameProjection<'_> {
                 None => auto_buffer_label().to_string(),
             };
 
-        let editing_latency = self.app.is_editing_audio_latency_trim();
+        let editing_latency = self.overlays.is_editing_audio_latency_trim();
         let rows = AudioDeckRow::ALL
             .into_iter()
             .enumerate()
@@ -873,39 +876,38 @@ impl crate::view::FrameProjection<'_> {
                     AudioDeckRow::Output => (
                         output_value.clone(),
                         output_detail.clone(),
-                        active_output.is_some() || self.app.config().audio_output_device.is_some(),
+                        active_output.is_some() || self.config.audio_output_device.is_some(),
                     ),
                     AudioDeckRow::Input => (
                         input_value.clone(),
                         input_detail.clone(),
                         input_status == AudioInputStatus::Running
-                            || self.app.config().audio_input_device.is_some(),
+                            || self.config.audio_input_device.is_some(),
                     ),
                     AudioDeckRow::InputMode => (
                         input_mode_value.clone(),
                         input_mode_detail.clone(),
-                        self.app.config().audio_input_device.is_some(),
+                        self.config.audio_input_device.is_some(),
                     ),
                     AudioDeckRow::InputMonitor => (
                         input_monitor_value.clone(),
                         input_monitor_detail.clone(),
-                        inp.monitoring
-                            || self.app.config().audio_input_monitor != InputMonitorMode::Off,
+                        inp.monitoring || self.config.audio_input_monitor != InputMonitorMode::Off,
                     ),
                     AudioDeckRow::LatencyTrim => (
                         latency_trim_value.clone(),
                         latency_trim_detail.clone(),
-                        self.app.config().audio_input_latency_ms.abs() > 0.01,
+                        self.config.audio_input_latency_ms.abs() > 0.01,
                     ),
                     AudioDeckRow::SampleRate => (
                         rate_value.clone(),
                         rate_detail.clone(),
-                        sample_rate > 0 || self.app.config().audio_sample_rate.is_some(),
+                        sample_rate > 0 || self.config.audio_sample_rate.is_some(),
                     ),
                     AudioDeckRow::BufferSize => (
                         buffer_value.clone(),
                         buffer_detail.clone(),
-                        buffer_frames > 0 || self.app.config().audio_buffer_size.is_some(),
+                        buffer_frames > 0 || self.config.audio_buffer_size.is_some(),
                     ),
                     AudioDeckRow::AudioPanic => (
                         "Silence All".into(),
@@ -924,8 +926,8 @@ impl crate::view::FrameProjection<'_> {
                             "Re-enumerate hot-plugged devices ({} out · {} in · {} MIDI)",
                             inv.outputs.len(),
                             inv.inputs.len(),
-                            self.app.midi().input_ports().len()
-                                + self.app.midi().output_ports().len()
+                            self.capture.midi().input_ports().len()
+                                + self.capture.midi().output_ports().len()
                         ),
                         false,
                     ),
@@ -962,13 +964,13 @@ impl crate::view::FrameProjection<'_> {
             })
             .collect();
 
-        let recording = self.app.capture().recording_progress(snapshot.input);
+        let recording = self.capture.recording_progress(snapshot.input);
         let input_view = AudioInputView {
             status: input_status,
             active_input: inv
                 .active_input
                 .clone()
-                .or_else(|| self.app.config().audio_input_device.clone()),
+                .or_else(|| self.config.audio_input_device.clone()),
             sample_rate: inp.sample_rate,
             channels: inp.channels,
             buffer_frames: inp.buffer_frames,
@@ -981,14 +983,14 @@ impl crate::view::FrameProjection<'_> {
             ],
             clipped: inp.clipped,
             digital_silence: inp.digital_silence,
-            mode_label: self.app.config().audio_input_mode.label(),
-            monitor_label: self.app.config().audio_input_monitor.label(),
+            mode_label: self.config.audio_input_mode.label(),
+            monitor_label: self.config.audio_input_monitor.label(),
             monitoring: inp.monitoring,
             capture_phase: recording.phase(),
             captured_sec: recording.elapsed_seconds() as f32,
             dropped_frames: recording.dropped_frames(),
             round_trip_latency_ms: rt_latency_ms,
-            latency_trim_ms: self.app.config().audio_input_latency_ms,
+            latency_trim_ms: self.config.audio_input_latency_ms,
             last_error: inv.input_last_error.clone(),
         };
 
@@ -1024,7 +1026,7 @@ mod tests {
     #[test]
     fn smart_macro_tiles_format_non_project_macros_with_native_parameter_units() {
         let mut app = App::new_in_memory(Project::demo(), "midi-unit.json".into()).unwrap();
-        let rack_ref = app.selected_rack();
+        let rack_ref = app.editor().workspace().selection().rack();
         app.apply(StudioCommand::OpenRack(rack_ref)).unwrap();
         let view = app.projection(&AudioSnapshot::default()).build_midi_view();
         let cutoff_tile = view

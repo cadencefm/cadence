@@ -351,13 +351,11 @@ fn session() -> App {
 fn a_send_uses_the_same_amount_and_undo_in_a_sheet_and_a_command() {
     let mut sheet = session();
     let mut direct = session();
-    let context = WorkflowContext {
-        rack: Some(RackRef::Rack(4)),
-        send_target: Some(5),
-        ..Default::default()
-    };
     sheet
-        .begin_workflow_with_context(WorkflowKind::Send, context)
+        .apply(crate::StudioCommand::OpenRack(RackRef::Rack(4)))
+        .unwrap();
+    sheet
+        .apply(crate::StudioCommand::Workflow(WorkflowKind::Send))
         .unwrap();
     sheet
         .press_keys([
@@ -382,15 +380,15 @@ fn a_send_uses_the_same_amount_and_undo_in_a_sheet_and_a_command() {
             amount: Some(amount),
         })
         .unwrap();
-    assert_eq!(sheet.project(), direct.project());
-    assert_eq!(sheet.revision(), 1);
+    assert_eq!(sheet.document().project(), direct.document().project());
+    assert_eq!(sheet.document().revision(), 1);
     sheet
-        .begin_workflow_with_context(WorkflowKind::Send, context)
+        .apply(crate::StudioCommand::Workflow(WorkflowKind::Send))
         .unwrap();
     sheet.press_keys(["Ctrl+Enter"]).unwrap();
-    assert_eq!(sheet.revision(), 1);
+    assert_eq!(sheet.document().revision(), 1);
     sheet.apply(Action::Undo).unwrap();
-    assert_eq!(sheet.project(), &Project::demo());
+    assert_eq!(sheet.document().project(), &Project::demo());
 }
 
 #[test]
@@ -398,17 +396,22 @@ fn direct_and_sheet_modulation_materialize_a_missing_macro_in_one_edit() {
     let target = ParamRef::Macro { index: 3 };
     let mut sheet = session();
     let mut direct = session();
-    let context = WorkflowContext {
-        node: Some(7),
-        mod_target: Some(target),
-        ..Default::default()
-    };
-    sheet
-        .begin_workflow_with_context(WorkflowKind::Modulation, context)
-        .unwrap();
+    sheet.apply(crate::Action::SelectNode { node: 7 }).unwrap();
+    crate::pointer::choose_petal(
+        &mut sheet,
+        crate::RadialTarget::FocusedParam { address: target },
+        |cmd| matches!(cmd,crate::RadialCommand::AttachModulation{address,..} if *address==target),
+    );
     sheet.press_keys(["Ctrl+Enter"]).unwrap();
-    assert!(sheet.project().macro_control(3).is_some());
-    let name = sheet.project().modulations.last().unwrap().name.clone();
+    assert!(sheet.document().project().macro_control(3).is_some());
+    let name = sheet
+        .document()
+        .project()
+        .modulations
+        .last()
+        .unwrap()
+        .name
+        .clone();
     direct
         .apply(Action::AddModulation {
             name,
@@ -416,11 +419,11 @@ fn direct_and_sheet_modulation_materialize_a_missing_macro_in_one_edit() {
             node: 7,
         })
         .unwrap();
-    assert_eq!(direct.project(), sheet.project());
+    assert_eq!(direct.document().project(), sheet.document().project());
     for app in [&mut direct, &mut sheet] {
-        assert_eq!(app.revision(), 1);
+        assert_eq!(app.document().revision(), 1);
         app.apply(Action::Undo).unwrap();
-        assert_eq!(app.project(), &Project::demo());
+        assert_eq!(app.document().project(), &Project::demo());
     }
     assert!(direct
         .apply(Action::AddModulation {
@@ -429,7 +432,7 @@ fn direct_and_sheet_modulation_materialize_a_missing_macro_in_one_edit() {
             node: 1
         })
         .is_err());
-    assert!(direct.project().macro_control(3).is_none());
+    assert!(direct.document().project().macro_control(3).is_none());
 }
 
 #[test]
@@ -444,21 +447,20 @@ fn every_insert_choice_matches_the_direct_effect_on_a_return() {
         let mut sheet = session();
         let mut direct = session();
         let rack = RackRef::Rack(5);
+        sheet.apply(crate::StudioCommand::OpenRack(rack)).unwrap();
         sheet
-            .begin_workflow_with_context(
-                WorkflowKind::Effect,
-                WorkflowContext {
-                    rack: Some(rack),
-                    ..Default::default()
-                },
-            )
+            .apply(crate::StudioCommand::Workflow(WorkflowKind::Effect))
             .unwrap();
         sheet
             .press_keys([row.view.key.unwrap().to_string(), "Ctrl+Enter".into()])
             .unwrap();
         direct.apply(Action::AddEffect { rack, kind }).unwrap();
-        assert_eq!(sheet.project(), direct.project(), "{kind:?}");
-        assert_eq!(sheet.revision(), 1);
+        assert_eq!(
+            sheet.document().project(),
+            direct.document().project(),
+            "{kind:?}"
+        );
+        assert_eq!(sheet.document().revision(), 1);
     }
 }
 
@@ -466,12 +468,11 @@ fn every_insert_choice_matches_the_direct_effect_on_a_return() {
 fn a_lane_keeps_near_unity_dynamics_and_signed_transposition() {
     let mut sheet = session();
     let mut direct = session();
-    let context = WorkflowContext {
-        rack: Some(RackRef::Rack(1)),
-        ..Default::default()
-    };
     sheet
-        .begin_workflow_with_context(WorkflowKind::Lane, context)
+        .apply(crate::StudioCommand::OpenRack(RackRef::Rack(1)))
+        .unwrap();
+    sheet
+        .apply(crate::StudioCommand::Workflow(WorkflowKind::Lane))
         .unwrap();
     sheet
         .press_keys([
@@ -491,7 +492,7 @@ fn a_lane_keeps_near_unity_dynamics_and_signed_transposition() {
             "Ctrl+Enter",
         ])
         .unwrap();
-    let lane = sheet.project().lanes.last().unwrap();
+    let lane = sheet.document().project().lanes.last().unwrap();
     direct
         .apply(Action::CreateLane {
             name: lane.name.clone(),
@@ -509,8 +510,8 @@ fn a_lane_keeps_near_unity_dynamics_and_signed_transposition() {
             }),
         })
         .unwrap();
-    assert_eq!(sheet.project(), direct.project());
-    assert_eq!(sheet.revision(), 1);
+    assert_eq!(sheet.document().project(), direct.document().project());
+    assert_eq!(sheet.document().revision(), 1);
 }
 
 #[test]

@@ -1,13 +1,17 @@
 //! Authored state, portable media locators and project write authority.
+mod groove;
 use super::super::assets::ResolvedSamples;
 use super::{absolute_parent_with_io, relative_path, sample_bindings_changed, Document};
 use crate::confirmation::AfterProjectSave;
 use crate::generation::Generation;
-use crate::{App, AssetCatalogs, ConfirmAction, FileHubTab, HostIo, LiveFlags, Outcome, Project};
-use anyhow::{ensure, Context, Result};
+use crate::{AssetCatalogs, HostIo, LiveFlags, Project};
+use anyhow::{bail, ensure, Context, Result};
 use cadence_core::assets::PortableBundle;
 use cadence_core::rack::ModuleSampleKey;
+use cadence_core::sampler::GeneratedSample;
 use cadence_core::store::WriteMode;
+pub(crate) use groove::{GrooveExport, GrooveSave};
+pub(in crate::controller::dispatch) use groove::{GrooveRequest, GrooveResult};
 use std::path::{Path, PathBuf};
 
 /// A suggested location participates in resource discovery but grants no overwrite authority.
@@ -55,7 +59,11 @@ impl SavePoint {
 impl Document {
     /// Ordinary Save, the suggested path and an edited path all pass through
     /// the same authority decision. A new file is claimed only on publication.
-    fn save_plan(&self, io: &dyn HostIo, request: SaveRequest) -> Result<SavePlan> {
+    pub(in crate::controller::dispatch) fn save_plan(
+        &self,
+        io: &dyn HostIo,
+        request: SaveRequest,
+    ) -> Result<SavePlan> {
         let (path, mode, after) = match request {
             SaveRequest::Current(after) => match self.current_save_path() {
                 None => return Ok(SavePlan::Choose(after)),
@@ -79,10 +87,19 @@ impl Document {
                 };
                 (path, mode, AfterSave::Hub)
             }
-            SaveRequest::Approved(path) => (path, WriteMode::Replace, AfterSave::Hub),
+            SaveRequest::Approved(approval) => {
+                (approval.plan().clone(), WriteMode::Replace, AfterSave::Hub)
+            }
+            SaveRequest::Chosen(file) => (file.into_path(), WriteMode::Replace, AfterSave::Hub),
+            SaveRequest::Copy(path) => {
+                return Ok(SavePlan::Copy(ProjectWrite {
+                    path,
+                    mode: WriteMode::Replace,
+                }))
+            }
             SaveRequest::Explicit(path) => (path, WriteMode::Replace, AfterSave::Direct(None)),
         };
-        Ok(SavePlan::Write { path, mode, after })
+        Ok(SavePlan::Write(ProjectWrite { path, mode }, after))
     }
 
     /// The path used for resource discovery and session identity.
@@ -147,6 +164,66 @@ pub struct DurableDocument<'a> {
 }
 
 impl<'a> DurableDocument<'a> {
+    pub(in crate::controller::dispatch) fn new(
+        document: &'a Document,
+        assets: &'a AssetCatalogs,
+        io: &'a dyn HostIo,
+    ) -> Self {
+        Self {
+            document,
+            assets,
+            io,
+        }
+    }
+
+    pub fn resolve_output_path(&self, requested: &Path) -> Result<PathBuf> {
+        self.io
+            .resolve_output_path(requested, self.document.current_save_path())
+    }
+
+    pub(in crate::controller) fn render_target(
+        &self,
+        requested: &Path,
+        stereo: bool,
+        authority: WriteMode,
+    ) -> Result<(PathBuf, WriteMode)> {
+        let path = self.resolve_output_path(requested)?;
+        let mode = if stereo && self.io.exists(&path) {
+            ensure!(
+                authority == WriteMode::Replace && self.io.is_file(&path),
+                "Choose an unused WAV name or use the file dialog to replace {}",
+                path.display()
+            );
+            WriteMode::Replace
+        } else {
+            WriteMode::CreateNew
+        };
+        Ok((path, mode))
+    }
+
+    pub(in crate::controller) fn groove_generation(&self) -> Generation {
+        self.assets.groove_generation()
+    }
+
+    pub(crate) fn document(&self) -> &Document {
+        self.document
+    }
+
+    pub(in crate::controller::dispatch) fn remap_recovery(
+        &self,
+        project: Project,
+        path: &Path,
+    ) -> Result<Project> {
+        let parent = absolute_parent_with_io(self.io, path)?;
+        Ok(project.remap_sample_locators(|_, locator| {
+            if !explicit_relative(locator) {
+                return None;
+            }
+            let path = crate::host_io::canonical_or_pending(self.io, &parent.join(locator));
+            relative_path(self.document.asset_base(), &path)
+        }))
+    }
+
     pub fn project(&self) -> &'a Project {
         &self.document.project
     }
@@ -172,7 +249,7 @@ impl<'a> DurableDocument<'a> {
         self.document.asset_base()
     }
 
-    fn samples(&self) -> &'a ResolvedSamples {
+    pub(in crate::controller::dispatch) fn samples(&self) -> &'a ResolvedSamples {
         self.document
             .preview
             .as_ref()
@@ -239,12 +316,20 @@ impl<'a> DurableDocument<'a> {
             }))
     }
 
-    fn write(&self, path: &Path, mode: WriteMode) -> Result<WrittenDocument> {
-        let target = self.io.resolve_output_path(path, None)?;
+    fn write(
+        &self,
+        write: ProjectWrite,
+        recording: &crate::RecordingState,
+    ) -> Result<WrittenDocument> {
+        let ProjectWrite { path, mode } = write;
+        let target = self.io.resolve_output_path(&path, None)?;
         let parent = target
             .parent()
             .context("Missing project directory")?
             .to_owned();
+        if parent != *self.document.asset_base() {
+            recording.require_released()?;
+        }
         let mode = if self.io.exists(&target) {
             mode
         } else {
@@ -266,7 +351,7 @@ impl<'a> DurableDocument<'a> {
             project,
             rebased_score,
             parent,
-            path: path.to_owned(),
+            path,
         })
     }
 }
@@ -282,153 +367,194 @@ struct WrittenDocument {
     path: PathBuf,
 }
 
-enum SaveRequest {
+pub(in crate::controller::dispatch) enum SaveRequest {
     Current(Option<AfterProjectSave>),
     Hub(PathBuf),
-    Approved(PathBuf),
+    Approved(crate::confirmation::ApprovedReplacement<PathBuf>),
+    Chosen(crate::file_hub::ChosenFile<crate::file_hub::ProjectFile>),
     Explicit(PathBuf),
+    Copy(PathBuf),
 }
 
-enum AfterSave {
+pub(in crate::controller::dispatch) enum AfterSave {
     Direct(Option<AfterProjectSave>),
     Hub,
 }
 
-enum SavePlan {
+pub(in crate::controller::dispatch) enum SavePlan {
     Choose(Option<AfterProjectSave>),
     Confirm(PathBuf),
-    Write {
-        path: PathBuf,
-        mode: WriteMode,
-        after: AfterSave,
-    },
+    Write(ProjectWrite, AfterSave),
+    Copy(ProjectWrite),
 }
 
-struct SaveChanges {
-    base: bool,
-    samples: bool,
+/// Only the destination resolver can grant permission to replace an existing file.
+pub(in crate::controller::dispatch) struct ProjectWrite {
+    path: PathBuf,
+    mode: WriteMode,
 }
 
-impl App {
-    /// Session snapshots carry explicit sample paths relative to the recovery
-    /// file. A recovered project may have originated in another directory.
-    pub fn restore_session_document(
-        &mut self,
-        project: Project,
-        flags: LiveFlags,
-        path: &Path,
+pub(in crate::controller::dispatch::playback) struct SaveChanges {
+    pub(in crate::controller::dispatch::playback) base: bool,
+    pub(in crate::controller::dispatch::playback) samples: bool,
+}
+
+impl ProjectWrite {
+    pub(in crate::controller::dispatch) fn copy_to(
+        self,
+        source: &DurableDocument<'_>,
+        recording: &crate::RecordingState,
     ) -> Result<()> {
-        let parent = absolute_parent_with_io(self.io.as_ref(), path)?;
-        let project = project.remap_sample_locators(|_, locator| {
-            if !explicit_relative(locator) {
-                return None;
-            }
-            let path = parent.join(locator);
-            let path = crate::host_io::canonical_or_pending(self.io.as_ref(), &path);
-            relative_path(self.playback.doc.asset_base(), &path)
-        });
-        self.restore_recovered_snapshot(project, flags)?;
-        Ok(())
+        source.write(self, recording).map(drop)
     }
 
-    pub(crate) fn request_save(&mut self, after: Option<AfterProjectSave>) -> Result<Outcome> {
-        self.save_document(SaveRequest::Current(after))
+    pub(in crate::controller::dispatch::playback) fn publish(
+        self,
+        document: &mut Document,
+        assets: &AssetCatalogs,
+        recording: &crate::RecordingState,
+        io: &dyn HostIo,
+    ) -> Result<SaveChanges> {
+        let written = DurableDocument::new(document, assets, io).write(self, recording)?;
+        Ok(document.acknowledge_save(written))
+    }
+}
+
+impl DurableDocument<'_> {
+    pub(in crate::controller::dispatch) fn write_processed_wav(
+        &self,
+        source: &str,
+        suffix: &str,
+        bytes: &[u8],
+    ) -> Result<GeneratedSample> {
+        let (locator, path) =
+            self.unique_sample_paths("samples", &format!("{source}-{suffix}"), suffix)?;
+        self.io
+            .write_atomic(
+                &path,
+                cadence_core::sampler::MAX_SAMPLE_FILE_BYTES,
+                bytes,
+                WriteMode::CreateNew,
+            )
+            .with_context(|| format!("Writing processed WAV '{}'", path.display()))?;
+        self.prepare_generated_wav(&path, &locator)
+            .with_context(|| format!("Could not load processed WAV saved at {}", path.display()))
     }
 
-    pub(crate) fn request_save_to(&mut self, path: PathBuf) -> Result<Outcome> {
-        self.save_document(SaveRequest::Hub(path))
+    /// Execute `Action::WriteSampleRiffMetadata`: losslessly rewrite RIFF `inst`/`smpl`/`cue `/`LIST/adtl/labl`
+    /// chunks inside the source WAV file via `HostIo` without touching audio PCM/compressed frames.
+    pub(in crate::controller::dispatch) fn write_sample_metadata(
+        &self,
+        key: ModuleSampleKey,
+    ) -> Result<String> {
+        use cadence_core::sampler::{
+            update_wav_riff_metadata_bytes, SampleMetadata, MAX_SAMPLE_FILE_BYTES,
+        };
+        let smp = crate::param_ops::sampler_module(self.project(), key)
+            .context("Sampler module missing")?;
+        let locator = smp
+            .path
+            .as_deref()
+            .context("Sampler has no audio file assigned")?;
+        let sample = self.samples().sample(key).context("Sample is not loaded")?;
+        let resolved = sample.resolved_path.clone();
+        ensure!(
+            crate::sample_deck::is_wav_locator(Some(locator))
+                || resolved
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("wav")),
+            "RIFF cue/loop metadata can only be written to WAV files (not '{}')",
+            resolved
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(locator)
+        );
+        let existing = self
+            .io
+            .read_bounded(&resolved, MAX_SAMPLE_FILE_BYTES)
+            .with_context(|| format!("Failed reading WAV '{}'", resolved.display()))?;
+        let base_meta = Some(&sample.meta);
+        let meta: SampleMetadata = smp.to_riff_metadata(sample.frames, base_meta);
+        let updated =
+            update_wav_riff_metadata_bytes(&existing, sample.sample_rate, sample.frames, &meta)?;
+        self.io
+            .write_atomic(
+                &resolved,
+                MAX_SAMPLE_FILE_BYTES,
+                &updated,
+                cadence_core::store::WriteMode::Replace,
+            )
+            .with_context(|| format!("Failed writing WAV metadata to '{}'", resolved.display()))?;
+
+        let fname = resolved
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(locator);
+        Ok(format!(
+            "Wrote RIFF metadata to '{fname}' ({} slice{} · loop {})",
+            meta.slices.len(),
+            if meta.slices.len() == 1 { "" } else { "s" },
+            meta.loop_mode.label()
+        ))
     }
 
-    pub(crate) fn save_chosen_project(
-        &mut self,
-        chosen: crate::file_hub::ChosenFile<crate::file_hub::ProjectFile>,
-    ) -> Result<Outcome> {
-        self.save_document(SaveRequest::Approved(chosen.into_path()))
+    pub(in crate::controller) fn retry_recording_path(
+        &self,
+        output: &Path,
+        name: &str,
+    ) -> Result<Option<(String, PathBuf)>> {
+        self.io
+            .exists(output)
+            .then(|| self.recording_paths(name))
+            .transpose()
     }
 
-    pub(crate) fn save_confirmed_project(
-        &mut self,
-        approved: crate::confirmation::ApprovedReplacement<PathBuf>,
-    ) -> Result<Outcome> {
-        self.save_document(SaveRequest::Approved(approved.plan().clone()))
-    }
-
-    /// Explicitly addressed host saves never consume a sheet's continuation.
-    pub(in crate::controller::dispatch) fn apply_save(&mut self, path: PathBuf) -> Result<Outcome> {
-        self.save_document(SaveRequest::Explicit(path))
-    }
-
-    fn save_document(&mut self, request: SaveRequest) -> Result<Outcome> {
-        match self.playback.doc.save_plan(self.io.as_ref(), request)? {
-            SavePlan::Choose(after) => {
-                if let Some(action) = after {
-                    let hub = crate::file_hub::FileHubState::project_save(self, action);
-                    self.open_sheet_overlay(crate::state::ActiveOverlay::FileHub(Box::new(hub)));
-                    self.set_status("Choose a save path before continuing");
-                } else {
-                    return self.apply(crate::FileHubTarget::Tab(FileHubTab::Save));
-                }
-                Ok(Outcome::default())
-            }
-            SavePlan::Confirm(path) => {
-                self.open_confirm_overlay(ConfirmAction::ReplaceProject(
-                    path,
-                    self.durable_document().stamp(),
-                ));
-                Ok(Outcome::default())
-            }
-            SavePlan::Write { path, mode, after } => {
-                if absolute_parent_with_io(self.io.as_ref(), &path)?
-                    != *self.playback.doc.asset_base()
-                {
-                    self.recording().require_released()?;
-                }
-                let mut out = self.on_authored_song(|app| {
-                    let written = app.durable_document().write(&path, mode)?;
-                    let change = app.playback.doc.acknowledge_save(written);
-                    if change.base {
-                        app.relocate_catalogs();
-                    }
-                    let samples_changed = change.base || change.samples;
-                    if samples_changed {
-                        app.sync_loaded_samples();
-                    }
-                    app.set_status(format!("Saved {}", path.display()));
-                    app.note_project_success(&path);
-                    Ok(Outcome {
-                        samples_changed,
-                        ..Outcome::default()
-                    })
-                })?;
-                let next = match after {
-                    AfterSave::Hub => self.resume_saved_hub(),
-                    AfterSave::Direct(action) => action,
-                };
-                if let Some(action) = next {
-                    match self.resume_after_project_save(action) {
-                        Ok(next) => out.merge(next),
-                        Err(error) => self
-                            .feedback
-                            .append(&format!(" · Could not continue: {error:#}")),
-                    }
-                }
-                Ok(out)
+    pub(crate) fn unique_sample_paths(
+        &self,
+        subdir: &str,
+        rack_name: &str,
+        fallback_slug: &str,
+    ) -> Result<(String, PathBuf)> {
+        let slug = crate::slugify(rack_name, fallback_slug, Some(48));
+        let base = self.asset_base();
+        let project = self.project();
+        const MAX_OUTPUT_CANDIDATES: usize = 10_000;
+        for suffix in 0..MAX_OUTPUT_CANDIDATES {
+            let rel = if suffix == 0 {
+                format!("{subdir}/{slug}.wav")
+            } else {
+                format!("{subdir}/{slug}-{}.wav", suffix + 1)
+            };
+            let abs = base.join(&rel);
+            if !self.io.exists(&abs) && !project.references_sample(&rel) {
+                self.check_generated_output(&abs)?;
+                return Ok((rel, abs));
             }
         }
+        bail!("No unused WAV filename for {slug} in {subdir}")
     }
 
-    pub fn durable_document(&self) -> DurableDocument<'_> {
-        DurableDocument {
-            document: &self.playback.doc,
-            assets: &self.assets,
-            io: self.io.as_ref(),
-        }
+    pub(crate) fn check_generated_output(&self, path: &Path) -> Result<()> {
+        self.io
+            .check_generated_output(path, self.document().current_save_path())
     }
 
-    /// Write an explicit copy without adopting its path or closing an audition.
-    pub fn save_project(&self, path: &Path) -> Result<()> {
-        self.durable_document()
-            .write(path, WriteMode::Replace)
-            .map(drop)
+    pub(crate) fn prepare_generated_wav(
+        &self,
+        path: &Path,
+        locator: &str,
+    ) -> Result<GeneratedSample> {
+        self.check_generated_output(path)?;
+        let sample = self
+            .io
+            .load_sample_file(path, Some(locator.to_owned()))
+            .with_context(|| format!("Loading generated WAV {}", path.display()))?;
+        ensure!(
+            sample.resolved_path == path && sample.path_label == locator,
+            "Decoded sample does not match {}",
+            path.display()
+        );
+        GeneratedSample::new(self.asset_base(), sample)
     }
 }

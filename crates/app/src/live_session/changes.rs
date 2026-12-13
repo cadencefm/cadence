@@ -36,15 +36,15 @@ struct StagePlan {
 }
 
 /// One immutable landing shared by every marker in a Score frame.
-pub(crate) struct StagedLanding<'a> {
+pub struct StagedLanding<'a> {
     session: &'a LiveSession,
-    pub(crate) song_step: u64,
+    pub song_step: u64,
     pub(crate) instance: Option<Id>,
 }
 
 impl StagedLanding<'_> {
-    pub(crate) fn on_lane(&self, lane: Id) -> Option<(u64, Option<Id>)> {
-        let node = match self.session.staged_gate(lane)? {
+    pub fn on_lane(&self, lane: Id) -> Option<(u64, Option<Id>)> {
+        let node = match self.session.stage().staged_gate(lane)? {
             StagedChange::Launch { entry, .. } => Some(entry.node),
             StagedChange::Release { .. } => None,
             _ => return None,
@@ -118,7 +118,7 @@ impl LiveSession {
         flag: MixFlag,
         intent: SwitchIntent,
     ) -> Result<LiveUpdate> {
-        let value = intent.resolve(|| self.effective_lane_flag(doc, lane, flag));
+        let value = intent.resolve(|| self.staging.effective_lane_flag(doc, lane, flag));
         if let Some(update) = self
             .staging
             .collect(doc.project(), flag.change(lane, value))?
@@ -234,7 +234,7 @@ impl LiveSession {
         at: Option<Boundary>,
     ) -> Result<LiveUpdate> {
         let source = doc.project().lane(lane).context("Lane missing")?;
-        let playing = self.staged_gate(lane).map_or_else(
+        let playing = self.staging.staged_gate(lane).map_or_else(
             || self.perf.expected().iter().any(|entry| entry.lane == lane),
             |gesture| matches!(gesture, StagedChange::Launch { .. }),
         );
@@ -259,7 +259,7 @@ impl LiveSession {
     ) -> Result<LiveUpdate> {
         let project = doc.project();
         let empty = || LiveUpdate::Notice("No overrides active".into());
-        if self.is_staging() {
+        if self.staging.is_active() {
             let mut last = None;
             for lane in &project.lanes {
                 let lane = lane.id;
@@ -268,7 +268,7 @@ impl LiveSession {
                         .perf
                         .pending_for_lane(lane)
                         .any(|p| matches!(p.change, Change::Launch { .. }))
-                    || self.staged_launch(lane).is_some()
+                    || self.staging.staged_launch(lane).is_some()
                 {
                     last = self
                         .staging
@@ -509,7 +509,7 @@ impl LiveSession {
         cursor: u32,
         changes: &[StagedChange],
     ) -> Result<StagePlan> {
-        let section = self.staged_section();
+        let section = self.staging.staged_section();
         let restored = self
             .perf
             .audition
@@ -541,7 +541,9 @@ impl LiveSession {
         project: &Project,
         cursor: u32,
     ) -> Option<StagedLanding<'_>> {
-        let plan = self.stage_plan(project, cursor, self.staging()?).ok()?;
+        let plan = self
+            .stage_plan(project, cursor, self.staging.changes()?)
+            .ok()?;
         let (song_step, instance) = match plan.jump {
             Some(section) => (u64::from(section.start_step), Some(section.instance)),
             None => (self.song_position(project, plan.at), None),
@@ -558,7 +560,7 @@ impl LiveSession {
         doc: &mut Document,
         cursor: u32,
     ) -> Result<Option<LiveUpdate>> {
-        match self.staging() {
+        match self.staging.changes() {
             None => Ok(None),
             Some([]) => {
                 self.staging.discard();
@@ -576,7 +578,7 @@ impl LiveSession {
         choice: StageChoice,
         cursor: u32,
     ) -> Result<LiveUpdate> {
-        let changes = self.staging().context("Not staging")?;
+        let changes = self.staging.changes().context("Not staging")?;
         let result = match choice {
             StageChoice::Discard => {
                 LiveUpdate::Notice(format!("Discarded {}", staging::summary(changes)))

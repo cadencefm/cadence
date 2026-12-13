@@ -101,6 +101,8 @@ fn sample_rack(tmp: &TempTestDir) -> (cadence_app::App, u64, u16, u16) {
     let break_id = rack_id_named(&app, "BreakLoop");
     let (zone_id, mod_id) = {
         let (z, _, m, _) = app
+            .document()
+            .project()
             .voice_patch(break_id)
             .unwrap()
             .sampler_modules()
@@ -245,13 +247,16 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
 
         app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
             .unwrap();
-        app.apply_pointer_op(crate::common::focused_source(&app).sample(
+        app.apply(crate::common::focused_source(&app).sample(
             cadence_app::pointer::SampleOp::SetSampleCursor {
                 frame: slice2_frame,
             },
         ))
         .unwrap();
-        assert_eq!(app.focused_deck_kind(), Some(DeckKind::Sample));
+        assert_eq!(
+            app.editor().workspace().focused_deck_kind(),
+            Some(DeckKind::Sample)
+        );
 
         let snap = AudioSnapshot {
             playing: false,
@@ -279,9 +284,11 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
         render_checked(gpu, "sample-01-split-dark.png", &fv_split, &dark, 0.20);
 
         // 2. Zoomed deck + horizontal zoom + cropped end (Dark & Light)
-        app.set_zoomed(true);
-        app.zoom_view(1);
-        app.zoom_view(1);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
+        app.apply(cadence_app::StudioCommand::ZoomViewIn).unwrap();
+        app.apply(cadence_app::StudioCommand::ZoomViewIn).unwrap();
         app.apply(Action::SetSamplerRegion {
             rack: break_id,
             zone: zone_id,
@@ -295,7 +302,7 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
         })
         .unwrap();
         for frame in [0, slice2_frame] {
-            app.apply_pointer_op(
+            app.apply(
                 crate::common::focused_source(&app)
                     .sample(cadence_app::pointer::SampleOp::SetSampleCursor { frame }),
             )
@@ -352,7 +359,7 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_process_menu() {
         app.apply_config(cadence_core::config::UserConfig {
             audio_input_device: Some("Focusrite Scarlett 4i4".into()),
             audio_input_monitor: InputMonitorMode::Auto,
-            show_output_monitor: app.monitor_visible(),
+            show_output_monitor: app.editor().workspace().monitor_visible(),
             ..app.config().clone()
         })
         .unwrap();
@@ -368,7 +375,9 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_process_menu() {
         .unwrap();
         app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
             .unwrap();
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
 
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
@@ -378,7 +387,7 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_process_menu() {
         let Some(cadence_app::RecordingHostCommand::Arm { request }) = arm.recording_command else {
             panic!("expected an arm request")
         };
-        app.claim_recording_arm(&request).unwrap();
+        app.recording_input().claim(&request).unwrap();
         let live_scope: Vec<f32> = (0..256)
             .map(|i| {
                 let t = i as f32 / 256.0;
@@ -429,7 +438,7 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_process_menu() {
         rec_snap.input.captured_frames = 115_200;
         rec_snap.input.peak = [0.76, 0.68];
         rec_snap.input.peak_hold = [0.88, 0.81];
-        app.observe_audio_recording(&rec_snap);
+        app.observe_snapshot(&rec_snap);
 
         let mut tracker = LivePeakRecorder::new(512, 128);
         let synth_take: Vec<[f32; 2]> = (0..115_200)
@@ -442,7 +451,8 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_process_menu() {
             })
             .collect();
         tracker.push_stereo(&synth_take);
-        app.set_recording_preview_peaks(&request, tracker.snapshot_peaks());
+        app.recording_input()
+            .update_peaks(&request, tracker.snapshot_peaks());
 
         let fv_rec = app.frame_view(&rec_snap, STATUS);
         let sv_rec = fv_rec
@@ -472,7 +482,13 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_process_menu() {
         };
         app.press_keys(["q", "e"]).unwrap();
         assert_eq!(
-            app.radial().unwrap().active_ring().unwrap().title,
+            app.editor()
+                .overlays()
+                .radial()
+                .unwrap()
+                .active_ring()
+                .unwrap()
+                .title,
             "SAMPLE · PROCESS WAV"
         );
         let fv_process = app.frame_view(&base_snap, STATUS);

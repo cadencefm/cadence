@@ -3,9 +3,42 @@
 use crate::preferences::{InputEdit, OutputEdit};
 use crate::*;
 use cadence_core::runtime::{
-    default_auto_buffer_frames, AudioDeviceInfo, AudioHealth, AudioInputMode, AudioInventory,
-    InputMonitorMode, STANDARD_BUFFER_SIZES, STANDARD_SAMPLE_RATES,
+    AudioDeviceInfo, AudioInventory, STANDARD_BUFFER_SIZES, STANDARD_SAMPLE_RATES,
 };
+
+use cadence_core::midi_map::{MidiPadMode, MidiTarget};
+
+pub(crate) enum DeviceChoice {
+    Output(OutputEdit),
+    Input(Vec<InputEdit>),
+    MidiIn(Option<String>),
+    MidiOut(Option<String>),
+    Profile(String),
+    ClearMappings,
+    Pickup(bool),
+    Mapping(MappingEdit),
+    RescanMidi,
+    PadMode(MidiPadMode),
+    Learn(MidiTarget, String),
+}
+
+pub(crate) enum MappingEdit {
+    Reset,
+    Invert,
+    Remove,
+}
+
+impl From<InputEdit> for DeviceChoice {
+    fn from(edit: InputEdit) -> Self {
+        Self::Input(vec![edit])
+    }
+}
+
+pub(in crate::controller) struct DeviceUpdate {
+    pub(in crate::controller) outcome: Outcome,
+    pub(in crate::controller) message: String,
+    pub(in crate::controller) refresh_feedback: bool,
+}
 
 cadence_core::define_choice_enum! {
     /// Active tab of the unified Devices Deck (`H`/`L` switches `Audio ↔ MIDI`).
@@ -150,38 +183,16 @@ pub(crate) const fn auto_buffer_label() -> &'static str {
     "Auto (SR-scaled)"
 }
 
-impl App {
-    /// Update the discovered OS audio hardware inventory and active stream metadata from the host.
-    pub fn set_audio_inventory(&mut self, inv: AudioInventory) {
-        self.hardware.capture.update_inventory(inv);
-    }
-
-    /// Update or clear the active MIDI output error diagnostic surfaced on the `Devices · MIDI` tab.
-    pub fn set_midi_out_error(&mut self, err: Option<String>) {
-        self.hardware.capture.report_midi_out_error(err);
-    }
-
-    /// Returns true if `health` has an unobserved overload/failure state transition.
-    pub fn audio_health_alert_changed(&self, health: &AudioHealth) -> bool {
-        self.hardware.capture.health_changed(health)
-    }
-
-    /// Report a transition once, leaving later user feedback intact.
-    pub fn observe_audio_health(&mut self, health: &AudioHealth) {
-        if let Some(alert) = self.hardware.capture.observe_health(health) {
-            self.set_status(alert);
-        }
-    }
-
+impl crate::Hardware {
     /// Resolve the active output [`AudioDeviceInfo`] matching user selection, active OS device, or default.
     pub(crate) fn active_output_device_info(&self) -> Option<&AudioDeviceInfo> {
-        let outputs = &self.devices().inventory.outputs;
+        let outputs = &self.capture().devices().inventory.outputs;
         if let Some(pref) = self.config().audio_output_device.as_deref() {
             if let Some(dev) = outputs.iter().find(|d| d.name == pref) {
                 return Some(dev);
             }
         }
-        if let Some(active) = self.devices().inventory.active_output.as_deref() {
+        if let Some(active) = self.capture().devices().inventory.active_output.as_deref() {
             if let Some(dev) = outputs.iter().find(|d| d.name == active) {
                 return Some(dev);
             }
@@ -200,8 +211,8 @@ impl App {
         if snapshot_sample_rate > 0 {
             return snapshot_sample_rate;
         }
-        if self.devices().inventory.active_sample_rate > 0 {
-            return self.devices().inventory.active_sample_rate;
+        if self.capture().devices().inventory.active_sample_rate > 0 {
+            return self.capture().devices().inventory.active_sample_rate;
         }
         if let Some(dev) = self.active_output_device_info() {
             if dev.default_sample_rate > 0 {
@@ -251,113 +262,13 @@ impl App {
         sizes.dedup();
         sizes
     }
-
-    pub(crate) fn configure_audio_output(&mut self, edit: OutputEdit) -> Result<Outcome> {
-        self.hardware
-            .preferences
-            .configure_output(&edit, self.hardware.capture.recording())?;
-        self.maybe_persist_config();
-        let message = match edit {
-            OutputEdit::Device(next) => {
-                self.hardware.capture.output_changed();
-                match next {
-                    Some(name) => format!("Audio Output → {name}"),
-                    None => "Audio Output → System Default".into(),
-                }
-            }
-            OutputEdit::SampleRate(Some(rate)) => {
-                format!("Audio Sample Rate → {}", format_sample_rate(rate))
-            }
-            OutputEdit::SampleRate(None) => "Audio Sample Rate → Auto (Device)".into(),
-            OutputEdit::BufferSize(next) => {
-                let sr = self.effective_audio_sample_rate(0);
-                match next {
-                    Some(frames) => {
-                        format!("Audio Buffer Size → {}", format_buffer_latency(frames, sr))
-                    }
-                    None => format!(
-                        "Audio Buffer Size → Auto ({})",
-                        format_buffer_latency(default_auto_buffer_frames(sr), sr)
-                    ),
-                }
-            }
-        };
-        self.set_status(message);
-        Ok(Outcome {
-            audio_reconfigure: Some(self.config().audio_stream_request()),
-            ..Outcome::default()
-        })
-    }
-
-    pub(crate) fn configure_audio_input(
-        &mut self,
-        edits: impl IntoIterator<Item = InputEdit>,
-    ) -> Result<Outcome> {
-        let Some(update) = self
-            .hardware
-            .preferences
-            .configure_input(edits, self.hardware.capture.recording())?
-        else {
-            return Ok(Outcome::default());
-        };
-        self.maybe_persist_config();
-        if update.device_changed {
-            self.hardware.capture.input_changed();
-        }
-        self.set_status(update.message);
-        Ok(Outcome {
-            audio_input_reconfigure: update.reconfigure,
-            ..Outcome::default()
-        })
-    }
-
-    /// Reset the focused `Devices · Audio` row to its default configuration.
-    pub(crate) fn reset_audio_deck_row(&mut self) -> Result<Outcome> {
-        match self.hardware.capture.selected_audio_row() {
-            AudioDeckRow::Output => self.configure_audio_output(OutputEdit::Device(None)),
-            AudioDeckRow::Input => self.configure_audio_input([InputEdit::Device(None)]),
-            AudioDeckRow::InputMode => {
-                self.configure_audio_input([InputEdit::Mode(AudioInputMode::Stereo)])
-            }
-            AudioDeckRow::InputMonitor => {
-                self.configure_audio_input([InputEdit::Monitor(InputMonitorMode::Off)])
-            }
-            AudioDeckRow::LatencyTrim => self.configure_audio_input([InputEdit::Latency(0.0)]),
-            AudioDeckRow::SampleRate => self.configure_audio_output(OutputEdit::SampleRate(None)),
-            AudioDeckRow::BufferSize => self.configure_audio_output(OutputEdit::BufferSize(None)),
-            AudioDeckRow::AudioPanic | AudioDeckRow::RestartAudio | AudioDeckRow::RescanDevices => {
-                Ok(Outcome::default())
-            }
-        }
-    }
-
-    /// Primary `Enter` action on the focused `Devices · Audio` row.
-    pub(crate) fn activate_audio_deck_row(&mut self) -> Result<Outcome> {
-        match self.hardware.capture.selected_audio_row() {
-            AudioDeckRow::Output => self.open_audio_output_picker(),
-            AudioDeckRow::Input => self.open_audio_input_picker(),
-            AudioDeckRow::InputMode => {
-                let next = self.config().audio_input_mode.cycle(1);
-                self.configure_audio_input([InputEdit::Mode(next)])
-            }
-            AudioDeckRow::InputMonitor => {
-                let next = self.config().audio_input_monitor.cycle(1);
-                self.configure_audio_input([InputEdit::Monitor(next)])
-            }
-            AudioDeckRow::LatencyTrim => self.begin_audio_latency_trim_value_input(),
-            AudioDeckRow::SampleRate => self.open_audio_sample_rate_picker(),
-            AudioDeckRow::BufferSize => self.open_audio_buffer_size_picker(),
-            AudioDeckRow::AudioPanic => self.apply(Action::AudioPanic),
-            AudioDeckRow::RestartAudio => self.apply(Action::RestartAudio),
-            AudioDeckRow::RescanDevices => self.apply(Action::RescanAudio),
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use cadence_core::config::UserConfig;
+    use cadence_core::runtime::{AudioInputMode, InputMonitorMode};
 
     #[test]
     fn recording_protects_stream_settings_without_blocking_monitor_and_trim() {
@@ -384,7 +295,7 @@ mod tests {
             let Some(RecordingHostCommand::Arm { request }) = arm.recording_command else {
                 panic!("expected an arm request")
             };
-            app.claim_recording_arm(&request).unwrap();
+            app.recording_input().claim(&request).unwrap();
             let before = app.config().clone();
             let saved = io.saved_config();
             let change = |device, mode| Action::ConfigureAudioInput {
@@ -400,11 +311,25 @@ mod tests {
                 .is_err());
             assert!(app.apply(Action::RestartAudio).is_err());
             assert!(app.apply_config(UserConfig::default()).is_err());
-            app.open_audio_output_picker().unwrap();
+            app.apply(StudioCommand::GoDevices(DevicesTab::Audio))
+                .unwrap();
+            app.apply(crate::pointer::PerformanceOp::SelectDevicesRow {
+                row: AudioDeckRow::Output as usize,
+                activate: true,
+            })
+            .unwrap();
             assert!(app.press_key("Enter").is_err());
-            app.open_audio_sample_rate_picker().unwrap();
+            app.apply(crate::pointer::PerformanceOp::SelectDevicesRow {
+                row: AudioDeckRow::SampleRate as usize,
+                activate: true,
+            })
+            .unwrap();
             assert!(app.press_keys(["Down", "Enter"]).is_err());
-            app.open_audio_buffer_size_picker().unwrap();
+            app.apply(crate::pointer::PerformanceOp::SelectDevicesRow {
+                row: AudioDeckRow::BufferSize as usize,
+                activate: true,
+            })
+            .unwrap();
             assert!(app.press_keys(["Down", "Enter"]).is_err());
             assert_eq!(app.config(), &before);
             assert_eq!(io.saved_config(), saved);

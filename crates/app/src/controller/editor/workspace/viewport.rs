@@ -22,6 +22,18 @@ pub(crate) struct ViewportAnchors {
 }
 
 impl Workspace {
+    /// Only the active Material Rack contributes an anchor to live Follow.
+    pub(in crate::controller) fn follow_request(
+        &self,
+        project: &crate::Project,
+        clock: cadence_core::playback::PlaybackClock,
+    ) -> Option<cadence_core::playback::PlaybackRequest> {
+        if self.workspace() != crate::Workspace::Pattern || self.deck_zoomed() {
+            return None;
+        }
+        self.material_context(project).playback_request(clock)
+    }
+
     /// An explicit pointer address cannot fall through to a visible sibling
     /// after a tile closes, changes kind or is hidden by maximization.
     pub(crate) fn resolve_viewport(
@@ -76,23 +88,28 @@ impl Workspace {
         self.score_state_mut().page_steps = None;
     }
 
-    pub(crate) fn hovered_context(&self) -> Option<HoveredContext> {
+    pub fn hovered_context(&self) -> Option<HoveredContext> {
         self.hover.context.clone()
     }
 
-    pub(crate) fn hover_suppressed(&self) -> bool {
+    pub fn hover_suppressed(&self) -> bool {
         self.hover.suppressed_until_move
     }
 
-    pub(crate) fn set_hover(&mut self, hovered: Option<HoveredContext>) {
-        if hovered.is_some() {
-            self.hover.suppressed_until_move = false;
+    pub(in crate::controller::editor) fn observe(
+        &mut self,
+        observation: crate::pointer::PointerObservation,
+    ) {
+        use crate::pointer::PointerObservation::*;
+        match observation {
+            Contact(hit) => {
+                self.hover.suppressed_until_move = false;
+                self.hover.context = Some(hit);
+            }
+            Refresh(next) if !self.hover.suppressed_until_move => self.hover.context = next,
+            Refresh(_) => {}
+            Leave => self.hover.context = None,
         }
-        self.hover.context = hovered;
-    }
-
-    pub(crate) fn allow_hover(&mut self) {
-        self.hover.suppressed_until_move = false;
     }
 
     pub(crate) fn suppress_cross_deck_hover(&mut self) {

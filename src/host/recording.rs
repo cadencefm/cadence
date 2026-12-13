@@ -86,7 +86,7 @@ impl ActiveRecording {
         let clock = input
             .capture_clock
             .context("Captured audio has no input clock")?;
-        app.seal_recording(
+        app.recording_input().seal(
             self.request,
             CapturedAudio {
                 frames: self.frames,
@@ -179,7 +179,8 @@ impl HostRecorder {
         let input = audio.input_telemetry();
         let drained = active.drain(audio, input);
         if drained != 0 {
-            app.set_recording_preview_peaks(&active.request, active.peak_tracker.snapshot_peaks());
+            app.recording_input()
+                .update_peaks(&active.request, active.peak_tracker.snapshot_peaks());
         }
         if active.should_seal(audio, input) {
             audio.force_seal_capture();
@@ -278,9 +279,12 @@ mod tests {
             crate::host::FormatsHostIo::default_os(),
         )
         .unwrap();
-        let mut engine =
-            AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
-                .unwrap();
+        let mut engine = AudioRuntime::start_with_samples(
+            app.playback().audio_score().clone(),
+            app.assets().resolved().bank(),
+            true,
+        )
+        .unwrap();
         let mut hooks = TestRecorderHooks {
             recorder: HostRecorder::default(),
         };
@@ -335,6 +339,7 @@ mod tests {
             "step-0 capture must finalize within timeout"
         );
         let lane = app
+            .document()
             .project()
             .lanes
             .iter()

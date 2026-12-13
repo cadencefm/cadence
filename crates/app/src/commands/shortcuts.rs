@@ -9,8 +9,8 @@ use super::{
     ScopedBinding, SettingsVerb, StudioCommand, TransportCommand,
 };
 use crate::{
-    format_key_stroke, App, FileHubTab, KeyCode, KeyEvent, KeyModifiers, RadialCommand,
-    RadialLeader, RadialPetal, RadialPetalKind,
+    format_key_stroke, FileHubTab, KeyCode, KeyEvent, KeyModifiers, RadialCommand, RadialLeader,
+    RadialPetal, RadialPetalKind,
 };
 
 use crate::state::{ActiveOverlay, OverlayCard};
@@ -39,26 +39,26 @@ enum Sheet {
     Export(OverlaySubMode),
 }
 
-impl App {
+impl super::CommandView<'_> {
     pub(crate) fn binding_hints(&self) -> ShortcutIndex {
-        let context = self.chord_context();
-        let modal = if self.top_overlay_captures_text() {
+        let context = self.bindings.chord;
+        let modal = if self.editor.top_overlay_captures_text() {
             None
         } else {
-            match self.overlays().top() {
-                Some(ActiveOverlay::Confirm(_)) => self.confirm_choices().map(Sheet::Confirm),
+            match self.editor.overlays().top() {
+                Some(ActiveOverlay::Confirm(_)) => self
+                    .editor
+                    .overlays()
+                    .confirm_choices(self.playback.document(), self.playback.takes())
+                    .map(Sheet::Confirm),
                 Some(ActiveOverlay::Card {
                     kind: OverlayCard::Help,
                     ..
                 }) => Some(Sheet::Help),
                 Some(ActiveOverlay::Card { kind, .. }) => Some(Sheet::Inspector(*kind)),
                 Some(ActiveOverlay::Settings) => Some(Sheet::Settings),
-                Some(ActiveOverlay::SongProperties(song)) => {
-                    Some(Sheet::SongProperties(if song.editing_values {
-                        OverlaySubMode::Edit
-                    } else {
-                        OverlaySubMode::Browse
-                    }))
+                Some(ActiveOverlay::SongProperties(_)) => {
+                    Some(Sheet::SongProperties(OverlaySubMode::Browse))
                 }
                 Some(ActiveOverlay::FileHub(hub)) => match hub.tab {
                     FileHubTab::Save => Some(Sheet::Save),
@@ -73,13 +73,13 @@ impl App {
             }
         };
         ShortcutIndex {
-            studio: (context == ChordContext::Workspace).then(|| self.normal_scope()),
+            studio: (context == ChordContext::Workspace).then_some(self.bindings.scope),
             context,
-            save_as: self.save_as_command(),
-            bloom: self.bloom_input(),
+            save_as: self.editor.save_as_command(self.capture.devices().tab),
+            bloom: self.bindings.bloom,
             modal,
             browser: super::browser::BrowserScope::active(self),
-            learning: self.midi().learn_target().is_some(),
+            learning: self.bindings.learning,
             radial: Vec::new(),
         }
     }
@@ -95,12 +95,13 @@ impl App {
     pub(crate) fn palette_shortcuts(&self) -> ShortcutIndex {
         let mut index = self.binding_hints();
         if index.studio.is_some() {
-            index.add_leaders(self);
+            index.add_leaders(&self.menu());
             index.add_ring(NormalVerb::OpenLeader(crate::RadialLeader::Lens), || {
-                self.build_leader_radial_ring(RadialLeader::Lens)
+                self.menu().build_leader_radial_ring(RadialLeader::Lens)
             });
             index.add_ring(NormalVerb::OpenTargetPie, || {
-                self.build_radial_ring(self.radial_target_from_focus())
+                self.menu()
+                    .build_radial_ring(self.menu().radial_target_from_focus())
             });
         }
         index
@@ -109,16 +110,16 @@ impl App {
     /// Help is the reference for Studio even when opened from a different responder.
     pub(crate) fn studio_shortcuts(&self) -> ShortcutIndex {
         let mut index = ShortcutIndex {
-            studio: Some(self.normal_scope()),
+            studio: Some(self.bindings.scope),
             context: ChordContext::Workspace,
-            save_as: self.save_as_command(),
+            save_as: self.editor.save_as_command(self.capture.devices().tab),
             bloom: None,
             modal: None,
             browser: None,
             learning: false,
             radial: Vec::new(),
         };
-        index.add_leaders(self);
+        index.add_leaders(&self.menu());
         index
     }
 }
@@ -133,6 +134,12 @@ pub(crate) fn commit_entry_hint() -> String {
 pub(crate) trait ShortcutHint {
     const ROUTES: bool = false;
     fn lookup(self, index: &ShortcutIndex) -> Option<String>;
+}
+
+impl ShortcutHint for super::TargetVerb {
+    fn lookup(self, index: &ShortcutIndex) -> Option<String> {
+        index.key(NormalVerb::Target(self))
+    }
 }
 
 impl ShortcutHint for NormalVerb {
@@ -325,14 +332,14 @@ impl ShortcutIndex {
         verb.lookup(self)
     }
 
-    fn add_leaders(&mut self, app: &App) {
+    fn add_leaders(&mut self, menu: &crate::radial::Menu<'_>) {
         for leader in [
             RadialLeader::Go,
             RadialLeader::Transport,
             RadialLeader::Window,
         ] {
             self.add_ring(NormalVerb::OpenLeader(leader), || {
-                app.build_leader_radial_ring(leader)
+                menu.build_leader_radial_ring(leader)
             });
         }
     }
@@ -370,7 +377,7 @@ impl ShortcutIndex {
             {
                 Some(super::performance::LiveVerb::Stage.label())
             }
-            Op::MidiLearn => self.key(N::MidiLearn),
+            Op::MidiLearn => self.key(N::Target(crate::commands::TargetVerb::MidiLearn)),
             target if target == self.save_as => self.chord(Op::OpenSaveAs),
             _ => self.key(N::Studio(op)).or_else(|| self.chord(op)),
         };
@@ -467,6 +474,7 @@ impl ShortcutIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::App;
     use crate::{parse_key_stroke, DeckKind};
     use cadence_core::material::Project;
 
@@ -513,6 +521,7 @@ mod tests {
         use NormalVerb as N;
         let mut app = App::new_in_memory(Project::demo(), "bloom.json".into()).unwrap();
         let node = app
+            .document()
             .project()
             .nodes
             .iter()
@@ -522,10 +531,10 @@ mod tests {
         app.apply(crate::Action::SelectNode { node }).unwrap();
         app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         let links = RadialCommand::OpenLinksMenu;
-        let route = app.shortcut_hint(links.clone()).unwrap();
+        let route = app.commands().shortcut_hint(links.clone()).unwrap();
         app.press_keys(["c"]).unwrap();
-        assert!(app.is_compose_halo_active());
-        let keys = app.palette_shortcuts();
+        assert!(app.bindings().composing());
+        let keys = app.commands().palette_shortcuts();
         for verb in [
             N::OpenLeader(crate::RadialLeader::Go),
             N::OpenLeader(crate::RadialLeader::Transport),
@@ -534,7 +543,7 @@ mod tests {
             N::Studio(StudioCommand::GoDeck(DeckKind::Pattern)),
             N::Studio(StudioCommand::GoDeck(DeckKind::Rack)),
             N::Studio(StudioCommand::GoDeck(DeckKind::Mixer)),
-            N::ExactValueEntry,
+            N::Target(crate::commands::TargetVerb::ExactValueEntry),
             N::FitFrameZoom,
         ] {
             assert!(keys.hint(verb).is_none(), "{verb:?}");
@@ -548,49 +557,64 @@ mod tests {
             ('q', N::OpenTargetPie),
             ('v', N::OpenLeader(crate::RadialLeader::Lens)),
         ] {
-            assert!(app.workspace_pie_for_key(c).is_some());
+            assert!(app.bindings().workspace_pie_for_key(c).is_some());
             assert!(keys.hint(verb).is_some());
         }
         for c in ['g', 't', 'z'] {
-            assert!(app.workspace_pie_for_key(c).is_none());
+            assert!(app.bindings().workspace_pie_for_key(c).is_none());
         }
         assert_eq!(
             keys.hint(N::Studio(StudioCommand::GoDeck(DeckKind::Sample)))
                 .as_deref(),
             Some("5")
         );
-        assert_eq!(keys.hint(N::DeriveTransform).as_deref(), Some("Shift+D"));
+        assert_eq!(
+            keys.hint(N::Target(crate::commands::TargetVerb::DeriveTransform))
+                .as_deref(),
+            Some("Shift+D")
+        );
         app.press_keys(["/"]).unwrap();
         assert_eq!(
-            app.shortcut_hint(N::Studio(StudioCommand::GoDeck(DeckKind::Sample))),
+            app.commands()
+                .shortcut_hint(N::Studio(StudioCommand::GoDeck(DeckKind::Sample))),
             None
         );
         assert!(app
+            .commands()
             .binding_hints()
             .bloom_hints()
             .iter()
             .any(|(_, desc)| *desc == "cancel split"));
         app.press_keys(["/", "c"]).unwrap();
-        assert_eq!(app.shortcut_hint(links).as_deref(), Some(route.as_str()));
+        assert_eq!(
+            app.commands().shortcut_hint(links).as_deref(),
+            Some(route.as_str())
+        );
     }
 
     #[test]
     fn overlay_and_text_capture_limit_visible_commands() {
         let mut app = App::new_in_memory(Project::demo(), "modal.json".into()).unwrap();
-        assert_eq!(app.shortcut_hint(HelpVerb::StartSearch), None);
+        assert_eq!(app.commands().shortcut_hint(HelpVerb::StartSearch), None);
         app.press_keys(["?"]).unwrap();
         assert_eq!(
-            app.shortcut_hint(HelpVerb::StartSearch).as_deref(),
+            app.commands()
+                .shortcut_hint(HelpVerb::StartSearch)
+                .as_deref(),
             Some("/")
         );
         assert_eq!(
-            app.shortcut_hint(NormalVerb::OpenLeader(crate::RadialLeader::Go)),
+            app.commands()
+                .shortcut_hint(NormalVerb::OpenLeader(crate::RadialLeader::Go)),
             None
         );
-        assert_eq!(app.shortcut_hint(RadialCommand::OpenLinksMenu), None);
+        assert_eq!(
+            app.commands().shortcut_hint(RadialCommand::OpenLinksMenu),
+            None
+        );
         app.press_keys(["/"]).unwrap();
-        assert_eq!(app.shortcut_hint(HelpVerb::StartSearch), None);
-        assert_eq!(app.shortcut_hint(NormalVerb::OpenSearch), None);
+        assert_eq!(app.commands().shortcut_hint(HelpVerb::StartSearch), None);
+        assert_eq!(app.commands().shortcut_hint(NormalVerb::OpenSearch), None);
     }
 
     #[test]
@@ -598,16 +622,28 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), "learn.json".into()).unwrap();
         app.press_keys(["4", "m"]).unwrap();
         assert!(app.midi().learn_target().is_some());
-        let keys = app.binding_hints();
-        assert_eq!(keys.hint(NormalVerb::DeleteContainer), None);
+        let keys = app.commands().binding_hints();
+        assert_eq!(
+            keys.hint(NormalVerb::Target(
+                crate::commands::TargetVerb::DeleteContainer
+            )),
+            None
+        );
         assert_eq!(keys.hint(NormalVerb::GoBack), None);
         assert_eq!(
-            keys.hint(NormalVerb::DeleteOrClear).as_deref(),
+            keys.hint(NormalVerb::Target(
+                crate::commands::TargetVerb::DeleteOrClear
+            ))
+            .as_deref(),
             Some("Delete")
         );
         app.press_keys(["m"]).unwrap();
         assert_eq!(
-            app.shortcut_hint(NormalVerb::DeleteOrClear).as_deref(),
+            app.commands()
+                .shortcut_hint(NormalVerb::Target(
+                    crate::commands::TargetVerb::DeleteOrClear
+                ))
+                .as_deref(),
             Some("X")
         );
     }
@@ -615,7 +651,7 @@ mod tests {
     #[test]
     fn studio_and_jam_offer_distinct_shortcuts() {
         let mut app = App::new_in_memory(Project::demo(), "keyboard.json".into()).unwrap();
-        let studio = app.palette_shortcuts();
+        let studio = app.commands().palette_shortcuts();
         let help = studio.help_entries();
         let decks = help.iter().find(|entry| entry.category == "DECKS").unwrap();
         for (key, deck) in [
@@ -632,7 +668,7 @@ mod tests {
         let graph = StudioCommand::GoDeck(DeckKind::Graph);
         assert_eq!(studio.label(graph), "G → E → 2");
         app.press_keys(["Cmd+j"]).unwrap();
-        let jam = app.palette_shortcuts();
+        let jam = app.commands().palette_shortcuts();
         assert!(jam.label(graph).is_empty());
         assert!(jam
             .label(StudioCommand::GoDeck(DeckKind::Arrange))

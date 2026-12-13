@@ -27,15 +27,15 @@ fn pad_app() -> (App, Id, Id, Id) {
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let lane = app.project().lanes[0].id;
-    let placement = app.project().lanes[0].placements[0].id;
-    let motif = app.project().lanes[0].placements[0].node;
+    let lane = app.document().project().lanes[0].id;
+    let placement = app.document().project().lanes[0].placements[0].id;
+    let motif = app.document().project().lanes[0].placements[0].node;
     (app, lane, placement, motif)
 }
 
 fn chain_names(app: &App, placement: Id) -> Vec<String> {
-    let project = app.project();
-    let (_, pl) = app.placement(placement).unwrap();
+    let project = app.document().project();
+    let (_, pl) = app.document().project().placement(placement).unwrap();
     project
         .chain(pl.node)
         .into_iter()
@@ -46,7 +46,7 @@ fn chain_names(app: &App, placement: Id) -> Vec<String> {
 #[test]
 fn wrap_adds_inline_transforms_and_rebinds_the_placement_in_one_undo_step() {
     let (mut app, _, placement, motif) = pad_app();
-    let revision = app.revision();
+    let revision = app.document().revision();
 
     app.apply(Action::Wrap {
         site: ChainSite::Placement(placement),
@@ -55,15 +55,21 @@ fn wrap_adds_inline_transforms_and_rebinds_the_placement_in_one_undo_step() {
         name: None,
     })
     .unwrap();
-    assert_eq!(app.revision(), revision + 1);
+    assert_eq!(app.document().revision(), revision + 1);
     assert_eq!(chain_names(&app, placement), ["Notes", "Swing 30%"]);
-    let swing = app.placement(placement).unwrap().1.node;
+    let swing = app
+        .document()
+        .project()
+        .placement(placement)
+        .unwrap()
+        .1
+        .node;
     assert!(
-        !app.project().node(swing).unwrap().is_named(),
+        !app.document().project().node(swing).unwrap().is_named(),
         "unnamed wrap creates an inline 1-pointer transform"
     );
     assert_eq!(
-        app.project().node(swing).unwrap().body,
+        app.document().project().node(swing).unwrap().body,
         NodeBody::Apply {
             op: TransformOp::Swing { amount: 0.3 },
             bypassed: false,
@@ -90,13 +96,13 @@ fn wrap_adds_inline_transforms_and_rebinds_the_placement_in_one_undo_step() {
     app.apply(Action::Undo).unwrap();
     assert_eq!(chain_names(&app, placement), ["Notes", "Swing 30%"]);
     assert_eq!(
-        app.project().nodes.len(),
+        app.document().project().nodes.len(),
         2,
         "the transform went with the undo"
     );
     app.apply(Action::Undo).unwrap();
     assert_eq!(chain_names(&app, placement), ["Notes"]);
-    assert_eq!(app.project().nodes.len(), 1);
+    assert_eq!(app.document().project().nodes.len(), 1);
 }
 
 #[test]
@@ -109,7 +115,7 @@ fn wrap_replaces_main_input_for_mask_and_every() {
         },
     })
     .unwrap();
-    let gate = app.selected_node().unwrap();
+    let gate = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Answer".into()),
         body: NodeBody::Notes {
@@ -118,7 +124,7 @@ fn wrap_replaces_main_input_for_mask_and_every() {
         },
     })
     .unwrap();
-    let answer = app.selected_node().unwrap();
+    let answer = app.editor().workspace().selection().node().unwrap();
 
     // Typed Action::Wrap connects the site's current node as main input for multi-source transforms (`Mask`, `Every`).
     app.apply(Action::Wrap {
@@ -128,9 +134,15 @@ fn wrap_replaces_main_input_for_mask_and_every() {
         name: None,
     })
     .unwrap();
-    let mask = app.placement(placement).unwrap().1.node;
+    let mask = app
+        .document()
+        .project()
+        .placement(placement)
+        .unwrap()
+        .1
+        .node;
     assert_eq!(
-        app.project().node(mask).unwrap().body,
+        app.document().project().node(mask).unwrap().body,
         NodeBody::Apply {
             op: TransformOp::Mask,
             bypassed: false,
@@ -146,9 +158,15 @@ fn wrap_replaces_main_input_for_mask_and_every() {
         name: None,
     })
     .unwrap();
-    let every = app.placement(placement).unwrap().1.node;
+    let every = app
+        .document()
+        .project()
+        .placement(placement)
+        .unwrap()
+        .1
+        .node;
     assert_eq!(
-        app.project().node(every).unwrap().body,
+        app.document().project().node(every).unwrap().body,
         NodeBody::Apply {
             op: TransformOp::Every { interval: 4 },
             bypassed: false,
@@ -169,7 +187,13 @@ fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_one
         name: None,
     })
     .unwrap();
-    let swing = app.placement(placement).unwrap().1.node;
+    let swing = app
+        .document()
+        .project()
+        .placement(placement)
+        .unwrap()
+        .1
+        .node;
 
     // A second lane's placement plays the same transform.
     app.apply(Action::PlacedLane {
@@ -183,7 +207,7 @@ fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_one
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let echo_pl = app.project().lanes[1].placements[0].id;
+    let echo_pl = app.document().project().lanes[1].placements[0].id;
     app.apply(Action::UpdatePlacement {
         placement: echo_pl,
         node: Some(swing),
@@ -203,7 +227,7 @@ fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_one
     .unwrap();
     assert_eq!(chain_names(&app, placement), ["Notes"]);
     assert!(
-        app.project().node(swing).is_some(),
+        app.document().project().node(swing).is_some(),
         "Echo still plays the transform"
     );
     assert!(app.status().contains("still used elsewhere"));
@@ -215,7 +239,7 @@ fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_one
     .unwrap();
     assert_eq!(chain_names(&app, echo_pl), ["Notes"]);
     assert!(
-        app.project().node(swing).is_none(),
+        app.document().project().node(swing).is_none(),
         "unnamed transform with zero incoming pointers is collected automatically"
     );
 
@@ -227,14 +251,20 @@ fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_one
         name: Some("Saved swing".into()),
     })
     .unwrap();
-    let saved_swing = app.placement(placement).unwrap().1.node;
+    let saved_swing = app
+        .document()
+        .project()
+        .placement(placement)
+        .unwrap()
+        .1
+        .node;
     app.apply(Action::Unwrap {
         site: ChainSite::Placement(placement),
         stage: saved_swing,
     })
     .unwrap();
     assert!(
-        app.project().node(saved_swing).is_some(),
+        app.document().project().node(saved_swing).is_some(),
         "named transform remains unused in the Bank after unwrap"
     );
     assert!(app.status().contains("kept unused in Bank"));
@@ -251,7 +281,15 @@ fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_one
             .contains("is the source, not a transform"),
         "{source}"
     );
-    assert_eq!(app.placement(placement).unwrap().1.node, motif);
+    assert_eq!(
+        app.document()
+            .project()
+            .placement(placement)
+            .unwrap()
+            .1
+            .node,
+        motif
+    );
 }
 
 #[test]
@@ -276,7 +314,7 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
         },
     })
     .unwrap();
-    let line = app.selected_node().unwrap();
+    let line = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Gate".into()),
         body: NodeBody::Rhythm {
@@ -284,7 +322,7 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
         },
     })
     .unwrap();
-    let gate = app.selected_node().unwrap();
+    let gate = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Played".into()),
         body: NodeBody::Apply {
@@ -299,7 +337,7 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
         },
     })
     .unwrap();
-    let played = app.selected_node().unwrap();
+    let played = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::UpdatePlacement {
         placement,
         node: Some(played),
@@ -311,7 +349,7 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
         voice: None,
     })
     .unwrap();
-    let before = app.project().clone();
+    let before = app.document().project().clone();
 
     let refused = app
         .apply(Action::Unwrap {
@@ -323,7 +361,7 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
         refused.to_string(),
         "'Played' turns degree values into notes, so Pad cannot read its input directly"
     );
-    assert_eq!(app.project(), &before);
+    assert_eq!(app.document().project(), &before);
 }
 
 #[test]
@@ -366,7 +404,13 @@ fn the_material_rack_lists_the_chain_and_edits_it_in_place() {
     );
 
     // Editing the Chance stage parameter updates it in-place, and Unwrap removes it cleanly.
-    let chance_node = app.placement(placement).unwrap().1.node;
+    let chance_node = app
+        .document()
+        .project()
+        .placement(placement)
+        .unwrap()
+        .1
+        .node;
     app.apply(Action::SetParam {
         address: cadence_core::params::ParamRef::Node {
             node: chance_node,
@@ -387,7 +431,13 @@ fn the_material_rack_lists_the_chain_and_edits_it_in_place() {
     assert_eq!(chain_names(&app, placement), ["Notes", "Swing 30%"]);
 
     // Wrapping an intermediate node inserts between Notes and Swing.
-    let swing_node = app.placement(placement).unwrap().1.node;
+    let swing_node = app
+        .document()
+        .project()
+        .placement(placement)
+        .unwrap()
+        .1
+        .node;
     app.apply(Action::Wrap {
         site: ChainSite::Node(swing_node),
         transform: TransformOp::Ratchet { count: 3 },
@@ -411,7 +461,13 @@ fn a_shared_chain_row_says_how_many_pointers_read_it() {
         name: None,
     })
     .unwrap();
-    let swing = app.placement(placement).unwrap().1.node;
+    let swing = app
+        .document()
+        .project()
+        .placement(placement)
+        .unwrap()
+        .1
+        .node;
     app.apply(Action::PlacedLane {
         name: "Echo".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
@@ -423,7 +479,7 @@ fn a_shared_chain_row_says_how_many_pointers_read_it() {
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let echo_pl = app.project().lanes[1].placements[0].id;
+    let echo_pl = app.document().project().lanes[1].placements[0].id;
     app.apply(Action::UpdatePlacement {
         placement: echo_pl,
         node: Some(swing),
@@ -460,7 +516,13 @@ fn the_typed_wrap_action_takes_a_site_and_replaces_the_main_input() {
         name: None,
     })
     .unwrap();
-    let swing = app.placement(placement).unwrap().1.node;
+    let swing = app
+        .document()
+        .project()
+        .placement(placement)
+        .unwrap()
+        .1
+        .node;
 
     // Between the swing and the motif, targeting the intermediate node directly.
     app.apply(Action::Wrap {
@@ -478,6 +540,7 @@ fn the_typed_wrap_action_takes_a_site_and_replaces_the_main_input() {
         ["Notes", "Chance 50%", "Swing 30%"]
     );
     let chance = app
+        .document()
         .project()
         .node(swing)
         .unwrap()
@@ -485,7 +548,7 @@ fn the_typed_wrap_action_takes_a_site_and_replaces_the_main_input() {
         .main_source()
         .unwrap();
     assert_eq!(
-        app.project().node(chance).unwrap().body,
+        app.document().project().node(chance).unwrap().body,
         NodeBody::Apply {
             op: TransformOp::Chance {
                 probability: 0.5,
@@ -503,7 +566,7 @@ fn the_typed_wrap_action_takes_a_site_and_replaces_the_main_input() {
     })
     .unwrap();
     assert_eq!(chain_names(&app, placement), ["Notes", "Swing 30%"]);
-    assert!(app.project().node(chance).is_none());
+    assert!(app.document().project().node(chance).is_none());
 
     let named = Action::Wrap {
         site: ChainSite::Placement(placement),
@@ -525,16 +588,20 @@ fn a_new_derivation_left_without_a_name_is_named_after_its_input() {
     .unwrap();
     app.apply(Action::SelectNode { node: motif }).unwrap();
     app.press_keys(["D"]).unwrap();
-    let form = app.authoring_view().unwrap();
+    let form = app.projection(&Default::default()).authoring().unwrap();
     assert_eq!(form.field, DraftField::Name);
     assert_eq!(form.fields[0].value, "automatic");
     assert!(form.can_commit && form.text.is_empty());
     // Empty name, Transpose, the selected node as its notes, +12.
     app.press_keys(["Enter", "t", "Enter", "1", "2", "Enter"])
         .unwrap();
-    assert!(app.authoring_view().is_none(), "{:?}", app.status());
-    let created = app.selected_node().unwrap();
-    let node = app.project().node(created).unwrap();
+    assert!(
+        app.projection(&Default::default()).authoring().is_none(),
+        "{:?}",
+        app.status()
+    );
+    let created = app.editor().workspace().selection().node().unwrap();
+    let node = app.document().project().node(created).unwrap();
     assert_eq!(node.name_str(), Some("Pad motif transpose"));
     assert_eq!(
         node.body,
@@ -550,9 +617,9 @@ fn a_new_derivation_left_without_a_name_is_named_after_its_input() {
     app.apply(Action::SelectNode { node: motif }).unwrap();
     app.press_keys(["D", "Enter", "t", "Enter", "7", "Enter"])
         .unwrap();
-    let second = app.selected_node().unwrap();
+    let second = app.editor().workspace().selection().node().unwrap();
     assert_eq!(
-        app.project().node(second).unwrap().name_str(),
+        app.document().project().node(second).unwrap().name_str(),
         Some("Pad motif transpose 2")
     );
 }

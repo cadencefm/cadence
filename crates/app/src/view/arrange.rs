@@ -1,5 +1,7 @@
 //! Semantic Arrange deck view (Placements, Evaluated Overview, Evaluated Lane Roll).
-use crate::{ArrangeView, EventInspectionView, LANE_KEYS, SECTION_KEYS};
+use crate::{
+    kind_label, ActiveOverlay, ArrangeView, EventInspectionView, EventSourceView, NodeValue,
+};
 use cadence_core::arrangement_view::{MAX_VISIBLE_NOTES, MAX_VISIBLE_STEPS};
 use cadence_core::material::{
     ConductorSlots, ContextMode, Id, Node, NodeType, PhaseMode, PlayedKind, Project, Section,
@@ -316,6 +318,186 @@ pub struct ArrangeEvalNote {
 }
 
 impl crate::view::FrameProjection<'_> {
+    pub fn is_arrangement_inspection(&self) -> bool {
+        matches!(self.overlays.top(), Some(ActiveOverlay::ArrangementInspect))
+    }
+
+    pub fn arrangement_inspection(&self) -> Option<EventInspectionView> {
+        if !self.is_arrangement_inspection() {
+            return None;
+        }
+        let document = self.playback.document();
+        let project = document.project();
+        let inspection = self.workspace.inspected_event(document);
+        let inspection = match inspection {
+            Ok(value) => value,
+            Err(error) => {
+                return Some(EventInspectionView {
+                    event: None,
+                    event_note_name: None,
+                    sources: Vec::new(),
+                    selected: 0,
+                    scroll_offset: None,
+                    summary: Vec::new(),
+                    error: Some(format!("{error:#}")),
+                })
+            }
+        };
+        let note = &inspection.note;
+        let lane = project.lane(note.lane)?;
+        let node = project.node(note.node)?;
+        let rack = project.rack(note.rack)?;
+        // The placement that made the note, on whichever sheet it lies: the song's own, a
+        // section's block or an instance's.
+        let sheets = project.sheets();
+        let heard = sheets
+            .at(note.lane, u64::from(note.key.song_step))
+            .filter(|played| played.id() == note.key.placement)?;
+        let placement = heard.as_play()?;
+        let sources: Vec<_> = inspection
+            .sources
+            .into_iter()
+            .map(|source| {
+                let src_node = project.node(source.node)?;
+                let role = format!(
+                    "{}{}{}",
+                    source.role,
+                    if source.displaced {
+                        " · underlying / replaced locally"
+                    } else {
+                        ""
+                    },
+                    if source.reference_only {
+                        " · shared reference"
+                    } else {
+                        ""
+                    }
+                );
+                Some(EventSourceView {
+                    node: source.node,
+                    name: src_node.display_name(),
+                    kind: kind_label(&src_node.body).into(),
+                    step: source.step,
+                    period: source.period,
+                    role,
+                    depth: source.depth,
+                    value: match source.value {
+                        NodeValue::Notes(events) if events.is_empty() => "rest".into(),
+                        NodeValue::Notes(events) => {
+                            let ev = &events[0];
+                            format!(
+                                "{} · {:.0}% · gate {:.2}{}{}",
+                                match ev.pitch {
+                                    cadence_core::music::Pitch::Degree { degree, .. } => {
+                                        format!("degree {degree}")
+                                    }
+                                    cadence_core::music::Pitch::Midi(midi) => {
+                                        format!("fixed {}", cadence_core::music::note_name(midi))
+                                    }
+                                },
+                                ev.velocity.as_f32() * 100.0,
+                                ev.gate.as_f32(),
+                                if ev.chord.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" · +{} chord tones", ev.chord.len())
+                                },
+                                if events.len() > 1 {
+                                    format!(" · +{} sub-events", events.len() - 1)
+                                } else {
+                                    String::new()
+                                }
+                            )
+                        }
+                        NodeValue::Rhythm(hit) => if hit { "hit" } else { "rest" }.into(),
+                        NodeValue::Value(value) => format!("{value:.3}"),
+                    },
+                })
+            })
+            .collect::<Option<_>>()?;
+        let voice_transpose =
+            lane.voice.transpose.unwrap_or(0) + placement.voice.transpose.unwrap_or(0);
+        let voice_dynamics =
+            lane.voice.dynamics.unwrap_or(1.0) * placement.voice.dynamics.unwrap_or(1.0);
+        let summary = vec![
+            format!(
+                "{} · MIDI {} · velocity {:.0}% · gate {:.2} steps · chord tone {}",
+                cadence_core::music::note_name(note.midi),
+                note.midi,
+                note.velocity * 100.0,
+                note.gate,
+                note.key.tone + 1
+            ),
+            {
+                let pos = project.bar_map().format_pos(u64::from(note.key.song_step));
+                format!(
+                    "Song {pos} · offset {} · lane {}",
+                    note.key.song_step, lane.name
+                )
+            },
+            {
+                // The clock as written: a section's block names the section's clock.
+                let (phase, offset_steps) = project
+                    .block(placement.id, heard.instance.map(|at| at.id))
+                    .map_or(
+                        (placement.phase.label().to_string(), placement.offset_steps),
+                        |block| {
+                            (
+                                block.phase().unwrap_or(placement.phase).label().to_string(),
+                                block.offset_steps().unwrap_or(placement.offset_steps),
+                            )
+                        },
+                    );
+                format!(
+                    "Placement #{} · local offset {} · {phase} phase {offset_steps:+} steps · context {}",
+                    placement.id,
+                    note.local_step,
+                    placement.context.label()
+                )
+            },
+            format!(
+                "{} → {} → {} · voice {:+} st / {:.0}%",
+                node.display_name(),
+                rack.name,
+                crate::workspace::mixer::label(project, rack.out.output),
+                voice_transpose,
+                voice_dynamics * 100.0
+            ),
+            format!(
+                "Source clock {} · {}{}",
+                note.pattern_time,
+                if note.local_exception {
+                    "LOCAL EXCEPTION · underlying sources are displaced"
+                } else {
+                    "retained source result"
+                },
+                if note.rack_muted {
+                    " · Sound Rack muted"
+                } else {
+                    ""
+                }
+            ),
+            "Scheduled note/gate; audio envelopes and effect tails can last beyond this range"
+                .into(),
+        ];
+        let event_note_name = Some(cadence_core::music::note_name(inspection.note.midi));
+        Some(EventInspectionView {
+            event: Some(inspection.note),
+            event_note_name,
+            selected: self
+                .workspace
+                .arrange()
+                .source_cursor
+                .min(sources.len().saturating_sub(1)),
+            scroll_offset: self.workspace.arrange().inspect_scroll_offset,
+            sources,
+            summary,
+            error: None,
+        })
+    }
+}
+
+impl crate::view::FrameProjection<'_> {
     pub(super) fn build_arrange_view(
         &self,
         score: &crate::layout::ScoreLensState,
@@ -323,16 +505,19 @@ impl crate::view::FrameProjection<'_> {
     ) -> ArrangeDeckView {
         let snapshot = self.snapshot;
         let position = &score.position;
-        let project = self.app.project();
+        let project = self.playback.document().project();
         let song_bars = project.bars.get();
         let bar_map = project.bar_map();
         let song_steps = project.arrangement_steps().max(1);
-        let playhead_step = self.app.song_position_smooth(snapshot);
-        // Base viewport is `song_bars.min(16)` bars at zoom=1.0, scaled cleanly via
-        // `arrange_visible_bars()` (1 bar ..= song horizon / MAX_VISIBLE_STEPS).
-        let visible_bars = score.visible_bars(song_bars, self.app.arrange_max_visible_bars());
-        let observed_step = self.app.observed_transport_step(snapshot);
-        let page = self.app.score_page(score, observed_step, visible_bars);
+        let playhead_step = self.playback.song_position_smooth(snapshot);
+        let visible_bars = score.visible_bars(project);
+        let observed_step = self.playback.observed_transport_step(snapshot);
+        let page = score.page(
+            project,
+            self.playback.follow().mode(),
+            self.playback.playback_clock(observed_step),
+            visible_bars,
+        );
         let page_steps = page.count.min(song_steps).clamp(1, MAX_VISIBLE_STEPS);
         let max_start = song_steps.saturating_sub(page_steps);
         let page_start_step = page.start.min(max_start);
@@ -364,19 +549,17 @@ impl crate::view::FrameProjection<'_> {
             });
         }
 
-        let heard_step = self.app.song_step_heard() as u32;
-        let queued_section_start: Option<u64> =
-            self.app
-                .live()
-                .pending()
-                .iter()
-                .find_map(|p| match p.change {
-                    cadence_core::live::Change::Timeline { segment } => Some(segment.song),
-                    _ => None,
-                });
-        let bank_lanes = self.app.play_bank_lanes();
-        let bank_sections = self.app.effective_bank_sections();
-        let staged_landing = self.app.staged_landing();
+        let heard_step = self.playback.song_step_heard() as u32;
+        let queued_section_start: Option<u64> = self
+            .playback
+            .performance()
+            .pending()
+            .iter()
+            .find_map(|p| match p.change {
+                cadence_core::live::Change::Timeline { segment } => Some(segment.song),
+                _ => None,
+            });
+        let staged_landing = self.playback.staged_landing(self.workspace.arrange().step);
         let staged_instance = staged_landing.as_ref().and_then(|landing| landing.instance);
         let form_entries = project.form();
         let cursor_section_id = form_entries.iter().find_map(|(instance, s)| {
@@ -396,10 +579,7 @@ impl crate::view::FrameProjection<'_> {
             .map(|(instance, s)| {
                 let start = instance.start_step;
                 let len = s.length_steps.max(1);
-                let key_char = bank_sections
-                    .iter()
-                    .position(|&id| id == s.id)
-                    .and_then(|pos| SECTION_KEYS.get(pos).copied());
+                let key_char = self.bank.section_key(s.id);
                 let (context, conductor_badges) = instance_context_and_badges(project, instance, s);
                 let active = (start..start + len).contains(&heard_step);
                 let under_cursor = (start..start + s.length_steps).contains(&position.step);
@@ -464,17 +644,19 @@ impl crate::view::FrameProjection<'_> {
         form_return_arcs.truncate(4);
 
         let override_end = self
-            .app
-            .live()
+            .playback
+            .performance()
             .heard_segment()
             .region
             .map_or(song_steps as u64, |(start, len)| start + len);
 
         let sheets = project.sheets();
         let mut uses = self
-            .app
-            .active_material_highlight_node()
-            .map(|node| crate::workspace::MaterialUses::new(self.app.project(), node));
+            .workspace
+            .active_material_highlight_node(project)
+            .map(|node| {
+                crate::workspace::MaterialUses::new(self.playback.document().project(), node)
+            });
         // The section block under the cursor: its other instances are drawn as linked.
         let item_under_cursor = position.lane().and_then(|lane| {
             sheets
@@ -509,10 +691,7 @@ impl crate::view::FrameProjection<'_> {
             .enumerate()
             .filter_map(|(g_idx, group)| {
                 let primary_lane = project.lane(group.primary_lane_id)?;
-                let key_char = bank_lanes
-                    .iter()
-                    .position(|&id| id == primary_lane.id)
-                    .and_then(|pos| LANE_KEYS.get(pos).copied());
+                let key_char = self.bank.lane_key(primary_lane.id);
                 let folded_count = group.folded_rack.map(|_| group.lane_ids.len());
                 let name = match group.folded_rack {
                     Some(rack_id) => project
@@ -555,7 +734,9 @@ impl crate::view::FrameProjection<'_> {
                                 id: p.id,
                                 node_id: p.node,
                                 node_name: self
-                                    .app
+                                    .playback
+                                    .document()
+                                    .project()
                                     .node(p.node)
                                     .map_or_else(|| "?".into(), Node::display_name),
                                 start_step: played.from,
@@ -580,8 +761,8 @@ impl crate::view::FrameProjection<'_> {
                                 material_ranges: uses
                                     .as_mut()
                                     .map_or_else(Vec::new, |index| index.ranges(played)),
-                                density_bins: self.app.lenses().cached_placement_density_bins(
-                                    self.app.document(),
+                                density_bins: self.workspace.cached_placement_density_bins(
+                                    self.playback.document(),
                                     p.node,
                                     played.until - played.from,
                                 ),
@@ -607,19 +788,21 @@ impl crate::view::FrameProjection<'_> {
                         };
                         placements.push(block);
                     }
-                    let lane_ov = self.app.override_from(lane.id).and_then(|from| {
-                        let state = self.app.live().lane_state(lane.id)?;
+                    let lane_ov = self.playback.override_from(lane.id).and_then(|from| {
+                        let state = self.playback.performance().lane_state(lane.id)?;
                         Some(ArrangeOverrideRow {
                             node_id: state.entry.node,
                             node_name: self
-                                .app
+                                .playback
+                                .document()
+                                .project()
                                 .node(state.entry.node)
                                 .map_or_else(|| "?".into(), Node::display_name),
                             from_step: from,
                             end_step: override_end,
                         })
                     });
-                    if self.app.config().show_arrange_lane_meters {
+                    if self.config.show_arrange_lane_meters {
                         let (pk, hot, clipped) = self.lane_meter_state(lane);
                         if let Some(p) = pk {
                             meter_observed = true;
@@ -632,7 +815,7 @@ impl crate::view::FrameProjection<'_> {
                     if override_info.is_none() {
                         override_info = lane_ov;
                     }
-                    pending.extend(self.app.pending_on_lane(lane.id).into_iter().map(
+                    pending.extend(self.playback.pending_on_lane(lane.id).into_iter().map(
                         |(step, node)| ArrangeMark {
                             step,
                             label: node.map_or_else(
@@ -640,7 +823,9 @@ impl crate::view::FrameProjection<'_> {
                                 |id| {
                                     format!(
                                         "◆ {}",
-                                        self.app
+                                        self.playback
+                                            .document()
+                                            .project()
                                             .node(id)
                                             .map_or_else(|| "?".into(), Node::display_name)
                                     )
@@ -660,7 +845,9 @@ impl crate::view::FrameProjection<'_> {
                                 |id| {
                                     format!(
                                         "◇ {}",
-                                        self.app
+                                        self.playback
+                                            .document()
+                                            .project()
                                             .node(id)
                                             .map_or_else(|| "?".into(), Node::display_name)
                                     )
@@ -695,19 +882,21 @@ impl crate::view::FrameProjection<'_> {
                     muted: group
                         .lane_ids
                         .iter()
-                        .all(|&id| self.app.flags().lane_muted(id)),
+                        .all(|&id| self.playback.document().flags().lane_muted(id)),
                     solo: group
                         .lane_ids
                         .iter()
-                        .any(|&id| self.app.flags().lane_solo(id)),
-                    staged_mute: group
-                        .lane_ids
-                        .iter()
-                        .find_map(|&id| self.app.staged_lane_mute(id)),
-                    staged_solo: group
-                        .lane_ids
-                        .iter()
-                        .find_map(|&id| self.app.staged_lane_solo(id)),
+                        .any(|&id| self.playback.document().flags().lane_solo(id)),
+                    staged_mute: group.lane_ids.iter().find_map(|&id| {
+                        self.playback
+                            .stage()
+                            .staged_flag(id, crate::live_session::MixFlag::Mute)
+                    }),
+                    staged_solo: group.lane_ids.iter().find_map(|&id| {
+                        self.playback
+                            .stage()
+                            .staged_flag(id, crate::live_session::MixFlag::Solo)
+                    }),
                     meter_peak,
                     meter_norms,
                     meter_hot,
@@ -724,7 +913,9 @@ impl crate::view::FrameProjection<'_> {
             let lane_filter = (position.view == ArrangeView::Roll)
                 .then_some(position.lane())
                 .flatten();
-            let selected_event = position.selected_event(self.app.document()).map(|n| n.key);
+            let selected_event = position
+                .selected_event(self.playback.document())
+                .map(|n| n.key);
             let key_step = self.query_time.max(0.0).floor() as u64;
             let (key_root, key_scale) = project.key_at(key_step);
             let prefers_flats = key_prefers_flats(key_root, key_scale);
@@ -739,10 +930,11 @@ impl crate::view::FrameProjection<'_> {
             let mut min_midi = 127u8;
             let mut max_midi = 0u8;
             let mut marked_selected = false;
-            if let Ok(proj) =
-                self.app
-                    .arrangement_projection(page_start_step as u32, page_steps, lane_filter)
-            {
+            if let Ok(proj) = self.playback.document().arrangement_projection(
+                page_start_step as u32,
+                page_steps,
+                lane_filter,
+            ) {
                 for n in proj.notes {
                     let (lane_id, lane_index) = if position.view == ArrangeView::Overview {
                         lane_to_row.get(&n.lane).copied().unwrap_or_else(|| {
@@ -788,17 +980,17 @@ impl crate::view::FrameProjection<'_> {
             let vis_start = page_start_step as u64;
             let vis_end = (page_start_step + page_steps).min(song_steps) as u64;
             let empty_voice = VoiceSlots::default();
-            let live_values = self.app.live().live_values();
+            let live_values = self.playback.performance().live_values();
             for (orig_idx, orig_lane) in project.lanes.iter().enumerate() {
                 if lane_filter.is_some_and(|id| id != orig_lane.id)
-                    || !self.app.flags().lane_enabled(orig_lane.id)
+                    || !self.playback.document().flags().lane_enabled(orig_lane.id)
                 {
                     continue;
                 }
-                let Some(from_step) = self.app.override_from(orig_lane.id) else {
+                let Some(from_step) = self.playback.override_from(orig_lane.id) else {
                     continue;
                 };
-                let Some(state) = self.app.live().lane_state(orig_lane.id) else {
+                let Some(state) = self.playback.performance().lane_state(orig_lane.id) else {
                     continue;
                 };
                 if project.rack(orig_lane.rack).is_none() {
@@ -812,7 +1004,11 @@ impl crate::view::FrameProjection<'_> {
                 } else {
                     (orig_lane.id, orig_idx)
                 };
-                let rack_muted = self.app.flags().rack_muted(RackRef::Rack(orig_lane.rack));
+                let rack_muted = self
+                    .playback
+                    .document()
+                    .flags()
+                    .rack_muted(RackRef::Rack(orig_lane.rack));
                 let ov_start = from_step.max(vis_start);
                 let ov_end = override_end.min(vis_end);
                 let pattern_time = |song_step: u64| match state.entry.phase {
@@ -883,8 +1079,8 @@ impl crate::view::FrameProjection<'_> {
                     center.saturating_add(12).min(127),
                 )
             };
-            let provenance = (focused && self.app.is_arrangement_inspection())
-                .then(|| self.app.arrangement_inspection())
+            let provenance = (focused && self.is_arrangement_inspection())
+                .then(|| self.arrangement_inspection())
                 .flatten();
             Some(ArrangeEvaluatedView {
                 notes,
@@ -945,19 +1141,19 @@ impl crate::view::FrameProjection<'_> {
             selected_lane: position.lane(),
             playhead_step,
             playhead_clock,
-            solo_audition: self.app.is_solo_auditioning(),
+            solo_audition: self.playback.is_solo_auditioning(),
             playing: snapshot.playing,
             focused,
-            jam_active: self.app.is_jam(),
-            show_lane_meters: self.app.config().show_arrange_lane_meters,
-            playing_loop: self.app.playing_loop(),
-            loop_region: self.app.loop_region(),
-            staging_active: self.app.staging().is_some(),
+            jam_active: self.jam,
+            show_lane_meters: self.config.show_arrange_lane_meters,
+            playing_loop: self.playback.playing_loop(),
+            loop_region: self.playback.loop_region(),
+            staging_active: self.playback.stage().changes().is_some(),
             staged_boundary_step: staged_landing.as_ref().map(|landing| landing.song_step),
             sections,
             form_cards,
             form_return_arcs,
-            pending_edit_bars: self.app.pending_edit_bars(),
+            pending_edit_bars: self.playback.pending_edit_bars(),
             lanes,
             selected_box,
             selected_placements,
@@ -980,10 +1176,10 @@ impl crate::view::FrameProjection<'_> {
     ) -> (bool, bool, Option<String>, Option<ScoreCompareOverlay>) {
         use cadence_core::material::{NodeBody, NodeValue};
 
-        let project = self.app.project();
-        let hi_id = self.app.active_material_highlight_node();
+        let project = self.playback.document().project();
+        let hi_id = self.workspace.active_material_highlight_node(project);
         let transform_pair = hi_id.and_then(|id| {
-            let n = self.app.node(id)?;
+            let n = self.playback.document().project().node(id)?;
             let src_id = match &n.body {
                 NodeBody::Apply { main, .. } => *main,
                 NodeBody::Variation { base, .. } => *base,
@@ -995,7 +1191,9 @@ impl crate::view::FrameProjection<'_> {
             return (false, false, None, None);
         };
         let in_name = self
-            .app
+            .playback
+            .document()
+            .project()
             .node(src_id)
             .map_or_else(|| "Source".into(), Node::display_name);
         let compare_label = Some(format!("Compare: {in_name} → {out_name}"));
@@ -1045,7 +1243,7 @@ impl crate::view::FrameProjection<'_> {
                 sheets,
                 lane_id,
                 song_step,
-                self.app.live().live_values(),
+                self.playback.performance().live_values(),
             ) else {
                 continue;
             };
@@ -1113,7 +1311,7 @@ impl crate::view::FrameProjection<'_> {
         use crate::layout::ScoreInlineFocus;
         use cadence_core::material::{BlockKind, Home};
 
-        let project = self.app.project();
+        let project = self.playback.document().project();
         if project.lanes.is_empty() {
             return None;
         }
@@ -1133,7 +1331,8 @@ impl crate::view::FrameProjection<'_> {
                 position.block(project, id)
             });
         let sel_section = self
-            .app
+            .playback
+            .document()
             .placed_section_at(cursor_step)
             .and_then(|ps| {
                 let sec = project.section(ps.section)?;
@@ -1210,7 +1409,9 @@ impl crate::view::FrameProjection<'_> {
                             lane_id: blk.lane,
                             node_id: placement.node,
                             node_name: self
-                                .app
+                                .playback
+                                .document()
+                                .project()
                                 .node(placement.node)
                                 .map_or_else(|| "Material".into(), Node::display_name),
                             start_step: start_u32,
@@ -1322,8 +1523,8 @@ impl crate::view::FrameProjection<'_> {
                     transpose_label,
                     dynamics_label,
                     feel_label,
-                    muted: self.app.flags().lane_muted(lane.id),
-                    solo: self.app.flags().lane_solo(lane.id),
+                    muted: self.playback.document().flags().lane_muted(lane.id),
+                    solo: self.playback.document().flags().lane_solo(lane.id),
                 }
             }
         };
@@ -1717,10 +1918,10 @@ mod tests {
             (ArrangeView::Roll, 0.25_f32),
             (ArrangeView::Roll, 0.5_f32),
         ] {
-            app.set_arrange_view(mode).unwrap();
-            app.apply_pointer_op(ViewportOp::ResetDeckZoom { target })
+            app.apply(crate::Action::SetArrangeView { view: mode })
                 .unwrap();
-            app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+            app.apply(ViewportOp::ResetDeckZoom { target }).unwrap();
+            app.apply(ViewportOp::ZoomDeckHorizontal {
                 target,
                 factor: zoom,
                 anchor: None,
@@ -1728,7 +1929,7 @@ mod tests {
             .unwrap();
             let view = app
                 .projection(&snap)
-                .build_arrange_view(app.score_viewport(), true);
+                .build_arrange_view(app.editor().workspace().score_state(), true);
             let eval = view.evaluated.expect("evaluated view");
             assert!(
                 !eval.notes.is_empty(),
@@ -1773,15 +1974,30 @@ mod tests {
         project.lanes[0].launch.push(Launchable::new(new_node_id));
 
         let mut app = App::new_in_memory(project, "live_override_test.json".into()).unwrap();
-        app.observe_transport(0, 1, true, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: 0,
+            next_step: 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         app.apply(Action::Launch {
             lane: lane_id,
             entry: Launchable::new(new_node_id),
             at: Some(cadence_core::material::Boundary::Now),
         })
         .unwrap();
-        app.observe_transport(4, 5, true, false);
-        app.set_arrange_view(ArrangeView::Roll).unwrap();
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: 4,
+            next_step: 5,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
+        app.apply(crate::Action::SetArrangeView {
+            view: ArrangeView::Roll,
+        })
+        .unwrap();
         let snap = AudioSnapshot {
             playing: true,
             absolute_step: 4,
@@ -1789,7 +2005,7 @@ mod tests {
         };
         let view = app
             .projection(&snap)
-            .build_arrange_view(app.score_viewport(), true);
+            .build_arrange_view(app.editor().workspace().score_state(), true);
         let eval = view.evaluated.expect("evaluated roll");
         let live_notes: Vec<_> = eval.notes.iter().filter(|n| n.live_override).collect();
         assert!(
@@ -1850,7 +2066,7 @@ mod tests {
         let app = App::new_in_memory(project, "conductor-badges.json".into()).unwrap();
         let view = app
             .projection(&AudioSnapshot::default())
-            .build_arrange_view(app.score_viewport(), true);
+            .build_arrange_view(app.editor().workspace().score_state(), true);
         let ctx = view.sections[0]
             .context
             .as_deref()

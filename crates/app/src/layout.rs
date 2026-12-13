@@ -636,6 +636,28 @@ impl Deck {
         Self::new(kind, Target::Song)
     }
 
+    /// Moving the cursor within one use keeps its history subject. A different
+    /// visit, placement, output, or write scope has its own return point.
+    pub(crate) fn same_subject(&self, other: &Self) -> bool {
+        if !self.shows(other.kind, other.target) {
+            return false;
+        }
+        if self.kind != DeckKind::Pattern {
+            return true;
+        }
+        let subject = |deck: &Deck| {
+            let material = &deck.state.material;
+            (
+                material.output_node,
+                material.edit_scope,
+                material
+                    .occurrence
+                    .map(|at| (at.visit, at.lane, at.placement)),
+            )
+        };
+        subject(self) == subject(other)
+    }
+
     pub fn shows(&self, kind: DeckKind, target: Target) -> bool {
         self.kind == kind && self.target == target
     }
@@ -1542,13 +1564,25 @@ impl Layout {
     /// Rebind scoped stages after a document transaction or a history step.
     /// The rack remains on the same musical occurrence even when a private
     /// replacement is collected and later restored by redo.
-    pub(crate) fn rebind_materials(
+    pub(crate) fn rebind_project(
         &mut self,
         before: &cadence_core::material::Project,
         after: &cadence_core::material::Project,
     ) {
         self.root.visit_leaves_mut(&mut |tile| {
             let deck = &mut tile.deck;
+            if let (DeckKind::Mixer, Target::Rack(rack)) = (deck.kind, deck.target) {
+                deck.state.mixer.rebind(rack, before, after);
+                return;
+            }
+            if let (DeckKind::Rack, Target::Rack(RackRef::Rack(id))) = (deck.kind, deck.target) {
+                if let (Some(old), Some(next)) = (before.voice_patch(id), after.voice_patch(id)) {
+                    deck.state
+                        .rack
+                        .rebind_voice(old, next, &mut deck.state.control_cursor);
+                }
+                return;
+            }
             let (DeckKind::Pattern, Target::Node(current)) = (deck.kind, deck.target) else {
                 return;
             };

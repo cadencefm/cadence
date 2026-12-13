@@ -353,7 +353,7 @@ mod unix_impl {
                             Err(err) => {
                                 let mut payload = serde_json::json!({
                                     "ok": false,
-                                    "revision": app.revision(),
+                                    "revision": app.document().revision(),
                                     "error": format!("Failed to spawn live listen worker: {err}"),
                                 });
                                 if let Some(id) = req_id {
@@ -710,10 +710,13 @@ mod tests {
             title: Some("Finale".into()),
         })
         .unwrap();
-        let tempo = app.project().bpm;
-        let mut audio =
-            AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
-                .unwrap();
+        let tempo = app.document().project().bpm;
+        let mut audio = AudioRuntime::start_with_samples(
+            app.playback().audio_score().clone(),
+            app.assets().resolved().bank(),
+            true,
+        )
+        .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = |name| dir.path().join(name);
         let server = CtlServer::bind(path("ctl.sock"), path("ear.wav"), path("eye.png")).unwrap();
@@ -744,7 +747,7 @@ mod tests {
         assert_eq!(late.join().unwrap().unwrap()["ok"], false);
         assert!(summary.quit);
         assert_eq!(summary.handled, 1);
-        assert_eq!(app.project().bpm, tempo);
+        assert_eq!(app.document().project().bpm, tempo);
         assert_eq!(
             io.saved_document("/studio/finale.json")
                 .unwrap()
@@ -753,7 +756,7 @@ mod tests {
                 .as_str(),
             "Finale"
         );
-        assert!(!app.dirty());
+        assert!(!app.document().dirty());
     }
 
     #[test]

@@ -8,13 +8,12 @@ fn twins(kind: DeckKind, ui_scale: f32) -> (App, TileId, TileId) {
     })
     .unwrap();
     let left = app.layout().focus();
-    app.apply_pointer_op(WorkspaceOp::SetTileKind { tile: left, kind })
+    app.apply(WorkspaceOp::SetTileKind { tile: left, kind })
         .unwrap();
     if !app.layout().is_pinned(left) {
-        app.apply_pointer_op(WorkspaceOp::ToggleTilePin(left))
-            .unwrap();
+        app.apply(WorkspaceOp::ToggleTilePin(left)).unwrap();
     }
-    app.apply_pointer_op(WorkspaceOp::SplitTile {
+    app.apply(WorkspaceOp::SplitTile {
         tile: left,
         axis: SplitAxis::Horizontal,
         kind: Some(kind),
@@ -83,12 +82,12 @@ fn mixer_zoom_and_reset_target_the_hovered_pinned_twin() {
     for scale in [0.85, 1.0, 1.5] {
         let kind = DeckKind::Mixer;
         let (mut app, left, right) = twins(kind, scale);
-        app.apply_pointer_op(MixerOp::SelectMixerRack(
+        app.apply(MixerOp::SelectMixerRack(
             cadence_core::mixer::RackRef::Master,
         ))
         .unwrap();
-        app.zoom_view(-1);
-        let right_zoom = app.mixer_ui().zoom();
+        app.apply(cadence_app::StudioCommand::ZoomViewOut).unwrap();
+        let right_zoom = app.editor().workspace().mixer().zoom();
         pan_and_zoom_unfocused(&mut app, left, kind);
         let viewport = Rect::new(0.0, 0.0, 1260.0, 970.0);
         crate::layout::apply_pane_metrics(&mut app, viewport);
@@ -120,14 +119,14 @@ fn mixer_zoom_and_reset_target_the_hovered_pinned_twin() {
             .collect();
         assert!(faders.iter().all(|hit| hit.bounds.h > 32.0));
         let [x, y] = faders[0].bounds.center();
-        app.apply_pointer_op(WorkspaceOp::FocusTile(left)).unwrap();
-        assert_eq!(app.mixer_ui().zoom(), lens(left).zoom);
+        app.apply(WorkspaceOp::FocusTile(left)).unwrap();
+        assert_eq!(app.editor().workspace().mixer().zoom(), lens(left).zoom);
         assert_eq!(
-            app.mixer_ui().page_size() + 1,
+            app.editor().workspace().mixer().page_size() + 1,
             faders.len(),
             "scale {scale}"
         );
-        app.apply_pointer_op(WorkspaceOp::FocusTile(right)).unwrap();
+        app.apply(WorkspaceOp::FocusTile(right)).unwrap();
         PointerController::new().apply_synthetic_gesture(
             SyntheticPointerGesture::Move {
                 x,
@@ -138,15 +137,12 @@ fn mixer_zoom_and_reset_target_the_hovered_pinned_twin() {
             &frame,
             hits,
         );
-        let target = ViewportTarget::at(&app.hovered_context().unwrap()).unwrap();
-        app.apply_pointer_op(ViewportOp::ResetDeckZoom { target })
-            .unwrap();
+        let target =
+            ViewportTarget::at(&app.editor().workspace().hovered_context().unwrap()).unwrap();
+        app.apply(ViewportOp::ResetDeckZoom { target }).unwrap();
         assert_eq!(app.layout().focus(), right);
-        assert_eq!(app.mixer_ui().zoom(), right_zoom);
-        assert_eq!(
-            app.mixer_viewport_context(left).unwrap().0,
-            Default::default()
-        );
+        assert_eq!(app.editor().workspace().mixer().zoom(), right_zoom);
+        assert_eq!(mixer_zoom(&app, left), Default::default());
     }
 }
 
@@ -160,13 +156,13 @@ fn stationary_mixer_gestures_zoom_the_sibling_without_retargeting_mute_or_fit() 
         let dl = build_display_list(&frame, viewport.w, viewport.h, 1.0, &Theme::cadence_dark());
         (frame, dl)
     };
-    let zoom = |app: &App, tile| app.mixer_viewport_context(tile).unwrap().0;
+    let zoom = mixer_zoom;
     let mut pointer = PointerController::new();
     let mods = PointerMods::default();
-    app.zoom_view(-1);
+    app.apply(cadence_app::StudioCommand::ZoomViewOut).unwrap();
     let right_zoom = zoom(&app, right);
     assert_ne!(right_zoom, Default::default());
-    app.apply_pointer_op(WorkspaceOp::FocusTile(left)).unwrap();
+    app.apply(WorkspaceOp::FocusTile(left)).unwrap();
     let (frame, dl) = scene(&app);
     let [x, y] = dl
         .hits()
@@ -186,10 +182,13 @@ fn stationary_mixer_gestures_zoom_the_sibling_without_retargeting_mute_or_fit() 
         &frame,
         dl.hits(),
     );
-    assert_eq!(app.hovered_context().unwrap().tile, Some(left));
+    assert_eq!(
+        app.editor().workspace().hovered_context().unwrap().tile,
+        Some(left)
+    );
     app.press_key("Tab").unwrap();
     assert_eq!(app.layout().focus(), right);
-    let selected = app.selected_rack();
+    let selected = app.editor().workspace().selection().rack();
     assert_ne!(selected, RackRef::Master);
 
     for event in [
@@ -210,17 +209,17 @@ fn stationary_mixer_gestures_zoom_the_sibling_without_retargeting_mute_or_fit() 
         let before = zoom(&app, left);
         let (frame, dl) = scene(&app);
         pointer.sync_hover_with_app(&mut app, &frame, dl.hits());
-        assert!(app.is_hover_suppressed_until_move());
+        assert!(app.editor().workspace().hover_suppressed());
         pointer.handle_event(event, &mut app, &frame, dl.hits());
         assert!(zoom(&app, left).horizontal() > before.horizontal());
         assert_eq!(zoom(&app, right), right_zoom);
         assert_eq!(app.layout().focus(), right);
-        assert!(app.is_hover_suppressed_until_move());
-        assert!(app.hovered_context().is_none());
-        let muted = app.flags().rack_muted(selected);
+        assert!(app.editor().workspace().hover_suppressed());
+        assert!(app.editor().workspace().hovered_context().is_none());
+        let muted = app.document().flags().rack_muted(selected);
         app.press_key("w").unwrap();
-        assert_ne!(app.flags().rack_muted(selected), muted);
-        assert!(!app.flags().rack_muted(RackRef::Master));
+        assert_ne!(app.document().flags().rack_muted(selected), muted);
+        assert!(!app.document().flags().rack_muted(RackRef::Master));
     }
 
     // Real movement restores hover, but keyboard Fit still belongs to focus.
@@ -236,7 +235,10 @@ fn stationary_mixer_gestures_zoom_the_sibling_without_retargeting_mute_or_fit() 
         &frame,
         dl.hits(),
     );
-    assert_eq!(app.hovered_context().unwrap().tile, Some(left));
+    assert_eq!(
+        app.editor().workspace().hovered_context().unwrap().tile,
+        Some(left)
+    );
     app.press_key("f").unwrap();
     assert_eq!(app.layout().focus(), right);
     assert_eq!(zoom(&app, left), left_zoom);
@@ -247,8 +249,7 @@ fn stationary_mixer_gestures_zoom_the_sibling_without_retargeting_mute_or_fit() 
 fn macros_scroll_and_zoom_the_hovered_tile_without_changing_the_active_dial() {
     for scale in [0.85, 1.0, 1.5] {
         let (mut app, left, right) = twins(DeckKind::Macros, scale);
-        app.apply_pointer_op(PerformanceOp::SelectMacro { index: 6 })
-            .unwrap();
+        app.apply(PerformanceOp::SelectMacro { index: 6 }).unwrap();
         pan_and_zoom_unfocused(&mut app, left, DeckKind::Macros);
         let frame = snapshot_frame(&app);
         assert_eq!(frame.focused, right);
@@ -260,8 +261,8 @@ fn macros_scroll_and_zoom_the_hovered_tile_without_changing_the_active_dial() {
         assert_eq!(second.strip_scroll, None);
         assert!(first.zoom.horizontal() > 1.0 && first.zoom.vertical() > 1.0);
         assert_eq!(second.zoom, Default::default());
-        app.apply_pointer_op(WorkspaceOp::FocusTile(left)).unwrap();
-        assert_eq!(app.macro_ui().slot(), 0);
+        app.apply(WorkspaceOp::FocusTile(left)).unwrap();
+        assert_eq!(app.editor().workspace().macros().slot(), 0);
     }
 }
 
@@ -271,16 +272,16 @@ fn bank_filter_and_list_position_belong_to_the_targeted_tile() {
         let (mut app, left, right) = twins(DeckKind::Bank, scale);
         app.press_keys(["/", "b", "a", "s", "s", "Enter"]).unwrap();
         let name = String::from("bass");
-        app.apply_pointer_op(PerformanceOp::SelectBankMaterial {
+        app.apply(PerformanceOp::SelectBankMaterial {
             index: 0,
             open: false,
         })
         .unwrap();
-        let selected = app.selected_node();
+        let selected = app.editor().workspace().selection().node();
         pan_and_zoom_unfocused(&mut app, left, DeckKind::Bank);
         let frame = snapshot_frame(&app);
         assert_eq!(frame.focused, right);
-        assert_eq!(app.selected_node(), selected);
+        assert_eq!(app.editor().workspace().selection().node(), selected);
         let first = find_bank_view_for_tile(&frame, Some(left)).unwrap();
         let second = find_bank_view_for_tile(&frame, Some(right)).unwrap();
         assert_eq!(first.search_query, None);
@@ -294,11 +295,11 @@ fn bank_filter_and_list_position_belong_to_the_targeted_tile() {
             .patterns
             .iter()
             .any(|row| row.selected && Some(row.id) == selected));
-        app.apply_pointer_op(WorkspaceOp::FocusTile(left)).unwrap();
-        assert_eq!(app.query(), "");
-        app.apply_pointer_op(WorkspaceOp::FocusTile(right)).unwrap();
-        assert_eq!(app.query(), name);
-        assert_eq!(app.selected_node(), selected);
+        app.apply(WorkspaceOp::FocusTile(left)).unwrap();
+        assert_eq!(app.editor().workspace().bank().query().as_str(), "");
+        app.apply(WorkspaceOp::FocusTile(right)).unwrap();
+        assert_eq!(app.editor().workspace().bank().query().as_str(), name);
+        assert_eq!(app.editor().workspace().selection().node(), selected);
     }
 }
 
@@ -307,16 +308,15 @@ fn a_replaced_pane_cannot_redirect_an_old_gesture_to_its_sibling() {
     for deck in [DeckKind::Bank, DeckKind::Macros, DeckKind::Mixer] {
         let (mut app, old, sibling) = twins(deck, 1.0);
         let target = ViewportTarget::tile(old, deck);
-        app.apply_pointer_op(WorkspaceOp::SetTileKind {
+        app.apply(WorkspaceOp::SetTileKind {
             tile: old,
             kind: DeckKind::Pattern,
         })
         .unwrap();
-        app.apply_pointer_op(WorkspaceOp::FocusTile(sibling))
-            .unwrap();
-        let bank = app.bank_ui().clone();
-        let macros = *app.macro_ui();
-        let mixer = *app.mixer_ui();
+        app.apply(WorkspaceOp::FocusTile(sibling)).unwrap();
+        let bank = app.editor().workspace().bank().clone();
+        let macros = *app.editor().workspace().macros();
+        let mixer = *app.editor().workspace().mixer();
         for op in [
             ViewportOp::ZoomDeckHorizontal {
                 target,
@@ -333,11 +333,11 @@ fn a_replaced_pane_cannot_redirect_an_old_gesture_to_its_sibling() {
                 delta_y: 1.0,
             },
         ] {
-            app.apply_pointer_op(op).unwrap();
+            app.apply(op).unwrap();
         }
-        assert_eq!(app.bank_ui(), &bank);
-        assert_eq!(app.macro_ui(), &macros);
-        assert_eq!(app.mixer_ui(), &mixer);
+        assert_eq!(app.editor().workspace().bank(), &bank);
+        assert_eq!(app.editor().workspace().macros(), &macros);
+        assert_eq!(app.editor().workspace().mixer(), &mixer);
     }
 }
 
@@ -347,21 +347,21 @@ fn pinned_viewports_move_with_their_lens_across_resize_swap_and_song_undo() {
     for kind in [DeckKind::Mixer, DeckKind::Bank, DeckKind::Macros] {
         let (mut app, left, right) = twins(kind, 1.0);
         let zoom = |app: &App| match kind {
-            DeckKind::Mixer => app.mixer_ui().zoom(),
-            DeckKind::Bank => app.bank_ui().zoom(),
-            DeckKind::Macros => app.macro_ui().zoom(),
+            DeckKind::Mixer => app.editor().workspace().mixer().zoom(),
+            DeckKind::Bank => app.editor().workspace().bank().zoom(),
+            DeckKind::Macros => app.editor().workspace().macros().zoom(),
             _ => unreachable!(),
         };
         let original = zoom(&app);
-        app.apply_pointer_op(WorkspaceOp::FocusTile(left)).unwrap();
+        app.apply(WorkspaceOp::FocusTile(left)).unwrap();
         let target = ViewportTarget::tile(left, kind);
-        app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+        app.apply(ViewportOp::ZoomDeckHorizontal {
             target,
             factor: 1.5,
             anchor: None,
         })
         .unwrap();
-        app.apply_pointer_op(ViewportOp::ZoomDeckVertical {
+        app.apply(ViewportOp::ZoomDeckVertical {
             target,
             factor: 1.25,
         })
@@ -372,12 +372,12 @@ fn pinned_viewports_move_with_their_lens_across_resize_swap_and_song_undo() {
         let TileNode::Split { id, .. } = *app.layout().root() else {
             panic!("split required")
         };
-        app.apply_pointer_op(WorkspaceOp::ResizeSplit {
+        app.apply(WorkspaceOp::ResizeSplit {
             split: id,
             ratio: 0.64,
         })
         .unwrap();
-        app.apply_pointer_op(WorkspaceOp::DockTile {
+        app.apply(WorkspaceOp::DockTile {
             src: left,
             dst: right,
             zone: DropZone::Swap,
@@ -388,7 +388,14 @@ fn pinned_viewports_move_with_their_lens_across_resize_swap_and_song_undo() {
         assert_eq!(app.layout().focus(), right);
         assert!(app.layout().is_pinned(right));
         assert_eq!(zoom(&app), pinned);
-        app.apply_pointer_op(WorkspaceOp::FocusTile(left)).unwrap();
+        app.apply(WorkspaceOp::FocusTile(left)).unwrap();
         assert_eq!(zoom(&app), original);
     }
+}
+
+fn mixer_zoom(app: &App, tile: cadence_app::layout::TileId) -> cadence_app::view::ListZoom {
+    let Some(cadence_app::view::PaneContent::Mixer { zoom, .. }) = app.pane_content(tile) else {
+        panic!("Expected mixer tile")
+    };
+    zoom
 }

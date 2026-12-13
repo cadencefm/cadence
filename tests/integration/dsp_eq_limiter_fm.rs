@@ -183,6 +183,7 @@ fn limiter_enforces_brickwall_ceiling_reports_live_gr_and_wires_fx_add_command()
     })
     .unwrap();
     let lim_dev = app
+        .document()
         .project()
         .master
         .chain
@@ -613,7 +614,7 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
     }
 
     // Focusing VCO A module pill (slot 1) shows ModuleVisualView::Vco with `fm_active == true`!
-    app.apply(cadence_app::Cursor::Panel(1));
+    app.apply(cadence_app::Cursor::Panel(1)).unwrap();
     let fv_vco = app.frame_view(&AudioSnapshot::default(), "silent");
     let rv_vco = fv_vco
         .decks

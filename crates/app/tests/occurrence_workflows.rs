@@ -149,7 +149,7 @@ fn shared_chord_two_visit_project() -> Project {
 fn two_visit_app() -> App {
     let mut app =
         App::new_in_memory(shared_chord_two_visit_project(), "build.json".into()).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+    app.apply(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
         WorkspacePreset::Compose,
     ))
     .unwrap();
@@ -169,19 +169,19 @@ fn material_rack(app: &App) -> cadence_app::view::MaterialRackView {
 fn bypass_in_build_ii() {
     let mut app = two_visit_app();
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
         lane_id: 21,
         placement_id: 101,
         start_step: 32,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectMaterialStage {
+    app.apply(cadence_app::pointer::MaterialOp::SelectMaterialStage {
         tile,
         node_id: 6,
         step: None,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
+    app.apply(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
         tile,
         scope: MaterialEditScope::ThisVisit(41),
     })
@@ -190,7 +190,8 @@ fn bypass_in_build_ii() {
     assert_eq!(mr.edit_scope, MaterialEditScope::ThisVisit(41));
     let read = |app: &App| {
         [3, 35].map(|step| {
-            app.project()
+            app.document()
+                .project()
                 .trace_step(21, step, &[])
                 .unwrap()
                 .sounding_notes
@@ -198,7 +199,7 @@ fn bypass_in_build_ii() {
         })
     };
     let before = read(&app);
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::ToggleTransformBypass {
+    app.apply(cadence_app::pointer::MaterialOp::ToggleTransformBypass {
         node_id: mr.focused_stage_id,
     })
     .unwrap();
@@ -207,20 +208,22 @@ fn bypass_in_build_ii() {
     assert_eq!(after, [0, 1]);
     app.apply(cadence_app::Action::Undo).unwrap();
     assert_eq!(read(&app), before);
-    assert!(app.project().instances[1].node_overrides.is_empty());
+    assert!(app.document().project().instances[1]
+        .node_overrides
+        .is_empty());
     assert_eq!(material_rack(&app).focused_stage_id, 6);
     app.apply(cadence_app::Action::Redo).unwrap();
     assert_eq!(read(&app), after);
     assert_eq!(
         material_rack(&app).focused_stage_id,
-        app.project().instances[1].node_overrides[0].1
+        app.document().project().instances[1].node_overrides[0].1
     );
 }
 #[test]
 fn selecting_placements_follows_both_visits() {
     let mut app = two_visit_app();
     for step in [0, 32] {
-        app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectArrangePlacement {
+        app.apply(cadence_app::pointer::ScoreOp::SelectArrangePlacement {
             lane_id: 21,
             placement_id: 101,
             start_step: step,
@@ -237,7 +240,7 @@ fn selecting_placements_follows_both_visits() {
 #[test]
 fn open_second_visit() {
     let mut app = two_visit_app();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
         lane_id: 21,
         placement_id: 101,
         start_step: 32,
@@ -250,24 +253,24 @@ fn open_second_visit() {
 fn score_focus_is_independent_of_pinned_material_rack() {
     let mut app = two_visit_app();
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
         lane_id: 21,
         placement_id: 101,
         start_step: 32,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ToggleTilePin(tile))
+    app.apply(cadence_app::pointer::WorkspaceOp::ToggleTilePin(tile))
         .unwrap();
     let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::FocusTile(score))
+    app.apply(cadence_app::pointer::WorkspaceOp::FocusTile(score))
         .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::SelectArrangePlacement {
         lane_id: 20,
         placement_id: 100,
         start_step: 0,
     })
     .unwrap();
-    let focus = app.focus_context();
+    let focus = app.controls().focus_context();
     let mr = material_rack(&app);
     assert_eq!(mr.available_visit.unwrap().0, 41);
     assert_eq!(
@@ -277,22 +280,25 @@ fn score_focus_is_independent_of_pinned_material_rack() {
 
     // The chord feeds both lanes. Opening Mixer from its pinned upstream
     // editor must reveal the arp's rack, even with Score on the pad.
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectMaterialStage {
+    app.apply(cadence_app::pointer::MaterialOp::SelectMaterialStage {
         tile,
         node_id: 1,
         step: None,
     })
     .unwrap();
-    assert_eq!(app.focus_context().lane, Some(21));
+    assert_eq!(app.controls().focus_context().lane, Some(21));
     app.press_keys(["3"]).unwrap();
     assert_eq!(
-        app.detail_rack(),
+        app.editor().detail_rack(),
         Some(cadence_core::mixer::RackRef::Rack(11))
     );
-    app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::FocusTile(tile))
+    app.apply(cadence_app::pointer::WorkspaceOp::FocusTile(tile))
         .unwrap();
     app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
-    assert_eq!(app.selected_rack(), cadence_core::mixer::RackRef::Rack(11));
+    assert_eq!(
+        app.editor().workspace().selection().rack(),
+        cadence_core::mixer::RackRef::Rack(11)
+    );
 }
 #[test]
 fn time_scale_trace_includes_the_contributing_source_step() {
@@ -325,38 +331,35 @@ fn time_scale_trace_includes_the_contributing_source_step() {
         .iter()
         .any(|stage| stage.effective_node == 77 && stage.stage_time == 1 && stage.output.active()));
     let mut app = App::new_in_memory(p, "speed.json".into()).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
         lane_id: 20,
         placement_id: 100,
         start_step: 0,
     })
     .unwrap();
     let tile = app.layout().focus();
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternNodeInTile {
-        tile,
-        node_id: 77,
-    })
-    .unwrap();
-    assert_eq!(app.cursor(), 1);
-    assert_eq!(app.focus_context().placement, Some(100));
-    assert_eq!(app.revision(), 0);
+    app.apply(cadence_app::pointer::MaterialOp::SelectPatternNodeInTile { tile, node_id: 77 })
+        .unwrap();
+    assert_eq!(app.editor().workspace().material_position().step(), 1);
+    assert_eq!(app.controls().focus_context().placement, Some(100));
+    assert_eq!(app.document().revision(), 0);
 }
 #[test]
 fn opening_then_selecting_a_different_visit_updates_trace() {
     let mut app = two_visit_app();
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
         lane_id: 21,
         placement_id: 101,
         start_step: 32,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::ToggleMaterialTrace { tile })
+    app.apply(cadence_app::pointer::MaterialOp::ToggleMaterialTrace { tile })
         .unwrap();
     let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::FocusTile(score))
+    app.apply(cadence_app::pointer::WorkspaceOp::FocusTile(score))
         .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::SelectArrangePlacement {
         lane_id: 21,
         placement_id: 101,
         start_step: 0,
@@ -400,17 +403,17 @@ fn mixer_view_in_second_visit() {
     p.instances[1].node_overrides.push((80, 81));
     let compiled = p.compile().unwrap();
     let mut app = App::new_in_memory(p, "build.json".into()).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+    app.apply(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
         WorkspacePreset::Mix,
     ))
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::SelectArrangePlacement {
         lane_id: 21,
         placement_id: 101,
         start_step: 32,
     })
     .unwrap();
-    assert_eq!(app.focus_context().step, Some(32));
+    assert_eq!(app.controls().focus_context().step, Some(32));
     let snapshot = AudioSnapshot::default();
     let fv = app.frame_view(&snapshot, "");
     let mixer = fv
@@ -433,14 +436,17 @@ fn mixer_view_in_second_visit() {
 fn palette_opens_orbit_on_the_selected_repeat() {
     use cadence_app::KeyStep;
     let mut app = two_visit_app();
-    app.apply(cadence_app::Cursor::Score(Some(21), 36));
+    app.apply(cadence_app::Cursor::Score(Some(21), 36)).unwrap();
     app.press_keys([
         KeyStep::stroke("`"),
         KeyStep::text("Open Orbit"),
         KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Orbit));
+    assert_eq!(
+        app.editor().workspace().focused_deck_kind(),
+        Some(DeckKind::Orbit)
+    );
     assert_eq!(
         app.layout().focused().unwrap().target,
         cadence_app::layout::Target::Orbit(Some(41))
@@ -453,14 +459,14 @@ fn reopening_material_from_score_after_orbit_restores_the_clicked_step() {
     app.apply(StudioCommand::GoDeck(DeckKind::Orbit)).unwrap();
     assert!(app.layout().find_kind(DeckKind::Pattern).is_none());
     app.press_keys(["1"]).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::SelectArrangePlacement {
         lane_id: 21,
         placement_id: 101,
         start_step: 37,
     })
     .unwrap();
     app.press_keys(["2"]).unwrap();
-    let focus = app.focus_context();
+    let focus = app.controls().focus_context();
     assert_eq!(
         (focus.placement, focus.visit, focus.step),
         (Some(101), Some(41), Some(37))
@@ -476,8 +482,11 @@ fn reopening_material_from_score_after_orbit_restores_the_clicked_step() {
 fn empty_sample_lens_has_no_midi_destination() {
     let mut app = two_visit_app();
     app.press_keys(["5"]).unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Sample));
-    assert!(app.learn_target_from_focus().is_none());
+    assert_eq!(
+        app.editor().workspace().focused_deck_kind(),
+        Some(DeckKind::Sample)
+    );
+    assert!(app.midi_surface().learn_target_from_focus().is_none());
     let tile = app.layout().focus();
     app.press_keys(["1", "g", "5"]).unwrap();
     assert_eq!(app.layout().focus(), tile);
@@ -486,10 +495,10 @@ fn empty_sample_lens_has_no_midi_destination() {
 #[test]
 fn pinned_orbit_respects_section_instance() {
     let mut app = two_visit_app();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangeSection { instance_id: 41 })
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangeSection { instance_id: 41 })
         .unwrap();
     let tile = app.layout().find_kind(DeckKind::Orbit).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ToggleTilePin(tile))
+    app.apply(cadence_app::pointer::WorkspaceOp::ToggleTilePin(tile))
         .unwrap();
     let snap = AudioSnapshot {
         playing: true,
@@ -497,7 +506,7 @@ fn pinned_orbit_respects_section_instance() {
         sample_rate: 48000,
         ..AudioSnapshot::default()
     };
-    let pos = app.song_position_smooth(&snap).unwrap();
+    let pos = app.playback().song_position_smooth(&snap).unwrap();
     let fv = app.frame_view(&snap, "");
     let orbit = fv
         .decks
@@ -526,17 +535,17 @@ fn compare_observes_placement_phase() {
     }
     p.validate().unwrap();
     let mut app = App::new_in_memory(p, "build.json".into()).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+    app.apply(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
         WorkspacePreset::Compose,
     ))
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
         lane_id: 21,
         placement_id: 101,
         start_step: 0,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::ToggleScoreCompare)
+    app.apply(cadence_app::pointer::ScoreOp::ToggleScoreCompare)
         .unwrap();
     let fv = app.frame_view(&AudioSnapshot::default(), "");
     let score = fv
@@ -556,7 +565,8 @@ fn compare_observes_placement_phase() {
         .collect();
     let played: Vec<_> = (0..4)
         .filter(|&step| {
-            !app.project()
+            !app.document()
+                .project()
                 .trace_step(21, cmp.start_step + step, &[])
                 .unwrap()
                 .sounding_notes
@@ -570,19 +580,19 @@ fn compare_observes_placement_phase() {
 fn upstream_note_edit_reaches_only_the_selected_visit_and_survives_reset() {
     let mut app = two_visit_app();
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
         lane_id: 21,
         placement_id: 101,
         start_step: 32,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectMaterialStage {
+    app.apply(cadence_app::pointer::MaterialOp::SelectMaterialStage {
         tile,
         node_id: 1,
         step: Some(0),
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
+    app.apply(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
         tile,
         scope: MaterialEditScope::ThisVisit(41),
     })
@@ -590,7 +600,8 @@ fn upstream_note_edit_reaches_only_the_selected_visit_and_survives_reset() {
     let velocities = |app: &App| {
         [0, 32].map(|at| {
             [20, 21].map(|lane| {
-                app.project()
+                app.document()
+                    .project()
                     .trace_step(lane, at, &[])
                     .unwrap()
                     .sounding_notes[0]
@@ -599,7 +610,7 @@ fn upstream_note_edit_reaches_only_the_selected_visit_and_survives_reset() {
         })
     };
     let baseline = velocities(&app);
-    app.apply_pointer_op(cadence_app::pointer::DragOp::SetPatternNoteVelocity {
+    app.apply(cadence_app::pointer::DragOp::SetPatternNoteVelocity {
         step: 0,
         voice: 0,
         velocity: 0.23,
@@ -610,7 +621,7 @@ fn upstream_note_edit_reaches_only_the_selected_visit_and_survives_reset() {
     assert_ne!(changed[1][0], baseline[1][0]);
     assert_ne!(changed[1][1], baseline[1][1]);
     assert_eq!(material_rack(&app).uses_count, 2);
-    app.apply_pointer_op(
+    app.apply(
         cadence_app::pointer::MaterialOp::ClearMaterialScopeOverride {
             tile,
             authored_node: 1,
@@ -624,7 +635,7 @@ fn upstream_note_edit_reaches_only_the_selected_visit_and_survives_reset() {
 #[test]
 fn inspecting_silence_keeps_underlying_stages_and_suppresses_placement_out() {
     let mut app = two_visit_app();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
         lane_id: 21,
         placement_id: 102,
         start_step: 48,
@@ -653,19 +664,16 @@ fn adding_a_material_stage_updates_the_heard_chain_for_exactly_the_chosen_scope(
     ] {
         let mut app = two_visit_app();
         let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-        app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+        app.apply(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
             lane_id: 21,
             placement_id: 101,
             start_step: 32,
         })
         .unwrap();
-        app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
-            tile,
-            scope,
-        })
-        .unwrap();
-        let before = app.project().clone();
-        app.apply_pointer_op(
+        app.apply(cadence_app::pointer::MaterialOp::SetMaterialEditScope { tile, scope })
+            .unwrap();
+        let before = app.document().project().clone();
+        app.apply(
             cadence_app::pointer::MaterialOp::OpenMaterialAddStagePicker {
                 tile,
                 anchor_node: 6,
@@ -673,7 +681,7 @@ fn adding_a_material_stage_updates_the_heard_chain_for_exactly_the_chosen_scope(
         )
         .unwrap();
         app.press_keys(["Enter"]).unwrap();
-        let project = app.project();
+        let project = app.document().project();
         let raw = project.any_placement(101).unwrap().1.node;
         let at = |visit| {
             project
@@ -698,9 +706,9 @@ fn adding_a_material_stage_updates_the_heard_chain_for_exactly_the_chosen_scope(
         assert_eq!(project.any_placement(100).unwrap().1.node, 3);
         assert!(material_rack(&app).stages.iter().any(|s| s.id == inserted));
         app.apply(Action::Undo).unwrap();
-        assert_eq!(app.project(), &before);
+        assert_eq!(app.document().project(), &before);
         app.apply(Action::Redo).unwrap();
-        assert!(app.project().node(inserted).is_some());
+        assert!(app.document().project().node(inserted).is_some());
     }
 }
 
@@ -779,25 +787,25 @@ fn visit_property_edit_clones_the_inherited_section_stage_and_keeps_the_authored
     ));
     project.sections[0].node_overrides.push((1, section_stage));
     let mut app = App::new_in_memory(project.clone(), "visit.json".into()).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+    app.apply(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
         WorkspacePreset::Compose,
     ))
     .unwrap();
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
         lane_id: 20,
         placement_id: 100,
         start_step: 32,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectMaterialStage {
+    app.apply(cadence_app::pointer::MaterialOp::SelectMaterialStage {
         tile,
         node_id: 1,
         step: Some(0),
     })
     .unwrap();
     let set_scope = |app: &mut App, scope| {
-        app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialEditScope { tile, scope })
+        app.apply(cadence_app::pointer::MaterialOp::SetMaterialEditScope { tile, scope })
             .unwrap()
     };
     set_scope(&mut app, MaterialEditScope::SharedSection(30));
@@ -805,7 +813,10 @@ fn visit_property_edit_clones_the_inherited_section_stage_and_keeps_the_authored
     set_scope(&mut app, MaterialEditScope::ThisVisit(41));
     assert_eq!(material_rack(&app).focused_stage_id, section_stage);
     app.press_keys(["r"]).unwrap();
-    let sheet = app.authoring_view().expect("properties of inherited stage");
+    let sheet = app
+        .projection(&Default::default())
+        .authoring()
+        .expect("properties of inherited stage");
     assert_eq!(sheet.text, "Build chord");
     app.press_keys([
         KeyStep::stroke("Ctrl+u"),
@@ -816,8 +827,11 @@ fn visit_property_edit_clones_the_inherited_section_stage_and_keeps_the_authored
         KeyStep::stroke("Ctrl+Enter"),
     ])
     .unwrap();
-    assert!(!app.is_authoring(), "{}", app.status());
-    let [(target, replacement)] = app.project().instances[1].node_overrides.as_slice() else {
+    assert!(!app.bindings().authoring(), "{}", app.status());
+    let [(target, replacement)] = app.document().project().instances[1]
+        .node_overrides
+        .as_slice()
+    else {
         panic!("expected a single visit override");
     };
     assert_eq!(*target, 1);
@@ -826,16 +840,21 @@ fn visit_property_edit_clones_the_inherited_section_stage_and_keeps_the_authored
     assert_eq!(rack.edit_scope, MaterialEditScope::ThisVisit(41));
     assert_eq!(rack.focused_stage_id, replacement);
     assert_eq!(rack.focused_authored_id, 1);
-    let copy = app.node(replacement).unwrap();
+    let copy = app.document().project().node(replacement).unwrap();
     assert_eq!(copy.name_str(), Some("Second build chord"));
     assert!(
         matches!(&copy.body, NodeBody::Notes { length_steps: 8, events } if events[0].pitch == Pitch::degree(2))
     );
-    assert_eq!(app.node(1), project.node(1));
-    assert_eq!(app.node(section_stage), project.node(section_stage));
-    assert!(app.project().instances[0].node_overrides.is_empty());
+    assert_eq!(app.document().project().node(1), project.node(1));
+    assert_eq!(
+        app.document().project().node(section_stage),
+        project.node(section_stage)
+    );
+    assert!(app.document().project().instances[0]
+        .node_overrides
+        .is_empty());
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project(), &project);
+    assert_eq!(app.document().project(), &project);
     assert_eq!(material_rack(&app).focused_stage_id, section_stage);
     app.apply(Action::Redo).unwrap();
     assert_eq!(material_rack(&app).focused_stage_id, replacement);
@@ -849,19 +868,19 @@ fn visit_property_edit_clones_the_inherited_section_stage_and_keeps_the_authored
 fn local_scope_rejects_stage_changes_but_permits_piano_roll_exceptions() {
     let mut app = two_visit_app();
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
         lane_id: 21,
         placement_id: 101,
         start_step: 32,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
+    app.apply(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
         tile,
         scope: MaterialEditScope::PlacementLocal(101),
     })
     .unwrap();
-    let original = app.project().clone();
-    let revision = app.revision();
+    let original = app.document().project().clone();
+    let revision = app.document().revision();
     for command in [
         cadence_app::pointer::MaterialOp::ToggleTransformBypass { node_id: 6 },
         cadence_app::pointer::MaterialOp::OpenMaterialSideInputPicker {
@@ -870,24 +889,24 @@ fn local_scope_rejects_stage_changes_but_permits_piano_roll_exceptions() {
             side_index: 0,
         },
     ] {
-        let error = app.apply_pointer_op(command).unwrap_err();
+        let error = app.apply(command).unwrap_err();
         assert!(error.to_string().contains("Local edits affect steps only"));
         assert_eq!(app.status(), error.to_string());
-        assert_eq!(app.revision(), revision);
-        assert_eq!(app.project(), &original);
+        assert_eq!(app.document().revision(), revision);
+        assert_eq!(app.document().project(), &original);
     }
-    app.apply_pointer_op(cadence_app::pointer::DragOp::SetPatternNoteVelocity {
+    app.apply(cadence_app::pointer::DragOp::SetPatternNoteVelocity {
         step: 0,
         voice: 0,
         velocity: 0.3,
     })
     .unwrap();
-    assert_eq!(app.project().nodes, original.nodes);
-    let (_, placement) = app.project().any_placement(101).unwrap();
+    assert_eq!(app.document().project().nodes, original.nodes);
+    let (_, placement) = app.document().project().any_placement(101).unwrap();
     assert_eq!(placement.exceptions.len(), 1);
     assert_eq!(placement.exceptions[0].step, 0);
     app.apply(cadence_app::Action::Undo).unwrap();
-    assert_eq!(app.project(), &original);
+    assert_eq!(app.document().project(), &original);
 }
 
 #[test]
@@ -906,24 +925,24 @@ fn reconnecting_a_side_input_on_a_visit_preserves_the_section_and_the_active_sta
     ));
     original.sections[0].node_overrides.push((6, 103));
     let mut app = App::new_in_memory(original.clone(), "mask.json".into()).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+    app.apply(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
         WorkspacePreset::Compose,
     ))
     .unwrap();
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
         lane_id: 21,
         placement_id: 101,
         start_step: 32,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
+    app.apply(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
         tile,
         scope: MaterialEditScope::ThisVisit(41),
     })
     .unwrap();
     assert_eq!(material_rack(&app).focused_stage_id, 103);
-    app.apply_pointer_op(
+    app.apply(
         cadence_app::pointer::MaterialOp::OpenMaterialSideInputPicker {
             tile,
             target_node: 103,
@@ -932,28 +951,33 @@ fn reconnecting_a_side_input_on_a_visit_preserves_the_section_and_the_active_sta
     )
     .unwrap();
     let row = app
-        .picker_view()
+        .projection(&Default::default())
+        .picker()
         .unwrap()
         .items
         .iter()
         .position(|(label, ..)| label == "Open gate")
         .unwrap();
-    app.apply_pointer_op(
+    app.apply(
         app.overlay_stamp()
             .unwrap()
             .respond(cadence_app::pointer::SheetOp::ActivateRow(row)),
     )
     .unwrap();
-    let [(target, replacement)] = app.project().instances[1].node_overrides.as_slice() else {
+    let [(target, replacement)] = app.document().project().instances[1]
+        .node_overrides
+        .as_slice()
+    else {
         panic!("expected a visit override for the mask")
     };
     assert_eq!(*target, 6);
     let rack = material_rack(&app);
     assert_eq!(rack.focused_stage_id, *replacement);
     assert_eq!(rack.focused_authored_id, 6);
-    assert_eq!(app.project().node(103), original.node(103));
+    assert_eq!(app.document().project().node(103), original.node(103));
     assert_eq!(
         [3, 35].map(|step| app
+            .document()
             .project()
             .trace_step(21, step, &[])
             .unwrap()
@@ -962,7 +986,7 @@ fn reconnecting_a_side_input_on_a_visit_preserves_the_section_and_the_active_sta
         [0, 1]
     );
     app.apply(cadence_app::Action::Undo).unwrap();
-    assert_eq!(app.project(), &original);
+    assert_eq!(app.document().project(), &original);
 }
 
 #[test]
@@ -1011,18 +1035,18 @@ fn visit_insertion_retains_the_parameter_drivers_that_shape_the_inherited_stage(
     let before = p.trace_step(21, 32, &[]).unwrap().output_events;
     let mut app = App::new_in_memory(p.clone(), "scope.json".into()).unwrap();
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
         lane_id: 21,
         placement_id: 101,
         start_step: 32,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
+    app.apply(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
         tile,
         scope: MaterialEditScope::ThisVisit(41),
     })
     .unwrap();
-    app.apply_pointer_op(
+    app.apply(
         cadence_app::pointer::MaterialOp::OpenMaterialAddStagePicker {
             tile,
             anchor_node: 6,
@@ -1030,7 +1054,7 @@ fn visit_insertion_retains_the_parameter_drivers_that_shape_the_inherited_stage(
     )
     .unwrap();
     app.press_keys(["Enter"]).unwrap();
-    let project = app.project();
+    let project = app.document().project();
     let output = project
         .resolve_node_override(Some(NodeOverrideScope::Instance(41)), 6)
         .0;
@@ -1046,30 +1070,36 @@ fn visit_insertion_retains_the_parameter_drivers_that_shape_the_inherited_stage(
         before
     );
     app.apply(cadence_app::Action::Undo).unwrap();
-    assert_eq!(app.project(), &p);
+    assert_eq!(app.document().project(), &p);
 }
 
 #[test]
 fn inline_material_rename_is_scoped_while_an_explicit_action_names_the_requested_node() {
     let mut app = two_visit_app();
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
         lane_id: 20,
         placement_id: 100,
         start_step: 32,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
+    app.apply(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
         tile,
         scope: MaterialEditScope::ThisVisit(41),
     })
     .unwrap();
     let source = material_rack(&app).focused_stage_id;
-    let original = app.node(source).unwrap().clone();
+    let original = app.document().project().node(source).unwrap().clone();
     app.apply(StudioCommand::OpenPalette).unwrap();
-    app.type_text("Rename Node").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("Rename Node")])
+        .unwrap();
     app.press_keys(["Enter"]).unwrap();
-    assert!(app.value_input_view().unwrap().select_all);
+    assert!(
+        app.projection(&Default::default())
+            .value_entry()
+            .unwrap()
+            .select_all
+    );
     app.press_keys([
         cadence_app::KeyStep::text("Second pass"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -1077,36 +1107,45 @@ fn inline_material_rename_is_scoped_while_an_explicit_action_names_the_requested
     .unwrap();
     let edited = material_rack(&app).focused_stage_id;
     assert_ne!(edited, source);
-    assert_eq!(app.node(edited).unwrap().name_str(), Some("Second pass"));
-    assert_eq!(app.node(source), Some(&original));
+    assert_eq!(
+        app.document().project().node(edited).unwrap().name_str(),
+        Some("Second pass")
+    );
+    assert_eq!(app.document().project().node(source), Some(&original));
     app.apply(cadence_app::Action::RenameNode {
         node: source,
         name: Some("Shared chords".into()),
     })
     .unwrap();
-    assert_eq!(app.node(source).unwrap().name_str(), Some("Shared chords"));
-    assert_eq!(app.node(edited).unwrap().name_str(), Some("Second pass"));
+    assert_eq!(
+        app.document().project().node(source).unwrap().name_str(),
+        Some("Shared chords")
+    );
+    assert_eq!(
+        app.document().project().node(edited).unwrap().name_str(),
+        Some("Second pass")
+    );
 }
 
 #[test]
 fn create_from_a_pinned_visit_stays_in_that_tile_and_starts_an_independent_source() {
     let mut app = two_visit_app();
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
         lane_id: 21,
         placement_id: 101,
         start_step: 32,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
+    app.apply(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
         tile,
         scope: MaterialEditScope::ThisVisit(41),
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ToggleTilePin(tile))
+    app.apply(cadence_app::pointer::WorkspaceOp::ToggleTilePin(tile))
         .unwrap();
     let count = app.layout().tile_count();
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::BranchPatternNode {
+    app.apply(cadence_app::pointer::MaterialOp::BranchPatternNode {
         tile: Some(tile),
         node_id: 6,
         preset: cadence_app::BranchPatternPreset::Variation,
@@ -1120,8 +1159,17 @@ fn create_from_a_pinned_visit_stays_in_that_tile_and_starts_an_independent_sourc
         MaterialEditScope::SharedSource
     );
     let id = deck.state.material.output_node.unwrap();
-    assert_eq!(app.project().node(id).unwrap().body.main_source(), Some(6));
+    assert_eq!(
+        app.document()
+            .project()
+            .node(id)
+            .unwrap()
+            .body
+            .main_source(),
+        Some(6)
+    );
     assert!(app
+        .document()
         .project()
         .instance(41)
         .unwrap()
@@ -1133,26 +1181,25 @@ fn create_from_a_pinned_visit_stays_in_that_tile_and_starts_an_independent_sourc
 fn layout_switch_keeps_the_placed_output_while_inspecting_an_upstream_stage() {
     use cadence_app::pointer::{MaterialOp, ScoreOp};
     let mut app = two_visit_app();
-    app.apply_pointer_op(ScoreOp::OpenArrangePlacement {
+    app.apply(ScoreOp::OpenArrangePlacement {
         lane_id: 21,
         placement_id: 101,
         start_step: 35,
     })
     .unwrap();
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-    app.apply_pointer_op(MaterialOp::SelectMaterialStage {
+    app.apply(MaterialOp::SelectMaterialStage {
         tile,
         node_id: 4,
         step: None,
     })
     .unwrap();
-    app.apply_pointer_op(MaterialOp::SetMaterialEditScope {
+    app.apply(MaterialOp::SetMaterialEditScope {
         tile,
         scope: MaterialEditScope::ThisVisit(41),
     })
     .unwrap();
-    app.apply_pointer_op(MaterialOp::ToggleMaterialTrace { tile })
-        .unwrap();
+    app.apply(MaterialOp::ToggleMaterialTrace { tile }).unwrap();
     let original = material_rack(&app);
     for preset in ["2", "4", "1"] {
         app.press_keys(["z", "d", preset]).unwrap();
@@ -1165,7 +1212,7 @@ fn layout_switch_keeps_the_placed_output_while_inspecting_an_upstream_stage() {
         assert_eq!(mr.trace_summary, original.trace_summary);
         assert_eq!(mr.trace_ribbon, original.trace_ribbon);
     }
-    assert_eq!(app.revision(), 0);
+    assert_eq!(app.document().revision(), 0);
 }
 
 #[test]
@@ -1178,7 +1225,7 @@ fn orbit_reports_hidden_lanes_and_honors_silence_in_the_visible_visit() {
     }
     p.instances.reverse();
     let mut app = App::new_in_memory(p, "orbit-context.json".into()).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenOrbitLens {
+    app.apply(cadence_app::pointer::ScoreOp::OpenOrbitLens {
         instance_id: Some(41),
     })
     .unwrap();
@@ -1211,12 +1258,11 @@ fn orbit_hover_retains_the_pinned_visit_while_score_points_to_another_repeat() {
     use cadence_app::pointer::{HoveredContext, HoveredEntity, ScoreOp, WorkspaceOp};
 
     let mut app = two_visit_app();
-    app.apply_pointer_op(ScoreOp::OpenArrangeSection { instance_id: 41 })
+    app.apply(ScoreOp::OpenArrangeSection { instance_id: 41 })
         .unwrap();
     let tile = app.layout().find_kind(DeckKind::Orbit).unwrap();
-    app.apply_pointer_op(WorkspaceOp::ToggleTilePin(tile))
-        .unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(21), 0));
+    app.apply(WorkspaceOp::ToggleTilePin(tile)).unwrap();
+    app.apply(cadence_app::Cursor::Score(Some(21), 0)).unwrap();
     let fv = app.frame_view(&AudioSnapshot::default(), "");
     let ring = fv
         .decks
@@ -1238,25 +1284,30 @@ fn orbit_hover_retains_the_pinned_visit_while_score_points_to_another_repeat() {
             song_step: 32
         }
     );
-    let original = app.project().clone();
-    app.set_hovered_context(Some(HoveredContext {
-        cursor_pos: [0.0, 0.0],
-        tile: Some(tile),
-        deck: Some(DeckKind::Orbit),
-        entity: Some(HoveredEntity::OrbitPlacement(at)),
-        param: None,
-        radial_target: None,
-    }));
-    assert_eq!(app.arrange_ui().step, 0);
-    let hover = app.hover_context();
+    let original = app.document().project().clone();
+    app.observe_pointer(cadence_app::pointer::PointerObservation::Contact(
+        HoveredContext {
+            cursor_pos: [0.0, 0.0],
+            tile: Some(tile),
+            deck: Some(DeckKind::Orbit),
+            entity: Some(HoveredEntity::OrbitPlacement(at)),
+            param: None,
+            radial_target: None,
+        },
+    ));
+    assert_eq!(app.editor().workspace().arrange().step, 0);
+    let hover = app
+        .editor()
+        .workspace()
+        .hover_context(app.document().project());
     assert_eq!(hover.visit, Some(41));
     assert_eq!(hover.step, Some(32));
     assert_eq!(hover.placement, Some(101));
     assert_eq!(hover.lane, Some(21));
-    assert_eq!(app.project(), &original);
+    assert_eq!(app.document().project(), &original);
     app.press_keys(["s"]).unwrap();
-    assert!(app.flags().lane_solo(21));
-    assert_eq!(app.arrange_ui().step, 32);
+    assert!(app.document().flags().lane_solo(21));
+    assert_eq!(app.editor().workspace().arrange().step, 32);
 }
 
 #[test]
@@ -1267,11 +1318,12 @@ fn score_twins_keep_distinct_visits_marquees_and_folded_rows() {
     project.lanes.push(Lane::new(22, "Pad doubles", 10));
     let mut app = App::new_in_memory(project, "positions.json".into()).unwrap();
     let first = app.layout().find_kind(DeckKind::Arrange).unwrap();
-    app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(20), 0));
-    app.toggle_fold_shared_lanes().unwrap();
+    app.apply(WorkspaceOp::FocusTile(first)).unwrap();
+    app.apply(cadence_app::Cursor::Score(Some(20), 0)).unwrap();
+    app.apply(cadence_app::StudioCommand::ToggleFoldSharedLanes)
+        .unwrap();
     let select = |app: &mut App, row, step| {
-        app.apply_pointer_op(ScoreOp::MarqueeSelectArrange {
+        app.apply(ScoreOp::MarqueeSelectArrange {
             start_row: row,
             end_row: row,
             start_step: step,
@@ -1280,7 +1332,7 @@ fn score_twins_keep_distinct_visits_marquees_and_folded_rows() {
         .unwrap();
     };
     select(&mut app, 0, 0);
-    app.apply_pointer_op(WorkspaceOp::SplitTile {
+    app.apply(WorkspaceOp::SplitTile {
         tile: first,
         axis: SplitAxis::Horizontal,
         kind: Some(DeckKind::Arrange),
@@ -1288,7 +1340,12 @@ fn score_twins_keep_distinct_visits_marquees_and_folded_rows() {
     .unwrap();
     let second = app.layout().focus();
     assert_ne!(first, second);
-    assert!(!app.has_arrange_multi_selection());
+    assert!(!app
+        .editor()
+        .workspace()
+        .arrange()
+        .selection()
+        .has_multi_selection());
     select(&mut app, 1, 53);
     let inspect = |app: &App, id| {
         let frame = app.frame_view(&AudioSnapshot::default(), "");
@@ -1307,11 +1364,27 @@ fn score_twins_keep_distinct_visits_marquees_and_folded_rows() {
     let arp = (52, Some(21), 3, vec![(101, 1, 32)]);
     assert_eq!(inspect(&app, first), pad);
     assert_eq!(inspect(&app, second), arp);
-    assert_eq!(app.block(101).unwrap().start_step(), 32);
-    app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
-    assert_eq!(app.selected_lane(), Some(20));
-    assert_eq!(app.block(100).unwrap().start_step(), 0);
-    app.apply_pointer_op(WorkspaceOp::DockTile {
+    assert_eq!(
+        app.editor()
+            .workspace()
+            .arrange()
+            .block(app.document().project(), 101)
+            .unwrap()
+            .start_step(),
+        32
+    );
+    app.apply(WorkspaceOp::FocusTile(first)).unwrap();
+    assert_eq!(app.editor().workspace().selection().lane(), Some(20));
+    assert_eq!(
+        app.editor()
+            .workspace()
+            .arrange()
+            .block(app.document().project(), 100)
+            .unwrap()
+            .start_step(),
+        0
+    );
+    app.apply(WorkspaceOp::DockTile {
         src: first,
         dst: second,
         zone: DropZone::Swap,
@@ -1319,10 +1392,18 @@ fn score_twins_keep_distinct_visits_marquees_and_folded_rows() {
     .unwrap();
     assert_eq!(inspect(&app, first), arp);
     assert_eq!(inspect(&app, second), pad);
-    app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
-    assert_eq!(app.block(101).unwrap().start_step(), 32);
-    assert_eq!(app.selected_placement(), Some(101));
-    app.apply_pointer_op(ScoreOp::SelectArrangePlacement {
+    app.apply(WorkspaceOp::FocusTile(first)).unwrap();
+    assert_eq!(
+        app.editor()
+            .workspace()
+            .arrange()
+            .block(app.document().project(), 101)
+            .unwrap()
+            .start_step(),
+        32
+    );
+    assert_eq!(app.editor().workspace().selection().placement(), Some(101));
+    app.apply(ScoreOp::SelectArrangePlacement {
         lane_id: 21,
         placement_id: 101,
         start_step: 49,
@@ -1333,14 +1414,14 @@ fn score_twins_keep_distinct_visits_marquees_and_folded_rows() {
         arp,
         "a hit masked by Silence is stale"
     );
-    assert_eq!(app.revision(), 0);
+    assert_eq!(app.document().revision(), 0);
 }
 
 #[test]
 fn a_marquee_on_a_resumed_section_phrase_copies_its_whole_occurrence() {
     use cadence_app::pointer::ScoreOp;
     let mut app = two_visit_app();
-    app.apply_pointer_op(ScoreOp::MarqueeSelectArrange {
+    app.apply(ScoreOp::MarqueeSelectArrange {
         start_row: 1,
         end_row: 1,
         start_step: 53,
@@ -1366,38 +1447,47 @@ fn a_marquee_on_a_resumed_section_phrase_copies_its_whole_occurrence() {
     assert_eq!(spans, vec![(0, false), (32, true), (52, true)]);
     assert_eq!(score.selected_placements, vec![(101, 1, 32)]);
     app.press_keys(["Ctrl+c"]).unwrap();
-    assert_eq!(app.revision(), 0);
-    let before = app.project().clone();
+    assert_eq!(app.document().revision(), 0);
+    let before = app.document().project().clone();
     app.press_keys(["Ctrl+v"]).unwrap();
-    let block = app.block(app.selected_placement().unwrap()).unwrap();
+    let block = app
+        .editor()
+        .workspace()
+        .arrange()
+        .block(
+            app.document().project(),
+            app.editor().workspace().selection().placement().unwrap(),
+        )
+        .unwrap();
     assert_eq!(block.length_steps(), 24);
     app.apply(cadence_app::Action::Undo).unwrap();
-    assert_eq!(app.project(), &before);
+    assert_eq!(app.document().project(), &before);
 }
 
 #[test]
 fn orbit_and_score_append_the_same_shared_pass_after_a_later_visit() {
     let mut app = two_visit_app();
-    let before = app.project().clone();
+    let before = app.document().project().clone();
     let first = before.instances[0].id;
     let section = before.instances[0].section;
-    app.open_radial(
+    app.apply(cadence_app::Command::OpenMenu(
         cadence_app::RadialTarget::ArrangeSection { instance_id: first },
         cadence_app::RadialOrigin::Keyboard,
-    );
+    ))
+    .unwrap();
     app.press_keys(["d"]).unwrap();
-    let visits = app.project().instances_of(section);
+    let visits = app.document().project().instances_of(section);
     assert_eq!(visits.len(), 3);
     assert_eq!(visits[2].start_step, 64);
     app.apply(cadence_app::Action::Undo).unwrap();
-    assert_eq!(app.project(), &before);
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::AppendSectionPass {
+    assert_eq!(app.document().project(), &before);
+    app.apply(cadence_app::pointer::ScoreOp::AppendSectionPass {
         section_id: section,
     })
     .unwrap();
-    let visits = app.project().instances_of(section);
+    let visits = app.document().project().instances_of(section);
     assert_eq!(visits.len(), 3);
     assert_eq!(visits[2].start_step, 64);
     app.apply(cadence_app::Action::Undo).unwrap();
-    assert_eq!(app.project(), &before);
+    assert_eq!(app.document().project(), &before);
 }

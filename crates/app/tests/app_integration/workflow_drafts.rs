@@ -133,7 +133,7 @@ fn sample_handoff_keeps_exact_path_and_does_not_publish_or_decode_it() {
             label: Some("tone".into()),
         }
     );
-    assert_eq!(plan.new_object_count(), 1);
+    plan.validate(&p).unwrap();
     assert!(p.racks.is_empty());
     let mut pref = WorkflowDraft::rack_with_sample(
         &p,
@@ -177,7 +177,7 @@ fn lane_and_place_pickers_reuse_derived_notes_and_existing_rack_by_stable_id() {
     };
     assert_eq!(lane_spec.name, "NewLane");
     assert_eq!(lane_spec.rack, RackChoice::Existing(1));
-    assert_eq!(lane_plan.new_object_count(), 1);
+    lane_plan.validate(&p).unwrap();
 
     // 2. `WorkflowKind::Place` filters `DraftField::Node` to Notes-producing nodes (including
     //    derived `Moving lead` #4 while excluding Degree curve `Harmony` #2).
@@ -202,7 +202,7 @@ fn lane_and_place_pickers_reuse_derived_notes_and_existing_rack_by_stable_id() {
     };
     assert_eq!(spec.node, NodeChoice::Existing(4));
     assert_eq!(spec.lane, LaneChoice::Existing(3));
-    assert_eq!(place_plan.new_object_count(), 1);
+    place_plan.validate(&p).unwrap();
     assert_eq!(p, before);
 }
 
@@ -219,7 +219,6 @@ fn playable_empty_workspace_stages_the_whole_graph_as_one_plan() {
     );
     text(&mut d, &p, "Neon\n");
     let plan = finish(&mut d, &p);
-    assert_eq!(plan.new_object_count(), 4);
     plan.validate(&p).unwrap();
     let WorkflowPlan::PlacedLane(place) = plan else {
         panic!()
@@ -669,7 +668,8 @@ fn unified_sound_choice_and_rack_template_creation() {
     .unwrap();
 
     let by_name = |name: &str| {
-        app.project()
+        app.document()
+            .project()
             .voice_racks()
             .find(|r| r.name == name)
             .unwrap()
@@ -696,7 +696,7 @@ fn unified_sound_choice_and_rack_template_creation() {
         sound: Some(SoundChoice::Preset("tr-808".into())),
     };
     app.apply(action).unwrap();
-    assert!(app.project().voice_racks().any(|r| {
+    assert!(app.document().project().voice_racks().any(|r| {
         r.name == "PresetKit" && r.voice_patch().is_some_and(|p| p.zones.len() == 16)
     }));
 }
@@ -708,7 +708,7 @@ fn mixer_fader_exact_entry_parses_bare_numbers_as_db_and_percent() {
 
     let mut app = App::new_in_memory(Project::demo(), "fader-db.json".into()).unwrap();
     app.press_keys(["4"]).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+    app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Master,
     ))
     .unwrap();
@@ -723,19 +723,19 @@ fn mixer_fader_exact_entry_parses_bare_numbers_as_db_and_percent() {
     };
 
     enter_fader(&mut app, "0");
-    assert_eq!(app.project().master.out.gain, 1.0);
+    assert_eq!(app.document().project().master.out.gain, 1.0);
 
     enter_fader(&mut app, "-3");
-    assert!((app.project().master.out.gain - db_to_lin(-3.0)).abs() < 1e-5);
+    assert!((app.document().project().master.out.gain - db_to_lin(-3.0)).abs() < 1e-5);
 
     enter_fader(&mut app, "-inf");
-    assert_eq!(app.project().master.out.gain, 0.0);
+    assert_eq!(app.document().project().master.out.gain, 0.0);
 
     enter_fader(&mut app, "50%");
-    assert!((app.project().master.out.gain - 0.5).abs() < 1e-6);
+    assert!((app.document().project().master.out.gain - 0.5).abs() < 1e-6);
 
     enter_fader(&mut app, "0%");
-    assert_eq!(app.project().master.out.gain, 0.0);
+    assert_eq!(app.document().project().master.out.gain, 0.0);
 }
 
 #[test]
@@ -745,23 +745,29 @@ fn mixer_shortcut_follows_active_lane_rack_and_cursor_syncs_section_blocks() {
     let mut app = App::new_in_memory(Project::demo(), "gm-rack.json".into()).unwrap();
     // Demo lanes: lane 1 -> Lead (rack 1), lane 2 -> Bass (rack 2), lane 3 -> Drums (rack 3).
     app.press_keys(["1"]).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(2), 0)); // Lane 2 (Bass -> rack 2)
+    app.apply(cadence_app::Cursor::Score(Some(2), 0)).unwrap(); // Lane 2 (Bass -> rack 2)
     app.press_keys(["4"]).unwrap();
-    assert_eq!(app.selected_rack(), RackRef::Rack(2));
+    assert_eq!(
+        app.editor().workspace().selection().rack(),
+        RackRef::Rack(2)
+    );
 
     // Pressing `4` while already in Mixer preserves the current rack (including Master).
-    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+    app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Master,
     ))
     .unwrap();
     app.press_keys(["4"]).unwrap();
-    assert_eq!(app.selected_rack(), RackRef::Master);
+    assert_eq!(app.editor().workspace().selection().rack(), RackRef::Master);
 
     // Back to Arrange on Lane 3 (Drums -> rack 3): `4` focuses rack 3.
     app.press_keys(["1"]).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(3), 0));
+    app.apply(cadence_app::Cursor::Score(Some(3), 0)).unwrap();
     app.press_keys(["4"]).unwrap();
-    assert_eq!(app.selected_rack(), RackRef::Rack(3));
+    assert_eq!(
+        app.editor().workspace().selection().rack(),
+        RackRef::Rack(3)
+    );
 
     // Capturing Section 2 (`Motion`, steps 64..256) turns Bass into a `§` section block;
     // landing the Arrange cursor on that `§` block syncs lane, node, and rack.
@@ -771,23 +777,32 @@ fn mixer_shortcut_follows_active_lane_rack_and_cursor_syncs_section_blocks() {
         at_step: Some(64),
     })
     .unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(3), 64));
-    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+    app.apply(cadence_app::Cursor::Score(Some(3), 64)).unwrap();
+    app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Master,
     ))
     .unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(2), 64));
-    let bass_lane = app.project().lane(2).unwrap();
-    assert_eq!(app.selected_lane(), Some(bass_lane.id));
-    assert_eq!(app.selected_node(), Some(5)); // Bass notes
-    assert_eq!(app.selected_rack(), RackRef::Rack(bass_lane.rack));
+    app.apply(cadence_app::Cursor::Score(Some(2), 64)).unwrap();
+    let bass_lane = app.document().project().lane(2).unwrap();
+    assert_eq!(
+        app.editor().workspace().selection().lane(),
+        Some(bass_lane.id)
+    );
+    assert_eq!(app.editor().workspace().selection().node(), Some(5)); // Bass notes
+    assert_eq!(
+        app.editor().workspace().selection().rack(),
+        RackRef::Rack(bass_lane.rack)
+    );
     // And `4` from a `§` section block also focuses the section block's rack.
-    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+    app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Master,
     ))
     .unwrap();
     app.press_keys(["4"]).unwrap();
-    assert_eq!(app.selected_rack(), RackRef::Rack(2));
+    assert_eq!(
+        app.editor().workspace().selection().rack(),
+        RackRef::Rack(2)
+    );
 }
 
 #[test]
@@ -798,7 +813,7 @@ fn mixer_add_picker_reports_exact_choice_count_and_clears_status_on_workflow_lau
     app.press_keys(["4"]).unwrap();
 
     // Voice Rack (`Saw`, rack 1) has 4 choices (`1–4`).
-    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+    app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Rack(1),
     ))
     .unwrap();
@@ -809,17 +824,29 @@ fn mixer_add_picker_reports_exact_choice_count_and_clears_status_on_workflow_lau
         app.status()
     );
     app.press_keys(["/", "s", "e", "n", "d"]).unwrap();
-    assert!(app.picker_searching());
+    assert!(
+        app.projection(&Default::default())
+            .picker()
+            .unwrap()
+            .searching
+    );
     assert!(!app.status().contains("1–4"));
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.picker_view().unwrap().items.len(), 1);
+    assert_eq!(
+        app.projection(&Default::default())
+            .picker()
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
     assert!(app.status().contains("1 / Enter"));
     app.press_keys(["Esc"]).unwrap();
     assert!(app.status().contains("1–4"));
     app.press_keys(["Esc"]).unwrap();
 
     // Master has no Send option -> 3 choices (`1–3`).
-    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+    app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Master,
     ))
     .unwrap();
@@ -832,7 +859,10 @@ fn mixer_add_picker_reports_exact_choice_count_and_clears_status_on_workflow_lau
 
     // Launching `ADD EFFECT` (`1`) clears the stale picker prompt from `app.status()`.
     app.press_keys(["1"]).unwrap();
-    let draft = app.authoring_view().expect("ADD EFFECT workflow active");
+    let draft = app
+        .projection(&Default::default())
+        .authoring()
+        .expect("ADD EFFECT workflow active");
     assert_eq!(draft.title, "ADD EFFECT");
     assert!(
         !app.status().contains("ADD TO MIXER"),

@@ -2,11 +2,11 @@
 use super::live_params::LiveParamCache;
 use super::output_observed;
 use crate::rack::RackTab;
-use crate::{App, Control, Detail};
+use crate::{Control, Detail};
 use cadence_core::dsp::sanitize_sample;
 use cadence_core::material::Id;
 use cadence_core::mixer::{RackRef, RackRole};
-use cadence_core::params::{format_hz, format_pan, ConductorSlotParam, InstrumentParam, ParamRef};
+use cadence_core::params::{format_hz, format_pan, InstrumentParam, ParamRef};
 use cadence_core::rack::{InPort, ModuleKind, ModuleKindTag, PitchTracking, RackModule};
 use cadence_core::sampler::SampleLoopMode;
 use std::borrow::Cow;
@@ -476,7 +476,7 @@ pub struct OutputDeckView {
 }
 
 pub(in crate::view) fn map_controls_with_cache(
-    app: &App,
+    frame: &crate::view::FrameProjection<'_>,
     controls: &[Control],
     cursor: usize,
     query_time: Option<f64>,
@@ -487,11 +487,7 @@ pub(in crate::view) fn map_controls_with_cache(
     } else {
         cursor.min(controls.len() - 1)
     };
-    let project = app.project();
-    let pointer_counts = controls
-        .iter()
-        .any(|c| matches!(c.target, crate::ControlTarget::Chain { .. }))
-        .then(|| project.pointer_counts());
+    let project = frame.playback.document().project();
     let mapped = controls
         .iter()
         .enumerate()
@@ -507,17 +503,21 @@ pub(in crate::view) fn map_controls_with_cache(
                 live_active,
             ) = match c.target {
                 crate::ControlTarget::Param(addr) => {
-                    let badge = app.midi_badge_for_param(addr);
-                    let learning = app.is_param_learning(addr);
-                    let drivers = app.param_driver_pills_cached(addr, live_cache);
+                    let badge = frame.midi.midi_badge_for_param(addr);
+                    let learning = frame.capture.midi().is_param_learning(addr);
+                    let drivers = frame.param_driver_pills_cached(addr, live_cache);
                     if let Some(live_norm) = query_time
-                        .and_then(|qt| app.evaluate_live_param_cached(addr, qt, live_cache))
+                        .and_then(|qt| frame.evaluate_live_param_cached(addr, qt, live_cache))
                     {
                         live_frame_position = query_time
-                            .and_then(|time| app.live_frame_readout(addr, time, live_cache))
+                            .and_then(|time| frame.live_frame_readout(addr, time, live_cache))
                             .map(|(position, _)| position);
                         let live_str = live_frame_position.map_or_else(
-                            || app.format_param_normalized_value(addr, live_norm),
+                            || {
+                                frame
+                                    .parameters
+                                    .format_param_normalized_value(addr, live_norm)
+                            },
                             |position| position.to_string(),
                         );
                         let disp = if live_str != c.display {
@@ -546,65 +546,6 @@ pub(in crate::view) fn map_controls_with_cache(
                         )
                     }
                 }
-                crate::ControlTarget::Macro(index) => {
-                    let addr = ParamRef::Macro { index };
-                    let badge = app.midi_badge_for_param(addr);
-                    let learning = app.is_param_learning(addr);
-                    let drivers = app.param_driver_pills_cached(addr, live_cache);
-                    (
-                        Some(addr),
-                        badge,
-                        learning,
-                        drivers,
-                        c.display.clone(),
-                        c.normalized,
-                        false,
-                    )
-                }
-                crate::ControlTarget::Chain { node: node_id, .. } => {
-                    let mut pills: Vec<String> = Vec::new();
-                    let mut address = None;
-                    let mut badge = None;
-                    let mut learning = false;
-                    let mut disp = c.display.clone();
-                    let mut norm = c.normalized;
-                    let mut live_active = false;
-                    if let Some(node) = project.node(node_id) {
-                        if node.body.is_bypassed() {
-                            pills.push("BYP".into());
-                            disp = disp.replace(" · bypassed", "");
-                        }
-                        if let Some(ptrs) = pointer_counts
-                            .as_ref()
-                            .and_then(|counts| counts.get(&node_id).copied())
-                            .filter(|&count| count >= 2)
-                        {
-                            pills.push(format!("×{ptrs}"));
-                            disp = disp.replace(&format!(" · {ptrs} pointers"), "");
-                        }
-                        if let Some(param) = node.body.primary_node_param() {
-                            let addr = ParamRef::Node {
-                                node: node_id,
-                                param,
-                            };
-                            address = Some(addr);
-                            badge = app.midi_badge_for_param(addr);
-                            learning = app.is_param_learning(addr);
-                            pills.extend(app.param_driver_pills_cached(addr, live_cache));
-                            if let Some(live_norm) = query_time
-                                .and_then(|qt| app.evaluate_live_param_cached(addr, qt, live_cache))
-                            {
-                                let live_str = app.format_param_normalized_value(addr, live_norm);
-                                if !disp.contains(&live_str) {
-                                    disp = format!("{disp} → {live_str}");
-                                }
-                                norm = Some(live_norm);
-                                live_active = true;
-                            }
-                        }
-                    }
-                    (address, badge, learning, pills, disp, norm, live_active)
-                }
                 _ => (
                     None,
                     None,
@@ -619,51 +560,17 @@ pub(in crate::view) fn map_controls_with_cache(
                 .normalized
                 .or(if !live_active { normalized } else { None });
             let default_normalized = address.and_then(|addr| {
-                app.default_param_native(addr)
-                    .and_then(|v| app.normalized_for_native(addr, v))
+                frame
+                    .parameters
+                    .default_param_native(addr)
+                    .and_then(|v| frame.parameters.normalized_for_native(addr, v))
             });
             let bipolar = address.is_some_and(ParamRef::is_bipolar);
             let discrete = address.is_some_and(ParamRef::is_discrete);
-            let steppable = address.is_some()
-                || matches!(
-                    c.target,
-                    crate::ControlTarget::Score(_)
-                        | crate::ControlTarget::Mute(_)
-                        | crate::ControlTarget::Solo(_)
-                        | crate::ControlTarget::LaneMute(_)
-                        | crate::ControlTarget::LaneSolo(_)
-                        | crate::ControlTarget::Bypass(_)
-                        | crate::ControlTarget::FilterEnvSource(_)
-                        | crate::ControlTarget::RackOutput(_)
-                        | crate::ControlTarget::EffectRack(_)
-                        | crate::ControlTarget::EffectSlot(_)
-                        | crate::ControlTarget::Duck { field: Some(_), .. }
-                )
-                || matches!(
-                    c.target,
-                    crate::ControlTarget::Zone { field, .. }
-                        if !matches!(
-                            field,
-                            crate::ZoneControl::Name | crate::ZoneControl::SamplePath
-                        )
-                );
-            let is_chain_item = matches!(
-                c.target,
-                crate::ControlTarget::Chain { .. }
-                    | crate::ControlTarget::ControlStage { .. }
-                    | crate::ControlTarget::Effect(_)
-                    | crate::ControlTarget::Duck { field: None, .. }
-                    | crate::ControlTarget::ModulationLink { .. }
-                    | crate::ControlTarget::MacroBinding { .. }
-                    | crate::ControlTarget::Node(_)
-                    | crate::ControlTarget::Lane(_)
-                    | crate::ControlTarget::SongHarmony(_)
-                    | crate::ControlTarget::Param(ParamRef::Song {
-                        slot: ConductorSlotParam::Feel,
-                    })
-                    | crate::ControlTarget::Placement(_)
-            );
-            let disabled = address.is_some_and(|addr| app.param_is_disabled_in_ui(addr));
+            let steppable = c.target.steppable();
+            let is_chain_item = c.target.is_chain_item();
+            let disabled =
+                address.is_some_and(|addr| frame.parameters.param_is_disabled_in_ui(addr));
             let driver_pill_kinds: Vec<ControlDriverPillKind> = driver_pills
                 .iter()
                 .map(|p| ControlDriverPillKind::classify(p))
@@ -677,12 +584,12 @@ pub(in crate::view) fn map_controls_with_cache(
                         project.denormalize_param_with_frames(
                             addr,
                             normalized?,
-                            app.total_frames_for_param(addr),
+                            frame.parameters.total_frames_for_param(addr),
                         )
                     } else {
                         project.read_param_native(addr)
                     }?;
-                    Some(app.format_param_compact_dial(addr, native))
+                    Some(frame.parameters.format_param_compact_dial(addr, native))
                 })
                 .unwrap_or_else(|| display.clone());
             ControlView {
@@ -706,7 +613,7 @@ pub(in crate::view) fn map_controls_with_cache(
                 driver_bypassed,
                 pinned: false,
                 selected: i == selected,
-                active_edit: app.value_input_matches_control(&c.target),
+                active_edit: frame.overlays.value_input_matches_control(&c.target),
                 midi_badge,
                 midi_learning,
             }
@@ -771,8 +678,7 @@ impl crate::view::FrameProjection<'_> {
     ) -> Option<f32> {
         let query_time = self.query_time;
         let addr = ParamRef::from_voice(rack_id, target);
-        self.app
-            .evaluate_live_param_cached(addr, query_time, live_cache)
+        self.evaluate_live_param_cached(addr, query_time, live_cache)
     }
 
     /// Borrow `module` directly when unmodulated, or clone only that single `RackModule`
@@ -785,12 +691,14 @@ impl crate::view::FrameProjection<'_> {
         live_cache: &mut LiveParamCache,
     ) -> (Cow<'a, RackModule>, bool) {
         let query_time = self.query_time;
-        let frames = self.app.module_sample_frames(rack_id, zone_id, module.id);
+        let frames = self
+            .parameters
+            .module_sample_frames(rack_id, zone_id, module.id);
         let mut eff_mod: Option<RackModule> = None;
         let mut markers = cadence_core::score::FrameControls::default();
         if frames != 0 && matches!(module.kind, ModuleKind::Sampler(_)) {
             let key = cadence_core::rack::module_sample_key(rack_id, zone_id, module.id);
-            if let Some(state) = self.app.live_sampler_frames(key, query_time, live_cache) {
+            if let Some(state) = self.live_sampler_frames(key, query_time, live_cache) {
                 let mut effective = module.clone();
                 if let ModuleKind::Sampler(sampler) = &mut effective.kind {
                     sampler.apply_params(state.params);
@@ -826,8 +734,7 @@ impl crate::view::FrameProjection<'_> {
         cursor: usize,
     ) -> RackLensView {
         let rack_ui = self
-            .app
-            .lenses()
+            .workspace
             .rack_ui_for_target(rack_ref)
             .copied()
             .unwrap_or_default();
@@ -844,10 +751,10 @@ impl crate::view::FrameProjection<'_> {
         let query_time = self.query_time;
         let mut live_cache = LiveParamCache::for_snapshot(snapshot);
         let raw_controls = self
-            .app
-            .control_descriptors_with_rack_ui(Detail::Rack(rack_ref), Some(rack_ui));
+            .controls()
+            .for_rack_ui(Detail::Rack(rack_ref), Some(rack_ui));
         let (mut controls, control_cursor) = map_controls_with_cache(
-            self.app,
+            self,
             &raw_controls,
             cursor,
             Some(query_time),
@@ -858,7 +765,7 @@ impl crate::view::FrameProjection<'_> {
             RackRef::Rack(id) => sanitize_wave(snapshot.track_waveform(id)),
         };
 
-        let Some(rack_obj) = self.app.project().rack_ref(rack_ref) else {
+        let Some(rack_obj) = self.playback.document().project().rack_ref(rack_ref) else {
             return RackLensView {
                 rack_ref,
                 name: match rack_ref {
@@ -884,10 +791,11 @@ impl crate::view::FrameProjection<'_> {
         let output_label = if rack_ref.is_master() {
             "DAC / WAV".to_string()
         } else {
-            self.app.rack_name(rack_obj.out.output).to_string()
+            crate::workspace::mixer::label(self.playback.document().project(), rack_obj.out.output)
+                .to_string()
         };
-        let muted = self.app.flags().rack_muted(rack_ref);
-        let solo = self.app.flags().rack_solo(rack_ref);
+        let muted = self.playback.document().flags().rack_muted(rack_ref);
+        let solo = self.playback.document().flags().rack_solo(rack_ref);
         let chain_focus = rack_ui.chain_focus();
 
         let chain_effects: Vec<RackInsertCardView> = rack_obj
@@ -906,20 +814,15 @@ impl crate::view::FrameProjection<'_> {
                         Some(Control {
                             group: d.kind.short_tag(),
                             label: param.label().into(),
-                            display: self.app.format_effect_param_native(param, native),
+                            display: self.parameters.format_effect_param_native(param, native),
                             normalized: Some(norm),
                             target: crate::ControlTarget::Param(addr),
-                            controlled: self.app.param_is_controlled(addr),
+                            controlled: self.parameters.param_is_controlled(addr),
                         })
                     })
                     .collect();
-                let (hero_controls, _) = map_controls_with_cache(
-                    self.app,
-                    &hero_raw,
-                    0,
-                    Some(query_time),
-                    &mut live_cache,
-                );
+                let (hero_controls, _) =
+                    map_controls_with_cache(self, &hero_raw, 0, Some(query_time), &mut live_cache);
                 RackInsertCardView {
                     device_id: d.id,
                     name: d.name.clone(),
@@ -941,10 +844,10 @@ impl crate::view::FrameProjection<'_> {
                 let tag = m.kind.tag().short_badge();
                 let active = chain_focus == crate::RackChainFocus::Modulator(m.id);
                 let mut raw_mod_controls = Vec::new();
-                self.app
+                self.controls()
                     .push_rack_modulator_controls(rack_ref, m.id, &mut raw_mod_controls);
                 let (all_mod_controls, _) = map_controls_with_cache(
-                    self.app,
+                    self,
                     &raw_mod_controls,
                     if active { cursor } else { 0 },
                     Some(query_time),
@@ -983,7 +886,7 @@ impl crate::view::FrameProjection<'_> {
                         Some(RackModLinkView {
                             link_id: l.id,
                             target_label: crate::links_ui::format_rack_mod_target(
-                                self.app.project(),
+                                self.playback.document().project(),
                                 rack_ref,
                                 l.target,
                             ),
@@ -993,7 +896,13 @@ impl crate::view::FrameProjection<'_> {
                     .collect();
                 let trigger_lane_label = m
                     .trigger_lane
-                    .and_then(|lid| self.app.lane(lid).map(|l| l.name.clone()))
+                    .and_then(|lid| {
+                        self.playback
+                            .document()
+                            .project()
+                            .lane(lid)
+                            .map(|l| l.name.clone())
+                    })
                     .unwrap_or_else(|| "Any Incoming".into());
                 let visual = self.build_rack_mod_visual(
                     rack_ref,
@@ -1037,7 +946,7 @@ impl crate::view::FrameProjection<'_> {
         };
 
         let (RackRef::Rack(id), Some(rack)) = (rack_ref, rack_obj.voice_patch()) else {
-            let project = self.app.project();
+            let project = self.playback.document().project();
             let incoming_sources: Vec<(String, RackRole)> = project
                 .racks
                 .iter()
@@ -1306,11 +1215,15 @@ impl crate::view::FrameProjection<'_> {
         let snapshot = self.snapshot;
         use cadence_core::dsp::{format_db_fixed, lin_to_meter_norm};
         let master = snapshot.rack_meter(RackRef::Master);
-        let (master_gr_db, master_gr_hold_db, master_gr_tag) = if self.app.is_solo_auditioning() {
-            (0.0, 0.0, None)
-        } else {
-            super::mixer::strip_dynamics_gr(&self.app.project().master.chain, snapshot)
-        };
+        let (master_gr_db, master_gr_hold_db, master_gr_tag) =
+            if self.playback.is_solo_auditioning() {
+                (0.0, 0.0, None)
+            } else {
+                super::mixer::strip_dynamics_gr(
+                    &self.playback.document().project().master.chain,
+                    snapshot,
+                )
+            };
         let observed = output_observed(snapshot);
         let rms_left = master.map_or(0.0, |m| sanitize_sample(m.output_rms[0]).max(0.0));
         let rms_right = master.map_or(0.0, |m| sanitize_sample(m.output_rms[1]).max(0.0));
@@ -1376,7 +1289,7 @@ impl crate::view::FrameProjection<'_> {
             ),
         });
         OutputDeckView {
-            title: if self.app.is_solo_auditioning() {
+            title: if self.playback.is_solo_auditioning() {
                 "AUDITION OUTPUT · 32-bit float"
             } else {
                 "MASTER OUTPUT · 32-bit float"
@@ -1411,6 +1324,7 @@ impl crate::view::FrameProjection<'_> {
 mod tests {
     use super::*;
     use crate::view::DeckView;
+    use crate::App;
     use crate::StudioCommand;
     use cadence_core::material::Project;
     use cadence_core::rack::{ModuleParam, PanelPin};
@@ -1445,8 +1359,8 @@ mod tests {
         let mut app = App::new_in_memory(project, "rack-pins-scope.json".into()).unwrap();
         app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
             .unwrap();
-        assert_eq!(app.rack_ui().tab, RackTab::Panel);
-        assert_eq!(app.rack_ui().panel_slot, 0);
+        assert_eq!(app.editor().workspace().rack_ui().tab, RackTab::Panel);
+        assert_eq!(app.editor().workspace().rack_ui().panel_slot, 0);
 
         let wave: Vec<f32> = (0..256)
             .map(|i| ((i as f32 / 256.0) * std::f32::consts::TAU * 3.0).sin() * 0.72)

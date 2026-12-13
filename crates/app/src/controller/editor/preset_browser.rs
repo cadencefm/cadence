@@ -2,7 +2,7 @@
 //! category filtering (`All` / `Synth` / `Sampler` / `Drums` / `Kit` / `Modular`), universal `/` search,
 //! live audition (`A`), and single-transaction undoable commit on `Enter` / zero-trace restore on `Esc`.
 use super::*;
-use crate::preview_browser::{FilterListKeyOutcome, FilterPicker, ProjectPreview};
+use crate::preview_browser::{FilterPicker, ProjectPreview};
 use cadence_core::music::note_name;
 use cadence_core::params::format_hz;
 use cadence_core::presets::RackPreset;
@@ -143,7 +143,7 @@ impl PresetBrowserState {
         self.list.selected(self.filter())
     }
 
-    fn replace_entries(&mut self, catalog: &PresetCatalog) {
+    pub(super) fn replace_entries(&mut self, catalog: &PresetCatalog) {
         let selected = self.selected_item().map(|item| item.id.clone());
         self.list.entries = build_preset_browser_entries(catalog);
         if let Some(position) = selected.and_then(|id| {
@@ -352,129 +352,96 @@ fn build_preset_browser_entries(
     all_entries
 }
 
-impl App {
-    /// Open the unified Sound Rack Preset Browser for the focused/selected Voice Rack.
-    pub(in crate::controller) fn open_preset_browser_for(
-        &mut self,
-        target: Option<Id>,
-    ) -> Result<Outcome> {
-        let mut out = self.cancel_active_preview_browser()?;
-        let Some(rack_id) = target else {
-            self.set_status("Select a Voice Rack before browsing presets");
-            return Ok(out);
-        };
-        let rack = self
-            .rack(rack_id)
-            .context("Selected Voice Rack is missing")?;
-        let voice = rack
-            .voice_patch()
-            .context("Selected Rack has no voice stage")?;
-        let rack_name = rack.name.clone();
-        let original_patch = voice.clone();
-        self.set_selected_rack(crate::RackRef::Rack(rack_id));
-        let session = ProjectPreview::capture(
-            self.document(),
-            OriginalPresetState {
-                patch: original_patch.clone(),
-                rack_ui: self.editor.workspace.rack_checkpoint(rack_id),
-            },
-        );
-
-        let all_entries = build_preset_browser_entries(self.presets());
-
-        let initial_cursor = all_entries
+impl PresetBrowserState {
+    pub(super) fn open(
+        doc: &Document,
+        workspace: &workspace::Workspace,
+        assets: &AssetCatalogs,
+        rack_id: Id,
+    ) -> Result<Self> {
+        let rack = doc
+            .authored_project()
+            .voice_rack(rack_id)
+            .context("Select a Voice Rack before browsing presets")?;
+        let patch = rack.voice_patch().context("Rack has no voice stage")?;
+        let entries = build_preset_browser_entries(assets.presets());
+        let cursor = entries
             .iter()
-            .position(|e| e.preset.patch == original_patch)
-            .unwrap_or(0);
-
-        self.open_sheet_overlay(ActiveOverlay::PresetBrowser(Box::new(PresetBrowserState {
+            .position(|entry| &entry.preset.patch == patch)
+            .unwrap_or_default();
+        Ok(Self {
             rack_id,
-            rack_name: rack_name.clone(),
-            session,
+            rack_name: rack.name.clone(),
+            session: ProjectPreview::capture(
+                doc,
+                OriginalPresetState {
+                    patch: patch.clone(),
+                    rack_ui: workspace.rack_checkpoint(rack_id),
+                },
+            ),
             category_idx: 0,
-            list: FilterPicker::new(all_entries, initial_cursor),
-        })));
-        out.merge(self.preview_browser_selection()?);
-        self.set_status(format!("Presets · {rack_name}"));
-        Ok(out)
+            list: FilterPicker::new(entries, cursor),
+        })
     }
 
-    /// Accept one selection through the same authored edit as a direct preset load.
-    pub(crate) fn commit_preset_browser(&mut self) -> Result<Outcome> {
-        let Some(browser) = self.overlays().preset_browser() else {
-            return Ok(Outcome::default());
+    pub(super) fn load(&self, doc: &Document) -> Result<Reply> {
+        let original = self.session.checked_original(doc)?;
+        let Some(item) = self.selected_item() else {
+            return Ok(Reply::Message(
+                "No matching preset · try a different filter".into(),
+            ));
         };
-        let Some(item) = browser.selected_item() else {
-            self.set_status("No matching preset · try a different filter");
-            return Ok(Outcome::default());
-        };
-        let rack = browser.rack_id;
-        if item.preset.patch == browser.session.original().patch {
-            let name = browser.rack_name.clone();
-            let out = self.cancel_active_preview_browser()?;
-            self.set_status(format!("Kept current patch on {name}"));
-            return Ok(out);
+        if item.preset.patch == original.patch {
+            return Ok(Reply::KeepTrial(format!(
+                "Kept current patch on {}",
+                self.rack_name
+            )));
         }
-        let preset = item.preset.clone();
-        self.apply(Request::InstallPreset(rack, preset))
+        Ok(Reply::InstallPreset(
+            self.rack_id,
+            Box::new(item.preset.clone()),
+        ))
     }
-    pub(crate) fn handle_preset_browser(&mut self, key: KeyEvent) -> Result<Outcome> {
-        let list_outcome = if let Some(pb) = self.editor.overlays.preset_browser_mut() {
-            pb.list.handle_key(key, pb.filter())
-        } else {
-            return Ok(Outcome::default());
-        };
 
-        match list_outcome {
-            FilterListKeyOutcome::Ignored => return Ok(Outcome::default()),
-            FilterListKeyOutcome::SearchStarted => {
-                self.set_status("Filtering presets");
-                return Ok(Outcome::default());
-            }
-            FilterListKeyOutcome::PreviewChanged => return self.preview_browser_selection(),
-            FilterListKeyOutcome::ToggleTransport => {
-                return self.apply(StudioCommand::PlayOrStopPreview)
-            }
-            FilterListKeyOutcome::CommitBrowser => {
-                return self.activate_browser_action(BrowserAction::Load)
-            }
-            FilterListKeyOutcome::CancelBrowser => return self.cancel_active_preview_browser(),
-            FilterListKeyOutcome::Unhandled => {}
+    pub(super) fn select_category(&mut self, index: usize) -> Reply {
+        if index >= PRESET_CATEGORIES.len() {
+            return Reply::Done;
         }
+        self.category_idx = index;
+        self.list.cursor = 0;
+        self.list.scroll_offset = None;
+        self.clamp_cursor();
+        Reply::Preview
+    }
 
+    pub(super) fn handle_key(&mut self, key: KeyEvent) -> Reply {
         use crate::commands::browser::PresetVerb;
+        if let Some(reply) = self
+            .list
+            .handle_key(key, self.filter())
+            .browser_reply("Filtering presets")
+        {
+            return reply;
+        }
         match PresetVerb::resolve(key) {
             Some(direction @ (PresetVerb::PreviousCategory | PresetVerb::NextCategory)) => {
-                if let Some(pb) = self.editor.overlays.preset_browser_mut() {
-                    let len = PRESET_CATEGORIES.len();
-                    let delta = if direction == PresetVerb::PreviousCategory {
-                        len - 1
-                    } else {
-                        1
-                    };
-                    pb.category_idx = (pb.category_idx + delta) % len;
-                    pb.list.cursor = 0;
-                    pb.clamp_cursor();
-                }
-                self.preview_browser_selection()
+                let len = PRESET_CATEGORIES.len();
+                let delta = if direction == PresetVerb::PreviousCategory {
+                    len - 1
+                } else {
+                    1
+                };
+                self.select_category((self.category_idx + delta) % len)
             }
-            Some(PresetVerb::Reload) => self.apply(Action::ReloadPresets),
-            Some(PresetVerb::Save) => self.activate_browser_action(BrowserAction::Save),
-            Some(PresetVerb::Audition) => self.activate_browser_action(BrowserAction::Audition),
-            None => Ok(Outcome::default()),
+            Some(PresetVerb::Reload) => Reply::command(Action::ReloadPresets),
+            Some(PresetVerb::Save) => Reply::command(BrowserAction::Save),
+            Some(PresetVerb::Audition) => Reply::command(BrowserAction::Audition),
+            None => Reply::Done,
         }
     }
 
-    pub(in crate::controller) fn reconcile_preset_browser(&mut self) -> Result<Outcome> {
-        let Some(browser) = self.editor.overlays.preset_browser_mut() else {
-            return Ok(Outcome::default());
-        };
-        browser.replace_entries(self.assets.current().presets());
-        self.preview_browser_selection()
-    }
-
-    pub fn preset_browser_view(&self) -> Option<PresetBrowserView> {
-        let pb = self.overlays().preset_browser()?;
+    pub(crate) fn view(&self) -> PresetBrowserView {
+        let pb = self;
         let vis = pb.visible_indices();
         let items: Vec<PresetBrowserItemView> = vis
             .iter()
@@ -500,7 +467,7 @@ impl App {
             .map(|(idx, &label)| (label, idx == pb.category_idx))
             .collect();
         let active_category = pb.active_category();
-        Some(PresetBrowserView {
+        PresetBrowserView {
             actions: vec![
                 BrowserAction::Save,
                 BrowserAction::Audition,
@@ -520,6 +487,6 @@ impl App {
             cursor: pb.list.cursor,
             scroll_offset: pb.list.scroll_offset,
             selected_details,
-        })
+        }
     }
 }

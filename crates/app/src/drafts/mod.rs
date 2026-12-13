@@ -1,5 +1,4 @@
 //! Cancellable authoring and object-creation drafts (`Draft`, `WorkflowDraft`) and modal commit handlers.
-mod commit;
 pub mod form;
 pub mod pattern;
 mod pattern_choices;

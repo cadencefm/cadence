@@ -1,5 +1,5 @@
 //! Immutable review data for a take at the current transport position.
-use super::{LiveSession, TakeSession};
+use super::TakeSession;
 use cadence_core::take::{Take, TakeChange};
 use std::cell::Ref;
 
@@ -113,14 +113,8 @@ fn build_cached_take_summary(key: TakeSummaryCacheKey, take: &Take) -> TakeSumma
     }
 }
 
-impl LiveSession {
-    pub(crate) fn take_summary(&self) -> Option<Ref<'_, TakeSummaryCache>> {
-        self.takes.summary(self.perf.next_step)
-    }
-}
-
 impl TakeSession {
-    fn summary(&self, next_step: u64) -> Option<Ref<'_, TakeSummaryCache>> {
+    pub(crate) fn summary(&self, next_step: u64) -> Option<Ref<'_, TakeSummaryCache>> {
         let (event_count, end_step) = if let Some(journal) = &self.active {
             (
                 journal.len(),

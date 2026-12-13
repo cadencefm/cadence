@@ -7,7 +7,7 @@
 use super::composition::{
     is_visible_node, lane_nodes, visible_upstream_inputs, walk_inline_input, CompositionEdgeKind,
 };
-use crate::{kind_label, App};
+use crate::kind_label;
 use cadence_core::material::{Id, Node, NodeBody, Project};
 use cadence_core::mixer::{EffectKind, RackRef, RackRole};
 use cadence_core::params::ParamRef;
@@ -289,13 +289,7 @@ impl GraphTarget {
     }
 }
 
-impl App {
-    pub(crate) fn selected_graph_target(&self) -> Option<GraphTarget> {
-        let cols = GraphTarget::columns(self.project());
-        let (col, row) = self.lenses().graph().signal().resolve(&cols);
-        cols.get(col)?.get(row).copied()
-    }
-
+impl crate::Document {
     pub(crate) fn graph_target_label(&self, target: GraphTarget) -> String {
         let project = self.project();
         match target {
@@ -309,7 +303,7 @@ impl App {
                 || format!("M{}", usize::from(index) + 1),
                 |m| format!("M{} {}", usize::from(index) + 1, m.name),
             ),
-            GraphTarget::Rack(r) => self.rack_name(r).to_string(),
+            GraphTarget::Rack(r) => crate::workspace::mixer::label(self.project(), r).to_string(),
             GraphTarget::Effect(id) => project
                 .device(id)
                 .map_or_else(|| format!("FX {id}"), |(_, d)| d.name.clone()),
@@ -510,43 +504,6 @@ impl App {
             edges: resolved,
         }
     }
-
-    pub(crate) fn resolve_signal_follow_cell(
-        &self,
-        raw_cols: &[Vec<GraphTarget>],
-    ) -> Option<(usize, usize)> {
-        let find_target = |needle| crate::workspace::GraphPage::locate(raw_cols, needle);
-        let focused_kind = self.layout().focused().map(|d| d.kind);
-        let primary = match focused_kind {
-            Some(crate::layout::DeckKind::Pattern) => self
-                .selected_node()
-                .and_then(|id| find_target(GraphTarget::Node(id))),
-            Some(crate::layout::DeckKind::Rack | crate::layout::DeckKind::Mixer) => {
-                find_target(GraphTarget::Rack(self.selected_rack()))
-            }
-            Some(crate::layout::DeckKind::Effect) => match self.detail() {
-                crate::Detail::Effect(dev_id) => find_target(GraphTarget::Effect(dev_id)),
-                _ => None,
-            },
-            Some(crate::layout::DeckKind::Macros) => {
-                find_target(GraphTarget::Macro(self.macro_ui().slot()))
-            }
-            Some(crate::layout::DeckKind::Arrange) => self
-                .selected_lane()
-                .and_then(|id| find_target(GraphTarget::Lane(id))),
-            _ => None,
-        };
-        primary
-            .or_else(|| {
-                self.selected_node()
-                    .and_then(|id| find_target(GraphTarget::Node(id)))
-            })
-            .or_else(|| {
-                self.selected_lane()
-                    .and_then(|id| find_target(GraphTarget::Lane(id)))
-            })
-            .or_else(|| find_target(GraphTarget::Rack(self.selected_rack())))
-    }
 }
 
 impl super::FrameProjection<'_> {
@@ -556,12 +513,12 @@ impl super::FrameProjection<'_> {
         page: &crate::workspace::GraphPage,
     ) -> GraphDeckView {
         let snapshot = self.snapshot;
-        let project = self.app.project();
+        let project = self.playback.document().project();
         let SignalGraphTopology {
             cols: raw_cols,
             raw_edges,
             edges: resolved_edges,
-        } = self.app.collect_signal_graph_topology();
+        } = self.playback.document().collect_signal_graph_topology();
         let titles: Vec<&'static str> = if project.macros.is_empty() {
             vec![
                 "SOURCES",
@@ -583,7 +540,13 @@ impl super::FrameProjection<'_> {
 
         // Resolve valid clamped selection (syncing live with global selection when unpinned in Follow mode).
         let (sel_col, sel_row) = follow_selection
-            .then(|| self.app.resolve_signal_follow_cell(&raw_cols))
+            .then(|| {
+                self.workspace.graph_follow(
+                    self.playback.document().project(),
+                    crate::GraphMode::Signal,
+                    &raw_cols,
+                )
+            })
             .flatten()
             .unwrap_or_else(|| page.resolve(&raw_cols));
         let selected_target = raw_cols[sel_col].get(sel_row).copied();
@@ -646,7 +609,12 @@ impl super::FrameProjection<'_> {
                         if bypassed {
                             badge.push_str(" · BYP");
                         }
-                        let period = self.app.node_period(id);
+                        let period = self
+                            .playback
+                            .document()
+                            .project()
+                            .editor_period(id)
+                            .unwrap_or(1);
                         let detail = if bypassed {
                             format!("{period} steps · bypassed")
                         } else {
@@ -668,8 +636,8 @@ impl super::FrameProjection<'_> {
                     GraphTarget::Lane(id) => {
                         let lane = project.lane(id);
                         let name = lane.map_or_else(|| format!("Lane {id}"), |x| x.name.clone());
-                        let muted = self.app.flags().lane_muted(id);
-                        let active = self.app.live().lane_state(id).is_some();
+                        let muted = self.playback.document().flags().lane_muted(id);
+                        let active = self.playback.performance().lane_state(id).is_some();
                         let badge = if muted {
                             "MUTED"
                         } else if active {
@@ -700,7 +668,7 @@ impl super::FrameProjection<'_> {
                             || format!("Macro {}", usize::from(index) + 1),
                             |m| m.name.clone(),
                         );
-                        let live = self.app.live_macro_modulation_at(index, query_time);
+                        let live = self.parameters.live_macro_modulation_at(index, query_time);
                         let eff = live
                             .as_ref()
                             .map_or_else(|| mac.map_or(0.0, |m| m.value), |driven| driven.value);
@@ -739,7 +707,7 @@ impl super::FrameProjection<'_> {
                         .to_string();
                         let send_cnt = rack.map_or(0, |r| r.out.sends.len());
                         let base_gain = rack.map_or(1.0, |r| r.out.gain);
-                        let (eff_gain, _, _) = self.app.evaluate_effective_rack_gain_at(
+                        let (eff_gain, _, _) = self.evaluate_effective_rack_gain_at(
                             RackRef::Rack(id),
                             base_gain,
                             query_time,
@@ -785,7 +753,11 @@ impl super::FrameProjection<'_> {
                         let peak = meter_peak.max(wave_peak);
                         let hot = meter.is_some_and(|m| m.hot) || peak > 1.0;
                         let clipped = meter.is_some_and(|m| m.clipped) || non_finite;
-                        let muted = self.app.flags().rack_muted(RackRef::Rack(id));
+                        let muted = self
+                            .playback
+                            .document()
+                            .flags()
+                            .rack_muted(RackRef::Rack(id));
                         (
                             name,
                             badge,
@@ -800,7 +772,7 @@ impl super::FrameProjection<'_> {
                         )
                     }
                     GraphTarget::Rack(RackRef::Master) => {
-                        let (eff_gain, _, _) = self.app.evaluate_effective_rack_gain_at(
+                        let (eff_gain, _, _) = self.evaluate_effective_rack_gain_at(
                             RackRef::Master,
                             project.master.out.gain,
                             query_time,
@@ -841,7 +813,7 @@ impl super::FrameProjection<'_> {
                             clipped,
                             true,
                             false,
-                            self.app.flags().rack_muted(RackRef::Master),
+                            self.playback.document().flags().rack_muted(RackRef::Master),
                         )
                     }
                     GraphTarget::Effect(dev_id) => {
@@ -853,7 +825,10 @@ impl super::FrameProjection<'_> {
                                 format!("FX·{tag}")
                             };
                             let gr = snapshot.effect_gain_reduction_db(dev_id);
-                            let owner_name = self.app.rack_name(owner);
+                            let owner_name = crate::workspace::mixer::label(
+                                self.playback.document().project(),
+                                owner,
+                            );
                             let detail = if gr > 0.25 {
                                 format!("{owner_name} · -{gr:.1} dB")
                             } else if dev.bypassed {
@@ -935,10 +910,9 @@ impl super::FrameProjection<'_> {
                 .iter()
                 .filter(|e| e.from_col == sel_col && e.from_row == sel_row)
                 .count();
-            let editable = self.app.graph_editable_cables(sel).len();
-            let removable = self.app.graph_removable_cables(sel).len();
-            if removable > 0 {
-                format!("{in_cnt} IN · {out_cnt} OUT · {editable} EDIT · {removable} UNLINK")
+            let count = self.parameters.graph_cables(sel).len();
+            if count > 0 {
+                format!("{in_cnt} IN · {out_cnt} OUT · {count} EDIT · {count} UNLINK")
             } else {
                 format!("{in_cnt} IN · {out_cnt} OUT")
             }
@@ -956,11 +930,8 @@ impl super::FrameProjection<'_> {
     }
 }
 
-impl App {
-    pub(crate) fn graph_editable_cables(
-        &self,
-        target: GraphTarget,
-    ) -> Vec<(GraphCable, String, String)> {
+impl crate::param_ops::Parameters<'_> {
+    pub(crate) fn graph_cables(&self, target: GraphTarget) -> Vec<(GraphCable, String, String)> {
         let project = self.project();
         let mut out = Vec::new();
         // 1. Return sends directly touching this Rack (outgoing sends, or incoming on a Return).
@@ -980,7 +951,10 @@ impl App {
                         format!(
                             "SEND {} → {}",
                             rack.name,
-                            self.rack_name(RackRef::Rack(send.target))
+                            crate::workspace::mixer::label(
+                                self.project(),
+                                RackRef::Rack(send.target)
+                            )
                         ),
                         format!("{:.0}%", send.amount * 100.0),
                     ));
@@ -1028,7 +1002,7 @@ impl App {
             };
             if hit {
                 let src_name = project.lane(d.source_lane).map_or("?", |l| l.name.as_str());
-                let dst_name = self.rack_name(d.target);
+                let dst_name = crate::workspace::mixer::label(self.project(), d.target);
                 out.push((
                     GraphCable::Duck(d.id),
                     format!("DUCK {}", d.name),
@@ -1086,7 +1060,11 @@ impl App {
                             rack: rack.id,
                             output: rack.out.output,
                         },
-                        format!("ROUTE {} → {}", rack.name, self.rack_name(rack.out.output)),
+                        format!(
+                            "ROUTE {} → {}",
+                            rack.name,
+                            crate::workspace::mixer::label(self.project(), rack.out.output)
+                        ),
                         "output bus route".into(),
                     ));
                 }
@@ -1123,18 +1101,12 @@ impl App {
         }
         out
     }
-
-    pub(crate) fn graph_removable_cables(
-        &self,
-        target: GraphTarget,
-    ) -> Vec<(GraphCable, String, String)> {
-        self.graph_editable_cables(target)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::App;
     use cadence_core::material::Project;
     use cadence_core::runtime::AudioSnapshot;
     use cadence_core::runtime::RackMeter;
@@ -1182,7 +1154,7 @@ mod tests {
 
         let view = app
             .projection(&snap)
-            .build_graph_view(false, app.lenses().graph().signal());
+            .build_graph_view(false, app.editor().workspace().graph().signal());
         let find_node = |target: GraphTarget| {
             view.columns
                 .iter()

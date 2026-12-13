@@ -144,7 +144,26 @@ mod tests {
     fn a_recording_fault_survives_navigation_and_new_feedback() {
         let mut app =
             crate::App::new_in_memory(crate::Project::demo(), "feedback.json".into()).unwrap();
-        app.report_recording_error("No space".into());
+        app.apply(crate::Action::ConfigureAudioInput {
+            device: Some(Some("Input".into())),
+            mode: None,
+            monitor: None,
+            latency_ms: None,
+        })
+        .unwrap();
+        let out = app
+            .apply(crate::Action::StartAudioRecord {
+                mode: Some(crate::RecordingMode::Free),
+                name: None,
+                target: Some(crate::BounceTarget::NewSampler),
+                place_in_arrange: Some(false),
+                bars: None,
+            })
+            .unwrap();
+        let Some(crate::RecordingHostCommand::Arm { request }) = out.recording_command else {
+            panic!("arm capture")
+        };
+        app.reject_recording_arm(&request, "No space".into());
         assert!(app.status().contains("No space"));
         app.set_status("Working");
         assert_eq!(app.status(), "Working");

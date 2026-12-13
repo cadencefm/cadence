@@ -6,7 +6,6 @@
 //! (`>= 2` pointers) nodes occupy first-class cards, while unnamed single-consumer nodes
 //! collapse compactly inline inside their consumer while preserving both main and side wires.
 use super::graph::connected_path;
-use crate::{App, ChainSite};
 use cadence_core::material::{
     ContextMode, Id, InstanceAt, Lane, Node, NodeBody, Project, Sheet, Sheets, TransformOp,
 };
@@ -390,17 +389,16 @@ fn visible_stage(
 /// the lane's sheets (`Instance > Section > Song`), along with its `ContextMode` and owning
 /// section instance when the sounding block belongs to a section or instance sheet.
 fn sounding_lanes(
-    app: &App,
+    project: &Project,
+    live: &cadence_core::live::Performance,
     sheets: &Sheets<'_>,
     step: u64,
 ) -> Vec<(Id, Id, Id, ContextMode, Option<InstanceAt>)> {
-    let project = app.project();
     project
         .lanes
         .iter()
         .filter_map(|lane| {
-            let (node, context, owner) = app
-                .live()
+            let (node, context, owner) = live
                 .lane_state(lane.id)
                 .map(|state| (state.entry.node, ContextMode::Follow, None))
                 .or_else(|| {
@@ -621,114 +619,30 @@ impl CompositionTarget {
     }
 }
 
-impl App {
-    /// The node under the Composition Graph's cursor.
-    pub(crate) fn selected_composition_target(&self) -> Option<CompositionTarget> {
-        let columns = CompositionTarget::columns(self.project());
-        let (col, row) = self.lenses().graph().composition().resolve(&columns);
-        columns.get(col)?.get(row).copied()
-    }
-
-    /// Where a transform can be added above `node`, or the transform removed: the one
-    /// placement, launch slot, or node that reads it as its main input. `Err` says why there
-    /// is no single place.
-    pub(crate) fn sole_reader_site(&self, node: Id) -> Result<ChainSite, String> {
-        let project = self.project();
-        let name = project
-            .node(node)
-            .map_or_else(|| format!("node {node}"), Node::display_name);
-        let mut sites: Vec<ChainSite> = Vec::new();
-        for lane in &project.lanes {
-            for placement in &lane.placements {
-                if placement.node == node {
-                    sites.push(ChainSite::Placement(placement.id));
-                }
-            }
-            for (slot, entry) in lane.launch.iter().enumerate() {
-                if entry.node == node {
-                    sites.push(ChainSite::Launch {
-                        lane: lane.id,
-                        slot,
-                    });
-                }
-            }
-        }
-        for item in project.sheet_items() {
-            if let Some(placement) = item.as_play() {
-                if placement.node == node {
-                    sites.push(ChainSite::Placement(placement.id));
-                }
-            }
-        }
-        for reader in &project.nodes {
-            if reader.body.main_source() == Some(node) {
-                sites.push(ChainSite::Node(reader.id));
-            }
-        }
-        match sites.as_slice() {
-            [site] => Ok(*site),
-            [] if project.consumers(node).is_empty() => Err(format!("Nothing reads {name} yet")),
-            [] => Err(format!(
-                "{name} is only a side input; change it from the transform that reads it"
-            )),
-            many => Err(format!(
-                "{} things read {name}; do this from the placement, launch slot, or node that should change",
-                many.len()
-            )),
-        }
-    }
-
-    pub(crate) fn resolve_composition_follow_cell(
-        &self,
-        raw_columns: &[Vec<CompositionTarget>],
-    ) -> Option<(usize, usize)> {
-        let find_target = |needle| crate::workspace::GraphPage::locate(raw_columns, needle);
-        let focused_kind = self.layout().focused().map(|d| d.kind);
-        let primary = match focused_kind {
-            Some(crate::layout::DeckKind::Pattern) => self
-                .selected_node()
-                .and_then(|id| find_target(CompositionTarget::Node(id))),
-            Some(crate::layout::DeckKind::Rack) => self
-                .selected_voice_rack_id()
-                .and_then(|id| find_target(CompositionTarget::Rack(id))),
-            Some(crate::layout::DeckKind::Arrange) => self
-                .selected_lane()
-                .and_then(|id| find_target(CompositionTarget::Lane(id))),
-            _ => None,
-        };
-        primary
-            .or_else(|| {
-                self.selected_node()
-                    .and_then(|id| find_target(CompositionTarget::Node(id)))
-            })
-            .or_else(|| {
-                self.selected_lane()
-                    .and_then(|id| find_target(CompositionTarget::Lane(id)))
-            })
-            .or_else(|| {
-                self.selected_voice_rack_id()
-                    .and_then(|id| find_target(CompositionTarget::Rack(id)))
-            })
-    }
-}
-
 impl super::FrameProjection<'_> {
     pub(super) fn build_composition_view(
         &self,
         follow_selection: bool,
         page: &crate::workspace::GraphPage,
     ) -> CompositionDeckView {
-        let project = self.app.project();
+        let project = self.playback.document().project();
         let sheets = project.sheets();
         let pointers = project.pointer_counts();
-        let raw_columns = CompositionTarget::columns_with(self.app.project(), &sheets, &pointers);
+        let raw_columns =
+            CompositionTarget::columns_with(self.playback.document().project(), &sheets, &pointers);
         let stages = raw_columns.len().saturating_sub(3);
         let mut titles = vec!["SOURCES".to_string()];
         titles.extend((1..=stages).map(|n| format!("STAGE {n}")));
         titles.extend(["LANES".into(), "RACKS".into()]);
 
         let (selected_col, selected_row) = follow_selection
-            .then(|| self.app.resolve_composition_follow_cell(&raw_columns))
+            .then(|| {
+                self.workspace.graph_follow(
+                    self.playback.document().project(),
+                    crate::GraphMode::Composition,
+                    &raw_columns,
+                )
+            })
             .flatten()
             .unwrap_or_else(|| page.resolve(&raw_columns));
         let selected = raw_columns[selected_col].get(selected_row).copied();
@@ -841,11 +755,14 @@ impl super::FrameProjection<'_> {
         // What is sounding at the playhead, traced back through every active input (walking
         // through inline unnamed chains and respecting bypassed transforms and ContextMode).
         let mut sounding: HashSet<CompositionTarget> = HashSet::new();
-        if self.app.live().playing {
-            let heard = self.app.song_step_heard();
-            for (lane_id, rack_id, node_id, context, owner) in
-                sounding_lanes(self.app, &sheets, heard)
-            {
+        if self.playback.performance().playing {
+            let heard = self.playback.song_step_heard();
+            for (lane_id, rack_id, node_id, context, owner) in sounding_lanes(
+                self.playback.document().project(),
+                self.playback.performance(),
+                &sheets,
+                heard,
+            ) {
                 sounding.insert(CompositionTarget::Lane(lane_id));
                 sounding.insert(CompositionTarget::Rack(rack_id));
 
@@ -953,7 +870,7 @@ impl super::FrameProjection<'_> {
     /// and each lane's chains through all inputs (including inline nodes), so a lane's chain
     /// reads as one colour across the deck. What no lane reaches takes the colour after the last lane.
     fn composition_colors(&self, sheets: &Sheets<'_>) -> HashMap<CompositionTarget, usize> {
-        let project = self.app.project();
+        let project = self.playback.document().project();
         let mut colors = HashMap::new();
         for (index, lane) in project.lanes.iter().enumerate() {
             colors.insert(CompositionTarget::Lane(lane.id), index);
@@ -984,7 +901,7 @@ impl super::FrameProjection<'_> {
         pointers: &HashMap<Id, usize>,
         sheets: &Sheets<'_>,
     ) -> (String, String, String, bool, bool) {
-        let project = self.app.project();
+        let project = self.playback.document().project();
         match target {
             CompositionTarget::Node(id) => {
                 let Some(node) = project.node(id) else {
@@ -1009,7 +926,7 @@ impl super::FrameProjection<'_> {
                 if bypassed {
                     badge.push_str(" · BYP");
                 }
-                let detail = node_detail(self.app, node, ptrs, bypassed);
+                let detail = node_detail(self.playback.document().project(), node, ptrs, bypassed);
                 (node.display_name(), badge, detail, ptrs == 0, bypassed)
             }
             CompositionTarget::Lane(id) => {
@@ -1022,8 +939,8 @@ impl super::FrameProjection<'_> {
                         false,
                     );
                 };
-                let live = self.app.live().lane_state(id).is_some();
-                let badge = if self.app.flags().lane_muted(id) {
+                let live = self.playback.performance().lane_state(id).is_some();
+                let badge = if self.playback.document().flags().lane_muted(id) {
                     "MUTED"
                 } else if live {
                     "LIVE"
@@ -1072,7 +989,7 @@ impl super::FrameProjection<'_> {
         sheets: &Sheets<'_>,
         inline_chain: &[String],
     ) -> String {
-        let project = self.app.project();
+        let project = self.playback.document().project();
         let (name, _, detail, _, bypassed) =
             self.describe_composition_node(target, pointers, sheets);
         match target {
@@ -1086,7 +1003,11 @@ impl super::FrameProjection<'_> {
                 format!(
                     "{name} · {} · {} steps{byp}{inline}",
                     node.body.summary(),
-                    self.app.node_period(id)
+                    self.playback
+                        .document()
+                        .project()
+                        .editor_period(id)
+                        .unwrap_or(1)
                 )
             }),
             CompositionTarget::Lane(_) => {
@@ -1104,17 +1025,16 @@ impl super::FrameProjection<'_> {
 /// A visible node card's detail line: transform settings or source length, harmony roles,
 /// bypassed indicator, and pointer count when != 1. Collapsed inline stages are exposed
 /// separately via `CompositionNode.inline_chain`.
-fn node_detail(app: &App, node: &Node, pointers: usize, bypassed: bool) -> String {
+fn node_detail(project: &Project, node: &Node, pointers: usize, bypassed: bool) -> String {
     let settings = node.body.summary();
     let label = node.body.label();
     let mut detail = match settings.strip_prefix(label).map(str::trim) {
         Some(rest) if !rest.is_empty() => rest.to_string(),
-        _ => format!("{} steps", app.node_period(node.id)),
+        _ => format!("{} steps", project.node_period(node.id).unwrap_or(1)),
     };
     if bypassed {
         detail.push_str(" · bypassed");
     }
-    let project = app.project();
     if project.harmony == Some(node.id) {
         detail.push_str(" · song harmony");
     }
@@ -1143,6 +1063,7 @@ fn node_detail(app: &App, node: &Node, pointers: usize, bypassed: bool) -> Strin
 mod tests {
     use super::*;
     use crate::Action;
+    use crate::App;
     use cadence_core::material::{
         Item, Launchable, PhaseMode, Placement, Section, SectionInstance, ValuePoint, ValueUnit,
     };
@@ -1309,7 +1230,7 @@ mod tests {
         let app = App::new_in_memory(project, "comp-inline.json".into()).unwrap();
         let view = app
             .projection(&Default::default())
-            .build_composition_view(false, app.lenses().graph().composition());
+            .build_composition_view(false, app.editor().workspace().graph().composition());
 
         let titles: Vec<&str> = view.columns.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, vec!["SOURCES", "STAGE 1", "LANES", "RACKS"]);
@@ -1614,7 +1535,7 @@ mod tests {
         let mut app = App::new_in_memory(project, "comp-sheets.json".into()).unwrap();
         let view = app
             .projection(&Default::default())
-            .build_composition_view(false, app.lenses().graph().composition());
+            .build_composition_view(false, app.editor().workspace().graph().composition());
 
         let lead_lane_node = view
             .columns
@@ -1646,7 +1567,7 @@ mod tests {
         // Verify live `sounding` highlighting across Song -> Chorus -> Override -> Silence.
         let is_sounding = |app: &App, target: CompositionTarget| -> bool {
             app.projection(&Default::default())
-                .build_composition_view(false, app.lenses().graph().composition())
+                .build_composition_view(false, app.editor().workspace().graph().composition())
                 .columns
                 .iter()
                 .flat_map(|c| &c.nodes)
@@ -1664,7 +1585,7 @@ mod tests {
 
         // Step 32 (`advance(33)` sets heard step = 32): Chorus instance 1 (LeadA + Arp + SecHarm).
         app.apply(crate::Action::Advance { steps: 33 }).unwrap();
-        assert_eq!(app.song_step_heard(), 32);
+        assert_eq!(app.playback().song_step_heard(), 32);
         assert!(is_sounding(&app, CompositionTarget::Node(lead_a)));
         assert!(is_sounding(&app, CompositionTarget::Node(arp_motif)));
         assert!(is_sounding(&app, CompositionTarget::Node(sec_harm)));
@@ -1673,14 +1594,14 @@ mod tests {
 
         // Step 64: Chorus instance 2 override (LeadB + SecHarm; LeadA quiet).
         app.apply(crate::Action::Advance { steps: 32 }).unwrap();
-        assert_eq!(app.song_step_heard(), 64);
+        assert_eq!(app.playback().song_step_heard(), 64);
         assert!(is_sounding(&app, CompositionTarget::Node(lead_b)));
         assert!(is_sounding(&app, CompositionTarget::Node(sec_harm)));
         assert!(!is_sounding(&app, CompositionTarget::Node(lead_a)));
 
         // Step 96: Break (Item::Silence on Lead lane — Lead lane & nodes quiet).
         app.apply(crate::Action::Advance { steps: 32 }).unwrap();
-        assert_eq!(app.song_step_heard(), 96);
+        assert_eq!(app.playback().song_step_heard(), 96);
         assert!(!is_sounding(&app, CompositionTarget::Lane(lead_lane)));
         assert!(!is_sounding(&app, CompositionTarget::Node(lead_a)));
         assert!(!is_sounding(&app, CompositionTarget::Node(lead_b)));

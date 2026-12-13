@@ -2,19 +2,16 @@
 use super::*;
 use cadence_core::macros::{MacroBinding, MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
 
-/// Explicit song edits always write the constant. A hand gesture may ride a driver.
-pub(super) enum MacroEdit {
-    Written,
-    ByHand(Option<document::CoalesceKey>),
-}
+use super::parameters::Change;
+use crate::document::SongEdit;
 
-impl App {
-    pub(super) fn edit_macro(
-        &mut self,
+impl Parameters<'_> {
+    pub(super) fn write_macro(
+        &self,
         index: u8,
         value: f32,
-        intent: MacroEdit,
-    ) -> Result<Outcome> {
+        key: Option<document::CoalesceKey>,
+    ) -> Result<Change> {
         ensure!(
             usize::from(index) < MAX_PROJECT_MACROS,
             "Macro slot must be 1..={MAX_PROJECT_MACROS}"
@@ -26,22 +23,10 @@ impl App {
             .macro_control(index)
             .map_or_else(|| MacroControl::default_name(index), |m| m.name.clone());
         let title = format!("M{} {name}", usize::from(index) + 1);
-        let (value, key) = match intent {
-            MacroEdit::Written => {
-                ensure!(
-                    (0.0..=1.0).contains(&value),
-                    "Macro value must be within 0.0..=1.0 (or 0%..=100%)"
-                );
-                (value, None)
-            }
-            MacroEdit::ByHand(key) => {
-                let value = value.clamp(0.0, 1.0);
-                if self.driven_target(target).is_some() {
-                    return self.ride(target, &title, value);
-                }
-                (value, key)
-            }
-        };
+        ensure!(
+            (0.0..=1.0).contains(&value),
+            "Macro value must be within 0.0..=1.0 (or 0%..=100%)"
+        );
         let label = match self.driven_now(target) {
             Some(driven) if driven.live => format!(
                 "{title} written as {:.0}% · live at {:.0}%",
@@ -55,26 +40,25 @@ impl App {
             ),
             None => format!("{title} → {:.0}%", value * 100.0),
         };
-        self.commit_coalesced(
-            vec![Edit::SetMacroValue { index, value }],
-            label,
-            key.unwrap_or(document::CoalesceKey::Macro(index)),
-            key.is_some(),
-        )
+        Ok(Change::Write(
+            SongEdit::new(vec![Edit::SetMacroValue { index, value }], label).gesture(
+                key.unwrap_or(document::CoalesceKey::Param(target)),
+                key.is_some(),
+            ),
+        ))
     }
 
     /// Where Project Macro `index` is now: where it is live or driven to if active/driven,
     /// otherwise its written value.
     pub(crate) fn macro_position(&self, index: u8) -> f32 {
         let target = ParamRef::Macro { index };
-        self.live()
-            .live_value(target)
+        self.live_value(target)
             .or_else(|| self.driven_now(target).map(|driven| driven.value))
             .or_else(|| self.project().macro_control(index).map(|m| m.value))
             .unwrap_or(0.0)
     }
 
-    pub(super) fn apply_rename_macro(&mut self, index: u8, name: String) -> Result<Outcome> {
+    pub(super) fn apply_rename_macro(&self, index: u8, name: String) -> Result<Change> {
         ensure!(
             usize::from(index) < MAX_PROJECT_MACROS,
             "Macro slot must be 1..={MAX_PROJECT_MACROS}"
@@ -88,16 +72,19 @@ impl App {
         macro_control.name = trimmed.clone();
         macro_control.validate_self()?;
         let label = format!("Renamed M{} → {trimmed}", usize::from(index) + 1);
-        self.commit(vec![Edit::PutMacro { macro_control }], label)
+        Ok(Change::Write(SongEdit::new(
+            vec![Edit::PutMacro { macro_control }],
+            label,
+        )))
     }
 
     pub(super) fn apply_bind_macro(
-        &mut self,
+        &self,
         index: u8,
         target: ParamRef,
         min: f32,
         max: f32,
-    ) -> Result<Outcome> {
+    ) -> Result<Change> {
         ensure!(
             usize::from(index) < MAX_PROJECT_MACROS,
             "Macro slot must be 1..={MAX_PROJECT_MACROS}"
@@ -111,13 +98,13 @@ impl App {
             .macro_control(index)
             .cloned()
             .unwrap_or_else(|| MacroControl::new(index, MacroControl::default_name(index)));
-        if let Some(existing) = macro_control
+        let position = if let Some(position) = macro_control
             .bindings
-            .iter_mut()
-            .find(|b| b.target == target)
+            .iter()
+            .position(|b| b.target == target)
         {
-            existing.min = min;
-            existing.max = max;
+            macro_control.bindings[position] = binding;
+            position
         } else {
             ensure!(
                 macro_control.bindings.len() < MAX_MACRO_BINDINGS,
@@ -125,7 +112,8 @@ impl App {
                 usize::from(index) + 1
             );
             macro_control.bindings.push(binding);
-        }
+            macro_control.bindings.len() - 1
+        };
         let (_, target_label) = self.format_macro_target(target);
         let min_display = self.format_param_normalized_value(target, min);
         let max_display = self.format_param_normalized_value(target, max);
@@ -135,14 +123,13 @@ impl App {
             usize::from(index) + 1,
             macro_control.name,
         );
-        self.commit(vec![Edit::PutMacro { macro_control }], label)
+        Ok(Change::Write(
+            SongEdit::new(vec![Edit::PutMacro { macro_control }], label)
+                .focus(workspace::EditFocus::MacroBinding { index, position }),
+        ))
     }
 
-    pub(super) fn apply_unbind_macro(
-        &mut self,
-        index: u8,
-        binding: Option<usize>,
-    ) -> Result<Outcome> {
+    pub(super) fn apply_unbind_macro(&self, index: u8, binding: Option<usize>) -> Result<Change> {
         ensure!(
             usize::from(index) < MAX_PROJECT_MACROS,
             "Macro slot must be 1..={MAX_PROJECT_MACROS}"
@@ -166,8 +153,10 @@ impl App {
             }
             None => {
                 if macro_control.bindings.is_empty() {
-                    self.set_status(format!("M{} has no bindings", usize::from(index) + 1));
-                    return Ok(Outcome::default());
+                    return Ok(Change::Notice(format!(
+                        "M{} has no bindings",
+                        usize::from(index) + 1
+                    )));
                 }
                 macro_control.bindings.clear();
                 format!(
@@ -177,17 +166,22 @@ impl App {
                 )
             }
         };
-        self.commit(vec![Edit::PutMacro { macro_control }], label)
+        Ok(Change::Write(SongEdit::new(
+            vec![Edit::PutMacro { macro_control }],
+            label,
+        )))
     }
 
-    pub(super) fn apply_clear_macro(&mut self, index: u8) -> Result<Outcome> {
+    pub(super) fn apply_clear_macro(&self, index: u8) -> Result<Change> {
         ensure!(
             usize::from(index) < MAX_PROJECT_MACROS,
             "Macro slot must be 1..={MAX_PROJECT_MACROS}"
         );
         if self.project().macro_control(index).is_none() {
-            self.set_status(format!("Macro {} is already empty", usize::from(index) + 1));
-            return Ok(Outcome::default());
+            return Ok(Change::Notice(format!(
+                "Macro {} is already empty",
+                usize::from(index) + 1
+            )));
         }
         let project = self.project();
         let target = ParamRef::Macro { index };
@@ -226,6 +220,6 @@ impl App {
         } else {
             format!("Cleared M{}", usize::from(index) + 1)
         };
-        self.commit(edits, label)
+        Ok(Change::Write(SongEdit::new(edits, label)))
     }
 }

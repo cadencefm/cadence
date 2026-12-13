@@ -155,7 +155,7 @@ impl GuiOutcomeHooks {
             .and_then(|out| out.last_error())
             .map(str::to_owned);
         if app.devices().midi_out_error != next {
-            app.set_midi_out_error(next);
+            app.report_midi_output_error(next);
             true
         } else {
             false
@@ -223,7 +223,7 @@ impl GuiOutcomeHooks {
                 );
             }
             self.midi_out = None;
-            app.set_midi_out_error(None);
+            app.report_midi_output_error(None);
             let state = match target {
                 MidiPort::Off => {
                     app.set_status("MIDI OUT disconnected");
@@ -241,7 +241,7 @@ impl GuiOutcomeHooks {
                         target.clone()
                     }
                     Err(err) => {
-                        app.set_midi_out_error(Some(format!("{err:#}")));
+                        app.report_midi_output_error(Some(format!("{err:#}")));
                         app.set_status(format!("MIDI OUT error: {err:#}"));
                         MidiPort::Missing(name.clone())
                     }
@@ -300,7 +300,7 @@ impl GuiOutcomeHooks {
                         app.set_status(err.clone());
                     }
                 }
-                app.set_midi_out_error(next_err);
+                app.report_midi_output_error(next_err);
             }
         }
         released
@@ -403,7 +403,7 @@ impl EngineBridge<'_> {
     }
 
     fn handle_device_change(&mut self, app: &mut App, change: AudioDeviceChange) -> bool {
-        let was_playing = app.playing();
+        let was_playing = app.playback().playing();
         let active_req = self.engine.active_request().clone();
         let primary_req = match &change {
             AudioDeviceChange::DeviceLost { .. } if active_req.output_device.is_some() => {
@@ -415,8 +415,8 @@ impl EngineBridge<'_> {
             _ => active_req.clone(),
         };
         let mut result = self.engine.reconfigure_device(
-            app.audio_project().clone(),
-            app.sample_bank(),
+            app.playback().audio_score().clone(),
+            app.assets().resolved().bank(),
             primary_req.clone(),
         );
         if result.is_err() && primary_req.output_device.is_some() {
@@ -425,13 +425,13 @@ impl EngineBridge<'_> {
                 ..primary_req
             };
             result = self.engine.reconfigure_device(
-                app.audio_project().clone(),
-                app.sample_bank(),
+                app.playback().audio_score().clone(),
+                app.assets().resolved().bank(),
                 fallback,
             );
         }
         let result = result.and_then(|()| super::restore_input(app, self.engine));
-        app.set_audio_inventory(self.engine.enumerate_inventory());
+        app.observe_audio_inventory(self.engine.enumerate_inventory());
         self.refresh_audio_status();
         match result {
             Ok(()) => {
@@ -588,7 +588,7 @@ impl HostBridge for EngineBridge<'_> {
             }
         }
         self.engine
-            .set_rack_activity_watch(app.active_patchbay_target());
+            .set_rack_activity_watch(app.controls().visible_patchbay());
         let mut redraw = false;
         if let Some(ctl) = &self.ctl {
             let mut live_capture = LiveCapture {
@@ -747,7 +747,7 @@ pub fn run_gui(
                 Err(err) => {
                     midi_startup_warnings
                         .push(format!("Saved MIDI OUT '{saved}' unavailable ({err:#})"));
-                    app.set_midi_out_error(Some(format!("{err:#}")));
+                    app.report_midi_output_error(Some(format!("{err:#}")));
                     None
                 }
             }
@@ -806,7 +806,7 @@ pub fn run_gui(
         last_device_change_notice: None,
     };
     let options = GuiOptions {
-        title: format!("Cadence — {}", app.project().title),
+        title: format!("Cadence — {}", app.document().project().title),
     };
     let res = cadence_gui::run_gui(app, &mut bridge, &options);
     #[cfg(feature = "midi")]
@@ -953,6 +953,7 @@ mod tests {
 
         let mut app = App::new_in_memory(Project::demo(), "midi-tail.json".into()).unwrap();
         let node = app
+            .document()
             .project()
             .nodes
             .iter()
@@ -963,7 +964,8 @@ mod tests {
         assert!(app
             .replace_midi_input(MidiPort::Connected("Keys".into()))
             .is_empty());
-        app.toggle_midi_record();
+        app.apply(cadence_app::StudioCommand::ToggleMidiRecord)
+            .unwrap();
         app.apply(cadence_app::Action::Play { playing: true })
             .unwrap();
         let note = |note| {
@@ -974,7 +976,7 @@ mod tests {
             })
         };
         let gap = |n| MidiInputEvent::Lost(NonZeroU64::new(n).unwrap());
-        app.handle_midi(note(60)).unwrap();
+        app.apply(note(60)).unwrap();
         let mut hooks = GuiOutcomeHooks {
             last_midi_change: Instant::now(),
             midi_in: None,
@@ -992,15 +994,16 @@ mod tests {
         apply_outcome_with_hooks(&mut app, None, &Outcome::default(), &mut hooks).unwrap();
         assert!(hooks.retiring.is_none());
         assert!(app.midi().input_port().is_none());
-        assert!(app.held_midi_notes().is_empty());
+        assert!(app.held_pitches().is_empty());
         assert!(app.midi().input_warning().unwrap().contains("3 events"));
-        let NodeBody::Notes { events, .. } = &app.node(node).unwrap().body else {
+        let NodeBody::Notes { events, .. } = &app.document().project().node(node).unwrap().body
+        else {
             panic!()
         };
         assert_eq!(events.iter().find(|e| e.step == 0).unwrap().chord.len(), 2);
-        let revision = app.revision();
+        let revision = app.document().revision();
         apply_outcome_with_hooks(&mut app, None, &Outcome::default(), &mut hooks).unwrap();
-        assert_eq!(app.revision(), revision);
+        assert_eq!(app.document().revision(), revision);
     }
 
     #[test]

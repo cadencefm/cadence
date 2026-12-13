@@ -40,127 +40,137 @@ pub enum SoundOp {
     },
 }
 impl SoundOp {
-    pub(super) fn dispatch(self, app: &mut App, rack: Id, zone: u16) -> Result<Outcome> {
-        match self {
-            Self::SelectRackTab(tab) => app.apply(StudioCommand::SetRackTab(tab)),
+    pub(super) fn resolve(
+        self,
+        document: &Document,
+        workspace: &mut crate::workspace::Workspace,
+        assets: &AssetCatalogs,
+        rack: Id,
+        zone: u16,
+    ) -> Result<Reply> {
+        let project = document.project();
+        let patch = project.voice_patch(rack).context("Voice Rack missing")?;
+        let active = patch.zone(zone).context("Zone missing")?;
+        let patchbay = |w: &crate::workspace::Workspace| {
+            w.patchbay_status(project, rack)
+                .map_or(Reply::Done, Reply::Message)
+        };
+        Ok(match self {
+            Self::SelectRackTab(tab) => Reply::command(StudioCommand::SetRackTab(tab)),
             Self::SelectRackModule(slot) | Self::BrowseRackModule(slot) => {
-                app.apply(crate::Cursor::Panel(slot));
-                if matches!(self, Self::BrowseRackModule(_)) {
-                    return app.browse_samples();
+                if slot > active.modules.len() {
+                    return Ok(Reply::Done);
                 }
-                Ok(Outcome::default())
+                workspace.select_panel_slot(project, rack, slot);
+                if matches!(self, Self::BrowseRackModule(_)) {
+                    Reply::command(StudioCommand::BrowseSamples)
+                } else {
+                    Reply::Done
+                }
             }
             Self::InspectZone(index) => {
-                app.editor.workspace.select_zone(
-                    app.playback.project(),
+                workspace.select_zone(
+                    project,
                     rack,
                     crate::workspace::ZoneChoice::Inspect(index),
                     None,
                 );
-                Ok(Outcome::default())
+                Reply::Done
             }
             Self::SelectRackZone(index) | Self::SelectRackKitZone(index) => {
+                let Some(z) = patch.zones.get(index) else {
+                    return Ok(Reply::Done);
+                };
                 let tab = matches!(self, Self::SelectRackKitZone(_)).then_some(RackTab::Panel);
-                app.select_zone_index(rack, index, tab);
-                app.update_zone_tab_status(rack);
-                Ok(Outcome::default())
+                workspace.select_zone(project, rack, crate::workspace::ZoneChoice::Id(z.id), tab);
+                workspace
+                    .zone_status(project, rack)
+                    .map_or(Reply::Done, Reply::Message)
             }
-            Self::ToggleRackModuleBypass { module_id } => app.apply(
-                BypassTarget::Module {
+            Self::ToggleRackModuleBypass { module_id } => {
+                Reply::Command(Command::ToggleBypass(BypassTarget::Module {
                     rack,
                     zone,
                     module: module_id,
-                }
-                .toggle(),
-            ),
+                }))
+            }
             Self::ToggleRackZoneMuted { zone_index } | Self::ToggleRackZoneSolo { zone_index } => {
-                let Some(zone) = app.voice_patch(rack).and_then(|p| p.zones.get(zone_index)) else {
-                    return Ok(Outcome::default());
+                let Some(z) = patch.zones.get(zone_index) else {
+                    return Ok(Reply::Done);
                 };
                 let flag = if matches!(self, Self::ToggleRackZoneMuted { .. }) {
                     MixFlag::Mute
                 } else {
                     MixFlag::Solo
                 };
-                app.apply(
-                    MixTarget::Zone {
-                        rack,
-                        zone: zone.id,
-                    }
-                    .toggle(flag),
-                )
+                Reply::Command(MixTarget::Zone { rack, zone: z.id }.toggle(flag))
             }
             Self::ToggleRackKitGrid => {
-                if let Some(show) = app.editor.workspace.toggle_kit_grid(app.playback.project()) {
-                    app.set_status(if show {
-                        "Kit Zone Grid · click any voice to inspect its circuit"
-                    } else {
-                        "Rack Macro Circuit"
-                    });
-                }
-                Ok(Outcome::default())
+                workspace
+                    .toggle_kit_grid(project)
+                    .map_or(Reply::Done, |show| {
+                        Reply::Message(
+                            if show {
+                                "Kit Zone Grid · click any voice to inspect its circuit"
+                            } else {
+                                "Rack Macro Circuit"
+                            }
+                            .into(),
+                        )
+                    })
             }
             Self::OpenRackSampleDeck { module_id } => {
-                app.open_sample_deck_for(rack, zone, module_id)
+                let key = module_sample_key(rack, zone, module_id);
+                Reply::Visit(crate::workspace::Visit::Sample {
+                    key,
+                    frames: assets.resolved().sample(key).map_or(0, |s| s.frames),
+                })
             }
             Self::SetRackStripScroll(first) => {
-                app.editor
-                    .workspace
-                    .set_rack_strip(app.playback.project(), first);
-                Ok(Outcome::default())
+                workspace.set_rack_strip(project, first);
+                Reply::Done
             }
-            Self::SelectRackCable(cable_id) => {
-                if app.editor.workspace.select_patchbay_cable(
-                    app.playback.project(),
-                    rack,
-                    zone,
-                    cable_id,
-                ) {
-                    app.update_patchbay_status(rack);
+            Self::SelectRackCable(id) => {
+                if !workspace.select_patchbay_cable(project, rack, zone, id) {
+                    return Ok(Reply::Done);
                 }
-                Ok(Outcome::default())
+                patchbay(workspace)
             }
             Self::SelectPatchbayNode { col, row, open } => {
-                if let Some(module) = app.editor.workspace.select_patchbay_node(
-                    app.playback.project(),
-                    rack,
-                    col,
-                    row,
-                ) {
-                    if open {
-                        app.focus_rack_module_panel(rack, module);
-                    } else {
-                        app.update_patchbay_status(rack);
-                    }
+                let Some(module) = workspace.select_patchbay_node(project, rack, col, row) else {
+                    return Ok(Reply::Done);
+                };
+                if open {
+                    workspace
+                        .focus_panel_module(project, rack, module)
+                        .map_or(Reply::Done, |name| {
+                            Reply::Message(format!("Panel · {name}"))
+                        })
+                } else {
+                    patchbay(workspace)
                 }
-                Ok(Outcome::default())
             }
             Self::ConnectRackCable {
                 from_module,
                 to_module,
                 to_port_index,
-            } => Self::connect_rack_cable(app, rack, zone, from_module, to_module, to_port_index),
-            Self::DisconnectRackCable { cable_id } => app.apply(Action::RackDisconnectCable {
+            } => Self::connect_rack_cable(active, rack, from_module, to_module, to_port_index)?,
+            Self::DisconnectRackCable { cable_id } => Reply::command(Action::RackDisconnectCable {
                 rack,
                 zone,
                 cable: cable_id,
             }),
-        }
+        })
     }
 
     fn connect_rack_cable(
-        app: &mut App,
+        zone: &RackZone,
         rack_id: Id,
-        zone_id: u16,
         from_module: u16,
         to_module: u16,
         to_port_index: Option<u8>,
-    ) -> Result<Outcome> {
+    ) -> Result<Reply> {
         ensure!(from_module != to_module, "Cannot patch a module to itself");
-        let zone = app
-            .voice_patch(rack_id)
-            .and_then(|v| v.zone(zone_id))
-            .context("Active rack zone missing")?;
         let from_kind = zone
             .module(from_module)
             .with_context(|| format!("Source module m{from_module} missing"))?
@@ -187,14 +197,14 @@ impl SoundOp {
             })?,
         };
         let amount = cable_default_amount(to_kind, to_port);
-        app.apply(Action::RackConnectCable {
+        Ok(Reply::command(Action::RackConnectCable {
             rack: rack_id,
             zone: zone.id,
             from_module,
             to_module,
             to_port,
             amount,
-        })
+        }))
     }
 }
 
@@ -229,91 +239,71 @@ pub enum ChainOp {
 }
 
 impl ChainOp {
-    pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
-        match self {
+    pub(in crate::controller::editor) fn resolve(
+        self,
+        project: &Project,
+        workspace: &mut crate::workspace::Workspace,
+    ) -> Result<Reply> {
+        Ok(match self {
             Self::FocusRackChain { rack, focus } => {
-                if !app.set_rack_chain_focus(rack, focus) {
-                    return Ok(Outcome::default());
+                if !workspace.select_rack_chain_stage(project, rack, focus) {
+                    return Ok(Reply::Done);
                 }
-                app.set_selected_rack(rack);
-                app.set_status(match focus {
-                    RackChainFocus::Overview => {
-                        format!("{} · Chain Overview", app.rack_name(rack))
-                    }
-                    RackChainFocus::Out => format!("{} · Out Strip", app.rack_name(rack)),
-                    RackChainFocus::Effect(id) => app.effect(id).map_or_else(
-                        || format!("{} · Effect #{id}", app.rack_name(rack)),
-                        |(_, d)| format!("{} · {}", app.rack_name(rack), d.name),
-                    ),
-                    RackChainFocus::Modulator(mid) => app
-                        .rack_ref(rack)
-                        .and_then(|r| r.modulator(mid))
-                        .map_or_else(
-                            || format!("{} · Modulator #{mid}", app.rack_name(rack)),
-                            |m| format!("{} · {}", app.rack_name(rack), m.name),
-                        ),
-                });
-                Ok(Outcome::default())
+                workspace.select_rack(rack);
+                let owner = project.rack_ref(rack).context("Rack missing")?;
+                let label = match focus {
+                    RackChainFocus::Overview => "Chain Overview",
+                    RackChainFocus::Out => "Out Strip",
+                    RackChainFocus::Effect(id) => project
+                        .device(id)
+                        .context("Effect missing")?
+                        .1
+                        .name
+                        .as_str(),
+                    RackChainFocus::Modulator(id) => owner
+                        .modulator(id)
+                        .context("Modulator missing")?
+                        .name
+                        .as_str(),
+                };
+                Reply::Message(format!("{} · {label}", owner.name))
             }
             Self::ToggleRackModulatorBypass { rack, modulator } => {
-                app.apply(BypassTarget::RackMod { rack, modulator }.toggle())
-            }
-            Self::CycleRackModulatorTriggerLane { rack, modulator } => {
-                let Some(cur_lane) = app
-                    .rack_ref(rack)
-                    .and_then(|r| r.modulator(modulator))
-                    .map(|m| m.trigger_lane)
-                else {
-                    return Ok(Outcome::default());
-                };
-                let lane_ids: Vec<Id> = app.project().lanes.iter().map(|l| l.id).collect();
-                let next_lane = match cur_lane {
-                    None => lane_ids.first().copied(),
-                    Some(lid) => lane_ids
-                        .iter()
-                        .position(|&x| x == lid)
-                        .and_then(|idx| lane_ids.get(idx + 1).copied()),
-                };
-                app.apply(Action::RackSetModulatorTriggerLane {
+                Reply::Command(Command::ToggleBypass(BypassTarget::RackMod {
                     rack,
                     modulator,
-                    lane: next_lane,
+                }))
+            }
+            Self::CycleRackModulatorTriggerLane { rack, modulator } => {
+                let Some(current) = project.rack_ref(rack).and_then(|r| r.modulator(modulator))
+                else {
+                    return Ok(Reply::Done);
+                };
+                let mut lanes = project.lanes.iter();
+                if let Some(id) = current.trigger_lane {
+                    lanes.find(|l| l.id == id);
+                }
+                Reply::command(Action::RackSetModulatorTriggerLane {
+                    rack,
+                    modulator,
+                    lane: lanes.next().map(|l| l.id),
                 })
             }
             Self::RemoveRackModulator { rack, modulator } => {
-                app.apply(Action::RackRemoveModulator { rack, modulator })
+                Reply::command(Action::RackRemoveModulator { rack, modulator })
             }
             Self::RemoveRackModLink { rack, link } => {
-                app.apply(Action::RackRemoveModLink { rack, link })
+                Reply::command(Action::RackRemoveModLink { rack, link })
             }
             Self::ToggleEffectBypass { device_id } => {
-                app.apply(BypassTarget::Effect(device_id).toggle())
+                Reply::Command(Command::ToggleBypass(BypassTarget::Effect(device_id)))
             }
-            Self::OpenEffectDevice(device_id) => {
-                if app.effect(device_id).is_some() {
-                    app.apply(StudioCommand::OpenEffect(device_id))?;
-                }
-                Ok(Outcome::default())
-            }
+            Self::OpenEffectDevice(id) => Reply::command(StudioCommand::OpenEffect(id)),
             Self::ToggleFocusedEffectBypass => {
-                if let Detail::Effect(device) = app.detail() {
-                    return app.apply(BypassTarget::Effect(device).toggle());
-                }
-                if let Detail::Rack(rack) = app.detail() {
-                    if let RackChainFocus::Effect(device) = app.rack_chain_focus(rack) {
-                        return app.apply(BypassTarget::Effect(device).toggle());
-                    }
-                }
-                if app.mixer_canvas_focused() {
-                    app.clamp_mixer_slot();
-                    if let MixerSlot::Insert(idx) = app.mixer_ui().slot() {
-                        if let Some(device) = app.mixer_focused_insert(idx) {
-                            return app.apply(BypassTarget::Effect(device).toggle());
-                        }
-                    }
-                }
-                Ok(Outcome::default())
+                workspace.focused_effect(project).map_or(Reply::Done, |id| {
+                    Reply::Command(Command::ToggleBypass(BypassTarget::Effect(id)))
+                })
             }
-        }
+        })
     }
 }

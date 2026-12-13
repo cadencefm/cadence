@@ -24,7 +24,7 @@ fn session() -> (App, Arc<MemoryHostIo>, Id) {
         monitor: None,
     })
     .unwrap();
-    let rack = app.project().voice_racks().next().unwrap().id;
+    let rack = app.document().project().voice_racks().next().unwrap().id;
     (app, io, rack)
 }
 
@@ -35,7 +35,12 @@ fn add_pad(app: &mut App, rack: Id) -> Result<u16> {
         midi: Some(36),
         sample_path: None,
     })?;
-    Ok(app.active_rack_zone(rack).unwrap().id)
+    Ok(app
+        .editor()
+        .workspace()
+        .active_rack_zone(app.document().project(), rack)
+        .unwrap()
+        .id)
 }
 
 fn replacement(rack: Id, zone_id: u16) -> BounceTarget {
@@ -74,7 +79,7 @@ fn record(app: &mut App, target: BounceTarget) -> Arc<RecordingRequest> {
     let Some(RecordingHostCommand::Arm { request }) = arm.recording_command else {
         panic!("expected an armed input")
     };
-    app.claim_recording_arm(&request).unwrap();
+    app.recording_input().claim(&request).unwrap();
     request
 }
 
@@ -139,9 +144,9 @@ fn check_sample_publication<F>(
     let seed = bounce(app, BounceTarget::NewSampler);
     write_wav(io, &seed.output_path);
     app.complete_bounce(&seed, 0.01).unwrap();
-    let song = app.project().clone();
+    let song = app.document().project().clone();
     app.apply(Action::SetTempo { bpm: 149.0 }).unwrap();
-    let edited = app.project().clone();
+    let edited = app.document().project().clone();
     app.apply(Action::Undo).unwrap();
     let rows = catalog_rows(app);
     let count = app.assets().sample_count();
@@ -154,13 +159,19 @@ fn check_sample_publication<F>(
         } else {
             // The rendered file is valid, but the next live ring cannot fit.
             let next = u64::MAX - cadence_core::material::LIVE_RING_STEPS / 2;
-            app.observe_transport(next - 1, next, true, false);
+            app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+                absolute_step: next - 1,
+                next_step: next,
+                playing: true,
+                pending: false,
+                ..Default::default()
+            });
             wav_bytes()
         };
-        let revision = app.revision();
-        let dirty = app.dirty();
+        let revision = app.document().revision();
+        let dirty = app.document().dirty();
         let stamp = app.durable_document().stamp();
-        let audio = app.audio_project().clone();
+        let audio = app.playback().audio_score().clone();
         let error = complete(app, io, &bytes).unwrap_err();
         if malformed {
             assert!(io.load_sample_file(&path, None).is_err());
@@ -175,33 +186,41 @@ fn check_sample_publication<F>(
         assert!(!app.recording().needs_recovery());
         assert_eq!(app.assets().sample_count(), count);
         assert_eq!(catalog_rows(app), rows);
-        assert_eq!(app.project(), &song);
-        assert_eq!(app.audio_project(), &audio);
+        assert_eq!(app.document().project(), &song);
+        assert_eq!(app.playback().audio_score(), &audio);
         assert_eq!(app.durable_document().stamp(), stamp);
-        assert_eq!(app.revision(), revision);
-        assert_eq!(app.dirty(), dirty);
+        assert_eq!(app.document().revision(), revision);
+        assert_eq!(app.document().dirty(), dirty);
         assert_eq!(io.read_file(&path).unwrap(), bytes);
         rejected.push((path, bytes));
-        app.observe_transport(0, 0, false, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: 0,
+            next_step: 0,
+            playing: false,
+            pending: false,
+            ..Default::default()
+        });
         app.apply(Action::Redo).unwrap();
-        assert_eq!(app.project(), &edited);
+        assert_eq!(app.document().project(), &edited);
         app.apply(Action::Undo).unwrap();
-        assert_eq!(app.project(), &song);
+        assert_eq!(app.document().project(), &song);
     }
 
     let (path, complete) = request(app);
     assert!(rejected.iter().all(|(prior, _)| prior != &path));
-    let revision = app.revision();
+    let revision = app.document().revision();
     let outcome = complete(app, io, &wav_bytes()).unwrap();
     assert!(outcome.changed && outcome.samples_changed);
-    assert_eq!(app.revision(), revision + 1);
+    assert_eq!(app.document().revision(), revision + 1);
     assert_eq!(app.assets().sample_count(), count + 1);
     assert!(app
         .assets()
         .visible_samples()
         .any(|(_, entry)| entry.path == path));
     assert!(app
-        .sample_bank()
+        .assets()
+        .resolved()
+        .bank()
         .iter()
         .any(|(_, sample)| sample.resolved_path == path));
     for (prior, bytes) in rejected {
@@ -212,7 +231,7 @@ fn check_sample_publication<F>(
             .all(|(_, entry)| entry.path != prior));
     }
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project(), &song);
+    assert_eq!(app.document().project(), &song);
 }
 
 #[test]
@@ -244,7 +263,7 @@ fn recording_publishes_a_browser_entry_only_with_its_zone_edit() {
         (
             take.output_path.clone(),
             move |app: &mut App, io: &MemoryHostIo, bytes: &[u8]| {
-                let ticket = app.seal_recording(take, capture())?;
+                let ticket = app.recording_input().seal(take, capture())?;
                 publish(app, io, &ticket, bytes)
             },
         )
@@ -265,10 +284,16 @@ fn removed_destinations_stay_retired_after_recreation_and_undo() {
         if restore {
             app.apply(Action::Undo).unwrap();
             app.apply(Action::Undo).unwrap();
-            assert!(app.voice_patch(rack).unwrap().zone(zone).is_some());
+            assert!(app
+                .document()
+                .project()
+                .voice_patch(rack)
+                .unwrap()
+                .zone(zone)
+                .is_some());
         }
-        let before = app.project().clone();
-        let revision = app.revision();
+        let before = app.document().project().clone();
+        let revision = app.document().revision();
         let samples = app.assets().sample_count();
         assert!(app
             .complete_bounce(&render, 0.01)
@@ -276,13 +301,13 @@ fn removed_destinations_stay_retired_after_recreation_and_undo() {
             .to_string()
             .contains("Target zone"));
         let output = take.output_path.clone();
-        let ticket = app.seal_recording(take, capture()).unwrap();
+        let ticket = app.recording_input().seal(take, capture()).unwrap();
         let error = publish(&mut app, &io, &ticket, &wav_bytes()).unwrap_err();
         assert!(format!("{error:#}").contains("Target zone"), "{error:#}");
         assert_eq!(io.load_sample_file(&output, None).unwrap().frames, FRAMES);
         assert!(!app.recording().needs_recovery());
-        assert_eq!(app.project(), &before);
-        assert_eq!(app.revision(), revision);
+        assert_eq!(app.document().project(), &before);
+        assert_eq!(app.document().revision(), revision);
         assert_eq!(app.assets().sample_count(), samples);
         assert!(!app.recording().is_active());
     }
@@ -293,20 +318,36 @@ fn recording_follows_a_renamed_zone_across_reorder() {
     let (mut app, io, rack) = session();
     let zone = add_pad(&mut app, rack).unwrap();
     let take = record(&mut app, replacement(rack, zone));
-    app.apply(crate::Request::RenameZone(rack, zone, "Accent".into()))
-        .unwrap();
-    app.reorder_rack_zone(rack, -1).unwrap();
-    let before = app.project().clone();
-    let ticket = app.seal_recording(take, capture()).unwrap();
+    app.apply(crate::Action::ZoneRename {
+        rack: Some(rack),
+        name: "Accent".into(),
+    })
+    .unwrap();
+    app.apply(crate::Action::Edit {
+        edit: crate::Edit::ReorderRackZone {
+            rack,
+            zone,
+            target_index: 0,
+        },
+    })
+    .unwrap();
+    let before = app.document().project().clone();
+    let ticket = app.recording_input().seal(take, capture()).unwrap();
     publish(&mut app, &io, &ticket, &wav_bytes()).unwrap();
-    let current = app.voice_patch(rack).unwrap().zone(zone).unwrap();
+    let current = app
+        .document()
+        .project()
+        .voice_patch(rack)
+        .unwrap()
+        .zone(zone)
+        .unwrap();
     assert_eq!(current.name, "Accent");
     assert!(current
         .modules
         .iter()
         .any(|m| matches!(m.kind, ModuleKind::Sampler(_))));
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project(), &before);
+    assert_eq!(app.document().project(), &before);
 }
 
 #[test]
@@ -316,30 +357,35 @@ fn cancelled_recording_cannot_finish_an_identical_new_capture() {
     app.apply(Action::CancelAudioRecord).unwrap();
     let active = record(&mut app, BounceTarget::NewSampler);
     assert_eq!(cancelled.output_path, active.output_path);
-    let revision = app.revision();
-    assert!(app.seal_recording(cancelled, capture()).is_err());
+    let revision = app.document().revision();
+    assert!(app.recording_input().seal(cancelled, capture()).is_err());
     assert!(app.recording().owns(&active));
-    assert_eq!(app.revision(), revision);
-    let ticket = app.seal_recording(Arc::clone(&active), capture()).unwrap();
+    assert_eq!(app.document().revision(), revision);
+    let ticket = app
+        .recording_input()
+        .seal(Arc::clone(&active), capture())
+        .unwrap();
     publish(&mut app, &io, &ticket, &wav_bytes()).unwrap();
-    assert!(app.seal_recording(active, capture()).is_err());
+    assert!(app.recording_input().seal(active, capture()).is_err());
     assert!(app
         .publish_recording(&ticket, |_, _| panic!("expired ticket reached writer"))
         .is_err());
-    assert_eq!(app.revision(), revision + 1);
+    assert_eq!(app.document().revision(), revision + 1);
 }
 
 #[test]
 fn replacing_a_patch_retires_matching_zone_numbers_in_both_directions() {
-    let (mut app, _, rack) = session();
-    let zone = app.voice_patch(rack).unwrap().zones[0].id;
+    let (mut app, io, rack) = session();
+    let zone = app.document().project().voice_patch(rack).unwrap().zones[0].id;
     let old = bounce(&mut app, replacement(rack, zone));
     let mut patch = RackPatch::default_synth();
     patch.zones[0].set_name("New lead").unwrap();
-    app.apply(crate::Request::InstallPreset(
+    let path = "/virtual/takes/lead.preset.json";
+    io.insert_preset(path, RackPreset::new("Lead", None, patch));
+    app.apply(Action::LoadPreset {
         rack,
-        RackPreset::new("Lead", None, patch),
-    ))
+        preset: path.into(),
+    })
     .unwrap();
     let new = bounce(&mut app, replacement(rack, zone));
     assert!(app
@@ -370,18 +416,24 @@ fn zone_allocation_survives_branching_and_refuses_exhaustion() {
     app.apply(Action::Undo).unwrap();
     let fresh = add_pad(&mut app, rack).unwrap();
     assert!(fresh > abandoned);
-    let mut patch = app.voice_patch(rack).unwrap().clone();
+    let mut patch = app.document().project().voice_patch(rack).unwrap().clone();
     patch.zone_mut(fresh).unwrap().id = u16::MAX;
     app.apply(Action::SetRackPatch { rack, patch }).unwrap();
     app.apply(Action::Undo).unwrap();
-    let revision = app.revision();
+    let revision = app.document().revision();
     assert!(add_pad(&mut app, rack)
         .unwrap_err()
         .to_string()
         .contains("exhausted"));
-    assert_eq!(app.revision(), revision);
+    assert_eq!(app.document().revision(), revision);
     app.apply(Action::Redo).unwrap();
-    assert!(app.voice_patch(rack).unwrap().zone(u16::MAX).is_some());
+    assert!(app
+        .document()
+        .project()
+        .voice_patch(rack)
+        .unwrap()
+        .zone(u16::MAX)
+        .is_some());
 }
 
 #[test]
@@ -389,9 +441,9 @@ fn an_atomic_remove_and_restore_retires_the_old_request_without_an_empty_undo_st
     let (mut app, _, rack) = session();
     let zone = add_pad(&mut app, rack).unwrap();
     let request = bounce(&mut app, replacement(rack, zone));
-    let before = app.project().clone();
-    let revision = app.revision();
-    let original = app.voice_patch(rack).unwrap().clone();
+    let before = app.document().project().clone();
+    let revision = app.document().revision();
+    let original = app.document().project().voice_patch(rack).unwrap().clone();
     let mut reduced = original.clone();
     reduced.zones.retain(|z| z.id != zone);
     app.apply(Action::Transaction {
@@ -407,21 +459,27 @@ fn an_atomic_remove_and_restore_retires_the_old_request_without_an_empty_undo_st
         ],
     })
     .unwrap();
-    assert_eq!(app.project(), &before);
-    assert_eq!(app.revision(), revision);
+    assert_eq!(app.document().project(), &before);
+    assert_eq!(app.document().revision(), revision);
     assert!(app
         .complete_bounce(&request, 0.01)
         .unwrap_err()
         .to_string()
         .contains("replaced"));
     app.apply(Action::Undo).unwrap();
-    assert!(app.voice_patch(rack).unwrap().zone(zone).is_none());
+    assert!(app
+        .document()
+        .project()
+        .voice_patch(rack)
+        .unwrap()
+        .zone(zone)
+        .is_none());
 }
 
 #[test]
 fn recovery_and_undo_cannot_redirect_any_kind_of_render() {
     let (mut app, _, rack) = session();
-    let zone = app.voice_patch(rack).unwrap().zones[0].id;
+    let zone = app.document().project().voice_patch(rack).unwrap().zones[0].id;
     let requests = [
         bounce(&mut app, BounceTarget::NewSampler),
         bounce(
@@ -434,9 +492,13 @@ fn recovery_and_undo_cannot_redirect_any_kind_of_render() {
         ),
         bounce(&mut app, replacement(rack, zone)),
     ];
-    let snapshot = app.project().clone();
-    app.restore_recovered_snapshot(snapshot, LiveFlags::default())
-        .unwrap();
+    let snapshot = app.document().project().clone();
+    app.apply(crate::Command::Recover {
+        checkpoint: app.document().save_path().clone(),
+        project: Box::new(snapshot),
+        flags: LiveFlags::default(),
+    })
+    .unwrap();
     let after_recovery = bounce(&mut app, replacement(rack, zone));
     app.apply(Action::Undo).unwrap();
     for request in requests.iter().chain([&after_recovery]) {

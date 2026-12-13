@@ -21,7 +21,12 @@ impl Click<'_> {
                 );
             }
             ChromeHit::PlayToggle | ChromeHit::AuditionBadge => {
-                apply_op(app, WorkspaceOp::TogglePlay, outcome, redraw);
+                apply_op(
+                    app,
+                    cadence_app::StudioCommand::PlayOrStopPreview,
+                    outcome,
+                    redraw,
+                );
             }
             ChromeHit::ModeToggle => {
                 let on_editable_pattern = find_pattern_view_for_tile(frame, tile)
@@ -42,10 +47,15 @@ impl Click<'_> {
                 }
             }
             ChromeHit::ClipClear => {
-                apply_op(app, WorkspaceOp::ClearClips, outcome, redraw);
+                apply_op(
+                    app,
+                    cadence_app::Action::ClearMeters { rack: None },
+                    outcome,
+                    redraw,
+                );
             }
             ChromeHit::FollowToggle => {
-                apply_op(app, WorkspaceOp::CycleFollow, outcome, redraw);
+                apply_op(app, cadence_app::Action::ToggleFollow, outcome, redraw);
             }
             ChromeHit::SongPropsOpen => {
                 apply_op(app, OverlayOp::SongProperties, outcome, redraw);

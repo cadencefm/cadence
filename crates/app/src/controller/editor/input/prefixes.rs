@@ -1,64 +1,56 @@
-//! Navigation along links from the focused item.
+//! Follow the linked curve, filter source or selected material input.
 use super::*;
 
-impl App {
-    /// Follow the linked node or source definition.
-    pub(crate) fn execute_go_follow_source(&mut self) -> Result<Outcome> {
+impl Editor {
+    pub(in crate::controller) fn follow_source(
+        &self,
+        doc: &Document,
+        params: Parameters<'_>,
+    ) -> Result<Reply> {
+        let project = doc.project();
+        let w = self.workspace();
         if self.deck_focused() {
+            let target = Controls::new(w, params, doc.flags()).selected_target();
             if let Some(
-                &ControlTarget::Node(nid)
-                | &ControlTarget::ModulationLink { node: nid, .. }
-                | &ControlTarget::ControlStage { curve: nid, .. },
-            ) = self
-                .control_descriptors()
-                .get(self.control_cursor())
-                .map(|c| &c.target)
+                ControlTarget::ModulationLink { node, .. }
+                | ControlTarget::ControlStage { curve: node, .. },
+            ) = target
             {
-                self.apply(StudioCommand::OpenNode(nid))?;
-                self.normalize_focus();
-                return Ok(Outcome::default());
+                return Ok(Reply::command(StudioCommand::OpenNode(node)));
             }
-            if let Detail::Effect(dev_id) = self.detail() {
-                if let Some((_, dev)) = self.effect(dev_id) {
+            if let Detail::Effect(id) = w.detail() {
+                if let Some((_, dev)) = project.device(id) {
                     if let cadence_core::mixer::EffectKind::Filter(fp) = dev.kind {
-                        if let Some(nid) = fp.env_node_id {
-                            self.apply(StudioCommand::OpenNode(nid))?;
-                            self.normalize_focus();
-                            return Ok(Outcome::default());
+                        if let Some(node) = fp.env_node_id {
+                            return Ok(Reply::command(StudioCommand::OpenNode(node)));
                         }
-                        if matches!(
-                            self.control_descriptors()
-                                .get(self.control_cursor())
-                                .map(|c| &c.target),
-                            Some(ControlTarget::FilterEnvSource(_))
-                        ) {
-                            self.set_status("Filter uses the Groove Bank · choose a node or fork the active groove"
-                                    );
-                            return Ok(Outcome::default());
+                        if matches!(target, Some(ControlTarget::FilterEnvSource(_))) {
+                            return Ok(Reply::Message("Filter uses the Groove Bank · choose a node or fork the active groove".into()));
                         }
                     }
                 }
             }
         }
-        let on_pattern = self
-            .layout()
-            .focused()
-            .is_some_and(|d| d.kind == layout::DeckKind::Pattern);
-        let source = on_pattern
-            .then(|| self.selected_node_object())
-            .flatten()
-            .and_then(|n| {
-                let sources = n.body.sources();
-                if sources.is_empty() {
-                    None
-                } else {
-                    let idx = self.source_cursor().min(sources.len() - 1);
-                    sources.get(idx).copied()
-                }
-            });
-        let id = source.or(self.selected_node()).context("Select material")?;
-        self.apply(StudioCommand::OpenNode(id))?;
-        self.normalize_focus();
-        Ok(Outcome::default())
+        let node = w.selection().node().context("Select material")?;
+        let source = if w.pattern_canvas_focused() {
+            let sources = project
+                .node(node)
+                .context("Material missing")?
+                .body
+                .sources();
+            sources
+                .get(
+                    w.pattern_state()
+                        .position
+                        .source()
+                        .min(sources.len().saturating_sub(1)),
+                )
+                .copied()
+        } else {
+            None
+        };
+        Ok(Reply::command(StudioCommand::OpenNode(
+            source.unwrap_or(node),
+        )))
     }
 }

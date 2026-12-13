@@ -347,7 +347,7 @@ mod tests {
     fn chrome_header_trail_and_deck_frames_emit_hit_targets() {
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("chrome_hits.json")).unwrap();
-        let rack0 = app.project().voice_racks().next().unwrap().id;
+        let rack0 = app.document().project().voice_racks().next().unwrap().id;
         app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack0)))
             .unwrap();
         let snap = AudioSnapshot::default();
@@ -399,7 +399,9 @@ mod tests {
     fn arrange_deck_emits_hits_and_scales_vertical_zoom() {
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("arrange_hits.json")).unwrap();
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
         let snap = AudioSnapshot::default();
         let mut frame = app.frame_view(&snap, STATUS);
         let dl_default = build_dl(&frame);
@@ -492,11 +494,13 @@ mod tests {
     fn pattern_deck_modes_emit_hits_and_scales_vertical_zoom() {
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("pattern_hits.json")).unwrap();
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
         let snap = AudioSnapshot::default();
 
         // 1. Notes mode + vertical zoom
-        let notes_id = app.project().max_id() + 1;
+        let notes_id = app.document().project().max_id() + 1;
         app.apply(Action::Edit {
             edit: Edit::PutNode {
                 node: Node::named(
@@ -591,7 +595,7 @@ mod tests {
         assert!(has_text(&dl_zoomed, "V 175%"));
 
         // 2. Rhythm mode
-        let rhythm_id = app.project().max_id() + 1;
+        let rhythm_id = app.document().project().max_id() + 1;
         app.apply(Action::Edit {
             edit: Edit::PutNode {
                 node: Node::named(
@@ -612,7 +616,7 @@ mod tests {
         );
 
         // 3. Values mode
-        let values_id = app.project().max_id() + 1;
+        let values_id = app.document().project().max_id() + 1;
         app.apply(Action::Edit {
             edit: Edit::PutNode {
                 node: Node::named(
@@ -651,7 +655,7 @@ mod tests {
         assert_target_topmost(&dl_values, vp.target);
 
         // 4. Transform sources strip
-        let xform_id = app.project().max_id() + 1;
+        let xform_id = app.document().project().max_id() + 1;
         app.apply(Action::Edit {
             edit: Edit::PutNode {
                 node: Node::named(
@@ -759,7 +763,9 @@ mod tests {
             .unwrap() = rack;
 
         let mut app = App::new_in_memory(project, PathBuf::from("rack_hits.json")).unwrap();
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
         app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
             .unwrap();
         let snap = AudioSnapshot::default();
@@ -790,7 +796,7 @@ mod tests {
             .position(|m| m.module_id == Some(3))
             .expect("Env slot");
 
-        app.apply(cadence_app::Cursor::Panel(filter_slot));
+        app.apply(cadence_app::Cursor::Panel(filter_slot)).unwrap();
         let dl_filter = build_dl(&app.frame_view(&snap, STATUS));
         for tab in [RackTab::Panel, RackTab::Patchbay, RackTab::Zones] {
             assert_target_topmost(&dl_filter, HitTarget::Rack(RackHit::Tab(tab)));
@@ -806,7 +812,7 @@ mod tests {
         assert!(matches!(filter_handle.shape, HitShape::Circle { .. }));
         assert_target_topmost(&dl_filter, filter_handle.target);
 
-        app.apply(cadence_app::Cursor::Panel(env_slot));
+        app.apply(cadence_app::Cursor::Panel(env_slot)).unwrap();
         let dl_env = build_dl(&app.frame_view(&snap, STATUS));
         let env_pt = *dl_env
             .hits()
@@ -938,7 +944,9 @@ mod tests {
             }),
         }];
         let mut app = App::new_in_memory(project, PathBuf::from("effect_hits.json")).unwrap();
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
         let snap = AudioSnapshot::default();
 
         // Filter
@@ -984,11 +992,13 @@ mod tests {
             App::new_in_memory(Project::demo(), PathBuf::from("mixer_hits.json")).unwrap();
         app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Mixer))
             .unwrap();
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
         let snap = AudioSnapshot::default();
         let dl = build_dl(&app.frame_view(&snap, STATUS));
 
-        let ch0 = RackRef::Rack(app.project().racks[0].id);
+        let ch0 = RackRef::Rack(app.document().project().racks[0].id);
         assert!(dl
             .hits()
             .find_target(HitTarget::Mixer(MixerHit::Strip(ch0)))
@@ -1036,6 +1046,7 @@ mod tests {
         })
         .unwrap();
         let rack_id = app
+            .document()
             .project()
             .racks
             .iter()
@@ -1048,7 +1059,9 @@ mod tests {
             cadence_app::layout::DeckKind::Sample,
         ))
         .unwrap();
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
 
         let snap = AudioSnapshot::default();
         let frame = app.frame_view(&snap, STATUS);
@@ -1071,7 +1084,7 @@ mod tests {
         }
         assert!(!has_text(&dl_default, "V 2.5×"));
 
-        app.apply_pointer_op(cadence_app::pointer::ViewportOp::ZoomDeckVertical {
+        app.apply(cadence_app::pointer::ViewportOp::ZoomDeckVertical {
             target: cadence_app::pointer::ViewportTarget::active(DeckKind::Sample),
             factor: 2.5,
         })
@@ -1084,7 +1097,9 @@ mod tests {
     fn bank_macros_devices_and_object_decks_emit_hits() {
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("misc_deck_hits.json")).unwrap();
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
         let snap = AudioSnapshot::default();
 
         // Bank (dual-live Sections + Launch + Material)
@@ -1113,7 +1128,7 @@ mod tests {
         assert_target_topmost(&dl_bank, mat_row.target);
 
         // Macros
-        let ch0 = RackRef::Rack(app.project().racks[0].id);
+        let ch0 = RackRef::Rack(app.document().project().racks[0].id);
         app.apply(Action::BindMacro {
             index: 0,
             target: ParamRef::Out {
@@ -1164,8 +1179,8 @@ mod tests {
             .any(|e| matches!(e.target, HitTarget::Devices(DevicesHit::Row(_)))));
 
         // Orbit Lens (opened by activating a Section)
-        let inst0 = app.project().instances[0].id;
-        app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenOrbitLens {
+        let inst0 = app.document().project().instances[0].id;
+        app.apply(cadence_app::pointer::ScoreOp::OpenOrbitLens {
             instance_id: Some(inst0),
         })
         .unwrap();
@@ -1183,7 +1198,9 @@ mod tests {
 
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("graph_hits.json")).unwrap();
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
         let snap = AudioSnapshot::default();
 
         // Signal Graph
@@ -1215,13 +1232,13 @@ mod tests {
 
         let zoom_graph = |app: &mut App, horizontal, vertical| {
             let target = ViewportTarget::active(DeckKind::Graph);
-            app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+            app.apply(ViewportOp::ZoomDeckHorizontal {
                 target,
                 factor: horizontal,
                 anchor: None,
             })
             .unwrap();
-            app.apply_pointer_op(ViewportOp::ZoomDeckVertical {
+            app.apply(ViewportOp::ZoomDeckVertical {
                 target,
                 factor: vertical,
             })
@@ -1290,8 +1307,10 @@ mod tests {
         assert_target_topmost(&dl, HitTarget::Overlay(OverlayHit::Row(0)));
 
         // 2. FileHub
-        app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Quick))
-            .unwrap();
+        app.apply(cadence_app::StudioCommand::FileHub(
+            cadence_app::FileHubTarget::Tab(FileHubTab::Quick),
+        ))
+        .unwrap();
         let dl = build_dl(&app.frame_view(&snap, STATUS));
         assert_eq!(
             dl.hits().hit_test(12.0, 200.0).map(|e| e.target),
@@ -1325,11 +1344,15 @@ mod tests {
         assert_target_topmost(&dl, HitTarget::Overlay(OverlayHit::Row(0)));
 
         // 5. PresetBrowser
-        let rack0 = app.project().voice_racks().next().unwrap().id;
+        let rack0 = app.document().project().voice_racks().next().unwrap().id;
         app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack0)))
             .unwrap();
-        app.apply(cadence_app::StudioCommand::browse_presets(&app))
-            .unwrap();
+        app.apply(cadence_app::StudioCommand::BrowsePresets(
+            app.editor()
+                .workspace()
+                .active_voice_rack(app.document().project()),
+        ))
+        .unwrap();
         let dl = build_dl(&app.frame_view(&snap, STATUS));
         assert_eq!(
             dl.hits().hit_test(12.0, 200.0).map(|e| e.target),

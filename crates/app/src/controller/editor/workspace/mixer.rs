@@ -5,6 +5,10 @@ use crate::view::{mixer_bank_scroll_window, mixer_detail_scroll_window, MixerCap
 use crate::{Id, MixerSlot, ParamRef, Project, RackRef, RackRole};
 use cadence_core::mixer::Rack;
 
+pub(crate) fn label(project: &Project, rack: RackRef) -> &str {
+    project.rack_name(rack).unwrap_or("Missing")
+}
+
 /// Keep each role in project order and always terminate the console with Master.
 pub(crate) fn strips(project: &Project) -> impl Iterator<Item = &Rack> {
     RackRole::CREATABLE
@@ -122,6 +126,52 @@ impl MixerUiState {
         self.zoom
     }
 
+    /// Resolve the held strip item by identity before clamping its visible row.
+    pub(crate) fn rebind(&mut self, rack: RackRef, before: &Project, after: &Project) {
+        fn relocate(
+            index: &mut usize,
+            mut old: impl Iterator<Item = Id>,
+            mut new: impl Iterator<Item = Id>,
+        ) {
+            if let Some(row) = old
+                .nth(*index)
+                .and_then(|id| new.position(|entry| entry == id))
+            {
+                *index = row;
+            }
+        }
+        match &mut self.slot {
+            MixerSlot::Send(i) => {
+                if let Some(id) = rack.id() {
+                    let targets =
+                        |p: &Project| send_targets(p, id).into_iter().map(|(target, _)| target);
+                    relocate(i, targets(before), targets(after));
+                }
+            }
+            MixerSlot::Insert(i) => {
+                let old = before.rack_chain(rack).unwrap_or_default();
+                let new = after.rack_chain(rack).unwrap_or_default();
+                relocate(i, old.iter().map(|d| d.id), new.iter().map(|d| d.id));
+            }
+            MixerSlot::Duck(i) => {
+                relocate(
+                    i,
+                    before
+                        .ducks
+                        .iter()
+                        .filter(|d| d.target == rack)
+                        .map(|d| d.id),
+                    after
+                        .ducks
+                        .iter()
+                        .filter(|d| d.target == rack)
+                        .map(|d| d.id),
+                );
+            }
+            MixerSlot::Fader | MixerSlot::Pan | MixerSlot::Output => {}
+        }
+    }
+
     pub fn slot(&self) -> MixerSlot {
         self.slot
     }
@@ -235,7 +285,7 @@ fn window(tile: &Tile, shared: RackRef, project: &Project) -> (usize, RackRef, M
 }
 
 impl Workspace {
-    pub(crate) fn mixer(&self) -> &MixerUiState {
+    pub fn mixer(&self) -> &MixerUiState {
         self.lens_at(DeckKind::Mixer, None)
             .map_or(&self.fallback_mixer, |d| &d.state.mixer)
     }

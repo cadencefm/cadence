@@ -20,7 +20,7 @@ use cadence_core::{
 };
 
 fn key(app: &mut App, c: char, kind: KeyEventKind) -> cadence_app::Outcome {
-    app.handle_key(KeyEvent::new_with_kind(
+    app.apply(KeyEvent::new_with_kind(
         KeyCode::Char(c),
         KeyModifiers::NONE,
         kind,
@@ -28,7 +28,7 @@ fn key(app: &mut App, c: char, kind: KeyEventKind) -> cadence_app::Outcome {
     .unwrap()
 }
 fn alt(app: &mut App, c: char, kind: KeyEventKind) -> cadence_app::Outcome {
-    app.handle_key(KeyEvent::new_with_kind(
+    app.apply(KeyEvent::new_with_kind(
         KeyCode::Char(c),
         KeyModifiers::ALT,
         kind,
@@ -56,7 +56,7 @@ fn placed_synth(app: &mut App, name: &str, degrees: &[i16]) {
     .unwrap();
 }
 fn note(app: &App, id: u64, t: i64) -> Option<NoteEvent> {
-    let NodeValue::Notes(events) = app.project().evaluate_node(id, t).unwrap() else {
+    let NodeValue::Notes(events) = app.document().project().evaluate_node(id, t).unwrap() else {
         panic!()
     };
     events.into_iter().next()
@@ -66,17 +66,17 @@ fn note(app: &App, id: u64, t: i64) -> Option<NoteEvent> {
 fn playable_creation_is_one_undo_and_ids_never_reuse_after_undo() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5, 7, 8]);
-    assert_eq!(app.project().nodes.len(), 1);
-    assert_eq!(app.project().racks.len(), 1);
-    assert_eq!(app.project().voice_racks().count(), 1);
-    assert_eq!(app.project().lanes.len(), 1);
-    assert_eq!(app.project().lanes[0].placements.len(), 1);
-    let prior = app.project().clone();
+    assert_eq!(app.document().project().nodes.len(), 1);
+    assert_eq!(app.document().project().racks.len(), 1);
+    assert_eq!(app.document().project().voice_racks().count(), 1);
+    assert_eq!(app.document().project().lanes.len(), 1);
+    assert_eq!(app.document().project().lanes[0].placements.len(), 1);
+    let prior = app.document().project().clone();
     let max = prior.max_id();
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project(), &Project::empty());
+    assert_eq!(app.document().project(), &Project::empty());
     app.apply(Action::Redo).unwrap();
-    assert_eq!(app.project(), &prior);
+    assert_eq!(app.document().project(), &prior);
     app.apply(Action::Undo).unwrap();
     app.apply(Action::CreateNode {
         name: Some("Fresh".into()),
@@ -86,12 +86,12 @@ fn playable_creation_is_one_undo_and_ids_never_reuse_after_undo() {
         },
     })
     .unwrap();
-    assert!(app.project().nodes[0].id > max);
+    assert!(app.document().project().nodes[0].id > max);
 }
 #[test]
 fn failed_playable_and_stale_api_edits_are_atomic() {
     let mut app = empty_app();
-    let initial = app.project().clone();
+    let initial = app.document().project().clone();
     let result = app.apply(Action::PlacedLane {
         name: "Oops".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
@@ -103,8 +103,8 @@ fn failed_playable_and_stale_api_edits_are_atomic() {
         voice: VoiceSlots::default(),
     });
     assert!(result.is_err());
-    assert_eq!(app.project(), &initial);
-    assert_eq!(app.revision(), 0);
+    assert_eq!(app.document().project(), &initial);
+    assert_eq!(app.document().revision(), 0);
     let err = app.apply_checked(
         Some(1),
         Action::CreateNode {
@@ -116,7 +116,7 @@ fn failed_playable_and_stale_api_edits_are_atomic() {
         },
     );
     assert!(err.is_err());
-    assert_eq!(app.project(), &initial);
+    assert_eq!(app.document().project(), &initial);
 }
 #[test]
 fn key_and_typed_creation_paths_produce_identical_music() {
@@ -137,16 +137,16 @@ fn key_and_typed_creation_paths_produce_identical_music() {
     typed
         .apply(Action::CreateNode {
             name: Some("Motif".into()),
-            body: keyed.project().nodes[0].body.clone(),
+            body: keyed.document().project().nodes[0].body.clone(),
         })
         .unwrap();
-    assert_eq!(keyed.project(), typed.project());
-    let prior = keyed.project().clone();
-    let rev = keyed.revision();
+    assert_eq!(keyed.document().project(), typed.document().project());
+    let prior = keyed.document().project().clone();
+    let rev = keyed.document().revision();
     keyed.apply(Action::Inspect { node: None }).unwrap();
-    assert_eq!(keyed.project(), &prior);
-    assert_eq!(keyed.revision(), rev);
-    assert_eq!(keyed.mode_name(), "STUDIO");
+    assert_eq!(keyed.document().project(), &prior);
+    assert_eq!(keyed.document().revision(), rev);
+    assert_eq!(keyed.bindings().mode_name(), "STUDIO");
 }
 #[test]
 fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable() {
@@ -159,7 +159,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
         },
     })
     .unwrap();
-    let source = app.selected_node().unwrap();
+    let source = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Chords".into()),
         body: NodeBody::Values {
@@ -179,7 +179,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
         },
     })
     .unwrap();
-    let chords = app.selected_node().unwrap();
+    let chords = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Lift".into()),
         body: NodeBody::Apply {
@@ -190,20 +190,25 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
         },
     })
     .unwrap();
-    let derived = app.selected_node().unwrap();
+    let derived = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::CreateRack {
         name: "Lead".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let lead = app.selected_voice_rack_id().unwrap();
+    let lead = app
+        .editor()
+        .workspace()
+        .selection()
+        .voice_rack(app.document().project())
+        .unwrap();
     app.apply(Action::CreateLane {
         name: "A".into(),
         rack: lead,
     })
     .unwrap();
-    let lane = app.project().lanes.last().unwrap().id;
+    let lane = app.document().project().lanes.last().unwrap().id;
     app.apply(Action::PlaceNode {
         lane,
         node: derived,
@@ -215,13 +220,21 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let placement = app.selected_placement().unwrap();
+    let placement = app.editor().workspace().selection().placement().unwrap();
     app.apply(Action::OpenLocalScope {
         placement: Some(placement),
     })
     .unwrap();
-    assert_eq!(app.scope(), EditScope::Placement(placement));
-    let before = app.current_value(0).unwrap();
+    assert_eq!(
+        app.editor().workspace().pattern_scope(),
+        EditScope::Placement(placement)
+    );
+    let before = app
+        .editor()
+        .workspace()
+        .material_context(app.document().project())
+        .value_at(0)
+        .unwrap();
     app.apply(Action::Edit {
         edit: Edit::SetException {
             placement,
@@ -233,23 +246,50 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
     })
     .unwrap();
     assert_eq!(note(&app, source, 0).unwrap().pitch, Pitch::degree(1));
-    assert_eq!(app.placement(placement).unwrap().1.exceptions[0].step, 0);
-    let local = app.current_value(0).unwrap();
+    assert_eq!(
+        app.document()
+            .project()
+            .placement(placement)
+            .unwrap()
+            .1
+            .exceptions[0]
+            .step,
+        0
+    );
+    let local = app
+        .editor()
+        .workspace()
+        .material_context(app.document().project())
+        .value_at(0)
+        .unwrap();
     assert_ne!(local, before);
-    app.apply_pointer_op(cadence_app::pointer::DragOp::SetPatternNoteVelocity {
+    app.apply(cadence_app::pointer::DragOp::SetPatternNoteVelocity {
         step: 0,
         voice: 0,
         velocity: 0.85,
     })
     .unwrap();
-    let NodeValue::Notes(events) = app.current_value(0).unwrap() else {
+    let NodeValue::Notes(events) = app
+        .editor()
+        .workspace()
+        .material_context(app.document().project())
+        .value_at(0)
+        .unwrap()
+    else {
         panic!()
     };
     let n = &events[0];
     assert_eq!(n.pitch, Pitch::degree(10));
     assert!((n.velocity.as_f32() - 0.85).abs() < 1e-6);
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.current_value(0).unwrap(), local);
+    assert_eq!(
+        app.editor()
+            .workspace()
+            .material_context(app.document().project())
+            .value_at(0)
+            .unwrap(),
+        local
+    );
     app.apply(Action::Edit {
         edit: Edit::SetException {
             placement,
@@ -258,7 +298,14 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
         },
     })
     .unwrap();
-    assert!(app.placement(placement).unwrap().1.exceptions.is_empty());
+    assert!(app
+        .document()
+        .project()
+        .placement(placement)
+        .unwrap()
+        .1
+        .exceptions
+        .is_empty());
     app.apply(Action::SelectNode { node: source }).unwrap();
     app.apply(Action::Edit {
         edit: Edit::SetNote {
@@ -270,7 +317,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
     .unwrap();
     assert_eq!(note(&app, derived, 0).unwrap().pitch, Pitch::degree(6));
     assert!(matches!(
-        app.node(derived).unwrap().body,
+        app.document().project().node(derived).unwrap().body,
         NodeBody::Apply {
             op: TransformOp::Follow,
             ..
@@ -288,7 +335,7 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
         },
     })
     .unwrap();
-    let motif = app.selected_node().unwrap();
+    let motif = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Chords".into()),
         body: NodeBody::Values {
@@ -308,7 +355,7 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
         },
     })
     .unwrap();
-    let degrees = app.selected_node().unwrap();
+    let degrees = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Lift".into()),
         body: NodeBody::Apply {
@@ -319,20 +366,26 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
         },
     })
     .unwrap();
-    let derived = app.selected_node().unwrap();
+    let derived = app.editor().workspace().selection().node().unwrap();
     // Clicking a source chip directly in the derived Pattern deck opens it; Backspace/Esc returns along trail.
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::OpenSourceNode { node_id: degrees })
+    app.apply(cadence_app::pointer::MaterialOp::OpenSourceNode { node_id: degrees })
         .unwrap();
-    assert_eq!(app.selected_node(), Some(degrees));
+    assert_eq!(app.editor().workspace().selection().node(), Some(degrees));
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.selected_node(), Some(derived));
+    assert_eq!(app.editor().workspace().selection().node(), Some(derived));
     app.apply(Action::ForkNode {
         source: derived,
         name: Some("Branch".into()),
     })
     .unwrap();
     assert!(matches!(
-        app.selected_node_object().unwrap().body,
+        app.editor()
+            .workspace()
+            .selection()
+            .node()
+            .and_then(|id| app.document().project().node(id))
+            .unwrap()
+            .body,
         NodeBody::Apply {
             op: TransformOp::Follow,
             ..
@@ -345,9 +398,9 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
         length: 21,
     })
     .unwrap();
-    let frozen = app.selected_node().unwrap();
+    let frozen = app.editor().workspace().selection().node().unwrap();
     assert!(matches!(
-        app.node(frozen).unwrap().body,
+        app.document().project().node(frozen).unwrap().body,
         NodeBody::Notes { .. }
     ));
     let musical_events = |steps: Vec<Vec<NoteEvent>>| {
@@ -361,8 +414,18 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        musical_events(app.project().preview_notes(frozen, 0, 21).unwrap()),
-        musical_events(app.project().preview_notes(derived, 3, 21).unwrap())
+        musical_events(
+            app.document()
+                .project()
+                .preview_notes(frozen, 0, 21)
+                .unwrap()
+        ),
+        musical_events(
+            app.document()
+                .project()
+                .preview_notes(derived, 3, 21)
+                .unwrap()
+        )
     );
 }
 #[test]
@@ -376,16 +439,22 @@ fn solo_audition_uses_exact_period_and_restores_non_bar_song_position() {
         },
     })
     .unwrap();
-    let id = app.selected_node().unwrap();
-    let original = app.project().clone();
-    app.observe_transport(37, 38, false, false);
+    let id = app.editor().workspace().selection().node().unwrap();
+    let original = app.document().project().clone();
+    app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+        absolute_step: 37,
+        next_step: 38,
+        playing: false,
+        pending: false,
+        ..Default::default()
+    });
     let out = app
         .apply(Action::Audition {
             node: id,
             length: None,
         })
         .unwrap();
-    let aud = app.audition().unwrap();
+    let aud = app.playback().performance().audition.unwrap();
     assert!(aud.solo);
     assert_eq!(aud.length, 5);
     assert_eq!(aud.anchor, 0);
@@ -396,9 +465,15 @@ fn solo_audition_uses_exact_period_and_restores_non_bar_song_position() {
             TransportIntent::Play { playing: true }
         ]
     );
-    assert_eq!(app.project(), &original);
-    assert_eq!(app.project().racks.len(), 0);
-    app.observe_transport(2, 3, true, false);
+    assert_eq!(app.document().project(), &original);
+    assert_eq!(app.document().project().racks.len(), 0);
+    app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+        absolute_step: 2,
+        next_step: 3,
+        playing: true,
+        pending: false,
+        ..Default::default()
+    });
     let out = app.apply(Action::StopAudition).unwrap();
     assert_eq!(
         out.transport,
@@ -407,9 +482,9 @@ fn solo_audition_uses_exact_period_and_restores_non_bar_song_position() {
             TransportIntent::Seek { step: 37 }
         ]
     );
-    assert!(!app.playing());
-    assert_eq!(app.transport_step(), 37);
-    assert_eq!(app.project(), &original);
+    assert!(!app.playback().playing());
+    assert_eq!(app.playback().transport_step(), 37);
+    assert_eq!(app.document().project(), &original);
 }
 #[test]
 fn undo_and_deleting_audition_source_return_transport_to_song() {
@@ -422,8 +497,14 @@ fn undo_and_deleting_audition_source_return_transport_to_song() {
         },
     })
     .unwrap();
-    let id = app.selected_node().unwrap();
-    app.observe_transport(23, 24, false, false);
+    let id = app.editor().workspace().selection().node().unwrap();
+    app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+        absolute_step: 23,
+        next_step: 24,
+        playing: false,
+        pending: false,
+        ..Default::default()
+    });
     app.apply(Action::Audition {
         node: id,
         length: None,
@@ -437,9 +518,20 @@ fn undo_and_deleting_audition_source_return_transport_to_song() {
             TransportIntent::Seek { step: 23 }
         ]
     );
-    assert!(app.audition_node().is_none());
+    assert!(app
+        .playback()
+        .performance()
+        .audition
+        .map(|a| a.node)
+        .is_none());
     app.apply(Action::Redo).unwrap();
-    app.observe_transport(19, 20, false, false);
+    app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+        absolute_step: 19,
+        next_step: 20,
+        playing: false,
+        pending: false,
+        ..Default::default()
+    });
     app.apply(Action::Audition {
         node: id,
         length: None,
@@ -451,7 +543,12 @@ fn undo_and_deleting_audition_source_return_transport_to_song() {
         })
         .unwrap();
     assert!(out.changed);
-    assert!(app.audition_node().is_none());
+    assert!(app
+        .playback()
+        .performance()
+        .audition
+        .map(|a| a.node)
+        .is_none());
     assert_eq!(
         out.transport,
         vec![
@@ -465,12 +562,12 @@ fn mute_and_solo_latch_and_ignore_repeated_keydown() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    let lane = app.selected_lane().unwrap();
-    let node = app.project().nodes[0].id;
+    let lane = app.editor().workspace().selection().lane().unwrap();
+    let node = app.document().project().nodes[0].id;
     alt(&mut app, 'm', KeyEventKind::Press);
     alt(&mut app, 'm', KeyEventKind::Repeat);
     alt(&mut app, 'm', KeyEventKind::Release);
-    assert!(app.flags().lane_muted(lane));
+    assert!(app.document().flags().lane_muted(lane));
     app.apply(Action::Edit {
         edit: Edit::SetNote {
             node,
@@ -479,15 +576,15 @@ fn mute_and_solo_latch_and_ignore_repeated_keydown() {
         },
     })
     .unwrap();
-    assert!(app.flags().lane_muted(lane));
-    let rack = RackRef::Rack(app.project().racks[0].id);
+    assert!(app.document().flags().lane_muted(lane));
+    let rack = RackRef::Rack(app.document().project().racks[0].id);
     app.apply(StudioCommand::OpenRack(rack)).unwrap();
     app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     alt(&mut app, 's', KeyEventKind::Press);
     alt(&mut app, 's', KeyEventKind::Repeat);
-    assert!(app.flags().rack_solo(rack));
+    assert!(app.document().flags().rack_solo(rack));
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    assert!(app.flags().rack_solo(rack));
+    assert!(app.document().flags().rack_solo(rack));
 }
 #[test]
 fn jam_release_owns_original_instrument_and_non_release_notes_are_finite() {
@@ -498,8 +595,13 @@ fn jam_release_owns_original_instrument_and_non_release_notes_are_finite() {
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let first = app.selected_voice_rack_id().unwrap();
-    app.apply(cadence_app::SessionCommand::jam(true)).unwrap();
+    let first = app
+        .editor()
+        .workspace()
+        .selection()
+        .voice_rack(app.document().project())
+        .unwrap();
+    app.apply(cadence_app::StudioCommand::ToggleJam).unwrap();
     let on = key(&mut app, 'z', KeyEventKind::Press);
     use cadence_app::LiveNoteEvent::{Off, On};
     assert!(
@@ -514,13 +616,16 @@ fn jam_release_owns_original_instrument_and_non_release_notes_are_finite() {
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let second = app.selected_voice_rack_id().unwrap();
+    let second = app
+        .editor()
+        .workspace()
+        .selection()
+        .voice_rack(app.document().project())
+        .unwrap();
     assert_ne!(first, second);
     let off = key(&mut app, 'z', KeyEventKind::Release);
     assert!(matches!(off.live_notes.as_slice(), [Off(note)] if note.rack_id == first));
-    let out = app
-        .handle_script_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
-        .unwrap();
+    let out = app.press_key("x").unwrap();
     assert!(
         matches!(out.live_notes.as_slice(), [On(note)] if note.rack_id == second && !note.sustain)
     );
@@ -529,25 +634,28 @@ fn jam_release_owns_original_instrument_and_non_release_notes_are_finite() {
 fn global_navigation_leaves_deck_focus_but_retains_its_target_and_context() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
-    let lead = app.project().racks[0].id;
+    let lead = app.document().project().racks[0].id;
     app.press_keys(["3", "z", "z", "4"]).unwrap();
-    assert_eq!(app.workspace(), Workspace::Mixer);
-    assert!(!app.deck_focused());
-    assert!(!app.deck_zoomed());
-    assert_eq!(app.focus(), Focus::Canvas);
+    assert_eq!(app.editor().workspace().workspace(), Workspace::Mixer);
+    assert!(!app.editor().deck_focused());
+    assert!(!app.editor().workspace().deck_zoomed());
+    assert_eq!(app.editor().workspace().focus(), Focus::Canvas);
     // The sound's deck is one step back along the trail, still zoomed.
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(lead)));
-    assert!(app.deck_focused() && app.deck_zoomed());
+    assert_eq!(
+        app.editor().workspace().detail(),
+        Detail::Rack(RackRef::Rack(lead))
+    );
+    assert!(app.editor().deck_focused() && app.editor().workspace().deck_zoomed());
     app.press_keys(["Tab"]).unwrap();
     assert!(
-        !app.workspace_zoomed() && !app.deck_zoomed(),
+        !app.editor().workspace().workspace_zoomed() && !app.editor().workspace().deck_zoomed(),
         "moving focus ends a zoom"
     );
     app.press_keys([cadence_app::KeyStep::text("`")]).unwrap();
-    assert!(!app.hints().is_empty());
+    assert!(!app.commands().hints().is_empty());
     app.press_keys(["Esc", "2", "3"]).unwrap();
-    assert!(matches!(app.detail(), Detail::Rack(_)));
+    assert!(matches!(app.editor().workspace().detail(), Detail::Rack(_)));
 }
 #[test]
 fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() {
@@ -558,20 +666,25 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let rack_id = app.selected_voice_rack_id().unwrap();
+    let rack_id = app
+        .editor()
+        .workspace()
+        .selection()
+        .voice_rack(app.document().project())
+        .unwrap();
     app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
     app.apply(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
-    app.apply(cadence_app::Cursor::Panel(1)); // focus VCO 1 module panel
-    assert!(app.control_descriptors().iter().any(|c| matches!(
+    app.apply(cadence_app::Cursor::Panel(1)).unwrap(); // focus VCO 1 module panel
+    assert!(app.controls().rows().iter().any(|c| matches!(
         c.target,
         ControlTarget::Param(ParamRef::Module {
             param: ModuleParam::UnisonVoices,
             ..
         })
     )));
-    let zone_id = app.voice_patch(rack_id).unwrap().zones[0].id;
+    let zone_id = app.document().project().voice_patch(rack_id).unwrap().zones[0].id;
     app.apply(Action::SetParam {
         address: ParamRef::Module {
             rack: rack_id,
@@ -593,7 +706,9 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
     })
     .unwrap();
     let patch = app
-        .selected_rack_object()
+        .document()
+        .project()
+        .rack_ref(app.editor().workspace().selection().rack())
         .and_then(|r| r.voice_patch())
         .unwrap();
     let ModuleKind::Vco(vco) = patch.zones[0].module(1).unwrap().kind else {
@@ -609,9 +724,9 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
 fn instrument_links_resolve_pan_to_the_instrument_and_retained_shapes_stay_visible() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
-    let placement = app.project().lanes[0].placements[0].id;
-    let rack_id = app.project().racks[0].id;
-    let zone = &app.voice_patch(rack_id).unwrap().zones[0];
+    let placement = app.document().project().lanes[0].placements[0].id;
+    let rack_id = app.document().project().racks[0].id;
+    let zone = &app.document().project().voice_patch(rack_id).unwrap().zones[0];
     let zone_id = zone.id;
     let out_id = zone.out_module().unwrap().id;
     app.apply(Action::CreateNode {
@@ -625,7 +740,7 @@ fn instrument_links_resolve_pan_to_the_instrument_and_retained_shapes_stay_visib
         },
     })
     .unwrap();
-    let pan_node = app.selected_node().unwrap();
+    let pan_node = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Control {
@@ -635,9 +750,9 @@ fn instrument_links_resolve_pan_to_the_instrument_and_retained_shapes_stay_visib
         name: None,
     })
     .unwrap();
-    let stage_id = app.project().lanes[0].placements[0].node;
+    let stage_id = app.document().project().lanes[0].placements[0].node;
     assert!(matches!(
-        &app.node(stage_id).unwrap().body,
+        &app.document().project().node(stage_id).unwrap().body,
         NodeBody::Apply {
             op: TransformOp::Control { target },
             side,
@@ -645,7 +760,10 @@ fn instrument_links_resolve_pan_to_the_instrument_and_retained_shapes_stay_visib
         } if target == "pan" && side.as_slice() == [pan_node]
     ));
     assert!(matches!(
-        resolve_control_for_rack("pan", app.voice_patch(rack_id).unwrap()),
+        resolve_control_for_rack(
+            "pan",
+            app.document().project().voice_patch(rack_id).unwrap()
+        ),
         Ok(InstrumentParam::Module {
             param: ModuleParam::Pan,
             ..
@@ -662,15 +780,15 @@ fn instrument_links_resolve_pan_to_the_instrument_and_retained_shapes_stay_visib
         node: pan_node,
     })
     .unwrap();
-    assert_eq!(app.project().modulations.len(), 1);
-    assert!(app.project().compile().is_ok());
+    assert_eq!(app.document().project().modulations.len(), 1);
+    assert!(app.document().project().compile().is_ok());
 }
 #[test]
 fn mixer_routing_reverb_controls_and_bypass_are_independent_of_node_ownership() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
-    let source = app.project().clone().nodes;
-    let lead_rack = app.project().racks[0].id;
+    let source = app.document().project().clone().nodes;
+    let lead_rack = app.document().project().racks[0].id;
     app.apply(Action::CreateRack {
         name: "Music".into(),
         role: RackRole::Bus,
@@ -678,6 +796,7 @@ fn mixer_routing_reverb_controls_and_bypass_are_independent_of_node_ownership() 
     })
     .unwrap();
     let music_rack = app
+        .document()
         .project()
         .racks
         .iter()
@@ -691,6 +810,7 @@ fn mixer_routing_reverb_controls_and_bypass_are_independent_of_node_ownership() 
     })
     .unwrap();
     let space_rack = app
+        .document()
         .project()
         .racks
         .iter()
@@ -713,17 +833,22 @@ fn mixer_routing_reverb_controls_and_bypass_are_independent_of_node_ownership() 
         kind: cadence_core::mixer::EffectKindTag::Reverb,
     })
     .unwrap();
-    let id = app.project().all_effects().next().unwrap().id;
+    let id = app.document().project().all_effects().next().unwrap().id;
     app.apply(StudioCommand::OpenEffect(id)).unwrap();
-    let before = app.effect(id).unwrap().1.clone();
+    let before = app.document().project().device(id).unwrap().1.clone();
     app.apply(Action::SetEffectBypass {
         device: id,
         bypassed: true,
     })
     .unwrap();
-    assert!(app.effect(id).unwrap().1.bypassed);
+    assert!(app.document().project().device(id).unwrap().1.bypassed);
     assert_eq!(
-        app.effect(id).unwrap().1.read_normalized(EffectParam::Size),
+        app.document()
+            .project()
+            .device(id)
+            .unwrap()
+            .1
+            .read_normalized(EffectParam::Size),
         before.read_normalized(EffectParam::Size)
     );
     app.apply(Action::SetParam {
@@ -735,11 +860,16 @@ fn mixer_routing_reverb_controls_and_bypass_are_independent_of_node_ownership() 
     })
     .unwrap();
     assert_eq!(
-        app.effect(id).unwrap().1.read_normalized(EffectParam::Size),
+        app.document()
+            .project()
+            .device(id)
+            .unwrap()
+            .1
+            .read_normalized(EffectParam::Size),
         Some(0.75)
     );
-    assert_eq!(app.project().nodes, source);
-    let lead = app.project().rack(lead_rack).unwrap();
+    assert_eq!(app.document().project().nodes, source);
+    let lead = app.document().project().rack(lead_rack).unwrap();
     assert_eq!(lead.out.output, RackRef::Rack(music_rack));
     assert_eq!(lead.out.sends[0].amount, 0.25);
 }
@@ -755,18 +885,18 @@ fn asset_diagnostics_and_reload_do_not_mutate_the_score() {
         }),
     })
     .unwrap();
-    let score = app.project().clone();
-    let revision = app.revision();
+    let score = app.document().project().clone();
+    let revision = app.document().revision();
     let inspect = app.apply(Action::InspectAssets).unwrap();
     let Some(InspectionReport::Assets(report)) = inspect.inspection else {
         panic!("expected Assets inspection report");
     };
     assert_eq!(report.issues.len(), 1);
-    assert_eq!(app.inspect_assets().issues.len(), 1);
+    assert_eq!(app.assets().resolved().issues().len(), 1);
     let out = app.apply(Action::ReloadSamples).unwrap();
     assert!(out.samples_changed);
-    assert_eq!(app.project(), &score);
-    assert_eq!(app.revision(), revision);
+    assert_eq!(app.document().project(), &score);
+    assert_eq!(app.document().revision(), revision);
     assert!(app.ready(), "unused sampler does not block playback");
 }
 
@@ -774,7 +904,7 @@ fn asset_diagnostics_and_reload_do_not_mutate_the_score() {
 fn local_edit_scope_never_compounds_lane_voice_pitch_or_velocity() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
-    let lane = app.project().lanes[0].id;
+    let lane = app.document().project().lanes[0].id;
     app.apply(Action::UpdateLane {
         lane,
         rack: None,
@@ -785,36 +915,50 @@ fn local_edit_scope_never_compounds_lane_voice_pitch_or_velocity() {
         }),
     })
     .unwrap();
-    let placement = app.selected_placement().unwrap();
+    let placement = app.editor().workspace().selection().placement().unwrap();
     app.apply(Action::OpenLocalScope {
         placement: Some(placement),
     })
     .unwrap();
-    let NodeValue::Notes(before_events) = app.current_value(0).unwrap() else {
+    let NodeValue::Notes(before_events) = app
+        .editor()
+        .workspace()
+        .material_context(app.document().project())
+        .value_at(0)
+        .unwrap()
+    else {
         panic!()
     };
     let before = before_events[0].clone();
-    app.apply_pointer_op(cadence_app::pointer::DragOp::SetPatternNoteVelocity {
+    app.apply(cadence_app::pointer::DragOp::SetPatternNoteVelocity {
         step: 0,
         voice: 0,
         velocity: before.velocity.as_f32() + 0.1,
     })
     .unwrap();
-    let raw = &app.placement(placement).unwrap().1.exceptions[0].events[0];
+    let raw = &app
+        .document()
+        .project()
+        .placement(placement)
+        .unwrap()
+        .1
+        .exceptions[0]
+        .events[0];
     assert_eq!(raw.pitch, before.pitch);
     assert!((raw.velocity.as_f32() - (before.velocity.as_f32() + 0.1)).abs() < 1e-5);
     let heard = &app
+        .document()
         .project()
         .resolve_placement(placement, 0)
         .unwrap()
         .events[0];
     assert!((heard.velocity.as_f32() - raw.velocity.as_f32() * 0.5).abs() < 1e-6);
     assert_eq!(
-        app.project().midi_of(heard.pitch),
-        app.project().midi_of(raw.pitch.transposed(
+        app.document().project().midi_of(heard.pitch),
+        app.document().project().midi_of(raw.pitch.transposed(
             5,
-            app.project().root_midi,
-            &app.project().scale
+            app.document().project().root_midi,
+            &app.document().project().scale
         ))
     );
 }
@@ -822,7 +966,7 @@ fn local_edit_scope_never_compounds_lane_voice_pitch_or_velocity() {
 fn palette_clear_and_search_keep_hidden_focus_reachable() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3]);
-    let before = app.project().clone();
+    let before = app.document().project().clone();
     app.press_keys([
         cadence_app::KeyStep::text("`reverb"),
         cadence_app::KeyStep::stroke("Ctrl+u"),
@@ -834,22 +978,22 @@ fn palette_clear_and_search_keep_hidden_focus_reachable() {
         cadence_app::KeyStep::stroke("Esc"),
     ])
     .unwrap();
-    assert_eq!(app.project().bpm.as_f64(), before.bpm.as_f64());
-    assert_eq!(app.project().title.as_str(), "Cleared");
+    assert_eq!(app.document().project().bpm.as_f64(), before.bpm.as_f64());
+    assert_eq!(app.document().project().title.as_str(), "Cleared");
     app.press_keys(["2", "z", "z", "g", "w"]).unwrap();
     app.press_keys(["/"]).unwrap();
-    assert!(!app.workspace_zoomed());
-    assert_eq!(app.focus(), Focus::Library);
-    assert!(app.search_line().is_some());
+    assert!(!app.editor().workspace().workspace_zoomed());
+    assert_eq!(app.editor().workspace().focus(), Focus::Library);
+    assert!(app.editor().overlays().search_query().is_some());
 }
 
 #[test]
 fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
-    let lane = app.project().lanes[0].id;
-    let placement = app.project().lanes[0].placements[0].id;
-    let source = app.project().nodes[0].clone();
+    let lane = app.document().project().lanes[0].id;
+    let placement = app.document().project().lanes[0].placements[0].id;
+    let source = app.document().project().nodes[0].clone();
     app.apply(Action::UpdateLane {
         lane,
         rack: None,
@@ -860,14 +1004,14 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
         }),
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::NudgeLaneTranspose {
+    app.apply(cadence_app::pointer::ScoreOp::NudgeLaneTranspose {
         lane_id: lane,
         delta: 1,
     })
     .unwrap();
-    assert_eq!(app.project().lanes[0].voice.transpose, Some(6));
-    assert_eq!(app.project().lanes[0].voice.dynamics, Some(0.8));
-    assert_eq!(app.project().nodes[0], source);
+    assert_eq!(app.document().project().lanes[0].voice.transpose, Some(6));
+    assert_eq!(app.document().project().lanes[0].voice.dynamics, Some(0.8));
+    assert_eq!(app.document().project().nodes[0], source);
     app.apply(Action::CreateNode {
         name: Some("Pan".into()),
         body: NodeBody::SeededValues {
@@ -879,7 +1023,7 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
         },
     })
     .unwrap();
-    let pan_node = app.selected_node().unwrap();
+    let pan_node = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Control {
@@ -889,15 +1033,18 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
         name: None,
     })
     .unwrap();
-    let stage = app.project().lanes[0].placements[0].node;
+    let stage = app.document().project().lanes[0].placements[0].node;
     app.apply(Action::Unwrap {
         site: ChainSite::Placement(placement),
         stage,
     })
     .unwrap();
-    assert_eq!(app.project().lanes[0].placements[0].node, source.id);
+    assert_eq!(
+        app.document().project().lanes[0].placements[0].node,
+        source.id
+    );
     assert!(
-        app.node(stage).is_none(),
+        app.document().project().node(stage).is_none(),
         "unnamed unwrapped stage is collected"
     );
     app.apply(Action::CreateRack {
@@ -906,15 +1053,20 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let other = app.selected_voice_rack_id().unwrap();
+    let other = app
+        .editor()
+        .workspace()
+        .selection()
+        .voice_rack(app.document().project())
+        .unwrap();
     app.apply(Action::UpdateLane {
         lane,
         rack: Some(other),
         voice: None,
     })
     .unwrap();
-    assert_eq!(app.project().lanes[0].rack, other);
-    assert_eq!(app.project().nodes[0], source);
+    assert_eq!(app.document().project().lanes[0].rack, other);
+    assert_eq!(app.document().project().nodes[0], source);
 }
 
 #[test]
@@ -928,7 +1080,7 @@ fn literal_editor_keeps_conditional_notes_and_its_stored_length() {
         },
     })
     .unwrap();
-    let id = app.selected_node().unwrap();
+    let id = app.editor().workspace().selection().node().unwrap();
     let step = note(&app, id, 0)
         .unwrap()
         .with_condition(StepCondition { turn: 2, every: 3 });
@@ -940,20 +1092,33 @@ fn literal_editor_keeps_conditional_notes_and_its_stored_length() {
         },
     })
     .unwrap();
-    assert_eq!(app.current_length(), 5);
-    assert_eq!(app.current_value(0).unwrap(), NodeValue::Notes(vec![step]));
+    assert_eq!(
+        app.editor()
+            .workspace()
+            .material_context(app.document().project())
+            .length(),
+        5
+    );
+    assert_eq!(
+        app.editor()
+            .workspace()
+            .material_context(app.document().project())
+            .value_at(0)
+            .unwrap(),
+        NodeValue::Notes(vec![step])
+    );
     assert!(note(&app, id, 0).is_none());
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 4 })
+    app.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 4 })
         .unwrap();
-    assert_eq!(app.cursor(), 4);
+    assert_eq!(app.editor().workspace().material_position().step(), 4);
 }
 
 #[test]
 fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
-    let node = app.selected_node().unwrap();
-    let placement = app.selected_placement().unwrap();
+    let node = app.editor().workspace().selection().node().unwrap();
+    let placement = app.editor().workspace().selection().placement().unwrap();
     let source = note(&app, node, 0)
         .unwrap()
         .with_condition(StepCondition { turn: 1, every: 2 });
@@ -969,9 +1134,12 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
         placement: Some(placement),
     })
     .unwrap();
-    let midi_from = app.project().midi_of(source.pitch);
-    let midi_to = app.project().midi_of(source.pitch.shifted_degrees(1));
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MovePatternNote {
+    let midi_from = app.document().project().midi_of(source.pitch);
+    let midi_to = app
+        .document()
+        .project()
+        .midi_of(source.pitch.shifted_degrees(1));
+    app.apply(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: midi_from,
@@ -981,11 +1149,18 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
         to_midi: midi_to,
     })
     .unwrap();
-    let local = &app.placement(placement).unwrap().1.exceptions[0].events[0];
+    let local = &app
+        .document()
+        .project()
+        .placement(placement)
+        .unwrap()
+        .1
+        .exceptions[0]
+        .events[0];
     assert_eq!(local.condition, StepCondition::ALWAYS);
     assert_eq!(local.pitch, source.pitch.shifted_degrees(1));
     assert_eq!(
-        app.node(node).unwrap().body,
+        app.document().project().node(node).unwrap().body,
         NodeBody::Notes {
             length_steps: 3,
             events: vec![
@@ -1002,10 +1177,10 @@ fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    let lane = app.selected_lane().unwrap();
-    let original = app.lane(lane).unwrap().placements[0].clone();
+    let lane = app.editor().workspace().selection().lane().unwrap();
+    let original = app.document().project().lane(lane).unwrap().placements[0].clone();
     app.press_keys(["Ctrl+c", "Ctrl+v"]).unwrap();
-    let placements = &app.lane(lane).unwrap().placements;
+    let placements = &app.document().project().lane(lane).unwrap().placements;
     assert_eq!(placements.len(), 2);
     let copy = placements.iter().find(|p| p.id != original.id).unwrap();
     assert_eq!(copy.node, original.node);
@@ -1014,18 +1189,26 @@ fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
         original.start_step + original.length_steps as i32
     );
     assert_eq!(
-        app.selected_placement(),
+        app.editor().workspace().selection().placement(),
         Some(copy.id),
         "the cursor moves onto the copy"
     );
     app.press_keys(["Ctrl+z"]).unwrap();
-    assert_eq!(app.lane(lane).unwrap().placements.len(), 1);
-    let node = app.project().lanes[0].placements[0].node;
+    assert_eq!(
+        app.document()
+            .project()
+            .lane(lane)
+            .unwrap()
+            .placements
+            .len(),
+        1
+    );
+    let node = app.document().project().lanes[0].placements[0].node;
     app.apply(Action::SelectNode { node }).unwrap();
-    assert_eq!(app.selected_node(), Some(node));
+    assert_eq!(app.editor().workspace().selection().node(), Some(node));
     let first = note(&app, node, 0).unwrap();
     app.press_keys(["Ctrl+c", "Ctrl+v"]).unwrap();
-    assert_eq!(app.cursor(), 1);
+    assert_eq!(app.editor().workspace().material_position().step(), 1);
     assert_eq!(note(&app, node, 1).unwrap().pitch, first.pitch);
 }
 
@@ -1070,25 +1253,23 @@ fn shared_visit_app(events: Vec<NoteEvent>) -> App {
 fn pin_second_visit(app: &mut App) -> cadence_app::layout::TileId {
     use cadence_app::pointer::{ScoreOp, WorkspaceOp};
     let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
-    app.apply_pointer_op(ScoreOp::OpenArrangePlacement {
+    app.apply(ScoreOp::OpenArrangePlacement {
         lane_id: 20,
         placement_id: 100,
         start_step: 16,
     })
     .unwrap();
     let material = app.layout().focus();
-    app.apply_pointer_op(WorkspaceOp::ToggleTilePin(material))
-        .unwrap();
-    app.apply_pointer_op(WorkspaceOp::FocusTile(score)).unwrap();
-    app.apply_pointer_op(ScoreOp::SelectArrangePlacement {
+    app.apply(WorkspaceOp::ToggleTilePin(material)).unwrap();
+    app.apply(WorkspaceOp::FocusTile(score)).unwrap();
+    app.apply(ScoreOp::SelectArrangePlacement {
         lane_id: 21,
         placement_id: 101,
         start_step: 0,
     })
     .unwrap();
-    assert_eq!(app.focus_context().lane, Some(21));
-    app.apply_pointer_op(WorkspaceOp::FocusTile(material))
-        .unwrap();
+    assert_eq!(app.controls().focus_context().lane, Some(21));
+    app.apply(WorkspaceOp::FocusTile(material)).unwrap();
     material
 }
 
@@ -1110,35 +1291,45 @@ fn pinned_visit_audition_follows_the_placed_phrase_and_its_sound_rack() {
     use cadence_app::pointer::WorkspaceOp;
     let mut app = shared_visit_app(deg_events(&[1]));
     let tile = pin_second_visit(&mut app);
-    let source = app.focus_context();
+    let source = app.controls().focus_context();
     assert_eq!(
         (source.lane, source.visit, source.placement),
         (Some(20), Some(41), Some(100))
     );
     let (destination, pitch, _) = projected_note(&app, tile);
     assert_eq!((destination.lane, destination.rack, pitch), (20, 10, 62));
-    app.apply_pointer_op(WorkspaceOp::OpenSoundRack {
+    app.apply(WorkspaceOp::OpenSoundRack {
         tile,
         lane: destination.lane,
         rack: destination.rack,
     })
     .unwrap();
-    assert_eq!(app.detail_rack(), Some(RackRef::Rack(destination.rack)));
+    assert_eq!(
+        app.editor().detail_rack(),
+        Some(RackRef::Rack(destination.rack))
+    );
     app.press_key("Esc").unwrap();
-    assert_eq!(app.focus_context(), source);
+    assert_eq!(app.controls().focus_context(), source);
     app.press_key("3").unwrap();
-    assert_eq!(app.detail_rack(), Some(RackRef::Rack(destination.rack)));
+    assert_eq!(
+        app.editor().detail_rack(),
+        Some(RackRef::Rack(destination.rack))
+    );
     app.press_key("Esc").unwrap();
-    assert_eq!(app.focus_context(), source);
+    assert_eq!(app.controls().focus_context(), source);
     let (rack, midi, _) = audition_note(&mut app);
     assert_eq!((rack, midi), (destination.rack, pitch));
     app.press_key("Space").unwrap();
     app.press_key("a").unwrap();
-    let phrase = app.audition().expect("definition audition");
+    let phrase = app
+        .playback()
+        .performance()
+        .audition
+        .expect("definition audition");
     assert_eq!((phrase.node, phrase.rack), (1, destination.rack));
     app.press_key("a").unwrap();
-    assert!(!app.is_any_auditioning());
-    assert_eq!(app.focus_context(), source);
+    assert!(!app.playback().is_any_auditioning());
+    assert_eq!(app.controls().focus_context(), source);
 }
 
 fn projected_note(
@@ -1190,12 +1381,11 @@ fn pinned_visit_audition_preserves_voice_order_in_material_twins() {
     let mut app = shared_visit_app(vec![chord]);
     let lead = pin_second_visit(&mut app);
     let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
-    app.apply_pointer_op(WorkspaceOp::FocusTile(score)).unwrap();
+    app.apply(WorkspaceOp::FocusTile(score)).unwrap();
     app.press_key("Enter").unwrap();
     let pad = app.layout().focus();
     assert_ne!(lead, pad);
-    app.apply_pointer_op(WorkspaceOp::ToggleTilePin(pad))
-        .unwrap();
+    app.apply(WorkspaceOp::ToggleTilePin(pad)).unwrap();
 
     // The fixed C sharp moves below degree one in D and above it in C.
     for (tile, visit, rack, index, pitch, velocity) in [
@@ -1204,13 +1394,13 @@ fn pinned_visit_audition_preserves_voice_order_in_material_twins() {
         (pad, 40, 11, 1, 61, fixed),
         (lead, 41, 10, 1, 62, degree),
     ] {
-        app.apply_pointer_op(WorkspaceOp::FocusTile(tile)).unwrap();
-        app.apply_pointer_op(MaterialOp::SelectPatternNote {
+        app.apply(WorkspaceOp::FocusTile(tile)).unwrap();
+        app.apply(MaterialOp::SelectPatternNote {
             step: 0,
             voice: index,
         })
         .unwrap();
-        assert_eq!(app.focus_context().visit, Some(visit));
+        assert_eq!(app.controls().focus_context().visit, Some(visit));
         let (link, shown, level) = projected_note(&app, tile);
         let expected = (rack, pitch, velocity.as_f32());
         assert_eq!(
@@ -1224,7 +1414,7 @@ fn pinned_visit_audition_preserves_voice_order_in_material_twins() {
             "visit {visit}, voice {index}"
         );
     }
-    assert_eq!(app.revision(), 0);
+    assert_eq!(app.document().revision(), 0);
 }
 
 #[test]
@@ -1233,7 +1423,7 @@ fn pinned_visit_audition_respects_the_pickup_conductor_before_the_downbeat() {
     use cadence_core::material::{Item, Placement};
     for (context, pitch) in [(ContextMode::Follow, 60), (ContextMode::Own, 62)] {
         let mut app = shared_visit_app(deg_events(&[1]));
-        let mut second = app.project().instance(41).unwrap().clone();
+        let mut second = app.document().project().instance(41).unwrap().clone();
         let mut pickup = Placement::in_section(102, 1, -1, 1);
         pickup.phase = PhaseMode::Restart;
         pickup.context = context;
@@ -1247,21 +1437,20 @@ fn pinned_visit_audition_respects_the_pickup_conductor_before_the_downbeat() {
         .unwrap();
 
         // Step 15 is inside the C visit. The pickup belongs to the D visit at 16.
-        assert_eq!(app.project().key_at(15).0, 60);
-        let trace = app.project().trace_step(20, 15, &[]).unwrap();
+        assert_eq!(app.document().project().key_at(15).0, 60);
+        let trace = app.document().project().trace_step(20, 15, &[]).unwrap();
         assert_eq!(trace.placement, Some(102));
         assert_eq!(trace.key_root_midi, pitch);
         assert_eq!(trace.sounding_notes[0].midi, pitch);
-        app.apply_pointer_op(ScoreOp::OpenArrangePlacement {
+        app.apply(ScoreOp::OpenArrangePlacement {
             lane_id: 20,
             placement_id: 102,
             start_step: 15,
         })
         .unwrap();
         let tile = app.layout().focus();
-        app.apply_pointer_op(WorkspaceOp::ToggleTilePin(tile))
-            .unwrap();
-        assert_eq!(app.focus_context().visit, Some(41));
+        app.apply(WorkspaceOp::ToggleTilePin(tile)).unwrap();
+        assert_eq!(app.controls().focus_context().visit, Some(41));
         let (destination, displayed, velocity) = projected_note(&app, tile);
         let heard = audition_note(&mut app);
         assert_eq!(
@@ -1280,12 +1469,15 @@ fn local_scope_uses_the_focused_visit_even_when_score_selects_another_reader() {
         let tile = pin_second_visit(&mut app);
         app.apply(Action::OpenLocalScope { placement }).unwrap();
         assert_eq!(app.layout().focus(), tile);
-        assert_eq!(app.scope(), EditScope::Placement(100));
-        assert_eq!(app.focus_context().visit, Some(41));
+        assert_eq!(
+            app.editor().workspace().pattern_scope(),
+            EditScope::Placement(100)
+        );
+        assert_eq!(app.controls().focus_context().visit, Some(41));
         let (rack, midi, _) = audition_note(&mut app);
         assert_eq!((rack, midi), (10, 62));
-        assert_eq!(app.selected_placement(), Some(101));
-        assert_eq!(app.revision(), 0);
+        assert_eq!(app.editor().workspace().selection().placement(), Some(101));
+        assert_eq!(app.document().revision(), 0);
     }
 }
 
@@ -1294,38 +1486,38 @@ fn fitting_either_reader_preserves_the_rack_chosen_on_focus() {
     use cadence_app::pointer::{MaterialOp, WorkspaceOp};
     let mut app = shared_visit_app(deg_events(&[1]));
     let lead = pin_second_visit(&mut app);
-    app.apply_pointer_op(MaterialOp::SetMaterialEditScope {
+    app.apply(MaterialOp::SetMaterialEditScope {
         tile: lead,
         scope: cadence_app::MaterialEditScope::PlacementLocal(100),
     })
     .unwrap();
     let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
-    app.apply_pointer_op(WorkspaceOp::FocusTile(score)).unwrap();
+    app.apply(WorkspaceOp::FocusTile(score)).unwrap();
     app.press_key("Enter").unwrap();
     let pad = app.layout().focus();
     assert_ne!(lead, pad);
     for (tile, rack) in [(lead, 10), (pad, 11), (score, 11), (lead, 10)] {
-        app.apply_pointer_op(WorkspaceOp::FocusTile(tile)).unwrap();
-        let before = app.focus_context();
-        let selected = app.selected_rack();
+        app.apply(WorkspaceOp::FocusTile(tile)).unwrap();
+        let before = app.controls().focus_context();
+        let selected = app.editor().workspace().selection().rack();
         app.press_key("f").unwrap();
-        assert_eq!(app.focus_context(), before);
-        assert_eq!(app.selected_rack(), selected);
+        assert_eq!(app.controls().focus_context(), before);
+        assert_eq!(app.editor().workspace().selection().rack(), selected);
         assert_eq!(selected, RackRef::Rack(rack));
-        assert_eq!(app.selected_placement(), Some(101));
+        assert_eq!(app.editor().workspace().selection().placement(), Some(101));
     }
-    app.apply_pointer_op(WorkspaceOp::FocusTile(score)).unwrap();
+    app.apply(WorkspaceOp::FocusTile(score)).unwrap();
     let before = (
-        app.focus_context(),
-        app.selected_rack(),
-        app.selected_node(),
+        app.controls().focus_context(),
+        app.editor().workspace().selection().rack(),
+        app.editor().workspace().selection().node(),
     );
     app.press_key("f").unwrap();
     assert_eq!(
         (
-            app.focus_context(),
-            app.selected_rack(),
-            app.selected_node()
+            app.controls().focus_context(),
+            app.editor().workspace().selection().rack(),
+            app.editor().workspace().selection().node()
         ),
         before
     );
@@ -1336,20 +1528,23 @@ fn pinned_visit_audition_and_local_edits_cannot_fall_through_to_a_surviving_read
     use cadence_app::pointer::{DragOp, MaterialOp};
     let mut app = shared_visit_app(deg_events(&[1]));
     let tile = pin_second_visit(&mut app);
-    app.apply_pointer_op(MaterialOp::SetMaterialEditScope {
+    app.apply(MaterialOp::SetMaterialEditScope {
         tile,
         scope: cadence_app::MaterialEditScope::PlacementLocal(100),
     })
     .unwrap();
-    assert_eq!(app.scope(), EditScope::Placement(100));
+    assert_eq!(
+        app.editor().workspace().pattern_scope(),
+        EditScope::Placement(100)
+    );
     app.apply(Action::Edit {
         edit: Edit::RemovePlacement { id: 100 },
     })
     .unwrap();
-    let song = app.project().clone();
+    let song = app.document().project().clone();
     assert!(song.any_placement(100).is_none());
     assert_eq!(song.any_placement(101).unwrap().1.node, 1);
-    let revision = app.revision();
+    let revision = app.document().revision();
     for kind in [DeckKind::Mixer, DeckKind::Rack] {
         assert!(app.apply(StudioCommand::GoDeck(kind)).is_err());
         assert_eq!(app.layout().focus(), tile);
@@ -1361,7 +1556,7 @@ fn pinned_visit_audition_and_local_edits_cannot_fall_through_to_a_surviving_read
         })
         .is_err());
     let audition = app.press_key("Enter");
-    let drag = app.apply_pointer_op(DragOp::SetPatternNoteVelocity {
+    let drag = app.apply(DragOp::SetPatternNoteVelocity {
         step: 0,
         voice: 0,
         velocity: 0.2,
@@ -1370,9 +1565,9 @@ fn pinned_visit_audition_and_local_edits_cannot_fall_through_to_a_surviving_read
         !audition
             .as_ref()
             .is_ok_and(|out| out.audition.as_ref().is_some_and(|cmd| !cmd.is_stop()))
-            && !app.has_preview_audition()
-            && app.revision() == revision,
+            && !app.playback().previewing()
+            && app.document().revision() == revision,
         "Removed placement captured Enter {audition:?} and edit {drag:?}"
     );
-    assert_eq!(app.project(), &song);
+    assert_eq!(app.document().project(), &song);
 }

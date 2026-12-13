@@ -2,6 +2,7 @@
 //! parity, Smart Macro banks, MIDI pad LEDs/config persistence, and stereo pan automation.
 use cadence_app::host_io::{HostIo, MemoryHostIo};
 use cadence_app::view::{DeckView, GraphEdgeKind, GraphTarget};
+use cadence_app::FileLookup;
 use cadence_app::StudioCommand;
 use cadence_app::{
     workflow::SoundChoice, Action, App, ControlTarget, DeckKind, DevicesTab, KeyStep, StageChoice,
@@ -23,6 +24,7 @@ fn demo_app() -> App {
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("live_staging.json")).unwrap();
     let drums = lane_id(&app, "Drums");
     let pulse = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -42,7 +44,8 @@ fn demo_app() -> App {
 }
 
 fn lane_id(app: &App, name: &str) -> Id {
-    app.project()
+    app.document()
+        .project()
         .lanes
         .iter()
         .find(|l| l.name == name)
@@ -60,8 +63,8 @@ where
 
 fn frame(app: &App) -> cadence_app::view::FrameView {
     let snap = AudioSnapshot {
-        absolute_step: app.live().next_step,
-        playing: app.playing(),
+        absolute_step: app.playback().performance().next_step,
+        playing: app.playback().playing(),
         sample_rate: 48_000,
         ..AudioSnapshot::default()
     };
@@ -90,6 +93,7 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
     let bass = lane_id(&app, "Bass");
     let drums = lane_id(&app, "Drums");
     let motion_id = app
+        .document()
         .project()
         .sections
         .iter()
@@ -99,14 +103,14 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
 
     // 1. First `Alt+Enter` enters staging; second `Alt+Enter` with 0 changes exits cleanly with "Exited staging".
     keys(&mut app, ["Alt+Enter"]);
-    assert_eq!(app.staging().map(<[_]>::len), Some(0));
+    assert_eq!(app.playback().stage().changes().map(<[_]>::len), Some(0));
     keys(&mut app, ["Alt+Enter"]);
-    assert!(app.staging().is_none());
+    assert!(app.playback().stage().changes().is_none());
     assert_eq!(app.status(), "Exited staging");
 
     // Start playing and launch Drums override now so we can stage releasing it.
     app.apply(Action::Play { playing: true }).unwrap();
-    let pulse_entry = app.project().lane(drums).unwrap().launch[0];
+    let pulse_entry = app.document().project().lane(drums).unwrap().launch[0];
     app.apply(Action::Launch {
         lane: drums,
         entry: pulse_entry,
@@ -114,12 +118,12 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
     })
     .unwrap();
     app.apply(Action::Advance { steps: 4 }).unwrap();
-    assert!(app.live().lane_state(drums).is_some());
-    assert!(app.live().pending().is_empty());
+    assert!(app.playback().performance().lane_state(drums).is_some());
+    assert!(app.playback().performance().pending().is_empty());
 
     // 2. Enter staging via `Alt+Enter`, queue Launch (Lead slot 2), Release (Drums), Mute (Bass),
     // Solo (Lead), and Section jump (Alt-2 -> Motion).
-    let rev_before = app.revision();
+    let rev_before = app.document().revision();
     keys(
         &mut app,
         [
@@ -135,36 +139,48 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
             "Alt+2",
         ],
     );
-    assert_eq!(app.revision(), rev_before, "staging never alters song rev");
+    assert_eq!(
+        app.document().revision(),
+        rev_before,
+        "staging never alters song rev"
+    );
     assert!(
-        app.live().pending().is_empty(),
+        app.playback().performance().pending().is_empty(),
         "staged gestures must not enqueue pending until fired"
     );
-    assert!(!app.flags().lane_muted(bass));
-    assert!(!app.flags().lane_solo(lead));
-    assert_eq!(app.staging().unwrap().len(), 5);
-    assert_eq!(app.staged_section(), Some(motion_id));
+    assert!(!app.document().flags().lane_muted(bass));
+    assert!(!app.document().flags().lane_solo(lead));
+    assert_eq!(app.playback().stage().changes().unwrap().len(), 5);
+    assert_eq!(app.playback().stage().staged_section(), Some(motion_id));
 
     // Keyboard, palette and typed Undo each pop one gesture, preserving the authored drum slot.
-    let launches = app.project().lane(drums).unwrap().launch.clone();
-    let staged = app.staging().unwrap().to_vec();
+    let launches = app.document().project().lane(drums).unwrap().launch.clone();
+    let staged = app.playback().stage().changes().unwrap().to_vec();
     keys(&mut app, ["Ctrl+z"]);
-    assert_eq!(app.staging().unwrap(), &staged[..4]);
-    assert_eq!(app.staged_section(), None);
-    assert_eq!(app.staged_boundary_step(), Some(16));
+    assert_eq!(app.playback().stage().changes().unwrap(), &staged[..4]);
+    assert_eq!(app.playback().stage().staged_section(), None);
+    assert_eq!(
+        app.playback()
+            .staged_landing(app.editor().workspace().arrange().step)
+            .map(|landing| landing.song_step),
+        Some(16)
+    );
     keys(
         &mut app,
         [KeyStep::text("`undo last change"), "Enter".into()],
     );
-    assert_eq!(app.staging().unwrap(), &staged[..3]);
+    assert_eq!(app.playback().stage().changes().unwrap(), &staged[..3]);
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.staging().unwrap(), &staged[..2]);
-    assert_eq!(app.revision(), rev_before);
-    assert_eq!(app.project().lane(drums).unwrap().launch, launches);
+    assert_eq!(app.playback().stage().changes().unwrap(), &staged[..2]);
+    assert_eq!(app.document().revision(), rev_before);
+    assert_eq!(
+        app.document().project().lane(drums).unwrap().launch,
+        launches
+    );
 
     keys(&mut app, ["Alt+w", "Alt+m", "Alt+q", "Alt+s", "Alt+2"]);
-    assert_eq!(app.staging().unwrap(), staged);
-    assert_eq!(app.staged_section(), Some(motion_id));
+    assert_eq!(app.playback().stage().changes().unwrap(), staged);
+    assert_eq!(app.playback().stage().staged_section(), Some(motion_id));
 
     app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
     let fv = frame(&app);
@@ -193,8 +209,18 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
         .staged
         .iter()
         .any(|m| m.step == 64 && m.is_release));
-    let staged_lead = app.staged_on_lane(lead);
-    let staged_drums = app.staged_on_lane(drums);
+    let staged_lead = app
+        .playback()
+        .staged_landing(app.editor().workspace().arrange().step)
+        .and_then(|l| l.on_lane(lead))
+        .into_iter()
+        .collect::<Vec<_>>();
+    let staged_drums = app
+        .playback()
+        .staged_landing(app.editor().workspace().arrange().step)
+        .and_then(|l| l.on_lane(drums))
+        .into_iter()
+        .collect::<Vec<_>>();
 
     let bank = fv
         .decks
@@ -222,12 +248,12 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
         ],
     );
     assert_eq!(
-        app.radial().unwrap().leader(),
+        app.editor().overlays().radial().unwrap().leader(),
         Some(cadence_app::RadialLeader::Stage)
     );
-    assert!(app.live().pending().is_empty());
+    assert!(app.playback().performance().pending().is_empty());
     keys(&mut app, ["Esc"]);
-    assert_eq!(app.staging().unwrap(), staged);
+    assert_eq!(app.playback().stage().changes().unwrap(), staged);
 
     // Choosing review in the palette needs a separate confirmation to fire.
     keys(
@@ -235,43 +261,49 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
         [KeyStep::text("`review staged changes"), "Enter".into()],
     );
     assert_eq!(
-        app.radial().unwrap().leader(),
+        app.editor().overlays().radial().unwrap().leader(),
         Some(cadence_app::RadialLeader::Stage)
     );
-    assert_eq!(app.staging().unwrap(), staged);
-    assert!(app.live().pending().is_empty());
+    assert_eq!(app.playback().stage().changes().unwrap(), staged);
+    assert!(app.playback().performance().pending().is_empty());
     keys(&mut app, ["Enter"]);
-    assert!(app.staging().is_none());
-    assert_eq!(app.pending_on_lane(lead), staged_lead);
-    assert_eq!(app.pending_on_lane(drums), staged_drums);
+    assert!(app.playback().stage().changes().is_none());
+    assert_eq!(app.playback().pending_on_lane(lead), staged_lead);
+    assert_eq!(app.playback().pending_on_lane(drums), staged_drums);
     assert!(
-        !app.live().pending().is_empty(),
+        !app.playback().performance().pending().is_empty(),
         "fired staged changes wait for bar 2"
     );
     assert!(
-        app.live().pending().iter().all(|p| p.at == 16),
+        app.playback()
+            .performance()
+            .pending()
+            .iter()
+            .all(|p| p.at == 16),
         "all staged changes including section jump must share exact boundary step 16: {:?}",
-        app.live()
+        app.playback()
+            .performance()
             .pending()
             .iter()
             .map(|p| (p.at, &p.label))
             .collect::<Vec<_>>()
     );
     assert!(app
-        .live()
+        .playback()
+        .performance()
         .pending()
         .iter()
         .any(|p| matches!(p.change, Change::Timeline { segment } if segment.song == 64)));
 
     // 5. Advance across step 16 -> every staged change lands together atomically!
     app.apply(Action::Advance { steps: 13 }).unwrap();
-    assert!(app.live().pending().is_empty());
-    assert!(app.live().lane_state(lead).is_some());
-    assert!(app.live().lane_state(drums).is_none());
-    assert!(app.flags().lane_muted(bass));
-    assert!(app.flags().lane_solo(lead));
+    assert!(app.playback().performance().pending().is_empty());
+    assert!(app.playback().performance().lane_state(lead).is_some());
+    assert!(app.playback().performance().lane_state(drums).is_none());
+    assert!(app.document().flags().lane_muted(bass));
+    assert!(app.document().flags().lane_solo(lead));
     assert_eq!(
-        app.song_step_heard(),
+        app.playback().song_step_heard(),
         64,
         "staged section jump landed at bar 2 (step 16) -> Motion starts at song step 64"
     );
@@ -287,34 +319,34 @@ fn live_staging_esc_unstage_jam_s_and_alt_enter_prefix_all_work() {
 
     // 1. Studio `Esc` discards staged changes without leaving Arrange or applying them.
     keys(&mut app, ["Alt+Enter", "Alt+w", "Alt+m", "Alt+2"]);
-    assert_eq!(app.staging().unwrap().len(), 2);
+    assert_eq!(app.playback().stage().changes().unwrap().len(), 2);
     keys(&mut app, ["Esc"]);
-    assert!(app.staging().is_none());
-    assert!(!app.flags().lane_muted(bass));
-    assert!(app.live().pending().is_empty());
+    assert!(app.playback().stage().changes().is_none());
+    assert!(!app.document().flags().lane_muted(bass));
+    assert!(app.playback().performance().pending().is_empty());
 
     // 2. FinishStaging(Discard) discards staged changes cleanly.
     keys(&mut app, ["Alt+Enter", "Alt+q", "1"]);
-    assert_eq!(app.staging().unwrap().len(), 1);
+    assert_eq!(app.playback().stage().changes().unwrap().len(), 1);
     app.apply(Action::FinishStaging {
         choice: StageChoice::Discard,
     })
     .unwrap();
-    assert!(app.staging().is_none());
-    assert!(app.live().pending().is_empty());
+    assert!(app.playback().stage().changes().is_none());
+    assert!(app.playback().performance().pending().is_empty());
 
     // 3. In Jam mode, `S` plays accented C# (never shadowing NOTE_KEYS!), while `Alt-Enter`
     // enters staging, collects section jump `2` + lane launch `q1`, and `Enter` fires!
     keys(&mut app, ["Ctrl+j"]);
-    assert!(app.is_jam());
+    assert!(app.bindings().jamming());
     let accented_cs = app
-        .handle_key(cadence_app::KeyEvent::new(
+        .apply(cadence_app::KeyEvent::new(
             cadence_app::KeyCode::Char('S'),
             cadence_app::KeyModifiers::SHIFT,
         ))
         .unwrap();
     assert!(
-        app.staging().is_none(),
+        app.playback().stage().changes().is_none(),
         "Jam Shift+S must play accented C#, NOT shadow NOTE_KEYS with staging"
     );
     let [cadence_app::LiveNoteEvent::On(note)] = accented_cs.live_notes.as_slice() else {
@@ -324,37 +356,48 @@ fn live_staging_esc_unstage_jam_s_and_alt_enter_prefix_all_work() {
     assert!((note.velocity - 1.0).abs() < 1e-6);
 
     keys(&mut app, ["Alt+Enter", "2", "q", "1"]);
-    assert!(app.is_jam());
+    assert!(app.bindings().jamming());
     assert_eq!(
-        app.staging().unwrap(),
+        app.playback().stage().changes().unwrap(),
         &[
             StagedChange::JumpSection {
-                section: app.project().sections[1].id
+                section: app.document().project().sections[1].id
             },
             StagedChange::Launch {
                 lane: lead,
-                entry: app.project().lane(lead).unwrap().launch[0],
+                entry: app.document().project().lane(lead).unwrap().launch[0],
             },
         ]
     );
     keys(&mut app, ["Enter"]);
-    assert!(app.is_jam());
-    assert!(app.staging().is_none());
-    assert!(app.live().pending().iter().all(|p| p.at == 16));
-    assert_eq!(app.live().pending().len(), 2);
+    assert!(app.bindings().jamming());
+    assert!(app.playback().stage().changes().is_none());
+    assert!(app
+        .playback()
+        .performance()
+        .pending()
+        .iter()
+        .all(|p| p.at == 16));
+    assert_eq!(app.playback().performance().pending().len(), 2);
     keys(&mut app, ["Esc"]);
-    assert!(!app.is_jam());
+    assert!(!app.bindings().jamming());
 }
 
 #[test]
 fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_pitchbend() {
     let mut app = demo_app();
-    let saw_id = app.project().racks[0].id;
-    let delay_dev_id = app.project().racks[4].chain[0].id;
+    let saw_id = app.document().project().racks[0].id;
+    let delay_dev_id = app.document().project().racks[4].chain[0].id;
     let saw_rack = RackRef::Rack(saw_id);
-    let bass_rack_id = app.project().racks[1].id;
+    let bass_rack_id = app.document().project().racks[1].id;
     let bass_rack = RackRef::Rack(bass_rack_id);
-    let orig_bass_gain = app.project().rack(bass_rack_id).unwrap().out.gain;
+    let orig_bass_gain = app
+        .document()
+        .project()
+        .rack(bass_rack_id)
+        .unwrap()
+        .out
+        .gain;
 
     // Bind explicit MIDI CC & PitchBend mappings across Rack Module, Effect, OutGain, OutPan, and MasterGain.
     // On `Project::demo()`, rack 0 ("Saw") has Filter module #4 in zone #1.
@@ -371,7 +414,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     assert_eq!(
         InstrumentParam::parse_for_rack(
             "cutoff",
-            app.project().racks[0].voice_patch().unwrap(),
+            app.document().project().racks[0].voice_patch().unwrap(),
             true
         ),
         Some(saw_cutoff_param)
@@ -448,22 +491,25 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
                 },
             ),
         ],
-        show_output_monitor: app.monitor_visible(),
+        show_output_monitor: app.editor().workspace().monitor_visible(),
         ..app.config().clone()
     })
     .unwrap();
     app.set_config_persist_on_change(false);
 
     let lead = app
+        .document()
         .project()
         .lanes
         .iter()
         .find(|lane| lane.rack == saw_id)
         .unwrap()
         .id;
-    app.apply(cadence_app::Cursor::Score(Some(lead), 0));
+    app.apply(cadence_app::Cursor::Score(Some(lead), 0))
+        .unwrap();
     assert_eq!(
-        app.focused_macro_targets()
+        app.midi_surface()
+            .focused_macro_targets()
             .first()
             .map(|(_, address)| *address),
         Some(ParamRef::from_voice(saw_id, saw_cutoff_param)),
@@ -471,17 +517,18 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     );
 
     // Arm MIDI Record while STOPPED: CC adjusts live param without creating a modulation lane.
-    app.toggle_midi_record();
+    app.apply(cadence_app::StudioCommand::ToggleMidiRecord)
+        .unwrap();
     assert!(app.midi().recording());
-    let mods_initial = app.project().modulations.len();
-    app.handle_midi(MidiMessage::Control {
+    let mods_initial = app.document().project().modulations.len();
+    app.apply(MidiMessage::Control {
         channel: 0,
         controller: 74,
         value: 64,
     })
     .unwrap();
     assert_eq!(
-        app.project().modulations.len(),
+        app.document().project().modulations.len(),
         mods_initial,
         "stopped CC moves must not create automation lanes"
     );
@@ -490,21 +537,21 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     app.apply(Action::Play { playing: true }).unwrap();
 
     // 1. Record FocusedMacro 0 (Saw Cutoff) across steps 0, 4, 8 -> single lazy Values pattern + Modulation!
-    app.handle_midi(MidiMessage::Control {
+    app.apply(MidiMessage::Control {
         channel: 0,
         controller: 74,
         value: 25,
     })
     .unwrap();
     app.apply(Action::Advance { steps: 5 }).unwrap(); // transport.step = 4
-    app.handle_midi(MidiMessage::Control {
+    app.apply(MidiMessage::Control {
         channel: 0,
         controller: 74,
         value: 95,
     })
     .unwrap();
     app.apply(Action::Advance { steps: 4 }).unwrap(); // transport.step = 8
-    app.handle_midi(MidiMessage::Control {
+    app.apply(MidiMessage::Control {
         channel: 0,
         controller: 74,
         value: 127,
@@ -513,6 +560,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
 
     let cutoff_target = ParamRef::from_voice(saw_id, saw_cutoff_param);
     let cutoff_mod = app
+        .document()
         .project()
         .modulations
         .iter()
@@ -523,13 +571,13 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
         period,
         mode,
         points,
-    } = &app.project().node(cutoff_mod.node).unwrap().body
+    } = &app.document().project().node(cutoff_mod.node).unwrap().body
     else {
         panic!("expected Values node");
     };
     assert_eq!(*unit, ValueUnit::Normalized);
     assert_eq!(*mode, ValueMode::Ramp);
-    assert_eq!(*period, app.project().arrangement_steps() as u32);
+    assert_eq!(*period, app.document().project().arrangement_steps() as u32);
     assert_eq!(points.len(), 3);
     assert_eq!(points[0].step, 0);
     assert_eq!(points[1].step, 4);
@@ -537,7 +585,8 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     assert!((points[2].value - 1.0).abs() < 1e-4);
     // Compiled audio score must contain the live updated ModLane!
     assert!(app
-        .audio_project()
+        .playback()
+        .audio_score()
         .mod_lanes
         .iter()
         .any(|l| { l.target == saw_cutoff_param && (l.values[8] - 1.0).abs() < 1e-3 }));
@@ -545,7 +594,8 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     // Undo once: coalesced CC pass reverts atomically (removes lazy node + modulation)!
     app.apply(Action::Undo).unwrap();
     assert!(
-        !app.project()
+        !app.document()
+            .project()
             .modulations
             .iter()
             .any(|m| m.target == cutoff_target),
@@ -553,13 +603,13 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     );
 
     // 2. Effect parameter CC recording (Delay Feedback).
-    app.handle_midi(MidiMessage::Control {
+    app.apply(MidiMessage::Control {
         channel: 0,
         controller: 20,
         value: 100,
     })
     .unwrap();
-    assert!(app.project().modulations.iter().any(|m| {
+    assert!(app.document().project().modulations.iter().any(|m| {
         m.target
             == ParamRef::Effect {
                 device: delay_dev_id,
@@ -568,14 +618,24 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     }));
 
     // 3. LaneGain (Bass OutGain) preserves base out.gain trim + lazy OutGain automation; Undo removes automation!
-    app.handle_midi(MidiMessage::Control {
+    app.apply(MidiMessage::Control {
         channel: 0,
         controller: 21,
         value: 64,
     })
     .unwrap();
-    assert!((app.project().rack(bass_rack_id).unwrap().out.gain - orig_bass_gain).abs() < 1e-6);
-    assert!(app.project().modulations.iter().any(|m| {
+    assert!(
+        (app.document()
+            .project()
+            .rack(bass_rack_id)
+            .unwrap()
+            .out
+            .gain
+            - orig_bass_gain)
+            .abs()
+            < 1e-6
+    );
+    assert!(app.document().project().modulations.iter().any(|m| {
         m.target
             == ParamRef::Out {
                 rack: bass_rack,
@@ -584,10 +644,18 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     }));
     app.apply(Action::Undo).unwrap();
     assert!(
-        (app.project().rack(bass_rack_id).unwrap().out.gain - orig_bass_gain).abs() < 1e-6,
+        (app.document()
+            .project()
+            .rack(bass_rack_id)
+            .unwrap()
+            .out
+            .gain
+            - orig_bass_gain)
+            .abs()
+            < 1e-6,
         "undoing lazy OutGain recording must preserve original out strip trim"
     );
-    assert!(!app.project().modulations.iter().any(|m| {
+    assert!(!app.document().project().modulations.iter().any(|m| {
         m.target
             == ParamRef::Out {
                 rack: bass_rack,
@@ -596,13 +664,13 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     }));
 
     // 4. MasterGain CC recording.
-    app.handle_midi(MidiMessage::Control {
+    app.apply(MidiMessage::Control {
         channel: 0,
         controller: 23,
         value: 102,
     })
     .unwrap();
-    assert!(app.project().modulations.iter().any(|m| {
+    assert!(app.document().project().modulations.iter().any(|m| {
         m.target
             == ParamRef::Out {
                 rack: RackRef::Master,
@@ -611,32 +679,34 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     }));
 
     // 5. PitchBend mapped to Rack Filter Resonance records cleanly.
-    app.handle_midi(MidiMessage::PitchBend {
+    app.apply(MidiMessage::PitchBend {
         channel: 0,
         value: 4096,
     })
     .unwrap();
     assert!(app
+        .document()
         .project()
         .modulations
         .iter()
         .any(|m| m.target == ParamRef::from_voice(saw_id, saw_res_param)));
 
     // 6. OutPan CC recording + Chrome & MIDI Deck view indicators!
-    app.handle_midi(MidiMessage::Control {
+    app.apply(MidiMessage::Control {
         channel: 0,
         controller: 22,
         value: 0, // hard left
     })
     .unwrap();
     app.apply(Action::Advance { steps: 4 }).unwrap();
-    app.handle_midi(MidiMessage::Control {
+    app.apply(MidiMessage::Control {
         channel: 0,
         controller: 22,
         value: 127, // hard right
     })
     .unwrap();
     let pan_mod = app
+        .document()
         .project()
         .modulations
         .iter()
@@ -648,7 +718,9 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
                 }
         })
         .expect("lazy OutPan modulation created");
-    let NodeBody::Values { points, .. } = &app.project().node(pan_mod.node).unwrap().body else {
+    let NodeBody::Values { points, .. } =
+        &app.document().project().node(pan_mod.node).unwrap().body
+    else {
         panic!("expected Values node");
     };
     assert_eq!(points.len(), 2);
@@ -847,6 +919,7 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
     })
     .unwrap();
     let samp_id = app
+        .document()
         .project()
         .racks
         .iter()
@@ -863,11 +936,17 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
             sound: Some(SoundChoice::Template(RackTemplate::Sampler)),
         })
         .unwrap();
-    let samp_only_id = samp_app.selected_voice_rack_id().unwrap();
+    let samp_only_id = samp_app
+        .editor()
+        .workspace()
+        .selection()
+        .voice_rack(samp_app.document().project())
+        .unwrap();
     samp_app
         .apply(StudioCommand::GoDeck(DeckKind::Arrange))
         .unwrap();
-    let targets = samp_app.focused_macro_targets();
+    let surface = samp_app.midi_surface();
+    let targets = surface.focused_macro_targets();
     let expected = [
         (2u16, ModuleParam::Cutoff),
         (2, ModuleParam::Resonance),
@@ -895,9 +974,10 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
     // 2. MIDI Learn rejects non-automatable controls on Rack Deck (e.g. Sampler LoopMode).
     app.apply(StudioCommand::OpenRack(RackRef::Rack(samp_id)))
         .unwrap();
-    app.apply(cadence_app::Cursor::Panel(1));
+    app.apply(cadence_app::Cursor::Panel(1)).unwrap();
     let loop_row = app
-        .control_descriptors()
+        .controls()
+        .rows()
         .iter()
         .position(|c| {
             matches!(
@@ -909,16 +989,17 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
             )
         })
         .expect("LoopMode row on Sampler module faceplate");
-    app.apply(cadence_app::Cursor::Control(loop_row));
+    app.apply(cadence_app::Cursor::Control(loop_row)).unwrap();
     assert!(
-        app.learn_target_from_focus().is_none(),
+        app.midi_surface().learn_target_from_focus().is_none(),
         "MIDI Learn must reject non-automatable ModuleParam::LoopMode"
     );
 
     // Step back to Quick pins pill (slot 0) where Cutoff lives.
-    app.apply(cadence_app::Cursor::Panel(0));
+    app.apply(cadence_app::Cursor::Panel(0)).unwrap();
     let cutoff_row = app
-        .control_descriptors()
+        .controls()
+        .rows()
         .iter()
         .position(|c| {
             matches!(
@@ -930,8 +1011,8 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
             )
         })
         .expect("Cutoff row on Quick panel");
-    app.apply(cadence_app::Cursor::Control(cutoff_row));
-    assert!(app.learn_target_from_focus().is_some());
+    app.apply(cadence_app::Cursor::Control(cutoff_row)).unwrap();
+    assert!(app.midi_surface().learn_target_from_focus().is_some());
 }
 
 #[test]
@@ -941,7 +1022,7 @@ fn staged_release_all_stop_clears_staging_and_alt_enter_exits_empty() {
 
     // Launch Lead override so we have an active override to release.
     let lead_lane = lane_id(&app, "Lead");
-    let lead_entry = app.project().lane(lead_lane).unwrap().launch[1];
+    let lead_entry = app.document().project().lane(lead_lane).unwrap().launch[1];
     app.apply(Action::Launch {
         lane: lead_lane,
         entry: lead_entry,
@@ -949,31 +1030,31 @@ fn staged_release_all_stop_clears_staging_and_alt_enter_exits_empty() {
     })
     .unwrap();
     app.apply(Action::Advance { steps: 17 }).unwrap();
-    assert!(app.live().lane_state(lead_lane).is_some());
+    assert!(app.playback().performance().lane_state(lead_lane).is_some());
 
     // Enter staging -> `Action::ReleaseAll` stages a Release instead of releasing immediately.
     app.apply(Action::Stage).unwrap();
-    assert!(app.staging().is_some());
+    assert!(app.playback().stage().changes().is_some());
     app.apply(Action::ReleaseAll { at: None }).unwrap();
     assert!(
-        app.live().lane_state(lead_lane).is_some(),
+        app.playback().performance().lane_state(lead_lane).is_some(),
         "release_all while staging must stage Release, not release immediately"
     );
-    assert_eq!(app.staging().unwrap().len(), 1);
+    assert_eq!(app.playback().stage().changes().unwrap().len(), 1);
 
     // Full Action::Stop clears staging.
     app.apply(Action::Stop).unwrap();
     assert!(
-        app.staging().is_none(),
+        app.playback().stage().changes().is_none(),
         "Full Action::Stop must clear active staging"
     );
 
     // Alt-Enter aligns with `S`: entering empty staging then pressing Alt-Enter exits cleanly.
     app.press_keys(["Alt+Enter"]).unwrap();
-    assert!(app.staging().is_some());
+    assert!(app.playback().stage().changes().is_some());
     app.press_keys(["Alt+Enter"]).unwrap();
     assert!(
-        app.staging().is_none(),
+        app.playback().stage().changes().is_none(),
         "Second Alt-Enter with empty staging exits cleanly just like S"
     );
 }
@@ -1010,7 +1091,7 @@ fn midi_cc_overdub_preserves_channel_strip_gain_trim() {
     });
     let mut overdub_app = App::new_in_memory(overdub_proj, "overdub.json".into()).unwrap();
     let mut fixture = overdub_app.config().clone();
-    fixture.show_output_monitor = overdub_app.monitor_visible();
+    fixture.show_output_monitor = overdub_app.editor().workspace().monitor_visible();
     fixture.midi_mappings.push(MidiMapping {
         id: 99,
         label: "Rack0 Gain".into(),
@@ -1033,14 +1114,25 @@ fn midi_cc_overdub_preserves_channel_strip_gain_trim() {
     overdub_app.apply_config(fixture).unwrap();
     overdub_app.set_config_persist_on_change(false);
     overdub_app.apply(Action::Play { playing: true }).unwrap();
-    overdub_app.toggle_midi_record();
-    let _ = overdub_app.handle_midi(MidiMessage::Control {
+    overdub_app
+        .apply(cadence_app::StudioCommand::ToggleMidiRecord)
+        .unwrap();
+    let _ = overdub_app.apply(MidiMessage::Control {
         channel: 0,
         controller: 74,
         value: 96,
     });
     assert!(
-        (overdub_app.rack(rack_id).unwrap().out.gain - 0.5).abs() < 1e-4,
+        (overdub_app
+            .document()
+            .project()
+            .rack(rack_id)
+            .unwrap()
+            .out
+            .gain
+            - 0.5)
+            .abs()
+            < 1e-4,
         "CC-overdubbing a multiplicative OutGain modulation must preserve base out.gain trim"
     );
 }
@@ -1059,19 +1151,19 @@ fn midi_pad_mutes_reflect_staged_state_profile_validation_and_config_persistence
     app.apply_config(cadence_core::config::UserConfig {
         midi_pad_mode: MidiPadMode::Mutes,
         midi_profile: "arturia_minilab3".into(),
-        show_output_monitor: app.monitor_visible(),
+        show_output_monitor: app.editor().workspace().monitor_visible(),
         ..app.config().clone()
     })
     .unwrap();
     app.set_config_persist_on_change(false);
     app.apply(Action::Stage).unwrap();
-    let lane0 = app.project().lanes[0].id;
+    let lane0 = app.document().project().lanes[0].id;
     app.apply(Action::SetLaneMuted {
         lane: lane0,
         muted: true,
     })
     .unwrap();
-    let pads = app.compute_pad_states();
+    let pads = app.midi_surface().compute_pad_states();
     assert_eq!(
         pads[0].1,
         (127, 16, 16),
@@ -1128,7 +1220,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
 
     // Push Arrange onto trail then open Devices · MIDI Deck (`g e 4` -> `v e`).
     keys(&mut app, ["1", "g", "e", "4", "v", "e"]);
-    assert!(app.devices_focused());
+    assert!(app.editor().devices_focused());
 
     // 1. DEVICE & PROFILE vertical group (rows 0..5) above MAPPINGS (5..):
     //    bare `h`/`l` strictly no-op; pointer row selection targets rows across both groups.
@@ -1159,13 +1251,13 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     assert_eq!(app.config().midi_pickup, pickup_before);
 
     // Pointer row selection selects across DEVICE & PROFILE (0..5) and MAPPINGS (5..).
-    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 5,
         activate: false,
     })
     .unwrap();
     assert_eq!(app.midi().cursor(), 5);
-    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 0,
         activate: false,
     })
@@ -1182,37 +1274,37 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     );
     keys(&mut app, ["t"]);
     assert_eq!(
-        app.mode_name(),
+        app.bindings().mode_name(),
         "TRANSPORT",
         "`t` must open global Transport Pie on Devices · MIDI"
     );
     keys(&mut app, ["Esc"]);
-    assert!(app.devices_focused());
+    assert!(app.editor().devices_focused());
     // `Backspace` invokes global back (unzooms `zz`) instead of cycling Pads or deleting mappings.
     keys(&mut app, ["z", "z"]);
-    assert!(app.workspace_zoomed());
+    assert!(app.editor().workspace().workspace_zoomed());
     keys(&mut app, ["Backspace"]);
     assert!(
-        !app.workspace_zoomed(),
+        !app.editor().workspace().workspace_zoomed(),
         "`Backspace` must restore global back navigation (unzoom) on Devices · MIDI"
     );
     assert_eq!(app.config().midi_pad_mode, pad_before);
-    assert!(app.devices_focused());
+    assert!(app.editor().devices_focused());
 
     // 3. `Enter` / `e` opens pickers on DEVICE & PROFILE and toggles Pickup.
     keys(&mut app, ["Enter"]);
-    assert_eq!(app.mode_name(), "PICK");
+    assert_eq!(app.bindings().mode_name(), "PICK");
     keys(&mut app, ["Down", "Enter"]); // Choose "MiniLab 3 MIDI"
     assert_eq!(app.config().midi_in_port.as_deref(), Some("MiniLab 3 MIDI"));
     // Row 3 (Pads): picker chooses next pad mode; Row 4 (Pickup): `Enter` toggles pickup.
-    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 3,
         activate: true,
     })
     .unwrap();
     keys(&mut app, ["Down", "Enter"]);
     assert_ne!(app.config().midi_pad_mode, pad_before);
-    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 4,
         activate: true,
     })
@@ -1220,7 +1312,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     assert_ne!(app.config().midi_pickup, pickup_before);
     // `r` rescans MIDI ports cleanly.
     let rescan_out = app
-        .handle_key(cadence_app::KeyEvent::new(
+        .apply(cadence_app::KeyEvent::new(
             cadence_app::KeyCode::Char('r'),
             cadence_app::KeyModifiers::NONE,
         ))
@@ -1230,7 +1322,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     // 4. `c` "Add MIDI Mapping..." picker covers Transport / Sections / Lanes / Smart & Project Macros
     //    and arms MIDI Learn so the next incoming CC creates a user mapping!
     keys(&mut app, ["c"]);
-    assert_eq!(app.mode_name(), "PICK");
+    assert_eq!(app.bindings().mode_name(), "PICK");
     let picker_labels: Vec<String> = match frame(&app).overlay {
         Some(cadence_app::view::OverlayView::Picker(pv)) => {
             pv.items.into_iter().map(|(label, _, _)| label).collect()
@@ -1244,7 +1336,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     assert!(picker_labels.iter().any(|l| l.contains("Project Macro M1")));
     keys(&mut app, ["Enter"]); // Arm Learn on first target (Transport: Play / Pause)
     assert!(app.midi().learn_target().is_some());
-    app.handle_midi(MidiMessage::Control {
+    app.apply(MidiMessage::Control {
         channel: 0,
         controller: 64,
         value: 127,
@@ -1256,7 +1348,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
 
     // 5. Select the user mapping (user mappings appear first at row 5), toggle invert (`w`),
     //    then verify Profile switch Confirm guard!
-    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 5,
         activate: false,
     })
@@ -1274,19 +1366,19 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     );
 
     // Switching built-in Profile while user mappings exist triggers Confirm overlay!
-    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 2,
         activate: true,
     })
     .unwrap();
     keys(&mut app, ["Down", "Enter"]);
     assert_eq!(
-        app.mode_name(),
+        app.bindings().mode_name(),
         "CONFIRM",
         "Switching built-in Profile with user mappings must open Confirm overlay"
     );
     keys(&mut app, ["Esc"]);
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
     assert_eq!(
         app.config().midi_mappings.len(),
         1,
@@ -1295,10 +1387,12 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
 
     // 6. Save custom `.midi.json` profile, persist `midi_profile_path` in UserConfig, and reload cleanly!
     let custom_path = dir.path().join("my-rig.midi.json");
-    app.apply(cadence_app::FileHubTarget::SaveMidiProfile)
-        .unwrap();
+    app.apply(cadence_app::StudioCommand::FileHub(
+        cadence_app::FileHubTarget::SaveMidiProfile,
+    ))
+    .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.finish_file_dialog(&request, Some(custom_path.clone()))
+    app.apply(request.complete(Some(custom_path.clone())))
         .unwrap();
     app.press_key("Esc").unwrap();
     assert!(io.exists(&custom_path));
@@ -1328,7 +1422,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         Some(custom_path.as_path())
     );
     assert!(
-        reloaded.active_midi_profile().mappings.iter().any(|m| {
+        reloaded.midi_surface().profile().mappings.iter().any(|m| {
             matches!(
                 m.source,
                 MidiSource::Cc {
@@ -1342,14 +1436,14 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
 
     // 7. `X` opens Confirm overlay to clear all user mappings; confirming clears them; `x` deletes individual user mapping.
     keys(&mut app, ["X"]);
-    assert_eq!(app.mode_name(), "CONFIRM");
+    assert_eq!(app.bindings().mode_name(), "CONFIRM");
     keys(&mut app, ["y"]);
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
     assert!(app.config().midi_mappings.is_empty());
 
     // Add a user mapping and delete it with `x`.
     let mut fixture = app.config().clone();
-    fixture.show_output_monitor = app.monitor_visible();
+    fixture.show_output_monitor = app.editor().workspace().monitor_visible();
     fixture.midi_mappings.push(MidiMapping::new(
         777,
         MidiSource::Cc {
@@ -1366,7 +1460,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     ));
     app.apply_config(fixture).unwrap();
     app.set_config_persist_on_change(false);
-    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 5,
         activate: false,
     })
@@ -1403,14 +1497,14 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         ..cadence_core::config::UserConfig::default()
     })
     .unwrap();
-    let before_master = app.project().master.out.gain;
-    app.handle_midi(MidiMessage::Control {
+    let before_master = app.document().project().master.out.gain;
+    app.apply(MidiMessage::Control {
         channel: 0,
         controller: cc,
         value: 64,
     })
     .unwrap();
-    let after_master = app.project().master.out.gain;
+    let after_master = app.document().project().master.out.gain;
     assert!(
         (after_master - before_master).abs() > 0.1 && after_master > 0.05 && after_master < before_master,
         "standard_cc Master Gain CC=64 must lower Master out gain cleanly (before={before_master}, after={after_master})"

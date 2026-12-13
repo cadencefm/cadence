@@ -127,6 +127,41 @@ impl RackUiState {
         columns[col].get(row).copied()
     }
 
+    /// Preserve the same zone and pin across reorder, including undo and redo.
+    pub(crate) fn rebind_voice(&mut self, old: &RackPatch, next: &RackPatch, cursor: &mut usize) {
+        if let Some(selected) = old.zones.get(self.zone_cursor) {
+            if let Some(index) = next.zones.iter().position(|zone| zone.id == selected.id) {
+                self.zone_cursor = index;
+                if let Some(id) = self
+                    .focused_module(selected)
+                    .filter(|_| self.tab == RackTab::Panel)
+                {
+                    self.panel_slot = next.zones[index]
+                        .modules
+                        .iter()
+                        .position(|m| m.id == id)
+                        .map_or(0, |i| i + 1);
+                }
+            } else {
+                self.select_panel_slot(0);
+                self.patchbay = self.patchbay.retarget();
+                *cursor = 0;
+            }
+        }
+        if self.tab == RackTab::Panel
+            && self.panel_slot == 0
+            && self.chain_focus == crate::RackChainFocus::Overview
+        {
+            if let Some(pin) = old.panel_pins.get(*cursor) {
+                *cursor = next
+                    .panel_pins
+                    .iter()
+                    .position(|candidate| candidate.target == pin.target)
+                    .unwrap_or_default();
+            }
+        }
+    }
+
     pub(crate) fn repair_voice(&mut self, patch: &RackPatch) {
         self.zone_cursor = patch.clamp_zone_index(self.zone_cursor);
         if let Some(zone) = patch.zones.get(self.zone_cursor) {
@@ -177,6 +212,14 @@ pub(super) struct DetachedRack {
 }
 
 impl DetachedRack {
+    pub(super) fn rebind(&mut self, previous: &Project, current: &Project, cursor: &mut usize) {
+        if let Some(id) = self.owner {
+            if let (Some(old), Some(next)) = (previous.voice_patch(id), current.voice_patch(id)) {
+                self.ui.rebind_voice(old, next, cursor);
+            }
+        }
+    }
+
     fn for_rack(&self, rack: Id) -> &RackUiState {
         if self.owner == Some(rack) {
             &self.ui
@@ -233,6 +276,23 @@ impl Workspace {
                 let zone = voice.zones.get(voice.clamp_zone_index(ui.zone_cursor))?;
                 Some((rack, zone.id))
             })
+    }
+
+    pub(crate) fn focused_effect(&self, project: &Project) -> Option<Id> {
+        if self.mixer_canvas_focused() {
+            return match self.mixer().slot() {
+                crate::MixerSlot::Insert(slot) => self.mixer_focused_insert(project, slot),
+                _ => None,
+            };
+        }
+        match self.detail() {
+            crate::Detail::Effect(device) => Some(device),
+            crate::Detail::Rack(rack) => match self.rack_chain_focus(rack) {
+                crate::RackChainFocus::Effect(device) => Some(device),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     pub(crate) fn select_rack_chain_stage(
@@ -309,7 +369,7 @@ impl Workspace {
             .unwrap_or_else(|| self.fallback_rack_ui.for_rack(rack))
     }
 
-    pub(crate) fn rack_ui(&self) -> &RackUiState {
+    pub fn rack_ui(&self) -> &RackUiState {
         self.lens_at(DeckKind::Rack, None)
             .map_or(&self.fallback_rack_ui.ui, |deck| &deck.state.rack)
     }
@@ -430,7 +490,12 @@ impl Workspace {
         self.select_panel_slot(project, rack, 0);
     }
 
-    pub(super) fn select_panel_slot(&mut self, project: &Project, rack: Id, slot: usize) {
+    pub(in crate::controller::editor) fn select_panel_slot(
+        &mut self,
+        project: &Project,
+        rack: Id,
+        slot: usize,
+    ) {
         let Some(patch) = project.voice_patch(rack) else {
             return;
         };
@@ -666,7 +731,12 @@ mod tests {
     #[test]
     fn a_missing_zone_cannot_delete_the_current_selection() {
         let mut app = App::new_in_memory(Project::demo(), "zone.json".into()).unwrap();
-        let rack = app.selected_voice_rack_id().unwrap();
+        let rack = app
+            .editor()
+            .workspace()
+            .selection()
+            .voice_rack(app.document().project())
+            .unwrap();
         app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
             .unwrap();
         app.apply(Action::ZoneDuplicate {
@@ -674,23 +744,28 @@ mod tests {
             name: Some("Spare".into()),
         })
         .unwrap();
-        let before = app.revision();
-        let selected = *app.rack_ui();
+        let before = app.document().revision();
+        let selected = *app.editor().workspace().rack_ui();
         let missing = app.document().zone_ids(rack).unwrap().allocate().unwrap();
         assert!(app
-            .request_delete_entity(EntityRef::Zone {
+            .apply(crate::StudioCommand::DeleteEntity(EntityRef::Zone {
                 rack,
                 zone: missing
-            })
+            }))
             .is_err());
-        assert_eq!(app.revision(), before);
-        assert_eq!(app.rack_ui(), &selected);
+        assert_eq!(app.document().revision(), before);
+        assert_eq!(app.editor().workspace().rack_ui(), &selected);
     }
 
     #[test]
     fn same_rack_twins_project_controls_for_their_own_zone() {
         let mut app = App::new_in_memory(Project::demo(), "twins.json".into()).unwrap();
-        let rack = app.selected_voice_rack_id().unwrap();
+        let rack = app
+            .editor()
+            .workspace()
+            .selection()
+            .voice_rack(app.document().project())
+            .unwrap();
         app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
             .unwrap();
         app.apply(Action::ZoneDuplicate {
@@ -701,20 +776,20 @@ mod tests {
         let first = app.layout().focus();
         app.apply(StudioCommand::SetRackTab(RackTab::Zones))
             .unwrap();
-        app.apply_pointer_op(
-            crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackZone(0)),
-        )
-        .unwrap();
-        app.toggle_tile_pin(first).unwrap();
-        app.split_tile(first, SplitAxis::Vertical, Some(DeckKind::Rack))
+        app.apply(crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackZone(0)))
             .unwrap();
+        app.apply(crate::WorkspaceOp::ToggleTilePin(first)).unwrap();
+        app.apply(crate::WorkspaceOp::SplitTile {
+            tile: first,
+            axis: SplitAxis::Vertical,
+            kind: Some(DeckKind::Rack),
+        })
+        .unwrap();
         let second = app.layout().focus();
         app.apply(StudioCommand::SetRackTab(RackTab::Zones))
             .unwrap();
-        app.apply_pointer_op(
-            crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackZone(1)),
-        )
-        .unwrap();
+        app.apply(crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackZone(1)))
+            .unwrap();
         let frame = app.frame_view(&AudioSnapshot::default(), "");
         for (tile, index) in [(first, 0), (second, 1)] {
             let DeckView::Rack(view) = &frame.decks.iter().find(|d| d.id == tile).unwrap().view
@@ -730,7 +805,7 @@ mod tests {
                 });
             assert_eq!(
                 address_zone,
-                Some(app.voice_patch(rack).unwrap().zones[index].id)
+                Some(app.document().project().voice_patch(rack).unwrap().zones[index].id)
             );
         }
     }
@@ -738,26 +813,28 @@ mod tests {
     #[test]
     fn editing_another_rack_keeps_a_pinned_patchbay_and_cable() {
         let mut app = App::new_in_memory(Project::demo(), "rack.json".into()).unwrap();
-        let rack = app.project().voice_racks().next().unwrap().id;
-        let other = app.project().voice_racks().nth(1).unwrap().id;
+        let rack = app.document().project().voice_racks().next().unwrap().id;
+        let other = app.document().project().voice_racks().nth(1).unwrap().id;
         app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
             .unwrap();
         app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
             .unwrap();
-        let cable = app.voice_patch(rack).unwrap().zones[0].cables[0].id;
-        app.apply_pointer_op(
-            crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackCable(cable)),
-        )
-        .unwrap();
-        app.toggle_tile_pin(app.layout().focus()).unwrap();
-        let before = *app.rack_ui();
+        let cable = app.document().project().voice_patch(rack).unwrap().zones[0].cables[0].id;
+        app.apply(crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackCable(cable)))
+            .unwrap();
+        app.apply(crate::WorkspaceOp::ToggleTilePin(app.layout().focus()))
+            .unwrap();
+        let before = *app.editor().workspace().rack_ui();
         assert_eq!(before.patchbay_cable_id, Some(cable));
         app.apply(Action::ZoneDuplicate {
             rack: Some(other),
             name: Some("Spare".into()),
         })
         .unwrap();
-        assert_eq!(app.rack_ui(), &before);
-        assert_eq!(app.rack_ui_for(other).zone_cursor, 1);
+        assert_eq!(app.editor().workspace().rack_ui(), &before);
+        assert_eq!(
+            app.editor().workspace().rack_ui_for_rack(other).zone_cursor,
+            1
+        );
     }
 }

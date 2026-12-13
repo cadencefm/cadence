@@ -4,7 +4,8 @@ mod recording;
 use super::CaptureSession;
 use crate::{AudioDeckRow, AudioDevicesState, DevicesTab, RecordingHostCommand};
 use cadence_core::runtime::{AudioHealth, AudioInputStatus, AudioInputTelemetry, AudioInventory};
-pub use recording::{CapturedAudio, RecordingState, RecordingWrite};
+pub(in crate::controller) use recording::Arm;
+pub use recording::{CapturedAudio, RecordingInput, RecordingState, RecordingWrite};
 
 const OUTPUT_FAILURE: &str =
     "Audio stream error — open Devices · Audio to restart or switch output";

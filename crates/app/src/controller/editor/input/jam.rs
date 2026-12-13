@@ -3,9 +3,9 @@
 //! layer locked on: the same section and lane keys work from every mode with Alt.
 use super::keyboard::{midi_note, note_key, ACCENT_VELOCITY, VELOCITY};
 use super::*;
-use crate::commands::performance::{JamVerb, PART_KEYS};
+use crate::commands::performance::{JamVerb, PerformanceBank, PART_KEYS};
 
-impl App {
+impl crate::Editor {
     pub fn is_jam(&self) -> bool {
         self.overlays().is_empty() && self.input().mode() == crate::state::WorkspaceMode::Jam
     }
@@ -18,167 +18,172 @@ impl App {
     /// The lane performance keys act on: the last one named with a lane key,
     /// otherwise the selected lane.
     pub fn focused_lane(&self) -> Option<Id> {
-        self.input().focused_lane().or(self.selected_lane())
+        self.input()
+            .focused_lane()
+            .or(self.workspace().selection().lane())
     }
 
     /// The octave the bottom-row notes play in.
     pub fn note_octave(&self) -> i8 {
         self.input().octave()
     }
+}
 
-    pub(in crate::controller) fn select_jam_mode(&mut self, enabled: bool) {
-        if !enabled {
-            self.editor.input.enter_studio();
-            self.set_status("Left Jam");
-            return;
-        }
-        self.editor.input.enter_jam();
-        self.editor.workspace.set_bloom_active(false);
-        let jam_rack = self.jam_rack();
-        if let Some(layout) =
-            jam_rack.and_then(|id| crate::navigation::kit_zone_layout(self.project(), id))
-        {
-            self.editor.input.align_kit_octave(layout, false);
-        }
-        self.set_status(match jam_rack.and_then(|id| self.rack(id)) {
-            Some(rack) => format!("Jam · notes play {}", rack.name),
-            None => "Jam".into(),
-        });
-    }
-
-    pub(crate) fn handle_jam(&mut self, key: KeyEvent, sustain_notes: bool) -> Result<Outcome> {
+impl Input {
+    pub(in crate::controller::editor) fn jam_key(
+        &mut self,
+        project: &Project,
+        key: KeyEvent,
+        sustain: bool,
+    ) -> Result<Reply> {
         if key.kind == KeyEventKind::Repeat {
-            return Ok(Outcome::default());
+            return Ok(Reply::Done);
         }
         let Some(verb) = JamVerb::resolve(key.code) else {
-            return match key.code {
-                KeyCode::Char(c) if SECTION_KEYS.contains(&c) => self.number_key(c),
-                KeyCode::Char(c) if LANE_KEYS.contains(&c.to_ascii_lowercase()) => {
-                    self.open_lane_layer(c.to_ascii_lowercase())
-                }
-                KeyCode::Char(c) => Ok(self.jam_note(c, sustain_notes)?.unwrap_or_default()),
-                _ => Ok(Outcome::default()),
+            let KeyCode::Char(c) = key.code else {
+                return Ok(Reply::Done);
             };
+            if let Some(reply) = self.performance_key(project, c)? {
+                return Ok(reply);
+            }
+            return Ok(
+                note_key(c).map_or(Reply::Done, |(semitone, accent)| Reply::JamNote {
+                    key: c,
+                    midi: midi_note(self.octave(), semitone),
+                    velocity: if accent { ACCENT_VELOCITY } else { VELOCITY },
+                    sustain,
+                }),
+            );
         };
-        match verb {
-            JamVerb::Leave => self.apply(SessionCommand::jam(false)),
-            JamVerb::Play => self.apply(StudioCommand::PlayOrStopPreview),
-            JamVerb::CancelQueued => self.apply(Action::CancelPending { all: false }),
-            JamVerb::ToggleLoop => self.apply(Action::ToggleLoop),
-            JamVerb::Fire => self.apply(Request::FireFromJam),
+        Ok(match verb {
+            JamVerb::Leave => Reply::Jam(false),
+            JamVerb::Play => Reply::command(StudioCommand::PlayOrStopPreview),
+            JamVerb::CancelQueued => Reply::command(Action::CancelPending { all: false }),
+            JamVerb::ToggleLoop => Reply::command(Action::ToggleLoop),
+            JamVerb::Fire => Reply::FireStage,
             JamVerb::PreviousBank | JamVerb::NextBank => {
                 let delta = if verb == JamVerb::PreviousBank { -1 } else { 1 };
-                let bank = self.editor.input.step_bank(self.jam_bank_count(), delta);
-                self.set_status(format!("Bank {}", bank + 1));
-                Ok(Outcome::default())
+                let bank = self.step_bank(PerformanceBank::count_for(project), delta);
+                Reply::Message(format!("Bank {}", bank + 1))
             }
-            JamVerb::Palette => self.apply(StudioCommand::OpenPalette),
-            JamVerb::Help => self.apply(StudioCommand::HELP),
-            JamVerb::Octave(step) => {
-                let octave = self.editor.input.shift_octave(step);
-                self.set_status(format!("Octave {octave}"));
-                Ok(Outcome::default())
+            JamVerb::Palette => Reply::command(StudioCommand::OpenPalette),
+            JamVerb::Help => Reply::command(StudioCommand::HELP),
+            JamVerb::Octave(step) => Reply::Message(format!("Octave {}", self.shift_octave(step))),
+        })
+    }
+
+    /// The section and lane rows have the same meaning in Jam and the Alt layer.
+    pub(super) fn performance_key(
+        &mut self,
+        project: &Project,
+        key: char,
+    ) -> Result<Option<Reply>> {
+        let bank = PerformanceBank::new(project, self);
+        if let Some(slot) = SECTION_KEYS.iter().position(|&k| k == key) {
+            let section = bank
+                .sections()
+                .nth(slot)
+                .with_context(|| format!("No section on {key}"))?;
+            return Ok(Some(Reply::command(StudioCommand::JumpSection(section))));
+        }
+        let Some(slot) = LANE_KEYS
+            .iter()
+            .position(|&k| k == key.to_ascii_lowercase())
+        else {
+            return Ok(None);
+        };
+        let lane = bank
+            .lanes()
+            .nth(slot)
+            .and_then(|id| project.lane(id))
+            .with_context(|| format!("No lane on {key}"))?;
+        self.open_lane_layer(lane.id);
+        Ok(Some(Reply::Message(format!("Live launch · {}", lane.name))))
+    }
+
+    /// A different key drops the layer and continues through its normal responder.
+    pub(in crate::controller::editor) fn layer_key(
+        &mut self,
+        project: &Project,
+        key: KeyEvent,
+        enabled: bool,
+    ) -> Option<Reply> {
+        let lane = self.lane_layer()?;
+        if enabled && key.kind == KeyEventKind::Repeat {
+            return Some(Reply::Done);
+        }
+        if enabled {
+            if let KeyCode::Char(c) = key.code {
+                if let Some(slot) = PART_KEYS.iter().position(|&k| k == c) {
+                    return Some(Reply::LaunchPart(slot));
+                }
             }
         }
-    }
-
-    /// A number-row key chooses a section in the current bank.
-    pub(crate) fn number_key(&mut self, key: char) -> Result<Outcome> {
-        let index = SECTION_KEYS
-            .iter()
-            .position(|k| *k == key)
-            .context("Not a number key")?;
-        self.apply(Request::BankSection(index))
-    }
-
-    /// Name a lane: it becomes the focused lane and the next key chooses a
-    /// part or toggles it.
-    pub(crate) fn open_lane_layer(&mut self, key: char) -> Result<Outcome> {
-        let index = LANE_KEYS
-            .iter()
-            .position(|k| *k == key)
-            .context("Not a lane key")?;
-        let lane = self
-            .play_bank_lanes()
-            .get(index)
-            .copied()
-            .with_context(|| format!("No lane on {key}"))?;
-        self.editor.input.open_lane_layer(lane);
-        let name = self.lane(lane).map_or("?".into(), |l| l.name.clone());
-        self.set_status(format!("Live launch · {name}"));
-        Ok(Outcome::default())
-    }
-
-    /// The key that names a lane in the current bank.
-    fn lane_key(&self, lane: Id) -> Option<char> {
-        self.lane_key_char(lane)
-    }
-
-    /// The key after a lane key, in any mode: a digit launches that part
-    /// (launching the part already playing restarts it) and the lane key again
-    /// toggles the lane. Any other key closes the layer and acts normally, so
-    /// a lane key and then a note focuses the lane and plays the note.
-    pub(crate) fn lane_layer_key(&mut self, lane: Id, key: KeyEvent) -> Option<Result<Outcome>> {
-        if key.kind == KeyEventKind::Repeat {
-            self.editor.input.open_lane_layer(lane);
-            return Some(Ok(Outcome::default()));
+        self.take_lane_layer();
+        if !enabled {
+            return None;
         }
         match key.code {
-            crate::commands::dialog::CANCEL => {
-                self.set_status("Lane layer closed");
-                Some(Ok(Outcome::default()))
-            }
-            KeyCode::Char(c) if Some(c.to_ascii_lowercase()) == self.lane_key(lane) => {
-                Some(self.apply(Action::ToggleLane { lane, at: None }))
-            }
-            KeyCode::Char(c) => {
-                let index = PART_KEYS.iter().position(|&tag| tag == c)?;
-                Some(self.lane_launch_at(lane, index).and_then(|entry| {
-                    self.apply(Action::Launch {
-                        lane,
-                        entry,
-                        at: None,
-                    })
-                }))
+            crate::commands::dialog::CANCEL => Some(Reply::Message("Lane layer closed".into())),
+            KeyCode::Char(c)
+                if Some(c.to_ascii_lowercase())
+                    == PerformanceBank::new(project, self).lane_key(lane) =>
+            {
+                Some(Reply::command(Action::ToggleLane { lane, at: None }))
             }
             _ => None,
         }
     }
+}
 
+impl Editor {
     /// An explicitly named Jam lane wins. Otherwise resolve lane and sound
     /// together so the MIDI attack and a subsequent recording share a target.
-    fn jam_destination(&self) -> Result<Option<(Id, Option<Id>)>> {
-        if let Some(lane) = self.input().focused_lane().and_then(|id| self.lane(id)) {
+    fn jam_destination(&self, project: &Project) -> Result<Option<(Id, Option<Id>)>> {
+        if let Some(lane) = self.input().focused_lane().and_then(|id| project.lane(id)) {
             return Ok(Some((lane.rack, Some(lane.id))));
         }
-        let (rack, lane) = if let Some(context) = self.focused_material_context() {
+        let (rack, lane) = if let Some(context) = self
+            .workspace()
+            .pattern_canvas_focused()
+            .then(|| self.workspace().material_context(project))
+        {
             (
                 context.destination()?,
-                context.lane_id().or_else(|| self.selected_lane()),
+                context
+                    .lane_id()
+                    .or_else(|| self.workspace().selection().lane()),
             )
         } else {
-            (self.active_voice_rack_id(), self.selected_lane())
+            (
+                self.workspace().active_voice_rack(project),
+                self.workspace().selection().lane(),
+            )
         };
         Ok(rack.map(|id| {
             (
                 id,
-                lane.filter(|&lane| self.lane(lane).is_some_and(|l| l.rack == id)),
+                lane.filter(|&lane| project.lane(lane).is_some_and(|l| l.rack == id)),
             )
         }))
     }
 
-    pub(crate) fn jam_rack(&self) -> Option<Id> {
-        self.jam_destination().ok().flatten().map(|(rack, _)| rack)
+    pub(crate) fn jam_rack(&self, project: &Project) -> Option<Id> {
+        self.jam_destination(project)
+            .ok()
+            .flatten()
+            .map(|(rack, _)| rack)
     }
 
     pub(crate) fn jam_attack(
         &self,
+        project: &Project,
         midi: u8,
         velocity: f32,
         sustain: bool,
     ) -> Result<Option<RackNoteOn>> {
         Ok(self
-            .jam_destination()?
+            .jam_destination(project)?
             .map(|(rack_id, lane_id)| RackNoteOn {
                 rack_id,
                 midi,
@@ -186,17 +191,6 @@ impl App {
                 sustain,
                 lane_id,
             }))
-    }
-
-    /// Play a note key. Without any Voice Rack, the preview patch sounds.
-    pub(crate) fn jam_note(&mut self, c: char, sustain_notes: bool) -> Result<Option<Outcome>> {
-        let Some((semitone, accent)) = note_key(c) else {
-            return Ok(None);
-        };
-        let midi = midi_note(self.input().octave(), semitone);
-        let velocity = if accent { ACCENT_VELOCITY } else { VELOCITY };
-        self.play_jam_key(c, midi, velocity, sustain_notes)
-            .map(Some)
     }
 }
 
@@ -244,22 +238,26 @@ mod tests {
         let mut app = App::new_in_memory(project, "jam-kit-octave.json".into()).unwrap();
 
         // Single-zone synth keeps current octave untouched.
-        app.set_selected_rack(RackRef::Rack(synth_id));
-        app.editor.input.shift_octave(4 - app.note_octave());
-        app.apply(SessionCommand::jam(true)).unwrap();
-        assert_eq!(app.note_octave(), 4);
-        app.apply(SessionCommand::jam(false)).unwrap();
+        app.apply(crate::StudioCommand::OpenRack(RackRef::Rack(synth_id)))
+            .unwrap();
+        assert_eq!(app.editor().note_octave(), 4);
+        app.apply(crate::StudioCommand::ToggleJam).unwrap();
+        assert_eq!(app.editor().note_octave(), 4);
+        app.apply(crate::StudioCommand::LeaveJam).unwrap();
 
         // Multi-zone kit with out-of-range octave (4 = MIDI 60..71 vs pads 36..51) snaps to 2.
-        app.set_selected_rack(RackRef::Rack(kit_id));
-        app.editor.input.shift_octave(4 - app.note_octave());
-        app.apply(SessionCommand::jam(true)).unwrap();
-        assert_eq!(app.note_octave(), 2);
-        app.apply(SessionCommand::jam(false)).unwrap();
+        app.apply(crate::StudioCommand::OpenRack(RackRef::Rack(kit_id)))
+            .unwrap();
+        assert_eq!(app.editor().note_octave(), 4);
+        app.apply(crate::StudioCommand::ToggleJam).unwrap();
+        assert_eq!(app.editor().note_octave(), 2);
+        app.apply(crate::StudioCommand::LeaveJam).unwrap();
 
         // Multi-zone kit with overlapping octave (3 = MIDI 48..59 overlaps Ride 51) preserves 3.
-        app.editor.input.shift_octave(3 - app.note_octave());
-        app.apply(SessionCommand::jam(true)).unwrap();
-        assert_eq!(app.note_octave(), 3);
+        app.apply(StudioCommand::ToggleJam).unwrap();
+        app.press_key(">").unwrap();
+        app.apply(StudioCommand::LeaveJam).unwrap();
+        app.apply(crate::StudioCommand::ToggleJam).unwrap();
+        assert_eq!(app.editor().note_octave(), 3);
     }
 }

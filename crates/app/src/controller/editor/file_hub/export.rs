@@ -1,7 +1,7 @@
 //! Bind the selected performance, media and exact destination before host rendering.
 use super::{ExportMode, ExportScopeKind};
 use crate::generation::Generation;
-use crate::{App, Outcome, PersistenceStamp};
+use crate::{App, DurableDocument, PersistenceStamp, Playback};
 use anyhow::{ensure, Context, Result};
 use cadence_core::domain::BarCount;
 use cadence_core::store::WriteMode;
@@ -49,116 +49,112 @@ impl ExportRequest {
     pub fn source(&self, app: &App) -> Result<&ExportSource> {
         ensure!(
             app.durable_document().stamp() == self.stamp
-                && app.assets.groove_generation() == self.grooves,
+                && app.assets().groove_generation() == self.grooves,
             "Export source changed. Select the passage again."
         );
         if let ExportSource::ActiveTake { generation, .. } = &self.source {
             ensure!(
-                app.takes().generation() == *generation,
+                app.playback().takes().generation() == *generation,
                 "The selected take changed. Choose a take to export."
             );
         }
         ensure!(
-            app.resolve_output_path(&self.requested)? == self.path,
+            app.durable_document()
+                .resolve_output_path(&self.requested)?
+                == self.path,
             "Export destination changed. Choose it again."
         );
         Ok(&self.source)
     }
 }
 
-impl App {
-    pub(crate) fn apply_export(&mut self, path: PathBuf, bars: Option<u32>) -> Result<Outcome> {
-        let scope = if bars.is_some() {
-            ExportScopeKind::CustomBars
-        } else {
-            ExportScopeKind::FullSong
-        };
-        let export = self.plan_export(
-            path,
-            ExportMode::MasterWav,
-            scope,
-            bars.unwrap_or_default(),
-            self.effective_audio_sample_rate(0),
-            WriteMode::Replace,
-        )?;
-        self.set_status(format!("Exporting {}...", export.path().display()));
-        Ok(Outcome {
-            export: Some(export),
-            ..Outcome::default()
-        })
-    }
+/// Only the calling surface establishes the authority to replace an existing file.
+pub(in crate::controller) enum Destination {
+    Suggested(PathBuf),
+    Explicit(PathBuf),
+    Chosen(super::ChosenFile<super::dialog::ExportFile>),
+}
 
-    pub(super) fn apply_export_dialog_result(
-        &mut self,
-        mode: ExportMode,
-        chosen: super::ChosenFile<super::dialog::ExportFile>,
-    ) -> Result<Outcome> {
-        let path = chosen.into_path();
-        let hub = self.overlays().file_hub().context("Export sheet closed")?;
-        let export = self.plan_export(
-            path,
-            mode,
-            hub.export_scope,
-            hub.export_custom_bars,
-            hub.export_sample_rate,
-            WriteMode::Replace,
-        )?;
-        if let Some(hub) = self.editor.overlays.file_hub_mut() {
-            hub.set_export_dest(export.path().display().to_string());
+pub(in crate::controller) struct Export {
+    destination: Destination,
+    mode: ExportMode,
+    scope: ExportScopeKind,
+    custom_bars: u32,
+    sample_rate: u32,
+}
+
+impl Export {
+    pub(in crate::controller) fn explicit(
+        path: PathBuf,
+        bars: Option<u32>,
+        sample_rate: u32,
+    ) -> Self {
+        Self {
+            destination: Destination::Explicit(path),
+            mode: ExportMode::MasterWav,
+            scope: if bars.is_some() {
+                ExportScopeKind::CustomBars
+            } else {
+                ExportScopeKind::FullSong
+            },
+            custom_bars: bars.unwrap_or_default(),
+            sample_rate,
         }
-        Ok(Outcome {
-            export: Some(export),
-            ..Outcome::default()
-        })
     }
 
-    /// The editor and embedding hosts can suggest a name. Only an explicit
-    /// export action or completed native chooser can replace an existing WAV.
-    pub fn build_export_request(
-        &self,
+    pub(in crate::controller) fn from_hub(
+        hub: &super::FileHubState,
+        mode: ExportMode,
+        destination: Destination,
+    ) -> Self {
+        Self {
+            destination,
+            mode,
+            scope: hub.export_scope,
+            custom_bars: hub.export_custom_bars,
+            sample_rate: hub.export_sample_rate,
+        }
+    }
+
+    pub(in crate::controller) fn suggested(
         requested: PathBuf,
         mode: ExportMode,
         scope: ExportScopeKind,
         custom_bars: u32,
         sample_rate: u32,
-    ) -> Result<ExportRequest> {
-        self.plan_export(
-            requested,
+    ) -> Self {
+        Self {
+            destination: Destination::Suggested(requested),
             mode,
             scope,
             custom_bars,
             sample_rate,
-            WriteMode::CreateNew,
-        )
+        }
     }
 
-    fn plan_export(
-        &self,
-        requested: PathBuf,
-        mode: ExportMode,
-        scope: ExportScopeKind,
-        custom_bars: u32,
-        sample_rate: u32,
-        authority: WriteMode,
+    pub(in crate::controller) fn prepare(
+        self,
+        document: &DurableDocument<'_>,
+        playback: &Playback,
     ) -> Result<ExportRequest> {
+        let Self {
+            destination,
+            mode,
+            scope,
+            custom_bars,
+            sample_rate,
+        } = self;
         ensure!(
             scope.mode(mode) == mode,
             "Active Take exports a single stereo WAV"
         );
-        let path = self.resolve_output_path(&requested)?;
-        // A chosen file may be replaced. An unused name must still be
-        // available when the writer publishes, even after a long render.
-        let write_mode = if mode == ExportMode::MasterWav && self.io.exists(&path) {
-            ensure!(
-                authority == WriteMode::Replace && self.io.is_file(&path),
-                "Choose an unused WAV name or use the file dialog to replace {}",
-                path.display()
-            );
-            WriteMode::Replace
-        } else {
-            WriteMode::CreateNew
+        let (requested, authority) = match destination {
+            Destination::Explicit(path) => (path, WriteMode::Replace),
+            Destination::Chosen(file) => (file.into_path(), WriteMode::Replace),
+            Destination::Suggested(path) => (path, WriteMode::CreateNew),
         };
-        let document = self.durable_document();
+        let (path, write_mode) =
+            document.render_target(&requested, mode == ExportMode::MasterWav, authority)?;
         let full_song = || (0, document.project().arrangement_steps() as u64);
         let arrangement = |(start_step, steps): (u64, u64)| {
             let bar = document
@@ -173,18 +169,21 @@ impl App {
         };
         let source = match scope {
             ExportScopeKind::ActiveTake => ExportSource::ActiveTake {
-                generation: self.takes().generation(),
+                generation: playback.takes().generation(),
                 take: Arc::new(
-                    self.current_take()
+                    playback
+                        .current_take()
                         .context("No recorded take yet · play a performance first")?,
                 ),
             },
             ExportScopeKind::FullSong => arrangement(full_song()),
-            ExportScopeKind::LoopRegion => {
-                arrangement(self.playing_loop().map_or_else(full_song, |(start, end)| {
-                    (u64::from(start), u64::from(end.saturating_sub(start)))
-                }))
-            }
+            ExportScopeKind::LoopRegion => arrangement(
+                playback
+                    .playing_loop()
+                    .map_or_else(full_song, |(start, end)| {
+                        (u64::from(start), u64::from(end.saturating_sub(start)))
+                    }),
+            ),
             ExportScopeKind::CustomBars => {
                 let bars = BarCount::new(custom_bars as usize)?;
                 arrangement((0, document.project().bar_map().bar_start(bars.get())))
@@ -200,7 +199,7 @@ impl App {
             sample_rate,
             source,
             stamp: document.stamp(),
-            grooves: self.assets.groove_generation(),
+            grooves: document.groove_generation(),
         })
     }
 }

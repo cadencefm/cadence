@@ -4,6 +4,7 @@ use anyhow::Result;
 use cadence_app::host_io::{DirEntryInfo, FileMetadataSummary, HostIo};
 use cadence_app::view::FrameView;
 use cadence_app::App;
+use cadence_app::FileLookup;
 use cadence_core::assets::PortableBundle;
 use cadence_core::config::UserConfig;
 use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
@@ -25,7 +26,7 @@ pub fn test_os_host_io() -> Arc<dyn HostIo> {
     Arc::new(TestOsHostIo)
 }
 
-impl HostIo for TestOsHostIo {
+impl FileLookup for TestOsHostIo {
     fn current_dir(&self) -> Result<PathBuf> {
         Ok(std::env::current_dir()?)
     }
@@ -67,6 +68,20 @@ impl HostIo for TestOsHostIo {
     fn read_bounded(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
         store::read_bounded(path, max_bytes)
     }
+    fn load_take(&self, path: &Path, recover: bool) -> Result<Take> {
+        if recover {
+            cadence_formats::take::load_take_recover(path)
+        } else {
+            cadence_formats::take::load_take(path)
+        }
+    }
+    fn peek_file_summary(&self, path: &Path) -> Option<FileMetadataSummary> {
+        let bytes = store::read_bounded(path, store::MAX_PROJECT_BYTES).ok()?;
+        Some(cadence_formats::preview::peek_json_summary(&bytes))
+    }
+}
+
+impl HostIo for TestOsHostIo {
     fn write_atomic(
         &self,
         path: &Path,
@@ -167,13 +182,6 @@ impl HostIo for TestOsHostIo {
     fn create_take_sink(&self, takes_dir: &Path) -> Result<(PathBuf, Box<dyn TakeJournalSink>)> {
         cadence_formats::take::create_session_journal(takes_dir)
     }
-    fn load_take(&self, path: &Path, recover: bool) -> Result<Take> {
-        if recover {
-            cadence_formats::take::load_take_recover(path)
-        } else {
-            cadence_formats::take::load_take(path)
-        }
-    }
     fn save_take(
         &self,
         path: &Path,
@@ -187,10 +195,6 @@ impl HostIo for TestOsHostIo {
     }
     fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>> {
         cadence_core::sampler::load_sample_file(path, label)
-    }
-    fn peek_file_summary(&self, path: &Path) -> Option<FileMetadataSummary> {
-        let bytes = store::read_bounded(path, store::MAX_PROJECT_BYTES).ok()?;
-        Some(cadence_formats::preview::peek_json_summary(&bytes))
     }
 }
 
@@ -234,8 +238,8 @@ pub fn hermetic_app_with_roots(project: Project, save_path: PathBuf, roots: &[Pa
 /// Project the current [`FrameView`] using a snapshot synchronized with `app`'s transport state.
 pub fn snap_view(app: &App) -> FrameView {
     let snap = AudioSnapshot {
-        playing: app.playing(),
-        absolute_step: app.transport_step(),
+        playing: app.playback().playing(),
+        absolute_step: app.playback().transport_step(),
         sample_rate: 48_000,
         ..AudioSnapshot::default()
     };

@@ -1,175 +1,101 @@
-//! Browser auditions are temporary projections. A concurrent command can try
-//! the underlying song without closing a browser until the command succeeds.
-use super::{sample_bindings_changed, App, AudiblePreview, Edit, Outcome};
-use crate::state::{ActiveOverlay, ProjectBrowser};
-use crate::{workspace::RackCheckpoint, AuditionCommand};
-use anyhow::{Context, Result};
+//! A preview holds the sounding graph apart from the authored revision.
+use super::{sample_bindings_changed, AudiblePreview, Document, Edit, PreparedEdit, Project};
+use crate::AssetCatalogs;
+use anyhow::Result;
 
-impl App {
-    /// Both keyboard and pointer audition the top browser's selection.
-    /// Resolve from the same original project on every selection.
-    pub(crate) fn preview_browser_selection(&mut self) -> Result<Outcome> {
-        let Some(browser) = self
-            .overlays()
-            .top()
-            .and_then(ActiveOverlay::project_browser)
-        else {
-            return Ok(Outcome::default());
-        };
-        let (name, edit, rack) = match browser {
-            ProjectBrowser::Preset(browser) => {
-                let original = browser.session.checked_original(&self.playback.doc)?;
-                let selected = browser.selected_item();
-                let edit = selected
-                    .filter(|row| row.preset.patch != original.patch)
-                    .map(|row| Edit::UpdateRackVoice {
-                        id: browser.rack_id,
-                        voice: row.preset.patch.clone(),
-                    });
-                (
-                    selected.map(|row| row.name.clone()),
-                    edit,
-                    Some(original.rack_ui),
-                )
-            }
-            ProjectBrowser::Groove(browser) => {
-                let original = browser.session.checked_original(&self.playback.doc)?;
-                let selected = browser.selected_item();
-                let edit = selected
-                    .filter(|row| !original.matches(row.id))
-                    .map(|row| self.groove_edit(browser.device_id, row.id))
-                    .transpose()?;
-                (selected.map(|row| row.name.clone()), edit, None)
-            }
-        };
-        let is_original = edit.is_none();
-        match self.publish_trial(edit, rack) {
-            Ok(out) => {
-                self.report_trial(Ok(name), is_original);
-                Ok(out)
-            }
-            Err(error) => {
-                self.report_trial(Err(format!("{error:#}")), is_original);
-                Ok(Outcome::default())
-            }
-        }
+/// Only a transaction prepared against the authored graph may be auditioned.
+pub(in crate::controller::dispatch::playback) struct PreparedTrial {
+    edit: Option<PreparedEdit>,
+    samples_changed: bool,
+}
+
+impl PreparedTrial {
+    pub(in crate::controller::dispatch::playback) fn project<'a>(
+        &'a self,
+        document: &'a Document,
+    ) -> &'a Project {
+        self.edit
+            .as_ref()
+            .map_or_else(|| document.authored_project(), |edit| &edit.project)
     }
 
-    /// Prepare both scores before changing the graph, decoded samples or rack cursor.
-    fn publish_trial(
-        &mut self,
-        edit: Option<Edit>,
-        rack: Option<RackCheckpoint>,
-    ) -> Result<Outcome> {
-        let prepared = edit
-            .map(|edit| self.playback.doc.prepare(&[edit]))
-            .transpose()?;
-        let next = prepared
-            .as_ref()
-            .map_or(self.playback.doc.authored_project(), |trial| &trial.project);
-        let patch = rack
-            .map(|at| {
-                next.voice_patch(at.rack())
-                    .map(|patch| (at, patch))
-                    .context("Preview rack missing")
-            })
-            .transpose()?;
-        let samples_changed = sample_bindings_changed(self.project(), next);
-        let previous = self.playback.session.switch_preview_window(
-            &self.playback.doc,
-            next,
-            rack.map(|at| at.rack()),
-        )?;
-        if let Some((at, patch)) = patch {
-            self.editor.reveal_trial(at, patch);
-        }
-        let original = self
-            .playback
-            .doc
-            .preview
-            .take()
-            .map(|trial| trial.original_samples);
-        if let Some(prepared) = prepared {
-            self.playback.doc.preview = Some(Box::new(AudiblePreview {
-                project: prepared.project,
-                compiled: prepared.compiled,
-                original_samples: original.unwrap_or_else(|| self.assets.resolved().clone()),
+    pub(in crate::controller::dispatch::playback) fn publish(
+        self,
+        document: &mut Document,
+        assets: &mut AssetCatalogs,
+    ) -> bool {
+        let original = document.preview.take().map(|trial| trial.original_samples);
+        if let Some(edit) = self.edit {
+            document.preview = Some(Box::new(AudiblePreview {
+                project: edit.project,
+                compiled: edit.compiled,
+                original_samples: original.unwrap_or_else(|| assets.resolved().clone()),
             }));
-            if samples_changed {
-                self.sync_loaded_samples();
-            }
         } else if let Some(mut samples) = original {
-            self.assets.swap_resolved(&mut samples);
+            assets.swap_resolved(&mut samples);
         }
-        Ok(Outcome {
-            changed: true,
+        self.samples_changed
+    }
+}
+
+/// While a command runs against the authored song, this owns the trial's
+/// resolved samples. They can only be restored to the same revision.
+pub(in crate::controller::dispatch::playback) struct SuspendedTrial {
+    revision: u64,
+    preview: Option<Box<AudiblePreview>>,
+    samples_changed: bool,
+}
+
+impl SuspendedTrial {
+    pub(in crate::controller::dispatch::playback) fn samples_changed(&self) -> bool {
+        self.samples_changed
+    }
+
+    pub(in crate::controller::dispatch::playback) fn restore(
+        mut self,
+        document: &mut Document,
+        assets: &mut AssetCatalogs,
+    ) -> bool {
+        if document.revision() != self.revision || document.preview.is_some() {
+            return false;
+        }
+        if let Some(trial) = &mut self.preview {
+            assets.swap_resolved(&mut trial.original_samples);
+        }
+        document.preview = self.preview;
+        true
+    }
+}
+
+impl Document {
+    pub(in crate::controller::dispatch::playback) fn prepare_trial(
+        &self,
+        edit: Option<Edit>,
+    ) -> Result<PreparedTrial> {
+        let edit = edit.map(|edit| self.prepare(&[edit])).transpose()?;
+        let next = edit
+            .as_ref()
+            .map_or_else(|| self.authored_project(), |trial| &trial.project);
+        let samples_changed = sample_bindings_changed(self.project(), next);
+        Ok(PreparedTrial {
+            edit,
             samples_changed,
-            audition: previous.had_voice().then_some(AuditionCommand::Stop),
-            ..Outcome::default()
         })
     }
 
-    pub(crate) fn cancel_active_preview_browser(&mut self) -> Result<Outcome> {
-        self.on_authored_song(|_| Ok(Outcome::default()))
-    }
-
-    /// The browser stays off the stack for the whole operation, including
-    /// nested commits. Only an accepted operation publishes the audio change.
-    pub(crate) fn on_authored_song(
+    pub(in crate::controller::dispatch::playback) fn suspend_trial(
         &mut self,
-        operation: impl FnOnce(&mut Self) -> Result<Outcome>,
-    ) -> Result<Outcome> {
-        let Some(mut browser) = self.suspend_trial()? else {
-            return operation(self);
-        };
-        let rack = browser.rack_view().map(|at| at.rack());
-        let playback = match self.playback.session.switch_preview_window(
-            &self.playback.doc,
-            self.playback.doc.authored_project(),
-            rack,
-        ) {
-            Ok(playback) => playback,
-            Err(error) => {
-                self.resume_trial(browser);
-                return Err(error);
-            }
-        };
-        let revision = self.revision();
-        let mut trial = self.playback.doc.preview.take();
-        let samples_changed = trial.as_mut().is_some_and(|trial| {
-            self.assets.swap_resolved(&mut trial.original_samples);
-            sample_bindings_changed(&trial.project, self.playback.doc.authored_project())
+        assets: &mut AssetCatalogs,
+    ) -> SuspendedTrial {
+        let mut preview = self.preview.take();
+        let samples_changed = preview.as_mut().is_some_and(|trial| {
+            assets.swap_resolved(&mut trial.original_samples);
+            sample_bindings_changed(&trial.project, self.authored_project())
         });
-        let cursor = browser
-            .rack_view()
-            .and_then(|at| self.swap_trial_cursor(at));
-        let feedback = self.feedback.suspend();
-        self.set_status(browser.take_message());
-        match operation(self) {
-            Ok(mut out) => {
-                out.changed = true;
-                out.samples_changed |= samples_changed;
-                if playback.had_voice() {
-                    out.audition.get_or_insert(AuditionCommand::Stop);
-                }
-                Ok(out)
-            }
-            Err(error) => {
-                // A published document or another audition ends the scope.
-                if self.revision() == revision && !self.overlays().is_preview_browser() {
-                    if let Some(trial) = &mut trial {
-                        self.assets.swap_resolved(&mut trial.original_samples);
-                    }
-                    self.playback.doc.preview = trial;
-                    if let Some(at) = cursor {
-                        self.swap_trial_cursor(at);
-                    }
-                    playback.restore(&mut self.playback.session);
-                    self.feedback.restore(feedback);
-                    self.resume_trial(browser);
-                }
-                Err(error)
-            }
+        SuspendedTrial {
+            revision: self.revision(),
+            preview,
+            samples_changed,
         }
     }
 }

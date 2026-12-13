@@ -7,9 +7,7 @@ use crate::chrome::{deck_frame_inset_y_scaled, DECK_FRAME_INSET_X};
 use crate::display::Rect;
 use crate::metrics::{effective_ui_scale, scaled_chrome_heights, LAYOUT_GAP};
 use crate::widgets::layout_stack::Dock;
-use cadence_app::layout::{
-    sanitize_ratio, DeckKind, DropZone, Layout, SplitAxis, SplitId, TileId, TileNode,
-};
+use cadence_app::layout::{sanitize_ratio, DropZone, Layout, SplitAxis, SplitId, TileId, TileNode};
 use cadence_app::view::FrameView;
 
 const GAP: f32 = LAYOUT_GAP;
@@ -205,22 +203,35 @@ fn pane_metrics(
 
 /// Native redraws and control-socket pointer frames use the same tile geometry.
 pub fn apply_pane_metrics(app: &mut cadence_app::App, viewport: Rect) {
-    crate::overlays::update_inspection_viewport(app, viewport);
-    for (tile, width, height) in pane_metrics(app.layout(), viewport, app.config().ui_scale) {
-        match app.layout().deck(tile).map(|d| d.kind) {
-            Some(DeckKind::Mixer) => {
-                crate::decks::mixer::update_mixer_viewport(app, tile, width, height)
-            }
-            Some(DeckKind::Bank) => {
-                crate::decks::bank::update_bank_viewport(app, tile, width, height)
-            }
-            Some(DeckKind::Macros) => {
-                crate::decks::macros::update_macros_viewport(app, tile, width, height)
-            }
-            _ => {}
-        }
-    }
-    app.sync_viewport_metrics();
+    use cadence_app::view::{PaneCapacity, PaneContent};
+    let inspection = crate::overlays::inspection_viewport(app, viewport);
+    let measured = pane_metrics(app.layout(), viewport, app.config().ui_scale)
+        .filter_map(|(tile, w, h)| {
+            let capacity = match app.pane_content(tile)? {
+                PaneContent::Mixer { zoom, strips } => {
+                    PaneCapacity::Mixer(crate::decks::mixer::mixer_capacity(w, h, zoom, strips))
+                }
+                PaneContent::Macros { zoom, bindings } => {
+                    crate::decks::macros::macro_capacity(w, h, zoom, bindings)
+                }
+                PaneContent::Bank {
+                    context,
+                    sections,
+                    jam,
+                } => PaneCapacity::Bank(crate::decks::bank::bank_capacity(
+                    w,
+                    h,
+                    context,
+                    &sections,
+                    jam,
+                    app.layout().zoomed(),
+                    app.config().font_family,
+                )),
+            };
+            Some((tile, capacity))
+        })
+        .collect::<Vec<_>>();
+    app.observe_panes(inspection, measured);
 }
 
 /// Use identical workspace bounds when measuring visible rows and painting tiles.
@@ -258,6 +269,7 @@ pub fn compute_layout(frame: &FrameView, viewport: Rect) -> FrameLayoutRects {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cadence_app::layout::DeckKind;
     use cadence_app::layout::{Deck, Target, WorkspacePreset};
 
     #[test]
@@ -294,10 +306,10 @@ mod tests {
             "mixer-panes.json".into(),
         )
         .unwrap();
-        app.apply_pointer_op(WorkspaceOp::ApplyWorkspacePreset(WorkspacePreset::Mix))
+        app.apply(WorkspaceOp::ApplyWorkspacePreset(WorkspacePreset::Mix))
             .unwrap();
         let first = app.layout().focus();
-        app.apply_pointer_op(WorkspaceOp::SplitTile {
+        app.apply(WorkspaceOp::SplitTile {
             tile: first,
             axis: SplitAxis::Horizontal,
             kind: Some(DeckKind::Mixer),
@@ -312,23 +324,21 @@ mod tests {
             .find(|g| g.axis == SplitAxis::Horizontal)
             .unwrap()
             .split_id;
-        app.apply_pointer_op(WorkspaceOp::ResizeSplit { split, ratio: 0.1 })
+        app.apply(WorkspaceOp::ResizeSplit { split, ratio: 0.1 })
             .unwrap();
         apply_pane_metrics(&mut app, viewport);
-        let wide_rows = app.mixer_ui().detail_rows();
-        assert!(app.mixer_ui().page_size() > 1);
-        app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
-        assert_eq!(app.mixer_ui().page_size(), 1);
-        assert_eq!(app.mixer_ui().detail_rows(), wide_rows);
-        app.apply_pointer_op(WorkspaceOp::ToggleTileZoom(second))
-            .unwrap();
+        let wide_rows = app.editor().workspace().mixer().detail_rows();
+        assert!(app.editor().workspace().mixer().page_size() > 1);
+        app.apply(WorkspaceOp::FocusTile(first)).unwrap();
+        assert_eq!(app.editor().workspace().mixer().page_size(), 1);
+        assert_eq!(app.editor().workspace().mixer().detail_rows(), wide_rows);
+        app.apply(WorkspaceOp::ToggleTileZoom(second)).unwrap();
         apply_pane_metrics(&mut app, viewport);
-        assert!(app.mixer_ui().detail_rows() > wide_rows);
-        app.apply_pointer_op(WorkspaceOp::ToggleTileZoom(second))
-            .unwrap();
-        app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
-        assert_eq!(app.mixer_ui().page_size(), 1);
-        assert_eq!(app.mixer_ui().detail_rows(), wide_rows);
+        assert!(app.editor().workspace().mixer().detail_rows() > wide_rows);
+        app.apply(WorkspaceOp::ToggleTileZoom(second)).unwrap();
+        app.apply(WorkspaceOp::FocusTile(first)).unwrap();
+        assert_eq!(app.editor().workspace().mixer().page_size(), 1);
+        assert_eq!(app.editor().workspace().mixer().detail_rows(), wide_rows);
     }
 
     #[test]
@@ -384,7 +394,7 @@ mod tests {
 
         // Resize the root split gutter right up to MAX_SPLIT_RATIO (0.92) -> compact ~66px strip.
         let root_split = rects.gutters[0].split_id;
-        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ResizeSplit {
+        app.apply(cadence_app::pointer::WorkspaceOp::ResizeSplit {
             split: root_split,
             ratio: 0.95,
         })

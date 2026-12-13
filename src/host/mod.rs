@@ -50,15 +50,15 @@ pub fn start_audio_with_config(
     silent: bool,
     request: AudioStreamRequest,
 ) -> Result<(AudioRuntime, Option<String>)> {
-    let bank = app.sample_bank();
+    let bank = app.assets().resolved().bank();
     match AudioRuntime::start_with_config(
-        app.audio_project().clone(),
+        app.playback().audio_score().clone(),
         bank.clone(),
         silent,
         request.clone(),
     ) {
         Ok(mut engine) => {
-            engine.set_rack_activity_watch(app.active_patchbay_target());
+            engine.set_rack_activity_watch(app.controls().visible_patchbay());
             // Softly open persisted audio input stream if configured (never fails startup if unplugged,
             // while surfacing an actionable warning if the saved input device is unavailable).
             let mut input_warning = None;
@@ -78,9 +78,13 @@ pub fn start_audio_with_config(
             Ok((engine, warning))
         }
         Err(error) if !silent => {
-            let engine =
-                AudioRuntime::start_with_config(app.audio_project().clone(), bank, true, request)?;
-            engine.set_rack_activity_watch(app.active_patchbay_target());
+            let engine = AudioRuntime::start_with_config(
+                app.playback().audio_score().clone(),
+                bank,
+                true,
+                request,
+            )?;
+            engine.set_rack_activity_watch(app.controls().visible_patchbay());
             Ok((
                 engine,
                 Some(format!(
@@ -103,7 +107,8 @@ pub fn render_take(
     sample_rate: u32,
     mode: cadence_core::store::WriteMode,
 ) -> Result<cadence_engine::audio::RenderReport> {
-    let scores = take.compile_with_grooves(tail_bars, app.filter_grooves().compiled_bank())?;
+    let scores =
+        take.compile_with_grooves(tail_bars, app.assets().filter_grooves().compiled_bank())?;
     let (start_step, steps) = take.render_step_span(tail_bars)?;
     let segment_banks = app.prepare_take_samples(&scores)?;
     let schedule: Vec<_> = scores.iter().map(|(at, c)| (*at, c)).collect();
@@ -316,15 +321,18 @@ fn sync_audio_runtime(
         Some((
             "switch",
             engine.reconfigure_device(
-                app.audio_project().clone(),
-                app.sample_bank(),
+                app.playback().audio_score().clone(),
+                app.assets().resolved().bank(),
                 request.clone(),
             ),
         ))
     } else if out.audio_restart {
         Some((
             "restart",
-            engine.restart_device(app.audio_project().clone(), app.sample_bank()),
+            engine.restart_device(
+                app.playback().audio_score().clone(),
+                app.assets().resolved().bank(),
+            ),
         ))
     } else {
         None
@@ -346,12 +354,12 @@ fn sync_audio_runtime(
                 record_err(&mut first_error, err);
             }
         }
-        app.set_audio_inventory(engine.enumerate_inventory());
+        app.observe_audio_inventory(engine.enumerate_inventory());
     }
 
     if let Some(in_req) = &out.audio_input_reconfigure {
         let res = engine.configure_input(in_req.clone());
-        app.set_audio_inventory(engine.enumerate_inventory());
+        app.observe_audio_inventory(engine.enumerate_inventory());
         if let Err(err) = res {
             app.set_status(format!("Audio input error: {err:#}"));
             record_err(&mut first_error, err);
@@ -363,7 +371,7 @@ fn sync_audio_runtime(
         let out_count = inv.outputs.len();
         let in_count = inv.inputs.len();
         let silent = inv.silent_mode;
-        app.set_audio_inventory(inv);
+        app.observe_audio_inventory(inv);
         if !out.midi_rescan {
             app.set_status(if silent {
                 "Silent audio mode · no hardware devices".into()
@@ -374,21 +382,22 @@ fn sync_audio_runtime(
     }
 
     if !reconfigured && (out.changed || out.samples_changed) {
-        let bank = (out.samples_changed || out.project_boundary).then(|| app.sample_bank());
+        let bank =
+            (out.samples_changed || out.project_boundary).then(|| app.assets().resolved().bank());
         if let Err(err) = engine.replace_project_with_assets(
-            app.audio_project().clone(),
+            app.playback().audio_score().clone(),
             bank,
             out.project_boundary,
         ) {
             record_err(&mut first_error, err);
         }
     }
-    engine.set_rack_activity_watch(app.active_patchbay_target());
+    engine.set_rack_activity_watch(app.controls().visible_patchbay());
     // Arm audio capture BEFORE dispatching TransportIntent::Play so step 0 is never missed
     // when starting transport from a stopped state.
     let mut rejected_arm = false;
     if let Some(cmd @ RecordingHostCommand::Arm { request }) = &out.recording_command {
-        if let Err(error) = app.claim_recording_arm(request) {
+        if let Err(error) = app.recording_input().claim(request) {
             record_err(&mut first_error, error);
             rejected_arm = true;
         } else {
@@ -421,43 +430,40 @@ fn sync_audio_runtime(
     if let Some(channel) = out.clear_mixer_meters {
         engine.clear_mixer_meters(channel);
     }
-    if let Some(cmd) = &out.audition {
-        match cmd {
-            cadence_app::AuditionCommand::Stop => {
+    if let Some(command) = &out.audition {
+        use cadence_app::AuditionCommand;
+        let enqueued = match command {
+            AuditionCommand::Stop => {
                 engine.stop_audition();
+                None
             }
-            cadence_app::AuditionCommand::RackNote {
+            AuditionCommand::RackNote {
                 rack_id,
                 midi,
                 velocity,
-            } => {
-                if engine.audition_rack(*rack_id, *midi, *velocity) {
-                    app.note_audition_generation(engine.audition_generation());
-                } else {
-                    app.clear_failed_preview_audition();
-                    record_err(
-                        &mut first_error,
-                        anyhow!("Audition queue is full or rack #{rack_id} is unavailable"),
-                    );
-                }
-            }
-            cadence_app::AuditionCommand::Sample(spec) => {
+            } => Some(
+                engine
+                    .audition_rack(*rack_id, *midi, *velocity)
+                    .then_some(())
+                    .ok_or_else(|| {
+                        anyhow!("Audition queue is full or rack #{rack_id} is unavailable")
+                    }),
+            ),
+            AuditionCommand::Sample(spec) => {
                 engine.preview_sample_spec(spec.clone());
-                app.note_audition_generation(engine.audition_generation());
+                Some(Ok(()))
             }
-            cadence_app::AuditionCommand::Rack {
+            AuditionCommand::Rack {
                 patch,
                 midi,
                 velocity,
-            } => match engine.preview_rack(patch.clone(), *midi, *velocity) {
-                Ok(()) => {
-                    app.note_audition_generation(engine.audition_generation());
-                }
-                Err(err) => {
-                    app.clear_failed_preview_audition();
-                    record_err(&mut first_error, err);
-                }
-            },
+            } => Some(engine.preview_rack(patch.clone(), *midi, *velocity)),
+        };
+        if let Some(result) = enqueued {
+            app.preview_enqueued(result.is_ok().then(|| engine.audition_generation()));
+            if let Err(err) = result {
+                record_err(&mut first_error, err);
+            }
         }
     }
     if let Err(err) = dispatch_live_notes(engine, out.live_notes.iter().copied()) {
@@ -501,7 +507,7 @@ fn apply_outcome_inner(
         }
     } else if let Some(RecordingHostCommand::Arm { request }) = &out.recording_command {
         let error = anyhow!("Audio recording requires an audio runtime");
-        if app.claim_recording_arm(request).is_ok() {
+        if app.recording_input().claim(request).is_ok() {
             app.reject_recording_arm(request, error.to_string());
         }
         record_err(error);
@@ -516,7 +522,7 @@ fn apply_outcome_inner(
 
     if let Some(export) = &out.export {
         match execute_export_request(app, export) {
-            Ok(summary) => app.record_export_summary(summary),
+            Ok(summary) => app.record_export(summary),
             Err(err) => {
                 app.set_status(format!("Export failed: {err:#}"));
                 record_err(err);
@@ -561,8 +567,8 @@ fn apply_outcome_inner(
             Ok(None)
         };
         let result = match selection {
-            Ok(path) => app.finish_file_dialog(request, path),
-            Err(error) => app.finish_file_dialog(request, None).and(Err(error)),
+            Ok(path) => app.apply(request.complete(path)),
+            Err(error) => app.apply(request.complete(None)).and(Err(error)),
         }
         .and_then(|follow_up| apply_outcome_inner(app, audio, &follow_up, hooks, depth + 1));
         match result {
@@ -646,7 +652,7 @@ pub(crate) fn settle_browser(app: &mut App, include_preview: bool) -> Result<()>
 pub(crate) fn replay_view_keys(app: &mut App, keys: &KeySequence) -> Result<bool> {
     for &key in keys.decoded() {
         settle_browser(app, false)?;
-        let outcome = app.dispatch_decoded_key(key)?;
+        let outcome = app.apply(key)?;
         apply_outcome(app, None, &outcome)?;
         settle_browser(app, false)?;
         if outcome.quit {
@@ -677,8 +683,8 @@ mod tests {
             FormatsHostIo::default_os(),
         )
         .unwrap();
-        app.apply(cadence_app::FileHubTarget::Tab(
-            cadence_app::FileHubTab::Export,
+        app.apply(cadence_app::StudioCommand::FileHub(
+            cadence_app::FileHubTarget::Tab(cadence_app::FileHubTab::Export),
         ))
         .unwrap();
         app.press_key("End").unwrap();
@@ -718,13 +724,13 @@ mod tests {
         let sibling = chosen.with_extension("wav");
         std::fs::write(&chosen, b"prior mix").unwrap();
         std::fs::write(&sibling, b"another file").unwrap();
-        app.apply(cadence_app::FileHubTarget::Tab(
-            cadence_app::FileHubTab::Export,
+        app.apply(cadence_app::StudioCommand::FileHub(
+            cadence_app::FileHubTarget::Tab(cadence_app::FileHubTab::Export),
         ))
         .unwrap();
         let dialog = app.press_key("F").unwrap().file_dialog.unwrap();
         let export = app
-            .finish_file_dialog(&dialog, Some(chosen.clone()))
+            .apply(dialog.complete(Some(chosen.clone())))
             .unwrap()
             .export
             .unwrap();
@@ -756,13 +762,13 @@ mod tests {
             .unwrap()
         };
         let render = request(&app, ExportScopeKind::CustomBars);
-        let revision = app.revision();
+        let revision = app.document().revision();
         app.apply(Action::SetLaneMuted {
-            lane: app.project().lanes[0].id,
+            lane: app.document().project().lanes[0].id,
             muted: true,
         })
         .unwrap();
-        assert_eq!(app.revision(), revision);
+        assert_eq!(app.document().revision(), revision);
         assert!(execute_export_request(&mut app, &render).is_err());
         assert!(!render.path().exists());
 
@@ -791,7 +797,7 @@ mod tests {
         else {
             panic!("Expected a take");
         };
-        assert!(captured.end_step < app.current_take().unwrap().end_step);
+        assert!(captured.end_step < app.playback().current_take().unwrap().end_step);
         app.apply(Action::Stop).unwrap();
         app.apply(Action::Play { playing: true }).unwrap();
         app.apply(cadence_app::Action::Advance { steps: 8 })
@@ -831,7 +837,7 @@ mod tests {
 
         let cancelled = app.press_key("F").unwrap();
         assert!(!apply_outcome_with_hooks(&mut app, None, &cancelled, &mut chooser).unwrap());
-        assert!(app.dirty());
+        assert!(app.document().dirty());
         let path = PathBuf::from("/studio/finale.json");
         chooser.path = Some(path.clone());
         assert!(apply_outcome_with_hooks(&mut app, None, &cancelled, &mut chooser).is_err());
@@ -892,7 +898,7 @@ mod tests {
             FormatsHostIo::default_os(),
         )
         .unwrap();
-        assert!(!app.sample_bank().is_empty());
+        assert!(!app.assets().resolved().bank().is_empty());
 
         // Arm live take recording, play bar 1 with the Sampler active, then remove the
         // Sampler instrument mid-take so current `app.sample_bank()` becomes empty!
@@ -909,13 +915,13 @@ mod tests {
         })
         .unwrap();
         assert!(
-            app.sample_bank().is_empty(),
+            app.assets().resolved().bank().is_empty(),
             "current project should no longer hold the removed sampler"
         );
         app.apply(cadence_app::Action::Advance { steps: 16 })
             .unwrap();
         app.apply(Action::Play { playing: false }).unwrap();
-        assert!(app.current_take().is_some());
+        assert!(app.playback().current_take().is_some());
 
         // Interactive GUI Take Export must load the removed sampler from segment 0 cleanly!
         let export_wav = dir.path().join("exports/take-export.wav");
@@ -979,9 +985,12 @@ mod tests {
             cadence_core::mixer::RackRef::Rack(1),
         ))
         .unwrap();
-        let mut engine =
-            AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
-                .unwrap();
+        let mut engine = AudioRuntime::start_with_samples(
+            app.playback().audio_score().clone(),
+            app.assets().resolved().bank(),
+            true,
+        )
+        .unwrap();
         let press = MidiMessage::NoteOn {
             channel: 0,
             note: 60,
@@ -991,15 +1000,15 @@ mod tests {
             channel: 0,
             note: 60,
         };
-        let mut out = app.handle_midi(press).unwrap();
-        out.merge(app.handle_midi(release).unwrap());
-        out.merge(app.handle_midi(press).unwrap());
+        let mut out = app.apply(press).unwrap();
+        out.merge(app.apply(release).unwrap());
+        out.merge(app.apply(press).unwrap());
         apply_outcome(&mut app, Some(&mut engine), &out).unwrap();
         assert!(
             settled_peak(&engine) > 0.01,
             "reattacked key must still sound"
         );
-        let out = app.handle_midi(release).unwrap();
+        let out = app.apply(release).unwrap();
         apply_outcome(&mut app, Some(&mut engine), &out).unwrap();
         assert!(
             settled_peak(&engine) < 0.001,
@@ -1017,8 +1026,8 @@ mod tests {
 
         let mut app = App::new_in_memory(Project::demo(), PathBuf::from("sync-err.json")).unwrap();
         let mut rt = AudioRuntime::start_with_config(
-            app.audio_project().clone(),
-            app.sample_bank(),
+            app.playback().audio_score().clone(),
+            app.assets().resolved().bank(),
             true,
             AudioStreamRequest::default(),
         )
@@ -1042,10 +1051,10 @@ mod tests {
                 name: None,
             })
             .unwrap();
-        assert!(app.live().playing);
+        assert!(app.playback().performance().playing);
         assert!(sync_audio_runtime(&mut app, &mut rt, &arm, &mut hooks).is_err());
         assert!(!app.recording().is_active());
-        assert!(!app.live().playing);
+        assert!(!app.playback().performance().playing);
 
         // 2. sync_audio_runtime executes StopAudition, key releases, and Recording Stop even
         //    when an earlier audio_input_reconfigure error occurs!
@@ -1065,7 +1074,7 @@ mod tests {
             }
         }
 
-        let rack_id = app.project().voice_racks().next().unwrap().id;
+        let rack_id = app.document().project().voice_racks().next().unwrap().id;
         let mut spy = RecordingStopSpy { stopped: false };
         let arm_for_stop = app
             .apply(Action::StartAudioRecord {
@@ -1105,16 +1114,16 @@ mod tests {
         assert!(app.recording().is_active());
         assert!(sync_audio_runtime(&mut app, &mut rt, &request, &mut spy).is_err());
         assert!(!app.recording().is_active());
-        assert!(!app.live().playing);
+        assert!(!app.playback().performance().playing);
 
         // An old outcome cannot disarm an identical new request.
         let current = app.apply(Action::ToggleAudioRecord).unwrap();
         assert!(sync_audio_runtime(&mut app, &mut rt, &arm, &mut hooks).is_err());
         assert!(app.recording().is_active());
-        assert!(app.live().playing);
+        assert!(app.playback().performance().playing);
         assert!(apply_outcome(&mut app, None, &current).is_err());
         assert!(!app.recording().is_active());
-        assert!(!app.live().playing);
+        assert!(!app.playback().performance().playing);
         rt.shutdown();
     }
 
@@ -1263,7 +1272,7 @@ mod tests {
         app.apply(Action::Advance { steps: 28 }).unwrap();
         app.apply(Action::Play { playing: false }).unwrap();
 
-        let take = app.current_take().expect("sealed take");
+        let take = app.playback().current_take().expect("sealed take");
         let (start_step, total_steps) = take.render_step_span(2).unwrap();
         assert_eq!(start_step, 0);
         assert_eq!(
@@ -1307,15 +1316,15 @@ mod tests {
         };
         hooks.recovery.sync(app.durable_document()).unwrap();
         assert!(session.has_recovery());
-        let req_out = app.request_quit();
-        assert!(!req_out.quit && app.in_confirm_mode());
+        let req_out = app.apply(cadence_app::StudioCommand::Quit).unwrap();
+        assert!(!req_out.quit && app.bindings().confirming());
         // A second publication to the occupied WAV cannot complete. The
         // host rejects the combined action and must keep recovery enabled.
         let mut blocked = app.press_key("y").unwrap();
         blocked.export = Some(request);
         assert!(apply_outcome_with_hooks(&mut app, None, &blocked, &mut hooks).is_err());
         assert!(session.has_recovery());
-        assert!(!app.request_quit().quit);
+        assert!(!app.apply(cadence_app::StudioCommand::Quit).unwrap().quit);
         let quit_outs = app.press_keys(["y"]).unwrap();
         assert_eq!(quit_outs.len(), 1);
         let quit_out = &quit_outs[0];

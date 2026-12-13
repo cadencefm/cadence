@@ -146,7 +146,7 @@ impl GraphViewport {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct GraphPage {
+pub struct GraphPage {
     col: usize,
     row: usize,
     viewport: GraphViewport,
@@ -243,7 +243,7 @@ impl GraphPage {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct GraphLensState {
+pub struct GraphLensState {
     mode: GraphMode,
     signal: GraphPage,
     composition: GraphPage,
@@ -301,7 +301,83 @@ impl GraphMode {
 }
 
 impl Workspace {
-    pub(crate) fn graph(&self) -> &GraphLensState {
+    pub(crate) fn selected_graph_target(&self, project: &Project) -> Option<GraphTarget> {
+        let columns = GraphTarget::columns(project);
+        let (col, row) = self.graph().signal().resolve(&columns);
+        columns.get(col)?.get(row).copied()
+    }
+
+    pub(crate) fn focused_graph_entity(&self, project: &Project) -> Option<GraphTarget> {
+        match self.graph().mode() {
+            GraphMode::Signal => self.selected_graph_target(project),
+            GraphMode::Composition => self.selected_composition_target(project).map(Into::into),
+        }
+    }
+
+    /// Pinning and drawing resolve the same graph cell from the active lens.
+    pub(crate) fn graph_follow<T: Copy + Into<GraphTarget>>(
+        &self,
+        project: &Project,
+        mode: GraphMode,
+        columns: &[Vec<T>],
+    ) -> Option<(usize, usize)> {
+        let selection = self.selection();
+        let node = selection.node().map(GraphTarget::Node);
+        let lane = selection.lane().map(GraphTarget::Lane);
+        let rack = match mode {
+            GraphMode::Signal => Some(GraphTarget::Rack(selection.rack())),
+            GraphMode::Composition => selection
+                .voice_rack(project)
+                .map(|id| GraphTarget::Rack(RackRef::Rack(id))),
+        };
+        let first = match self.focused_deck_kind() {
+            Some(DeckKind::Pattern) => node,
+            Some(DeckKind::Arrange) => lane,
+            Some(DeckKind::Rack) => rack,
+            Some(DeckKind::Mixer) if mode == GraphMode::Signal => rack,
+            Some(DeckKind::Effect) if mode == GraphMode::Signal => match self.detail() {
+                crate::Detail::Effect(id) => Some(GraphTarget::Effect(id)),
+                _ => None,
+            },
+            Some(DeckKind::Macros) if mode == GraphMode::Signal => {
+                Some(GraphTarget::Macro(self.macros().slot()))
+            }
+            _ => None,
+        };
+        [first, node, lane, rack]
+            .into_iter()
+            .flatten()
+            .find_map(|target| {
+                columns.iter().enumerate().find_map(|(col, items)| {
+                    items
+                        .iter()
+                        .position(|&item| item.into() == target)
+                        .map(|row| (col, row))
+                })
+            })
+    }
+
+    pub(super) fn seed_graph(&mut self, project: &Project, tile: TileId) {
+        let signal = self.graph_follow(project, GraphMode::Signal, &GraphTarget::columns(project));
+        let composition = self.graph_follow(
+            project,
+            GraphMode::Composition,
+            &CompositionTarget::columns(project),
+        );
+        self.seed_graph_cursors(tile, signal, composition);
+    }
+
+    /// The node under the Composition Graph's cursor.
+    pub(crate) fn selected_composition_target(
+        &self,
+        project: &Project,
+    ) -> Option<CompositionTarget> {
+        let columns = CompositionTarget::columns(project);
+        let (col, row) = self.graph().composition().resolve(&columns);
+        columns.get(col)?.get(row).copied()
+    }
+
+    pub fn graph(&self) -> &GraphLensState {
         self.lens_at(DeckKind::Graph, None)
             .map_or(&self.fallback_graph, |deck| &deck.state.graph)
     }
@@ -435,6 +511,27 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    pub(crate) fn select_signal_graph_cable(
+        &mut self,
+        document: &crate::Document,
+        tile: Option<crate::layout::TileId>,
+        index: usize,
+    ) -> Option<String> {
+        let topology = document.collect_signal_graph_topology();
+        let edge = topology.edges.get(index)?;
+        self.reveal_signal_source(tile, edge.from_col, edge.from_row)
+            .then(|| {
+                format!(
+                    "{} cable · {} → {}",
+                    edge.kind.label(),
+                    document.graph_target_label(edge.from),
+                    document.graph_target_label(edge.to)
+                )
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,25 +548,33 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), "maps.json".into()).unwrap();
         app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
         let signal = app.layout().focus();
-        app.toggle_tile_pin(signal).unwrap();
-        app.split_tile(signal, SplitAxis::Vertical, Some(DeckKind::Graph))
+        app.apply(crate::WorkspaceOp::ToggleTilePin(signal))
             .unwrap();
+        app.apply(crate::WorkspaceOp::SplitTile {
+            tile: signal,
+            axis: SplitAxis::Vertical,
+            kind: Some(DeckKind::Graph),
+        })
+        .unwrap();
         let composition = app.layout().focus();
-        app.apply_pointer_op(
+        app.apply(
             crate::pointer::focused_test_source(&app)
                 .graph(GraphOp::SetGraphMode(GraphMode::Composition)),
         )
         .unwrap();
         let target = ViewportTarget::tile(signal, DeckKind::Graph);
-        app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+        app.apply(ViewportOp::ZoomDeckHorizontal {
             target,
             factor: 1.25,
             anchor: None,
         })
         .unwrap();
-        app.editor
-            .workspace
-            .pan_graph(app.playback.project(), Some(signal), 2, 0, None);
+        app.apply(ViewportOp::ScrollDeck {
+            target,
+            delta_x: 2.,
+            delta_y: 0.,
+        })
+        .unwrap();
         let frame = app.frame_view(&AudioSnapshot::default(), "");
         let DeckView::Graph(view) = &frame
             .decks
@@ -483,30 +588,35 @@ mod tests {
         assert_eq!(view.viewport.column, Some(2));
         assert_eq!(view.viewport.horizontal, 1.25);
         assert_eq!(frame.focused, composition);
-        assert_eq!(app.graph_mode(), GraphMode::Composition);
         assert_eq!(
-            app.lenses().graph().current().viewport(),
+            app.editor().workspace().graph().mode(),
+            GraphMode::Composition
+        );
+        assert_eq!(
+            app.editor().workspace().graph().current().viewport(),
             GraphViewport::default()
         );
-        app.apply_pointer_op(WorkspaceOp::SetTileKind {
+        app.apply(WorkspaceOp::SetTileKind {
             tile: signal,
             kind: DeckKind::Mixer,
         })
         .unwrap();
-        app.apply_pointer_op(WorkspaceOp::FocusTile(composition))
-            .unwrap();
-        let fallback = app.editor.workspace.fallback_graph;
-        let before = *app.lenses().graph();
-        app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+        app.apply(WorkspaceOp::FocusTile(composition)).unwrap();
+        let fallback = app.editor().workspace().fallback_graph;
+        let before = *app.editor().workspace().graph();
+        app.apply(ViewportOp::ZoomDeckHorizontal {
             target,
             factor: 1.5,
             anchor: None,
         })
         .unwrap();
-        app.editor
-            .workspace
-            .pan_graph(app.playback.project(), Some(signal), 2, 1, None);
-        assert_eq!(app.lenses().graph(), &before);
-        assert_eq!(app.editor.workspace.fallback_graph, fallback);
+        app.apply(ViewportOp::ScrollDeck {
+            target,
+            delta_x: 2.,
+            delta_y: 1.,
+        })
+        .unwrap();
+        assert_eq!(app.editor().workspace().graph(), &before);
+        assert_eq!(app.editor().workspace().fallback_graph, fallback);
     }
 }

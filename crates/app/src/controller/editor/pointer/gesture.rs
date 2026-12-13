@@ -75,7 +75,7 @@ impl PointerDragSession {
         }
     }
 
-    pub(super) fn pair_key(self, a: ParamRef, b: ParamRef) -> CoalesceKey {
+    pub(in crate::controller) fn pair_key(self, a: ParamRef, b: ParamRef) -> CoalesceKey {
         if self.is_active() {
             CoalesceKey::PointerParamPairDrag {
                 gesture_id: self.generation,

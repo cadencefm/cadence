@@ -61,15 +61,21 @@ pub struct LensHover {
 }
 
 impl LensHover {
-    pub(crate) fn reveal(self, app: &mut App, tile: Option<TileId>) -> Option<()> {
-        if tile != Some(self.source.tile) || !self.source.is_current(app) {
+    pub(crate) fn reveal(
+        self,
+        workspace: &mut crate::workspace::Workspace,
+        document: &Document,
+        assets: &AssetCatalogs,
+        tile: Option<TileId>,
+    ) -> Option<()> {
+        if tile != Some(self.source.tile) || !self.source.is_current(document, workspace, assets) {
             return None;
         }
-        app.focus_tile(self.source.tile);
+        workspace.focus_visible_tile(document.project(), self.source.tile)?;
         match (self.source.subject, self.item) {
             (Subject::Graph { mode, .. }, HoverItem::GraphNode { col, row }) => {
-                app.editor.workspace.pick_graph_node(
-                    app.playback.project(),
+                workspace.pick_graph_node(
+                    document.project(),
                     tile,
                     mode,
                     col,
@@ -83,21 +89,37 @@ impl LensHover {
                     ..
                 },
                 HoverItem::SignalCable(index),
-            ) => app.select_signal_graph_cable(tile, index),
+            ) => {
+                workspace.select_signal_graph_cable(document, tile, index)?;
+            }
             (
                 Subject::Sample {
                     rack, zone, module, ..
                 },
                 HoverItem::SampleFrame(frame),
-            ) => app.seek_sample_frame((rack, zone, module), frame),
+            ) => {
+                workspace.seek_media(
+                    document,
+                    assets,
+                    module_sample_key(rack, zone, module),
+                    frame,
+                );
+            }
             (
                 Subject::Sample {
                     rack, zone, module, ..
                 },
                 HoverItem::SampleSlice(index),
-            ) => app.seek_sample_slice((rack, zone, module), index),
+            ) => {
+                let key = module_sample_key(rack, zone, module);
+                let frame = crate::param_ops::sampler_module(document.project(), key)?
+                    .slices
+                    .get(index)?
+                    .frame;
+                workspace.seek_media(document, assets, key, frame);
+            }
             (Subject::Sample { .. }, HoverItem::SampleToolbar(index)) => {
-                app.editor.workspace.select_sample_field(index)?;
+                workspace.select_sample_field(index)?;
             }
             _ => return None,
         }
@@ -131,7 +153,12 @@ impl FrameView {
 }
 
 impl LensSource {
-    pub(crate) fn project(app: &App, tile: TileId, view: &DeckView) -> Option<Self> {
+    pub(crate) fn project(
+        document: &crate::Document,
+        assets: &crate::AssetCatalogs,
+        tile: TileId,
+        view: &DeckView,
+    ) -> Option<Self> {
         let subject = match view {
             DeckView::Graph(_) | DeckView::Composition(_) => Subject::Graph {
                 mode: if matches!(view, DeckView::Graph(_)) {
@@ -139,7 +166,7 @@ impl LensSource {
                 } else {
                     GraphMode::Composition
                 },
-                document: app.document().generation(),
+                document: document.generation(),
             },
             DeckView::Rack(view) => {
                 let RackLensVisualView::Voice(voice) = &view.visual else {
@@ -151,12 +178,13 @@ impl LensSource {
                     rack,
                     zone,
                     tab: voice.active_tab,
-                    identity: app.document().zone_identity(rack, zone)?,
+                    identity: document.zone_identity(rack, zone)?,
                 }
             }
             DeckView::Sample(view) => {
                 return Self::sample_for_target(
-                    app,
+                    document,
+                    assets,
                     tile,
                     (view.rack_id, view.zone_id, view.module_id),
                 )
@@ -166,7 +194,7 @@ impl LensSource {
         Some(Self {
             tile,
             subject,
-            revision: app.revision(),
+            revision: document.revision(),
         })
     }
 }
@@ -186,17 +214,19 @@ enum Action {
 
 impl LensSource {
     pub(crate) fn sample_for_target(
-        app: &App,
+        document: &crate::Document,
+        assets: &crate::AssetCatalogs,
         tile: TileId,
         (rack, zone, module): (Id, u16, u16),
     ) -> Option<Self> {
-        let identity = app.document().zone_identity(rack, zone)?;
-        let buffer = app
-            .loaded_sample_for(rack, zone, module)
-            .map(|sample| Buffer(Arc::downgrade(&sample)));
+        let identity = document.zone_identity(rack, zone)?;
+        let buffer = assets
+            .resolved()
+            .sample(cadence_core::rack::module_sample_key(rack, zone, module))
+            .map(|sample| Buffer(Arc::downgrade(sample)));
         Some(Self {
             tile,
-            revision: app.revision(),
+            revision: document.revision(),
             subject: Subject::Sample {
                 rack,
                 zone,
@@ -207,27 +237,45 @@ impl LensSource {
         })
     }
 
-    pub(crate) fn current_sample(&self, app: &App) -> Option<(Id, u16, u16)> {
+    pub(crate) fn current_sample(
+        &self,
+        document: &Document,
+        workspace: &crate::workspace::Workspace,
+        assets: &AssetCatalogs,
+    ) -> Option<(Id, u16, u16)> {
         let Subject::Sample {
             rack, zone, module, ..
         } = self.subject
         else {
             return None;
         };
-        (self.tile == app.layout().focus() && self.is_current(app)).then_some((rack, zone, module))
+        (self.tile == workspace.layout().focus() && self.is_current(document, workspace, assets))
+            .then_some((rack, zone, module))
     }
 
-    pub(crate) fn is_current(&self, app: &App) -> bool {
-        self.revision == app.revision() && self.has_subject(app)
+    pub(crate) fn is_current(
+        &self,
+        document: &Document,
+        workspace: &crate::workspace::Workspace,
+        assets: &AssetCatalogs,
+    ) -> bool {
+        self.revision == document.revision() && self.has_subject(document, workspace, assets)
     }
 
-    fn has_subject(&self, app: &App) -> bool {
+    fn has_subject(
+        &self,
+        document: &Document,
+        workspace: &crate::workspace::Workspace,
+        assets: &AssetCatalogs,
+    ) -> bool {
         let tile = Some(self.tile);
         match &self.subject {
-            Subject::Graph { mode, document } => {
-                app.document().generation() == *document
-                    && app
-                        .lenses()
+            Subject::Graph {
+                mode,
+                document: generation,
+            } => {
+                document.generation() == *generation
+                    && workspace
                         .lens_at(DeckKind::Graph, tile)
                         .is_some_and(|deck| deck.state.graph.mode() == *mode)
             }
@@ -237,15 +285,20 @@ impl LensSource {
                 tab,
                 identity,
             } => {
-                app.document().zone_identity(*rack, *zone).as_ref() == Some(identity)
-                    && app
-                        .lenses()
-                        .lens_at(DeckKind::Rack, tile)
-                        .is_some_and(|deck| {
-                            deck.target == crate::layout::Target::Rack(RackRef::Rack(*rack))
-                                && deck.state.rack.tab == *tab
-                        })
-                    && app.active_rack_zone(*rack).is_some_and(|z| z.id == *zone)
+                document.zone_identity(*rack, *zone).as_ref() == Some(identity)
+                    && workspace.lens_at(DeckKind::Rack, tile).is_some_and(|deck| {
+                        deck.target == crate::layout::Target::Rack(RackRef::Rack(*rack))
+                            && deck.state.rack.tab == *tab
+                            && document
+                                .project()
+                                .voice_patch(*rack)
+                                .and_then(|patch| {
+                                    patch
+                                        .zones
+                                        .get(patch.clamp_zone_index(deck.state.rack.zone_cursor))
+                                })
+                                .is_some_and(|z| z.id == *zone)
+                    })
             }
             Subject::Sample {
                 rack,
@@ -254,11 +307,13 @@ impl LensSource {
                 identity,
                 buffer,
             } => {
-                app.document().zone_identity(*rack, *zone).as_ref() == Some(identity)
-                    && app.sample_target_at(tile) == Some((*rack, *zone, *module))
-                    && app
-                        .loaded_sample_for(*rack, *zone, *module)
-                        .map(|s| Buffer(Arc::downgrade(&s)))
+                document.zone_identity(*rack, *zone).as_ref() == Some(identity)
+                    && workspace.sample_target_at(document.project(), tile)
+                        == Some((*rack, *zone, *module))
+                    && assets
+                        .resolved()
+                        .sample(cadence_core::rack::module_sample_key(*rack, *zone, *module))
+                        .map(|s| Buffer(Arc::downgrade(s)))
                         == *buffer
             }
         }
@@ -303,31 +358,240 @@ impl LensSource {
 }
 
 impl LensOp {
-    pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
+    pub(in crate::controller::editor) fn resolve(
+        self,
+        workspace: &mut crate::workspace::Workspace,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+        drag: PointerDragSession,
+    ) -> Result<Reply> {
         let source = self.source;
-        if app.layout().focus() != source.tile || app.has_blocking_overlay() {
-            return Ok(Outcome::default());
+        let document = playback.document();
+        if workspace.layout().focus() != source.tile {
+            return Ok(Reply::Done);
         }
-        let current = if matches!(self.action, Action::Sample(_)) {
-            app.pointer_drag_session()
-                .accepts_revision(source.revision, app.revision())
-                && source.has_subject(app)
+        let revision_ok = if matches!(self.action, Action::Sample(_)) {
+            drag.accepts_revision(source.revision, document.revision())
         } else {
-            source.is_current(app)
+            source.revision == document.revision()
         };
-        if !current {
-            return Ok(Outcome::default());
+        if !revision_ok || !source.has_subject(document, workspace, assets) {
+            return Ok(Reply::Done);
         }
         match (source.subject, self.action) {
-            (Subject::Graph { mode, .. }, Action::Graph(op)) => op.dispatch(app, mode),
-            (Subject::Voice { rack, zone, .. }, Action::Sound(op)) => op.dispatch(app, rack, zone),
+            (Subject::Graph { mode, .. }, Action::Graph(op)) => {
+                Ok(op.resolve(document, workspace, mode))
+            }
+            (Subject::Voice { rack, zone, .. }, Action::Sound(op)) => {
+                op.resolve(document, workspace, assets, rack, zone)
+            }
             (
                 Subject::Sample {
                     rack, zone, module, ..
                 },
                 Action::Sample(op),
-            ) => op.dispatch(app, rack, zone, module),
-            _ => Ok(Outcome::default()),
+            ) => op.resolve(
+                playback,
+                assets,
+                workspace,
+                module_sample_key(rack, zone, module),
+                drag,
+            ),
+            _ => Ok(Reply::Done),
         }
+    }
+}
+
+impl crate::workspace::Workspace {
+    pub(in crate::controller) fn radial_origin(&self) -> RadialOrigin {
+        self.hovered_context()
+            .map_or(RadialOrigin::Keyboard, |hit| RadialOrigin::Pointer {
+                x: hit.cursor_pos[0],
+                y: hit.cursor_pos[1],
+            })
+    }
+}
+
+impl HoveredContext {
+    pub(in crate::controller::editor) fn reveal(
+        self,
+        w: &mut crate::workspace::Workspace,
+        doc: &Document,
+        assets: &AssetCatalogs,
+        parameters: Parameters<'_>,
+        input: &Input,
+    ) -> Option<Reply> {
+        let project = doc.project();
+        if !matches!(self.entity, Some(HoveredEntity::Lens(_))) {
+            if let Some(tile) = self.tile.or_else(|| w.layout().find_kind(self.deck?)) {
+                w.focus_visible_tile(project, tile)?;
+            }
+        }
+        let Some(entity) = self.entity else {
+            return Some(Reply::Done);
+        };
+        match entity {
+            HoveredEntity::ArrangePlacement {
+                lane_id,
+                placement_id,
+                start_step,
+            }
+            | HoveredEntity::OrbitPlacement(crate::layout::MaterialOccurrence {
+                lane: lane_id,
+                placement: placement_id,
+                song_step: start_step,
+                ..
+            }) => {
+                if !w.has_arrange_multi_selection() {
+                    w.pick_placement(project, lane_id, placement_id, start_step)
+                        .then_some(())?;
+                }
+            }
+            HoveredEntity::ArrangeLane { lane_id } => {
+                if !w.has_arrange_multi_selection() {
+                    return Some(Reply::command(Cursor::Lane(lane_id)));
+                }
+            }
+            HoveredEntity::ArrangeSection { instance_id } => {
+                if !w.has_arrange_multi_selection() {
+                    let start = project.instance(instance_id)?.start_step;
+                    return Some(Reply::command(Cursor::Score(None, start)));
+                }
+            }
+            HoveredEntity::ArrangeStep { step } => {
+                if !w.has_arrange_multi_selection() {
+                    return Some(Reply::command(Cursor::Score(None, step)));
+                }
+            }
+            HoveredEntity::PatternNote {
+                node_id,
+                step,
+                voice,
+                ..
+            } => {
+                if w.selection().node() == Some(node_id) && !w.has_pattern_multi_selection() {
+                    return Some(Reply::command(Cursor::Note { step, voice }));
+                }
+            }
+            HoveredEntity::PatternStep { node_id, step } => {
+                if w.selection().node() == Some(node_id) && !w.has_pattern_multi_selection() {
+                    return Some(Reply::command(Cursor::Step(step)));
+                }
+            }
+            HoveredEntity::PatternSource { node_id } => {
+                if let Some(pos) = w
+                    .selection()
+                    .node()
+                    .and_then(|id| project.node(id))
+                    .map(|n| n.body.sources())
+                    .and_then(|s| s.into_iter().position(|id| id == node_id))
+                {
+                    return Some(Reply::command(Cursor::Source(pos)));
+                }
+            }
+            HoveredEntity::RackModule {
+                rack_id,
+                zone_id,
+                module_id,
+                panel_slot,
+                patchbay_pos,
+            } => {
+                if w.detail() == Detail::Rack(RackRef::Rack(rack_id)) {
+                    if let Some(zone) = w
+                        .active_rack_zone(project, rack_id)
+                        .filter(|z| z.id == zone_id)
+                    {
+                        if panel_slot.is_some() {
+                            if let Some(index) = zone.modules.iter().position(|m| m.id == module_id)
+                            {
+                                return Some(Reply::command(Cursor::Panel(index + 1)));
+                            }
+                        } else if patchbay_pos.is_some() {
+                            w.reveal_patchbay_module(project, rack_id, zone_id, module_id);
+                        }
+                    }
+                }
+            }
+            HoveredEntity::RackZone {
+                rack_id, zone_id, ..
+            } => {
+                if w.detail() == Detail::Rack(RackRef::Rack(rack_id)) {
+                    w.select_zone(
+                        project,
+                        rack_id,
+                        crate::workspace::ZoneChoice::Id(zone_id),
+                        None,
+                    );
+                }
+            }
+            HoveredEntity::RackCable {
+                rack_id,
+                zone_id,
+                cable_id,
+            } => {
+                if w.detail() == Detail::Rack(RackRef::Rack(rack_id)) {
+                    w.select_patchbay_cable(project, rack_id, zone_id, cable_id);
+                }
+            }
+            HoveredEntity::ControlRow { row, .. } => {
+                return Some(Reply::command(Cursor::Control(row)));
+            }
+            HoveredEntity::Effect { device_id, .. } => {
+                if let Some(pos) = Controls::new(w, parameters, doc.flags())
+                    .rows()
+                    .iter()
+                    .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == device_id))
+                {
+                    return Some(Reply::command(Cursor::Control(pos)));
+                }
+            }
+            HoveredEntity::MixerRack { rack, slot } => {
+                if w.select_mixer_strip(project, rack) {
+                    if let Some(slot) = slot {
+                        return Some(Reply::command(Cursor::Mixer(slot)));
+                    }
+                }
+            }
+            HoveredEntity::BankSection { index } => {
+                let id = commands::performance::PerformanceBank::new(project, input)
+                    .sections()
+                    .nth(index)?;
+                return Some(Reply::Visit(crate::workspace::Visit::Section {
+                    id,
+                    focus: false,
+                }));
+            }
+            HoveredEntity::BankSlot { lane_idx, slot_idx } => {
+                w.focus_bank_slot(
+                    project,
+                    crate::workspace::BankTarget::Slot {
+                        lane: lane_idx,
+                        slot: slot_idx,
+                    },
+                )?;
+            }
+            HoveredEntity::BankMaterial { index } => {
+                let id = w.bank().query().visible_nodes(project).nth(index)?.id;
+                w.focus_bank_pane(crate::BankPane::Material);
+                w.browse_material(Some(id));
+            }
+            HoveredEntity::BankPane(pane) => {
+                w.focus_bank_pane(pane);
+            }
+            HoveredEntity::MacroSlot { index, binding } => {
+                return Some(Reply::command(Cursor::MacroBinding { index, binding }));
+            }
+            HoveredEntity::Lens(hit) => hit.reveal(w, doc, assets, self.tile)?,
+            HoveredEntity::TakeBar { bar_index } => {
+                return Some(Reply::command(Command::Take(TakeGesture::Move(bar_index))))
+            }
+            HoveredEntity::DevicesRow { row } => {
+                return Some(Reply::SelectDevice {
+                    row: devices::Row::At(row),
+                    activate: false,
+                })
+            }
+        }
+        Some(Reply::Done)
     }
 }

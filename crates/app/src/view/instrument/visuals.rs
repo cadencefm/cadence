@@ -470,7 +470,7 @@ impl crate::view::FrameProjection<'_> {
         live_waveform: Vec<f32>,
     ) -> ModuleVisualView {
         let key = module_sample_key(ctx.rack_id, ctx.zone.id, base_mod.id);
-        if let Some(sample) = self.app.rack_sample(key) {
+        if let Some(sample) = self.assets.resolved().sample(key) {
             let frames = sample.frames.max(1);
             let start = s.sample_start.min(frames.saturating_sub(1));
             let end = if s.sample_end == 0 {
@@ -526,9 +526,10 @@ impl crate::view::FrameProjection<'_> {
     ) -> ModuleVisualView {
         let step = ctx.query_time.max(0.0).floor() as u64;
         let bpm = self
-            .app
+            .playback
+            .document()
             .project()
-            .tempo_at(step, self.app.live().live_values());
+            .tempo_at(step, self.playback.performance().live_values());
         let rate_label = if l.sync {
             format!(
                 "{:.1} steps ({})",
@@ -595,16 +596,15 @@ impl crate::view::FrameProjection<'_> {
         live_cache: &mut LiveParamCache,
     ) -> ModuleVisualView {
         let query_time = self.query_time;
-        let eff_kind = self
-            .app
-            .effective_rack_mod_kind(rack_ref, modulator, query_time, live_cache);
+        let eff_kind = self.effective_rack_mod_kind(rack_ref, modulator, query_time, live_cache);
         match eff_kind {
             cadence_core::mixer::RackModKind::Lfo(l) => {
                 let step = query_time.max(0.0).floor() as u64;
                 let bpm = self
-                    .app
+                    .playback
+                    .document()
                     .project()
-                    .tempo_at(step, self.app.live().live_values());
+                    .tempo_at(step, self.playback.performance().live_values());
                 let rate_label = if l.sync {
                     format!(
                         "{:.1} steps ({})",

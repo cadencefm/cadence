@@ -1,133 +1,267 @@
 //! Route the active authoring sheet's decisions and restore its opening context.
 use super::*;
-use crate::drafts::{Creation, SheetAction};
+use crate::controller::dispatch::authoring::Submission;
+use crate::drafts::{Creation, SheetAction, WorkflowContext, WorkflowOutcome};
 
-impl App {
-    pub(crate) fn begin_authoring(&mut self, draft: Draft) -> Result<Outcome> {
-        let origin = Some(self.navigation());
-        self.clear_browser();
-        self.editor.input.enter_studio();
-        self.open_sheet_overlay(ActiveOverlay::Properties(PropertySheet::material(
-            draft, origin,
-        )));
-        Ok(self.release_held())
-    }
-
-    fn choose_creation(&mut self, choice: Creation) {
-        let origin = self.editor.overlays.take_top_origin();
-        let material = match choice {
-            Creation::Source(kind) => Draft::new_source(kind, self.project()),
-            Creation::Derive => Draft::derive(self.selected_node()),
-            Creation::Workflow(kind) => {
-                let draft = WorkflowDraft::new(
-                    kind,
-                    self.project(),
-                    self.workflow_context(),
-                    self.presets(),
-                );
-                self.open_workflow_draft(draft, origin);
-                return;
-            }
+impl crate::Editor {
+    pub(crate) fn workflow_context(
+        &self,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+    ) -> WorkflowContext {
+        let project = playback.document().project();
+        let params = Parameters::for_edit(playback, assets, self.workspace().arrange().step);
+        let controls = Controls::new(self.workspace(), params, playback.document().flags());
+        let graph = self
+            .graph_focused()
+            .then(|| self.workspace().focused_graph_entity(project))
+            .flatten();
+        let rack = match self.workspace().focused_deck_kind() {
+            Some(
+                DeckKind::Rack
+                | DeckKind::Effect
+                | DeckKind::Sample
+                | DeckKind::Pattern
+                | DeckKind::Graph,
+            ) => self.workspace().track_rack(project, || graph),
+            _ => Some(self.workspace().selection().rack()),
         };
-        self.open_sheet_overlay(ActiveOverlay::Properties(PropertySheet::material(
-            material, origin,
-        )));
-    }
-
-    /// Release the sheet borrow before any action that can close or suspend it.
-    pub(crate) fn handle_property_sheet(&mut self, key: KeyEvent) -> Result<Outcome> {
-        let action = self
-            .editor
-            .overlays
-            .properties_mut()
-            .context("Property sheet missing")?
-            .handle_key(self.playback.project(), key);
-        match action {
-            SheetAction::Continue => {}
-            SheetAction::Cancel => self.cancel_workflow_origin(),
-            SheetAction::Create(choice) => self.choose_creation(choice),
-            SheetAction::Workflow(outcome) => return self.apply_workflow_outcome(outcome),
-            SheetAction::Submit(submission) => {
-                let target = submission.target;
-                let outcome = match self.commit_authoring(submission) {
-                    Ok(outcome) => outcome,
-                    Err(error) => return Ok(self.authoring_error(error)),
-                };
-                self.editor.overlays.close_properties();
-                if let Some(id) = target {
-                    if self.focused_deck_kind() != Some(DeckKind::Pattern)
-                        && !(self.graph_focused()
-                            && self.lenses().graph().mode() == GraphMode::Composition)
-                    {
-                        self.apply(StudioCommand::OpenNode(id))?;
+        let mut ctx = WorkflowContext {
+            node: self.workspace().selection().node(),
+            rack,
+            lane: self.workspace().selection().lane(),
+            effect: None,
+            macro_slot: self
+                .macros_focused()
+                .then_some(self.workspace().macros().slot()),
+            mod_target: None,
+            send_target: None,
+            arrange_step: self.workspace().arrange().step,
+        };
+        if let Some(target) = graph {
+            use crate::view::GraphTarget;
+            match target {
+                GraphTarget::Node(id) => ctx.node = Some(id),
+                GraphTarget::Lane(id) => {
+                    ctx.lane = Some(id);
+                    if let Some(lane) = project.lane(id) {
+                        ctx.node = lane
+                            .launch
+                            .first()
+                            .map(|l| l.node)
+                            .or_else(|| project.lane_nodes(lane).next())
+                            .or(ctx.node);
                     }
                 }
-                return Ok(outcome);
+                GraphTarget::Macro(slot) => ctx.macro_slot = Some(slot),
+                GraphTarget::Rack(RackRef::Rack(id)) => {
+                    ctx.send_target = project
+                        .rack(id)
+                        .filter(|rack| rack.role() == RackRole::Return)
+                        .map(|rack| rack.id);
+                }
+                GraphTarget::Rack(RackRef::Master) => {}
+                GraphTarget::Effect(device) => ctx.effect = Some(device),
             }
         }
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn authoring_error(&mut self, error: anyhow::Error) -> Outcome {
-        let message = format!("{error:#}");
-        if let Some(sheet) = self.editor.overlays.properties_mut() {
-            sheet.set_error(message.clone());
+        if self.workspace().mixer_canvas_focused() || self.deck_focused() {
+            ctx.mod_target = controls
+                .focused_automatable_control_param()
+                .filter(|&address| project.validate_address(address).is_ok());
+            if let Some(ParamRef::Send { target, .. }) = ctx.mod_target {
+                ctx.send_target = Some(target);
+            }
+            if self.workspace().mixer_canvas_focused() {
+                if let MixerSlot::Insert(idx) = self.workspace().mixer().slot() {
+                    ctx.effect = self.workspace().mixer_focused_insert(project, idx);
+                }
+            } else if let Detail::Effect(device) = self.workspace().detail() {
+                ctx.effect = Some(device);
+            } else if ctx.mod_target.is_none() {
+                if let Some(ControlTarget::Effect(device)) = controls.selected().map(|c| c.target) {
+                    ctx.effect = Some(device);
+                }
+            }
         }
-        self.set_status(message);
-        Outcome::default()
+        ctx
     }
 
-    pub(crate) fn apply_workflow_sample_folder(&mut self, path: PathBuf) -> Result<Outcome> {
-        let draft = self
-            .editor
-            .overlays
-            .workflow_mut()
-            .context("No active workflow draft awaiting a sample folder")?;
-        let display = path.to_string_lossy().into_owned();
-        draft.set_sample_folder(display.clone())?;
-        self.set_status(format!(
-            "Selected sample folder: {display} · ready to import"
-        ));
-        Ok(Outcome::default())
+    fn origin(&self) -> Navigation {
+        self.workspace().navigation(matches!(
+            self.overlays().top(),
+            Some(ActiveOverlay::ArrangementInspect)
+        ))
     }
 
-    /// Direct actions run in the opening context and can navigate to a new subject.
-    pub(crate) fn restore_workflow_origin(&mut self) {
-        if let Some(origin) = self.editor.overlays.take_top_origin() {
-            self.restore_navigation(origin);
+    pub(in crate::controller) fn begin_create(&self) -> Reply {
+        Reply::PresentSheet(Box::new(PropertySheet::create(Some(self.origin()))))
+    }
+
+    pub(in crate::controller) fn begin_authoring(&self, draft: Draft) -> Result<Reply> {
+        Ok(Reply::PresentSheet(Box::new(PropertySheet::material(
+            draft,
+            Some(self.origin()),
+        ))))
+    }
+
+    pub(in crate::controller) fn begin_workflow(
+        &self,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+        kind: WorkflowKind,
+    ) -> Result<Reply> {
+        let context = self.workflow_context(playback, assets);
+        self.begin_workflow_with_context(playback, assets, kind, context)
+    }
+
+    fn draft_for(
+        &self,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+        kind: WorkflowKind,
+        context: WorkflowContext,
+    ) -> Result<WorkflowDraft> {
+        let project = playback.document().project();
+        let presets = assets.presets();
+        let target = || {
+            self.workspace()
+                .default_bounce_target(project)
+                .unwrap_or_default()
+        };
+        Ok(match kind {
+            WorkflowKind::Bounce => WorkflowDraft::bounce(
+                project,
+                context,
+                self.workspace().default_bounce_scope(playback)?,
+                target(),
+                presets,
+            ),
+            WorkflowKind::Record => WorkflowDraft::record(
+                project,
+                context,
+                RecordingMode::default(),
+                playback.loop_bars().map(|(a, b)| b - a + 1),
+                target(),
+                presets,
+            ),
+            _ => WorkflowDraft::new(kind, project, context, presets),
+        })
+    }
+
+    pub(in crate::controller) fn begin_workflow_with_context(
+        &self,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+        kind: WorkflowKind,
+        context: WorkflowContext,
+    ) -> Result<Reply> {
+        let draft = self.draft_for(playback, assets, kind, context)?;
+        Ok(Reply::PresentSheet(Box::new(PropertySheet::for_workflow(
+            draft,
+            Some(self.origin()),
+        ))))
+    }
+    pub(in crate::controller) fn rack_workflow(
+        &self,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+        rack: RackRef,
+        kind: WorkflowKind,
+    ) -> Result<Reply> {
+        let mut context = self.workflow_context(playback, assets);
+        context.rack = Some(rack);
+        self.begin_workflow_with_context(playback, assets, kind, context)
+    }
+
+    pub(in crate::controller) fn modulation_form(
+        &self,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+        node: Option<Id>,
+        address: Option<ParamRef>,
+    ) -> Result<Reply> {
+        let mut ctx = self.workflow_context(playback, assets);
+        ctx.node = node.or(ctx.node);
+        ctx.mod_target = address.or(ctx.mod_target);
+        if let Some(ParamRef::Macro { index }) = address {
+            ctx.macro_slot = Some(index);
         }
+        self.begin_workflow_with_context(playback, assets, WorkflowKind::Modulation, ctx)
     }
 
-    fn close_workflow(&mut self) {
-        let origin = self.editor.overlays.take_top_origin();
-        self.editor.overlays.close_properties();
-        if let Some(origin) = origin {
-            self.restore_navigation(origin);
-        }
-    }
-
-    pub(crate) fn cancel_workflow_origin(&mut self) {
-        self.close_workflow();
-        self.set_status("Creation cancelled · musical state unchanged");
-    }
-
-    pub(crate) fn finish_saved_preset(&mut self, message: &mut String) -> Outcome {
-        self.restore_workflow_origin();
-        // The preset is already on disk. A later audition error cannot roll it back.
-        self.finish_workflow_action(Outcome::default())
-            .unwrap_or_else(|error| {
-                self.close_workflow();
-                message.push_str(&format!(" · could not stop audition: {error:#}"));
-                Outcome::default()
-            })
-    }
-
-    pub(crate) fn finish_workflow_action(&mut self, mut outcome: Outcome) -> Result<Outcome> {
-        if self.is_any_auditioning() {
-            outcome.merge(self.apply(Action::StopAudition)?);
-        }
-        outcome.merge(self.apply(AuditionRequest::EndPreview)?);
-        self.close_workflow();
-        Ok(outcome)
+    pub(super) fn resolve_sheet(
+        &self,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+        action: SheetAction,
+        origin: Option<Navigation>,
+    ) -> Result<Reply> {
+        let project = playback.document().project();
+        Ok(match action {
+            SheetAction::Continue => Reply::Done,
+            SheetAction::Cancel => Reply::Dismiss,
+            SheetAction::Create(choice) => {
+                let sheet = match choice {
+                    Creation::Source(kind) => {
+                        PropertySheet::material(Draft::new_source(kind, project), origin)
+                    }
+                    Creation::Derive => PropertySheet::material(
+                        Draft::derive(self.workspace().selection().node()),
+                        origin,
+                    ),
+                    Creation::Workflow(kind) => {
+                        let draft = self.draft_for(
+                            playback,
+                            assets,
+                            kind,
+                            self.workflow_context(playback, assets),
+                        )?;
+                        PropertySheet::for_workflow(draft, origin)
+                    }
+                };
+                Reply::PresentSheet(Box::new(sheet))
+            }
+            SheetAction::Submit(submission) => {
+                Reply::SubmitSheet(Box::new(Submission::Material(submission)))
+            }
+            SheetAction::Workflow(outcome) => match outcome {
+                WorkflowOutcome::ChooseSample => Reply::Browse(browser::BrowserTarget::Workflow),
+                WorkflowOutcome::BrowseFolder => Reply::ChooseFolder,
+                WorkflowOutcome::AuditionPreset(preset_id) => {
+                    let (name, patch) = match &preset_id {
+                        Some(id) => {
+                            let preset = assets
+                                .presets()
+                                .entries()
+                                .iter()
+                                .find(|entry| &entry.id == id)
+                                .context("Selected preset is no longer available")?;
+                            (preset.name.clone(), preset.patch.clone())
+                        }
+                        None => {
+                            let template = self
+                                .overlays()
+                                .workflow()
+                                .and_then(WorkflowDraft::audition_template)
+                                .context("Sound Rack draft missing")?;
+                            (
+                                template.default_preset_name().into(),
+                                RackPatch::from_template(template),
+                            )
+                        }
+                    };
+                    Reply::Audition(AuditionRequest::Preset {
+                        preset_id,
+                        patch,
+                        name,
+                    })
+                }
+                WorkflowOutcome::Submit(plan) => {
+                    Reply::SubmitSheet(Box::new(Submission::Workflow(plan)))
+                }
+                WorkflowOutcome::Continue => Reply::Done,
+                WorkflowOutcome::Cancel => Reply::Dismiss,
+            },
+        })
     }
 }

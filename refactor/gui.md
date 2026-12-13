@@ -4,6 +4,10 @@
 
 Paths are relative to [crates/gui](../crates/gui/). Follow the [design system](../docs/spec/design-system.md) and [interaction contracts](../docs/spec/lenses-and-interaction.md). The renderer receives FrameView and Theme. Inputs use frame identity, HitMap and typed operations. UI review here concerns correctness and ownership.
 
+**Window bridge based on eae129ac.** [Window input](../crates/gui/src/lib.rs) submits typed keys and `StudioCommand::Quit` for native close. The editor restored a maximized 3456 × 2104 backing surface at scale 2 with an isolated configuration. The [integrated checks](../REFACTOR.md#resolve-the-initiating-subject-and-command) regenerated 258 GPU frames. Inspected the Mixer fader at 85%, 100% and 150% in dark and light, with a shared hover and focus frame. Check native capture, held keyboard notes and focus loss with active text entry.
+
+The window reports a batch of [visible pane capacities](../crates/gui/src/layout.rs). Hover observations distinguish remeasurement from physical contact. Verify focus loss with a held Jam note or key pie, then verify redraw, keyboard focus and pointer target on return across scales and hidden sibling tiles.
+
 ## Window and frame integration
 
 **Shutdown from 8adc2c50.** [GUI dispatch](../crates/gui/src/lib.rs#L855) uses the completed host result, including asynchronous continuation outcomes. Test the real system chooser and window termination while recording and after a failed save. Check that no queued command executes after an approved terminal result.
@@ -71,6 +75,8 @@ Score projects evaluated occurrences, explicit silences and stable references. M
 
 ## Sound and performance
 
+**Recording input open from eae129ac.** [Sample deck GPU fixtures](../crates/gui/tests/gpu/sample_deck.rs) use the same arm and peak handoff as the device host. Verify the accepted arm, sample preview and audio meter after rebuilding the workspace.
+
 The projected rack, device and parameter own identity. Compare instrument pods, bus cards, patchbay, effects, Mixer, Sample, Output, Macros, Devices and Take with the same control selected. Check bypass, eligibility, meter units and effective values. Verify display, hit geometry and viewport capacity together at small and large scales.
 
 - [ ] [`src/decks/effect/drive.rs`](../crates/gui/src/decks/effect/drive.rs)
@@ -119,6 +125,10 @@ Follow the [entire binding review](bindings.md) for overlays, including split br
 - [ ] [`src/overlays/split_browser.rs`](../crates/gui/src/overlays/split_browser.rs)
 
 ## Pointer routing
+
+[Rack and effect cell clicks](../crates/gui/src/pointer/click.rs), [double-clicks](../crates/gui/src/pointer/click/activate.rs) and [resets](../crates/gui/src/pointer/click/controls.rs) send a row intent. Verify a stale addressed row is inert, a discrete parameter wraps only when eligible, opening and resetting a field agree across every initiator, and that focus stays with the addressed lens. Check identity as well as index when a visible list reorders. Keep [controller routing](app.md#parameter-and-relationship-operations) open until verified.
+
+**Pointer integration based on eae129ac.** The [pointer controller](../crates/gui/src/pointer/mod.rs) submits commands and drag boundaries to the typed application entry. The pointer, GPU and synthetic gesture suites passed. The live Mixer identified the selected Music send as Echo at 24%. Confirm that focus movement and stale hits cannot redirect pending commands. Recheck Play, Follow and meter clearing across chrome, menus and key input.
 
 **Cursor routing from b6bcc292.** The combined run caught a vertical lane selection suspending horizontal Follow. [The pointer workflow](../crates/gui/src/pointer/tests.rs#L3545) exercises that distinction. Pointer, hover and keyboard lane selection submit the same typed cursor move. Explicit time movement retains independent Follow policy.
 

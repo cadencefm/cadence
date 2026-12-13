@@ -460,7 +460,7 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
     let p = synthetic_parity_project(Some("../kit/hit.wav"));
     let proj_path = proj_dir.join("project.json");
     let lib = SampleLibrary::from_roots_only(&[], Some(&proj_path));
-    let app = cadence_app::App::with_host_io(
+    let mut app = cadence_app::App::with_host_io(
         p,
         LiveFlags::default(),
         cadence_app::DocumentPath::Opened(proj_path.clone()),
@@ -468,12 +468,18 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
         cadence::host::FormatsHostIo::default_os(),
     )
     .unwrap();
-    app.save_project(&proj_path).unwrap();
+    app.apply(cadence_app::Action::Save {
+        path: (proj_path).to_owned(),
+    })
+    .unwrap();
     let saved = String::from_utf8(read_bounded(&proj_path, MAX_PROJECT_BYTES).unwrap()).unwrap();
     assert!(saved.contains("../kit/hit.wav"), "saved path: {saved}");
     assert!(!Path::new("../kit/hit.wav").is_absolute());
     let reloaded = load_project(&proj_path).unwrap();
-    assert_eq!(reloaded.voice_patch(2), app.project().voice_patch(2));
+    assert_eq!(
+        reloaded.voice_patch(2),
+        app.document().project().voice_patch(2)
+    );
 }
 
 fn seeded_parity_project(seed: u32) -> cadence_core::material::Project {
@@ -590,10 +596,10 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
     let (rep_offline, pcm_offline) =
         render_schedule_pcm(&[(0, &compiled)], 0, steps, offline_samples.bank, 24_000).unwrap();
     let (rep_live, pcm_live) = render_schedule_pcm(
-        &[(0, app.audio_project())],
+        &[(0, app.playback().audio_score())],
         0,
         steps,
-        app.sample_bank(),
+        app.assets().resolved().bank(),
         24_000,
     )
     .unwrap();

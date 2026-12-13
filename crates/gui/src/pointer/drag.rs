@@ -218,7 +218,12 @@ impl PointerController {
             if let Some(promoted) = start.resolve() {
                 self.last_click = None;
                 if promoted.uses_undo_drag_session() {
-                    app.begin_pointer_drag();
+                    apply_op(
+                        app,
+                        cadence_app::Command::BeginDrag,
+                        &mut outcome,
+                        &mut redraw,
+                    );
                 }
                 self.drag_highlight_target = (!matches!(
                     promoted,

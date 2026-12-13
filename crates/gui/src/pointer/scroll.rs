@@ -163,7 +163,7 @@ pub(super) struct WheelInput {
 impl PointerController {
     fn apply_viewport(
         &self,
-        op: impl Into<PointerOp>,
+        op: impl Into<cadence_app::Command>,
         app: &mut App,
         frame: &FrameView,
     ) -> PointerResult {

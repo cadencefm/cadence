@@ -2,7 +2,7 @@
 use super::{ListZoom, Workspace, ZoomChange};
 use crate::{
     layout::{DeckKind, TileId},
-    App, Project,
+    Project,
 };
 use cadence_core::macros::MAX_PROJECT_MACROS;
 
@@ -74,23 +74,23 @@ impl MacroUiState {
     }
 }
 
-impl App {
-    pub fn macro_viewport_context(&self, tile: TileId) -> Option<(ListZoom, usize)> {
-        let macros = &self
-            .lenses()
-            .lens_at(DeckKind::Macros, Some(tile))?
-            .state
-            .macros;
-        Some((macros.zoom(), macros.binding_count(self.project())))
+impl crate::workspace::Workspace {
+    pub(in crate::controller) fn macro_viewport_context(
+        &self,
+        project: &Project,
+        tile: TileId,
+    ) -> Option<(ListZoom, usize)> {
+        let macros = &self.lens_at(DeckKind::Macros, Some(tile))?.state.macros;
+        Some((macros.zoom(), macros.binding_count(project)))
     }
 
-    pub fn set_macros_viewport(
+    pub(in crate::controller::editor) fn set_macros_viewport(
         &mut self,
         tile: TileId,
         visible_slots: usize,
         visible_bindings: usize,
     ) {
-        if let Some(macros) = self.editor.workspace.macros_at_mut(Some(tile)) {
+        if let Some(macros) = self.macros_at_mut(Some(tile)) {
             macros.visible_slots = Some(visible_slots.max(1));
             macros.visible_bindings = Some(visible_bindings.max(1));
         }
@@ -98,7 +98,7 @@ impl App {
 }
 
 impl Workspace {
-    pub(super) fn macros(&self) -> &MacroUiState {
+    pub fn macros(&self) -> &MacroUiState {
         self.lens_at(DeckKind::Macros, None)
             .map_or(&self.fallback_macros, |deck| &deck.state.macros)
     }
@@ -124,7 +124,12 @@ impl Workspace {
         Some(self.macros_at_mut(tile)?.zoom.apply(change))
     }
 
-    pub(super) fn focus_macro(&mut self, project: &Project, slot: usize, binding: Option<usize>) {
+    pub(in crate::controller::editor) fn focus_macro(
+        &mut self,
+        project: &Project,
+        slot: usize,
+        binding: Option<usize>,
+    ) {
         self.macros_mut().focus(project, slot, binding);
     }
 

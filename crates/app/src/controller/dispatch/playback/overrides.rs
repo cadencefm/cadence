@@ -1,13 +1,26 @@
 //! Overrides: nodes launched over the arrangement on the single performance clock.
 //! Releasing a lane brings its arrangement back, and Keep writes an override into
 //! the arrangement as one undoable edit.
+use super::super::EditDecision;
 use super::*;
+use crate::document::SongEdit;
 use crate::document::TransactionIds;
-use crate::live_session::MixFlag;
 use cadence_core::material::{ContextMode, Launchable, VoiceSlots, MAX_BARS};
 use cadence_core::music::EndRule;
 
 mod keep;
+
+/// Only the accepted revision can serve as the basis of further growth.
+pub(super) struct KeptLanes(Vec<GrowingKeep>);
+
+impl KeptLanes {
+    pub(super) fn at(self, revision: u64) -> GrowingKeeps {
+        GrowingKeeps {
+            spans: self.0,
+            revision,
+        }
+    }
+}
 
 /// A kept override can grow bar by bar under one undo entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -200,66 +213,26 @@ impl GrowingKeeps {
     }
 }
 
-impl App {
+impl crate::Playback {
     /// Whether any lane currently has an active node override over the arrangement.
     pub fn overriding(&self) -> bool {
-        self.live().overriding()
-    }
-
-    /// The song step a transport step maps to, or `None` past a continuing/stopping end.
-    pub fn song_position_opt(&self, step: u64) -> Option<u64> {
-        let length = self.project().arrangement_steps().max(1) as u64;
-        self.live().timeline().song_step(step, length)
-    }
-
-    /// Authoritative observed transport step for views: live audio step while playing,
-    /// or `transport.next_step` while paused so cueing/rewinding reflects immediately.
-    pub(crate) fn observed_transport_step(
-        &self,
-        snapshot: &cadence_core::runtime::AudioSnapshot,
-    ) -> u64 {
-        if snapshot.playing {
-            snapshot.absolute_step
-        } else {
-            self.live().next_step
-        }
-    }
-
-    /// Continuous sub-step song position for smooth 60/120fps playheads.
-    /// Returns `None` during solo audition or past a continuing/stopping end.
-    pub fn song_position_smooth(
-        &self,
-        snapshot: &cadence_core::runtime::AudioSnapshot,
-    ) -> Option<f64> {
-        if self.is_solo_auditioning() {
-            return None;
-        }
-        let step = self.observed_transport_step(snapshot);
-        let song_step = self.song_position_opt(step)?;
-        let frac = if snapshot.playing {
-            f64::from(snapshot.step_fraction.clamp(0.0, 0.9999))
-        } else {
-            0.0
-        };
-        Some(song_step as f64 + frac)
-    }
-
-    /// The song position a transport step stands for (clamped to the last step
-    /// past a continuing/stopping end when a numeric coordinate is required).
-    pub fn song_position(&self, step: u64) -> u64 {
-        self.playback.session.song_position(self.project(), step)
+        self.performance().overriding()
     }
 
     /// The launchable nodes a lane can play, in lane order.
     pub fn lane_launchables(&self, lane: Id) -> Vec<Launchable> {
-        self.lane(lane)
+        self.document()
+            .project()
+            .lane(lane)
             .map(|l| l.launch.clone())
             .unwrap_or_default()
     }
 
     /// Look up one entry in a lane's launch list by zero-based index.
     pub(crate) fn lane_launch_at(&self, lane: Id, index: usize) -> Result<Launchable> {
-        self.lane(lane)
+        self.document()
+            .project()
+            .lane(lane)
             .context("Lane missing")?
             .launch
             .get(index)
@@ -270,10 +243,10 @@ impl App {
     /// The song step a lane's override is drawn from: where it landed in the
     /// current pass, or the start of the pass if it landed in an earlier one.
     pub fn override_from(&self, lane: Id) -> Option<u64> {
-        let state = self.live().lane_state(lane)?;
-        let seg = self.live().heard_segment();
-        let now = self.live().next_step;
-        let length = self.project().arrangement_steps().max(1) as u64;
+        let state = self.performance().lane_state(lane)?;
+        let seg = self.performance().heard_segment();
+        let now = self.performance().next_step;
+        let length = self.document().project().arrangement_steps().max(1) as u64;
         let song = seg.song_step(now, length)?;
         let floor = seg.region.map_or(0, |(start, _)| start);
         let elapsed = now.saturating_sub(state.anchor.max(seg.from));
@@ -283,7 +256,7 @@ impl App {
     /// Launches and releases waiting to land on a lane: the song step each
     /// lands on, and the node a launch brings (`None` for a release).
     pub fn pending_on_lane(&self, lane: Id) -> Vec<(u64, Option<Id>)> {
-        self.live()
+        self.performance()
             .pending()
             .iter()
             .filter_map(|p| match p.change {
@@ -298,62 +271,10 @@ impl App {
             .collect()
     }
 
-    pub(crate) fn staged_landing(&self) -> Option<crate::live_session::StagedLanding<'_>> {
-        self.playback
-            .session
-            .staged_landing(self.project(), self.arrange_ui().step)
-    }
-
-    /// Gestures collected while staging that act on a lane, with the song
-    /// step they would land on if fired now: the node a launch brings, or
-    /// `None` for a release.
-    pub fn staged_on_lane(&self, lane: Id) -> Vec<(u64, Option<Id>)> {
-        self.staged_landing()
-            .and_then(|landing| landing.on_lane(lane))
-            .into_iter()
-            .collect()
-    }
-
-    pub fn staged_boundary_step(&self) -> Option<u64> {
-        self.staged_landing().map(|landing| landing.song_step)
-    }
-
-    pub fn staged_lane_mute(&self, lane: Id) -> Option<bool> {
-        self.playback.session.staged_flag(lane, MixFlag::Mute)
-    }
-
-    pub fn staged_lane_solo(&self, lane: Id) -> Option<bool> {
-        self.playback.session.staged_flag(lane, MixFlag::Solo)
-    }
-
-    pub fn staged_launch_on_lane(&self, lane: Id) -> Option<Launchable> {
-        self.playback.session.staged_launch(lane)
-    }
-
-    pub fn staged_release_on_lane(&self, lane: Id) -> bool {
-        self.playback.session.staged_release(lane)
-    }
-
-    pub fn staged_section(&self) -> Option<Id> {
-        self.playback.session.staged_section()
-    }
-
-    pub(crate) fn effective_lane_muted(&self, lane: Id) -> bool {
-        self.playback
-            .session
-            .effective_lane_flag(&self.playback.doc, lane, MixFlag::Mute)
-    }
-
-    pub(crate) fn effective_lane_solo(&self, lane: Id) -> bool {
-        self.playback
-            .session
-            .effective_lane_flag(&self.playback.doc, lane, MixFlag::Solo)
-    }
-
     /// Bars where a song edit waits to be heard.
     pub fn pending_edit_bars(&self) -> Vec<u64> {
-        let bar_map = self.project().bar_map();
-        self.live()
+        let bar_map = self.document().project().bar_map();
+        self.performance()
             .pending()
             .iter()
             .filter(|p| matches!(p.change, cadence_core::live::Change::Song { .. }))
@@ -361,51 +282,41 @@ impl App {
             .collect()
     }
 
-    /// The song step currently being heard.
-    pub fn song_step_heard(&self) -> u64 {
-        self.song_position(self.transport().step)
-    }
-
-    /// Keep a single lane's override: in a loop it fills the region; in song mode
-    /// it starts at the override's first bar and grows with the playhead until
-    /// released or stopped — all inside one undoable edit.
-    pub(in crate::controller::dispatch) fn keep_override(&mut self, lane: Id) -> Result<Outcome> {
+    /// A kept loop fills the region. A linear performance grows with the playhead.
+    pub(in crate::controller::dispatch) fn plan_keep(&self, lane: Option<Id>) -> Result<SongEdit> {
+        let active = self.performance().active();
         ensure!(
-            self.live().lane_state(lane).is_some(),
-            "This lane plays the arrangement; launch a node to keep"
+            lane.is_some() || !active.is_empty(),
+            "Nothing is playing over the arrangement"
         );
-        self.keep_override_lanes(&[lane])
-    }
-
-    /// Keep every active lane's override in ONE single undoable transaction.
-    pub(in crate::controller::dispatch) fn keep_all_overrides(&mut self) -> Result<Outcome> {
-        let lanes: Vec<Id> = self.live().active().iter().map(|a| a.lane).collect();
-        ensure!(!lanes.is_empty(), "Nothing is playing over the arrangement");
-        self.keep_override_lanes(&lanes)
-    }
-
-    fn keep_override_lanes(&mut self, lanes: &[Id]) -> Result<Outcome> {
-        let seg = self.live().heard_segment();
+        let lanes = match lane {
+            Some(id) => vec![id],
+            None => active.iter().map(|entry| entry.lane).collect(),
+        };
+        let seg = self.performance().heard_segment();
         let in_song = seg.region.is_none();
-        let bar_map = self.project().bar_map();
-        let song_len = self.project().arrangement_steps().max(1) as u64;
+        let bar_map = self.document().project().bar_map();
+        let song_len = self.document().project().arrangement_steps().max(1) as u64;
         let max_steps = bar_map.bar_start(MAX_BARS).min(u64::from(u32::MAX)) as u32;
 
-        let mut ids = self.playback.doc.transaction_ids();
+        let mut ids = self.document().transaction_ids();
         let mut edits = Vec::new();
         let mut max_end: u32 = song_len.min(u64::from(u32::MAX)) as u32;
         let mut new_growing = Vec::new();
         let mut summary = Vec::new();
-        let mut instances = self.project().instances.clone();
+        let mut instances = self.document().project().instances.clone();
         let mut lifted = 0usize;
 
-        for &lane in lanes {
+        for lane in lanes {
             let state = *self
-                .live()
+                .performance()
                 .lane_state(lane)
                 .context("This lane plays the arrangement; launch a node to keep")?;
             let entry = state.entry;
-            ensure!(self.node(entry.node).is_some(), "Node missing");
+            ensure!(
+                self.document().project().node(entry.node).is_some(),
+                "Node missing"
+            );
             let (start, end) = match seg.region {
                 Some((start, len)) => (start as u32, (start + len) as u32),
                 None => match seg.end {
@@ -415,7 +326,7 @@ impl App {
                                 .unwrap_or(0),
                         ) as u32;
                         let now = bar_map.snap_bar_up(
-                            seg.song_step_unbounded(self.live().next_step)
+                            seg.song_step_unbounded(self.performance().next_step)
                                 .unwrap_or(u64::from(from)),
                         ) as u32;
                         let min_end = bar_map.bar_at_step(u64::from(from)).end_step() as u32;
@@ -429,8 +340,10 @@ impl App {
                     EndRule::Loop | EndRule::Stop => {
                         let song_len_u32 = song_len.min(u64::from(max_steps)) as u32;
                         let anchor_t = state.anchor.max(seg.from);
-                        if let Some(song_now) = seg.song_step(self.live().next_step, song_len) {
-                            let elapsed = self.live().next_step.saturating_sub(anchor_t);
+                        if let Some(song_now) =
+                            seg.song_step(self.performance().next_step, song_len)
+                        {
+                            let elapsed = self.performance().next_step.saturating_sub(anchor_t);
                             let from_step = song_now - elapsed.min(song_now);
                             let from = bar_map.snap_bar_down(from_step) as u32;
                             let now_end = bar_map.snap_bar_up(song_now) as u32;
@@ -439,8 +352,8 @@ impl App {
                             (from, end)
                         } else {
                             let from_step = seg.song_step(anchor_t, song_len).unwrap_or(0);
-                            let last_bar_start =
-                                bar_map.bar_start(self.project().bars.get().saturating_sub(1));
+                            let last_bar_start = bar_map
+                                .bar_start(self.document().project().bars.get().saturating_sub(1));
                             let from = bar_map.snap_bar_down(from_step).min(last_bar_start) as u32;
                             (from, song_len_u32)
                         }
@@ -455,7 +368,7 @@ impl App {
                 start_step: start,
                 end_step: end,
             };
-            let (lane, count) = keep.write(self.project(), &mut instances, &mut ids)?;
+            let (lane, count) = keep.write(self.document().project(), &mut instances, &mut ids)?;
             lifted += count;
             let lane_name = lane.name.clone();
             edits.push(Edit::PutLane { lane });
@@ -464,6 +377,8 @@ impl App {
                 new_growing.push(keep);
             }
             let node_name = self
+                .document()
+                .project()
                 .node(entry.node)
                 .map_or_else(|| "the node".into(), |n| n.display_name());
             let start_bar = (bar_map.bar_at_step(u64::from(start)).bar + 1) as u32;
@@ -481,80 +396,72 @@ impl App {
         }
 
         edits.extend(crate::sections::changed_instances(
-            self.project(),
+            self.document().project(),
             instances,
         ));
-        let out = self.commit_transaction(edits)?;
-        if in_song && self.live().playing {
-            self.playback.session.begin_growth(GrowingKeeps {
-                spans: new_growing,
-                revision: self.revision(),
-            });
-        } else {
-            self.playback.session.end_growth();
-        }
-
-        if summary.len() == 1 {
-            let (node_name, lane_name, b0, b1) = &summary[0];
-            self.set_status(if in_song && self.live().playing {
-                format!("Keeping {node_name} on {lane_name} from bar {b0} (growing…)")
+        let growing = in_song && self.performance().playing;
+        let message = if let [(node, lane, first, last)] = summary.as_slice() {
+            let mut text = if growing {
+                format!("Keeping {node} on {lane} from bar {first} (growing…)")
             } else {
-                format!("Kept {node_name} on {lane_name} in bars {b0}–{b1}")
-            });
+                format!("Kept {node} on {lane} in bars {first}–{last}")
+            };
             if lifted > 0 {
-                self.feedback
-                    .append(" · as this section instance's own, over what its section plays");
+                text.push_str(" · as this section instance's own, over what its section plays");
             }
+            text
         } else {
-            self.set_status(format!(
+            format!(
                 "Kept {} lane overrides in one edit{}",
                 summary.len(),
-                if in_song && self.live().playing {
-                    " (growing…)"
-                } else {
-                    ""
-                }
-            ));
+                if growing { " (growing…)" } else { "" }
+            )
+        };
+        if !growing {
+            new_growing.clear();
         }
-        Ok(out)
+        Ok(SongEdit::new(edits, message).keep(KeptLanes(new_growing)))
     }
 
     /// Keep the selected performance as one undoable document transaction.
     pub(in crate::controller::dispatch) fn keep_take_range(
-        &mut self,
+        &self,
+        cursor: u32,
         start_bar: usize,
         end_bar: usize,
-    ) -> Result<Outcome> {
+    ) -> Result<EditDecision> {
         let take = self
             .current_take()
             .context("No take has been recorded yet")?;
         let review = take.review()?;
         let range = review.selection(start_bar, end_bar)?;
         let clamped_end = end_bar.min(review.bars().len());
-        let edits = keep::plan(&self.playback.doc, self.arrange_ui().step, &review, range)?;
+        let edits = keep::plan(self.document(), cursor, &review, range)?;
         let selection = if start_bar == clamped_end {
             format!("take bar {start_bar}")
         } else {
             format!("take bars {start_bar}–{clamped_end}")
         };
         if edits.is_empty() {
-            self.set_status(format!("Arrangement already matches {selection}"));
-            return Ok(Outcome::default());
+            return Ok(EditDecision::Notice(format!(
+                "Arrangement already matches {selection}"
+            )));
         }
         let forks = edits
             .iter()
             .filter(|e| matches!(e, Edit::PutNode { .. }))
             .count();
-        let out = self.commit_transaction(edits)?;
-        self.set_status(if forks > 0 {
+        let message = if forks > 0 {
             format!(
                 "Kept {selection} (forked {forks} mid-take definition{})",
                 if forks == 1 { "" } else { "s" }
             )
         } else {
             format!("Kept {selection} into arrangement")
-        });
-        Ok(out)
+        };
+        Ok(EditDecision::Write(crate::document::SongEdit::new(
+            edits, message,
+        )))
     }
 }
 
@@ -625,16 +532,16 @@ mod tests {
             at: Some(Boundary::Now),
         })
         .unwrap();
-        let before = app.live_state();
-        let revision = app.revision();
+        let before = app.playback().live_state();
+        let revision = app.document().revision();
         let error = app
             .apply(Action::KeepOverride { lane: Some(lane) })
             .unwrap_err();
         assert!(error.to_string().contains("identity space exhausted"));
-        assert_eq!(app.revision(), revision);
-        assert_eq!(app.project(), &project);
-        assert_eq!(app.live_state(), before);
-        assert_eq!(app.playback.doc.fresh_ids(1).unwrap(), [Id::MAX]);
+        assert_eq!(app.document().revision(), revision);
+        assert_eq!(app.document().project(), &project);
+        assert_eq!(app.playback().live_state(), before);
+        assert_eq!(app.document().fresh_ids(1).unwrap(), [Id::MAX]);
     }
 
     #[test]
@@ -663,7 +570,7 @@ mod tests {
         // Advance past the 4-bar song end to the start of pass 2, bar 2 (next_step = 80 -> song bar 2, step 16).
         app.apply(crate::Action::Advance { steps: 4 * 16 + 16 })
             .unwrap();
-        assert_eq!(app.live().next_step, 80);
+        assert_eq!(app.playback().performance().next_step, 80);
 
         app.apply(Action::Launch {
             lane: lane0,
@@ -676,11 +583,12 @@ mod tests {
         app.apply(Action::KeepOverride { lane: Some(lane0) })
             .unwrap();
         assert_eq!(
-            app.project().bars.get(),
+            app.document().project().bars.get(),
             4,
             "keeping an override on pass 2 under EndRule::Loop must not extend song length"
         );
         let kept = app
+            .document()
             .project()
             .lane(lane0)
             .unwrap()
@@ -694,11 +602,12 @@ mod tests {
         // Advance across the song end into pass 3: keep grows up to bar 4 (step 64) and stops.
         app.apply(crate::Action::Advance { steps: 48 }).unwrap();
         assert_eq!(
-            app.project().bars.get(),
+            app.document().project().bars.get(),
             4,
             "growing keep under EndRule::Loop must never grow past the song's bar length"
         );
         let grown = app
+            .document()
             .project()
             .lane(lane0)
             .unwrap()

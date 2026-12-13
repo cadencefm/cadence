@@ -2,10 +2,12 @@
 //! Callers may inspect the layout through App::layout. Only this subsystem edits the live tree.
 use super::Workspace as TileWorkspace;
 use crate::layout::{
-    Deck, DeckKind, Direction, DropZone, Layout, MaterialEditScope, MaterialOccurrence, SplitAxis,
-    SplitId, Target, TileId, WorkspacePreset,
+    Deck, DeckKind, Layout, MaterialEditScope, MaterialOccurrence, SplitAxis, Target, TileId,
+    WorkspacePreset,
 };
+use crate::pointer::WorkspaceOp;
 use crate::*;
+use std::collections::BTreeSet;
 
 /// Maximum number of breadcrumb entries projected into the UI trail bar.
 const MAX_TRAIL_CRUMBS: usize = 6;
@@ -62,8 +64,875 @@ impl DeckKind {
     }
 }
 
+/// A named visit always records a return point once the destination exists.
+pub(in crate::controller) enum Visit {
+    Section {
+        id: Id,
+        focus: bool,
+    },
+    Sample {
+        key: cadence_core::rack::ModuleSampleKey,
+        frames: usize,
+    },
+    Zone {
+        rack: Id,
+        zone: u16,
+        tab: Option<RackTab>,
+    },
+    Take,
+    Stage {
+        tile: TileId,
+        node: Id,
+        step: Option<usize>,
+        promote_output: bool,
+    },
+    NewMaterial {
+        node: Id,
+        tile: Option<TileId>,
+    },
+    Node(Id),
+    Rack(RackRef),
+    Effect(Id),
+    LaneRack(Id),
+    ScoreLane(Id),
+    ScoreBlock {
+        lane: Id,
+        placement: Id,
+        step: u32,
+    },
+    FilterSource(Id),
+    Macro {
+        index: u8,
+        binding: Option<usize>,
+    },
+    Placement(super::PlacementVisit),
+    LocalScope(Option<Id>),
+    EventMaterial {
+        key: EventKey,
+        source: Option<usize>,
+    },
+}
+
+pub(in crate::controller) struct SampleFocus {
+    pub(in crate::controller) key: cadence_core::rack::ModuleSampleKey,
+    pub(in crate::controller) frames: usize,
+    pub(in crate::controller) trigger: Option<SampleTrigger>,
+}
+
+pub(in crate::controller) struct SampleTrigger {
+    pub(in crate::controller) node: Id,
+    pub(in crate::controller) lane: Id,
+    pub(in crate::controller) placement: Option<Id>,
+}
+
+/// A scoped write may redirect the material first and then select a range within it.
+pub(in crate::controller) struct EditResult {
+    pub(in crate::controller) binding: Option<MaterialBinding>,
+    pub(in crate::controller) focus: Option<EditFocus>,
+}
+
+pub(in crate::controller) enum MaterialBinding {
+    Fork(Id),
+    Replacement(Id),
+}
+
+/// Follow a successful edit only after the edited project has been installed.
+pub(in crate::controller) enum EditFocus {
+    Sample(SampleFocus),
+    Kit {
+        rack: Id,
+        zone: u16,
+        trigger: Option<SampleTrigger>,
+    },
+    Processed {
+        key: cadence_core::rack::ModuleSampleKey,
+        frames: usize,
+        reset: bool,
+    },
+    Slice {
+        target: cadence_core::rack::ModuleSampleKey,
+        frame: usize,
+        frames: usize,
+    },
+    ClearMaterial,
+    Phrase {
+        tick: u32,
+        midi: Option<u8>,
+    },
+    Step(usize),
+    Voice {
+        step: usize,
+        voice: usize,
+        grouped: bool,
+    },
+    ClearPlacements,
+    Steps(usize, usize),
+    Notes {
+        notes: BTreeSet<(usize, u8)>,
+        steps: (usize, usize),
+    },
+    Placements {
+        ids: Option<BTreeSet<Id>>,
+        steps: (u32, u32),
+        first: (Id, Id, u32),
+    },
+    Visit(Visit),
+    Rack(RackEdit),
+    Chain(ChainEdit),
+    Score,
+    Reselect,
+    Position {
+        placement: Id,
+        step: u32,
+    },
+    Own(Id),
+    RevealShared {
+        lane: Id,
+        start: u32,
+        instance: Id,
+    },
+    Launch(Id),
+    BankPart {
+        lane: Id,
+        node: Id,
+    },
+    Form(u32),
+    LaneRow(Id, usize),
+    NewLane(Id),
+    LibraryNode(Id),
+    MacroBinding {
+        index: u8,
+        position: usize,
+    },
+}
+
+pub(in crate::controller) enum ChainEdit {
+    Wrap(ChainSite, Id),
+    Unwrap {
+        stage: Id,
+        input: Id,
+    },
+    Reorder {
+        consumer: ChainSite,
+        before: Id,
+        after: Id,
+    },
+}
+
+pub(in crate::controller) enum RackEdit {
+    Created(Id),
+    Patch(Id),
+    AddedEffect(RackRef, Id),
+    MovedEffect { rack: RackRef, device: Id },
+    AddedModulator(RackRef, u16),
+    Module(Id, u16, u16),
+    Cable(Id, u16, u16),
+    ResetControls(Id),
+    Zone(Id, usize),
+}
+
 impl TileWorkspace {
-    fn activate_focused_lens(&mut self, project: &Project) -> Option<EditScope> {
+    pub(in crate::controller::editor) fn accept_edit(
+        &mut self,
+        document: &Document,
+        previous: Option<&Project>,
+        result: EditResult,
+    ) -> Option<Visit> {
+        let project = document.project();
+        if previous.is_none() && result.focus.is_none() && result.binding.is_none() {
+            return None;
+        }
+        let detail = self.detail();
+        let old_node = self.selection().node();
+        let previous_project = previous.unwrap_or(project);
+        let removed = match detail {
+            Detail::Effect(id) if project.device(id).is_none() => {
+                previous_project.device(id).map(|(rack, _)| rack)
+            }
+            Detail::Rack(rack) if project.rack_ref(rack).is_none() => Some(rack),
+            _ => None,
+        };
+        let selection = matches!(&result.focus, Some(EditFocus::Voice { grouped: true, .. }))
+            .then(|| self.pattern_selection().clone());
+        if previous.is_some() {
+            self.repair_focus(document);
+        }
+        let previous = previous_project;
+        match result.binding {
+            Some(MaterialBinding::Fork(node)) => self.select_node(Some(node)),
+            Some(MaterialBinding::Replacement(node)) => self.focus_material_replacement(node),
+            None => {}
+        }
+        match result.focus {
+            Some(EditFocus::Step(step)) => {
+                self.move_material_cursor(project, step, self.pattern_state().position.voice())
+            }
+            Some(EditFocus::Voice { step, voice, .. }) => {
+                self.move_material_cursor(project, step, voice);
+                if let Some(selection) = selection {
+                    self.retain_drag_selection(selection);
+                }
+            }
+            Some(EditFocus::Phrase { tick, midi }) => {
+                self.advance_phrase(project, tick, midi);
+            }
+            Some(EditFocus::ClearMaterial) => {
+                self.clear_pattern_selection();
+                let cursor = &self.pattern_state().position;
+                self.move_material_cursor(project, cursor.step(), cursor.voice());
+            }
+            Some(EditFocus::ClearPlacements) => {
+                self.clear_score_range();
+                self.select_at_cursor(project);
+            }
+            Some(EditFocus::Notes { notes, steps }) => {
+                self.select_written_notes(project, notes, steps, None)
+            }
+            Some(EditFocus::Steps(start, end)) => {
+                self.select_material_range(project, super::MaterialRange::Steps(start, end));
+            }
+            Some(EditFocus::Placements { ids, steps, first }) => {
+                self.focus_written_range(project, ids, steps, first);
+            }
+            Some(EditFocus::Visit(visit)) => return Some(visit),
+            Some(EditFocus::Processed { key, frames, reset }) => {
+                if self.sample_target_at(project, None)
+                    == Some((key.rack_id, key.zone_id, key.module_id))
+                {
+                    if reset {
+                        self.restart_sample();
+                    } else {
+                        self.reconcile_sample_length(frames);
+                    }
+                }
+            }
+            Some(EditFocus::Slice {
+                target,
+                frame,
+                frames,
+            }) => {
+                if self.sample_target_at(project, None)
+                    == Some((target.rack_id, target.zone_id, target.module_id))
+                {
+                    self.seek_sample(frame, frames);
+                }
+            }
+            Some(EditFocus::Kit {
+                rack,
+                zone,
+                trigger,
+            }) => {
+                if let Some(SampleTrigger {
+                    lane,
+                    node,
+                    placement: Some(placement),
+                }) = trigger
+                {
+                    self.focus_block(lane, placement, Some(node));
+                }
+                return Some(Visit::Zone {
+                    rack,
+                    zone,
+                    tab: Some(RackTab::Zones),
+                });
+            }
+            Some(EditFocus::Sample(sample)) => {
+                if let Some(trigger) = sample.trigger {
+                    self.select_node(Some(trigger.node));
+                    self.select_lane(Some(trigger.lane));
+                    self.select_placement(trigger.placement);
+                }
+                return Some(if self.sample_deck_focused() {
+                    Visit::Sample {
+                        key: sample.key,
+                        frames: sample.frames,
+                    }
+                } else {
+                    Visit::Zone {
+                        rack: sample.key.rack_id,
+                        zone: sample.key.zone_id,
+                        tab: None,
+                    }
+                });
+            }
+            Some(EditFocus::Score)
+                if self.arrange_canvas_focused() && self.selection().lane().is_some() =>
+            {
+                self.select_at_cursor(project)
+            }
+            Some(EditFocus::Score) => {}
+            Some(EditFocus::Reselect) => self.select_at_cursor(project),
+            Some(EditFocus::Position { placement, step }) => {
+                if self.focus_score_block(project, placement, step).is_err() {
+                    self.select_at_cursor(project);
+                }
+            }
+            Some(EditFocus::Own(id)) => self.select_score_item(project, Some(id)),
+            Some(EditFocus::RevealShared {
+                lane,
+                start,
+                instance,
+            }) => {
+                let revealed = project
+                    .sheets()
+                    .lane(lane)
+                    .iter()
+                    .find(|played| {
+                        played.from <= start
+                            && start < played.until
+                            && played.instance.is_some_and(|at| at.id == instance)
+                    })
+                    .map(cadence_core::material::Played::id);
+                self.select_score_item(project, revealed);
+            }
+            Some(EditFocus::Form(step)) => {
+                self.set_score_cursor(project, None, step);
+                self.reveal_form();
+            }
+            Some(EditFocus::BankPart { lane, node }) => {
+                self.focus_bank_slot(project, super::BankTarget::Added { lane, node });
+            }
+            Some(EditFocus::Launch(lane)) => self.select_lane(Some(lane)),
+            Some(EditFocus::LibraryNode(node)) => self.select_node(Some(node)),
+            Some(EditFocus::NewLane(id)) => {
+                if let Some(lane) = project.lane(id) {
+                    let rack = RackRef::Rack(lane.rack);
+                    self.select_lane(Some(id));
+                    self.select_rack(rack);
+                    self.select_placement(None);
+                    if previous.voice_racks().next().is_none() {
+                        self.promote_created_rack(rack);
+                    }
+                }
+            }
+            Some(EditFocus::LaneRow(lane, fallback)) => {
+                let position = project.lanes.iter().position(|l| l.id == lane);
+                self.bank_lane_at(project, position.unwrap_or(fallback));
+                if position.is_none() {
+                    self.select_at_cursor(project);
+                }
+            }
+            Some(EditFocus::Chain(edit)) => {
+                self.follow_chain_edit(project, previous, old_node, edit)
+            }
+            Some(EditFocus::MacroBinding { index, position }) => {
+                if self.focused_deck_kind() == Some(DeckKind::Macros)
+                    && self.macros().slot() == index
+                {
+                    self.focus_macro(project, index.into(), Some(position));
+                }
+            }
+            Some(EditFocus::Rack(edit)) => {
+                return self.accept_rack_edit(project, previous, detail, edit)
+            }
+            None => {}
+        }
+        self.follow_selection(project);
+        removed.map(|rack| {
+            let next = if project.rack_ref(rack).is_some() {
+                rack
+            } else if previous.rack_ref(rack).is_some_and(|r| r.role().is_voice()) {
+                project
+                    .voice_racks()
+                    .next()
+                    .map_or(RackRef::Master, Rack::rack_ref)
+            } else {
+                RackRef::Master
+            };
+            Visit::Rack(next)
+        })
+    }
+
+    fn select_score_item(&mut self, project: &Project, id: Option<Id>) {
+        self.select_placement(id);
+        if let Some(id) = id {
+            self.set_score_inline(ScoreInlineFocus::Placement(id));
+        }
+        self.select_at_cursor(project);
+    }
+
+    pub(in crate::controller::editor) fn open_score(&mut self, inspecting: bool) -> Result<()> {
+        let origin = self
+            .layout
+            .find_kind(DeckKind::Arrange)
+            .is_none()
+            .then(|| self.navigation(inspecting));
+        self.show_lens(Deck::song(DeckKind::Arrange))?;
+        if let Some(origin) = origin {
+            self.push_navigation(origin);
+        }
+        self.suppress_cross_deck_hover();
+        Ok(())
+    }
+
+    fn follow_chain_edit(
+        &mut self,
+        project: &Project,
+        previous: &Project,
+        old: Option<Id>,
+        edit: ChainEdit,
+    ) {
+        use crate::view::CompositionTarget;
+        let graph = self.focused_deck_kind() == Some(DeckKind::Graph)
+            && self.graph().mode() == GraphMode::Composition;
+        let target = match edit {
+            ChainEdit::Wrap(site, id) => {
+                if matches!(site, ChainSite::Placement(_) | ChainSite::Launch { .. }) {
+                    self.select_node(Some(id));
+                }
+                Some(CompositionTarget::Node(id))
+            }
+            ChainEdit::Unwrap { stage, input } => {
+                if old == Some(stage) {
+                    self.select_node(Some(input));
+                }
+
+                if graph {
+                    self.selected_composition_target(previous)
+                        .map(|target| match target {
+                            CompositionTarget::Node(id) if id == stage => {
+                                CompositionTarget::Node(input)
+                            }
+                            other => other,
+                        })
+                } else {
+                    None
+                }
+            }
+            ChainEdit::Reorder {
+                consumer,
+                before,
+                after,
+            } => {
+                if matches!(consumer, ChainSite::Placement(_) | ChainSite::Launch { .. })
+                    && old == Some(before)
+                {
+                    self.select_node(Some(after));
+                }
+                None
+            }
+        };
+        if let Some(target) = target.filter(|_| graph) {
+            self.reveal_composition_target(project, target);
+        }
+    }
+
+    fn accept_rack_edit(
+        &mut self,
+        project: &Project,
+        previous: &Project,
+        detail: Detail,
+        edit: RackEdit,
+    ) -> Option<Visit> {
+        match edit {
+            RackEdit::Created(id) => {
+                if previous.voice_racks().next().is_none() && project.voice_rack(id).is_some() {
+                    self.promote_created_rack(RackRef::Rack(id));
+                }
+                return Some(Visit::Rack(RackRef::Rack(id)));
+            }
+            RackEdit::Patch(rack) => self.focus_loaded_patch(project, rack),
+            RackEdit::MovedEffect { rack, device } => {
+                if self.mixer_canvas_focused() && self.selection().rack() == rack {
+                    if let Some(slot) = project
+                        .rack_chain(rack)
+                        .and_then(|chain| chain.iter().position(|item| item.id == device))
+                    {
+                        self.select_mixer_slot(project, MixerSlot::Insert(slot));
+                    }
+                }
+                if detail == Detail::Effect(device) {
+                    self.select_rack(rack);
+                }
+            }
+            RackEdit::AddedEffect(rack, device) => {
+                if detail != Detail::Rack(rack) {
+                    return Some(Visit::Effect(device));
+                }
+                self.select_rack(rack);
+                self.select_rack_chain_stage(project, rack, RackChainFocus::Effect(device));
+            }
+            RackEdit::AddedModulator(rack, id) => {
+                if detail == Detail::Rack(rack) {
+                    self.select_rack_chain_stage(project, rack, RackChainFocus::Modulator(id));
+                }
+            }
+            RackEdit::Module(rack, zone, module) => {
+                self.reveal_added_module(project, rack, zone, module)
+            }
+            RackEdit::Cable(rack, zone, cable) => {
+                self.select_patchbay_cable(project, rack, zone, cable);
+            }
+            RackEdit::ResetControls(rack) => self.reset_rack_controls(rack),
+            RackEdit::Zone(rack, index) => {
+                self.select_zone(project, rack, super::ZoneChoice::Index(index), None);
+            }
+        }
+        None
+    }
+}
+
+pub(in crate::controller) struct Visited {
+    pub(in crate::controller) cursor: super::CursorEffect,
+    pub(in crate::controller) message: Option<String>,
+}
+
+impl TileWorkspace {
+    /// Validate and admit a lens before changing its selection. A stale hit
+    /// leaves the current subject, its history and the transport alone.
+    pub(in crate::controller::editor) fn visit(
+        &mut self,
+        document: &Document,
+        destination: Visit,
+        live: &[(ParamRef, f32)],
+        inspecting: bool,
+    ) -> Result<Option<Visited>> {
+        let project = document.project();
+        use super::CursorEffect::{LeaveFollow, Moved};
+        let origin = self.navigation(inspecting);
+        let (cursor, message) = match destination {
+            Visit::Section { id, focus } => {
+                let current = self.layout.focus();
+                let placed = document.resolve_placed_section_for_id(id);
+                let section = placed.as_ref().map_or(id, |visit| visit.section);
+                project.section(section).context("Section missing")?;
+                let target = placed.as_ref().map(|visit| visit.instance);
+                self.show_lens(Deck::new(DeckKind::Orbit, Target::Orbit(target)))?;
+                if let Some(visit) = &placed {
+                    self.set_score_cursor(project, None, visit.start_step);
+                }
+                self.set_score_inline(ScoreInlineFocus::Section(section));
+                if !focus {
+                    self.layout.set_focus(current);
+                }
+                let message = placed.as_ref().map(|visit| {
+                    let instances = project.instances_of(section);
+                    let bar = project
+                        .bar_map()
+                        .bar_at_step(u64::from(visit.start_step))
+                        .bar
+                        + 1;
+                    let pass = instances
+                        .iter()
+                        .position(|i| i.id == visit.instance)
+                        .filter(|_| instances.len() > 1)
+                        .map_or_else(String::new, |i| {
+                            format!(" pass {}/{}", i + 1, instances.len())
+                        });
+                    format!("Section '{}'{} · bar {bar}", visit.name, pass)
+                });
+                (if placed.is_some() { LeaveFollow } else { Moved }, message)
+            }
+            Visit::Take => {
+                self.show_lens(Deck::song(DeckKind::Take))?;
+                (Moved, None)
+            }
+            Visit::Stage {
+                tile,
+                node,
+                step,
+                promote_output,
+            } => {
+                self.inspect_stage(project, tile, node, step, promote_output, live)?;
+                self.clear_material_query();
+                let message = project
+                    .node(node)
+                    .map(|source| format!("Material → {}", source.display_name()));
+                (LeaveFollow, message)
+            }
+            Visit::NewMaterial {
+                node,
+                tile: Some(tile),
+            } => {
+                self.inspect_stage(project, tile, node, None, true, &[])?;
+                self.detach_material(Some(tile), node)?;
+                self.clear_material_query();
+                (LeaveFollow, None)
+            }
+            Visit::Node(id)
+            | Visit::NewMaterial {
+                node: id,
+                tile: None,
+            } => {
+                project.node(id).context("Node missing")?;
+                self.show_lens(Deck::new(DeckKind::Pattern, Target::Node(id)))?;
+                self.select_library_material(Some(id));
+                self.clear_material_query();
+                (LeaveFollow, None)
+            }
+            Visit::Sample { key, frames } => {
+                let sampler = param_ops::sampler_module(project, key)
+                    .context("Target module is not a Sampler")?;
+                let (rack, zone, module) = (key.rack_id, key.zone_id, key.module_id);
+                self.show_lens(Deck::new(
+                    DeckKind::Sample,
+                    Target::Sample { rack, zone, module },
+                ))?;
+                self.select_rack(RackRef::Rack(rack));
+                self.select_zone(project, rack, super::ZoneChoice::Id(zone), None);
+                self.open_sample((rack, zone, module), frames, sampler.sample_start);
+                (Moved, None)
+            }
+            Visit::Zone { rack, zone, tab } => {
+                project
+                    .voice_patch(rack)
+                    .and_then(|patch| patch.zone(zone))
+                    .context("Rack zone missing")?;
+                let target = RackRef::Rack(rack);
+                self.show_lens(Deck::new(DeckKind::Rack, Target::Rack(target)))?;
+                self.select_rack(target);
+                self.select_zone(project, rack, super::ZoneChoice::Id(zone), tab);
+                self.select_rack_chain_stage(project, target, RackChainFocus::Overview);
+                self.reset_control_cursor();
+                (Moved, None)
+            }
+            Visit::Rack(rack) => {
+                let owner = project.rack_ref(rack).context("Rack missing")?;
+                let previous = match self.detail() {
+                    Detail::Rack(active) => active,
+                    _ => self.selection().rack(),
+                };
+                self.show_lens(Deck::new(DeckKind::Rack, Target::Rack(rack)))?;
+                self.select_rack(rack);
+                self.select_rack_chain_stage(project, rack, RackChainFocus::Overview);
+                if previous != rack {
+                    self.reset_control_cursor();
+                }
+                let role = owner.role();
+                let message = if role.is_voice() {
+                    format!("Rack '{}'", owner.name)
+                } else {
+                    format!("{} Rack '{}'", role.label(), owner.name)
+                };
+                (Moved, Some(message))
+            }
+            Visit::ScoreBlock {
+                lane,
+                placement,
+                step,
+            } => {
+                ensure!(
+                    self.score_hit(project, lane, placement, step),
+                    "Placement no longer available"
+                );
+                self.show_lens(Deck::song(DeckKind::Arrange))?;
+                self.pick_placement(project, lane, placement, step);
+                (
+                    LeaveFollow,
+                    Some(format!("Jumped to placement at step {}", step + 1)),
+                )
+            }
+            Visit::Effect(id) | Visit::FilterSource(id) => {
+                let (rack, effect) = project.device(id).context("Effect missing")?;
+                self.show_lens(Deck::new(DeckKind::Effect, Target::Effect(id)))?;
+                self.select_rack(rack);
+                self.reset_control_cursor();
+                (Moved, Some(format!("Effect '{}'", effect.name)))
+            }
+            Visit::LaneRack(id) => {
+                let lane = project.lane(id).context("Lane missing")?;
+                let owner = project.rack(lane.rack).context("Rack missing")?;
+                let rack = RackRef::Rack(lane.rack);
+                self.show_lens(Deck::new(DeckKind::Rack, Target::Rack(rack)))?;
+                self.select_lane(Some(id));
+                self.select_rack(rack);
+                if let Some(node) = lane
+                    .launch
+                    .first()
+                    .map(|l| l.node)
+                    .or_else(|| lane.placements.first().map(|p| p.node))
+                {
+                    self.select_node(Some(node));
+                }
+                self.set_score_inline(crate::layout::ScoreInlineFocus::Lane(id));
+                self.reset_control_cursor();
+                (
+                    LeaveFollow,
+                    Some(format!(
+                        "Lane '{}' · Sound Rack '{}'",
+                        lane.name, owner.name
+                    )),
+                )
+            }
+            Visit::ScoreLane(id) => {
+                project.lane(id).context("Lane missing")?;
+                self.show_lens(Deck::song(DeckKind::Arrange))?;
+                self.select_lane(Some(id));
+                self.select_at_cursor(project);
+                (Moved, None)
+            }
+            Visit::Macro { index, binding } => {
+                self.show_lens(Deck::song(DeckKind::Macros))?;
+                self.focus_macro(project, index.into(), binding);
+                (Moved, None)
+            }
+            Visit::Placement(visit) => {
+                let Some(home) = self.visit_placement(project, visit)? else {
+                    return Ok(None);
+                };
+                (LeaveFollow, document.block_reach(home))
+            }
+            Visit::EventMaterial { key, source } => {
+                ensure!(
+                    inspecting && self.arrange().event == Some(key),
+                    "Selected event changed"
+                );
+                let inspection = self.inspect_arrangement_key(document, key)?;
+                let note = &inspection.note;
+                let source = source
+                    .map(|index| {
+                        inspection
+                            .sources
+                            .get(index)
+                            .context("Source no longer available")
+                    })
+                    .transpose()?;
+                let (at, output, cursor) =
+                    Self::score_material_at(project, note.lane, key.song_step)
+                        .filter(|(at, _, _)| at.placement == key.placement)
+                        .context("Placement is no longer audible here")?;
+                self.inspect_placement(at, output, cursor, Some(key.placement))?;
+                self.select_event(note);
+                let message = if let Some(source) = source {
+                    self.inspect_stage(
+                        project,
+                        self.layout.focus(),
+                        source.node,
+                        Some(source.step),
+                        false,
+                        live,
+                    )?;
+                    self.clear_material_query();
+                    let name = project
+                        .node(source.node)
+                        .context("Source missing")?
+                        .display_name();
+                    format!(
+                        "{name} · source offset {} / step {}",
+                        source.step,
+                        source.step + 1
+                    )
+                } else {
+                    self.begin_material(EditScope::Placement(key.placement));
+                    self.move_material_cursor(project, note.local_step as usize, 0);
+                    "Placement-local occurrence · underlying node stays unchanged".into()
+                };
+                (LeaveFollow, Some(message))
+            }
+            Visit::LocalScope(placement) => {
+                let held = self
+                    .pattern_canvas_focused()
+                    .then(|| self.material_state().occurrence)
+                    .flatten();
+                let id = placement
+                    .or_else(|| held.map(|at| at.placement))
+                    .or(self.selection().placement())
+                    .context("Select a placement")?;
+                if held.is_some_and(|at| at.placement == id) {
+                    self.material_context(project).check()?;
+                    self.change_material_scope(
+                        project,
+                        self.layout.focus(),
+                        MaterialEditScope::PlacementLocal(id),
+                    )?;
+                } else {
+                    self.visit_placement(project, super::PlacementVisit::Local(id))?;
+                }
+                (
+                    LeaveFollow,
+                    Some("Placement-relative exceptions · shared sources remain linked".into()),
+                )
+            }
+        };
+        self.push_navigation(origin);
+        self.activate_focused_lens(project);
+        self.follow_selection(project);
+        self.suppress_cross_deck_hover();
+        Ok(Some(Visited { cursor, message }))
+    }
+
+    fn visit_placement(
+        &mut self,
+        project: &Project,
+        visit: super::PlacementVisit,
+    ) -> Result<Option<Home>> {
+        use super::PlacementVisit;
+        let (block, step) = match visit {
+            PlacementVisit::Named(id) | PlacementVisit::Local(id) => {
+                let block = self
+                    .arrange()
+                    .block(project, id)
+                    .context("Placement missing")?;
+                let step = block.start_step().max(0) as u32;
+                (
+                    block,
+                    step.min(project.arrangement_steps().saturating_sub(1) as u32),
+                )
+            }
+            PlacementVisit::Hit {
+                lane,
+                placement,
+                step,
+            } => {
+                if !self.score_hit(project, lane, placement, step) {
+                    return Ok(None);
+                }
+                let block = super::score::block_at(project, Some(lane), step, placement)
+                    .context("Placement missing")?;
+                (block, step)
+            }
+        };
+        let lane = block.lane;
+        let id = block.id();
+        let rack = project.lane(lane).context("Lane missing")?.rack;
+        let local = matches!(visit, PlacementVisit::Local(_));
+        let material = match block.as_play() {
+            Some(place) => TileWorkspace::material_at(
+                project,
+                lane,
+                step,
+                place,
+                block.home.instance().map(|v| v.id),
+            ),
+            None => TileWorkspace::score_material_at(project, lane, step),
+        };
+        if let Some((at, output, cursor)) = material {
+            self.inspect_placement(at, output, cursor, Some(id))?;
+            self.layout.set_zoom(false);
+        } else {
+            ensure!(!local, "Placement has no material to edit");
+            self.show_lens(Deck::song(DeckKind::Arrange))?;
+        }
+        if matches!(visit, PlacementVisit::Hit { .. }) {
+            self.anchor_score_selection(project, Some(lane), step);
+        }
+        self.focus_resolved_block(&block, rack, step);
+        self.set_score_inline(crate::layout::ScoreInlineFocus::Placement(id));
+        if local {
+            self.begin_material(EditScope::Placement(id));
+        }
+        Ok(Some(block.home))
+    }
+
+    pub(in crate::controller::editor) fn focus_visible_tile(
+        &mut self,
+        project: &Project,
+        tile: TileId,
+    ) -> Option<()> {
+        if !self.layout.visible().contains(&tile) {
+            return None;
+        }
+        if self.layout.focus() != tile {
+            self.layout.set_focus(tile);
+            self.activate_focused_lens(project);
+        }
+        Some(())
+    }
+
+    pub(in crate::controller::editor) fn activate_focused_lens(
+        &mut self,
+        project: &Project,
+    ) -> Option<EditScope> {
         let deck = self.layout.focused()?;
         match (deck.kind, deck.target) {
             (DeckKind::Arrange, _) => self.activate_score(project),
@@ -294,8 +1163,64 @@ impl TileWorkspace {
         self.layout.promote_bank_placeholder_to_rack(rack);
     }
 
-    pub(crate) fn rebind_materials(&mut self, previous: &Project, current: &Project) {
-        self.layout.rebind_materials(previous, current);
+    pub(in crate::controller::editor) fn rebind_project(
+        &mut self,
+        previous: &Project,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+    ) {
+        let document = playback.document();
+        let current = document.project();
+        let mut rows = Vec::new();
+        for tile in self.layout.tiles() {
+            let (DeckKind::Rack, Target::Rack(rack)) = (tile.deck.kind, tile.deck.target) else {
+                continue;
+            };
+            let (Some(old), Some(new)) = (previous.rack_ref(rack), current.rack_ref(rack)) else {
+                continue;
+            };
+            if old
+                .chain
+                .iter()
+                .map(|d| d.id)
+                .eq(new.chain.iter().map(|d| d.id))
+                && old.out.sends == new.out.sends
+            {
+                continue;
+            }
+            let controls = |project| {
+                let params = Parameters::new(
+                    project,
+                    playback.performance(),
+                    assets,
+                    f64::from(self.arrange().step),
+                );
+                Controls::new(self, params, document.flags())
+                    .for_rack_ui(Detail::Rack(rack), Some(&tile.deck.state.rack))
+            };
+            let before = controls(previous);
+            let Some(selected) = before.get(tile.deck.state.control_cursor) else {
+                continue;
+            };
+            if !matches!(selected.target, ControlTarget::Text) {
+                if let Some(index) = controls(current)
+                    .iter()
+                    .position(|row| row.target == selected.target)
+                {
+                    rows.push((tile.id, index));
+                }
+            }
+        }
+        self.layout.rebind_project(previous, current);
+        for (tile, index) in rows {
+            if let Some(deck) = self.layout.deck_mut(tile) {
+                deck.state.control_cursor = index;
+            }
+        }
+        self.fallback_mixer
+            .rebind(self.selection().rack(), previous, current);
+        self.fallback_rack_ui
+            .rebind(previous, current, &mut self.fallback_control_cursor);
     }
 
     pub(crate) fn focus_material_replacement(&mut self, id: Id) {
@@ -310,59 +1235,14 @@ impl TileWorkspace {
     }
 }
 
-impl App {
-    pub fn set_zoomed(&mut self, zoomed: bool) {
-        self.editor.workspace.layout.set_zoom(zoomed);
-        self.sync_view();
-    }
-
-    pub fn toggle_zoom(&mut self) {
-        self.editor.workspace.layout.toggle_zoom();
-        self.sync_view();
-    }
-
-    pub(crate) fn focus_material_tile(&mut self, tile: TileId) -> Result<()> {
-        ensure!(
-            self.layout()
-                .deck(tile)
-                .is_some_and(|d| d.kind == DeckKind::Pattern),
-            "Material Rack closed"
-        );
-        self.focus_tile(tile);
-        Ok(())
-    }
-
-    pub(crate) fn toggle_material_monitor(&mut self, tile: TileId, node_id: Id) -> Result<()> {
-        self.focus_material_tile(tile)?;
-        let focused = self
-            .selected_node()
-            .context("Material Rack has no source")?;
-        let rack = self.editor.workspace.material_state_mut();
-        let message = rack.toggle_monitor(node_id, focused, self.playback.project());
-        self.set_status(message);
-        Ok(())
-    }
-
-    pub(crate) fn select_material_scope(
-        &mut self,
-        tile: layout::TileId,
-        scope: MaterialEditScope,
-    ) -> Result<()> {
-        self.editor
-            .workspace
-            .change_material_scope(self.playback.project(), tile, scope)?;
-        self.focus_tile(tile);
-        self.finish_gesture();
-        Ok(())
-    }
-
-    pub fn layout(&self) -> &Layout {
-        &self.editor.workspace.layout
+impl TileWorkspace {
+    pub(crate) fn layout(&self) -> &Layout {
+        &self.layout
     }
 
     /// The currently focused deck's kind (single source of truth for key dispatch).
     pub fn focused_deck_kind(&self) -> Option<DeckKind> {
-        self.editor.workspace.layout.focused().map(|d| d.kind)
+        self.layout.focused().map(|d| d.kind)
     }
 
     pub fn focused_canvas(&self) -> Option<Workspace> {
@@ -370,7 +1250,7 @@ impl App {
     }
 
     pub fn workspace(&self) -> Workspace {
-        self.editor.workspace.active_canvas()
+        self.active_canvas()
     }
 
     /// Coarse focus region derived purely from the focused deck.
@@ -401,629 +1281,451 @@ impl App {
     pub fn bank_focused(&self) -> bool {
         self.focused_deck_kind() == Some(DeckKind::Bank)
     }
+}
 
-    pub(in crate::controller) fn present_material(&mut self) -> Result<()> {
-        if self.selected_node().is_none() {
-            self.choose_node(self.project().nodes.first().map(|n| n.id));
-        }
-        if let Some((at, output, cursor)) =
-            self.editor.workspace.material_from_score(self.project())
-        {
-            let origin = self
-                .layout()
-                .find_kind(DeckKind::Pattern)
-                .is_none()
-                .then(|| self.navigation());
-            self.focus_material_occurrence(at, output, cursor)?;
-            if let Some(origin) = origin {
-                self.editor.workspace.push_navigation(origin);
-            }
-        } else {
-            self.go_to_deck(self.workspace_deck(Workspace::Pattern))?;
-        }
-        Ok(())
-    }
+/// Admission and focus changes belong to the layout owner. The editor
+/// restores its own overlay and keyboard context when returning to a visit.
+pub(in crate::controller) enum TileUpdate {
+    Unchanged,
+    Message(String),
+    Focus(Option<String>),
+    Restore(Box<Navigation>),
+    Visit(Visit),
+}
 
-    pub(crate) fn open_orbit(&mut self, visit: Option<Id>) {
-        if let Some(id) = visit.or_else(|| self.active_orbit_instance_id()) {
-            self.open_section_detail(id, true);
-        } else {
-            self.show_detail(Detail::Orbit(None));
-        }
-    }
-
-    /// Resolve the visit first. Only an admitted lens can change the
-    /// Score position, suspended Follow state or return trail.
-    pub(in crate::controller) fn visit_placement(
+impl TileWorkspace {
+    pub(in crate::controller::editor) fn reframe(
         &mut self,
-        visit: super::PlacementVisit,
-    ) -> Result<Outcome> {
-        use super::PlacementVisit;
-        let project = self.playback.project();
-        let (block, step) = match visit {
-            PlacementVisit::Named(id) | PlacementVisit::Local(id) => {
-                let block = self.block(id).context("Placement missing")?;
-                let step = block.start_step().max(0) as u32;
-                (
-                    block,
-                    step.min(project.arrangement_steps().saturating_sub(1) as u32),
-                )
-            }
-            PlacementVisit::Hit {
-                lane,
-                placement,
-                step,
-            } => {
-                if !self.lenses().score_hit(project, lane, placement, step) {
-                    return Ok(Outcome::default());
+        document: &Document,
+        assets: &AssetCatalogs,
+        operation: WorkspaceOp,
+        inspecting: bool,
+    ) -> Result<TileUpdate> {
+        use WorkspaceOp::*;
+        let project = document.project();
+        let focused = self.layout.focus();
+        let result = match operation {
+            SetMonitor(visible) => self.monitor(visible)?,
+            OpenDeck(kind) => self.open_lens(document, assets, kind, inspecting)?,
+            OpenSoundRack { tile, lane, rack } => {
+                if !self.is_sound_destination(project, tile, lane, rack) {
+                    return Ok(TileUpdate::Unchanged);
                 }
-                let block = super::score::block_at(project, Some(lane), step, placement)
-                    .context("Placement missing")?;
-                (block, step)
+                TileUpdate::Visit(Visit::Rack(RackRef::Rack(rack)))
             }
-        };
-        let lane = block.lane;
-        let id = block.id();
-        let rack = project.lane(lane).context("Lane missing")?.rack;
-        let local = matches!(visit, PlacementVisit::Local(_));
-        let material = match block.as_play() {
-            Some(place) => TileWorkspace::material_at(
-                project,
-                lane,
-                step,
-                place,
-                block.home.instance().map(|v| v.id),
+            SetDeckVisible(visible) => self.set_object_visible(project, visible)?,
+            FocusTile(tile) => {
+                if tile == focused || !self.layout.set_focus(tile) {
+                    return Ok(TileUpdate::Unchanged);
+                }
+                TileUpdate::Focus(None)
+            }
+            NextTile(forward) => {
+                self.layout.cycle(forward);
+                TileUpdate::Focus(None)
+            }
+            MoveFocus(direction) => {
+                if self.layout.move_focus(direction) {
+                    TileUpdate::Focus(None)
+                } else {
+                    TileUpdate::Message("No deck that way".into())
+                }
+            }
+            ApplyWorkspacePreset(preset) => {
+                let layout = self.preset_layout(preset, !project.racks.is_empty());
+                self.install_preset(layout);
+                if preset == WorkspacePreset::SongMap {
+                    self.seed_graph(project, self.layout.focus());
+                }
+                TileUpdate::Focus(Some(format!("Workspace → {}", preset.label())))
+            }
+            ResizeSplit { split, ratio } => {
+                ensure!(ratio.is_finite(), "Split ratio must be finite");
+                self.layout.resize_split(split, ratio);
+                TileUpdate::Unchanged
+            }
+            DockTile { src, dst, zone } => {
+                if !self.layout.dock_tile(src, dst, zone) {
+                    return Ok(TileUpdate::Unchanged);
+                }
+                TileUpdate::Focus(Some(format!("Tiled · {}", zone.label())))
+            }
+            SplitTile { tile, axis, kind } => {
+                let source = self.layout.deck(tile).context("Tile not found")?;
+                let kind = kind.unwrap_or(match source.kind {
+                    DeckKind::Rack => DeckKind::Mixer,
+                    DeckKind::Mixer => DeckKind::Graph,
+                    _ => DeckKind::Pattern,
+                });
+                let deck = self.new_lens(kind, self.live_target_for_kind(project, kind));
+                let label = deck.label(project);
+                self.split_deck(tile, axis, deck)?;
+                TileUpdate::Focus(Some(format!("Split tile · added {label}")))
+            }
+            CloseTile(tile) => self.close_tile(project, tile)?,
+            OnlyFocused => {
+                self.keep_only_focused();
+                TileUpdate::Focus(Some("Closed the other tiles".into()))
+            }
+            ToggleTilePin(tile) => self.pin(project, tile, None)?,
+            SetPinned(pin) => self.pin(project, focused, Some(pin))?,
+            SetTileKind { tile, kind } => self.replace_kind(project, tile, kind),
+            CycleTileKind(tile) => {
+                let kind = self
+                    .layout
+                    .deck(tile)
+                    .context("Tile missing")?
+                    .kind
+                    .next_switch_kind();
+                self.replace_kind(project, tile, kind)
+            }
+            ToggleForm => {
+                if self.layout.find_kind(DeckKind::Arrange).is_none() {
+                    self.open_score(inspecting)?;
+                }
+                let tile = self
+                    .layout
+                    .active_tile_id_for_kind(DeckKind::Arrange)
+                    .context("Score unavailable")?;
+                return self.reframe(
+                    document,
+                    assets,
+                    WorkspaceOp::ToggleTileForm(tile),
+                    inspecting,
+                );
+            }
+            ToggleTileForm(tile) => match self.layout.toggle_tile_form(tile) {
+                None => TileUpdate::Unchanged,
+                Some(on) => TileUpdate::Message(
+                    if on {
+                        "Section Form rail shown"
+                    } else {
+                        "Section Form rail hidden"
+                    }
+                    .into(),
+                ),
+            },
+            ToggleTileZoom(tile) => {
+                if !self.layout.set_focus(tile) {
+                    return Ok(TileUpdate::Unchanged);
+                }
+                self.layout.toggle_zoom();
+                if tile == focused {
+                    TileUpdate::Unchanged
+                } else {
+                    TileUpdate::Focus(None)
+                }
+            }
+            ActivateTrailCrumb(index) => {
+                let Some(destination) = self.trail_entries().get(index).and_then(|(_, i)| *i)
+                else {
+                    return Ok(TileUpdate::Unchanged);
+                };
+                self.return_to(destination)
+                    .map_or(TileUpdate::Unchanged, |n| TileUpdate::Restore(Box::new(n)))
+            }
+            Back if self.dismiss_patchbay_cable() => {
+                TileUpdate::Message("Patchbay · cable deselected".into())
+            }
+            Back if self.layout.zoomed() => {
+                self.layout.set_zoom(false);
+                TileUpdate::Unchanged
+            }
+            Back => self.pop_navigation().map_or_else(
+                || TileUpdate::Message("At the start of the trail".into()),
+                |n| TileUpdate::Restore(Box::new(n)),
             ),
-            None => TileWorkspace::score_material_at(project, lane, step),
         };
-        let origin = self.navigation();
-        let workspace = &mut self.editor.workspace;
-        if let Some((at, output, cursor)) = material {
-            workspace.inspect_placement(at, output, cursor, Some(id))?;
-            workspace.layout.set_zoom(false);
+        if matches!(result, TileUpdate::Focus(_)) {
+            self.activate_focused_lens(project);
+            self.follow_selection(project);
+            if !matches!(operation, FocusTile(_) | ToggleTileZoom(_)) {
+                self.suppress_cross_deck_hover();
+            }
+        }
+        Ok(result)
+    }
+
+    fn monitor(&mut self, visible: bool) -> Result<TileUpdate> {
+        let before = self.layout.focus();
+        self.layout.set_output_visible(visible)?;
+        let label = format!(
+            "Output monitor {}",
+            if visible { "shown" } else { "hidden" }
+        );
+        Ok(if self.layout.focus() == before {
+            TileUpdate::Message(label)
         } else {
-            ensure!(!local, "Placement has no material to edit");
-            workspace.show_lens(Deck::song(DeckKind::Arrange))?;
-        }
-        if matches!(visit, PlacementVisit::Hit { .. }) {
-            workspace.anchor_score_selection(project, Some(lane), step);
-        }
-        workspace.focus_resolved_block(&block, rack, step);
-        workspace.set_score_inline(crate::layout::ScoreInlineFocus::Placement(id));
-        if local {
-            workspace.begin_material(EditScope::Placement(id));
-        }
-        workspace.push_navigation(origin);
-        self.suspend_follow();
-        self.clear_status();
-        self.finish_tile_navigation();
-        Ok(Outcome::default())
+            TileUpdate::Focus(Some(label))
+        })
     }
 
-    pub(crate) fn focus_material_occurrence(
+    fn set_object_visible(&mut self, project: &Project, visible: bool) -> Result<TileUpdate> {
+        if visible {
+            let tiles = self.layout.tiles();
+            let shown = tiles
+                .iter()
+                .find(|t| t.pinned && t.deck.kind.is_object())
+                .or_else(|| tiles.iter().find(|t| t.deck.kind.is_object()))
+                .map(|t| t.id);
+            if let Some(tile) = shown {
+                self.layout.set_zoom(false);
+                self.layout.set_focus(tile);
+                return Ok(TileUpdate::Focus(None));
+            }
+            let selection = self.selection();
+            let rack = if self.workspace() == Workspace::Mixer {
+                selection.rack()
+            } else {
+                selection
+                    .voice_rack(project)
+                    .map_or(selection.rack(), RackRef::Rack)
+            };
+            Ok(TileUpdate::Visit(Visit::Rack(rack)))
+        } else if self.focus() == Focus::Inspector {
+            self.close_tile(project, self.layout.focus())
+        } else {
+            Ok(TileUpdate::Unchanged)
+        }
+    }
+
+    fn close_tile(&mut self, project: &Project, tile: TileId) -> Result<TileUpdate> {
+        let closed = self.close_lens(tile)?;
+        Ok(TileUpdate::Focus(Some(format!(
+            "Closed {}",
+            closed.label(project)
+        ))))
+    }
+
+    fn pin(
         &mut self,
-        at: MaterialOccurrence,
-        output: Id,
-        cursor: usize,
-    ) -> Result<()> {
-        self.editor
-            .workspace
-            .inspect_placement(at, output, cursor, self.selected_placement())?;
-        self.clear_status();
-        self.editor.workspace.layout.set_zoom(false);
-        self.finish_tile_navigation();
-        Ok(())
+        project: &Project,
+        tile: TileId,
+        requested: Option<bool>,
+    ) -> Result<TileUpdate> {
+        let current = self.layout.tile(tile).context("Nothing to pin")?;
+        if requested == Some(current.pinned) {
+            return Ok(TileUpdate::Unchanged);
+        }
+        let target = (!current.pinned).then(|| self.displayed_target(project, &current.deck));
+        if !current.pinned && current.deck.kind == DeckKind::Graph && self.layout.focus() != tile {
+            self.seed_graph(project, tile);
+        }
+        let pinned = self
+            .layout
+            .toggle_pin(tile, target)
+            .context("Nothing to pin")?;
+        self.follow_selection(project);
+        let label = self
+            .layout
+            .deck(tile)
+            .context("Pinned tile missing")?
+            .label(project);
+        Ok(TileUpdate::Message(if pinned {
+            format!("Pinned {label} · locked to this target")
+        } else {
+            format!("Unpinned {label} · follows selection")
+        }))
     }
 
-    /// A pin freezes precisely the subject that frame projection displays.
-    pub(crate) fn displayed_target(&self, deck: &Deck) -> Target {
+    fn replace_kind(&mut self, project: &Project, id: TileId, kind: DeckKind) -> TileUpdate {
+        let target = self.live_target_for_kind(project, kind);
+        if self.change_lens(id, kind, target) {
+            TileUpdate::Focus(Some(format!("Lens → {}", kind.lens_name())))
+        } else {
+            TileUpdate::Unchanged
+        }
+    }
+
+    fn open_lens(
+        &mut self,
+        document: &Document,
+        assets: &AssetCatalogs,
+        kind: DeckKind,
+        inspecting: bool,
+    ) -> Result<TileUpdate> {
+        let project = document.project();
+        let target = match kind {
+            DeckKind::Rack => {
+                return Ok(TileUpdate::Visit(Visit::Rack(
+                    self.rack_for_navigation(project)?,
+                )))
+            }
+            DeckKind::Mixer => Target::Rack(self.rack_for_navigation(project)?),
+            DeckKind::Effect => {
+                let Target::Effect(id) = self.live_target_for_kind(project, kind) else {
+                    bail!("No effect to open")
+                };
+                return Ok(TileUpdate::Visit(Visit::Effect(id)));
+            }
+            DeckKind::Pattern => {
+                if let Some((at, output, cursor)) = self.material_from_score(project) {
+                    let origin = self
+                        .layout
+                        .find_kind(kind)
+                        .is_none()
+                        .then(|| self.navigation(inspecting));
+                    self.inspect_placement(at, output, cursor, self.selection().placement())?;
+                    self.layout.set_zoom(false);
+                    if let Some(origin) = origin {
+                        self.push_navigation(origin);
+                    }
+                    return Ok(TileUpdate::Focus(None));
+                }
+                self.selection()
+                    .node()
+                    .or_else(|| project.nodes.first().map(|n| n.id))
+                    .map_or(Target::Song, Target::Node)
+            }
+            DeckKind::Sample => {
+                if let Some((rack, zone, module)) = self.resolve_sample_deck_target(project) {
+                    let key = module_sample_key(rack, zone, module);
+                    let frames = assets
+                        .resolved()
+                        .sample(key)
+                        .map_or(0, |sample| sample.frames);
+                    return Ok(TileUpdate::Visit(Visit::Sample { key, frames }));
+                }
+                Target::Song
+            }
+            DeckKind::Orbit => Target::Orbit(self.active_orbit_instance_id(project)),
+            DeckKind::Output => return self.monitor(true),
+            DeckKind::Arrange
+            | DeckKind::Take
+            | DeckKind::Graph
+            | DeckKind::Macros
+            | DeckKind::Midi
+            | DeckKind::Bank => Target::Song,
+        };
+        let origin = self
+            .layout
+            .find(kind, target)
+            .is_none()
+            .then(|| self.navigation(inspecting));
+        self.show_lens(Deck::new(kind, target))?;
+        if let Some(origin) = origin {
+            self.push_navigation(origin);
+        }
+        Ok(TileUpdate::Focus(None))
+    }
+
+    pub(crate) fn displayed_target(&self, project: &Project, deck: &Deck) -> Target {
         match (deck.kind, deck.target) {
-            (DeckKind::Orbit, Target::Orbit(None)) => self.live_target_for_kind(deck.kind),
+            (DeckKind::Orbit, Target::Orbit(None)) => self.live_target_for_kind(project, deck.kind),
             (DeckKind::Sample, Target::Song) => Target::Song,
-            (_, Target::Song) => self.live_target_for_kind(deck.kind),
+            (_, Target::Song) => self.live_target_for_kind(project, deck.kind),
             (_, target) => target,
         }
     }
 
-    pub(in crate::controller) fn live_target_for_kind(&self, kind: DeckKind) -> Target {
+    fn live_target_for_kind(&self, project: &Project, kind: DeckKind) -> Target {
         if kind == DeckKind::Effect {
-            // An effect stays on its chosen device until explicitly retargeted.
             return match self.detail() {
                 Detail::Effect(id) => Target::Effect(id),
-                _ => self
-                    .rack_chain(self.selected_rack())
-                    .first()
-                    .or_else(|| self.project().all_effects().next())
+                _ => project
+                    .rack_ref(self.selection().rack())
+                    .and_then(|rack| rack.chain.first())
+                    .or_else(|| project.all_effects().next())
                     .map_or(Target::Song, |d| Target::Effect(d.id)),
             };
         }
         kind.follow_target(
-            self.lenses().selection(),
-            || self.active_orbit_instance_id(),
-            || self.resolve_sample_deck_target(),
+            self.selection(),
+            || self.active_orbit_instance_id(project),
+            || self.resolve_sample_deck_target(project),
         )
         .unwrap_or(Target::Song)
     }
 
-    /// New workspace lenses start at the current musical selection.
-    pub(crate) fn workspace_deck(&self, workspace: Workspace) -> Deck {
-        let kind = match workspace {
-            Workspace::Arrange => DeckKind::Arrange,
-            Workspace::Mixer => DeckKind::Mixer,
-            Workspace::Pattern => DeckKind::Pattern,
-        };
-        Deck::new(kind, self.live_target_for_kind(kind))
-    }
-
-    pub(crate) fn object_deck(detail: Detail) -> Option<Deck> {
-        let (kind, target) = match detail {
-            Detail::None => return None,
-            Detail::Orbit(inst) => (DeckKind::Orbit, Target::Orbit(inst)),
-            Detail::Rack(r) => (DeckKind::Rack, Target::Rack(r)),
-            Detail::Effect(id) => (DeckKind::Effect, Target::Effect(id)),
-        };
-        Some(Deck::new(kind, target))
-    }
-
-    /// Clear any stale cross-deck pointer hover state and latch cross-deck hover suppression
-    /// after an explicit deck or split-pane focus switch (`1..5`, `Tab`/`Shift+Tab`, `G` Go Pie)
-    /// until the next physical pointer movement.
-    pub fn suppress_cross_deck_hover_on_focus(&mut self) {
-        self.editor.workspace.suppress_cross_deck_hover();
-    }
-
-    /// Reconcile a lens after a change that owns its own navigation history.
-    pub(crate) fn show_deck(&mut self, deck: Deck) {
-        if let Err(error) = self.present_deck(deck, None, |_| {}) {
-            self.set_status(error.to_string());
-        }
-    }
-
-    pub(crate) fn show_workspace(&mut self, workspace: Workspace) {
-        self.show_deck(self.workspace_deck(workspace));
-    }
-
-    /// A named object always has a return point. A rejected lens must
-    /// leave both the current selection and its history untouched.
-    pub(in crate::controller) fn visit_deck(
-        &mut self,
-        deck: Deck,
-        select: impl FnOnce(&mut Self),
-    ) -> Result<()> {
-        self.present_deck(deck, Some(self.navigation()), select)
-    }
-
-    /// Switching lenses only needs a return point if the layout changes.
-    pub(in crate::controller) fn go_to_deck(&mut self, deck: Deck) -> Result<()> {
-        let origin = self
-            .layout()
-            .find(deck.kind, deck.target)
-            .is_none()
-            .then(|| self.navigation());
-        self.present_deck(deck, origin, |_| {})
-    }
-
-    /// Record the previous layout only after the new target is available.
-    fn present_deck(
-        &mut self,
-        deck: Deck,
-        origin: Option<Navigation>,
-        select: impl FnOnce(&mut Self),
-    ) -> Result<()> {
-        self.editor.workspace.show_lens(deck)?;
-        select(self);
-        if let Some(origin) = origin {
-            self.editor.workspace.push_navigation(origin);
-        }
-        self.clear_status();
-        self.finish_tile_navigation();
-        Ok(())
-    }
-
-    fn finish_tile_navigation(&mut self) {
-        self.sync_selection_from_focused_tile();
-        self.reset_midi_pickup();
-        self.sync_view();
-        self.suppress_cross_deck_hover_on_focus();
-    }
-
-    /// Resolve the original hit before performing any action on the focused tile.
-    pub(crate) fn focus_tile(&mut self, tile_id: TileId) -> bool {
-        let prev = self.editor.workspace.layout.focus();
-        if !self.editor.workspace.layout.set_focus(tile_id) {
-            return false;
-        }
-        self.sync_selection_from_focused_tile();
-        if tile_id != prev {
-            self.clear_status();
-            self.reset_midi_pickup();
-        }
-        self.sync_view();
-        true
-    }
-
-    /// Tab and Shift+Tab cycle decks consistently everywhere.
-    pub(crate) fn cycle_decks(&mut self, forward: bool) {
-        self.clear_status();
-        self.editor.workspace.layout.cycle(forward);
-        self.finish_tile_navigation();
-    }
-
-    pub(crate) fn move_deck_focus(&mut self, direction: Direction) {
-        self.clear_status();
-        let moved = self.editor.workspace.layout.move_focus(direction);
-        self.finish_tile_navigation();
-        if !moved {
-            self.set_status("No deck that way");
-        }
-    }
-
-    pub(crate) fn toggle_tile_pin(&mut self, tile_id: TileId) -> Result<()> {
-        let tile = self.layout().tile(tile_id).context("Nothing to pin")?;
-        let live_target = (!tile.pinned).then(|| self.displayed_target(&tile.deck));
-        if !tile.pinned && tile.deck.kind == DeckKind::Graph && self.layout().focus() != tile_id {
-            self.sync_graph_cursors_from_selection(tile_id);
-        }
-        let pinned = self
-            .editor
-            .workspace
-            .layout
-            .toggle_pin(tile_id, live_target)
-            .context("Nothing to pin")?;
-        let label = self.deck_label(
-            self.editor
-                .workspace
-                .layout
-                .deck(tile_id)
-                .expect("toggled tile"),
-        );
-        self.set_status(if pinned {
-            format!("Pinned {label} · locked to this target")
-        } else {
-            format!("Unpinned {label} · follows selection")
-        });
-        self.sync_view();
-        Ok(())
-    }
-
-    pub(crate) fn toggle_deck_pin(&mut self) -> Result<()> {
-        self.toggle_tile_pin(self.editor.workspace.layout.focus())
-    }
-
-    pub(crate) fn split_tile(
-        &mut self,
-        tile_id: TileId,
-        axis: SplitAxis,
-        kind: Option<DeckKind>,
-    ) -> Result<()> {
-        let source_kind = self
-            .editor
-            .workspace
-            .layout
-            .deck(tile_id)
-            .map(|d| d.kind)
-            .context("Tile not found")?;
-        let next_kind = kind.unwrap_or(match source_kind {
-            DeckKind::Rack => DeckKind::Mixer,
-            DeckKind::Mixer => DeckKind::Graph,
-            _ => DeckKind::Pattern,
-        });
-        let target = self.live_target_for_kind(next_kind);
-        let deck = self.editor.workspace.new_lens(next_kind, target);
-        let new_id = self.editor.workspace.split_deck(tile_id, axis, deck)?;
-        let label = self.deck_label(
-            self.editor
-                .workspace
-                .layout
-                .deck(new_id)
-                .expect("split tile"),
-        );
-        self.finish_tile_navigation();
-        self.set_status(format!("Split tile · added {label}"));
-        Ok(())
-    }
-
-    pub(crate) fn close_tile(&mut self, tile_id: TileId) -> Result<()> {
-        let closed = self.editor.workspace.close_lens(tile_id)?;
-        self.set_status(format!("Closed {}", self.deck_label(&closed)));
-        self.finish_tile_navigation();
-        Ok(())
-    }
-
-    pub(crate) fn resize_split(&mut self, split_id: SplitId, ratio: f32) {
-        self.editor.workspace.layout.resize_split(split_id, ratio);
-    }
-
-    pub(crate) fn dock_tile(&mut self, src: TileId, dst: TileId, zone: DropZone) {
-        if self.editor.workspace.layout.dock_tile(src, dst, zone) {
-            self.finish_tile_navigation();
-            self.set_status(format!("Tiled · {}", zone.label()));
-        }
-    }
-
-    pub(crate) fn set_tile_kind(&mut self, tile_id: TileId, kind: DeckKind) {
-        let target = self.live_target_for_kind(kind);
-        if self.editor.workspace.change_lens(tile_id, kind, target) {
-            self.finish_tile_navigation();
-            self.set_status(format!("Lens → {}", kind.lens_name()));
-        }
-    }
-
-    pub(crate) fn cycle_tile_kind(&mut self, tile_id: TileId) {
-        if let Some(cur) = self.editor.workspace.layout.deck(tile_id).map(|d| d.kind) {
-            self.set_tile_kind(tile_id, cur.next_switch_kind());
-        }
-    }
-
-    /// Inspect `node_id` inside `tile_id` (updating only that tile if it is pinned, or syncing
-    /// Follow tiles if unpinned), keeping focus squarely on `tile_id` and preserving its anchored
-    /// Material Rack `output_node` when stepping upstream within the same composition graph.
-    pub(crate) fn select_pattern_node_in_tile(
-        &mut self,
-        tile_id: TileId,
-        node_id: Id,
-    ) -> Result<()> {
-        self.select_material_stage_in_tile(tile_id, node_id, None, false)
-    }
-
-    pub(crate) fn select_material_stage_in_tile(
-        &mut self,
-        tile_id: TileId,
-        node_id: Id,
-        step: Option<usize>,
-        promote_output: bool,
-    ) -> Result<()> {
-        let prev_node = self.selected_node();
-        self.editor.workspace.inspect_stage(
-            self.playback.project(),
-            tile_id,
-            node_id,
-            step,
-            promote_output,
-            self.playback.live().live_values(),
-        )?;
-        self.suspend_follow();
-        self.editor.workspace.clear_material_query();
-        self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Definition);
-        self.sync_view();
-        let name = self
-            .node(node_id)
-            .map_or_else(|| "Material".into(), Node::display_name);
-        self.set_status(format!("Material → {name}"));
-        Ok(())
-    }
-
-    pub(crate) fn toggle_tile_form(&mut self, tile_id: TileId) {
-        if let Some(on) = self.editor.workspace.layout.toggle_tile_form(tile_id) {
-            self.set_status(if on {
-                "Section Form rail shown"
-            } else {
-                "Section Form rail hidden"
-            });
-        }
-    }
-
-    pub(crate) fn close_deck(&mut self) -> Result<()> {
-        self.close_tile(self.editor.workspace.layout.focus())
-    }
-
-    pub(crate) fn only_deck(&mut self) {
-        self.editor.workspace.keep_only_focused();
-        self.finish_tile_navigation();
-        self.set_status("Closed the other tiles");
-    }
-
-    fn preset_layout(&self, preset: WorkspacePreset) -> Layout {
-        self.editor
-            .workspace
-            .preset_layout(preset, !self.project().racks.is_empty())
-    }
-
-    pub(crate) fn apply_workspace_preset(&mut self, preset: WorkspacePreset) {
-        self.apply_config_layout(ConfiguredLayout {
-            layout: self.preset_layout(preset),
-            preset: Some(preset),
-        });
-        self.set_status(format!("Workspace → {}", preset.label()));
-    }
-
-    /// The default Compose setting preserves the current working arrangement.
-    pub(crate) fn prepare_config_layout(
+    /// Validate the whole requested layout before replacing any current lens.
+    pub(in crate::controller) fn prepare_config_layout(
         &self,
+        project: &Project,
         preset: u8,
         show_output: bool,
     ) -> Result<ConfiguredLayout> {
         let preset = WorkspacePreset::from_index(preset)
             .filter(|preset| *preset != WorkspacePreset::Compose);
         let mut layout = preset.map_or_else(
-            || self.layout().clone(),
-            |preset| self.preset_layout(preset),
+            || self.layout.clone(),
+            |preset| self.preset_layout(preset, !project.racks.is_empty()),
         );
         layout.set_output_visible(show_output)?;
         Ok(ConfiguredLayout { layout, preset })
     }
 
-    pub(crate) fn apply_config_layout(&mut self, change: ConfiguredLayout) {
+    pub(in crate::controller::editor) fn apply_config_layout(
+        &mut self,
+        project: &Project,
+        change: ConfiguredLayout,
+    ) {
         if let Some(preset) = change.preset {
-            self.editor.workspace.install_preset(change.layout);
+            self.install_preset(change.layout);
             if preset == WorkspacePreset::SongMap {
-                self.sync_graph_cursors_from_selection(self.layout().focus());
+                self.seed_graph(project, self.layout.focus());
             }
-            self.finish_tile_navigation();
         } else {
-            let focus = self.layout().focus();
-            self.editor.workspace.layout = change.layout;
-            self.finish_monitor_change(focus);
+            self.layout = change.layout;
         }
+        self.activate_focused_lens(project);
+        self.follow_selection(project);
+        self.suppress_cross_deck_hover();
     }
 
-    /// Apply a saved workspace preset by its configuration index.
-    pub(crate) fn apply_layout_preset(&mut self, preset: u8) {
-        if let Some(wp) = WorkspacePreset::from_index(preset) {
-            self.apply_workspace_preset(wp);
-        }
-    }
-
-    pub(crate) fn toggle_output_monitor(&mut self) -> Result<Outcome> {
-        self.apply(Action::SetMonitor {
-            visible: !self.monitor_visible(),
-        })
-    }
-
-    /// Show or hide the Output deck.
-    pub(crate) fn set_output_visible(&mut self, visible: bool) -> Result<()> {
-        let focus = self.editor.workspace.layout.focus();
-        self.editor.workspace.layout.set_output_visible(visible)?;
-        self.finish_monitor_change(focus);
-        Ok(())
-    }
-
-    fn finish_monitor_change(&mut self, focus: TileId) {
-        if self.editor.workspace.layout.focus() != focus {
-            self.sync_selection_from_focused_tile();
-            self.suppress_cross_deck_hover_on_focus();
-            self.reset_midi_pickup();
-        }
-        self.sync_view();
-    }
-
-    /// A short name for a deck, for the trail and status messages.
-    pub fn deck_label(&self, deck: &Deck) -> String {
-        let name = match deck.target {
-            Target::Song => None,
-            Target::Node(id) => self.node(id).map(Node::display_name),
-            Target::Orbit(inst) => inst
-                .and_then(|id| self.resolve_placed_section_for_id(id))
-                .map(|p| p.name),
-            Target::Sample { rack, zone, .. } => self.rack(rack).map(|r| {
-                if let Some(patch) = r.voice_patch().filter(|p| p.zones.len() > 1) {
-                    let zn = patch.zone(zone).map_or("Zone", |z| z.name.as_str());
-                    format!("{} · {zn}", r.name)
-                } else {
-                    r.name.clone()
-                }
-            }),
-            Target::Rack(r) => Some(self.rack_name(r).to_string()),
-            Target::Effect(id) => self.effect(id).map(|(_, d)| d.name.clone()),
-        };
-        match name {
-            Some(name) => format!("{} {name}", deck.kind.label()),
-            None => deck.kind.label().into(),
-        }
-    }
-
-    /// The collapsed, bounded trail entries pairing each visible breadcrumb label with
-    /// its backing index in `self.workspace.back` (`None` for the current rightmost crumb).
-    pub(crate) fn trail_entries(&self) -> Vec<(String, Option<usize>)> {
+    /// Rendering and pointer activation use the same ordered deck identities.
+    /// The current destination has no back index.
+    pub fn trail_entries(&self) -> Vec<(&Deck, Option<usize>)> {
         let raw = self
-            .editor
-            .workspace
             .back_entries()
             .iter()
             .enumerate()
-            .filter_map(|(i, n)| n.focused().map(|deck| (deck, Some(i))))
-            .chain(
-                self.editor
-                    .workspace
-                    .layout
-                    .focused()
-                    .map(|deck| (deck, None)),
-            );
-        let mut crumbs: Vec<(String, Option<usize>)> = Vec::new();
-        for (deck, back_idx) in raw {
-            let label = self.deck_label(deck);
-            if let Some(pos) = crumbs.iter().position(|(c, _)| c == &label) {
-                crumbs.truncate(pos + 1);
-                crumbs[pos].1 = back_idx;
-            } else {
-                crumbs.push((label, back_idx));
+            .filter_map(|(index, visit)| visit.focused().map(|deck| (deck, Some(index))))
+            .chain(self.layout.focused().map(|deck| (deck, None)));
+        let mut crumbs: Vec<(&Deck, Option<usize>)> = Vec::new();
+        for (deck, index) in raw {
+            if let Some(position) = crumbs
+                .iter()
+                .position(|(prior, _)| prior.same_subject(deck))
+            {
+                crumbs.truncate(position);
             }
+            crumbs.push((deck, index));
         }
-        if crumbs.len() > MAX_TRAIL_CRUMBS {
-            let drop = crumbs.len() - MAX_TRAIL_CRUMBS;
-            crumbs.drain(..drop);
-        }
+        let first = crumbs.len().saturating_sub(MAX_TRAIL_CRUMBS);
+        crumbs.drain(..first);
         crumbs
-    }
-
-    /// The trail: the working decks back navigation returns through, then the
-    /// current one, with revisit cycles collapsed and bounded to recent entries.
-    pub fn trail(&self) -> Vec<String> {
-        self.trail_entries()
-            .into_iter()
-            .map(|(label, _)| label)
-            .collect()
-    }
-
-    pub(crate) fn sync_selection_from_focused_tile(&mut self) {
-        let previous = self.selected_node();
-        if let Some(scope) = self
-            .editor
-            .workspace
-            .activate_focused_lens(self.playback.project())
-        {
-            self.sync_pattern_pitch_for_switched_node(previous, scope);
-        }
-    }
-
-    pub(crate) fn sync_view(&mut self) {
-        self.editor
-            .workspace
-            .follow_selection(self.playback.project());
     }
 
     /// Whether an object inspector deck (`Instrument`, `Effect`, `Lane`, `Placement`, `Channel`) is visible.
     pub fn deck_visible(&self) -> bool {
-        self.editor
-            .workspace
-            .layout
-            .active_object_tile_id()
-            .is_some()
+        self.layout.active_object_tile_id().is_some()
     }
 
     /// Whether the active context object deck is pinned in the split layout.
     pub fn deck_pinned(&self) -> bool {
-        self.editor
-            .workspace
-            .layout
+        self.layout
             .active_object_tile_id()
-            .is_some_and(|tile_id| self.editor.workspace.layout.is_pinned(tile_id))
+            .is_some_and(|tile_id| self.layout.is_pinned(tile_id))
     }
 
     /// Whether an object inspector deck is zoomed full-screen (`zz`).
     pub fn deck_zoomed(&self) -> bool {
-        self.editor.workspace.layout.zoomed()
-            && self
-                .editor
-                .workspace
-                .layout
-                .focused()
-                .is_some_and(|d| d.kind.is_object())
+        self.layout.zoomed() && self.layout.focused().is_some_and(|d| d.kind.is_object())
     }
 
     /// Whether a non-object workspace deck (`Arrange`, `Pattern`, `Mixer`, `Bank`, `Sample`, etc.) is zoomed full-screen.
     pub fn workspace_zoomed(&self) -> bool {
-        self.editor.workspace.layout.zoomed()
-            && !self
-                .editor
-                .workspace
-                .layout
-                .focused()
-                .is_some_and(|d| d.kind.is_object())
+        self.layout.zoomed() && !self.layout.focused().is_some_and(|d| d.kind.is_object())
     }
 
     /// Whether the Output Monitor bar is currently present in [`Layout`].
     pub fn monitor_visible(&self) -> bool {
-        self.editor
-            .workspace
-            .layout
-            .find_kind(DeckKind::Output)
-            .is_some()
+        self.layout.find_kind(DeckKind::Output).is_some()
     }
 
     /// Whether a deck kind is shown, for views that adapt to their neighbours.
     pub fn deck_visible_kind(&self, kind: DeckKind) -> bool {
-        self.editor.workspace.layout.find_kind(kind).is_some()
+        self.layout.find_kind(kind).is_some()
     }
 }
 
@@ -1040,43 +1742,51 @@ mod tests {
     #[test]
     fn full_pinned_layout_rejects_inspection_without_rebinding_the_score() {
         let mut app = test_app();
-        app.only_deck();
+        app.apply(crate::WorkspaceOp::OnlyFocused).unwrap();
         let score = app.layout().focus();
         if !app.layout().is_pinned(score) {
-            app.toggle_tile_pin(score).unwrap();
+            app.apply(crate::WorkspaceOp::ToggleTilePin(score)).unwrap();
         }
         for _ in 1..layout::MAX_TILES {
-            app.split_tile(score, SplitAxis::Vertical, Some(DeckKind::Graph))
+            app.apply(crate::WorkspaceOp::SplitTile {
+                tile: score,
+                axis: SplitAxis::Vertical,
+                kind: Some(DeckKind::Graph),
+            })
+            .unwrap();
+            app.apply(crate::WorkspaceOp::ToggleTilePin(app.layout().focus()))
                 .unwrap();
-            app.toggle_deck_pin().unwrap();
         }
-        app.focus_tile(score);
-        let lane = app.project().lanes[0].id;
-        app.apply(crate::Cursor::Score(Some(lane), 0));
-        assert!(app.selected_placement().is_some());
-        app.set_zoomed(true);
+        app.apply(WorkspaceOp::FocusTile(score)).unwrap();
+        let lane = app.document().project().lanes[0].id;
+        app.apply(crate::Cursor::Score(Some(lane), 0)).unwrap();
+        assert!(app.editor().workspace().selection().placement().is_some());
+        if !app.layout().zoomed() {
+            app.apply(crate::StudioCommand::ToggleZoom).unwrap();
+        }
         let before = app.layout().clone();
-        let trail = app.trail();
+        let trail = app.frame_view(&Default::default(), "").chrome.trail;
         assert!(app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).is_err());
         assert_eq!(app.layout(), &before);
-        assert_eq!(app.trail(), trail);
+        assert_eq!(app.frame_view(&Default::default(), "").chrome.trail, trail);
     }
 
     #[test]
     fn trail_collapses_revisit_cycles_while_preserving_esc_back_navigation() {
         let mut app = test_app();
-        let node_id = app.project().nodes[0].id;
-        let node_name = app.project().nodes[0].display_name();
+        let node_id = app.document().project().nodes[0].id;
+        let node_name = app.document().project().nodes[0].display_name();
         app.apply(Action::SelectNode { node: node_id }).unwrap();
 
         for _ in 0..8 {
-            app.go_to_deck(Deck::song(DeckKind::Mixer)).unwrap();
-            app.go_to_deck(Deck::song(DeckKind::Graph)).unwrap();
-            app.go_to_deck(Deck::new(DeckKind::Pattern, Target::Node(node_id)))
+            app.apply(crate::StudioCommand::GoDeck(DeckKind::Mixer))
                 .unwrap();
+            app.apply(crate::StudioCommand::GoDeck(DeckKind::Graph))
+                .unwrap();
+            app.apply(crate::StudioCommand::OpenNode(node_id)).unwrap();
         }
 
-        let trail = app.trail();
+        let trail = app.frame_view(&Default::default(), "").chrome.trail;
         assert_eq!(
             trail,
             vec!["SCORE".to_string(), format!("MATERIAL RACK {node_name}")],
@@ -1085,11 +1795,20 @@ mod tests {
 
         // Esc still unwinds back through the immediately preceding navigation steps.
         app.press_keys(["Esc"]).unwrap();
-        assert_eq!(app.focused_deck_kind(), Some(DeckKind::Graph));
+        assert_eq!(
+            app.editor().workspace().focused_deck_kind(),
+            Some(DeckKind::Graph)
+        );
         app.press_keys(["Esc"]).unwrap();
-        assert_eq!(app.focused_deck_kind(), Some(DeckKind::Mixer));
+        assert_eq!(
+            app.editor().workspace().focused_deck_kind(),
+            Some(DeckKind::Mixer)
+        );
         app.press_keys(["Esc"]).unwrap();
-        assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
+        assert_eq!(
+            app.editor().workspace().focused_deck_kind(),
+            Some(DeckKind::Pattern)
+        );
     }
 
     #[test]
@@ -1107,6 +1826,7 @@ mod tests {
             })
             .unwrap();
             let id = app
+                .document()
                 .project()
                 .nodes
                 .iter()
@@ -1120,7 +1840,7 @@ mod tests {
             app.apply(Action::SelectNode { node: id }).unwrap();
         }
 
-        let trail = app.trail();
+        let trail = app.frame_view(&Default::default(), "").chrome.trail;
         assert_eq!(trail.len(), MAX_TRAIL_CRUMBS);
         let expected: Vec<String> = created[created.len() - MAX_TRAIL_CRUMBS..]
             .iter()
@@ -1130,36 +1850,43 @@ mod tests {
 
         // Esc still returns to the immediately previous distinct node.
         app.press_keys(["Esc"]).unwrap();
-        assert_eq!(app.selected_node(), Some(created[created.len() - 2].0));
+        assert_eq!(
+            app.editor().workspace().selection().node(),
+            Some(created[created.len() - 2].0)
+        );
     }
 
     #[test]
     fn sibling_pinned_racks_keep_independent_tabs_and_slots() {
         let mut app = test_app();
-        let rack0 = app.project().voice_racks().next().unwrap().id;
-        let rack1 = app.project().voice_racks().nth(1).unwrap().id;
+        let rack0 = app.document().project().voice_racks().next().unwrap().id;
+        let rack1 = app.document().project().voice_racks().nth(1).unwrap().id;
         app.apply(StudioCommand::OpenRack(RackRef::Rack(rack0)))
             .unwrap();
-        let tile0 = app.editor.workspace.layout.focus();
-        app.toggle_tile_pin(tile0).unwrap();
+        let tile0 = app.layout().focus();
+        app.apply(crate::WorkspaceOp::ToggleTilePin(tile0)).unwrap();
         app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
             .unwrap();
-        app.apply_pointer_op(
+        app.apply(
             crate::pointer::focused_test_source(&app)
                 .sound(crate::pointer::SoundOp::SetRackStripScroll(3)),
         )
         .unwrap();
 
-        app.split_tile(tile0, SplitAxis::Horizontal, Some(DeckKind::Rack))
-            .unwrap();
-        let tile1 = app.editor.workspace.layout.focus();
+        app.apply(crate::WorkspaceOp::SplitTile {
+            tile: tile0,
+            axis: SplitAxis::Horizontal,
+            kind: Some(DeckKind::Rack),
+        })
+        .unwrap();
+        let tile1 = app.layout().focus();
         app.apply(StudioCommand::OpenRack(RackRef::Rack(rack1)))
             .unwrap();
-        app.toggle_tile_pin(tile1).unwrap();
+        app.apply(crate::WorkspaceOp::ToggleTilePin(tile1)).unwrap();
         app.apply(StudioCommand::SetRackTab(RackTab::Panel))
             .unwrap();
-        app.apply(crate::Cursor::Panel(1));
-        app.apply_pointer_op(
+        app.apply(crate::Cursor::Panel(1)).unwrap();
+        app.apply(
             crate::pointer::focused_test_source(&app)
                 .sound(crate::pointer::SoundOp::SetRackStripScroll(0)),
         )
@@ -1191,42 +1918,68 @@ mod tests {
     #[test]
     fn sibling_pinned_patterns_keep_independent_zoom_and_scroll() {
         let mut app = test_app();
-        let node0 = app.project().nodes[0].id;
-        let node1 = app.project().nodes[1].id;
+        let project = app.document().project();
+        let mut notes = project
+            .nodes
+            .iter()
+            .filter(|n| matches!(project.node_type(n.id), Ok(NodeType::Notes)));
+        let node0 = notes.next().unwrap().id;
+        let node1 = notes.next().unwrap().id;
         app.apply(Action::SelectNode { node: node0 }).unwrap();
-        app.show_deck(Deck::new(DeckKind::Pattern, Target::Node(node0)));
-        let tile0 = app.editor.workspace.layout.focus();
-        app.toggle_tile_pin(tile0).unwrap();
-        app.editor
-            .workspace
-            .pattern_state_mut()
-            .set_pattern_zoom(2.0);
-        app.editor
-            .workspace
-            .pattern_state_mut()
-            .set_pattern_v_zoom(1.75);
-        app.editor
-            .workspace
-            .pattern_state_mut()
-            .pattern_pitch_scroll = 4;
-
-        app.split_tile(tile0, SplitAxis::Horizontal, Some(DeckKind::Pattern))
+        app.apply(crate::StudioCommand::GoDeck(DeckKind::Pattern))
             .unwrap();
-        let tile1 = app.editor.workspace.layout.focus();
+        let tile0 = app.layout().focus();
+        app.apply(crate::WorkspaceOp::ToggleTilePin(tile0)).unwrap();
+        let target = crate::pointer::ViewportTarget::tile(tile0, DeckKind::Pattern);
+        app.apply(crate::pointer::ViewportOp::ResetDeckZoom { target })
+            .unwrap();
+        app.apply(crate::pointer::ViewportOp::ZoomDeckHorizontal {
+            target,
+            factor: 2.0,
+            anchor: None,
+        })
+        .unwrap();
+        app.apply(crate::pointer::ViewportOp::ZoomDeckVertical {
+            target,
+            factor: 1.75,
+        })
+        .unwrap();
+        app.apply(crate::pointer::ViewportOp::ScrollDeck {
+            target,
+            delta_x: 0.,
+            delta_y: 4.,
+        })
+        .unwrap();
+
+        app.apply(crate::WorkspaceOp::SplitTile {
+            tile: tile0,
+            axis: SplitAxis::Horizontal,
+            kind: Some(DeckKind::Pattern),
+        })
+        .unwrap();
+        let tile1 = app.layout().focus();
         app.apply(Action::SelectNode { node: node1 }).unwrap();
-        app.toggle_tile_pin(tile1).unwrap();
-        app.editor
-            .workspace
-            .pattern_state_mut()
-            .set_pattern_zoom(1.0);
-        app.editor
-            .workspace
-            .pattern_state_mut()
-            .set_pattern_v_zoom(0.85);
-        app.editor
-            .workspace
-            .pattern_state_mut()
-            .pattern_pitch_scroll = -3;
+        app.apply(crate::WorkspaceOp::ToggleTilePin(tile1)).unwrap();
+        let target = crate::pointer::ViewportTarget::tile(tile1, DeckKind::Pattern);
+        app.apply(crate::pointer::ViewportOp::ResetDeckZoom { target })
+            .unwrap();
+        app.apply(crate::pointer::ViewportOp::ZoomDeckHorizontal {
+            target,
+            factor: 1.0,
+            anchor: None,
+        })
+        .unwrap();
+        app.apply(crate::pointer::ViewportOp::ZoomDeckVertical {
+            target,
+            factor: 0.85,
+        })
+        .unwrap();
+        app.apply(crate::pointer::ViewportOp::ScrollDeck {
+            target,
+            delta_x: 0.,
+            delta_y: -3.,
+        })
+        .unwrap();
 
         let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "");
         let slot0 = fv.decks.iter().find(|d| d.id == tile0).unwrap();
@@ -1240,22 +1993,36 @@ mod tests {
     #[test]
     fn undo_and_redo_restore_selection_of_newly_created_material() {
         let mut app = test_app();
-        let orig_node = app.selected_node();
-        app.create_root_material_in_tile(None, crate::RootMaterialKind::Notes)
-            .unwrap();
+        let orig_node = app.editor().workspace().selection().node();
+        crate::pointer::choose_petal(
+            &mut app,
+            crate::RadialTarget::NewMaterial { tile: None },
+            |cmd| {
+                matches!(
+                    cmd,
+                    crate::RadialCommand::CreateRootMaterial {
+                        kind: crate::RootMaterialKind::Notes,
+                        ..
+                    }
+                )
+            },
+        );
         let created_node = app
-            .selected_node()
+            .editor()
+            .workspace()
+            .selection()
+            .node()
             .expect("newly created root material selected");
         assert_ne!(Some(created_node), orig_node);
 
         app.apply(Action::Undo).unwrap();
-        assert!(app.node(created_node).is_none());
-        assert_eq!(app.selected_node(), orig_node);
+        assert!(app.document().project().node(created_node).is_none());
+        assert_eq!(app.editor().workspace().selection().node(), orig_node);
 
         app.apply(Action::Redo).unwrap();
-        assert!(app.node(created_node).is_some());
+        assert!(app.document().project().node(created_node).is_some());
         assert_eq!(
-            app.selected_node(),
+            app.editor().workspace().selection().node(),
             Some(created_node),
             "Redo must restore selection to the re-created material node"
         );

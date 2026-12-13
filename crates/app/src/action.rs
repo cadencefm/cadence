@@ -1,6 +1,116 @@
 //! Typed actions: the one path every input takes into the session.
 use super::*;
 
+/// Data accepted by the session. A producer may name an operation, but
+/// cannot provide executable code or borrow any of the session's owners.
+#[derive(Debug)]
+pub enum Command {
+    Action(Action),
+    Confirm(ConfirmVerb),
+    Studio(StudioCommand),
+    Browser(BrowserAction),
+    Cursor(Cursor),
+    Parameter(HandGesture),
+    Score(ScoreGesture),
+    Take(TakeGesture),
+    Workspace(WorkspaceOp),
+    Pointer(PointerOp),
+    BeginDrag,
+    EndDrag,
+    Key(DecodedKey),
+    SupplyPresets(PresetCatalog),
+    /// Write the authored project without changing the session destination or a sounding trial.
+    WriteProjectCopy(PathBuf),
+    /// Sample locators in a recovery checkpoint are relative to its file.
+    Recover {
+        checkpoint: PathBuf,
+        project: Box<Project>,
+        flags: LiveFlags,
+    },
+    OpenMenu(RadialTarget, RadialOrigin),
+    Midi(cadence_core::runtime::MidiInputEvent),
+    ArmFromHere,
+    FileSelection {
+        request: FileDialogRequest,
+        path: Option<PathBuf>,
+    },
+    ToggleMute(MixTarget),
+    ToggleSolo(MixTarget),
+    ToggleBypass(BypassTarget),
+}
+
+impl From<cadence_core::runtime::MidiInputEvent> for Command {
+    fn from(event: cadence_core::runtime::MidiInputEvent) -> Self {
+        Self::Midi(event)
+    }
+}
+impl From<cadence_core::runtime::MidiMessage> for Command {
+    fn from(msg: cadence_core::runtime::MidiMessage) -> Self {
+        Self::Midi(msg.into())
+    }
+}
+
+impl From<KeyEvent> for Command {
+    fn from(event: KeyEvent) -> Self {
+        Self::Key(DecodedKey {
+            event,
+            sustain: true,
+        })
+    }
+}
+impl From<DecodedKey> for Command {
+    fn from(key: DecodedKey) -> Self {
+        Self::Key(key)
+    }
+}
+
+impl From<Action> for Command {
+    fn from(value: Action) -> Self {
+        Self::Action(value)
+    }
+}
+
+impl From<BrowserAction> for Command {
+    fn from(action: BrowserAction) -> Self {
+        Self::Browser(action)
+    }
+}
+
+impl From<StudioCommand> for Command {
+    fn from(value: StudioCommand) -> Self {
+        Self::Studio(value)
+    }
+}
+
+impl From<PointerOp> for Command {
+    fn from(value: PointerOp) -> Self {
+        Self::Pointer(value)
+    }
+}
+impl From<WorkspaceOp> for Command {
+    fn from(value: WorkspaceOp) -> Self {
+        Self::Workspace(value)
+    }
+}
+
+impl From<ScoreGesture> for Command {
+    fn from(value: ScoreGesture) -> Self {
+        Self::Score(value)
+    }
+}
+
+impl From<HandGesture> for Command {
+    fn from(value: HandGesture) -> Self {
+        Self::Parameter(value)
+    }
+}
+
+impl From<Cursor> for Command {
+    fn from(value: Cursor) -> Self {
+        Self::Cursor(value)
+    }
+}
+
 /// Offline destructive WAV operations executed on the Sample deck (always writing a new
 /// portable WAV under `samples/` and committing via Undo so the source file is never clobbered).
 #[derive(Clone, Copy, Debug, PartialEq)]

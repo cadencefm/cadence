@@ -1,13 +1,8 @@
-//! Section keys: the number row in Jam, and Alt with a digit everywhere, move
-//! the song (or its loop) to a section through `Change::Timeline` on `Performance`.
-//!
-//! Stopped: immediate remap at `now` + Arrange cursor move.
-//! Playing: lands at the end of the current section or loop pass (or next launch
-//! boundary outside any section); pressing the same key again brings it forward
-//! to the next launch boundary; Backspace cancels; Home clears.
+//! Resolve section occurrences, plan jumps and materialize section edits.
+use super::super::EditDecision;
 use super::*;
 use crate::document::TransactionIds;
-use cadence_core::material::{BlockKind, InstanceAt, Item, PlayedKind, Section, SectionInstance};
+use cadence_core::material::{InstanceAt, Item, PlayedKind, Section, SectionInstance};
 use cadence_core::timeline::Segment;
 
 /// A section as it lies on the song: one instance with what its definition gives it.
@@ -288,7 +283,7 @@ pub(crate) fn changed_instances(project: &Project, instances: Vec<SectionInstanc
         .collect()
 }
 
-impl App {
+impl Document {
     /// A visit is numbered in musical order, independent of storage order.
     pub(crate) fn visit_label(&self, id: Id) -> Option<String> {
         let project = self.project();
@@ -321,77 +316,6 @@ impl App {
             .cloned()
     }
 
-    /// Activate/inspect a section: focus it inside Score's inline contextual bar and open
-    /// the standalone `Orbit` Lens on that section's polyrhythmic rings (`focus = true`
-    /// focuses the `Orbit` Lens).
-    pub(crate) fn open_section_detail(&mut self, id: Id, focus: bool) {
-        let placed = self.resolve_placed_section_for_id(id);
-        let section_id = placed.as_ref().map_or(id, |p| p.section);
-        let instance_id = placed.as_ref().map(|p| p.instance);
-        if let Some(p) = &placed {
-            self.apply(crate::Cursor::Score(None, p.start_step));
-        }
-        self.set_score_inline(crate::layout::ScoreInlineFocus::Section(section_id));
-        let detail = Detail::Orbit(instance_id);
-        if focus {
-            self.show_detail(detail);
-        } else {
-            let prev_focus = self.layout().focus();
-            self.show_detail(detail);
-            self.focus_tile(prev_focus);
-        }
-    }
-
-    /// Active Jam/Alt bank index clamped to the project's current bank count.
-    pub(crate) fn clamped_bank(&self) -> usize {
-        self.input().bank(self.jam_bank_count())
-    }
-
-    /// Whether the number row has sections to address.
-    pub fn uses_sections(&self) -> bool {
-        !self.project().sections.is_empty()
-    }
-
-    /// The sections sliced strictly for the current bank (`10` per bank).
-    pub fn bank_sections(&self) -> Vec<Id> {
-        self.project()
-            .sections
-            .iter()
-            .skip(self.clamped_bank() * SECTION_KEYS.len())
-            .take(SECTION_KEYS.len())
-            .map(|s| s.id)
-            .collect()
-    }
-
-    /// Sections bound to the number row (`1..0` / `Alt+1..0`) in the active bank.
-    ///
-    /// When the active bank contains sections, returns strictly that bank's slice
-    /// (never leaking Bank 1 slots into a partially populated Bank 2+). When the
-    /// user paged to Bank 2+ for lanes (`>10` lanes, `<=10` sections) so the active
-    /// bank has no sections of its own, falls back to Bank 1's sections so `1..0`
-    /// remain usable.
-    pub fn effective_bank_sections(&self) -> Vec<Id> {
-        let bank = self.bank_sections();
-        if !bank.is_empty() {
-            bank
-        } else {
-            self.project()
-                .sections
-                .iter()
-                .take(SECTION_KEYS.len())
-                .map(|s| s.id)
-                .collect()
-        }
-    }
-
-    /// Number-row shortcut (`1..0`) currently bound to `section_id`, if active in this bank.
-    pub(crate) fn section_key_char(&self, section_id: Id) -> Option<char> {
-        self.effective_bank_sections()
-            .iter()
-            .position(|&id| id == section_id)
-            .and_then(|pos| SECTION_KEYS.get(pos).copied())
-    }
-
     fn section(&self, id: Id) -> Option<&Section> {
         self.project().section(id)
     }
@@ -401,11 +325,6 @@ impl App {
         self.project()
             .instance_at(u64::from(song_step))
             .map(PlacedSection::from)
-    }
-
-    /// The section placed under the Arrange cursor, if any.
-    pub(crate) fn section_at_cursor(&self) -> Option<PlacedSection> {
-        self.placed_section_at(self.arrange_ui().step)
     }
 
     /// The section an instance of which covers `song_step`.
@@ -433,273 +352,9 @@ impl App {
             .collect()
     }
 
-    pub(crate) fn next_instance_of(&self, id: Id) -> Option<PlacedSection> {
-        self.playback
-            .session
-            .next_instance_of(self.project(), id, self.arrange_ui().step)
-    }
-
-    pub(in crate::controller::dispatch) fn jump_to_section_id(
-        &mut self,
-        id: Id,
-        key_hint: Option<char>,
-        boundary: Option<cadence_core::material::Boundary>,
-    ) -> Result<Outcome> {
-        use crate::live_session::SectionRequest;
-        let cursor = self.arrange_ui().step;
-        let target =
-            match self
-                .playback
-                .session
-                .request_section(self.playback.doc.project(), id, cursor)?
-            {
-                SectionRequest::Staged(update) => return Ok(self.report_live(update)),
-                SectionRequest::Jump(target) => target,
-            };
-        let mut out = Outcome::default();
-        if self.is_solo_auditioning() {
-            let stopped = self.stop_audition()?;
-            out.merge(stopped);
-        }
-        let looping = self.playing_loop().is_some();
-        let start = u64::from(target.start_step);
-        let len = u64::from(target.length_steps);
-        let now = self.live().next_step;
-        if !self.live().playing {
-            let segment =
-                Segment::new(now, start, looping.then_some((start, len)), self.end_rule());
-            self.playback.session.replace_timeline(
-                &self.playback.doc,
-                segment,
-                &format!("section {}", target.name),
-            )?;
-            if looping {
-                self.playback.session.remember_loop(Some(target.region()));
-            }
-            self.move_score_cursor(None, target.start_step);
-            self.playback.session.seek(now);
-            self.set_status(target.name.clone());
-            out.changed = true;
-            out.transport.push(TransportIntent::Seek { step: now });
-            return Ok(out);
-        }
-
-        let song_len = self.project().arrangement_steps().max(1) as u64;
-        let launch_at = self
-            .live()
-            .boundary(
-                self.project(),
-                boundary.unwrap_or(self.project().timing.launch),
-            )?
-            .max(now);
-        let again = self.live().pending_timeline().is_some_and(|(_, seg)| {
-            seg.song == start && seg.region == looping.then_some((start, len))
-        });
-        let at = if boundary.is_some() || again {
-            launch_at
-        } else if looping {
-            self.live()
-                .timeline()
-                .pass_end(now, song_len)
-                .filter(|&end| end > now)
-                .unwrap_or(launch_at)
-        } else {
-            self.live()
-                .timeline()
-                .song_step(now, song_len)
-                .and_then(|cur| {
-                    self.project()
-                        .instance_at(cur)
-                        .map(PlacedSection::from)
-                        .map(|placed| now + (u64::from(placed.end_step()) - cur))
-                })
-                .filter(|&end| end > now)
-                .unwrap_or(launch_at)
-        };
-
-        let segment = Segment::new(at, start, looping.then_some((start, len)), self.end_rule());
-        self.playback.session.schedule_jump(
-            &mut self.playback.doc,
-            segment,
-            format!("section {}", target.name),
-        )?;
-        if looping {
-            self.playback.session.remember_loop(Some(target.region()));
-        }
-        let bar_map = self.project().bar_map();
-        let bar = bar_map.bar_at_step(self.song_position(at)).bar + 1;
-        let next_bar = bar_map.bar_at_step(self.song_position(launch_at)).bar + 1;
-        self.set_status(if boundary.is_some() || again {
-            format!("{} at bar {bar}", target.name)
-        } else {
-            match key_hint {
-                Some(key) => format!(
-                    "{} at bar {bar} · {key} again for bar {next_bar}",
-                    target.name,
-                ),
-                None => format!("{} at bar {bar} · repeat for bar {next_bar}", target.name,),
-            }
-        });
-        out.changed = true;
-        Ok(out)
-    }
-
-    pub(crate) fn section_delete_summary(&self, id: Id) -> Result<String> {
-        let sec = self.section(id).context("Section missing")?;
-        let bar_map = self.project().bar_map();
-        let placed: Vec<PlacedSection> = self
-            .form()
-            .into_iter()
-            .filter(|placed| placed.section == id)
-            .collect();
-        let range = match placed.as_slice() {
-            [] => "not placed".to_string(),
-            [only] => only.bars_label(&bar_map),
-            several => format!("placed {} times", several.len()),
-        };
-        Ok(format!("Delete section '{}' ({range})?", sec.name))
-    }
-
-    pub(crate) fn request_delete_section(&mut self, id: Id) -> Result<Outcome> {
-        let msg = self.section_delete_summary(id)?;
-        self.open_confirm_overlay(ConfirmAction::DeleteSection(id));
-        self.set_status(msg);
-        Ok(Outcome::default())
-    }
-
-    pub(in crate::controller::dispatch) fn delete_section_confirmed(
-        &mut self,
-        id: Id,
-    ) -> Result<Outcome> {
-        let name = self.section(id).context("Section missing")?.name.clone();
-        let out = self.commit_edit(Edit::RemoveSection { id })?;
-        self.set_status(format!("Deleted section '{name}'"));
-        Ok(out)
-    }
-
-    /// The section's block under the Arrange cursor, with the instance it is seen in.
-    pub(crate) fn section_block_at_cursor(&self) -> Option<(Block, InstanceAt)> {
-        let block = self.block(self.selected_placement()?)?;
-        match block.home {
-            Home::Section(at) => Some((block, at)),
-            Home::Song | Home::Instance(_) => None,
-        }
-    }
-
-    /// An instance-owned override block under the Arrange cursor, with its instance.
-    pub(crate) fn instance_block_at_cursor(&self) -> Option<(Block, InstanceAt)> {
-        let block = self.block(self.selected_placement()?)?;
-        match block.home {
-            Home::Instance(at) => Some((block, at)),
-            Home::Song | Home::Section(_) => None,
-        }
-    }
-
-    /// Make a section's block (`placement`, or the selected block) this instance's own: a copy
-    /// of it as an override (preserving full relative start including negative pickups, phase,
-    /// offset, and exceptions), so that edits change this instance and no other.
-    pub(in crate::controller::dispatch) fn own_section_block(
-        &mut self,
-        placement: Option<Id>,
-    ) -> Result<Outcome> {
-        let target_id = placement
-            .or(self.selected_placement())
-            .context("No section block selected")?;
-        let block = self
-            .block(target_id)
-            .filter(|block| block.home != Home::Song)
-            .context("No section block under the cursor")?;
-        let placed = self
-            .placed_section_of(block.home)
-            .context("Section missing")?;
-        let Home::Section(at) = block.home else {
-            bail!("This block is already this {}'s own", placed.name);
-        };
-        let mut own_item = self
-            .project()
-            .section(at.section)
-            .and_then(|s| s.items.iter().find(|i| i.id() == target_id))
-            .context("Section item missing")?
-            .clone();
-        let own_id = self.playback.doc.fresh_ids(1)?[0];
-        let subject = match &mut own_item {
-            Item::Play { placement, .. } => {
-                placement.id = own_id;
-                self.node_name(placement.node)
-            }
-            Item::Silence { id, .. } => {
-                *id = own_id;
-                "Silence".to_string()
-            }
-        };
-        let mut instance = self
-            .project()
-            .instances
-            .iter()
-            .find(|i| i.id == at.id)
-            .context("Section instance missing")?
-            .clone();
-        instance.overrides.push(own_item);
-        let label = format!(
-            "{subject} is this {}'s own here · edits stay on this instance · Revert to share with every {}",
-            placed.name, placed.name
-        );
-        let out = self.commit(vec![Edit::PutInstance { instance }], label)?;
-        self.set_selected_placement(Some(own_id));
-        self.set_score_inline(crate::layout::ScoreInlineFocus::Placement(own_id));
-        self.select_at_cursor();
-        Ok(out)
-    }
-
-    /// Remove an instance-owned override block (`placement`) so the section's shared block plays
-    /// here again.
-    pub(in crate::controller::dispatch) fn revert_section_block(
-        &mut self,
-        placement: Id,
-    ) -> Result<Outcome> {
-        let block = self.block(placement).context("Placement missing")?;
-        let Home::Instance(at) = block.home else {
-            bail!("This block is already shared across the section");
-        };
-        let placed = self
-            .placed_section_of(block.home)
-            .context("Section missing")?;
-        let lane = block.lane;
-        let start_step = block.start_step().max(0) as u32;
-        let subject = match &block.kind {
-            BlockKind::Play { placement, .. } => self.node_name(placement.node),
-            BlockKind::Silence { .. } => "Silence".to_string(),
-        };
-        let status = format!(
-            "Reverted this {}'s {} · every {} plays here again",
-            placed.name, subject, placed.name
-        );
-        let out = self.commit(
-            vec![Edit::RemovePlacement { id: placement }],
-            status.clone(),
-        )?;
-        let revealed = self
-            .project()
-            .sheets()
-            .lane(lane)
-            .iter()
-            .find(|played| {
-                played.from <= start_step
-                    && start_step < played.until
-                    && played.instance.is_some_and(|inst| inst.id == at.id)
-            })
-            .map(cadence_core::material::Played::id);
-        if let Some(next_id) = revealed {
-            self.set_selected_placement(Some(next_id));
-            self.set_score_inline(crate::layout::ScoreInlineFocus::Placement(next_id));
-        }
-        self.select_at_cursor();
-        self.set_status(status);
-        Ok(out)
-    }
-
     pub(crate) fn node_name(&self, node: Id) -> String {
-        self.node(node)
+        self.project()
+            .node(node)
             .map_or_else(|| "node".to_string(), |n| n.display_name())
     }
 
@@ -723,42 +378,10 @@ impl App {
         })
     }
 
-    /// What a status line calls a block that plays `node` and is written to `home`:
-    /// `placement` on the song, `Lead in every Verse`, `Lead in this Verse`.
-    pub(crate) fn block_name(&self, home: Home, node: Id) -> String {
-        let Some(placed) = self.placed_section_of(home) else {
-            return "placement".into();
-        };
-        let whose = if matches!(home, Home::Instance(_)) {
-            "this"
-        } else {
-            "every"
-        };
-        format!("{} in {whose} {}", self.node_name(node), placed.name)
-    }
-
-    /// What a status line calls any `Block` (placed node or explicit silence).
-    pub(crate) fn block_label(&self, block: &Block) -> String {
-        match &block.kind {
-            BlockKind::Play { placement, .. } => self.block_name(block.home, placement.node),
-            BlockKind::Silence { .. } => match self.placed_section_of(block.home) {
-                Some(placed) => {
-                    let whose = if matches!(block.home, Home::Instance(_)) {
-                        "this"
-                    } else {
-                        "every"
-                    };
-                    format!("Silence in {whose} {}", placed.name)
-                }
-                None => "silence".into(),
-            },
-        }
-    }
-
     /// The instance of `section` that a command without a bar means: the one under the
     /// Arrange cursor, otherwise the section's first.
-    fn instance_in_view(&self, section: Id) -> Option<PlacedSection> {
-        self.section_at_cursor()
+    fn instance_in_view(&self, section: Id, cursor: u32) -> Option<PlacedSection> {
+        self.placed_section_at(cursor)
             .filter(|placed| placed.section == section)
             .or_else(|| {
                 self.form()
@@ -782,15 +405,16 @@ impl App {
     /// plays there and the section is placed there. Either way the bars sound as they did,
     /// and every other instance now plays the same.
     pub(in crate::controller::dispatch) fn capture_section(
-        &mut self,
+        &self,
+        cursor: u32,
         section: Id,
         at: Option<u32>,
-    ) -> Result<Outcome> {
-        let project = self.project();
+    ) -> Result<EditDecision> {
+        let project = self.authored_project();
         let definition = project.section(section).context("Section missing")?.clone();
         let existing = match at {
             Some(step) => self.instance_covering(section, step),
-            None => self.instance_in_view(section),
+            None => self.instance_in_view(section, cursor),
         };
         let start = match (&existing, at) {
             (Some(placed), _) => placed.start_step,
@@ -800,8 +424,10 @@ impl App {
                 definition.name,
             ),
         };
-        let end = start + definition.length_steps;
-        let mut ids = self.playback.doc.transaction_ids();
+        let end = start
+            .checked_add(definition.length_steps)
+            .context("Section exceeds the song horizon")?;
+        let mut ids = self.transaction_ids();
         let mut items = if existing.is_some() {
             definition.items.clone()
         } else {
@@ -850,13 +476,11 @@ impl App {
         }
         if taken == 0 && existing.is_some() {
             let bar_map = project.bar_map();
-            self.select_at_cursor();
-            self.set_status(format!(
+            return Ok(EditDecision::Notice(format!(
                 "{} already owns everything heard in {}",
                 definition.name,
                 existing.map_or_else(String::new, |placed| placed.bars_label(&bar_map))
-            ));
-            return Ok(Outcome::default());
+            )));
         }
         let name = definition.name.clone();
         let instances = project.instances_of(section).len() + usize::from(existing.is_none());
@@ -872,31 +496,32 @@ impl App {
                 instance: SectionInstance::new(ids.allocate()?, section, start),
             });
         }
-        let out = self.commit_transaction(edits)?;
-        self.select_at_cursor();
-        self.set_status(format!(
+        let label = format!(
             "{name} now plays what was at bar {captured_bar} on {lanes_taken} lane{} · placed {instances} time{}",
             if lanes_taken == 1 { "" } else { "s" },
             if instances == 1 { "" } else { "s" },
-        ));
-        Ok(out)
+        );
+        Ok(EditDecision::Write(
+            document::SongEdit::new(edits, label).focus(workspace::EditFocus::Reselect),
+        ))
     }
 
     /// Write one instance of `section` back to the song as ordinary placements and take
     /// the instance off. The bars sound as they did; the section keeps its other instances.
     pub(in crate::controller::dispatch) fn detach_section(
-        &mut self,
+        &self,
+        cursor: u32,
         section: Id,
         at: Option<u32>,
-    ) -> Result<Outcome> {
-        let project = self.project();
+    ) -> Result<EditDecision> {
+        let project = self.authored_project();
         let definition = project.section(section).context("Section missing")?.clone();
         let placed = match at {
             Some(step) => self.instance_covering(section, step),
-            None => self.instance_in_view(section),
+            None => self.instance_in_view(section, cursor),
         }
         .with_context(|| format!("'{}' is not placed there", definition.name))?;
-        let mut ids = self.playback.doc.transaction_ids();
+        let mut ids = self.transaction_ids();
         let mut edits = Vec::new();
         let sheets = project.sheets();
         for lane in &project.lanes {
@@ -948,9 +573,7 @@ impl App {
         });
         let bar_map = project.bar_map();
         let left = project.instances_of(section).len() - 1;
-        let out = self.commit_transaction(edits)?;
-        self.select_at_cursor();
-        self.set_status(format!(
+        let label = format!(
             "{} are the song's own again · {} is placed {left} time{}",
             {
                 let mut bars = placed.bars_label(&bar_map);
@@ -961,20 +584,130 @@ impl App {
             },
             definition.name,
             if left == 1 { "" } else { "s" },
-        ));
-        Ok(out)
+        );
+        Ok(EditDecision::Write(
+            document::SongEdit::new(edits, label).focus(workspace::EditFocus::Reselect),
+        ))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::controller::dispatch) enum Jump {
+    Immediate(Segment),
+    Queued {
+        segment: Segment,
+        sooner: Option<u64>,
+    },
+}
+
+impl Jump {
+    pub(super) fn looping(self) -> bool {
+        match self {
+            Self::Immediate(segment) | Self::Queued { segment, .. } => segment.region.is_some(),
+        }
+    }
+}
+
+impl Playback {
+    /// A second press of the same destination shortens the wait to the
+    /// launch boundary. Otherwise finish the current section or loop first.
+    pub(super) fn plan_jump(
+        &self,
+        target: &PlacedSection,
+        boundary: Option<Boundary>,
+    ) -> Result<Jump> {
+        let looping = self.playing_loop().is_some();
+        let start = u64::from(target.start_step);
+        let len = u64::from(target.length_steps);
+        let now = self.performance().next_step;
+        if !self.performance().playing {
+            let segment =
+                Segment::new(now, start, looping.then_some((start, len)), self.end_rule());
+            return Ok(Jump::Immediate(segment));
+        }
+
+        let song_len = self.document().project().arrangement_steps().max(1) as u64;
+        let launch_at = self
+            .performance()
+            .boundary(
+                self.document().project(),
+                boundary.unwrap_or(self.document().project().timing.launch),
+            )?
+            .max(now);
+        let again = self
+            .performance()
+            .pending_timeline()
+            .is_some_and(|(_, seg)| {
+                seg.song == start && seg.region == looping.then_some((start, len))
+            });
+        let at = if boundary.is_some() || again {
+            launch_at
+        } else if looping {
+            self.performance()
+                .timeline()
+                .pass_end(now, song_len)
+                .filter(|&end| end > now)
+                .unwrap_or(launch_at)
+        } else {
+            self.performance()
+                .timeline()
+                .song_step(now, song_len)
+                .and_then(|cur| {
+                    self.document()
+                        .project()
+                        .instance_at(cur)
+                        .map(PlacedSection::from)
+                        .map(|placed| {
+                            now.saturating_add(u64::from(placed.end_step()).saturating_sub(cur))
+                        })
+                })
+                .filter(|&end| end > now)
+                .unwrap_or(launch_at)
+        };
+
+        let segment = Segment::new(at, start, looping.then_some((start, len)), self.end_rule());
+        Ok(Jump::Queued {
+            segment,
+            sooner: (boundary.is_none() && !again).then_some(launch_at),
+        })
+    }
+}
+
+impl Document {
+    pub(crate) fn section_delete_summary(&self, id: Id) -> Result<String> {
+        let sec = self
+            .authored_project()
+            .section(id)
+            .context("Section missing")?;
+        let bar_map = self.authored_project().bar_map();
+        let placed: Vec<PlacedSection> = self
+            .authored_project()
+            .form()
+            .into_iter()
+            .map(PlacedSection::from)
+            .filter(|placed| placed.section == id)
+            .collect();
+        let range = match placed.as_slice() {
+            [] => "not placed".to_string(),
+            [only] => only.bars_label(&bar_map),
+            several => format!("placed {} times", several.len()),
+        };
+        Ok(format!("Delete section '{}' ({range})?", sec.name))
     }
 
-    /// `tl`: loop the section under the Arrange cursor.
-    pub(in crate::controller::dispatch) fn loop_section_at_cursor(&mut self) -> Result<Outcome> {
-        let section = self
-            .section_at_cursor()
-            .context("No section under the cursor")?;
-        let out = self.activate_loop(section.region())?;
-        if self.live().pending_timeline().is_none() {
-            self.set_status(format!("Looping {}", section.name));
-        }
-        Ok(out)
+    pub(in crate::controller::dispatch) fn delete_section(
+        &self,
+        id: Id,
+    ) -> Result<document::SongEdit> {
+        let name = &self
+            .authored_project()
+            .section(id)
+            .context("Section missing")?
+            .name;
+        Ok(document::SongEdit::new(
+            vec![Edit::RemoveSection { id }],
+            format!("Deleted section '{name}'"),
+        ))
     }
 }
 
@@ -1055,7 +788,14 @@ mod tests {
 
         // Page to Bank 2 (`Tab` in Jam).
         app.press_keys(["Tab"]).unwrap();
-        assert_eq!(app.clamped_bank(), 1);
+        assert_eq!(
+            crate::commands::performance::PerformanceBank::new(
+                app.document().project(),
+                app.editor().input()
+            )
+            .index(),
+            1
+        );
 
         let frame2 = app.frame_view(&snap, "");
         let arr2 = frame2
@@ -1099,36 +839,59 @@ mod tests {
 
         // Pressing '1' on Bank 2 jumps to Sec 11 (step 320); pressing '2' jumps to Sec 12 (step 352).
         app.press_keys(["1"]).unwrap();
-        assert_eq!(app.arrange_ui().step, 10 * 32);
+        assert_eq!(app.editor().workspace().arrange().step, 10 * 32);
         app.press_keys(["2"]).unwrap();
-        assert_eq!(app.arrange_ui().step, 11 * 32);
+        assert_eq!(app.editor().workspace().arrange().step, 11 * 32);
 
         // Pressing '3' on Bank 2 MUST fail cleanly instead of jumping to Sec 3 from Bank 1!
         let err = app
-            .number_key('3')
+            .press_key("Alt+3")
             .expect_err("empty Bank 2 slot must not leak Bank 1 Sec 3");
         assert!(format!("{err:#}").contains("No section on 3"));
-        assert_eq!(app.arrange_ui().step, 11 * 32);
+        assert_eq!(app.editor().workspace().arrange().step, 11 * 32);
 
         // Absolute MIDI/ProgramChange jump (index 0 = Sec 1, index 11 = Sec 12) stays bank-independent.
-        app.trigger_section_jump(0).unwrap();
-        assert_eq!(app.arrange_ui().step, 0);
-        app.trigger_section_jump(11).unwrap();
-        assert_eq!(app.arrange_ui().step, 11 * 32);
+        app.apply(cadence_core::runtime::MidiMessage::ProgramChange {
+            channel: 0,
+            program: 0,
+        })
+        .unwrap();
+        assert_eq!(app.editor().workspace().arrange().step, 0);
+        app.apply(cadence_core::runtime::MidiMessage::ProgramChange {
+            channel: 0,
+            program: 11,
+        })
+        .unwrap();
+        assert_eq!(app.editor().workspace().arrange().step, 11 * 32);
     }
 
     #[test]
     fn bank_2_for_many_lanes_with_few_sections_keeps_bank_1_sections_accessible() {
         let mut app = app_with_sections_and_lanes(4, 12);
         app.press_keys(["Ctrl+j", "Tab"]).unwrap();
-        assert_eq!(app.clamped_bank(), 1);
-        assert_eq!(app.effective_bank_sections().len(), 4);
+        assert_eq!(
+            crate::commands::performance::PerformanceBank::new(
+                app.document().project(),
+                app.editor().input()
+            )
+            .index(),
+            1
+        );
+        assert_eq!(
+            crate::commands::performance::PerformanceBank::new(
+                app.document().project(),
+                app.editor().input()
+            )
+            .sections()
+            .len(),
+            4
+        );
 
         app.press_keys(["4"]).unwrap();
-        assert_eq!(app.arrange_ui().step, 3 * 32);
+        assert_eq!(app.editor().workspace().arrange().step, 3 * 32);
 
         let err = app
-            .number_key('5')
+            .press_key("Alt+5")
             .expect_err("slot 5 beyond 4 sections must report missing");
         assert!(format!("{err:#}").contains("No section on 5"));
     }
@@ -1138,9 +901,24 @@ mod tests {
         let mut app = app_with_sections_and_lanes(12, 4);
         app.press_keys(["g", "w"]).unwrap();
         app.press_keys(["Ctrl+j", "Tab"]).unwrap();
-        assert_eq!(app.clamped_bank(), 1);
-        assert!(app.bank_lanes().is_empty());
-        assert_eq!(app.play_bank_lanes().len(), 4);
+        assert_eq!(
+            crate::commands::performance::PerformanceBank::new(
+                app.document().project(),
+                app.editor().input()
+            )
+            .index(),
+            1
+        );
+        assert!(app.document().project().lanes.len() < crate::LANE_KEYS.len());
+        assert_eq!(
+            crate::commands::performance::PerformanceBank::new(
+                app.document().project(),
+                app.editor().input()
+            )
+            .lanes()
+            .len(),
+            4
+        );
 
         let snap = AudioSnapshot::default();
         let frame = app.frame_view(&snap, "");
@@ -1163,10 +941,13 @@ mod tests {
         assert_eq!(bank.lanes[0].key_char, Some('q'));
         assert_eq!(bank.lanes[3].key_char, Some('r'));
 
-        app.open_lane_layer('r').unwrap();
-        assert_eq!(app.lane_layer(), Some(app.project().lanes[3].id));
+        app.press_key("Alt+r").unwrap();
+        assert_eq!(
+            app.editor().lane_layer(),
+            Some(app.document().project().lanes[3].id)
+        );
         let err = app
-            .open_lane_layer('t')
+            .press_key("Alt+t")
             .expect_err("slot t beyond 4 lanes must report missing");
         assert!(format!("{err:#}").contains("No lane on t"));
     }
@@ -1178,8 +959,9 @@ mod tests {
         let snap = AudioSnapshot::default();
 
         // Select the last lane (Lane 12, index 11) in Bank 1.
-        app.select_bank_slot(11, 0);
-        assert_eq!(app.bank_ui().lane_index(), 11);
+        app.apply(crate::Cursor::BankSlot { lane: 11, slot: 0 })
+            .unwrap();
+        assert_eq!(app.editor().workspace().bank().lane_index(), 11);
         // Open Bank deck so Bank 1/2 sections are projected alongside Arrange, then enter Jam.
         app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
         let frame1 = app.frame_view(&snap, "");
@@ -1199,11 +981,27 @@ mod tests {
         assert_eq!(bank1.lanes[11].key_char, None);
 
         // Select Lane 11 (index 10) and switch to Bank 2 in Jam Mode.
-        app.select_bank_slot(10, 0);
-        assert_eq!(app.bank_ui().lane_index(), 10);
+        app.apply(crate::Cursor::BankSlot { lane: 10, slot: 0 })
+            .unwrap();
+        assert_eq!(app.editor().workspace().bank().lane_index(), 10);
         app.press_keys(["Ctrl+j", "Tab"]).unwrap();
-        assert_eq!(app.clamped_bank(), 1);
-        assert_eq!(app.play_bank_lanes().len(), 2);
+        assert_eq!(
+            crate::commands::performance::PerformanceBank::new(
+                app.document().project(),
+                app.editor().input()
+            )
+            .index(),
+            1
+        );
+        assert_eq!(
+            crate::commands::performance::PerformanceBank::new(
+                app.document().project(),
+                app.editor().input()
+            )
+            .lanes()
+            .len(),
+            2
+        );
 
         let frame2 = app.frame_view(&snap, "");
         let bank2 = frame2
@@ -1231,10 +1029,13 @@ mod tests {
         assert_eq!(hud2.lanes[1].1, "Lane 12");
 
         // Bank 2 slot 'q' targets Lane 11; empty Bank 2 slot 'e' must not leak Bank 1 Lane 3!
-        app.open_lane_layer('q').unwrap();
-        assert_eq!(app.lane_layer(), Some(app.project().lanes[10].id));
+        app.press_key("Alt+q").unwrap();
+        assert_eq!(
+            app.editor().lane_layer(),
+            Some(app.document().project().lanes[10].id)
+        );
         let err = app
-            .open_lane_layer('e')
+            .press_key("Alt+e")
             .expect_err("empty Bank 2 lane slot must not leak Bank 1 Lane 3");
         assert!(format!("{err:#}").contains("No lane on e"));
     }
@@ -1258,17 +1059,17 @@ mod tests {
             section: Some(section),
             instance: None,
         };
-        let revision = app.revision();
+        let revision = app.document().revision();
         let error = app.apply(silence(8)).unwrap_err();
         assert!(error.to_string().contains("identity space exhausted"));
-        assert_eq!(app.project(), &project);
-        assert_eq!(app.revision(), revision);
+        assert_eq!(app.document().project(), &project);
+        assert_eq!(app.document().revision(), revision);
 
         app.apply(silence(0)).unwrap();
-        assert_eq!(app.project().max_id(), Id::MAX);
+        assert_eq!(app.document().project().max_id(), Id::MAX);
         // Removing the exact span needs no ID, and its retired ID stays retired.
         app.apply(silence(0)).unwrap();
-        assert_eq!(app.project().sections[0].items.len(), 1);
+        assert_eq!(app.document().project().sections[0].items.len(), 1);
         assert!(app.apply(silence(0)).is_err());
     }
 
@@ -1294,14 +1095,14 @@ mod tests {
             voice: Default::default(),
         })
         .unwrap();
-        let lead_lane = app.project().lanes[0].id;
+        let lead_lane = app.document().project().lanes[0].id;
         app.apply(Action::CreateSection {
             name: "Chorus".into(),
             start_step: 128,
             length_steps: 128,
         })
         .unwrap();
-        let chorus_id = app.project().sections[0].id;
+        let chorus_id = app.document().project().sections[0].id;
         app.apply(Action::SetSectionKey {
             section: chorus_id,
             key: Some(cadence_core::material::Key {
@@ -1316,7 +1117,7 @@ mod tests {
             at_step: Some(128),
         })
         .unwrap();
-        let captured = app.project().sections[0].items[0]
+        let captured = app.document().project().sections[0].items[0]
             .as_play()
             .expect("captured Play item");
         assert_eq!(captured.context, ContextMode::Own);
@@ -1324,17 +1125,24 @@ mod tests {
         // Slide the captured Chorus block 4 steps earlier into pickup territory (bar 8.4, step 124).
         let sec_item_id = captured.id;
         app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-        app.apply(crate::Cursor::Score(Some(lead_lane), 128));
-        assert_eq!(app.selected_placement(), Some(sec_item_id));
-        app.apply_pointer_op(crate::pointer::DragOp::MoveArrangePlacement {
+        app.apply(crate::Cursor::Score(Some(lead_lane), 128))
+            .unwrap();
+        assert_eq!(
+            app.editor().workspace().selection().placement(),
+            Some(sec_item_id)
+        );
+        app.apply(crate::pointer::DragOp::MoveArrangePlacement {
             lane_id: lead_lane,
             placement_id: sec_item_id,
             new_start_step: 124,
         })
         .unwrap();
-        assert_eq!(app.project().sections[0].items[0].start_step(), -4);
+        assert_eq!(
+            app.document().project().sections[0].items[0].start_step(),
+            -4
+        );
 
-        let compiled = app.compiled_project();
+        let compiled = app.document().compiled();
         let pickup_ev = compiled
             .step_events(124)
             .iter()

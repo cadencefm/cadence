@@ -453,7 +453,7 @@ impl TransformForm {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum InlineCurve {
+pub(crate) enum InlineCurve {
     Degrees,
     Velocity,
     Control,
@@ -472,7 +472,7 @@ impl InlineCurve {
         )
     }
 
-    pub(super) fn body(self) -> NodeBody {
+    pub(crate) fn body(self) -> NodeBody {
         let (unit, mode, value) = match self {
             Self::Degrees => (ValueUnit::Degrees, ValueMode::Hold, 0.0),
             Self::Velocity => (
@@ -1127,7 +1127,7 @@ impl Draft {
         }
     }
 
-    fn commit_defaults(&mut self, project: &Project) -> DraftOutcome {
+    pub(super) fn commit_defaults(&mut self, project: &Project) -> DraftOutcome {
         // Accepting an extra node clears its cursor and stays on the field for confirmation.
         let mut visited = std::collections::HashSet::new();
         while visited.insert((self.field, self.links.extra_cursor)) {
@@ -1140,7 +1140,7 @@ impl Draft {
         DraftOutcome::Continue
     }
 
-    fn advance(&mut self, project: &Project) -> DraftOutcome {
+    pub(super) fn advance(&mut self, project: &Project) -> DraftOutcome {
         if self.field == DraftField::ExtraNodes {
             if let Some(id) = self.links.extra_cursor {
                 if let Err(error) = self.validate_extra_candidate(project, id) {

@@ -10,7 +10,7 @@ use cadence_core::music::{MAX_DEGREE, MIN_DEGREE};
 
 const OCTAVE: i16 = 12;
 
-pub(super) enum Change {
+pub(in crate::controller) enum Change {
     Replace { node: Node, label: String },
     Wrap(TransformOp),
 }
@@ -82,7 +82,7 @@ impl PatternQuickTransform {
         }
     }
 
-    pub(super) fn prepare(
+    pub(in crate::controller) fn prepare(
         self,
         project: &Project,
         id: Id,
@@ -264,17 +264,45 @@ mod tests {
                 body: body.clone(),
             })
             .unwrap();
-            let node = app.selected_node().unwrap();
-            app.apply_pattern_quick_transform(node, PatternQuickTransform::DoubleLength)
-                .unwrap();
-            assert_eq!(app.node_period(node), 6);
-            app.apply(crate::Cursor::Step(5));
-            app.apply_pattern_quick_transform(node, PatternQuickTransform::HalveLength)
-                .unwrap();
-            assert_eq!(app.cursor(), 2);
-            assert_eq!(app.node(node).unwrap().body, body);
+            let node = app.editor().workspace().selection().node().unwrap();
+            crate::pointer::choose_petal(
+                &mut app,
+                crate::RadialTarget::PatternStep {
+                    node_id: node,
+                    step: 0,
+                },
+                |cmd| {
+                    matches!(
+                        cmd,
+                        crate::RadialCommand::PatternTransform {
+                            op: PatternQuickTransform::DoubleLength,
+                            ..
+                        }
+                    )
+                },
+            );
+            assert_eq!(app.document().project().node_period(node).unwrap(), 6);
+            app.apply(crate::Cursor::Step(5)).unwrap();
+            crate::pointer::choose_petal(
+                &mut app,
+                crate::RadialTarget::PatternStep {
+                    node_id: node,
+                    step: 5,
+                },
+                |cmd| {
+                    matches!(
+                        cmd,
+                        crate::RadialCommand::PatternTransform {
+                            op: PatternQuickTransform::HalveLength,
+                            ..
+                        }
+                    )
+                },
+            );
+            assert_eq!(app.editor().workspace().material_position().step(), 2);
+            assert_eq!(app.document().project().node(node).unwrap().body, body);
             app.apply(Action::Undo).unwrap();
-            assert_eq!(app.node_period(node), 6);
+            assert_eq!(app.document().project().node_period(node).unwrap(), 6);
         }
     }
 }

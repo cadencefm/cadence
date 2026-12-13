@@ -1,6 +1,6 @@
 //! Pickers: a list over the working deck that filters as you type after `/`,
 //! chooses with a digit or Enter, and auditions with `A`.
-use super::links_ui::LinkMenuAction;
+use super::links::LinkMenuAction;
 use super::*;
 use crate::layout::TileId;
 use crate::preview_browser::{FilterListKeyOutcome, FilterPicker};
@@ -32,180 +32,137 @@ fn quick_digit_choose_hint(count: usize, separator: &str) -> String {
     }
 }
 
-#[derive(Clone, Debug)]
-pub(crate) enum Purpose {
-    Replace {
-        placement: Id,
-        what: Replacement,
-    },
-    ReplaceLaneRack {
+use crate::preferences::{InputEdit, OutputEdit};
+use crate::zones::AddZoneTemplate;
+use cadence_core::midi_map::{MidiPadMode, MidiTarget};
+
+use crate::devices::DeviceChoice;
+
+/// The item owns its typed payload through filtering, scrolling and activation.
+pub(in crate::controller) enum Pick {
+    Action(Box<Action>),
+    Studio(StudioCommand),
+    Device(DeviceChoice),
+    Pin(ScorePin),
+    Parameter(ParamRef),
+    Workflow(RackRef, WorkflowKind),
+    Launch(Id, Option<Id>),
+    Place(Id, u32, Option<Id>),
+    ReplaceNode(Id, Id),
+    ReplaceRack {
         lane: Id,
-    },
-    PlacementContext {
-        placement: Id,
-        choices: Vec<ContextMode>,
-    },
-    PinValue {
-        scope: PinScope,
-        targets: Vec<ParamRef>,
-    },
-    SectionConductorSlot {
-        slot: ConductorSlotParam,
-    },
-    BankAddLaunchable {
-        lane: Id,
-    },
-    LaunchCycle,
-    FilterEnvSource {
-        device: Id,
-    },
-    GraphRouteRack {
         rack: Id,
+        placement: Option<Id>,
     },
-    GraphEditCable {
-        cables: Vec<GraphCable>,
+    MoveEffect(Id, RackRef),
+    FilterSource(Id, Option<Id>),
+    Cycle(Id),
+    Link(LinkMenuAction),
+    GraphCable {
+        cable: GraphCable,
+        delete: bool,
     },
-    GraphDeleteCable {
-        cables: Vec<GraphCable>,
-    },
-    Workflow {
-        rack: Option<RackRef>,
-        kinds: Vec<WorkflowKind>,
-    },
-    RackAddModule {
+    ZoneTemplate(Id, AddZoneTemplate),
+    ZoneSample(Id),
+    PresetBrowser {
         rack: Id,
-        zone_id: u16,
-        kinds: Vec<ModuleKindTag>,
+        zone: Option<u16>,
     },
-    RackAddZone {
+    ZonePreset {
         rack: Id,
+        zone: Option<u16>,
+        id: String,
     },
-    RackZonePreset {
-        rack: Id,
-        replace_active: bool,
-        preset_ids: Vec<String>,
-    },
-    RackConnectCable {
-        rack: Id,
-        zone_id: u16,
-        from_module: u16,
-        targets: Vec<(u16, InPort)>,
-    },
-    RackRepatchCable {
-        rack: Id,
-        zone_id: u16,
-        cable_id: u16,
-        targets: Vec<(u16, InPort)>,
-    },
-    RackSelectCable {
-        rack: Id,
-        zone_id: u16,
-    },
-    MacroBindTarget {
-        slot: u8,
-        targets: Vec<ParamRef>,
-    },
-    LinkMenu {
-        actions: Vec<LinkMenuAction>,
-    },
-    MidiPort {
-        is_input: bool,
-        ports: Vec<Option<String>>,
-    },
-    MidiProfile,
-    MidiPadMode,
-    MidiAddMapping {
-        targets: Vec<(cadence_core::midi_map::MidiTarget, String)>,
-    },
-    AudioOutput {
-        devices: Vec<Option<String>>,
-    },
-    AudioInput {
-        devices: Vec<Option<String>>,
-    },
-    AudioSampleRate {
-        rates: Vec<Option<u32>>,
-    },
-    AudioBufferSize {
-        sizes: Vec<Option<u32>>,
-    },
-    SliceToKit {
+    Patch {
         rack: Id,
         zone: u16,
-        module: u16,
+        from: u16,
+        to: u16,
+        port: InPort,
     },
-    MoveEffectToRack {
-        device_id: Id,
+    Repatch {
+        rack: Id,
+        zone: u16,
+        cable: u16,
+        to: u16,
+        port: InPort,
     },
-    PlaceExistingOnLane {
+    Cable {
+        rack: Id,
+        zone: u16,
+        cable: u16,
+    },
+    Stage {
+        tile: TileId,
+        name: String,
+        body: Box<NodeBody>,
+    },
+    Side {
+        tile: TileId,
+        node: Id,
+        slot: usize,
+        expected: Id,
+        with: Id,
+    },
+    Use {
         lane: Id,
-        start_step: u32,
-    },
-    MaterialAddStage {
-        tile: TileId,
-        bodies: Vec<(String, cadence_core::material::NodeBody)>,
-    },
-    MaterialSwapSideInput {
-        tile: TileId,
-        target_node: Id,
-        side_index: usize,
-    },
-    MaterialJumpUse {
-        targets: Vec<(Id, Id, u32)>,
+        placement: Id,
+        step: u32,
     },
 }
 
-impl Purpose {
-    fn cancel_message(&self) -> &'static str {
-        match self {
-            Self::LaunchCycle => "Launch quantize unchanged",
-            Self::FilterEnvSource { .. } => "Env source unchanged",
-            Self::GraphRouteRack { .. } => "Routing unchanged",
-            Self::GraphEditCable { .. }
-            | Self::GraphDeleteCable { .. }
-            | Self::RackConnectCable { .. }
-            | Self::RackRepatchCable { .. }
-            | Self::RackSelectCable { .. } => "Cables unchanged",
-            Self::RackAddModule { .. } => "No module added",
-            Self::BankAddLaunchable { .. } => "No launchable added to lane",
-            Self::PlacementContext { .. } => "Placement context unchanged",
-            Self::PinValue { .. } => "No value pinned",
-            Self::SectionConductorSlot { .. } => "Section conductor unchanged",
-            Self::MacroBindTarget { .. } => "No binding added",
-            Self::LinkMenu { .. } => "Links unchanged",
-            Self::Workflow { .. } => "Nothing added",
-            Self::MidiPort { .. } | Self::MidiProfile | Self::MidiPadMode => {
-                "MIDI settings unchanged"
+impl Pick {
+    fn action(action: Action) -> Self {
+        Self::Action(Box::new(action))
+    }
+
+    fn audition(
+        &self,
+        project: &Project,
+        workspace: &workspace::Workspace,
+    ) -> Option<AuditionRequest> {
+        let (node, rack) = match *self {
+            Self::ReplaceNode(_, node)
+            | Self::Cycle(node)
+            | Self::FilterSource(_, Some(node))
+            | Self::Place(_, _, Some(node)) => (node, None),
+            Self::ReplaceRack {
+                lane,
+                rack,
+                placement,
+            } => {
+                let node = if let Some(id) = placement {
+                    project.any_placement(id)?.1.node
+                } else {
+                    workspace.lane_representative_chain(project, lane)?.1
+                };
+                (node, Some(rack))
             }
-            Self::MidiAddMapping { .. } => "No MIDI mapping added",
-            Self::AudioOutput { .. }
-            | Self::AudioInput { .. }
-            | Self::AudioSampleRate { .. }
-            | Self::AudioBufferSize { .. } => "Audio device settings unchanged",
-            Self::RackAddZone { .. } | Self::RackZonePreset { .. } => "Zones unchanged",
-            Self::SliceToKit { .. } => "Slice to Rack Kit cancelled",
-            Self::MoveEffectToRack { .. } => "Effect rack unchanged",
-            Self::PlaceExistingOnLane { .. } => "Nothing placed",
-            Self::MaterialAddStage { .. } => "No stage added",
-            Self::MaterialSwapSideInput { .. } => "Side input unchanged",
-            Self::MaterialJumpUse { .. } => "Stayed on current placement",
-            Self::Replace { .. } | Self::ReplaceLaneRack { .. } => "Nothing replaced",
+            Self::Launch(lane, Some(node)) => (node, Some(project.lane(lane)?.rack)),
+            _ => return None,
+        };
+        if project.node_type(node).ok()? != NodeType::Notes
+            || rack.is_some_and(|rack| project.voice_rack(rack).is_none())
+        {
+            return None;
         }
+        Some(AuditionRequest::Picker { node, rack })
     }
 }
 
-struct PickerAudition {
-    node: Id,
-    rack: Option<Id>,
+struct Item {
+    choice: Pick,
+    name: String,
+    detail: String,
+    current: bool,
 }
 
-#[derive(Clone, Debug)]
+type Row<T> = (T, String, String);
+
 pub(crate) struct Picker {
-    purpose: Purpose,
     title: String,
-    /// Each choice carries a stable ID alongside its name and description.
-    list: FilterPicker<(Id, String, String)>,
-    current: Option<Id>,
+    cancel: &'static str,
+    list: FilterPicker<Item>,
 }
 
 /// What the UI shows for an open picker.
@@ -246,422 +203,30 @@ fn audio_device_rows<'a>(
 }
 
 impl Picker {
-    /// Assign an ID once, before filtering, to keep each row paired with its payload.
-    fn indexed<T: PartialEq>(
-        title: impl Into<String>,
-        rows: impl IntoIterator<Item = (T, String, String)>,
-        selected: Option<&T>,
-        purpose: impl FnOnce(Vec<T>) -> Purpose,
-    ) -> Self {
-        let (values, items): (Vec<_>, Vec<_>) = rows
-            .into_iter()
-            .enumerate()
-            .map(|(id, (value, label, detail))| (value, (id as Id, label, detail)))
-            .unzip();
-        let current =
-            selected.map(|selected| values.iter().position(|v| v == selected).unwrap_or(0));
-        Self {
-            title: title.into(),
-            purpose: purpose(values),
-            list: FilterPicker::new(items, current.unwrap_or(0)),
-            current: current.map(|index| index as Id),
-        }
+    pub(super) fn present(mut self, overlays: &mut OverlayStack) -> Reply {
+        self.list.clamp_cursor(self.list.entries.len());
+        let message = self.choice_status();
+        overlays.open_picker(Box::new(self));
+        Reply::Message(message)
     }
 
-    #[cfg(test)]
-    pub(crate) fn purpose(&self) -> &Purpose {
-        &self.purpose
-    }
-
-    fn matches(item: &(Id, String, String), query: &str) -> bool {
-        query.is_empty() || matches_query(query, &item.1)
-    }
-
-    pub(crate) fn select_row(&mut self, row: usize) -> bool {
-        let count = self.list.visible_count(Self::matches);
-        self.list.select_row(row, count)
-    }
-
-    pub(crate) fn scroll(&mut self, delta: isize) {
-        let count = self.list.visible_count(Self::matches);
-        self.list.step_scroll(delta, count);
-    }
-
-    pub(crate) fn begin_search(&mut self) {
-        self.list.begin_search();
-    }
-
-    pub(crate) fn searching(&self) -> bool {
-        self.list.searching()
-    }
-
-    pub(crate) fn choose_hint(&self) -> String {
-        quick_digit_choose_hint(self.list.visible_count(Self::matches), "/")
-    }
-
-    pub(crate) fn choice_status(&self) -> String {
-        let count = self.list.visible_count(Self::matches);
-        if self.searching() {
-            return format!(
-                "{} · {count} match{}",
-                self.title,
-                if count == 1 { "" } else { "es" }
-            );
-        }
-        if count == 0 {
-            return format!("{} · no matching choices", self.title);
-        }
-        let choices = quick_digit_choose_hint(count, " / ");
-        format!("{} · {choices} choose", self.title)
-    }
-
-    pub(crate) fn query(&self) -> &str {
-        &self.list.query
-    }
-
-    fn visible(&self) -> impl Iterator<Item = &(Id, String, String)> {
-        let query = self.list.query.trim();
-        self.list
-            .entries
-            .iter()
-            .filter(move |item| Self::matches(item, query))
-    }
-
-    fn choice(&self, row: Option<usize>) -> Option<Id> {
-        self.visible()
-            .nth(row.unwrap_or(self.list.cursor))
-            .map(|row| row.0)
-    }
-}
-
-impl App {
-    /// Items for a replace picker. Nodes are listed by their relation to `current`:
-    /// the current one, then what derives from it, then what it is made of, then the rest.
-    fn replace_picker_items(&self, what: Replacement, current: Id) -> Vec<(Id, String, String)> {
-        match what {
-            Replacement::Node => {
-                let project = self.project();
-                let counts = project.pointer_counts();
-                let current_name = project
-                    .node(current)
-                    .map_or_else(String::new, Node::display_name);
-                let mut ranked: Vec<(u8, (Id, String, String))> = project
-                    .nodes
-                    .iter()
-                    .filter(|n| {
-                        (crate::workspace::is_bank_material(n, &counts) || n.id == current)
-                            && project.node_type(n.id).is_ok_and(|t| t == NodeType::Notes)
-                    })
-                    .map(|n| {
-                        let (rank, relation) = if n.id == current {
-                            (0, String::new())
-                        } else if project.derives_from(n.id, current) {
-                            (1, format!(" · from {current_name}"))
-                        } else if project.derives_from(current, n.id) {
-                            (2, " · source".to_string())
-                        } else {
-                            (3, String::new())
-                        };
-                        let detail = format!("{}{relation}", n.body.summary());
-                        (rank, (n.id, n.display_name(), detail))
-                    })
-                    .collect();
-                ranked.sort_by_key(|(rank, _)| *rank);
-                ranked.into_iter().map(|(_, item)| item).collect()
-            }
-            Replacement::Rack => self
-                .project()
-                .racks
-                .iter()
-                .filter_map(|r| {
-                    let voice = r.voice_patch()?;
-                    let zones = voice.zones.len();
-                    let mods: usize = voice.zones.iter().map(|z| z.modules.len()).sum();
-                    Some((r.id, r.name.clone(), format!("Rack · {zones}z/{mods}m")))
-                })
-                .collect(),
-        }
-    }
-
-    pub(crate) fn open_replace(&mut self, placement: Id, what: Replacement) -> Result<Outcome> {
-        let (lane, p) = self.placement(placement).context("Placement missing")?;
-        let bar = self
-            .project()
-            .bar_map()
-            .bar_at_step(p.start_step.max(0) as u64)
-            .bar
-            + 1;
-        let (title, current) = match what {
-            Replacement::Node => (format!("REPLACE NODE · {} · bar {bar}", lane.name), p.node),
-            Replacement::Rack => (
-                format!("REPLACE SOUND · {} · bar {bar}", lane.name),
-                lane.rack,
-            ),
-        };
-        let items = self.replace_picker_items(what, current);
-        let cursor = items
-            .iter()
-            .position(|(id, _, _)| *id == current)
-            .unwrap_or(0);
-        self.open_picker(Picker {
-            purpose: Purpose::Replace { placement, what },
-            title,
-            list: FilterPicker::new(items, cursor),
-            current: Some(current),
-        });
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn open_replace_lane_rack(&mut self, lane_id: Id) -> Result<Outcome> {
-        let lane = self.lane(lane_id).context("Lane missing")?;
-        let lane_name = lane.name.clone();
-        let current = lane.rack;
-        let items = self.replace_picker_items(Replacement::Rack, current);
-        let cursor = items
-            .iter()
-            .position(|(id, _, _)| *id == current)
-            .unwrap_or(0);
-        self.open_picker(Picker {
-            purpose: Purpose::ReplaceLaneRack { lane: lane_id },
-            title: format!("REBIND SOUND · {lane_name}"),
-            list: FilterPicker::new(items, cursor),
-            current: Some(current),
-        });
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn open_placement_context_picker(&mut self, placement: Id) -> Result<Outcome> {
-        let block = self.block(placement).context("Placement missing")?;
-        let home = block.home;
-        let (lane, p) = self.placement(placement).context("Placement missing")?;
-        let lane_name = lane.name.clone();
-        let current_mode = p.context;
-        let rows = self.context_mode_candidates(home).into_iter().map(|mode| {
-            let label = self.format_context_mode(mode);
-            let detail = match mode {
-                ContextMode::Follow => {
-                    "Use harmony, key and feel at the current song position".into()
-                }
-                ContextMode::Own => {
-                    "Use the owning section’s harmony, key and feel, including pickups".into()
-                }
-                ContextMode::Instance(_) => {
-                    "Use this visit’s harmony, key and feel wherever the phrase plays".into()
-                }
-            };
-            (mode, label, detail)
-        });
-        self.open_picker(Picker::indexed(
-            format!("PLACEMENT CONTEXT · {lane_name}"),
-            rows,
-            Some(&current_mode),
-            |choices| Purpose::PlacementContext { placement, choices },
-        ));
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn open_pin_value_picker(&mut self, scope: PinScope) -> Result<Outcome> {
-        let project = self.project();
-        let label = scope.label(project)?;
-        let existing = scope.values(project)?;
-        let all = self.all_bindable_macro_targets();
-        ensure!(
-            !all.is_empty(),
-            "No parameters available to pin in this project yet"
-        );
-        let rows = all.into_iter().map(|(addr, name, cur)| {
-            let detail = match existing.iter().find(|(a, _)| *a == addr) {
-                Some((_, v)) => format!("{} · [pinned]", self.format_param(addr, *v)),
-                None => cur,
-            };
-            (addr, name, detail)
-        });
-        self.open_picker(Picker::indexed(
-            format!("PIN VALUE ON {} · {label}", scope.kind()),
-            rows,
-            None,
-            |targets| Purpose::PinValue { scope, targets },
-        ));
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn open_section_conductor_slot_picker(
-        &mut self,
-        slot: ConductorSlotParam,
-    ) -> Result<Outcome> {
-        let sections = &self.project().sections;
-        ensure!(
-            !sections.is_empty(),
-            "Create a section before setting section {}",
-            slot.label().to_lowercase()
-        );
-        if sections.len() == 1 {
-            return self.begin_param_value_input(
-                ParamRef::Section {
-                    section: sections[0].id,
-                    slot,
-                },
-                String::new(),
-            );
-        }
-        let items: Vec<(Id, String, String)> = sections
-            .iter()
-            .map(|sec| {
-                let cur = match slot {
-                    ConductorSlotParam::Tempo => sec.conductor.tempo.map_or_else(
-                        || "Inherited (song)".into(),
-                        |t| slot.format_native(t as f32),
-                    ),
-                    ConductorSlotParam::Feel => sec
-                        .conductor
-                        .feel
-                        .map_or_else(|| "Inherited (song)".into(), |f| slot.format_native(f)),
-                };
-                (sec.id, sec.name.clone(), cur)
-            })
-            .collect();
-        self.open_picker(Picker {
-            purpose: Purpose::SectionConductorSlot { slot },
-            title: format!("SET SECTION {}", slot.label().to_ascii_uppercase()),
-            list: FilterPicker::new(items, 0),
-            current: None,
-        });
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn open_bank_add_launchable_picker(&mut self, lane: Id) -> Result<Outcome> {
-        let lane_obj = self.lane(lane).context("Lane missing")?;
-        ensure!(
-            lane_obj.launch.len() < cadence_core::material::MAX_LANE_LAUNCHABLES,
-            "Lane '{}' already has {} launchable slots",
-            lane_obj.name,
-            cadence_core::material::MAX_LANE_LAUNCHABLES
-        );
-        let lane_name = lane_obj.name.clone();
-        let existing: HashSet<Id> = lane_obj.launch.iter().map(|e| e.node).collect();
-        let project = self.project();
-        let mut candidates: Vec<(bool, (Id, String, String))> = self
-            .visible_nodes()
-            .into_iter()
-            .filter(|n| {
-                !existing.contains(&n.id)
-                    && project.node_type(n.id).is_ok_and(|t| t == NodeType::Notes)
-            })
-            .map(|n| {
-                let in_use = !project.consumers(n.id).is_empty();
-                let detail = if in_use {
-                    n.body.summary()
-                } else {
-                    format!("{} · unused", n.body.summary())
-                };
-                (in_use, (n.id, n.display_name(), detail))
-            })
-            .collect();
-        candidates.sort_by_key(|(in_use, _)| *in_use);
-        let mut items: Vec<(Id, String, String)> =
-            candidates.into_iter().map(|(_, item)| item).collect();
-        items.push((
-            0,
-            "[+] New Notes Pattern".into(),
-            format!("Create a fresh 1-bar Notes pattern and add it to {lane_name}"),
-        ));
-        self.open_picker(Picker {
-            purpose: Purpose::BankAddLaunchable { lane },
-            title: format!("ADD LAUNCH SLOT · {lane_name}"),
-            list: FilterPicker::new(items, 0),
-            current: None,
-        });
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn open_move_effect_rack_picker(&mut self, device_id: Id) -> Result<Outcome> {
-        let (owner, dev) = self
-            .project()
-            .device(device_id)
-            .context("Effect device missing")?;
-        let dev_name = dev.name.clone();
-        let mut items: Vec<(Id, String, String)> = self
-            .project()
-            .racks
-            .iter()
-            .map(|r| {
-                let is_cur = owner == RackRef::Rack(r.id);
-                let detail = if is_cur {
-                    format!("{} · current ({} FX)", r.role().label(), r.chain.len())
-                } else {
-                    format!("{} · {} FX", r.role().label(), r.chain.len())
-                };
-                (r.id, r.name.clone(), detail)
-            })
-            .collect();
-        let master_fx = self.project().master.chain.len();
-        items.push((
-            0,
-            "Master".into(),
-            if owner == RackRef::Master {
-                format!("Master · current ({master_fx} FX)")
-            } else {
-                format!("Master · {master_fx} FX")
-            },
-        ));
-        let current = match owner {
-            RackRef::Master => Some(0),
-            RackRef::Rack(rid) => Some(rid),
-        };
-        self.open_picker(Picker {
-            purpose: Purpose::MoveEffectToRack { device_id },
-            title: format!("MOVE EFFECT TO RACK · {dev_name}"),
-            list: FilterPicker::new(items, 0),
-            current,
-        });
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn open_place_existing_on_lane_picker(
-        &mut self,
-        lane: Id,
-        start_step: u32,
-    ) -> Result<Outcome> {
-        let lane_name = self.lane(lane).context("Lane missing")?.name.clone();
-        let project = self.project();
-        let mut items: Vec<(Id, String, String)> = self
-            .visible_nodes()
-            .into_iter()
-            .filter(|n| project.node_type(n.id).is_ok_and(|t| t == NodeType::Notes))
-            .map(|n| (n.id, n.display_name(), n.body.summary()))
-            .collect();
-        items.insert(
-            0,
-            (
-                0,
-                "[+] New Notes Pattern".into(),
-                format!("Create a fresh Notes pattern and place on {lane_name}"),
-            ),
-        );
-        self.open_picker(Picker {
-            purpose: Purpose::PlaceExistingOnLane { lane, start_step },
-            title: format!("PLACE MATERIAL ON {lane_name}"),
-            list: FilterPicker::new(items, 0),
-            current: None,
-        });
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn open_material_add_stage_picker(
-        &mut self,
+    pub(super) fn material_add_stage_picker(
+        project: &Project,
+        workspace: &workspace::Workspace,
+        overlays: &mut OverlayStack,
         tile: TileId,
         anchor_node: Id,
-    ) -> Result<Outcome> {
+    ) -> Result<Reply> {
         use cadence_core::material::{ArpMode, NodeBody, NodeType, TransformOp, ValueUnit};
 
-        self.layout()
+        workspace
+            .layout()
             .deck(tile)
             .context("Material Rack closed")?
             .state
             .material
             .edit_scope
             .ensure_stage_editable()?;
-        let project = self.project();
         let anchor = project.node(anchor_node).context("Material node missing")?;
         let anchor_name = anchor.display_name();
         let anchor_type = project.node_type(anchor_node)?;
@@ -863,29 +428,36 @@ impl App {
                 detail.into(),
             )
         });
-        self.open_picker(Picker::indexed(
+        Ok(Picker::choices(
             format!("ADD STAGE AFTER {anchor_name}"),
+            "No stage added",
             choices,
             None,
-            |bodies| Purpose::MaterialAddStage { tile, bodies },
-        ));
-        Ok(Outcome::default())
+            |(name, body)| Pick::Stage {
+                tile,
+                name,
+                body: Box::new(body),
+            },
+        )
+        .present(overlays))
     }
 
-    pub(crate) fn open_material_side_input_picker(
-        &mut self,
+    pub(super) fn material_side_input_picker(
+        project: &Project,
+        workspace: &workspace::Workspace,
+        overlays: &mut OverlayStack,
         tile: TileId,
         target_node: Id,
         side_index: usize,
-    ) -> Result<Outcome> {
-        self.layout()
+    ) -> Result<Reply> {
+        workspace
+            .layout()
             .deck(tile)
             .context("Material Rack closed")?
             .state
             .material
             .edit_scope
             .ensure_stage_editable()?;
-        let project = self.project();
         let target = project.node(target_node).context("Stage node missing")?;
         let roles = target.body.source_roles();
         let (current_side_id, role_label) = roles
@@ -905,33 +477,43 @@ impl App {
                 (
                     n.id,
                     n.display_name(),
-                    format!("{} · {} stp", n.body.summary(), self.node_period(n.id)),
+                    format!(
+                        "{} · {} stp",
+                        n.body.summary(),
+                        project.editor_period(n.id).unwrap_or_default()
+                    ),
                 )
             })
             .collect();
         ensure!(!items.is_empty(), "No compatible nodes available");
-        self.open_picker(Picker {
-            purpose: Purpose::MaterialSwapSideInput {
+        Ok(Picker::choices(
+            format!("SWAP {role_label} ON {}", target.display_name()),
+            "Side input unchanged",
+            items,
+            Some(&current_side_id),
+            |with| Pick::Side {
                 tile,
-                target_node,
-                side_index,
+                node: target_node,
+                slot: side_index,
+                expected: current_side_id,
+                with,
             },
-            title: format!("SWAP {role_label} ON {}", target.display_name()),
-            list: FilterPicker::new(items, 0),
-            current: Some(current_side_id),
-        });
-        Ok(Outcome::default())
+        )
+        .present(overlays))
     }
 
-    pub(crate) fn open_material_uses_picker(&mut self, node_id: Id) -> Result<Outcome> {
-        let project = self.project();
+    pub(super) fn material_uses_picker(
+        project: &Project,
+        overlays: &mut OverlayStack,
+        node_id: Id,
+    ) -> Result<Reply> {
         let node_name = project
             .node(node_id)
             .map_or_else(|| "Material".into(), Node::display_name);
         let mut rows = Vec::new();
         let bar_map = project.bar_map();
 
-        for at in self.material_uses(node_id) {
+        for at in workspace::Workspace::material_uses(project, node_id) {
             let Some(block) = project.block(at.placement, at.visit) else {
                 continue;
             };
@@ -954,27 +536,547 @@ impl App {
             ));
         }
         if rows.is_empty() {
-            self.set_status(format!("'{node_name}' is not placed on Score yet"));
-            return Ok(Outcome::default());
+            return Ok(Reply::Message(format!(
+                "'{node_name}' is not placed on Score yet"
+            )));
         }
-        self.open_picker(Picker::indexed(
+        Ok(Picker::choices(
             format!("USES OF {node_name}"),
+            "Stayed on current placement",
             rows,
             None,
-            |targets| Purpose::MaterialJumpUse { targets },
-        ));
-        Ok(Outcome::default())
+            |(lane, placement, step)| Pick::Use {
+                lane,
+                placement,
+                step,
+            },
+        )
+        .present(overlays))
     }
 
-    pub(crate) fn open_cycle_boundary_picker(&mut self) -> Result<Outcome> {
-        let items: Vec<(Id, String, String)> = self
-            .visible_nodes()
+    fn choices<T: PartialEq>(
+        title: impl Into<String>,
+        cancel: &'static str,
+        rows: impl IntoIterator<Item = Row<T>>,
+        selected: Option<&T>,
+        choice: impl Fn(T) -> Pick,
+    ) -> Self {
+        let items = rows
             .into_iter()
+            .map(|(value, name, detail)| {
+                let current = selected == Some(&value);
+                Item {
+                    choice: choice(value),
+                    name,
+                    detail,
+                    current,
+                }
+            })
+            .collect::<Vec<_>>();
+        let cursor = items
+            .iter()
+            .position(|item| item.current)
+            .unwrap_or_default();
+        Self {
+            title: title.into(),
+            cancel,
+            list: FilterPicker::new(items, cursor),
+        }
+    }
+
+    pub(super) fn links(
+        title: String,
+        entries: Vec<(LinkMenuAction, String, String)>,
+    ) -> Result<Reply> {
+        let items = entries
+            .into_iter()
+            .map(|(action, label, detail)| (Pick::Link(action), label, detail));
+        Ok(Reply::Offer(Box::new(Self::actions(
+            title,
+            "Links unchanged",
+            items,
+        ))))
+    }
+
+    fn actions(
+        title: impl Into<String>,
+        cancel: &'static str,
+        rows: impl IntoIterator<Item = Row<Pick>>,
+    ) -> Self {
+        let items = rows
+            .into_iter()
+            .map(|(choice, name, detail)| Item {
+                choice,
+                name,
+                detail,
+                current: false,
+            })
+            .collect();
+        Self {
+            title: title.into(),
+            cancel,
+            list: FilterPicker::new(items, 0),
+        }
+    }
+
+    fn matches(item: &Item, query: &str) -> bool {
+        query.is_empty() || matches_query(query, &item.name)
+    }
+
+    pub(crate) fn select_row(&mut self, row: usize) -> bool {
+        let count = self.list.visible_count(Self::matches);
+        self.list.select_row(row, count)
+    }
+
+    pub(crate) fn scroll(&mut self, delta: isize) {
+        let count = self.list.visible_count(Self::matches);
+        self.list.step_scroll(delta, count);
+    }
+
+    pub(crate) fn begin_search(&mut self) {
+        self.list.begin_search();
+    }
+
+    pub(crate) fn searching(&self) -> bool {
+        self.list.searching()
+    }
+
+    pub(crate) fn choose_hint(&self) -> String {
+        quick_digit_choose_hint(self.list.visible_count(Self::matches), "/")
+    }
+
+    pub(crate) fn choice_status(&self) -> String {
+        let count = self.list.visible_count(Self::matches);
+        if self.searching() {
+            return format!(
+                "{} · {count} match{}",
+                self.title,
+                if count == 1 { "" } else { "es" }
+            );
+        }
+        if count == 0 {
+            return format!("{} · no matching choices", self.title);
+        }
+        let choices = quick_digit_choose_hint(count, " / ");
+        format!("{} · {choices} choose", self.title)
+    }
+
+    pub(crate) fn query(&self) -> &str {
+        &self.list.query
+    }
+
+    fn visible(&self) -> impl Iterator<Item = &Item> {
+        let query = self.list.query.trim();
+        self.list
+            .entries
+            .iter()
+            .filter(move |item| Self::matches(item, query))
+    }
+
+    pub(crate) fn audition(
+        &self,
+        project: &Project,
+        workspace: &workspace::Workspace,
+    ) -> Option<AuditionRequest> {
+        if self.searching() {
+            return None;
+        }
+        self.list
+            .selected(Self::matches)?
+            .choice
+            .audition(project, workspace)
+    }
+
+    pub(crate) fn view(&self, project: &Project, workspace: &workspace::Workspace) -> PickerView {
+        PickerView {
+            title: self.title.clone(),
+            items: self
+                .visible()
+                .map(|item| (item.name.clone(), item.detail.clone(), item.current))
+                .collect(),
+            cursor: self.list.cursor,
+            scroll_offset: self.list.scroll_offset,
+            filter: (self.searching() || !self.list.query.is_empty())
+                .then(|| self.list.query.clone()),
+            searching: self.searching(),
+            audition: self.audition(project, workspace).is_some(),
+        }
+    }
+}
+
+impl crate::Editor {
+    /// Items for a replace picker. Nodes are listed by their relation to `current`:
+    /// the current one, then what derives from it, then what it is made of, then the rest.
+    fn replace_picker_items(
+        project: &Project,
+        what: Replacement,
+        current: Id,
+    ) -> Vec<(Id, String, String)> {
+        match what {
+            Replacement::Node => {
+                let counts = project.pointer_counts();
+                let current_name = project
+                    .node(current)
+                    .map_or_else(String::new, Node::display_name);
+                let mut ranked: Vec<(u8, (Id, String, String))> = project
+                    .nodes
+                    .iter()
+                    .filter(|n| {
+                        (crate::workspace::is_bank_material(n, &counts) || n.id == current)
+                            && project.node_type(n.id).is_ok_and(|t| t == NodeType::Notes)
+                    })
+                    .map(|n| {
+                        let (rank, relation) = if n.id == current {
+                            (0, String::new())
+                        } else if project.derives_from(n.id, current) {
+                            (1, format!(" · from {current_name}"))
+                        } else if project.derives_from(current, n.id) {
+                            (2, " · source".to_string())
+                        } else {
+                            (3, String::new())
+                        };
+                        let detail = format!("{}{relation}", n.body.summary());
+                        (rank, (n.id, n.display_name(), detail))
+                    })
+                    .collect();
+                ranked.sort_by_key(|(rank, _)| *rank);
+                ranked.into_iter().map(|(_, item)| item).collect()
+            }
+            Replacement::Rack => project
+                .racks
+                .iter()
+                .filter_map(|r| {
+                    let voice = r.voice_patch()?;
+                    let zones = voice.zones.len();
+                    let mods: usize = voice.zones.iter().map(|z| z.modules.len()).sum();
+                    Some((r.id, r.name.clone(), format!("Rack · {zones}z/{mods}m")))
+                })
+                .collect(),
+        }
+    }
+
+    pub(in crate::controller) fn open_replace(
+        &mut self,
+        doc: &Document,
+        placement: Id,
+        what: Replacement,
+    ) -> Result<Reply> {
+        let project = doc.project();
+        let block = self
+            .workspace()
+            .arrange()
+            .block(project, placement)
+            .context("Placement missing")?;
+        let p = block
+            .as_play()
+            .context("Silence has no material to replace")?;
+        let lane = project.lane(block.lane).context("Lane missing")?;
+        let bar = project
+            .bar_map()
+            .bar_at_step(block.start_step().max(0) as u64)
+            .bar
+            + 1;
+        let (verb, current) = match what {
+            Replacement::Node => ("NODE", p.node),
+            Replacement::Rack => ("SOUND", lane.rack),
+        };
+        let title = format!("REPLACE {verb} · {} · bar {bar}", lane.name);
+        Ok(self.open_picker(Picker::choices(
+            title,
+            "Nothing replaced",
+            Self::replace_picker_items(project, what, current),
+            Some(&current),
+            |with| match what {
+                Replacement::Node => Pick::ReplaceNode(placement, with),
+                Replacement::Rack => Pick::ReplaceRack {
+                    lane: lane.id,
+                    rack: with,
+                    placement: Some(placement),
+                },
+            },
+        )))
+    }
+
+    pub(in crate::controller) fn open_replace_lane_rack(
+        &mut self,
+        doc: &Document,
+        id: Id,
+    ) -> Result<Reply> {
+        let project = doc.project();
+        let lane = project.lane(id).context("Lane missing")?;
+        let items = Self::replace_picker_items(project, Replacement::Rack, lane.rack);
+        Ok(self.open_picker(Picker::choices(
+            format!("REBIND SOUND · {}", lane.name),
+            "Nothing replaced",
+            items,
+            Some(&lane.rack),
+            |rack| Pick::ReplaceRack {
+                lane: id,
+                rack,
+                placement: None,
+            },
+        )))
+    }
+
+    pub(in crate::controller) fn open_placement_context_picker(
+        &mut self,
+        doc: &Document,
+        placement: Id,
+    ) -> Result<Reply> {
+        let project = doc.project();
+        let block = self
+            .workspace()
+            .arrange()
+            .block(project, placement)
+            .context("Placement missing")?;
+        let current_mode = block
+            .as_play()
+            .context("Select a playable placement")?
+            .context;
+        let lane_name = &project.lane(block.lane).context("Lane missing")?.name;
+        let rows = crate::controls::context_mode_candidates(project, block.home)
+            .into_iter()
+            .map(|mode| {
+                let label = doc.format_context_mode(mode);
+                let detail = match mode {
+                    ContextMode::Follow => {
+                        "Use harmony, key and feel at the current song position".into()
+                    }
+                    ContextMode::Own => {
+                        "Use the owning section’s harmony, key and feel, including pickups".into()
+                    }
+                    ContextMode::Instance(_) => {
+                        "Use this visit’s harmony, key and feel wherever the phrase plays".into()
+                    }
+                };
+                (mode, label, detail)
+            });
+        Ok(self.open_picker(Picker::choices(
+            format!("PLACEMENT CONTEXT · {lane_name}"),
+            "Placement context unchanged",
+            rows,
+            Some(&current_mode),
+            |context| {
+                Pick::action(Action::UpdatePlacement {
+                    placement,
+                    node: None,
+                    start_step: None,
+                    length_steps: None,
+                    phase: None,
+                    offset_steps: None,
+                    context: Some(context),
+                    voice: None,
+                })
+            },
+        )))
+    }
+
+    pub(in crate::controller) fn open_pin_value_picker(
+        &mut self,
+        params: Parameters<'_>,
+        scope: PinScope,
+    ) -> Result<Reply> {
+        let project = params.project();
+        let label = scope.label(project)?;
+        let existing = scope.values(project)?;
+        let all = params.all_bindable_macro_targets();
+        ensure!(
+            !all.is_empty(),
+            "No parameters available to pin in this project yet"
+        );
+        let rows = all.into_iter().map(|(addr, name, cur)| {
+            let detail = match existing.iter().find(|(a, _)| *a == addr) {
+                Some((_, v)) => format!("{} · [pinned]", params.format_param(addr, *v)),
+                None => cur,
+            };
+            (addr, name, detail)
+        });
+        Ok(self.open_picker(Picker::choices(
+            format!("PIN VALUE ON {} · {label}", scope.kind()),
+            "No value pinned",
+            rows,
+            None,
+            |address| Pick::Pin(ScorePin { scope, address }),
+        )))
+    }
+
+    pub(in crate::controller) fn open_section_conductor_slot_picker(
+        &mut self,
+        doc: &Document,
+        slot: ConductorSlotParam,
+    ) -> Result<Reply> {
+        let sections = &doc.project().sections;
+        ensure!(
+            !sections.is_empty(),
+            "Create a section before setting section {}",
+            slot.label().to_lowercase()
+        );
+        if sections.len() == 1 {
+            return Ok(Reply::OpenParameter(ParamRef::Section {
+                section: sections[0].id,
+                slot,
+            }));
+        }
+        let items: Vec<(Id, String, String)> = sections
+            .iter()
+            .map(|sec| {
+                let cur = match slot {
+                    ConductorSlotParam::Tempo => sec.conductor.tempo.map_or_else(
+                        || "Inherited (song)".into(),
+                        |t| slot.format_native(t as f32),
+                    ),
+                    ConductorSlotParam::Feel => sec
+                        .conductor
+                        .feel
+                        .map_or_else(|| "Inherited (song)".into(), |f| slot.format_native(f)),
+                };
+                (sec.id, sec.name.clone(), cur)
+            })
+            .collect();
+        Ok(self.open_picker(Picker::choices(
+            format!("SET SECTION {}", slot.label().to_ascii_uppercase()),
+            "Section conductor unchanged",
+            items,
+            None,
+            |section| Pick::Parameter(ParamRef::Section { section, slot }),
+        )))
+    }
+
+    pub(in crate::controller) fn open_bank_add_launchable_picker(
+        &mut self,
+        doc: &Document,
+        lane: Id,
+    ) -> Result<Reply> {
+        let project = doc.project();
+        let lane_obj = project.lane(lane).context("Lane missing")?;
+        ensure!(
+            lane_obj.launch.len() < cadence_core::material::MAX_LANE_LAUNCHABLES,
+            "Lane '{}' already has {} launchable slots",
+            lane_obj.name,
+            cadence_core::material::MAX_LANE_LAUNCHABLES
+        );
+        let lane_name = lane_obj.name.clone();
+        let existing: HashSet<Id> = lane_obj.launch.iter().map(|e| e.node).collect();
+        let mut candidates = self
+            .visible_nodes(project)
+            .filter(|n| {
+                !existing.contains(&n.id)
+                    && project.node_type(n.id).is_ok_and(|t| t == NodeType::Notes)
+            })
+            .map(|n| {
+                let in_use = !project.consumers(n.id).is_empty();
+                let detail = if in_use {
+                    n.body.summary()
+                } else {
+                    format!("{} · unused", n.body.summary())
+                };
+                (
+                    in_use,
+                    (Pick::Launch(lane, Some(n.id)), n.display_name(), detail),
+                )
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_by_key(|(in_use, _)| *in_use);
+        let mut items: Vec<_> = candidates.into_iter().map(|(_, item)| item).collect();
+        items.push((
+            Pick::Launch(lane, None),
+            "[+] New Notes Pattern".into(),
+            format!("Create a fresh 1-bar Notes pattern and add it to {lane_name}"),
+        ));
+        Ok(self.open_picker(Picker::actions(
+            format!("ADD LAUNCH SLOT · {lane_name}"),
+            "No launchable added to lane",
+            items,
+        )))
+    }
+
+    pub(in crate::controller) fn open_move_effect_rack_picker(
+        &mut self,
+        document: &Document,
+        device: Id,
+    ) -> Result<Reply> {
+        let project = document.project();
+        let (owner, effect) = project.device(device).context("Effect missing")?;
+        let choices = crate::workspace::mixer::strips(project)
+            .filter(|r| {
+                r.rack_ref() == owner || r.chain.len() < cadence_core::mixer::MAX_CHAIN_EFFECTS
+            })
+            .map(|r| {
+                let current = if owner == r.rack_ref() {
+                    "current · "
+                } else {
+                    ""
+                };
+                (
+                    r.rack_ref(),
+                    r.name.clone(),
+                    format!("{} · {current}{} FX", r.role().label(), r.chain.len()),
+                )
+            });
+        Ok(self.open_picker(Picker::choices(
+            format!("MOVE EFFECT TO RACK · {}", effect.name),
+            "Effect rack unchanged",
+            choices,
+            Some(&owner),
+            |rack| Pick::MoveEffect(device, rack),
+        )))
+    }
+
+    pub(in crate::controller) fn open_place_existing_on_lane_picker(
+        &mut self,
+        document: &Document,
+        lane: Id,
+        start_step: u32,
+    ) -> Result<Reply> {
+        let lane_name = document
+            .project()
+            .lane(lane)
+            .context("Lane missing")?
+            .name
+            .clone();
+        let project = document.project();
+        let mut items: Vec<Row<Pick>> = self
+            .visible_nodes(project)
+            .filter(|n| project.node_type(n.id).is_ok_and(|t| t == NodeType::Notes))
+            .map(|n| {
+                (
+                    Pick::Place(lane, start_step, Some(n.id)),
+                    n.display_name(),
+                    n.body.summary(),
+                )
+            })
+            .collect();
+        items.insert(
+            0,
+            (
+                Pick::Place(lane, start_step, None),
+                "[+] New Notes Pattern".into(),
+                format!("Create a fresh Notes pattern and place on {lane_name}"),
+            ),
+        );
+        Ok(self.open_picker(Picker::actions(
+            format!("PLACE MATERIAL ON {lane_name}"),
+            "Nothing placed",
+            items,
+        )))
+    }
+
+    pub(in crate::controller) fn open_cycle_boundary_picker(
+        &mut self,
+        document: &Document,
+    ) -> Result<Reply> {
+        let project = document.project();
+        let items: Vec<Row<Id>> = self
+            .visible_nodes(project)
             .map(|n| {
                 (
                     n.id,
                     n.display_name(),
-                    format!("{} · {} steps", n.body.summary(), self.node_period(n.id)),
+                    format!(
+                        "{} · {} steps",
+                        n.body.summary(),
+                        project.editor_period(n.id).unwrap_or(1)
+                    ),
                 )
             })
             .collect();
@@ -982,30 +1084,34 @@ impl App {
             !items.is_empty(),
             "Create a node before selecting a Cycle launch boundary"
         );
-        let current = match self.project().timing.launch {
+        let current = match project.timing.launch {
             cadence_core::material::Boundary::Cycle { node } => Some(node),
             _ => None,
         };
-        let cursor = current
-            .and_then(|cid| items.iter().position(|(id, _, _)| *id == cid))
-            .unwrap_or(0);
-        self.open_picker(Picker {
-            purpose: Purpose::LaunchCycle,
-            title: "LAUNCH QUANTIZE · CYCLE NODE".into(),
-            list: FilterPicker::new(items, cursor),
-            current,
-        });
-        Ok(Outcome::default())
+        Ok(self.open_picker(Picker::choices(
+            "LAUNCH QUANTIZE · CYCLE NODE",
+            "Launch quantize unchanged",
+            items,
+            current.as_ref(),
+            Pick::Cycle,
+        )))
     }
 
-    pub(crate) fn open_filter_env_source_picker(&mut self, device: Id) -> Result<Outcome> {
-        let (_, dev) = self.effect(device).context("Effect missing")?;
+    pub(in crate::controller) fn open_filter_env_source_picker(
+        &mut self,
+        document: &Document,
+        device: Id,
+    ) -> Result<Reply> {
+        let (_, dev) = document
+            .project()
+            .device(device)
+            .context("Effect missing")?;
         let current_node = match dev.kind {
             cadence_core::mixer::EffectKind::Filter(fp) => fp.env_node_id,
             _ => bail!("Only Filter effects support a rhythmic envelope source"),
         };
         let dev_name = dev.name.clone();
-        let bank_count = self.filter_grooves().len();
+        let bank_count = document.filter_grooves_bank().len();
         let bank_desc = if bank_count == 0 {
             "Built-in bank (empty · neutral pulse)".into()
         } else {
@@ -1014,89 +1120,90 @@ impl App {
                 if bank_count == 1 { "" } else { "s" }
             )
         };
-        let mut items: Vec<(Id, String, String)> = vec![(0, "Groove Bank".into(), bank_desc)];
-        for nid in self.filter_env_node_candidates() {
-            if let Some(node) = self.node(nid) {
-                let period = self.node_period(nid);
+        let mut items = vec![(None, "Groove Bank".into(), bank_desc)];
+        for nid in document.filter_env_node_candidates() {
+            if let Some(node) = document.project().node(nid) {
+                let period = document.project().editor_period(nid)?;
                 let detail = if period > 64 {
                     format!("{} · {period} steps (64-step window)", node.body.summary())
                 } else {
                     format!("{} · {period} steps", node.body.summary())
                 };
-                items.push((nid, node.display_name(), detail));
+                items.push((Some(nid), node.display_name(), detail));
             }
         }
-        let current = Some(current_node.unwrap_or(0));
-        let cursor = current
-            .and_then(|cid| items.iter().position(|(id, _, _)| *id == cid))
-            .unwrap_or(0);
-        self.open_picker(Picker {
-            purpose: Purpose::FilterEnvSource { device },
-            title: format!("FILTER ENV SOURCE · {dev_name}"),
-            list: FilterPicker::new(items, cursor),
-            current,
-        });
-        Ok(Outcome::default())
+        Ok(self.open_picker(Picker::choices(
+            format!("FILTER ENV SOURCE · {dev_name}"),
+            "Env source unchanged",
+            items,
+            Some(&current_node),
+            |node| Pick::FilterSource(device, node),
+        )))
     }
 
-    pub(crate) fn open_graph_route_rack_picker(&mut self, rack: Id) -> Result<Outcome> {
-        let r = self.rack(rack).context("Rack missing")?;
+    pub(in crate::controller) fn open_graph_route_rack_picker(
+        &mut self,
+        document: &Document,
+        rack: Id,
+    ) -> Result<Reply> {
+        let r = document.project().rack(rack).context("Rack missing")?;
         ensure!(
             r.role() != RackRole::Return,
             "Return racks always route directly to Master"
         );
         let rack_name = r.name.clone();
         let current_out = r.out.output;
-        let targets = cadence_core::mixer::valid_output_targets(&self.project().racks, rack);
-        let items: Vec<(Id, String, String)> = targets
+        let targets = cadence_core::mixer::valid_output_targets(&document.project().racks, rack);
+        let items: Vec<Row<RackRef>> = targets
             .into_iter()
             .map(|dest| match dest {
-                RackRef::Master => (0, "Master".into(), "Master output rack".into()),
+                RackRef::Master => (
+                    RackRef::Master,
+                    "Master".into(),
+                    "Master output rack".into(),
+                ),
                 RackRef::Rack(gid) => {
-                    let gname = self.rack_name(RackRef::Rack(gid)).to_string();
-                    let next = self.rack(gid).map_or("Master".into(), |g| {
-                        self.rack_name(g.out.output).to_string()
+                    let gname =
+                        workspace::mixer::label(document.project(), RackRef::Rack(gid)).to_string();
+                    let next = document.project().rack(gid).map_or("Master".into(), |g| {
+                        workspace::mixer::label(document.project(), g.out.output).to_string()
                     });
-                    (gid, gname, format!("Bus rack → {next}"))
+                    (dest, gname, format!("Bus rack → {next}"))
                 }
             })
             .collect();
-        let current_id = match current_out {
-            RackRef::Master => 0,
-            RackRef::Rack(id) => id,
-        };
-        let cursor = items
-            .iter()
-            .position(|(id, _, _)| *id == current_id)
-            .unwrap_or(0);
-        self.open_picker(Picker {
-            purpose: Purpose::GraphRouteRack { rack },
-            title: format!("ROUTE OUTPUT · {rack_name}"),
-            list: FilterPicker::new(items, cursor),
-            current: Some(current_id),
-        });
-        Ok(Outcome::default())
+        Ok(self.open_picker(Picker::choices(
+            format!("ROUTE OUTPUT · {rack_name}"),
+            "Routing unchanged",
+            items,
+            Some(&current_out),
+            |output| Pick::action(Action::SetRackOutput { rack, output }),
+        )))
     }
 
-    pub(crate) fn open_graph_cable_picker(
+    pub(in crate::controller) fn open_graph_cable_picker(
         &mut self,
         title: String,
-        entries: Vec<(GraphCable, String, String)>,
+        entries: Vec<Row<GraphCable>>,
         delete: bool,
-    ) -> Result<Outcome> {
-        self.open_picker(Picker::indexed(title, entries, None, |cables| {
-            if delete {
-                Purpose::GraphDeleteCable { cables }
-            } else {
-                Purpose::GraphEditCable { cables }
-            }
-        }));
-        Ok(Outcome::default())
+    ) -> Result<Reply> {
+        ensure!(!entries.is_empty(), "No cables available");
+        Ok(self.open_picker(Picker::choices(
+            title,
+            "Cables unchanged",
+            entries,
+            None,
+            |cable| Pick::GraphCable { cable, delete },
+        )))
     }
 
-    pub(crate) fn open_rack_add_module_picker(&mut self, rack: Id) -> Result<Outcome> {
-        let voice = self.voice_patch(rack).context("Voice Rack missing")?;
-        let z_idx = voice.clamp_zone_index(self.rack_ui_for(rack).zone_cursor);
+    pub(in crate::controller) fn open_rack_add_module_picker(
+        &mut self,
+        project: &Project,
+        rack: Id,
+    ) -> Result<Reply> {
+        let voice = project.voice_patch(rack).context("Voice Rack missing")?;
+        let z_idx = voice.clamp_zone_index(self.workspace().rack_ui_for_rack(rack).zone_cursor);
         let zone = voice.zones.get(z_idx).context("Rack zone missing")?;
         ensure!(
             zone.modules.len() < cadence_core::rack::MAX_MODULES_PER_ZONE,
@@ -1106,120 +1213,125 @@ impl App {
         );
         let zone_id = zone.id;
         let zone_name = zone.name.clone();
-        let kinds = ModuleKindTag::ADDABLE.to_vec();
-        let items: Vec<(Id, String, String)> = kinds
-            .iter()
-            .enumerate()
-            .map(|(i, &tag)| {
-                let desc = match tag {
-                    ModuleKindTag::Vco => "Oscillator · Sine/Tri/Saw/Pulse · FM & PW",
-                    ModuleKindTag::Sampler => "Sample player · WAV loop/slice/pitch",
-                    ModuleKindTag::Noise => "Noise source · White/Pink",
-                    ModuleKindTag::Env => "ADSR / Hold-Decay envelope (CV modulator)",
-                    ModuleKindTag::Lfo => "Low-frequency oscillator (free/sync CV)",
-                    ModuleKindTag::Filter => "SVF/Acid/6dB filter · Cutoff/Res/CV",
-                    ModuleKindTag::Vca => "Voltage-controlled amplifier / RingMod",
-                    ModuleKindTag::Drive => "Waveshaper saturation & overdrive",
-                    ModuleKindTag::LoFi => "Bitcrusher & sample-rate reducer",
-                    ModuleKindTag::Resonator => {
-                        "Modal physical resonator · String/Bar/Membrane/Plate"
-                    }
-                    ModuleKindTag::Out => "Voice output stage",
-                };
-                (i as Id, tag.label().to_string(), desc.to_string())
-            })
-            .collect();
-        self.open_picker(Picker {
-            purpose: Purpose::RackAddModule {
-                rack,
-                zone_id,
-                kinds,
-            },
-            title: format!("ADD MODULE · {zone_name}"),
-            list: FilterPicker::new(items, 0),
-            current: None,
+        let items = ModuleKindTag::ADDABLE.iter().copied().map(|tag| {
+            let desc = match tag {
+                ModuleKindTag::Vco => "Oscillator · Sine/Tri/Saw/Pulse · FM & PW",
+                ModuleKindTag::Sampler => "Sample player · WAV loop/slice/pitch",
+                ModuleKindTag::Noise => "Noise source · White/Pink",
+                ModuleKindTag::Env => "ADSR / Hold-Decay envelope (CV modulator)",
+                ModuleKindTag::Lfo => "Low-frequency oscillator (free/sync CV)",
+                ModuleKindTag::Filter => "SVF/Acid/6dB filter · Cutoff/Res/CV",
+                ModuleKindTag::Vca => "Voltage-controlled amplifier / RingMod",
+                ModuleKindTag::Drive => "Waveshaper saturation & overdrive",
+                ModuleKindTag::LoFi => "Bitcrusher & sample-rate reducer",
+                ModuleKindTag::Resonator => "Modal physical resonator · String/Bar/Membrane/Plate",
+                ModuleKindTag::Out => "Voice output stage",
+            };
+            (tag, tag.label().into(), desc.into())
         });
-        Ok(Outcome::default())
+        Ok(self.open_picker(Picker::choices(
+            format!("ADD MODULE · {zone_name}"),
+            "No module added",
+            items,
+            None,
+            |kind| {
+                Pick::action(Action::RackAddModule {
+                    rack,
+                    zone: zone_id,
+                    kind,
+                    name: None,
+                })
+            },
+        )))
     }
 
-    pub(crate) fn open_rack_add_zone_picker(&mut self, rack: Id) -> Result<Outcome> {
-        let r = self.rack(rack).context("Rack missing")?;
+    pub(in crate::controller) fn open_rack_add_zone_picker(
+        &mut self,
+        project: &Project,
+        rack: Id,
+    ) -> Result<Reply> {
+        let r = project.rack(rack).context("Rack missing")?;
         let voice = r.voice_patch().context("Rack has no voice stage")?;
         let rack_name = r.name.clone();
-        let active_zone = voice
+        let zone = voice
             .zones
-            .get(self.active_zone_index(rack, voice))
-            .map(|z| z.name.clone())
-            .unwrap_or_else(|| "Zone".into());
+            .get(self.workspace().active_zone_index(rack, voice))
+            .context("Zone missing")?;
+        let active_zone = &zone.name;
         let items = vec![
             (
-                0,
+                Pick::ZoneTemplate(rack, AddZoneTemplate::BlankSampler),
                 "Blank Sampler".into(),
                 "New [Sampler → Out] zone ready for sample load".into(),
             ),
             (
-                1,
+                Pick::ZoneTemplate(rack, AddZoneTemplate::SynthPad),
                 "Synth Pad".into(),
                 "New fixed-pitch Synth drum/percussion voice on next free key".into(),
             ),
             (
-                2,
+                Pick::ZoneTemplate(rack, AddZoneTemplate::BlankModular),
                 "Blank Modular".into(),
                 "Clean Eurorack canvas (Out module ready to patch)".into(),
             ),
             (
-                3,
+                Pick::ZoneSample(rack),
                 "Sample Browser…".into(),
                 "Browse audio files and add a new sample-loaded zone".into(),
             ),
             (
-                4,
+                Pick::PresetBrowser { rack, zone: None },
                 "From Preset (New Zone)…".into(),
                 "Append any single-zone Rack preset as a new zone".into(),
             ),
             (
-                5,
+                Pick::PresetBrowser {
+                    rack,
+                    zone: Some(zone.id),
+                },
                 format!("Load Preset into '{active_zone}'…"),
                 "Replace the active zone's voice from a single-zone preset".into(),
             ),
             (
-                6,
+                Pick::Studio(StudioCommand::Workflow(WorkflowKind::ZoneImportFolder(
+                    rack,
+                ))),
                 "Import Sample Folder…".into(),
                 "Scan a folder of audio files into key-mapped kit zones".into(),
             ),
             (
-                7,
+                Pick::ZoneTemplate(rack, AddZoneTemplate::BlankSynthKit),
                 "Blank Synth Kit".into(),
                 "Seed pure-synthesis starter drum pads (BD, SD, CH, OH with hat choke group)"
                     .into(),
             ),
         ];
-        self.open_picker(Picker {
-            purpose: Purpose::RackAddZone { rack },
-            title: format!("ADD ZONE · {rack_name}"),
-            list: FilterPicker::new(items, 0),
-            current: None,
-        });
-        Ok(Outcome::default())
+        Ok(self.open_picker(Picker::actions(
+            format!("ADD ZONE · {rack_name}"),
+            "Zones unchanged",
+            items,
+        )))
     }
 
-    pub(crate) fn open_rack_zone_preset_picker(
+    pub(in crate::controller) fn open_rack_zone_preset_picker(
         &mut self,
+        project: &Project,
+        assets: &AssetCatalogs,
         rack: Id,
-        replace_active: bool,
-    ) -> Result<Outcome> {
-        let r = self.rack(rack).context("Rack missing")?;
-        let voice = r.voice_patch().context("Rack has no voice stage")?;
-        let title = if replace_active {
-            let zname = voice
-                .zones
-                .get(self.active_zone_index(rack, voice))
-                .map_or("Zone", |z| z.name.as_str());
-            format!("LOAD PRESET INTO ZONE · {zname}")
+        zone: Option<u16>,
+    ) -> Result<Reply> {
+        let owner = project.voice_rack(rack).context("Rack missing")?;
+        let title = if let Some(id) = zone {
+            let name = &project
+                .voice_patch(rack)
+                .and_then(|patch| patch.zone(id))
+                .context("Zone missing")?
+                .name;
+            format!("LOAD PRESET INTO ZONE · {name}")
         } else {
-            format!("ADD ZONE FROM PRESET · {}", r.name)
+            format!("ADD ZONE FROM PRESET · {}", owner.name)
         };
-        let mut entries: Vec<(String, String, String)> = self
+        let mut entries: Vec<Row<String>> = assets
             .presets()
             .entries()
             .iter()
@@ -1239,24 +1351,22 @@ impl App {
             !entries.is_empty(),
             "No single-zone presets available in preset catalog"
         );
-        self.open_picker(Picker::indexed(title, entries, None, |preset_ids| {
-            Purpose::RackZonePreset {
-                rack,
-                replace_active,
-                preset_ids,
-            }
-        }));
-        Ok(Outcome::default())
+        Ok(self.open_picker(Picker::choices(
+            title,
+            "Zones unchanged",
+            entries,
+            None,
+            |id| Pick::ZonePreset { rack, zone, id },
+        )))
     }
 
-    #[allow(clippy::type_complexity)]
     fn rack_cable_target_candidates(
         zone: &cadence_core::rack::RackZone,
         from_module: u16,
         src_tag: ModuleKindTag,
         existing_cable: Option<PatchCable>,
-    ) -> (Vec<(u16, InPort)>, Vec<(Id, String, String)>, Option<Id>) {
-        let mut candidates: Vec<(u8, u16, InPort, String, String, bool)> = Vec::new();
+    ) -> Vec<Row<(u16, InPort)>> {
+        let mut candidates: Vec<(u8, Row<(u16, InPort)>)> = Vec::new();
         for dst in &zone.modules {
             let dst_tag = dst.kind.tag();
             for &port in dst_tag.in_ports() {
@@ -1321,42 +1431,33 @@ impl App {
                 }
                 candidates.push((
                     rank,
-                    dst.id,
-                    port,
-                    format!("{}.{}", dst.name, port.short_label()),
-                    detail,
-                    is_current,
+                    (
+                        (dst.id, port),
+                        format!("{}.{}", dst.name, port.short_label()),
+                        detail,
+                    ),
                 ));
             }
         }
-        candidates.sort_by_key(|(rank, _, _, _, _, _)| *rank);
-        let mut targets = Vec::with_capacity(candidates.len());
-        let mut items = Vec::with_capacity(candidates.len());
-        let mut current = None;
-        for (idx, (_, dst_id, port, name, detail, is_cur)) in candidates.into_iter().enumerate() {
-            if is_cur {
-                current = Some(idx as Id);
-            }
-            targets.push((dst_id, port));
-            items.push((idx as Id, name, detail));
-        }
-        (targets, items, current)
+        candidates.sort_by_key(|(rank, _)| *rank);
+        candidates.into_iter().map(|(_, item)| item).collect()
     }
 
-    pub(crate) fn open_rack_repatch_cable_picker(
+    pub(in crate::controller) fn open_rack_repatch_cable_picker(
         &mut self,
+        project: &Project,
         rack: Id,
         zone_id: u16,
         cable_id: u16,
-    ) -> Result<Outcome> {
-        let voice = self.voice_patch(rack).context("Voice Rack missing")?;
+    ) -> Result<Reply> {
+        let voice = project.voice_patch(rack).context("Voice Rack missing")?;
         let zone = voice.zone(zone_id).context("Rack zone missing")?;
         let cable = *zone.cable(cable_id).context("Patchbay cable missing")?;
         let src = zone
             .module(cable.from_module)
             .context("Source module missing")?;
         let src_name = src.name.clone();
-        let (targets, items, current) = Self::rack_cable_target_candidates(
+        let items = Self::rack_cable_target_candidates(
             zone,
             cable.from_module,
             src.kind.tag(),
@@ -1366,27 +1467,29 @@ impl App {
             !items.is_empty(),
             "No valid destination ports available to re-patch c{cable_id}"
         );
-        self.open_picker(Picker {
-            purpose: Purpose::RackRepatchCable {
+        Ok(self.open_picker(Picker::choices(
+            format!("RE-PATCH c{cable_id} FROM {src_name} → TARGET.PORT"),
+            "Cables unchanged",
+            items,
+            Some(&(cable.to_module, cable.to_port)),
+            |(to, port)| Pick::Repatch {
                 rack,
-                zone_id,
-                cable_id,
-                targets,
+                zone: zone_id,
+                cable: cable_id,
+                to,
+                port,
             },
-            title: format!("RE-PATCH c{cable_id} FROM {src_name} → TARGET.PORT"),
-            list: FilterPicker::new(items, 0),
-            current,
-        });
-        Ok(Outcome::default())
+        )))
     }
 
-    pub(crate) fn open_rack_connect_cable_picker(
+    pub(in crate::controller) fn open_rack_connect_cable_picker(
         &mut self,
+        project: &Project,
         rack: Id,
         zone_id: u16,
         from_module: u16,
-    ) -> Result<Outcome> {
-        let voice = self.voice_patch(rack).context("Voice Rack missing")?;
+    ) -> Result<Reply> {
+        let voice = project.voice_patch(rack).context("Voice Rack missing")?;
         let zone = voice.zone(zone_id).context("Rack zone missing")?;
         let src = zone.module(from_module).context("Source module missing")?;
         ensure!(
@@ -1403,33 +1506,34 @@ impl App {
         );
         let src_name = src.name.clone();
         let zone_name = zone.name.clone();
-        let (targets, items, _) =
-            Self::rack_cable_target_candidates(zone, from_module, src.kind.tag(), None);
+        let items = Self::rack_cable_target_candidates(zone, from_module, src.kind.tag(), None);
         ensure!(
             !items.is_empty(),
             "No valid input ports available in zone '{zone_name}'"
         );
-        self.open_picker(Picker {
-            purpose: Purpose::RackConnectCable {
+        Ok(self.open_picker(Picker::choices(
+            format!("PATCH FROM {src_name} → TARGET.PORT"),
+            "Cables unchanged",
+            items,
+            None,
+            |(to, port)| Pick::Patch {
                 rack,
-                zone_id,
-                from_module,
-                targets,
+                zone: zone_id,
+                from: from_module,
+                to,
+                port,
             },
-            title: format!("PATCH FROM {src_name} → TARGET.PORT"),
-            list: FilterPicker::new(items, 0),
-            current: None,
-        });
-        Ok(Outcome::default())
+        )))
     }
 
-    pub(crate) fn open_rack_select_cable_picker(
+    pub(in crate::controller) fn open_rack_select_cable_picker(
         &mut self,
+        project: &Project,
         rack: Id,
         zone_id: u16,
         attached: &[u16],
-    ) -> Result<Outcome> {
-        let voice = self.voice_patch(rack).context("Voice Rack missing")?;
+    ) -> Result<Reply> {
+        let voice = project.voice_patch(rack).context("Voice Rack missing")?;
         let zone = voice.zone(zone_id).context("Rack zone missing")?;
         let compiled = compile_zone_graph(zone).ok();
         let mut items = Vec::new();
@@ -1454,7 +1558,7 @@ impl App {
                 detail.push_str(" [z-1]");
             }
             items.push((
-                Id::from(cid),
+                cid,
                 format!(
                     "#{cid} {src_name} → {dst_name}.{}",
                     cable.to_port.short_label()
@@ -1463,18 +1567,26 @@ impl App {
             ));
         }
         ensure!(!items.is_empty(), "No attached cables found");
-        self.open_picker(Picker {
-            purpose: Purpose::RackSelectCable { rack, zone_id },
-            title: "EDIT PATCH CABLE AMOUNT".into(),
-            list: FilterPicker::new(items, 0),
-            current: None,
-        });
-        Ok(Outcome::default())
+        Ok(self.open_picker(Picker::choices(
+            "EDIT PATCH CABLE AMOUNT",
+            "Cables unchanged",
+            items,
+            None,
+            |cable| Pick::Cable {
+                rack,
+                zone: zone_id,
+                cable,
+            },
+        )))
     }
 
-    pub(crate) fn open_macro_bind_picker(&mut self, slot: u8) -> Result<Outcome> {
-        let existing_bindings: Vec<ParamRef> = self
-            .project()
+    pub(in crate::controller) fn open_macro_bind_picker(
+        &mut self,
+        params: Parameters<'_>,
+        slot: u8,
+    ) -> Result<Reply> {
+        let project = params.project();
+        let existing_bindings: Vec<ParamRef> = project
             .macro_control(slot)
             .map(|m| m.bindings.iter().map(|b| b.target).collect())
             .unwrap_or_default();
@@ -1483,13 +1595,12 @@ impl App {
             "Macro M{} already has the maximum {MAX_MACRO_BINDINGS} bindings",
             usize::from(slot) + 1
         );
-        let all = self.all_bindable_macro_targets();
+        let all = params.all_bindable_macro_targets();
         ensure!(
             !all.is_empty(),
             "No bindable parameters exist in this project yet"
         );
-        let mname = self
-            .project()
+        let mname = project
             .macro_control(slot)
             .map_or_else(|| MacroControl::default_name(slot), |m| m.name.clone());
         let rows = all.into_iter().map(|(addr, name, cur)| {
@@ -1500,40 +1611,23 @@ impl App {
             };
             (addr, name, detail)
         });
-        self.apply(crate::Cursor::MacroBinding {
-            index: slot,
-            binding: None,
-        });
-        self.open_picker(Picker::indexed(
+        Ok(self.open_picker(Picker::choices(
             format!("BIND TARGET → M{} {mname}", usize::from(slot) + 1),
+            "No binding added",
             rows,
             None,
-            |targets| Purpose::MacroBindTarget { slot, targets },
-        ));
-        Ok(Outcome::default())
+            |target| {
+                Pick::action(Action::BindMacro {
+                    index: slot,
+                    target,
+                    min: 0.0,
+                    max: 1.0,
+                })
+            },
+        )))
     }
 
-    pub(crate) fn open_link_menu_picker(
-        &mut self,
-        title: String,
-        entries: Vec<(LinkMenuAction, String, String)>,
-    ) -> Result<Outcome> {
-        let mut actions = Vec::with_capacity(entries.len());
-        let mut items = Vec::with_capacity(entries.len());
-        for (idx, (action, name, detail)) in entries.into_iter().enumerate() {
-            actions.push(action);
-            items.push((idx as Id, name, detail));
-        }
-        self.open_picker(Picker {
-            purpose: Purpose::LinkMenu { actions },
-            title,
-            list: FilterPicker::new(items, 0),
-            current: None,
-        });
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn open_graph_add_picker(&mut self) -> Result<Outcome> {
+    pub(in crate::controller) fn open_graph_add_picker(&mut self) -> Result<Reply> {
         let rows = [
             (
                 WorkflowKind::Send,
@@ -1551,23 +1645,27 @@ impl App {
                 "Trigger gain ducking on a Rack from a Lane".into(),
             ),
         ];
-        self.open_picker(Picker::indexed(
+        Ok(self.open_picker(Picker::choices(
             "ADD GRAPH CONNECTION",
+            "Nothing added",
             rows,
             None,
-            |kinds| Purpose::Workflow { rack: None, kinds },
-        ));
-        Ok(Outcome::default())
+            |kind| Pick::Studio(StudioCommand::Workflow(kind)),
+        )))
     }
 
-    pub(crate) fn open_mixer_add_picker(&mut self, rack: RackRef) -> Result<Outcome> {
-        let name = self.rack_name(rack);
+    pub(in crate::controller) fn open_mixer_add_picker(
+        &mut self,
+        project: &Project,
+        rack: RackRef,
+    ) -> Result<Reply> {
+        let name = workspace::mixer::label(project, rack);
         let mut rows = vec![(
             WorkflowKind::Effect,
             "Add Chain Effect…".into(),
             format!("Add EQ, Filter, Comp, Drive, Delay, Chorus, Reverb, or Limiter on {name}"),
         )];
-        if self.rack_ref(rack).is_some_and(|r| r.role().can_send()) {
+        if project.rack_ref(rack).is_some_and(|r| r.role().can_send()) {
             rows.push((
                 WorkflowKind::Send,
                 "Add Rack Send…".into(),
@@ -1584,20 +1682,21 @@ impl App {
             "Add Bus / Return Rack…".into(),
             "Create a new Bus or Return Sound Rack".into(),
         ));
-        self.open_picker(Picker::indexed(
+        Ok(self.open_picker(Picker::choices(
             format!("ADD TO MIXER · {name}"),
+            "Nothing added",
             rows,
             None,
-            |kinds| Purpose::Workflow {
-                rack: Some(rack),
-                kinds,
-            },
-        ));
-        Ok(Outcome::default())
+            |kind| Pick::Workflow(rack, kind),
+        )))
     }
 
-    pub(crate) fn open_midi_port_picker(&mut self, is_input: bool) -> Result<Outcome> {
-        let midi = self.midi();
+    pub(in crate::controller) fn open_midi_port_picker(
+        &mut self,
+        hardware: &Hardware,
+        is_input: bool,
+    ) -> Result<Reply> {
+        let midi = hardware.capture().midi();
         let (available, connected, title, off) = if is_input {
             (
                 midi.input_ports(),
@@ -1623,137 +1722,156 @@ impl App {
                 (Some(name.clone()), name.clone(), detail.into())
             }),
         );
-        self.open_picker(Picker::indexed(
+        Ok(self.open_picker(Picker::choices(
             title,
+            "MIDI settings unchanged",
             rows,
             Some(&connected.map(str::to_owned)),
-            |ports| Purpose::MidiPort { is_input, ports },
-        ));
-        Ok(Outcome::default())
+            |port| {
+                Pick::Device(if is_input {
+                    DeviceChoice::MidiIn(port)
+                } else {
+                    DeviceChoice::MidiOut(port)
+                })
+            },
+        )))
     }
 
-    pub(crate) fn open_midi_profile_picker(&mut self) -> Result<Outcome> {
-        use cadence_core::midi_map::MidiProfile;
-        let mut items: Vec<(Id, String, String)> = MidiProfile::BUILTIN_IDS
-            .iter()
-            .enumerate()
-            .map(|(i, id)| {
-                let prof = MidiProfile::by_id(id);
-                (
-                    i as Id,
-                    prof.name,
-                    format!(
-                        "{} bindings · feedback: {}",
-                        prof.mappings.len(),
-                        prof.feedback.label()
-                    ),
-                )
-            })
-            .collect();
-        items.push((
-            100,
-            "Load Custom Profile (.midi.json)…".into(),
-            "Browse or import a custom controller profile JSON via File Hub".into(),
-        ));
-        items.push((
-            101,
-            "Save Active Profile (.midi.json)…".into(),
-            "Export active profile and user MIDI Learn mappings via File Hub".into(),
-        ));
-        let current = if self.midi().custom_profile().is_some() {
-            None
-        } else {
-            MidiProfile::BUILTIN_IDS
-                .iter()
-                .position(|&id| id == self.config().midi_profile)
-                .map(|i| i as Id)
-        };
-        let cursor = current.unwrap_or(0) as usize;
-        self.open_picker(Picker {
-            purpose: Purpose::MidiProfile,
-            title: "MIDI CONTROLLER PROFILE".into(),
-            list: FilterPicker::new(items, cursor),
-            current,
-        });
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn open_slice_to_kit_picker(
+    pub(in crate::controller) fn open_midi_profile_picker(
         &mut self,
+        hardware: &Hardware,
+    ) -> Result<Reply> {
+        use cadence_core::midi_map::MidiProfile;
+        let current = hardware
+            .capture()
+            .midi()
+            .custom_profile()
+            .is_none()
+            .then(|| {
+                MidiProfile::BUILTIN_IDS
+                    .iter()
+                    .copied()
+                    .find(|&id| id == hardware.config().midi_profile)
+            })
+            .flatten();
+        let rows = MidiProfile::BUILTIN_IDS.iter().map(|&id| {
+            let profile = MidiProfile::by_id(id);
+            (
+                id,
+                profile.name,
+                format!(
+                    "{} bindings · feedback {}",
+                    profile.mappings.len(),
+                    profile.feedback.label()
+                ),
+            )
+        });
+        let mut picker = Picker::choices(
+            "MIDI CONTROLLER PROFILE",
+            "MIDI settings unchanged",
+            rows,
+            current.as_ref(),
+            |id| Pick::Device(DeviceChoice::Profile(id.to_owned())),
+        );
+        for (target, name, detail) in [
+            (
+                FileHubTarget::LoadMidiProfile,
+                "Load Custom Profile (.midi.json)…",
+                "Browse or import a custom controller profile JSON via File Hub",
+            ),
+            (
+                FileHubTarget::SaveMidiProfile,
+                "Save Active Profile (.midi.json)…",
+                "Export active profile and user MIDI Learn mappings via File Hub",
+            ),
+        ] {
+            picker.list.entries.push(Item {
+                choice: Pick::Studio(StudioCommand::FileHub(target)),
+                name: name.into(),
+                detail: detail.into(),
+                current: false,
+            });
+        }
+        Ok(self.open_picker(picker))
+    }
+
+    pub(in crate::controller) fn open_slice_to_kit_picker(
+        &mut self,
+        document: &Document,
+        assets: &AssetCatalogs,
         rack: Id,
         zone: u16,
         module: u16,
-    ) -> Result<Outcome> {
-        let smp = self
-            .sampler_module_at(rack, zone, module)
+    ) -> Result<Reply> {
+        let key = cadence_core::rack::module_sample_key(rack, zone, module);
+        let smp = crate::param_ops::sampler_module(document.project(), key)
             .context("Sampler module missing")?;
-        let sample = self
-            .loaded_sample_for(rack, zone, module)
+        let sample = assets
+            .resolved()
+            .sample(key)
             .context("Load a sample before slicing to a Rack kit")?;
         let pad_count = smp.kit_markers(sample.frames)?.count();
         let items = vec![
             (
-                0,
+                Pick::action(Action::SliceToRackKit{rack,zone,module,replace_existing:false,create_node:true,choke_group:Some(1),kit_name:None}),
                 format!("New Rack Kit + Slice Notes Node ({pad_count} pads)"),
                 "Creates a new chromatic Voice Rack Kit (C2+), sequential Notes node & Arrange Placement".into(),
             ),
             (
-                1,
+                Pick::action(Action::SliceToRackKit{rack,zone,module,replace_existing:false,create_node:false,choke_group:Some(1),kit_name:None}),
                 format!("New Rack Kit Only ({pad_count} pads)"),
                 "Creates a new chromatic Voice Rack Kit (C2+) with choke group 1".into(),
             ),
             (
-                2,
+                Pick::action(Action::SliceToRackKit{rack,zone,module,replace_existing:true,create_node:false,choke_group:Some(1),kit_name:None}),
                 format!("Replace Current Rack with Sliced Kit ({pad_count} pads)"),
                 "Replaces this Rack's voice zones with the sliced kit (single undoable step)".into(),
             ),
         ];
-        self.open_picker(Picker {
-            purpose: Purpose::SliceToKit { rack, zone, module },
-            title: format!("SLICE TO RACK KIT · {} ({pad_count} pads)", sample.name),
-            list: FilterPicker::new(items, 0),
-            current: Some(0),
-        });
-        Ok(Outcome::default())
+        Ok(self.open_picker(Picker::actions(
+            format!("SLICE TO RACK KIT · {} ({pad_count} pads)", sample.name),
+            "Slice to Rack Kit cancelled",
+            items,
+        )))
     }
 
-    pub(crate) fn open_midi_pad_mode_picker(&mut self) -> Result<Outcome> {
-        use cadence_core::midi_map::MidiPadMode;
-        let items: Vec<(Id, String, String)> = MidiPadMode::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, &mode)| {
-                let desc = match mode {
-                    MidiPadMode::Notes => "Play Rack kits & instruments directly with pad velocity",
-                    MidiPadMode::Sections => "Pads 1–8 jump directly to Song Sections 1–8",
-                    MidiPadMode::Mutes => "Pads 1–8 toggle Lane Mutes 1–8",
-                };
-                (i as Id, mode.label().into(), desc.into())
-            })
-            .collect();
-        let current = MidiPadMode::ALL
-            .iter()
-            .position(|&m| m == self.config().midi_pad_mode)
-            .unwrap_or(0);
-        self.open_picker(Picker {
-            purpose: Purpose::MidiPadMode,
-            title: "PERFORMANCE PAD MODE".into(),
-            list: FilterPicker::new(items, current),
-            current: Some(current as Id),
+    pub(in crate::controller) fn open_midi_pad_mode_picker(
+        &mut self,
+        hardware: &Hardware,
+    ) -> Result<Reply> {
+        let rows = MidiPadMode::ALL.iter().copied().map(|mode| {
+            let desc = match mode {
+                MidiPadMode::Notes => "Play Rack kits & instruments directly with pad velocity",
+                MidiPadMode::Sections => "Pads 1–8 jump directly to Song Sections 1–8",
+                MidiPadMode::Mutes => "Pads 1–8 toggle Lane Mutes 1–8",
+            };
+            (mode, mode.label().into(), desc.into())
         });
-        Ok(Outcome::default())
+        Ok(self.open_picker(Picker::choices(
+            "PERFORMANCE PAD MODE",
+            "MIDI settings unchanged",
+            rows,
+            Some(&hardware.config().midi_pad_mode),
+            |mode| Pick::Device(DeviceChoice::PadMode(mode)),
+        )))
     }
 
-    pub(crate) fn open_midi_add_mapping_picker(&mut self) -> Result<Outcome> {
-        use cadence_core::midi_map::{MidiTarget, MidiTransportAction};
-        let mut targets: Vec<(MidiTarget, String)> = Vec::new();
-        let mut items: Vec<(Id, String, String)> = Vec::new();
+    pub(in crate::controller) fn open_midi_add_mapping_picker(
+        &mut self,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+    ) -> Result<Reply> {
+        use cadence_core::midi_map::MidiTransportAction;
+        let project = playback.document().project();
+        let params = Parameters::for_edit(playback, assets, self.workspace().arrange().step);
+        let mut items = Vec::new();
         let mut push_target = |target: MidiTarget, name: String, detail: String| {
-            let idx = targets.len() as Id;
-            targets.push((target, name.clone()));
-            items.push((idx, name, detail));
+            items.push((
+                Pick::Device(DeviceChoice::Learn(target, name.clone())),
+                name,
+                detail,
+            ));
         };
-
         // 1. Transport actions
         for action in MidiTransportAction::ALL {
             push_target(
@@ -1765,7 +1883,7 @@ impl App {
 
         // 2. Smart Macros (Project Macros M1–M8 + Focused Smart Macros 1–8)
         for slot in 0..cadence_core::macros::MAX_PROJECT_MACROS {
-            let mname = self.project().macro_control(slot as u8).map_or_else(
+            let mname = project.macro_control(slot as u8).map_or_else(
                 || cadence_core::macros::MacroControl::default_name(slot as u8),
                 |m| m.name.clone(),
             );
@@ -1784,9 +1902,9 @@ impl App {
         }
 
         // 3. Sections (all project sections, or slots 1–8)
-        let sec_count = self.project().sections.len().max(8);
+        let sec_count = project.sections.len().max(8);
         for index in 0..sec_count {
-            let label = self.project().sections.get(index).map_or_else(
+            let label = project.sections.get(index).map_or_else(
                 || format!("Section {}", index + 1),
                 |s| format!("Section {} · {}", index + 1, s.name),
             );
@@ -1809,10 +1927,9 @@ impl App {
             "Master · Gain".into(),
             "Master Rack output fader".into(),
         );
-        let lane_count = self.project().lanes.len().max(4);
+        let lane_count = project.lanes.len().max(4);
         for lane_index in 0..lane_count {
-            let lane_name = self
-                .project()
+            let lane_name = project
                 .lanes
                 .get(lane_index)
                 .map_or_else(|| format!("Lane {}", lane_index + 1), |l| l.name.clone());
@@ -1831,9 +1948,9 @@ impl App {
                 format!("Solo Lane {} · {lane_name}", lane_index + 1),
                 "Toggle lane solo".into(),
             );
-            if let Some(lane) = self.project().lanes.get(lane_index) {
+            if let Some(lane) = project.lanes.get(lane_index) {
                 for (slot_index, launch) in lane.launch.iter().enumerate() {
-                    let nname = self.lane_launch_label(lane.id, launch.node);
+                    let nname = playback.lane_launch_label(lane.id, launch.node);
                     push_target(
                         MidiTarget::LaunchLaneSlot {
                             lane_index,
@@ -1848,7 +1965,7 @@ impl App {
 
         // 5. All automatable ParamRef targets across Rack, Zone, Module, Cable, Out,
         //    Send, Effect, Node, Lane, Song, and Section (shared SPOT with Macro Bind picker).
-        for (address, label, current) in self.all_bindable_macro_targets() {
+        for (address, label, current) in params.all_bindable_macro_targets() {
             if address == master_gain {
                 continue;
             }
@@ -1859,17 +1976,18 @@ impl App {
             );
         }
 
-        self.open_picker(Picker {
-            purpose: Purpose::MidiAddMapping { targets },
-            title: "ADD MIDI MAPPING".into(),
-            list: FilterPicker::new(items, 0),
-            current: None,
-        });
-        Ok(Outcome::default())
+        Ok(self.open_picker(Picker::actions(
+            "ADD MIDI MAPPING",
+            "No MIDI mapping added",
+            items,
+        )))
     }
 
-    pub(crate) fn open_audio_output_picker(&mut self) -> Result<Outcome> {
-        let inventory = &self.devices().inventory;
+    pub(in crate::controller) fn open_audio_output_picker(
+        &mut self,
+        hardware: &Hardware,
+    ) -> Result<Reply> {
+        let inventory = &hardware.capture().devices().inventory;
         let detail = match &inventory.active_output {
             Some(active) => format!("Follow OS default output (active: {active})"),
             None => "Follow OS default audio output device".into(),
@@ -1877,33 +1995,42 @@ impl App {
         let rows = std::iter::once((None, "System Default".into(), detail)).chain(
             audio_device_rows(&inventory.outputs, inventory.active_output.as_deref()),
         );
-        self.open_picker(Picker::indexed(
+        Ok(self.open_picker(Picker::choices(
             "AUDIO OUTPUT DEVICE",
+            "Audio device settings unchanged",
             rows,
-            Some(&self.config().audio_output_device),
-            |devices| Purpose::AudioOutput { devices },
-        ));
-        Ok(Outcome::default())
+            Some(&hardware.config().audio_output_device),
+            |value| Pick::Device(DeviceChoice::Output(OutputEdit::Device(value))),
+        )))
     }
 
-    pub(crate) fn open_audio_input_picker(&mut self) -> Result<Outcome> {
+    pub(in crate::controller) fn open_audio_input_picker(
+        &mut self,
+        hardware: &Hardware,
+    ) -> Result<Reply> {
         let rows = std::iter::once((
             None,
             "None".into(),
             "Disable audio input (no OS microphone stream opened)".into(),
         ))
-        .chain(audio_device_rows(&self.devices().inventory.inputs, None));
-        self.open_picker(Picker::indexed(
-            "AUDIO INPUT DEVICE",
-            rows,
-            Some(&self.config().audio_input_device),
-            |devices| Purpose::AudioInput { devices },
+        .chain(audio_device_rows(
+            &hardware.capture().devices().inventory.inputs,
+            None,
         ));
-        Ok(Outcome::default())
+        Ok(self.open_picker(Picker::choices(
+            "AUDIO INPUT DEVICE",
+            "Audio device settings unchanged",
+            rows,
+            Some(&hardware.config().audio_input_device),
+            |value| Pick::Device(DeviceChoice::from(InputEdit::Device(value))),
+        )))
     }
 
-    pub(crate) fn open_audio_sample_rate_picker(&mut self) -> Result<Outcome> {
-        let active = self.devices().inventory.active_sample_rate;
+    pub(in crate::controller) fn open_audio_sample_rate_picker(
+        &mut self,
+        hardware: &Hardware,
+    ) -> Result<Reply> {
+        let active = hardware.capture().devices().inventory.active_sample_rate;
         let detail = if active > 0 {
             format!(
                 "Use hardware device default (active: {})",
@@ -1913,7 +2040,7 @@ impl App {
             "Use hardware device default sample rate".into()
         };
         let rows = std::iter::once((None, "Auto (Device)".into(), detail)).chain(
-            self.available_sample_rates().into_iter().map(|rate| {
+            hardware.available_sample_rates().into_iter().map(|rate| {
                 let suffix = if active == rate { " · Active" } else { "" };
                 (
                     Some(rate),
@@ -1922,17 +2049,20 @@ impl App {
                 )
             }),
         );
-        self.open_picker(Picker::indexed(
+        Ok(self.open_picker(Picker::choices(
             "AUDIO SAMPLE RATE",
+            "Audio device settings unchanged",
             rows,
-            Some(&self.config().audio_sample_rate),
-            |rates| Purpose::AudioSampleRate { rates },
-        ));
-        Ok(Outcome::default())
+            Some(&hardware.config().audio_sample_rate),
+            |value| Pick::Device(DeviceChoice::Output(OutputEdit::SampleRate(value))),
+        )))
     }
 
-    pub(crate) fn open_audio_buffer_size_picker(&mut self) -> Result<Outcome> {
-        let sr = self.effective_audio_sample_rate(0);
+    pub(in crate::controller) fn open_audio_buffer_size_picker(
+        &mut self,
+        hardware: &Hardware,
+    ) -> Result<Reply> {
+        let sr = hardware.effective_audio_sample_rate(0);
         let auto_fr = cadence_core::runtime::default_auto_buffer_frames(sr);
         let rows = std::iter::once((
             None,
@@ -1943,7 +2073,7 @@ impl App {
                 crate::devices::format_sample_rate(sr)
             ),
         ))
-        .chain(self.available_buffer_sizes().into_iter().map(|frames| {
+        .chain(hardware.available_buffer_sizes().into_iter().map(|frames| {
             let detail = match frames {
                 0..=128 => "Ultra-low latency · higher CPU sensitivity",
                 129..=256 => "Low latency · responsive live performance",
@@ -1956,126 +2086,244 @@ impl App {
                 detail.into(),
             )
         }));
-        self.open_picker(Picker::indexed(
+        Ok(self.open_picker(Picker::choices(
             "AUDIO BUFFER SIZE",
+            "Audio device settings unchanged",
             rows,
-            Some(&self.config().audio_buffer_size),
-            |sizes| Purpose::AudioBufferSize { sizes },
-        ));
-        Ok(Outcome::default())
+            Some(&hardware.config().audio_buffer_size),
+            |value| Pick::Device(DeviceChoice::Output(OutputEdit::BufferSize(value))),
+        )))
     }
 
-    pub(crate) fn edit_graph_cable(&mut self, cable: GraphCable) -> Result<Outcome> {
+    pub(in crate::controller) fn activate_pick(
+        &mut self,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+        pick: Pick,
+    ) -> Result<Reply> {
+        let doc = playback.document();
+        let project = doc.project();
+        let fields = value_editor::Fields::new(playback, self.workspace(), assets);
+        let reply = match pick {
+            Pick::Action(action) => Reply::command(*action),
+            Pick::Studio(command) => Reply::command(command),
+            Pick::Device(choice) => Reply::Device(choice),
+            Pick::Pin(pin) => fields.begin_pin_value_input(pin)?,
+            Pick::Parameter(address) => Reply::OpenParameter(address),
+            Pick::Workflow(rack, kind) => {
+                let mut context = self.workflow_context(playback, assets);
+                context.rack = Some(rack);
+                self.begin_workflow_with_context(playback, assets, kind, context)?
+            }
+            Pick::Launch(lane, node) => Reply::Select(SelectionEdit::Launch { lane, node }),
+            Pick::Place(lane, step, node) => Reply::Select(match node {
+                Some(node) => SelectionEdit::PlaceNode { lane, node, step },
+                None => SelectionEdit::CreatePlacement { lane, step },
+            }),
+            Pick::ReplaceNode(placement, node) => {
+                Reply::Select(SelectionEdit::ReplacePlacement { placement, node })
+            }
+            Pick::ReplaceRack { lane, rack, .. } => Reply::command(Action::UpdateLane {
+                lane,
+                rack: Some(rack),
+                voice: None,
+            }),
+            Pick::MoveEffect(device, rack) => {
+                let (owner, _) = project.device(device).context("Effect device missing")?;
+                if owner == rack {
+                    Reply::Message("Effect already on that rack".into())
+                } else {
+                    let position = project
+                        .rack_chain(rack)
+                        .context("Destination missing")?
+                        .len();
+                    Reply::command(Action::MoveEffect {
+                        device,
+                        rack,
+                        position,
+                    })
+                }
+            }
+            Pick::FilterSource(device, node) => {
+                Reply::command(Action::SetFilterEnvSource { device, node })
+            }
+            Pick::Cycle(node) => Reply::command(Action::SetTiming {
+                launch: Some(cadence_core::material::Boundary::Cycle { node }),
+                edits: None,
+                late_tolerance_steps: None,
+            }),
+            Pick::Link(action) => self.execute_link_menu_action(playback, assets, action)?,
+            Pick::GraphCable {
+                cable,
+                delete: true,
+            } => Reply::command(cable.unlink()),
+            Pick::GraphCable {
+                cable,
+                delete: false,
+            } => self.edit_graph_cable(playback, assets, cable)?,
+            Pick::ZoneTemplate(rack, template) => {
+                Reply::ZoneAddition(rack, crate::zones::ZoneAddition::Template(template))
+            }
+            Pick::ZoneSample(rack) => Reply::Browse(browser::BrowserTarget::AddZone { rack }),
+            Pick::PresetBrowser { rack, zone } => {
+                self.open_rack_zone_preset_picker(project, assets, rack, zone)?
+            }
+            Pick::ZonePreset { rack, zone, id } => match zone {
+                Some(zone) => Reply::ZoneEdit(rack, zone, crate::zones::ZoneEdit::Preset(id)),
+                None => Reply::ZoneAddition(rack, crate::zones::ZoneAddition::Preset(id)),
+            },
+            Pick::Patch {
+                rack,
+                zone,
+                from,
+                to,
+                port,
+            } => fields.begin_rack_cable_amount_input(rack, zone, from, to, port)?,
+            Pick::Repatch {
+                rack,
+                zone,
+                cable,
+                to,
+                port,
+            } => Reply::Select(SelectionEdit::Repatch {
+                rack,
+                zone,
+                cable,
+                to,
+                port,
+            }),
+            Pick::Cable { rack, zone, cable } => {
+                self.edit_patch_cable(project, rack, zone, cable)?
+            }
+            Pick::Stage { tile, name, body } => {
+                Reply::Select(SelectionEdit::Stage(editing::StageEdit::Insert {
+                    tile,
+                    name,
+                    body: *body,
+                }))
+            }
+            Pick::Side {
+                tile,
+                node,
+                slot,
+                expected,
+                with,
+            } => Reply::Select(SelectionEdit::Stage(editing::StageEdit::Side {
+                tile,
+                node,
+                slot,
+                expected,
+                with,
+            })),
+            Pick::Use {
+                lane,
+                placement,
+                step,
+            } => Reply::Visit(workspace::Visit::ScoreBlock {
+                lane,
+                placement,
+                step,
+            }),
+        };
+        Ok(reply)
+    }
+
+    pub(in crate::controller) fn edit_graph_cable(
+        &mut self,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+        cable: GraphCable,
+    ) -> Result<Reply> {
         match cable {
             GraphCable::Send { source, target, .. } => {
-                let mut ctx = self.workflow_context();
-                ctx.rack = Some(RackRef::Rack(source));
-                ctx.send_target = Some(target);
-                self.begin_workflow_with_context(WorkflowKind::Send, ctx)
+                let mut context = self.workflow_context(playback, assets);
+                context.rack = Some(RackRef::Rack(source));
+                context.send_target = Some(target);
+                self.begin_workflow_with_context(playback, assets, WorkflowKind::Send, context)
             }
-            GraphCable::Modulation(id) => self.begin_workflow(WorkflowKind::EditModulation(id)),
-            GraphCable::MacroBinding { index, binding } => self.apply(StudioCommand::OpenMacro {
+            GraphCable::Modulation(id) => {
+                self.begin_workflow(playback, assets, WorkflowKind::EditModulation(id))
+            }
+            GraphCable::MacroBinding { index, binding } => {
+                Ok(Reply::command(StudioCommand::OpenMacro {
+                    index,
+                    binding: Some(binding),
+                }))
+            }
+            GraphCable::Duck(id) => {
+                self.begin_workflow(playback, assets, WorkflowKind::EditDuck(id))
+            }
+            GraphCable::BusRoute { rack, .. } => {
+                self.open_graph_route_rack_picker(playback.document(), rack)
+            }
+            GraphCable::FilterEnv { device, .. } => {
+                Ok(Reply::Visit(workspace::Visit::FilterSource(device)))
+            }
+        }
+    }
+}
+
+impl GraphCable {
+    pub(crate) fn unlink(self) -> Action {
+        match self {
+            Self::Send { source, target, .. } => Action::SetRackSend {
+                rack: source,
+                target,
+                amount: None,
+            },
+            Self::Modulation(modulation) => Action::DeleteModulation { modulation },
+            Self::Duck(duck) => Action::DeleteDuck { duck },
+            Self::FilterEnv { device, .. } => Action::SetFilterEnvSource { device, node: None },
+            Self::BusRoute { rack, .. } => Action::SetRackOutput {
+                rack,
+                output: RackRef::Master,
+            },
+            Self::MacroBinding { index, binding } => Action::UnbindMacro {
                 index,
                 binding: Some(binding),
-            }),
-            GraphCable::Duck(id) => self.begin_workflow(WorkflowKind::EditDuck(id)),
-            GraphCable::BusRoute { rack, .. } => self.open_graph_route_rack_picker(rack),
-            GraphCable::FilterEnv { device, .. } => {
-                self.apply(StudioCommand::OpenEffect(device))?;
-                if let Some(pos) = self.control_descriptors().iter().position(
-                    |c| matches!(c.target, ControlTarget::FilterEnvSource(d) if d == device),
-                ) {
-                    self.apply(crate::Cursor::Control(pos));
-                }
-                Ok(Outcome::default())
-            }
+            },
         }
     }
+}
 
-    fn open_picker(&mut self, mut picker: Picker) {
-        picker.list.clamp_cursor(picker.list.entries.len());
-        self.set_status(picker.choice_status());
-        self.editor.overlays.open_picker(Box::new(picker));
-    }
-
-    pub fn picker_searching(&self) -> bool {
-        self.overlays().picker().is_some_and(Picker::searching)
-    }
-
-    pub fn picker_query(&self) -> &str {
-        self.overlays().picker().map_or("", Picker::query)
-    }
-
-    fn picker_audition(&self) -> Option<PickerAudition> {
-        let picker = self.overlays().picker()?;
-        if picker.searching() {
-            return None;
-        }
-        let id = picker.choice(None)?;
-        let (node, rack) = match picker.purpose {
-            Purpose::Replace {
-                what: Replacement::Node,
-                ..
-            }
-            | Purpose::LaunchCycle
-            | Purpose::FilterEnvSource { .. }
-            | Purpose::PlaceExistingOnLane { .. } => (id, None),
-            Purpose::Replace {
-                what: Replacement::Rack,
-                placement,
-            } => (self.placement(placement)?.1.node, Some(id)),
-            Purpose::ReplaceLaneRack { lane } => {
-                let lane = self.lane(lane)?;
-                let node = self
-                    .selected_placement()
-                    .and_then(|pid| self.placement(pid))
-                    .filter(|(owner, _)| owner.id == lane.id)
-                    .map(|(_, placement)| placement.node)
-                    .or_else(|| lane.placements.first().map(|p| p.node))
-                    .or_else(|| lane.launch.first().map(|entry| entry.node))?;
-                (node, Some(id))
-            }
-            Purpose::BankAddLaunchable { lane } => (id, Some(self.lane(lane)?.rack)),
-            _ => return None,
+impl OverlayStack {
+    pub(in crate::controller::editor) fn choose_picked(
+        &mut self,
+        row: Option<usize>,
+    ) -> Result<Reply> {
+        let picker = self.picker().context("Picker closed")?;
+        let index = row.unwrap_or(picker.list.cursor);
+        let Some(selected) = picker
+            .list
+            .visible_indices(Picker::matches)
+            .get(index)
+            .copied()
+        else {
+            let count = picker.list.visible_count(Picker::matches);
+            return Ok(Reply::Message(if count == 0 {
+                "No matching choices · try a different filter".into()
+            } else {
+                format!("Choice {} out of range (1..={count})", index + 1)
+            }));
         };
-        // Synthetic rows (New, Groove Bank) have no playable material.
-        if node == 0
-            || self.project().node_type(node).ok()? != NodeType::Notes
-            || rack.is_some_and(|id| self.voice_rack(id).is_none())
-        {
-            return None;
-        }
-        Some(PickerAudition { node, rack })
+        let picker = self.take_picker().context("Picker closed")?;
+        let choice = picker
+            .list
+            .entries
+            .into_iter()
+            .nth(selected)
+            .context("The selected choice changed")?
+            .choice;
+        Ok(Reply::Picked(Box::new(choice)))
     }
 
-    pub(crate) fn picker_supports_audition(&self) -> bool {
-        self.picker_audition().is_some()
-    }
-
-    pub fn picker_view(&self) -> Option<PickerView> {
-        let picker = self.overlays().picker()?;
-        Some(PickerView {
-            title: picker.title.clone(),
-            items: picker
-                .visible()
-                .map(|(id, name, detail)| {
-                    (name.clone(), detail.clone(), Some(*id) == picker.current)
-                })
-                .collect(),
-            cursor: picker.list.cursor,
-            scroll_offset: picker.list.scroll_offset,
-            filter: (picker.searching() || !picker.list.query.is_empty())
-                .then(|| picker.list.query.clone()),
-            searching: picker.searching(),
-            audition: self.picker_supports_audition(),
-        })
-    }
-
-    pub(crate) fn handle_picker(&mut self, key: KeyEvent) -> Result<Outcome> {
-        let Some(picker) = self.editor.overlays.picker_mut() else {
-            return Ok(Outcome::default());
-        };
-        // Digits outside the filter address visible choices, including 0 for the tenth.
+    pub(in crate::controller::editor) fn handle_picker(
+        &mut self,
+        project: &Project,
+        workspace: &workspace::Workspace,
+        key: KeyEvent,
+    ) -> Result<Reply> {
+        let picker = self.picker_mut().context("Picker closed")?;
         if key.kind == KeyEventKind::Press
             && !picker.searching()
             && !key
@@ -2083,503 +2331,41 @@ impl App {
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
         {
             if let KeyCode::Char(c @ '0'..='9') = key.code {
-                let row = if c == '0' {
+                let index = if c == '0' {
                     9
                 } else {
                     c as usize - '1' as usize
                 };
-                return self.choose_picked(Some(row));
+                return self.choose_picked(Some(index));
             }
         }
         let searching = picker.searching();
         let outcome = picker.list.handle_key(key, Picker::matches);
-        match outcome {
+        Ok(match outcome {
             FilterListKeyOutcome::CancelBrowser => {
-                let message = picker.purpose.cancel_message();
-                self.editor.overlays.take_picker();
-                let out = if self.is_any_auditioning() {
-                    self.apply(Action::StopAudition)?
-                } else {
-                    Outcome::default()
-                };
-                self.set_status(message);
-                return Ok(out);
+                let label = picker.cancel;
+                self.take_picker();
+                Reply::PickerCancelled(label)
             }
             FilterListKeyOutcome::CommitBrowser => return self.choose_picked(None),
-            FilterListKeyOutcome::Unhandled => {}
-            FilterListKeyOutcome::Ignored
-            | FilterListKeyOutcome::PreviewChanged
-            | FilterListKeyOutcome::SearchStarted
-            | FilterListKeyOutcome::ToggleTransport => {
-                if searching != picker.searching()
-                    || outcome == FilterListKeyOutcome::PreviewChanged
-                {
-                    let status = picker.choice_status();
-                    self.set_status(status);
-                }
-                return Ok(Outcome::default());
+            FilterListKeyOutcome::ToggleTransport => {
+                Reply::command(StudioCommand::PlayOrStopPreview)
             }
-        }
-        if let Some(crate::commands::browser::PickerVerb::Audition) =
-            crate::commands::browser::PickerVerb::resolve(key)
-        {
-            if let Some(PickerAudition { node, rack }) = self.picker_audition() {
-                return self.apply(AuditionRequest::Picker { node, rack });
+            FilterListKeyOutcome::Unhandled
+                if commands::browser::PickerVerb::resolve(key)
+                    == Some(commands::browser::PickerVerb::Audition) =>
+            {
+                picker
+                    .audition(project, workspace)
+                    .map_or(Reply::Done, Reply::Audition)
             }
-        }
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn choose_picked(&mut self, index: Option<usize>) -> Result<Outcome> {
-        let Some(picker) = self.overlays().picker() else {
-            return Ok(Outcome::default());
-        };
-        let Some(chosen) = picker.choice(index) else {
-            let count = picker.list.visible_count(Picker::matches);
-            let message = match index {
-                Some(digit) if count > 0 => format!(
-                    "Choice {} out of range (1..={count})",
-                    digit.saturating_add(1)
-                ),
-                _ => "No matching choices · try a different filter".into(),
-            };
-            self.set_status(message);
-            return Ok(Outcome::default());
-        };
-        let picker = self.editor.overlays.take_picker().context("No picker")?;
-        let mut out = if self.is_any_auditioning() {
-            self.apply(Action::StopAudition)?
-        } else {
-            Outcome::default()
-        };
-        let edit = match picker.purpose {
-            Purpose::Replace { placement, what } => {
-                self.replace_on_placement(placement, what, chosen)?
+            _ if searching != picker.searching()
+                || outcome == FilterListKeyOutcome::PreviewChanged =>
+            {
+                Reply::Message(picker.choice_status())
             }
-            Purpose::ReplaceLaneRack { lane } => self.replace_lane_rack(lane, chosen)?,
-            Purpose::PlacementContext { placement, choices } => {
-                let mode = *choices
-                    .get(chosen as usize)
-                    .context("Context mode choice missing")?;
-                self.apply(Action::UpdatePlacement {
-                    placement,
-                    node: None,
-                    start_step: None,
-                    length_steps: None,
-                    phase: None,
-                    offset_steps: None,
-                    context: Some(mode),
-                    voice: None,
-                })?
-            }
-            Purpose::PinValue { scope, targets } => {
-                let address = *targets
-                    .get(chosen as usize)
-                    .context("Target parameter missing")?;
-                self.begin_pin_value_input(ScorePin { scope, address })?
-            }
-            Purpose::SectionConductorSlot { slot } => self.begin_param_value_input(
-                ParamRef::Section {
-                    section: chosen,
-                    slot,
-                },
-                String::new(),
-            )?,
-            Purpose::BankAddLaunchable { lane } => {
-                let (res, node) = if chosen == 0 {
-                    let lane_name = self.lane(lane).context("Lane missing")?.name.clone();
-                    let name = crate::unique_name_in(
-                        &format!("{lane_name} clip"),
-                        self.project().nodes.iter().filter_map(Node::name_str),
-                    );
-                    let steps = self.project().time_signature_at(0).steps_per_bar();
-                    let ids = self.document().fresh_ids(1)?;
-                    let node_id = ids[0];
-                    let res = self.apply(Write::Project(
-                        vec![
-                            Edit::PutNode {
-                                node: Node {
-                                    id: node_id,
-                                    name: Some(name.clone()),
-                                    body: NodeBody::Notes {
-                                        length_steps: steps.max(1) as u32,
-                                        events: Vec::new(),
-                                    },
-                                },
-                            },
-                            Edit::AddLaunchable {
-                                lane,
-                                entry: Launchable::new(node_id),
-                            },
-                        ],
-                        format!("Created '{name}' and added to {lane_name} launch"),
-                    ))?;
-                    (res, node_id)
-                } else {
-                    (
-                        self.apply(Action::AddLaunchable {
-                            lane,
-                            entry: Launchable::new(chosen),
-                        })?,
-                        chosen,
-                    )
-                };
-                self.focus_bank_part(crate::workspace::BankTarget::Added { lane, node });
-                res
-            }
-            Purpose::LaunchCycle => self.apply(Action::SetTiming {
-                launch: Some(cadence_core::material::Boundary::Cycle { node: chosen }),
-                edits: None,
-                late_tolerance_steps: None,
-            })?,
-            Purpose::FilterEnvSource { device } => {
-                let next = (chosen != 0).then_some(chosen);
-                self.set_filter_env_source(device, next)?
-            }
-            Purpose::GraphRouteRack { rack } => {
-                let output = if chosen == 0 {
-                    RackRef::Master
-                } else {
-                    RackRef::Rack(chosen)
-                };
-                self.apply(Action::SetRackOutput { rack, output })?
-            }
-            Purpose::GraphEditCable { cables } => {
-                let cable = *cables
-                    .get(chosen as usize)
-                    .context("Cable choice missing")?;
-                self.edit_graph_cable(cable)?
-            }
-            Purpose::GraphDeleteCable { cables } => {
-                let cable = *cables
-                    .get(chosen as usize)
-                    .context("Cable choice missing")?;
-                self.unlink_graph_cable(cable)?
-            }
-            Purpose::RackAddModule {
-                rack,
-                zone_id,
-                kinds,
-            } => {
-                let kind = *kinds
-                    .get(chosen as usize)
-                    .context("Module choice missing")?;
-                self.apply(Action::RackAddModule {
-                    rack,
-                    zone: zone_id,
-                    kind,
-                    name: None,
-                })?
-            }
-            Purpose::RackAddZone { rack } => match chosen {
-                0 => self.apply(Request::ZoneTemplate(
-                    rack,
-                    crate::zones::AddZoneTemplate::BlankSampler,
-                ))?,
-                1 => self.apply(Request::ZoneTemplate(
-                    rack,
-                    crate::zones::AddZoneTemplate::SynthPad,
-                ))?,
-                2 => self.apply(Request::ZoneTemplate(
-                    rack,
-                    crate::zones::AddZoneTemplate::BlankModular,
-                ))?,
-                3 => self.begin_sample_browser(browser::BrowserTarget::AddZone { rack })?,
-                4 => self.open_rack_zone_preset_picker(rack, false)?,
-                5 => self.open_rack_zone_preset_picker(rack, true)?,
-                6 => self.begin_workflow(WorkflowKind::ZoneImportFolder(rack))?,
-                7 => self.apply(Request::ZoneTemplate(
-                    rack,
-                    crate::zones::AddZoneTemplate::BlankSynthKit,
-                ))?,
-                _ => Outcome::default(),
-            },
-            Purpose::RackZonePreset {
-                rack,
-                replace_active,
-                preset_ids,
-            } => {
-                let preset_id = preset_ids
-                    .get(chosen as usize)
-                    .cloned()
-                    .context("Preset choice missing")?;
-                if replace_active {
-                    self.apply(Action::ZoneLoadPreset {
-                        rack: Some(rack),
-                        preset: preset_id.clone(),
-                    })?
-                } else {
-                    self.apply(Request::ZonePreset(rack, preset_id.clone()))?
-                }
-            }
-            Purpose::RackConnectCable {
-                rack,
-                zone_id,
-                from_module,
-                targets,
-            } => {
-                let &(to_module, to_port) = targets
-                    .get(chosen as usize)
-                    .context("Cable target choice missing")?;
-                self.begin_rack_cable_amount_input(rack, zone_id, from_module, to_module, to_port)?
-            }
-            Purpose::RackRepatchCable {
-                rack,
-                zone_id,
-                cable_id,
-                targets,
-            } => {
-                let &(to_module, to_port) = targets
-                    .get(chosen as usize)
-                    .context("Cable target choice missing")?;
-                self.apply(Request::Repatch {
-                    rack,
-                    zone: zone_id,
-                    cable: cable_id,
-                    to_module,
-                    to_port,
-                })?
-            }
-            Purpose::RackSelectCable { rack, zone_id } => {
-                let cid = u16::try_from(chosen).context("Invalid cable ID")?;
-                ensure!(
-                    self.editor.workspace.select_patchbay_cable(
-                        self.playback.project(),
-                        rack,
-                        zone_id,
-                        cid
-                    ),
-                    "Cable or zone changed"
-                );
-                self.begin_param_value_input(
-                    ParamRef::Cable {
-                        rack,
-                        zone: zone_id,
-                        cable: cid,
-                    },
-                    String::new(),
-                )?
-            }
-            Purpose::MacroBindTarget { slot, targets } => {
-                let target = *targets
-                    .get(chosen as usize)
-                    .context("Binding target missing")?;
-                let res = self.apply(Action::BindMacro {
-                    index: slot,
-                    target,
-                    min: 0.0,
-                    max: 1.0,
-                })?;
-                let binding = self
-                    .project()
-                    .macro_control(slot)
-                    .and_then(|m| m.bindings.iter().position(|b| b.target == target));
-                self.apply(crate::Cursor::MacroBinding {
-                    index: slot,
-                    binding,
-                });
-                res
-            }
-            Purpose::LinkMenu { actions } => {
-                let action = actions
-                    .get(chosen as usize)
-                    .cloned()
-                    .context("Link menu choice missing")?;
-                self.execute_link_menu_action(action)?
-            }
-            Purpose::Workflow { rack, kinds } => {
-                let kind = *kinds
-                    .get(chosen as usize)
-                    .context("Workflow choice missing")?;
-                let mut ctx = self.workflow_context();
-                if let Some(rack) = rack {
-                    ctx.rack = Some(rack);
-                }
-                self.begin_workflow_with_context(kind, ctx)?
-            }
-            Purpose::MidiPort { is_input, ports } => {
-                let port = ports
-                    .get(chosen as usize)
-                    .cloned()
-                    .context("MIDI port choice missing")?;
-                if is_input {
-                    self.set_midi_in_port_choice(port)
-                } else {
-                    self.set_midi_out_port_choice(port)
-                }
-            }
-            Purpose::MidiProfile => {
-                use cadence_core::midi_map::MidiProfile;
-                match chosen {
-                    100 => self.apply(FileHubTarget::LoadMidiProfile)?,
-                    101 => self.apply(FileHubTarget::SaveMidiProfile)?,
-                    idx => {
-                        let id = *MidiProfile::BUILTIN_IDS
-                            .get(idx as usize)
-                            .context("MIDI profile choice missing")?;
-                        self.request_switch_midi_profile(id)
-                    }
-                }
-            }
-            Purpose::MidiPadMode => {
-                use cadence_core::midi_map::MidiPadMode;
-                let mode = *MidiPadMode::ALL
-                    .get(chosen as usize)
-                    .context("MIDI pad mode choice missing")?;
-                self.set_midi_pad_mode_choice(mode)
-            }
-            Purpose::MidiAddMapping { targets } => {
-                let (target, label) = targets
-                    .get(chosen as usize)
-                    .cloned()
-                    .context("MIDI mapping target missing")?;
-                self.arm_midi_learn_target(target, label)
-            }
-            Purpose::AudioOutput { devices } => {
-                let dev = devices
-                    .get(chosen as usize)
-                    .cloned()
-                    .context("Audio output choice missing")?;
-                self.configure_audio_output(crate::preferences::OutputEdit::Device(dev))?
-            }
-            Purpose::AudioInput { devices } => {
-                let dev = devices
-                    .get(chosen as usize)
-                    .cloned()
-                    .context("Audio input choice missing")?;
-                self.configure_audio_input([crate::preferences::InputEdit::Device(dev)])?
-            }
-            Purpose::AudioSampleRate { rates } => {
-                let rate = *rates
-                    .get(chosen as usize)
-                    .context("Audio sample rate choice missing")?;
-                self.configure_audio_output(crate::preferences::OutputEdit::SampleRate(rate))?
-            }
-            Purpose::AudioBufferSize { sizes } => {
-                let size = *sizes
-                    .get(chosen as usize)
-                    .context("Audio buffer size choice missing")?;
-                self.configure_audio_output(crate::preferences::OutputEdit::BufferSize(size))?
-            }
-            Purpose::SliceToKit { rack, zone, module } => match chosen {
-                0 => self.apply(Action::SliceToRackKit {
-                    rack,
-                    zone,
-                    module,
-                    replace_existing: false,
-                    create_node: true,
-                    choke_group: Some(1),
-                    kit_name: None,
-                })?,
-                1 => self.apply(Action::SliceToRackKit {
-                    rack,
-                    zone,
-                    module,
-                    replace_existing: false,
-                    create_node: false,
-                    choke_group: Some(1),
-                    kit_name: None,
-                })?,
-                2 => self.apply(Action::SliceToRackKit {
-                    rack,
-                    zone,
-                    module,
-                    replace_existing: true,
-                    create_node: false,
-                    choke_group: Some(1),
-                    kit_name: None,
-                })?,
-                _ => Outcome::default(),
-            },
-            Purpose::MoveEffectToRack { device_id } => {
-                let target = if chosen == 0 {
-                    RackRef::Master
-                } else {
-                    RackRef::Rack(chosen)
-                };
-                let position = self.rack_chain(target).len();
-                let (owner, _) = self
-                    .project()
-                    .device(device_id)
-                    .context("Effect device missing")?;
-                if owner == target {
-                    self.set_status("Effect already on that rack");
-                    Outcome::default()
-                } else {
-                    let res = self.apply(Action::MoveEffect {
-                        device: device_id,
-                        rack: target,
-                        position,
-                    })?;
-                    self.set_selected_rack(target);
-                    if matches!(self.detail(), Detail::Effect(id) if id == device_id) {
-                        self.show_detail(Detail::Effect(device_id));
-                    }
-                    res
-                }
-            }
-            Purpose::PlaceExistingOnLane { lane, start_step } => {
-                if chosen == 0 {
-                    self.create_and_place_pattern_on_lane(lane, start_step)?
-                } else {
-                    self.place_existing_node_on_lane(lane, chosen, start_step)?
-                }
-            }
-            Purpose::MaterialAddStage { tile, bodies } => {
-                let (name, body) = bodies
-                    .get(chosen as usize)
-                    .cloned()
-                    .context("Stage choice missing")?;
-                self.insert_material_stage(tile, name, body)?
-            }
-            Purpose::MaterialSwapSideInput {
-                tile,
-                target_node,
-                side_index,
-            } => {
-                let mut node = self
-                    .project()
-                    .node(target_node)
-                    .cloned()
-                    .context("Stage node missing")?;
-                let new_name = self
-                    .project()
-                    .node(chosen)
-                    .map_or_else(|| "Node".into(), Node::display_name);
-                let cadence_core::material::NodeBody::Apply { ref mut side, .. } = node.body else {
-                    bail!("Selected stage no longer has a side input");
-                };
-                let slot = side.get_mut(side_index).context("Side input missing")?;
-                if *slot == chosen {
-                    return Ok(out);
-                }
-                *slot = chosen;
-                let scope = self.lenses().material_state().edit_scope;
-                let authored = scope.authored_stage_id(self.project(), target_node);
-                let label = format!("Swapped side input on {} → {new_name}", node.display_name());
-                let out = self.apply(Write::Material(vec![Edit::PutNode { node }], label))?;
-                let effective = self
-                    .project()
-                    .resolve_node_override(scope.override_scope(), authored)
-                    .0;
-                self.select_material_stage_in_tile(tile, effective, None, false)?;
-                out
-            }
-            Purpose::MaterialJumpUse { targets } => {
-                let &(lane_id, placement_id, start_step) = targets
-                    .get(chosen as usize)
-                    .context("Placement target missing")?;
-                if let Some(arr_tile) = self.layout().find_kind(DeckKind::Arrange) {
-                    self.focus_tile(arr_tile);
-                }
-                self.select_arrange_placement(lane_id, placement_id, start_step);
-                self.sync_view();
-                self.set_status(format!("Jumped to placement at step {}", start_step + 1));
-                Outcome::default()
-            }
-        };
-        out.merge(edit);
-        Ok(out)
+            _ => Reply::Done,
+        })
     }
 }
 
@@ -2590,17 +2376,60 @@ mod tests {
     #[test]
     fn placement_picker_only_offers_audition_for_playable_material() {
         let mut app = App::new_in_memory(Project::demo(), "placements.json".into()).unwrap();
-        let lane = app.project().lanes[0].id;
-        app.open_place_existing_on_lane_picker(lane, 0).unwrap();
-        assert!(!app.picker_view().unwrap().audition);
+        let lane = app.document().project().lanes[0].id;
+        app.apply(crate::StudioCommand::GoDeck(DeckKind::Arrange))
+            .unwrap();
+        app.apply(Cursor::Score(Some(lane), 0)).unwrap();
+        app.apply(crate::Command::OpenMenu(
+            RadialTarget::ArrangeLane { lane_id: lane },
+            RadialOrigin::Keyboard,
+        ))
+        .unwrap();
+        let ring = app
+            .editor()
+            .overlays()
+            .radial()
+            .unwrap()
+            .active_ring()
+            .unwrap();
+        let index = ring
+            .petals
+            .iter()
+            .position(|item| {
+                matches!(
+                    item.kind,
+                    RadialPetalKind::Action {
+                        command: RadialCommand::PlaceExistingOnLane { .. },
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        app.apply(
+            app.overlay_stamp()
+                .unwrap()
+                .respond(pointer::SheetOp::Ring(pointer::RingOp::Activate { index })),
+        )
+        .unwrap();
+        assert!(
+            !app.projection(&Default::default())
+                .picker()
+                .unwrap()
+                .audition
+        );
         app.press_key("A").unwrap();
-        assert!(!app.is_auditioning());
+        assert!(!app.playback().is_any_auditioning());
         app.press_key("Down").unwrap();
-        assert!(app.picker_view().unwrap().audition);
+        assert!(
+            app.projection(&Default::default())
+                .picker()
+                .unwrap()
+                .audition
+        );
         app.press_key("A").unwrap();
-        assert!(app.is_auditioning());
+        assert!(app.playback().is_any_auditioning());
         app.press_key("Esc").unwrap();
-        assert!(!app.is_auditioning());
+        assert!(!app.playback().is_any_auditioning());
     }
 
     #[test]

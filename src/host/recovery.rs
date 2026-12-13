@@ -43,7 +43,11 @@ impl RecoverySync {
         let checkpoint = self.0.as_mut().context("No session directory")?;
         let (project, flags) = load_session_recovery(&checkpoint.session)?
             .context("No crash-recovery snapshot found for this project")?;
-        app.restore_session_document(project, flags, &checkpoint.session.recovery_path())?;
+        app.apply(cadence_app::Command::Recover {
+            checkpoint: checkpoint.session.recovery_path(),
+            project: Box::new(project),
+            flags,
+        })?;
         checkpoint.slot = Slot::Owned;
         checkpoint.synced = None;
         Ok(())
@@ -142,7 +146,7 @@ mod tests {
     }
 
     fn mute(app: &mut App, index: usize) {
-        let lane = app.project().lanes[index].id;
+        let lane = app.document().project().lanes[index].id;
         app.apply(Action::SetLaneMuted { lane, muted: true })
             .unwrap();
     }
@@ -159,26 +163,31 @@ mod tests {
             original.lanes[0].rack,
         )))
         .unwrap();
-        app.apply(cadence_app::StudioCommand::browse_presets(&app))
-            .unwrap();
-        if app.project() == &original {
+        app.apply(cadence_app::StudioCommand::BrowsePresets(
+            app.editor()
+                .workspace()
+                .active_voice_rack(app.document().project()),
+        ))
+        .unwrap();
+        if app.document().project() == &original {
             app.press_key("Down").unwrap();
         }
-        assert_ne!(app.project(), &original);
-        assert!(!app.dirty());
+        assert_ne!(app.document().project(), &original);
+        assert!(!app.document().dirty());
         mute(&mut app, 0);
         let start = Instant::now();
         recovery
             .update(app.durable_document(), Some(start))
             .unwrap();
-        app.save_project(&path).unwrap();
+        app.apply(cadence_app::Command::WriteProjectCopy(path.clone()))
+            .unwrap();
         let saved = cadence_formats::project::load_document(&path).unwrap();
         assert_eq!(saved.0, original);
         assert_eq!(load_session_recovery(&session).unwrap().unwrap(), saved);
-        assert_ne!(app.project(), &original);
+        assert_ne!(app.document().project(), &original);
         app.press_key("Esc").unwrap();
         mute(&mut app, 1);
-        assert_eq!(app.revision(), 0);
+        assert_eq!(app.document().revision(), 0);
         recovery
             .update(app.durable_document(), Some(start))
             .unwrap();
@@ -188,7 +197,7 @@ mod tests {
             .unwrap();
         let (project, flags) = load_session_recovery(&session).unwrap().unwrap();
         assert_eq!(project, original);
-        assert_eq!(&flags, app.flags());
+        assert_eq!(&flags, app.document().flags());
         assert_eq!(flags.muted_lanes.len(), 2);
         app.apply(Action::Save { path }).unwrap();
         recovery.sync(app.durable_document()).unwrap();
@@ -207,14 +216,14 @@ mod tests {
         assert!(recovery
             .update(app.durable_document(), Some(start))
             .is_err());
-        assert!(app.dirty());
+        assert!(app.document().dirty());
         fs::remove_file(session.root()).unwrap();
         recovery
             .update(app.durable_document(), Some(start + WRITE_INTERVAL))
             .unwrap();
         assert_eq!(
             &load_session_recovery(&session).unwrap().unwrap().1,
-            app.flags()
+            app.document().flags()
         );
         app.apply(Action::New {
             title: Some("Another song".into()),
@@ -226,8 +235,8 @@ mod tests {
         app.apply(Action::Undo).unwrap();
         recovery.flush_on_exit(app.durable_document()).unwrap();
         let (restored, flags) = load_session_recovery(&session).unwrap().unwrap();
-        assert_eq!(&restored, app.project());
-        assert_eq!(&flags, app.flags());
+        assert_eq!(&restored, app.document().project());
+        assert_eq!(&flags, app.document().flags());
         recovery.discard().unwrap();
         recovery.flush_on_exit(app.durable_document()).unwrap();
         assert!(!session.has_recovery());
@@ -248,7 +257,7 @@ mod tests {
         recovery.sync(app.durable_document()).unwrap();
         assert_eq!(
             &load_session_recovery(&session).unwrap().unwrap().0,
-            app.project()
+            app.document().project()
         );
         recovery.discard().unwrap();
         let retained = fs::read_dir(dir.path())
@@ -294,7 +303,12 @@ mod tests {
             )))
             .unwrap();
         original
-            .apply(cadence_app::StudioCommand::browse_presets(&original))
+            .apply(cadence_app::StudioCommand::BrowsePresets(
+                original
+                    .editor()
+                    .workspace()
+                    .active_voice_rack(original.document().project()),
+            ))
             .unwrap();
         if !original.durable_document().preview_active() {
             original.press_key("Down").unwrap();
@@ -313,7 +327,9 @@ mod tests {
             .unwrap();
         assert!(reopened.document().current_save_path().is_none());
         let opened: Vec<_> = reopened
-            .sample_bank()
+            .assets()
+            .resolved()
+            .bank()
             .into_iter()
             .map(|(_, sample)| sample.resolved_path.clone())
             .collect();
@@ -321,8 +337,8 @@ mod tests {
             opened,
             [expected],
             "unresolved media: {:?}",
-            reopened.sample_issues()
+            reopened.assets().resolved().issues()
         );
-        assert_eq!(reopened.flags(), original.flags());
+        assert_eq!(reopened.document().flags(), original.document().flags());
     }
 }

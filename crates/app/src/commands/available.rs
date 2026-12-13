@@ -1,8 +1,9 @@
 //! Project and selection dependent commands. Opening a palette snapshots their
 //! subjects and effective shortcuts before the overlay takes keyboard focus.
+use super::CommandView;
 use super::{catalog::commands, Insert, ShortcutIndex, StudioCommand as Op};
 use crate::drafts::WorkflowKind;
-use crate::{App, Detail, EntityRef, PinScope, Replacement, SongPropRow, TransportCommand};
+use crate::{Detail, EntityRef, PinScope, Replacement, SongPropRow, TransportCommand};
 use cadence_core::material::Node;
 use cadence_core::mixer::RackRef;
 use cadence_core::music::{key_prefers_flats, note_name_in_key, scale_label};
@@ -98,17 +99,17 @@ pub(super) struct Catalog {
 }
 
 impl Catalog {
-    pub(super) fn entries(app: &App) -> Vec<Entry> {
-        let p = app.project();
-        let specs = commands(app);
+    pub(super) fn entries(view: &CommandView<'_>) -> Vec<Entry> {
+        let p = view.playback.document().project();
+        let specs = commands(view);
         let mut catalog = Self {
-            shortcuts: app.palette_shortcuts(),
+            shortcuts: view.palette_shortcuts(),
             entries: Vec::with_capacity(
                 specs.size_hint().0 + p.sections.len() + p.nodes.len() + p.racks.len(),
             ),
         };
-        catalog.song(app);
-        catalog.sound(app);
+        catalog.song(view);
+        catalog.sound(view);
         for spec in specs {
             catalog.offer(
                 spec.category,
@@ -118,16 +119,16 @@ impl Catalog {
                 spec.op,
             );
         }
-        catalog.transport(app);
-        catalog.arrangement(app);
-        catalog.effects(app);
-        catalog.performance(app);
-        catalog.properties(app);
-        catalog.sections(app);
-        catalog.material(app);
-        catalog.racks(app);
-        catalog.lanes(app);
-        catalog.modulation(app);
+        catalog.transport(view);
+        catalog.arrangement(view);
+        catalog.effects(view);
+        catalog.performance(view);
+        catalog.properties(view);
+        catalog.sections(view);
+        catalog.material(view);
+        catalog.racks(view);
+        catalog.lanes(view);
+        catalog.modulation(view);
         catalog.entries
     }
 
@@ -149,8 +150,8 @@ impl Catalog {
         });
     }
 
-    fn song(&mut self, app: &App) {
-        let p = app.project();
+    fn song(&mut self, view: &CommandView<'_>) {
+        let p = view.playback.document().project();
         let song_root = note_name_in_key(p.root_midi, key_prefers_flats(p.root_midi, &p.scale));
         self.offer(
             Group::Song,
@@ -208,10 +209,13 @@ impl Catalog {
         );
     }
 
-    fn sound(&mut self, app: &App) {
-        let voice_id = app.active_voice_rack_id();
+    fn sound(&mut self, view: &CommandView<'_>) {
+        let voice_id = view
+            .editor
+            .workspace()
+            .active_voice_rack(view.playback.document().project());
         let active_voice_label = voice_id
-            .and_then(|id| app.rack(id))
+            .and_then(|id| view.playback.document().project().rack(id))
             .map(|r| {
                 let voice = r.voice_patch();
                 let zones = voice.map_or(0, |v| v.zones.len());
@@ -220,11 +224,12 @@ impl Catalog {
                 format!("{} (Rack · {zones}z/{mods}m)", r.name)
             })
             .unwrap_or_else(|| "Active Voice Rack".into());
-        let active_rack_target = match app.detail() {
+        let active_rack_target = match view.editor.workspace().detail() {
             Detail::Rack(r) => r,
-            _ => app.selected_rack(),
+            _ => view.editor.workspace().selection().rack(),
         };
-        let active_rack_label = app.rack_name(active_rack_target);
+        let active_rack_label =
+            crate::workspace::mixer::label(view.playback.document().project(), active_rack_target);
         self.offer(
             Group::Sound,
             "Browse Rack Presets",
@@ -255,18 +260,18 @@ impl Catalog {
         );
     }
 
-    fn transport(&mut self, app: &App) {
-        let p = app.project();
+    fn transport(&mut self, view: &CommandView<'_>) {
+        let p = view.playback.document().project();
         self.offer(
             Group::Transport,
-            app.playback_toggle().title(),
+            view.playback.playback_toggle().title(),
             "Toggle playback or stop an active preview",
             "play pause transport start",
             Op::PlayOrStopPreview,
         );
         self.offer(
             Group::Transport,
-            if app.takes().armed {
+            if view.playback.takes().armed {
                 "Disarm Take Recording"
             } else {
                 "Arm Take Recording"
@@ -284,9 +289,9 @@ impl Catalog {
         );
     }
 
-    fn arrangement(&mut self, app: &App) {
-        let p = app.project();
-        if let Some(pid) = app.selected_placement() {
+    fn arrangement(&mut self, view: &CommandView<'_>) {
+        let p = view.playback.document().project();
+        if let Some(pid) = view.editor.workspace().selection().placement() {
             self.offer(
                 Group::Author,
                 "Replace Placement Node",
@@ -301,9 +306,17 @@ impl Catalog {
                 "replace placement rack instrument sound swap",
                 Op::ReplacePlacement(pid, Replacement::Rack),
             );
-            let ctx_desc = app
+            let ctx_desc = view
+                .playback
+                .document()
+                .project()
                 .placement(pid)
-                .map(|(_, pl)| format!("Currently {}", app.format_context_mode(pl.context)))
+                .map(|(_, pl)| {
+                    format!(
+                        "Currently {}",
+                        view.playback.document().format_context_mode(pl.context)
+                    )
+                })
                 .unwrap_or_else(|| "Follow / Own / Instance".into());
             self.offer(
                 Group::Arrange,
@@ -313,9 +326,9 @@ impl Catalog {
                 Op::SetPlacementContext(pid),
             );
         }
-        let extract_target = app.active_node_for_extract();
+        let extract_target = view.editor.workspace().active_node_for_extract(p);
         let extract_target_name = extract_target
-            .and_then(|id| app.node(id))
+            .and_then(|id| view.playback.document().project().node(id))
             .map(Node::display_name);
         self.offer(
             Group::Author,
@@ -338,16 +351,25 @@ impl Catalog {
             Op::ExtractContour(extract_target),
         );
         let bar_map = p.bar_map();
-        let silence_detail = app.selected_lane().and_then(|id| app.lane(id)).map_or_else(
-            || "Silence the focused Arrange lane over the highlighted block or section".into(),
-            |lane| {
-                format!(
-                    "Toggle silence on '{}' at bar {}",
-                    lane.name,
-                    bar_map.bar_at_step(u64::from(app.arrange_ui().step)).bar + 1
-                )
-            },
-        );
+        let silence_detail = view
+            .editor
+            .workspace()
+            .selection()
+            .lane()
+            .and_then(|id| view.playback.document().project().lane(id))
+            .map_or_else(
+                || "Silence the focused Arrange lane over the highlighted block or section".into(),
+                |lane| {
+                    format!(
+                        "Toggle silence on '{}' at bar {}",
+                        lane.name,
+                        bar_map
+                            .bar_at_step(u64::from(view.editor.workspace().arrange().step))
+                            .bar
+                            + 1
+                    )
+                },
+            );
         self.offer(
             Group::Arrange,
             "Silence Lane at Cursor",
@@ -355,13 +377,26 @@ impl Catalog {
             "silence lane mute gap block rest section override arrange",
             Op::SilenceLaneAtCursor,
         );
-        let fold_detail = app
-            .arrange_ui()
-            .shared_lanes(app.project())
+        let fold_detail = view
+            .editor
+            .workspace()
+            .arrange()
+            .shared_lanes(view.playback.document().project())
             .map(|(rack_id, lanes)| {
                 let count = lanes.len();
-                let name = app.rack(rack_id).map_or("Rack", |r| r.name.as_str());
-                if app.arrange_ui().folded_racks.contains(&rack_id) {
+                let name = view
+                    .playback
+                    .document()
+                    .project()
+                    .rack(rack_id)
+                    .map_or("Rack", |r| r.name.as_str());
+                if view
+                    .editor
+                    .workspace()
+                    .arrange()
+                    .folded_racks
+                    .contains(&rack_id)
+                {
                     format!("Unfold {name} ({count} shared lanes)")
                 } else {
                     format!("Fold {count} lanes sharing {name} into one row")
@@ -380,40 +415,58 @@ impl Catalog {
         self.offer(
             Group::Section,
             "Set Section Tempo",
-            app.section_at_cursor().map_or_else(
-                || "Choose a section and override its tempo (BPM)".into(),
-                |placed| format!("Override tempo (BPM) on section '{}'", placed.name),
-            ),
+            view.playback
+                .document()
+                .placed_section_at(view.editor.workspace().arrange().step)
+                .map_or_else(
+                    || "Choose a section and override its tempo (BPM)".into(),
+                    |placed| format!("Override tempo (BPM) on section '{}'", placed.name),
+                ),
             "set section tempo bpm conductor speed override",
             Op::SetSectionConductor(
-                app.section_at_cursor().map(|p| p.section),
+                view.playback
+                    .document()
+                    .placed_section_at(view.editor.workspace().arrange().step)
+                    .map(|p| p.section),
                 ConductorSlotParam::Tempo,
             ),
         );
         self.offer(
             Group::Section,
             "Set Section Feel",
-            app.section_at_cursor().map_or_else(
-                || "Choose a section and override its swing/feel amount".into(),
-                |placed| format!("Override feel/swing on section '{}'", placed.name),
-            ),
+            view.playback
+                .document()
+                .placed_section_at(view.editor.workspace().arrange().step)
+                .map_or_else(
+                    || "Choose a section and override its swing/feel amount".into(),
+                    |placed| format!("Override feel/swing on section '{}'", placed.name),
+                ),
             "set section feel swing groove conductor override",
             Op::SetSectionConductor(
-                app.section_at_cursor().map(|p| p.section),
+                view.playback
+                    .document()
+                    .placed_section_at(view.editor.workspace().arrange().step)
+                    .map(|p| p.section),
                 ConductorSlotParam::Feel,
             ),
         );
     }
 
-    fn effects(&mut self, app: &App) {
+    fn effects(&mut self, view: &CommandView<'_>) {
         self.offer(
             Group::Mixer,
             "Add Effect (Choose Kind)",
-            format!("Add chain FX onto {}", app.rack_name(app.selected_rack())),
+            format!(
+                "Add chain FX onto {}",
+                crate::workspace::mixer::label(
+                    view.playback.document().project(),
+                    view.editor.workspace().selection().rack()
+                )
+            ),
             "add effect fx insert chain plugin",
             Op::Workflow(WorkflowKind::Effect),
         );
-        let rack = app.selected_rack();
+        let rack = view.editor.workspace().selection().rack();
         for Insert {
             kind, description, ..
         } in Insert::palette()
@@ -421,7 +474,11 @@ impl Catalog {
             self.offer(
                 Group::Fx,
                 format!("Add Effect: {}", kind.label()),
-                format!("Add on {} · {}", app.rack_name(rack), description),
+                format!(
+                    "Add on {} · {}",
+                    crate::workspace::mixer::label(view.playback.document().project(), rack),
+                    description
+                ),
                 format!("fx effect insert chain {}", kind.slug()),
                 Op::AddEffect { rack, kind },
             );
@@ -431,17 +488,20 @@ impl Catalog {
             "Browse Filter Grooves",
             format!(
                 "Live non-destructive Filter groove picker ({} grooves loaded)",
-                app.filter_grooves().len()
+                view.assets.filter_grooves().len()
             ),
             "filter groove browser picker pcf rhythmic envelope pattern",
-            Op::BrowseFilterGrooves(app.active_filter_device()),
+            Op::BrowseFilterGrooves(
+                view.editor
+                    .active_filter_device(view.playback.document().project()),
+            ),
         );
     }
 
-    fn performance(&mut self, app: &App) {
+    fn performance(&mut self, view: &CommandView<'_>) {
         self.offer(
             Group::Live,
-            if app.is_jam() {
+            if view.editor.is_jam() {
                 "Leave Jam Mode"
             } else {
                 "Toggle Jam Mode"
@@ -452,7 +512,7 @@ impl Catalog {
         );
         self.offer(
             Group::Live,
-            match app.staging() {
+            match view.playback.stage().changes() {
                 None => "Stage Live Changes",
                 Some([]) => "Exit Staging",
                 Some(_) => "Review Staged Changes",
@@ -461,17 +521,24 @@ impl Catalog {
             "stage staging fire synchronized live launch",
             Op::ReviewStage,
         );
-        let target = app
+        let target = view
+            .controls()
             .focused_param_address()
-            .filter(|address| app.live().live_value(*address).is_some())
-            .or_else(|| app.live().live_values().last().map(|(address, _)| *address));
-        let live_val_count = app.live().live_values().len();
+            .filter(|address| view.playback.performance().live_value(*address).is_some())
+            .or_else(|| {
+                view.playback
+                    .performance()
+                    .live_values()
+                    .last()
+                    .map(|(address, _)| *address)
+            });
+        let live_val_count = view.playback.performance().live_values().len();
         let focused_live_desc = target.map_or_else(
             || "Commit active live value as a curve breakpoint (or constant if undriven)".into(),
             |addr| {
                 format!(
                     "Commit live value on {} (breakpoint default)",
-                    app.param_label(addr)
+                    view.parameters.param_label(addr)
                 )
             },
         );
@@ -493,7 +560,7 @@ impl Catalog {
                 |addr| {
                     format!(
                         "Flatten live value on {} to constant",
-                        app.param_label(addr)
+                        view.parameters.param_label(addr)
                     )
                 },
             ),
@@ -547,14 +614,14 @@ impl Catalog {
         );
     }
 
-    fn properties(&mut self, app: &App) {
-        let p = app.project();
+    fn properties(&mut self, view: &CommandView<'_>) {
+        let p = view.playback.document().project();
         self.offer(
             Group::View,
             "Cycle Top-Bar Stereo Meter",
             format!(
                 "Currently {} · cycle Auto (Output hidden) / Always / Off",
-                app.config().top_bar_meter.label()
+                view.config.top_bar_meter.label()
             ),
             "cycle top bar stereo meter compact final chrome output hidden",
             Op::CycleTopBarMeter,
@@ -562,7 +629,7 @@ impl Catalog {
         self.offer(
             Group::View,
             "Toggle Arrange Lane Meters",
-            if app.config().show_arrange_lane_meters {
+            if view.config.show_arrange_lane_meters {
                 "Currently visible · hide vertical per-lane meter pills in Arrange"
             } else {
                 "Currently hidden · show vertical per-lane meter pills in Arrange"
@@ -570,7 +637,7 @@ impl Catalog {
             "toggle arrange lane meters vertical gutter level monitoring",
             Op::ToggleArrangeLaneMeters,
         );
-        let default_scale_lbl = cadence_core::music::named_scale(&app.config().default_scale)
+        let default_scale_lbl = cadence_core::music::named_scale(&view.config.default_scale)
             .map(|s| scale_label(&s))
             .unwrap_or("Natural Minor");
         self.offer(
@@ -580,13 +647,18 @@ impl Catalog {
             "default scale new project settings key",
             Op::OpenDefaultScale,
         );
-        if app.can_edit_current_node_notes() {
+        if view
+            .editor
+            .workspace()
+            .material_context(p)
+            .can_edit_current_node_notes()
+        {
             self.offer(
                 Group::Author,
                 "Set Note Sub-Step Offset",
                 format!(
                     "Set exact micro-timing offset on step {} (e.g. 1/3, 1/2, 2/3, 3/4, 0.15)",
-                    app.cursor() + 1
+                    view.editor.workspace().pattern_state().position.step() + 1
                 ),
                 "substep offset micro timing flam triplet swing nudge fraction pattern note",
                 Op::SetNoteSubStepOffset,
@@ -605,11 +677,14 @@ impl Catalog {
         );
     }
 
-    fn sections(&mut self, app: &App) {
-        let p = app.project();
+    fn sections(&mut self, view: &CommandView<'_>) {
+        let p = view.playback.document().project();
         let bar_map = p.bar_map();
-        let cursor = app.arrange_ui().step;
-        let at_cursor = app.section_at_cursor();
+        let cursor = view.editor.workspace().arrange().step;
+        let at_cursor = view
+            .playback
+            .document()
+            .placed_section_at(view.editor.workspace().arrange().step);
         let here = bar_map.bar_at_step(u64::from(cursor)).bar + 1;
         let start_step = bar_map.snap_bar_down(u64::from(cursor)) as u32;
         for sec in &p.sections {
@@ -667,7 +742,10 @@ impl Catalog {
                         at_step: Some(cursor),
                     },
                 );
-                if let Some((block, _)) = app.section_block_at_cursor() {
+                if let Some(block) = view
+                    .at_cursor()
+                    .filter(|b| matches!(b.home, cadence_core::material::Home::Section(_)))
+                {
                     self.offer(
                         Group::Section,
                         format!("Make This Block This {}'s Own", sec.name),
@@ -676,7 +754,10 @@ impl Catalog {
                         Op::OwnSectionBlock(block.id()),
                     );
                 }
-                if let Some((block, _)) = app.instance_block_at_cursor() {
+                if let Some(block) = view
+                    .at_cursor()
+                    .filter(|b| matches!(b.home, cadence_core::material::Home::Instance(_)))
+                {
                     self.offer(
                         Group::Section,
                         format!("Revert This Block To Every {}", sec.name),
@@ -780,8 +861,8 @@ impl Catalog {
         }
     }
 
-    fn material(&mut self, app: &App) {
-        let p = app.project();
+    fn material(&mut self, view: &CommandView<'_>) {
+        let p = view.playback.document().project();
         let node_counts = p.pointer_counts();
         for node in p
             .nodes
@@ -800,13 +881,15 @@ impl Catalog {
         }
     }
 
-    fn racks(&mut self, app: &App) {
-        let p = app.project();
-        for r_ref in app.all_racks() {
-            let rack_name = app.rack_name(r_ref).to_string();
+    fn racks(&mut self, view: &CommandView<'_>) {
+        let p = view.playback.document().project();
+        for r_ref in crate::workspace::mixer::strips(p).map(|r| r.rack_ref()) {
+            let rack_name =
+                crate::workspace::mixer::label(view.playback.document().project(), r_ref)
+                    .to_string();
             let detail = match r_ref {
                 RackRef::Master => format!("Master Rack · {} FX", p.master.chain.len()),
-                RackRef::Rack(rid) => app.rack(rid).map_or_else(
+                RackRef::Rack(rid) => view.playback.document().project().rack(rid).map_or_else(
                     || "Rack".into(),
                     |r| match r.voice_patch() {
                         Some(voice) => {
@@ -814,14 +897,20 @@ impl Catalog {
                             let mods: usize = voice.zones.iter().map(|z| z.modules.len()).sum();
                             format!(
                                 "Voice · {zones}z/{mods}m → {} · {} FX",
-                                app.rack_name(r.out.output),
+                                crate::workspace::mixer::label(
+                                    view.playback.document().project(),
+                                    r.out.output
+                                ),
                                 r.chain.len()
                             )
                         }
                         None => format!(
                             "{} → {} · {} FX",
                             r.role().label(),
-                            app.rack_name(r.out.output),
+                            crate::workspace::mixer::label(
+                                view.playback.document().project(),
+                                r.out.output
+                            ),
                             r.chain.len()
                         ),
                     },
@@ -836,7 +925,8 @@ impl Catalog {
             );
         }
         for (owner, dev) in p.all_effects_with_owner() {
-            let rack_name = app.rack_name(owner);
+            let rack_name =
+                crate::workspace::mixer::label(view.playback.document().project(), owner);
             let state = if dev.bypassed { " · bypassed" } else { "" };
             self.offer(
                 Group::Effect,
@@ -852,11 +942,16 @@ impl Catalog {
         }
     }
 
-    fn lanes(&mut self, app: &App) {
-        let p = app.project();
+    fn lanes(&mut self, view: &CommandView<'_>) {
+        let p = view.playback.document().project();
         for lane in &p.lanes {
             let placements = p.placements_on(lane);
-            let rack_name = app.rack(lane.rack).map_or("?", |r| r.name.as_str());
+            let rack_name = view
+                .playback
+                .document()
+                .project()
+                .rack(lane.rack)
+                .map_or("?", |r| r.name.as_str());
             self.offer(
                 Group::Lane,
                 format!("Open Lane: {}", lane.name),
@@ -880,10 +975,10 @@ impl Catalog {
         }
     }
 
-    fn modulation(&mut self, app: &App) {
-        let p = app.project();
+    fn modulation(&mut self, view: &CommandView<'_>) {
+        let p = view.playback.document().project();
         for m in &p.modulations {
-            let node = app.node_name(m.node);
+            let node = view.playback.document().node_name(m.node);
             let target = crate::links_ui::format_modulation_target(p, m.target);
             self.offer(
                 Group::Modulation,

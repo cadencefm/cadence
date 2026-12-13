@@ -73,9 +73,9 @@ pub(super) fn block_at(project: &Project, lane: Option<Id>, step: u32, id: Id) -
     project.block(id, view)
 }
 
-impl crate::App {
-    pub(crate) fn active_orbit_instance_id(&self) -> Option<Id> {
-        self.lenses().score_state().orbit_visit(self.project())
+impl crate::workspace::Workspace {
+    pub(crate) fn active_orbit_instance_id(&self, project: &Project) -> Option<Id> {
+        self.score_state().orbit_visit(project)
     }
 }
 
@@ -111,6 +111,19 @@ impl ScoreLensState {
         .map(|(instance, _)| instance.id)
     }
 
+    pub fn page_at(
+        &self,
+        playback: &crate::Playback,
+        observed: u64,
+        bars: usize,
+    ) -> cadence_core::follow::FollowPage {
+        self.page(
+            playback.document().project(),
+            playback.follow_mode(),
+            playback.playback_clock(observed),
+            bars,
+        )
+    }
     pub(crate) fn page(
         &self,
         project: &Project,
@@ -189,17 +202,17 @@ impl ArrangeUiState {
         }
     }
 
-    pub(crate) fn lane(&self) -> Option<Id> {
+    pub fn lane(&self) -> Option<Id> {
         self.lane
     }
-    pub(crate) fn placement(&self) -> Option<Id> {
+    pub fn placement(&self) -> Option<Id> {
         self.placement
     }
     pub fn selection(&self) -> &ArrangeSelection {
         &self.selection
     }
 
-    pub(crate) fn block(&self, project: &Project, id: Id) -> Option<Block> {
+    pub fn block(&self, project: &Project, id: Id) -> Option<Block> {
         block_at(project, self.lane, self.step, id)
     }
 
@@ -227,7 +240,7 @@ impl ArrangeUiState {
         (Some(note.lane) == self.lane).then_some(note)
     }
 
-    pub(crate) fn selected_event(&self, doc: &Document) -> Option<ArrangementNote> {
+    pub fn selected_event(&self, doc: &Document) -> Option<ArrangementNote> {
         self.explicit_event(doc).or_else(|| {
             arrangement_view::event_at(
                 doc.project(),
@@ -373,7 +386,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn score_state(&self) -> &ScoreLensState {
+    pub fn score_state(&self) -> &ScoreLensState {
         self.active_score_tile()
             .and_then(|id| self.layout.deck(id))
             .map_or(&self.fallback_score_state, |d| &d.state.score)
@@ -405,7 +418,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn arrange(&self) -> &ArrangeUiState {
+    pub fn arrange(&self) -> &ArrangeUiState {
         &self.score_state().position
     }
 

@@ -127,7 +127,7 @@ impl SettingsDirKind {
 }
 
 impl super::OverlayStack {
-    pub(crate) fn settings(&self) -> &SettingsUiState {
+    pub fn settings(&self) -> &SettingsUiState {
         &self.settings
     }
 

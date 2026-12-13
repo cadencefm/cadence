@@ -60,22 +60,22 @@ impl ShortcutIndex {
         let target = key(N::OpenTargetPie);
         let go = key(N::OpenLeader(crate::RadialLeader::Go));
         let play = key(N::Studio(C::PlayOrStopPreview));
-        let play_from = key(N::PlayFromTarget);
+        let play_from = key(N::Target(super::TargetVerb::PlayFromTarget));
         let transport_pie = key(N::OpenLeader(crate::RadialLeader::Transport));
         let layout = key(N::OpenLeader(crate::RadialLeader::Window));
         let lens = key(N::OpenLeader(crate::RadialLeader::Lens));
-        let mute = key(N::MuteOrBypass);
-        let solo = key(N::SoloTarget);
-        let exact = key(N::ExactValueEntry);
-        let reset = key(N::ResetDefault);
-        let rename = key(N::RenameOrProperties);
-        let audition = key(N::AuditionTarget);
-        let duplicate = key(N::DuplicateOrDerive);
+        let mute = key(N::Target(super::TargetVerb::MuteOrBypass));
+        let solo = key(N::Target(super::TargetVerb::SoloTarget));
+        let exact = key(N::Target(super::TargetVerb::ExactValueEntry));
+        let reset = key(N::Target(super::TargetVerb::ResetDefault));
+        let rename = key(N::Target(super::TargetVerb::RenameOrProperties));
+        let audition = key(N::Target(super::TargetVerb::AuditionTarget));
+        let duplicate = key(N::Target(super::TargetVerb::DuplicateOrDerive));
         let fit = key(N::FitFrameZoom);
-        let delete = key(N::DeleteOrClear);
-        let clear = key(N::DeleteContainer);
-        let create = key(N::ComposeOrCreate);
-        let open = key(N::ActivateOrOpen);
+        let delete = key(N::Target(super::TargetVerb::DeleteOrClear));
+        let clear = key(N::Target(super::TargetVerb::DeleteContainer));
+        let create = key(N::Target(super::TargetVerb::ComposeOrCreate));
+        let open = key(N::Target(super::TargetVerb::ActivateOrOpen));
         let palette = key(N::Studio(C::OpenPalette));
         let browse = chord(C::BrowseSamples);
         let save = chord(C::SaveActive);
@@ -132,7 +132,7 @@ impl ShortcutIndex {
                 "Left-Click selects or re-anchors an open radial. (dx - dy) Left-Drag turns knobs and faders. Middle-Click toggles Phrase Bloom or the Target Pie. Shift+Wheel scrolls horizontally. Pinch zooms in time. Alt+Pinch zooms vertically."),
             row(Navigate, "LEFT-HAND CLUSTER",
                 format!("{mute} mute/byp · {solo} solo · {} exact · {reset} reset · {rename} rename/props · {audition} audition · {duplicate} dup/fork · {fit} fit · {delete} del · {clear} del container · {create} compose/add · {play} · {play_from}",
-                    self.keys(N::ExactValueEntry).collect::<Vec<_>>().join("/")),
+                    self.keys(N::Target(super::TargetVerb::ExactValueEntry)).collect::<Vec<_>>().join("/")),
                 "Point at a control or object before pressing a key. Away from a target, these actions use the active lens selection."),
             row(Navigate, "CUA SHORTCUTS", standard,
                 "Undo · Redo · Cut/Copy/Paste/Paste in place/Select all · Save/Save as · File Hub · Export · Create/New project · Song properties · Settings · Jam · Quit. Use Cmd on macOS or Ctrl."),
@@ -164,7 +164,7 @@ impl ShortcutIndex {
                 format!("{palette} → Open Orbit · Drag phase handle · Click ring/callout"),
                 "Compare repeating parts in a section. Follow the playhead ray, select a sibling and drag its offset handle to shift its phase."),
             row(Compose, "DERIVED & FREEZE",
-                format!("Click source pill · {duplicate} fork · {} derive · {target} → Freeze/Vary/Inspect", key(N::DeriveTransform)),
+                format!("Click source pill · {duplicate} fork · {} derive · {target} → Freeze/Vary/Inspect", key(N::Target(super::TargetVerb::DeriveTransform))),
                 "Follow source pills, fork independent copies or freeze generated material into editable steps."),
             row(Compose, "VALUES",
                 format!("{material} · Drag breakpoint · {exact} exact · {delete} delete point · {lens} interpolation"),
@@ -219,7 +219,7 @@ impl ShortcutIndex {
                 format!("{} · Drag dials and range bars · {create} bind · {exact} exact · {reset} reset · {rename} rename · {target}/Right-Click Bind Pie", deck(DeckKind::Macros)),
                 "8 project macro controls (M1–M8) with modulation arcs, multi-parameter ranges and MIDI Learn."),
             row(LiveJam, "DEVICES",
-                format!("{} · {lens} Audio ↔ MIDI · {} learn · {create} add map · {mute} invert · {delete}/{clear} del/clear · {rename} rescan", deck(DeckKind::Midi), key(N::MidiLearn)),
+                format!("{} · {lens} Audio ↔ MIDI · {} learn · {create} add map · {mute} invert · {delete}/{clear} del/clear · {rename} rescan", deck(DeckKind::Midi), key(N::Target(super::TargetVerb::MidiLearn))),
                 "Choose ports in DEVICE & PROFILE. For NOTE+CC REC, search the palette for Toggle MIDI Note + CC Recording."),
             row(LiveJam, "LAUNCHPAD",
                 format!("{} (Bank) · Click/{open} launch · {create} add · {mute}/{solo} mute/solo · {delete} release · {audition} audition", deck(DeckKind::Bank)),

@@ -1,165 +1,85 @@
-//! Assignable Project Macros (`M1..M8`) actions,
-//! keyboard controls inside the Macros deck, and target formatting helpers.
+//! Resolve the focused macro or one of its parameter bindings.
 use super::*;
-
-impl App {
-    /// Whether any Project Macro currently binds `address`.
-    pub fn param_is_macro_bound(&self, address: ParamRef) -> bool {
-        self.project()
-            .macros
-            .iter()
-            .any(|m| m.bindings.iter().any(|b| b.target == address))
-    }
-
-    pub(crate) fn clamp_macro_binding_cursor(&mut self) {
-        self.editor
-            .workspace
-            .repair_macro_focus(self.playback.project());
-    }
-
-    pub(crate) fn activate_macro_focused(&mut self) -> Result<Outcome> {
-        self.clamp_macro_binding_cursor();
-        let slot = self.macro_ui().slot();
-        if let Some(b_idx) = self.macro_ui().binding() {
-            self.jump_to_macro_binding_target(slot, b_idx)
-        } else {
-            self.begin_macro_value_input(slot, String::new())
-        }
-    }
-
-    pub(crate) fn invert_macro_focused(&mut self) -> Option<Result<Outcome>> {
-        self.clamp_macro_binding_cursor();
-        let slot = self.macro_ui().slot();
-        self.macro_ui()
-            .binding()
-            .map(|b_idx| self.invert_macro_binding(slot, b_idx))
-    }
-
-    pub(crate) fn delete_or_clear_macro_focused(&mut self) -> Result<Outcome> {
-        self.clamp_macro_binding_cursor();
-        let slot = self.macro_ui().slot();
-        if let Some(b_idx) = self.macro_ui().binding() {
-            let res = self.apply(Action::UnbindMacro {
-                index: slot,
-                binding: Some(b_idx),
-            });
-            self.clamp_macro_binding_cursor();
-            return res;
-        }
-        if let Some(mac) = self.project().macro_control(slot) {
-            if !mac.bindings.is_empty() {
-                self.apply(Action::UnbindMacro {
-                    index: slot,
-                    binding: None,
+impl Editor {
+    pub(in crate::controller) fn macro_verb(
+        &mut self,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+        verb: commands::TargetVerb,
+    ) -> Result<Reply> {
+        use commands::TargetVerb::*;
+        let workspace = self.workspace();
+        let parameters = Parameters::for_edit(playback, assets, workspace.arrange().step);
+        let index = workspace.macros().slot();
+        let binding = workspace.macros().binding();
+        let slot = parameters.project().macro_control(index);
+        let param = ParamRef::Macro { index };
+        Ok(match verb {
+            ComposeOrCreate => return self.open_macro_bind_picker(parameters, index),
+            RenameOrProperties => {
+                Reply::command(StudioCommand::RenameEntity(EntityRef::Macro(index)))
+            }
+            DeleteContainer => Reply::command(Action::ClearMacro { index }),
+            DeleteOrClear if binding.is_some() || slot.is_some_and(|m| !m.bindings.is_empty()) => {
+                Reply::command(Action::UnbindMacro { index, binding })
+            }
+            DeleteOrClear if slot.is_some() => Reply::command(Action::ClearMacro { index }),
+            DeleteOrClear => Reply::Message(format!("M{} is already empty", index + 1)),
+            ActivateOrOpen | ExactValueEntry => {
+                if let Some(binding) = binding {
+                    let target = slot
+                        .and_then(|m| m.bindings.get(binding))
+                        .context("Macro binding missing")?
+                        .target;
+                    return links::follow_parameter(playback.document(), target);
+                } else {
+                    Reply::OpenParameter(param)
+                }
+            }
+            MuteOrBypass | ResetDefault if binding.is_some() => parameters.macro_range(
+                index,
+                binding.context("Select a binding")?,
+                verb == ResetDefault,
+            )?,
+            ResetDefault if parameters.live_value(param).is_some() => {
+                Reply::command(Action::LiveValue {
+                    target: param,
+                    value: None,
                 })
-            } else {
-                self.apply(Action::ClearMacro { index: slot })
             }
-        } else {
-            self.set_status(format!("M{} is already empty", usize::from(slot) + 1));
-            Ok(Outcome::default())
-        }
+            ResetDefault if slot.is_none() => {
+                Reply::Message(format!("M{} is already at 0%", index + 1))
+            }
+            ResetDefault => Reply::command(Action::SetMacro { index, value: 0.0 }),
+            _ => Reply::Done,
+        })
     }
+}
 
-    pub(crate) fn jump_to_macro_binding_target(
-        &mut self,
+impl Parameters<'_> {
+    pub(in crate::controller) fn macro_range(
+        &self,
         index: u8,
-        binding_idx: usize,
-    ) -> Result<Outcome> {
-        let Some(target) = self
+        binding: usize,
+        reset: bool,
+    ) -> Result<Reply> {
+        let b = self
             .project()
             .macro_control(index)
-            .and_then(|m| m.bindings.get(binding_idx))
-            .map(|b| b.target)
-        else {
-            return Ok(Outcome::default());
-        };
-        self.jump_to_param_address(target)?;
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn invert_macro_binding(
-        &mut self,
-        index: u8,
-        binding_idx: usize,
-    ) -> Result<Outcome> {
-        let mut mac = self
-            .project()
-            .macro_control(index)
-            .cloned()
-            .context("Macro not configured")?;
-        let binding = mac
-            .bindings
-            .get_mut(binding_idx)
+            .and_then(|m| m.bindings.get(binding))
             .context("Macro binding missing")?;
-        std::mem::swap(&mut binding.min, &mut binding.max);
-        let (_, tname) = self.format_macro_target(binding.target);
-        let label = format!(
-            "Inverted M{} {tname} ({:.0}% → {:.0}%)",
-            usize::from(index) + 1,
-            binding.min * 100.0,
-            binding.max * 100.0
-        );
-        self.apply(Write::Project(
-            vec![Edit::PutMacro { macro_control: mac }],
-            label,
-        ))
-    }
-
-    /// Reset the focused Macro dial (`0%`) or binding range (`0% → 100%`) (`0` / `Alt+Left-Click`).
-    pub(crate) fn reset_macro_focused(&mut self) -> Result<Outcome> {
-        self.clamp_macro_binding_cursor();
-        let slot = self.macro_ui().slot();
-        match self.macro_ui().binding() {
-            None => {
-                let name = format!("M{}", usize::from(slot) + 1);
-                let target = ParamRef::Macro { index: slot };
-                if self.live().live_value(target).is_some() {
-                    return self.apply(Action::LiveValue {
-                        target,
-                        value: None,
-                    });
-                }
-                if self.project().macro_control(slot).is_none() {
-                    self.set_status(format!("{name} is already at 0%"));
-                    return Ok(Outcome::default());
-                }
-                self.apply_macro_nudge(slot, 0.0, false)
-            }
-            Some(b_idx) => {
-                let mut mac = self
-                    .project()
-                    .macro_control(slot)
-                    .cloned()
-                    .context("Macro not configured")?;
-                let binding = mac
-                    .bindings
-                    .get_mut(b_idx)
-                    .context("Macro binding missing")?;
-                binding.min = 0.0;
-                binding.max = 1.0;
-                let (_, tname) = self.format_macro_target(binding.target);
-                let label = format!("Reset M{} {tname} range → 0% → 100%", usize::from(slot) + 1);
-                self.apply(Write::Project(
-                    vec![Edit::PutMacro { macro_control: mac }],
-                    label,
-                ))
-            }
-        }
-    }
-
-    fn apply_macro_nudge(&mut self, index: u8, next: f32, repeat: bool) -> Result<Outcome> {
-        let rounded = (next * 1000.0).round() / 1000.0;
-        self.apply(Request::MacroPosition(
+        let (min, max) = if reset { (0.0, 1.0) } else { (b.max, b.min) };
+        Ok(Reply::command(Action::BindMacro {
             index,
-            rounded,
-            repeat.then_some(crate::document::CoalesceKey::Macro(index)),
-        ))
+            target: b.target,
+            min,
+            max,
+        }))
     }
 
-    pub(crate) fn macro_slot_status(&self, index: u8) -> String {
+    pub(crate) fn macro_slot_status(&self, index: u8, selected: Option<usize>) -> String {
         if let Some(mac) = self.project().macro_control(index) {
-            if let Some(b_idx) = self.macro_ui().binding() {
+            if let Some(b_idx) = selected {
                 if let Some(b) = mac.bindings.get(b_idx) {
                     let (_, tname) = self.format_macro_target(b.target);
                     return format!(
@@ -185,7 +105,7 @@ impl App {
                 Some(driven) => {
                     format!("{:.0}% from {}", driven.value * 100.0, driven.driver_label)
                 }
-                None => match self.live().live_value(target) {
+                None => match self.live_value(target) {
                     Some(v) => format!("live {:.0}%", v * 100.0),
                     None => format!("{:.0}%", mac.value * 100.0),
                 },
@@ -221,46 +141,49 @@ mod tests {
         })
         .unwrap();
         app.apply(Action::SetSectionValue {
-            section: app.project().sections[0].id,
+            section: app.document().project().sections[0].id,
             address: target,
             value: Some(0.4),
         })
         .unwrap();
-        assert!(app.project().driver(target).is_none());
-        let revision = app.revision();
-        app.apply_pointer_op(DragOp::SetMacroValue {
+        assert!(app.document().project().driver(target).is_none());
+        let revision = app.document().revision();
+        app.apply(DragOp::SetMacroValue {
             index: 0,
             value: 0.7,
         })
         .unwrap();
-        assert_eq!(app.live().live_value(target), Some(0.7));
+        assert_eq!(app.playback().performance().live_value(target), Some(0.7));
         app.apply(Action::LiveValue {
             target,
             value: None,
         })
         .unwrap();
-        app.set_param_normalized_with_key(target, 0.6, None)
+        app.apply(crate::HandGesture::Position(target, 0.6))
             .unwrap();
-        assert_eq!(app.live().live_value(target), Some(0.6));
+        assert_eq!(app.playback().performance().live_value(target), Some(0.6));
         app.apply(Action::LiveValue {
             target,
             value: None,
         })
         .unwrap();
-        app.begin_macro_value_input(0, String::new()).unwrap();
+        app.apply(crate::pointer::ControlOp::OpenParamValueInput {
+            address: crate::ParamRef::Macro { index: 0 },
+        })
+        .unwrap();
         app.press_keys([KeyStep::text("85%"), KeyStep::stroke("Enter")])
             .unwrap();
-        assert_eq!(app.live().live_value(target), Some(0.85));
-        assert_eq!(app.revision(), revision);
-        assert_eq!(app.read_param_native(target), Some(0.15));
+        assert_eq!(app.playback().performance().live_value(target), Some(0.85));
+        assert_eq!(app.document().revision(), revision);
+        assert_eq!(app.parameters().read_param_native(target), Some(0.15));
 
         app.apply(Action::SetMacro {
             index: 0,
             value: 0.25,
         })
         .unwrap();
-        assert_eq!(app.read_param_native(target), Some(0.25));
-        assert_eq!(app.live().live_value(target), Some(0.85));
+        assert_eq!(app.parameters().read_param_native(target), Some(0.25));
+        assert_eq!(app.playback().performance().live_value(target), Some(0.85));
     }
 
     #[test]
@@ -273,12 +196,21 @@ mod tests {
                 value: 2.0
             })
             .is_err());
-        app.apply(Request::MacroPosition(0, 2.0, None)).unwrap();
-        assert_eq!(app.read_param_native(target), Some(1.0));
-        let revision = app.revision();
+        app.apply(crate::HandGesture::Position(
+            crate::ParamRef::Macro { index: 0 },
+            2.0,
+        ))
+        .unwrap();
+        assert_eq!(app.parameters().read_param_native(target), Some(1.0));
+        let revision = app.document().revision();
         for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            assert!(app.apply(Request::MacroPosition(0, value, None)).is_err());
+            assert!(app
+                .apply(crate::HandGesture::Position(
+                    crate::ParamRef::Macro { index: 0 },
+                    value
+                ))
+                .is_err());
         }
-        assert_eq!(app.revision(), revision);
+        assert_eq!(app.document().revision(), revision);
     }
 }

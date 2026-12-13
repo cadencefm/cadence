@@ -1,6 +1,6 @@
 //! Typed fields, focus and navigation for a single cancellable authoring sheet.
 use super::pattern_choices::{Creation, CREATE_CHOICES};
-use super::{Draft, DraftView, WorkflowDraft};
+use super::{Draft, DraftField, DraftInput, DraftView, WorkflowDraft};
 use crate::*;
 
 enum Fields {
@@ -47,7 +47,7 @@ impl PropertySheet {
         }
     }
 
-    pub(super) fn create(origin: Option<Navigation>) -> Self {
+    pub(crate) fn create(origin: Option<Navigation>) -> Self {
         Self::new(Fields::Create(0), origin)
     }
 
@@ -55,7 +55,7 @@ impl PropertySheet {
         Self::new(Fields::Material(Box::new(draft)), origin)
     }
 
-    pub(super) fn for_workflow(draft: WorkflowDraft, origin: Option<Navigation>) -> Self {
+    pub(crate) fn for_workflow(draft: WorkflowDraft, origin: Option<Navigation>) -> Self {
         Self::new(Fields::Workflow(Box::new(draft)), origin)
     }
 
@@ -87,9 +87,33 @@ impl PropertySheet {
         }
     }
 
+    fn create_view(cursor: usize) -> DraftView {
+        DraftView {
+            title: "NEW · choose an object".into(),
+            fields: Vec::new(),
+            field: DraftField::Kind,
+            field_label: "Create".into(),
+            input: DraftInput::Choice,
+            text: String::new(),
+            replace_on_type: false,
+            query: String::new(),
+            searching: false,
+            candidates: CREATE_CHOICES
+                .iter()
+                .map(|choice| choice.candidate())
+                .collect(),
+            selected: Some(cursor),
+            scroll_offset: None,
+            summary: "Choose a type; the pending form is cancellable and commits once.".into(),
+            preview: Vec::new(),
+            error: None,
+            can_commit: false,
+        }
+    }
+
     pub(crate) fn view(&self, project: &Project) -> DraftView {
         let mut view = match &self.fields {
-            Fields::Create(cursor) => App::create_view(*cursor),
+            Fields::Create(cursor) => Self::create_view(*cursor),
             Fields::Material(draft) => draft.view(project),
             Fields::Workflow(draft) => draft.view(project),
         };
@@ -154,6 +178,23 @@ impl PropertySheet {
         }
     }
 
+    pub(crate) fn activate(&mut self, project: &Project, commit: bool) -> SheetAction {
+        self.scroll_offset = None;
+        match &mut self.fields {
+            Fields::Create(cursor) => SheetAction::Create(CREATE_CHOICES[*cursor].value),
+            Fields::Workflow(draft) => SheetAction::Workflow(if commit {
+                draft.commit_defaults(project)
+            } else {
+                draft.advance(project)
+            }),
+            Fields::Material(draft) => SheetAction::from(if commit {
+                draft.commit_defaults(project)
+            } else {
+                draft.advance(project)
+            }),
+        }
+    }
+
     pub(crate) fn handle_key(&mut self, project: &Project, key: KeyEvent) -> SheetAction {
         self.scroll_offset = None;
         match &mut self.fields {
@@ -187,11 +228,17 @@ impl PropertySheet {
                 SheetAction::Continue
             }
             Fields::Workflow(draft) => SheetAction::Workflow(draft.handle_key(project, key)),
-            Fields::Material(draft) => match draft.handle_key(project, key) {
-                DraftOutcome::Continue => SheetAction::Continue,
-                DraftOutcome::Cancel => SheetAction::Cancel,
-                DraftOutcome::Submit(submission) => SheetAction::Submit(submission),
-            },
+            Fields::Material(draft) => SheetAction::from(draft.handle_key(project, key)),
+        }
+    }
+}
+
+impl From<DraftOutcome> for SheetAction {
+    fn from(outcome: DraftOutcome) -> Self {
+        match outcome {
+            DraftOutcome::Continue => Self::Continue,
+            DraftOutcome::Cancel => Self::Cancel,
+            DraftOutcome::Submit(submission) => Self::Submit(submission),
         }
     }
 }

@@ -17,7 +17,7 @@ enum Binding {
     Expired,
 }
 
-pub(crate) struct MaterialContext<'a> {
+pub struct MaterialContext<'a> {
     project: &'a Project,
     selection: Selection,
     node: Option<Id>,
@@ -141,7 +141,7 @@ impl Workspace {
         origin == Some(lane) && project.lane(lane).is_some_and(|l| l.rack == rack)
     }
 
-    pub(crate) fn material_context<'a>(&self, project: &'a Project) -> MaterialContext<'a> {
+    pub fn material_context<'a>(&self, project: &'a Project) -> MaterialContext<'a> {
         self.material_context_for(
             project,
             self.subject.node(),
@@ -201,6 +201,25 @@ impl Workspace {
 }
 
 impl<'a> MaterialContext<'a> {
+    /// A pinned tile keeps its own reader even when a different placement
+    /// becomes the selected one. An expired occurrence cannot follow a sibling.
+    pub fn playback_request(
+        &self,
+        clock: cadence_core::playback::PlaybackClock,
+    ) -> Option<cadence_core::playback::PlaybackRequest> {
+        use cadence_core::playback::{PlaybackRequest, PlaybackScope};
+        self.check().ok()?;
+        Some(PlaybackRequest {
+            node: self.node?,
+            scope: match self.scope {
+                EditScope::Definition => PlaybackScope::Definition,
+                EditScope::Placement(id) => PlaybackScope::Placement(id),
+            },
+            preferred_placement: self.available_placement(),
+            clock,
+        })
+    }
+
     pub(crate) fn for_definition(&self, node: Id) -> Self {
         Self {
             node: Some(node),
@@ -221,14 +240,14 @@ impl<'a> MaterialContext<'a> {
         Ok(())
     }
 
-    pub(crate) fn lane_id(&self) -> Option<Id> {
+    pub fn lane_id(&self) -> Option<Id> {
         match &self.binding {
             Binding::Placed { block, .. } => Some(block.lane),
             Binding::Definition | Binding::Expired => None,
         }
     }
 
-    pub(crate) fn destination(&self) -> Result<Option<Id>> {
+    pub fn destination(&self) -> Result<Option<Id>> {
         self.check()?;
         let node = self.node.context("Select a Material Rack stage")?;
         self.project.node(node).context("Material stage missing")?;
@@ -254,7 +273,7 @@ impl<'a> MaterialContext<'a> {
             .filter(|patch| patch.is_kit())
     }
 
-    pub(crate) fn pitch_for_midi_at(&self, step: usize, midi: u8) -> crate::Pitch {
+    pub fn pitch_for_midi_at(&self, step: usize, midi: u8) -> crate::Pitch {
         if self.kit().is_some() {
             return crate::Pitch::Midi(midi);
         }
@@ -412,7 +431,7 @@ impl<'a> MaterialContext<'a> {
             .or(selected)
     }
 
-    pub(crate) fn length(&self) -> usize {
+    pub fn length(&self) -> usize {
         self.length_of(self.node, self.scope)
     }
     pub(crate) fn clamped_step(&self, step: usize) -> usize {
@@ -428,7 +447,7 @@ impl<'a> MaterialContext<'a> {
 
     /// An unbound source may offer Local for the selected reader. A held
     /// placement never borrows a different reader when its own disappears.
-    pub(crate) fn available_placement(&self) -> Option<Id> {
+    pub fn available_placement(&self) -> Option<Id> {
         if let Binding::Definition = self.binding {
             let node = self.node?;
             let id = self.selection.placement()?;
@@ -460,12 +479,39 @@ impl<'a> MaterialContext<'a> {
                 .unwrap_or(1),
         }
     }
-    pub(crate) fn value_of(
+    pub fn value_at(&self, step: usize) -> Result<NodeValue> {
+        self.value_of(self.node, self.scope, step)
+    }
+
+    pub(crate) fn following(
         &self,
-        node: Option<Id>,
-        scope: EditScope,
-        step: usize,
-    ) -> Result<NodeValue> {
+        playback: &crate::Playback,
+        observed: u64,
+        cursor: usize,
+        visible: usize,
+    ) -> Result<(
+        cadence_core::playback::PatternPlayback,
+        cadence_core::follow::FollowPage,
+    )> {
+        let request = self
+            .playback_request(playback.playback_clock(observed))
+            .context("No material to follow")?;
+        let projection = cadence_core::playback::pattern_playback_live(
+            self.project,
+            playback.document().flags(),
+            playback.live_projection(observed),
+            request,
+        )?;
+        let page = playback.follow().pattern_page_from_projection(
+            request,
+            &projection,
+            cursor,
+            visible,
+        )?;
+        Ok((projection, page))
+    }
+
+    pub fn value_of(&self, node: Option<Id>, scope: EditScope, step: usize) -> Result<NodeValue> {
         match scope {
             EditScope::Definition => {
                 let id = node.context("Select a node")?;
@@ -580,7 +626,7 @@ impl<'a> MaterialContext<'a> {
 
     /// Resolve the musical key `(root_midi, scale)` active for the current editing scope,
     /// placement, or section via `project.key_for(song_step, owner)`.
-    pub(crate) fn key_at(&self, step: usize) -> (u8, &'a [i8]) {
+    pub fn key_at(&self, step: usize) -> (u8, &'a [i8]) {
         let project = self.project;
         self.resolve_editing_conductor(
             step,
@@ -591,7 +637,7 @@ impl<'a> MaterialContext<'a> {
 
     /// Resolve the time signature active for the current editing scope, placement, or section
     /// via `project.time_signature_for(song_step, owner)`.
-    pub(crate) fn meter_at(&self, step: usize) -> cadence_core::music::TimeSignature {
+    pub fn meter_at(&self, step: usize) -> cadence_core::music::TimeSignature {
         let project = self.project;
         self.resolve_editing_conductor(step, project.time_signature, Project::time_signature_for)
     }
@@ -674,7 +720,7 @@ impl<'a> MaterialContext<'a> {
         bail!("Cyclic variation chain")
     }
 
-    pub(crate) fn notes_at(&self, step: usize) -> Result<Vec<NoteEvent>> {
+    pub fn notes_at(&self, step: usize) -> Result<Vec<NoteEvent>> {
         self.check()?;
         match self.value_of(self.node, self.scope, step)? {
             NodeValue::Notes(events) => Ok(events),
@@ -692,7 +738,7 @@ impl<'a> MaterialContext<'a> {
         Ok(step_voices_sorted_in_key(root, scale, &events))
     }
 
-    pub(crate) fn can_edit_current_node_notes(&self) -> bool {
+    pub fn can_edit_current_node_notes(&self) -> bool {
         let Some(id) = self.node.filter(|_| self.check().is_ok()) else {
             return false;
         };

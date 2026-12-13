@@ -1,7 +1,9 @@
 //! Sibling arrangement notes in the clock of the inspected material.
 use crate::layout::MaterialOccurrence;
 use crate::view::GhostNoteView;
-use crate::{App, EditScope, Id, LiveFlags, Project};
+#[cfg(test)]
+use crate::App;
+use crate::{EditScope, Id, LiveFlags, Playback, Project};
 use cadence_core::live::Performance;
 use cadence_core::material::{Played, Sheets};
 use cadence_core::music::MAX_GATE_STEPS;
@@ -107,15 +109,16 @@ impl GhostClock {
     }
 }
 
-impl App {
+impl crate::workspace::Workspace {
     fn ghost_anchor(
         &self,
+        playback: &Playback,
         node_id: Id,
         scope: EditScope,
         occurrence: Option<MaterialOccurrence>,
         sheets: &Sheets<'_>,
     ) -> Option<(Option<Id>, GhostClock)> {
-        let project = self.project();
+        let project = playback.document().project();
         let reading = |lane, played: &Played<'_>, anchor: u32| {
             let placement = played.as_play()?;
             let clock = match scope {
@@ -131,8 +134,14 @@ impl App {
                     GhostClock::Linear(step - placement.pattern_time(step).rem_euclid(period))
                 }
                 EditScope::Definition => GhostClock::Source(
-                    SourcePass::at(project, played, node_id, anchor, self.live().live_values())
-                        .ok()?,
+                    SourcePass::at(
+                        project,
+                        played,
+                        node_id,
+                        anchor,
+                        playback.performance().live_values(),
+                    )
+                    .ok()?,
                 ),
             };
             Some((Some(lane), clock))
@@ -150,7 +159,7 @@ impl App {
             return reading(at.lane, played, at.song_step);
         }
         if let EditScope::Placement(id) = scope {
-            let block = self.block(id)?;
+            let block = self.arrange().block(project, id)?;
             return Some((
                 Some(block.lane),
                 GhostClock::Linear(i64::from(block.as_play()?.start_step)),
@@ -171,9 +180,11 @@ impl App {
                 reading(lane, played, played.from)
             })
         };
-        self.selected_lane()
+        self.selection()
+            .lane()
             .and_then(|lane| {
-                self.selected_placement()
+                self.selection()
+                    .placement()
                     .and_then(|id| first_reading(lane, Some(id)))
                     .or_else(|| first_reading(lane, None))
             })
@@ -183,55 +194,64 @@ impl App {
                     .iter()
                     .find_map(|lane| first_reading(lane.id, None))
             })
-            .or_else(|| Some((self.selected_lane(), GhostClock::Linear(0))))
+            .or_else(|| Some((self.selection().lane(), GhostClock::Linear(0))))
     }
 
     /// Project concurrent pitched ghost notes from unmuted non-kit sibling lanes
     /// across the displayed page of one specific occurrence.
     pub(crate) fn collect_sibling_ghost_notes(
         &self,
+        playback: &Playback,
         node_id: Id,
         scope: EditScope,
         occurrence: Option<MaterialOccurrence>,
-        page_start: usize,
-        page_steps: usize,
+        page: std::ops::Range<usize>,
         (min_midi, max_midi): (&mut u8, &mut u8),
     ) -> Vec<GhostNoteView> {
-        let project = self.project();
-        if page_steps == 0 || project.lanes.len() < 2 {
+        let project = playback.document().project();
+        if page.is_empty() || project.lanes.len() < 2 {
             return Vec::new();
         }
         let sheets = project.sheets();
-        let Some((active_lane_id, clock)) = self.ghost_anchor(node_id, scope, occurrence, &sheets)
+        let Some((active_lane_id, clock)) =
+            self.ghost_anchor(playback, node_id, scope, occurrence, &sheets)
         else {
             return Vec::new();
         };
-        let score = self.document().compiled();
-        let page = page_start..page_start.saturating_add(page_steps);
+        let score = playback.document().compiled();
         let steps = clock.steps(page.clone(), score.arrangement_steps() as u64);
         if steps.is_empty() {
             return Vec::new();
         }
 
-        let live = self.live();
+        let live = playback.performance();
         let live_vals = live.live_values();
         let siblings: Vec<_> = project
             .lanes
             .iter()
             .filter(|lane| {
                 Some(lane.id) != active_lane_id
-                    && !self.effective_lane_muted(lane.id)
+                    && !playback.stage().effective_lane_flag(
+                        playback.document(),
+                        lane.id,
+                        crate::live_session::MixFlag::Mute,
+                    )
                     && !project
                         .voice_patch(lane.rack)
                         .is_some_and(cadence_core::rack::RackPatch::is_kit)
             })
-            .map(|lane| (lane, Source::for_lane(project, self.flags(), live, lane.id)))
+            .map(|lane| {
+                (
+                    lane,
+                    Source::for_lane(project, playback.document().flags(), live, lane.id),
+                )
+            })
             .collect();
         if siblings.is_empty() {
             return Vec::new();
         }
         let audio = if siblings.iter().any(|(_, s)| matches!(s, Source::Live)) {
-            LiveReading::matching(project, live, self.session().audio_score())
+            LiveReading::matching(project, live, playback.audio_score())
         } else {
             None
         };
@@ -373,17 +393,17 @@ mod tests {
             project.lanes.push(lane);
         }
         let mut app = App::new_in_memory(project, "ghosts.json".into()).unwrap();
-        app.select_lane(Some(10));
+        app.apply(crate::Cursor::Lane(10)).unwrap();
         app
     }
 
     fn ghosts(app: &App, start: usize, steps: usize) -> Vec<GhostNoteView> {
-        app.collect_sibling_ghost_notes(
+        app.editor().workspace().collect_sibling_ghost_notes(
+            app.playback(),
             2,
             EditScope::Definition,
             None,
-            start,
-            steps,
+            start..start + steps,
             (&mut 127, &mut 0),
         )
     }
@@ -392,14 +412,24 @@ mod tests {
     /// contains an audition, a pending launch or a different clock.
     fn assert_matches_arrangement(app: &App, start: usize, steps: usize) {
         let score = app
+            .document()
             .project()
-            .compile_with_live(&crate::LiveFlags::default(), app.live().live_values())
+            .compile_with_live(
+                &crate::LiveFlags::default(),
+                app.playback().performance().live_values(),
+            )
             .unwrap();
         let mut expected = Vec::new();
         for rel in 0..steps {
             for event in score.step_events((start + rel) as u64) {
                 let lane_id = event.lane_id.unwrap();
-                if lane_id == 10 || app.effective_lane_muted(lane_id) {
+                if lane_id == 10
+                    || app.playback().stage().effective_lane_flag(
+                        app.document(),
+                        lane_id,
+                        crate::live_session::MixFlag::Mute,
+                    )
+                {
                     continue;
                 }
                 let mut add = |midi, gate| {
@@ -441,7 +471,7 @@ mod tests {
         };
         let transpose = VoiceSlotParam::Transpose;
         let mut original = ghosts(&app, 0, 64);
-        let revision = app.revision();
+        let revision = app.document().revision();
         app.apply(Action::LiveValue {
             target: pan,
             value: Some(0.9),
@@ -481,10 +511,10 @@ mod tests {
             at: Some(Boundary::Now),
         })
         .unwrap();
-        assert!(!app.live().pending().is_empty());
+        assert!(!app.playback().performance().pending().is_empty());
         assert_matches_arrangement(&app, 17, 64);
         app.apply(Action::Advance { steps: 1 }).unwrap();
-        assert!(app.live().lane_state(11).is_some());
+        assert!(app.playback().performance().lane_state(11).is_some());
         assert_matches_arrangement(&app, 17, 64);
         app.apply(Action::SetLaneSolo {
             lane: 12,
@@ -497,7 +527,7 @@ mod tests {
         })
         .unwrap();
         assert_matches_arrangement(&app, 17, 64);
-        assert_eq!(app.revision(), revision);
+        assert_eq!(app.document().revision(), revision);
     }
 
     #[test]
@@ -539,7 +569,7 @@ mod tests {
 
     #[test]
     fn an_upstream_stage_aligns_siblings_to_the_shifted_source_clock() {
-        let mut project = dense_arrangement(3).project().clone();
+        let mut project = dense_arrangement(3).document().project().clone();
         project.node_mut(4).unwrap().body = NodeBody::Apply {
             op: TransformOp::Shift { steps: 3 },
             bypassed: false,
@@ -555,7 +585,15 @@ mod tests {
         };
         // Placement phase is +1, then Shift reads three steps earlier.
         let (lane, clock) = app
-            .ghost_anchor(3, EditScope::Definition, Some(at), &app.project().sheets())
+            .editor()
+            .workspace()
+            .ghost_anchor(
+                app.playback(),
+                3,
+                EditScope::Definition,
+                Some(at),
+                &app.document().project().sheets(),
+            )
             .unwrap();
         assert_eq!(lane, Some(11));
         assert_eq!(
@@ -616,8 +654,9 @@ mod tests {
             SectionInstance::new(22, 20, 16),
         ];
         let mut app = App::new_in_memory(project, "ghosts.json".into()).unwrap();
-        app.select_lane(Some(11));
-        app.set_selected_placement(Some(51));
+        app.apply(crate::Cursor::Lane(11)).unwrap();
+        app.apply(crate::Action::SelectPlacement { placement: 51 })
+            .unwrap();
         let read = |scope, visit, song_step| {
             let at = MaterialOccurrence {
                 visit: Some(visit),
@@ -625,7 +664,16 @@ mod tests {
                 placement: 50,
                 song_step,
             };
-            app.collect_sibling_ghost_notes(2, scope, Some(at), 0, 4, (&mut 127, &mut 0))
+            app.editor()
+                .workspace()
+                .collect_sibling_ghost_notes(
+                    app.playback(),
+                    2,
+                    scope,
+                    Some(at),
+                    0..4,
+                    (&mut 127, &mut 0),
+                )
                 .into_iter()
                 .map(|n| (n.step_rel, n.midi))
                 .collect::<Vec<_>>()

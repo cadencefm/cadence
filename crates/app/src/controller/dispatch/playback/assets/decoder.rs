@@ -3,7 +3,7 @@
 use super::AssetCatalogs;
 use crate::HostIo;
 use anyhow::{Context, Result};
-use cadence_core::sampler::{SampleData, SampleEntry};
+use cadence_core::sampler::SampleData;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -13,6 +13,12 @@ use std::sync::{
 use std::thread;
 
 const DISCONNECTED: &str = "Sample decoder disconnected. Reload or choose another file to retry";
+
+pub(in crate::controller::dispatch) struct ChosenSample {
+    pub(in crate::controller::dispatch) sample: Arc<SampleData>,
+    pub(in crate::controller::dispatch) locator: String,
+    pub(in crate::controller::dispatch) name: String,
+}
 
 pub(crate) enum SampleRequest {
     Open(Option<PathBuf>),
@@ -192,8 +198,50 @@ impl AssetCatalogs {
         self.decoder.cancel();
     }
 
-    pub(crate) fn selected_sample_entry(&self) -> Option<&SampleEntry> {
-        self.library.selected_entry()
+    pub(in crate::controller::dispatch) fn chosen_sample(
+        &self,
+        io: &dyn HostIo,
+    ) -> Result<ChosenSample> {
+        let entry = self
+            .library
+            .selected_entry()
+            .context("Choose a sample first")?;
+        let sample = self
+            .prepared_sample()
+            .context("Choose a decodable sample first")?;
+        let path = io
+            .canonicalize(&entry.path)
+            .context("The chosen sample is no longer available. Reload or choose another file")?;
+        anyhow::ensure!(
+            io.is_file(&path)
+                && path == sample.resolved_path
+                && self.sample_preview_path() == Some(path.as_path()),
+            "Sample selection changed. Reload or choose again"
+        );
+        let locator = self.portable_sample_locator(io, &path)?;
+        Ok(ChosenSample {
+            sample: Arc::clone(sample),
+            locator,
+            name: entry.name.clone(),
+        })
+    }
+
+    pub(in crate::controller::dispatch) fn browser_audition(
+        &self,
+    ) -> Result<crate::AuditionRequest> {
+        let sample = self
+            .prepared_sample()
+            .context("Choose a decodable sample to audition")?;
+        let path = sample.resolved_path.clone();
+        let label = self
+            .library
+            .selected_entry()
+            .map_or_else(|| sample.name.clone(), |e| e.name.clone());
+        Ok(crate::AuditionRequest::Browser {
+            path,
+            sample: Arc::clone(sample),
+            label,
+        })
     }
 
     pub(crate) fn prepared_sample(&self) -> Option<&Arc<SampleData>> {

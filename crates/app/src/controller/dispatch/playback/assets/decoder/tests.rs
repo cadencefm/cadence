@@ -1,5 +1,4 @@
 use super::*;
-use crate::browser::BrowserTarget;
 use crate::{App, Project};
 use cadence_core::sampler::SampleLibrary;
 use std::sync::atomic::AtomicBool;
@@ -73,18 +72,24 @@ fn settle(app: &mut App) {
 }
 
 fn assert_failed_without_edit(app: &App, text: &str) {
-    assert!(app.is_sample_browser());
+    assert!(app
+        .projection(&Default::default())
+        .sample_browser()
+        .is_some());
     assert!(!app.browser_busy());
     assert!(!app.browser_accept_pending());
     assert!(!app.has_pending_or_active_audition());
-    let view = app.browser_view().unwrap();
+    let view = app
+        .projection(&Default::default())
+        .sample_browser()
+        .unwrap();
     assert!(view.sample.is_none());
     assert!(view
         .error
         .as_ref()
         .is_some_and(|error| error.contains(text)));
-    assert_eq!(app.revision(), 0);
-    assert!(app.project().racks.is_empty());
+    assert_eq!(app.document().revision(), 0);
+    assert!(app.document().project().racks.is_empty());
 }
 
 #[test]
@@ -101,15 +106,25 @@ fn decoder_panic_clears_pending_intents_and_worker_can_load_next_request() {
         })
         .unwrap(),
     ));
-    app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
+    app.apply(crate::StudioCommand::BrowseSamples).unwrap();
     app.press_keys(["A", "Enter"]).unwrap();
     settle(&mut app);
     assert_failed_without_edit(&app, "failed unexpectedly");
     app.press_keys(["r"]).unwrap();
     settle(&mut app);
-    assert!(app.browser_view().unwrap().sample.is_some());
-    assert!(app.browser_view().unwrap().error.is_none());
-    assert_eq!(app.revision(), 0);
+    assert!(app
+        .projection(&Default::default())
+        .sample_browser()
+        .unwrap()
+        .sample
+        .is_some());
+    assert!(app
+        .projection(&Default::default())
+        .sample_browser()
+        .unwrap()
+        .error
+        .is_none());
+    assert_eq!(app.document().revision(), 0);
 }
 
 #[test]
@@ -121,7 +136,7 @@ fn disconnected_submitted_worker_clears_acceptance_and_retry_recreates_worker() 
         rx,
         active: Arc::new(AtomicU64::new(0)),
     }));
-    app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
+    app.apply(crate::StudioCommand::BrowseSamples).unwrap();
     app.press_keys(["A", "Enter"]).unwrap();
     assert!(matches!(
         app.assets().decoder.selection,
@@ -137,8 +152,18 @@ fn disconnected_submitted_worker_clears_acceptance_and_retry_recreates_worker() 
     assert!(app.assets().decoder.worker.is_none());
     app.press_keys(["r"]).unwrap();
     settle(&mut app);
-    assert!(app.browser_view().unwrap().sample.is_some());
-    assert!(app.browser_view().unwrap().error.is_none());
+    assert!(app
+        .projection(&Default::default())
+        .sample_browser()
+        .unwrap()
+        .sample
+        .is_some());
+    assert!(app
+        .projection(&Default::default())
+        .sample_browser()
+        .unwrap()
+        .error
+        .is_none());
 }
 
 #[test]
@@ -152,12 +177,22 @@ fn disconnected_enqueue_recovers_when_browser_reopens() {
         rx,
         active: Arc::new(AtomicU64::new(0)),
     }));
-    app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
+    app.apply(crate::StudioCommand::BrowseSamples).unwrap();
     assert_failed_without_edit(&app, "disconnected");
     app.press_keys(["Esc", "Ctrl+b"]).unwrap();
     settle(&mut app);
-    assert!(app.browser_view().unwrap().sample.is_some());
-    assert!(app.browser_view().unwrap().error.is_none());
+    assert!(app
+        .projection(&Default::default())
+        .sample_browser()
+        .unwrap()
+        .sample
+        .is_some());
+    assert!(app
+        .projection(&Default::default())
+        .sample_browser()
+        .unwrap()
+        .error
+        .is_none());
 }
 
 #[test]
@@ -169,14 +204,14 @@ fn late_decode_cannot_satisfy_another_request_for_the_same_path() {
         rx,
         active: Arc::new(AtomicU64::new(0)),
     }));
-    app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
+    app.apply(crate::StudioCommand::BrowseSamples).unwrap();
     let obsolete = jobs.try_recv().unwrap();
     app.press_keys(["Enter", "Esc", "Ctrl+b"]).unwrap();
     let current = jobs.try_recv().unwrap();
     assert_eq!(obsolete.path, current.path);
     assert_ne!(obsolete.token, current.token);
     app.press_keys(["A"]).unwrap();
-    let sample = app.host_io().load_sample_file(&current.path, None).unwrap();
+    let sample = cadence_core::sampler::load_sample_file(&current.path, None).unwrap();
     results
         .send(BrowserResult {
             job: obsolete,
@@ -196,25 +231,31 @@ fn late_decode_cannot_satisfy_another_request_for_the_same_path() {
     assert!(app.poll_browser_updates().unwrap().audition.is_none());
     assert!(app.assets().prepared_sample().is_some());
     assert!(!app.has_pending_or_active_audition());
-    assert!(!app.dirty());
+    assert!(!app.document().dirty());
 }
 
 #[test]
 fn a_query_change_rejects_the_old_sample_hit_even_if_the_file_still_matches() {
     use crate::pointer::SheetOp;
     let (_folder, mut app) = fixture(None);
-    app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
+    app.apply(crate::StudioCommand::BrowseSamples).unwrap();
     settle(&mut app);
     let hit = app
         .overlay_stamp()
         .unwrap()
         .respond(SheetOp::ActivateRow(0));
     app.press_keys(["/", "t"]).unwrap();
-    let view = app.browser_view().unwrap();
+    let view = app
+        .projection(&Default::default())
+        .sample_browser()
+        .unwrap();
     assert_eq!(view.query, "t");
     assert_eq!(view.filtered, 1);
-    app.apply_pointer_op(hit).unwrap();
-    assert!(app.is_sample_browser());
+    app.apply(hit).unwrap();
+    assert!(app
+        .projection(&Default::default())
+        .sample_browser()
+        .is_some());
     assert!(!app.browser_accept_pending());
-    assert!(app.project().racks.is_empty());
+    assert!(app.document().project().racks.is_empty());
 }

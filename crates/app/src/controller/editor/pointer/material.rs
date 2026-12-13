@@ -1,7 +1,8 @@
 use super::*;
+use crate::controller::dispatch::SelectionEdit;
 use crate::workspace::{MaterialPick, MaterialRange};
 
-/// Material commands dispatched through [`App::apply_pointer_op`].
+/// Material commands dispatched through [`App::apply`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum MaterialOp {
     SelectPatternStep {
@@ -135,183 +136,241 @@ pub enum MaterialOp {
 }
 
 impl MaterialOp {
-    pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
-        match self {
-            Self::SelectPatternStep { step } => {
-                app.apply(Request::PickMaterial(step, MaterialPick::Step))
-            }
+    pub(in crate::controller::editor) fn resolve(
+        self,
+        playback: &Playback,
+        workspace: &mut crate::workspace::Workspace,
+        overlays: &mut OverlayStack,
+    ) -> Result<Reply> {
+        use crate::commands::BloomAction;
+        use crate::editing::{RhythmChange, StageEdit, StepEdit};
+        use crate::picker::Picker;
+        use crate::workspace::Visit;
+        let project = playback.document().project();
+        let stage = |op| Reply::Select(SelectionEdit::Stage(op));
+        let range = |w: &mut crate::workspace::Workspace, span| {
+            Reply::LeaveFollow(w.select_material_range(project, span))
+        };
+        let pick = |w: &mut crate::workspace::Workspace, step, what| {
+            w.pick_material(project, step, what);
+            Reply::LeaveFollow(None)
+        };
+        Ok(match self {
+            Self::SelectPatternStep { step } => pick(workspace, step, MaterialPick::Step),
             Self::SelectPatternNote { step, voice } => {
-                app.apply(Request::PickMaterial(step, MaterialPick::Voice(voice)))
+                pick(workspace, step, MaterialPick::Voice(voice))
             }
-            Self::ClickPatternNoteCell { step, midi, voice } => app.apply(Request::PickMaterial(
-                step,
-                MaterialPick::Cell { midi, voice },
-            )),
+            Self::ClickPatternNoteCell { step, midi, voice } => {
+                pick(workspace, step, MaterialPick::Cell { midi, voice })
+            }
             Self::MarqueeSelectPatternNotes {
                 start_step,
                 end_step,
                 min_midi,
                 max_midi,
-            } => app.apply(Request::SelectSteps(MaterialRange::Notes {
-                start: (start_step, min_midi),
-                end: (end_step, max_midi),
-            })),
+            } => range(
+                workspace,
+                MaterialRange::Notes {
+                    start: (start_step, min_midi),
+                    end: (end_step, max_midi),
+                },
+            ),
             Self::MarqueeSelectPatternSteps {
                 start_step,
                 end_step,
-            } => app.apply(Request::SelectSteps(MaterialRange::Steps(
-                start_step, end_step,
-            ))),
+            } => range(workspace, MaterialRange::Steps(start_step, end_step)),
             Self::ExtendPatternNoteSelection { step, midi } => {
-                app.apply(Request::SelectSteps(MaterialRange::ExtendNotes(step, midi)))
+                range(workspace, MaterialRange::ExtendNotes(step, midi))
             }
             Self::ExtendPatternStepSelection { step } => {
-                app.apply(Request::SelectSteps(MaterialRange::ExtendSteps(step)))
+                range(workspace, MaterialRange::ExtendSteps(step))
             }
             Self::DuplicatePatternMultiNotes {
                 delta_step,
                 delta_midi,
             } => {
-                app.lock_pattern_pitch_viewport_for_edit(None);
-                app.apply(SelectionEdit::Notes {
+                workspace.lock_pattern_pitch_viewport_for_edit(playback, None);
+                Reply::Select(SelectionEdit::Notes {
                     delta_step,
                     delta_midi,
                     operation: GroupOperation::Duplicate,
                 })
             }
             Self::TogglePatternNote { step, midi } => {
-                app.lock_pattern_pitch_viewport_for_edit(Some(midi));
-                Self::toggle_pattern_note(app, step, midi)
+                let context = workspace.material_context(project);
+                if !context.can_edit_current_node_notes() {
+                    return Ok(Reply::Message(
+                        "Derived material is read-only · open a source or freeze to edit".into(),
+                    ));
+                }
+                let voices = context.checked_voices_at(step)?;
+                workspace.lock_pattern_pitch_viewport_for_edit(playback, Some(midi));
+                if let Some((voice, note)) = voices.iter().enumerate().find(|(_, v)| v.midi == midi)
+                {
+                    workspace.pick_material(project, step, MaterialPick::Voice(voice));
+                    Reply::Audition(AuditionRequest::EditedNote {
+                        midi,
+                        velocity: note.properties.velocity.as_f32(),
+                    })
+                } else {
+                    Reply::Select(SelectionEdit::PaintNote {
+                        step,
+                        midi,
+                        gate: None,
+                    })
+                }
             }
             Self::DeletePatternNote { step, voice, midi } => {
-                app.lock_pattern_pitch_viewport_for_edit(Some(midi));
-                app.delete_step_note_voice(step, voice, midi)
+                workspace.lock_pattern_pitch_viewport_for_edit(playback, Some(midi));
+                Reply::Select(SelectionEdit::DeleteVoice {
+                    step,
+                    voice,
+                    midi: Some(midi),
+                })
             }
             Self::DuplicatePatternNote {
                 from,
                 to_step,
                 to_midi,
             } => {
-                app.lock_pattern_pitch_viewport_for_edit(Some(to_midi));
-                app.move_or_duplicate_step_note(from, to_step, to_midi, true, None)
+                workspace.lock_pattern_pitch_viewport_for_edit(playback, Some(to_midi));
+                Reply::Select(SelectionEdit::MoveNote {
+                    from,
+                    to_step,
+                    to_midi,
+                    operation: GroupOperation::Duplicate,
+                })
             }
-            Self::ToggleRhythmStep { step } => {
-                let node = app.selected_node().context("Select material")?;
-                app.edit_rhythm_step(node, step, crate::editing::RhythmChange::Toggle)
-            }
-            Self::OpenSourceNode { node_id } => {
-                if app.node(node_id).is_some() {
-                    app.apply(StudioCommand::OpenNode(node_id))?;
-                }
-                Ok(Outcome::default())
-            }
-            Self::SelectPatternNodeInTile { tile, node_id } => {
-                app.select_pattern_node_in_tile(tile, node_id)?;
-                Ok(Outcome::default())
-            }
-            Self::SetMaterialRackTab { tile, tab } => {
-                app.focus_material_tile(tile)?;
-                app.editor.workspace.set_material_tab(tab);
-                app.set_status(format!("Material Rack → {}", tab.label()));
-                Ok(Outcome::default())
-            }
+            Self::ToggleRhythmStep { step } => Reply::Select(SelectionEdit::Step {
+                node: workspace.selection().node().context("Select material")?,
+                step,
+                change: StepEdit::Rhythm(RhythmChange::Toggle),
+            }),
+            Self::OpenSourceNode { node_id } => Reply::Visit(Visit::Node(node_id)),
+            Self::SelectPatternNodeInTile { tile, node_id } => Reply::Visit(Visit::Stage {
+                tile,
+                node: node_id,
+                step: None,
+                promote_output: false,
+            }),
             Self::SelectMaterialStage {
                 tile,
                 node_id,
                 step,
-            } => {
-                app.select_material_stage_in_tile(tile, node_id, step, false)?;
-                Ok(Outcome::default())
+            } => Reply::Visit(Visit::Stage {
+                tile,
+                node: node_id,
+                step,
+                promote_output: false,
+            }),
+            Self::SetMaterialRackTab { tile, tab } => {
+                workspace.focus_material(project, tile)?;
+                workspace.set_material_tab(tab);
+                Reply::Message(format!("Material Rack → {}", tab.label()))
             }
             Self::ToggleMaterialStageMonitorPin { tile, node_id } => {
-                app.toggle_material_monitor(tile, node_id)?;
-                Ok(Outcome::default())
+                workspace.focus_material(project, tile)?;
+                Reply::Message(workspace.toggle_material_monitor(project, node_id)?)
             }
             Self::SetMaterialEditScope { tile, scope } => {
-                app.select_material_scope(tile, scope)?;
-                app.set_status(match scope {
-                    crate::layout::MaterialEditScope::SharedSource => "Scope → Shared source",
-                    crate::layout::MaterialEditScope::SharedSection(_) => "Scope → Shared section",
-                    crate::layout::MaterialEditScope::ThisVisit(_) => "Scope → This visit",
-                    crate::layout::MaterialEditScope::PlacementLocal(_) => "Scope → Local steps",
-                });
-                Ok(Outcome::default())
+                use crate::layout::MaterialEditScope::*;
+                workspace.change_material_scope(project, tile, scope)?;
+                workspace.focus_material(project, tile)?;
+                Reply::Message(
+                    match scope {
+                        SharedSource => "Scope → Shared source",
+                        SharedSection(_) => "Scope → Shared section",
+                        ThisVisit(_) => "Scope → This visit",
+                        PlacementLocal(_) => "Scope → Local steps",
+                    }
+                    .into(),
+                )
             }
             Self::ToggleMaterialTrace { tile } => {
-                app.focus_material_tile(tile)?;
-                let visible = app.editor.workspace.toggle_material_trace();
-                app.set_status(if visible {
-                    "Trace step ribbon shown"
-                } else {
-                    "Trace step ribbon hidden"
-                });
-                Ok(Outcome::default())
+                workspace.focus_material(project, tile)?;
+                Reply::Message(
+                    if workspace.toggle_material_trace() {
+                        "Trace step ribbon shown"
+                    } else {
+                        "Trace step ribbon hidden"
+                    }
+                    .into(),
+                )
             }
-            Self::ForkMaterialNode { tile, node_id } => {
-                app.fork_material_node_in_scope(tile, node_id)
-            }
+            Self::ForkMaterialNode { tile, node_id } => stage(StageEdit::Fork {
+                tile,
+                node: node_id,
+            }),
             Self::ClearMaterialScopeOverride {
                 tile,
                 authored_node,
-            } => app.clear_material_scope_override(tile, authored_node),
+            } => stage(StageEdit::Inherit {
+                tile,
+                node: authored_node,
+            }),
             Self::OpenMaterialAddStagePicker { tile, anchor_node } => {
-                app.focus_material_tile(tile)?;
-                app.open_material_add_stage_picker(tile, anchor_node)
+                workspace.focus_material(project, tile)?;
+                Picker::material_add_stage_picker(project, workspace, overlays, tile, anchor_node)?
             }
             Self::OpenMaterialSideInputPicker {
                 tile,
                 target_node,
                 side_index,
             } => {
-                app.focus_material_tile(tile)?;
-                app.open_material_side_input_picker(tile, target_node, side_index)
+                workspace.focus_material(project, tile)?;
+                Picker::material_side_input_picker(
+                    project,
+                    workspace,
+                    overlays,
+                    tile,
+                    target_node,
+                    side_index,
+                )?
             }
-            Self::OpenMaterialUsesPicker { node_id } => app.open_material_uses_picker(node_id),
+            Self::OpenMaterialUsesPicker { node_id } => {
+                Picker::material_uses_picker(project, overlays, node_id)?
+            }
             Self::BranchPatternNode {
                 tile,
                 node_id,
                 preset,
-            } => app.branch_pattern_node(tile, node_id, preset),
+            } => stage(StageEdit::Branch {
+                tile,
+                node: node_id,
+                preset,
+            }),
             Self::ToggleTransformBypass { node_id } => {
-                app.apply(BypassTarget::Node(node_id).toggle())
+                Reply::Command(Command::ToggleBypass(BypassTarget::Node(node_id)))
             }
-            Self::CycleTransformMode { node_id } => app.cycle_transform_mode(node_id),
-            Self::ClearPattern { node_id } => app.clear_pattern_node(node_id),
-            Self::ClearPatternPitchRow { node_id, midi } => {
-                app.clear_pattern_pitch_row(node_id, midi)
-            }
+            Self::CycleTransformMode { node_id } => stage(StageEdit::Mode(node_id)),
+            Self::ClearPattern { node_id } => stage(StageEdit::Clear(node_id)),
+            Self::ClearPatternPitchRow { node_id, midi } => stage(StageEdit::ClearPitch {
+                node: node_id,
+                midi,
+            }),
             Self::ActivatePatternComposePetal { index } => {
-                app.suspend_follow();
-                app.apply_compose_petal_by_index(index)
+                workspace.bloom_action(BloomAction::Petal(index))
             }
-            Self::TogglePatternGhosts => Ok(app.toggle_pattern_ghosts()),
-            Self::ApplyPatternTonnetz { op } => {
-                app.suspend_follow();
-                app.apply_phrase_plr(op)
-            }
-            Self::SelectPatternTupletOption { divisor } => {
-                app.suspend_follow();
-                match divisor {
-                    Some(d @ 2..=5) => app.apply_phrase_tuplet_split(d),
-                    _ => {
-                        app.editor.workspace.cancel_tuplet();
-                        app.set_status("Cancelled tuplet split");
-                        Ok(Outcome::default())
-                    }
+            Self::TogglePatternGhosts => Reply::Message(
+                if workspace.toggle_ghosts() {
+                    "Sibling Ghost Notes: ON"
+                } else {
+                    "Sibling Ghost Notes: OFF"
                 }
-            }
+                .into(),
+            ),
+            Self::ApplyPatternTonnetz { op } => workspace.bloom_action(BloomAction::Triad(op)),
+            Self::SelectPatternTupletOption { divisor } => workspace
+                .bloom_action(divisor.map_or(BloomAction::CancelTuplet, BloomAction::Split)),
             Self::TogglePhraseBloom { tile } => {
-                if !app.overlays().is_empty() {
-                    return app.dismiss_active_overlay();
+                if !overlays.is_empty() {
+                    return Ok(Reply::command(StudioCommand::DismissOverlay));
                 }
-                if let Some(target_tile) = tile {
-                    app.focus_tile(target_tile);
+                if let Some(tile) = tile {
+                    workspace.focus_material(project, tile)?;
                 }
-                app.toggle_phrase_bloom_halo(None)
+                workspace.toggle_phrase_bloom(project)
             }
-        }
-    }
-    fn toggle_pattern_note(app: &mut App, step: usize, midi: u8) -> Result<Outcome> {
-        app.select_or_insert_step_note(step, midi)
+        })
     }
 }

@@ -1,13 +1,9 @@
-//! Step & 2D polyphonic voice edits at the cursor and repeat.
-//!
-//! Single point of truth for visual chord/sub-step voice sorting (`0` = lowest pitch .. `N-1` =
-//! highest pitch), per-voice pitch/accidental/gate/velocity/probability/retrigger editing, chord
-//! stacking (`o`), single-voice deletion (`x`), and whole-step clear (`X`).
-mod transform;
+//! Voice ordering, pitch, gate and trigger properties shared by the editor and musical plans.
+pub(in crate::controller) mod transform;
 use super::*;
 use crate::radial::NoteSculptField;
 use cadence_core::domain::{NoteGate, Velocity};
-use cadence_core::music::{Pitch, StepCondition, DEFAULT_VELOCITY, MAX_CHORD_TONES, MAX_RETRIGGER};
+use cadence_core::music::{Pitch, StepCondition, MAX_CHORD_TONES};
 
 /// Musical sub-step snap positions inside a single 16th-note step (`0`, 16th-quarters, triplets).
 pub(crate) const SUB_STEP_GRID: [f32; 6] = [0.0, 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75];
@@ -80,7 +76,7 @@ impl StepVoiceSlot {
         matches!(self, Self::Event(0))
     }
 
-    fn event_index(self) -> usize {
+    pub(in crate::controller) fn event_index(self) -> usize {
         match self {
             Self::Event(i) | Self::Chord { event: i, .. } => i,
         }
@@ -233,15 +229,8 @@ pub(crate) fn remove_voice_slot(events: &mut Vec<NoteEvent>, slot: StepVoiceSlot
         {
             events[event].chord.remove(tone);
         }
-        StepVoiceSlot::Event(idx) if idx < events.len() => {
-            if !events[idx].chord.is_empty() {
-                let promoted = events[idx].chord.remove(0);
-                events[idx].pitch = promoted.pitch;
-                events[idx].velocity = promoted.velocity;
-                events[idx].gate = promoted.gate;
-            } else {
-                events.remove(idx);
-            }
+        StepVoiceSlot::Event(idx) if idx < events.len() && !promote_chord(&mut events[idx]) => {
+            events.remove(idx);
         }
         _ => {}
     }
@@ -255,16 +244,36 @@ pub(crate) fn remove_midis_from_step_events(
     events: &mut Vec<NoteEvent>,
     midis: &std::collections::BTreeSet<u8>,
 ) -> Vec<StepVoiceInfo> {
-    let mut removed = Vec::new();
-    loop {
-        let voices = step_voices_sorted_in_key(root_midi, scale, events);
-        let Some(&found) = voices.iter().find(|v| midis.contains(&v.midi)) else {
-            break;
-        };
-        removed.push(found);
-        remove_voice_slot(events, found.slot);
+    let mut removed = step_voices_sorted_in_key(root_midi, scale, events);
+    removed.retain(|voice| midis.contains(&voice.midi));
+    if !removed.is_empty() {
+        events.retain_mut(|event| {
+            retain_pitches(event, |pitch| {
+                !midis.contains(&pitch.midi(root_midi, scale))
+            })
+        });
     }
     removed
+}
+
+/// Keep the surviving voices on their original trigger, including a new root if needed.
+pub(in crate::controller) fn retain_pitches(
+    event: &mut NoteEvent,
+    mut keep: impl FnMut(Pitch) -> bool,
+) -> bool {
+    event.chord.retain(|tone| keep(tone.pitch));
+    keep(event.pitch) || promote_chord(event)
+}
+
+fn promote_chord(event: &mut NoteEvent) -> bool {
+    if event.chord.is_empty() {
+        return false;
+    }
+    let promoted = event.chord.remove(0);
+    event.pitch = promoted.pitch;
+    event.velocity = promoted.velocity;
+    event.gate = promoted.gate;
+    true
 }
 
 pub(crate) fn event_contains_midi(event: &NoteEvent, root: u8, scale: &[i8], midi: u8) -> bool {
@@ -330,7 +339,10 @@ pub(crate) fn insert_voice_into_step_events(
 }
 
 /// The pitch of the voice at `slot`, to change in place.
-fn voice_pitch_mut(events: &mut [NoteEvent], slot: StepVoiceSlot) -> Option<&mut Pitch> {
+pub(in crate::controller) fn voice_pitch_mut(
+    events: &mut [NoteEvent],
+    slot: StepVoiceSlot,
+) -> Option<&mut Pitch> {
     match slot {
         StepVoiceSlot::Event(i) => events.get_mut(i).map(|ev| &mut ev.pitch),
         StepVoiceSlot::Chord { event, tone } => events
@@ -419,19 +431,27 @@ pub(crate) struct NoteTarget {
 }
 
 impl NoteTarget {
-    pub(super) fn capture(app: &App, node: Id, step: usize) -> Result<Self> {
+    pub(super) fn capture(
+        doc: &Document,
+        workspace: &workspace::Workspace,
+        node: Id,
+        step: usize,
+    ) -> Result<Self> {
+        let context = workspace.material_context(doc.project());
         ensure!(
-            app.selected_node() == Some(node) && app.can_edit_current_node_notes(),
+            workspace.selection().node() == Some(node) && context.can_edit_current_node_notes(),
             "Open a literal Notes node, Variation, or Placement scope first"
         );
-        let events = app.notes_at_step_for_edit(step)?;
-        let voice = app
-            .selected_voice_at(step, &events)
-            .context("Empty step · add a note first")?;
-        let material = app.lenses().material_state();
+        ensure!(step < context.length(), "Note step is no longer available");
+        let voice = context
+            .checked_voices_at(step)?
+            .get(workspace.pattern_state().position.voice())
+            .copied()
+            .context("Select a voice on this step")?;
+        let material = workspace.material_state();
         Ok(Self {
-            document: app.document().generation(),
-            tile: app.layout().focus(),
+            document: doc.generation(),
+            tile: workspace.layout().focus(),
             node,
             scope: material.edit_scope,
             occurrence: material.occurrence,
@@ -448,40 +468,59 @@ impl NoteTarget {
         field.display(field.value(self.voice.properties))
     }
 
-    pub(in crate::controller) fn edit(
-        self,
-        session: crate::controller::dispatch::Dispatch<'_>,
+    /// An exact field can only propose an edit to its original musical voice.
+    pub(in crate::controller) fn plan(
+        &self,
+        doc: &Document,
+        workspace: &workspace::Workspace,
         field: NoteField,
         value: f32,
-    ) -> Result<Outcome> {
-        let app = session.session();
+    ) -> Result<Edit> {
+        let current = Self::capture(doc, workspace, self.node, self.step)?;
         ensure!(
-            Self::capture(app, self.node, self.step).as_ref().ok() == Some(&self),
+            current == *self,
             "The note or its edit scope changed. Reopen the field."
         );
+        let context = workspace.material_context(doc.project());
+        let mut events = context.notes_at(self.step)?;
         match field {
             NoteField::Sculpt(field) => {
-                app.edit_note_field(self.step, field, NoteEdit::Sculpt { value, key: None })
+                field.write(&mut events, self.voice.slot, value)?;
             }
-            NoteField::Offset => app.write_voice_offset(self.step, self.voice.slot, value, None),
+            NoteField::Offset => {
+                events
+                    .get_mut(self.voice.slot.event_index())
+                    .context("Event missing")?
+                    .offset = value;
+            }
         }
+        context.edits_for_notes_at_step(self.step, events)
     }
 }
 
-#[derive(Clone, Copy)]
-enum NoteEdit {
-    Step {
-        delta: f32,
-        coalesce: bool,
-    },
-    Nudge {
+pub(crate) enum NoteEdit {
+    Step { delta: f32, repeat: bool },
+    Nudge { direction: i8, coarse: bool },
+    Position(f32),
+    Reset,
+}
+
+pub(crate) enum StepEdit {
+    Rhythm(RhythmChange),
+    Stack,
+    Inherit,
+    Toggle,
+    Voice(VoiceEdit),
+}
+
+pub(crate) enum VoiceEdit {
+    Sculpt(NoteSculptField, NoteEdit),
+    Condition(i8),
+    Retrigger(i8),
+    Offset {
         direction: i8,
-        coarse: bool,
-        key: document::CoalesceKey,
-    },
-    Sculpt {
-        value: f32,
-        key: Option<document::CoalesceKey>,
+        grid: bool,
+        repeat: bool,
     },
 }
 
@@ -494,7 +533,7 @@ impl NoteSculptField {
         }
     }
 
-    fn value(self, properties: VoiceProperties) -> f32 {
+    pub(in crate::controller) fn value(self, properties: VoiceProperties) -> f32 {
         match self {
             Self::Velocity => properties.velocity.as_f32(),
             Self::Gate => properties.gate.as_f32(),
@@ -509,7 +548,7 @@ impl NoteSculptField {
         }
     }
 
-    fn nudge(self, current: f32, direction: i8, coarse: bool) -> f32 {
+    pub(in crate::controller) fn nudge(self, current: f32, direction: i8, coarse: bool) -> f32 {
         // A note gate moves on the step grid. Probability is an event
         // property with a larger coarse increment than a Chance transform.
         let direction = direction.signum();
@@ -533,7 +572,12 @@ impl NoteSculptField {
         current + f32::from(direction) * amount
     }
 
-    fn write(self, events: &mut [NoteEvent], slot: StepVoiceSlot, native: f32) -> Result<f32> {
+    pub(in crate::controller) fn write(
+        self,
+        events: &mut [NoteEvent],
+        slot: StepVoiceSlot,
+        native: f32,
+    ) -> Result<f32> {
         ensure!(native.is_finite(), "Note adjustment must be finite");
         let (lo, hi) = self.parameter().bounds();
         let value = hundredths(native).clamp(lo, hi);
@@ -566,23 +610,25 @@ impl VoiceAdjustment {
             Self::Velocity(_) => NoteSculptField::Velocity,
         }
     }
-    fn value(self, properties: VoiceProperties) -> f32 {
+    pub(in crate::controller) fn value(self, properties: VoiceProperties) -> f32 {
         self.field().value(properties)
     }
-    fn bounds(self) -> (f32, f32) {
+    pub(in crate::controller) fn bounds(self) -> (f32, f32) {
         self.field().parameter().bounds()
     }
-    fn delta(self, anchor: VoiceProperties) -> Result<f32> {
+    pub(in crate::controller) fn delta(self, anchor: VoiceProperties) -> Result<f32> {
         let (Self::Gate(requested) | Self::Velocity(requested)) = self;
         ensure!(requested.is_finite(), "Note adjustment must be finite");
         Ok(hundredths(requested) - self.value(anchor))
     }
-    fn apply(self, events: &mut [NoteEvent], voice: StepVoiceInfo, delta: f32) -> Result<()> {
+    pub(in crate::controller) fn apply(
+        self,
+        events: &mut [NoteEvent],
+        voice: StepVoiceInfo,
+        delta: f32,
+    ) -> Result<()> {
         let value = self.value(voice.properties) + delta;
-        match self {
-            Self::Gate(_) => assign_gate(events, voice.slot, NoteGate::clamped(value)),
-            Self::Velocity(_) => assign_velocity(events, voice.slot, Velocity::clamped(value)),
-        }
+        self.field().write(events, voice.slot, value).map(|_| ())
     }
 }
 
@@ -661,643 +707,56 @@ pub(crate) fn cleared_pattern_body(body: &NodeBody) -> Option<NodeBody> {
     }
 }
 
-impl App {
-    pub(crate) fn edit_rhythm_step(
-        &mut self,
-        node: Id,
-        step: usize,
-        change: RhythmChange,
-    ) -> Result<Outcome> {
-        let Some(NodeBody::Rhythm { steps }) = self.node(node).map(|n| &n.body) else {
-            return Ok(Outcome::default());
-        };
-        ensure!(!steps.is_empty(), "Rhythm node is empty");
-        let step = step % steps.len();
-        let active = match change {
-            RhythmChange::Toggle => !steps[step],
-            RhythmChange::Clear => false,
-        };
-        self.suspend_follow();
-        self.choose_node(Some(node));
-        self.editor.workspace.pick_material(
-            self.playback.project(),
-            step,
-            crate::workspace::MaterialPick::Step,
-        );
-        self.apply(Write::Step(Edit::SetRhythm { node, step, active }))
-    }
-
-    pub(crate) fn editing_kit(&self) -> Option<&RackPatch> {
-        self.material_context().kit()
-    }
-    pub(crate) fn editing_key(&self) -> (u8, &[i8]) {
-        self.editing_key_at(self.cursor())
-    }
-
-    pub(crate) fn editing_key_at(&self, step: usize) -> (u8, &[i8]) {
-        self.material_context().key_at(step)
-    }
-
-    pub(crate) fn editing_time_signature(&self) -> cadence_core::music::TimeSignature {
-        self.material_context().meter_at(self.cursor())
-    }
-
-    /// MIDI note corresponding to `pitch` in the active editing key.
-    pub(crate) fn editing_midi_of(&self, pitch: Pitch) -> u8 {
-        let (root_midi, scale) = self.editing_key();
-        pitch.midi(root_midi, scale)
-    }
-
-    /// The pitch a note written on an empty step starts from: the kit's first pad when
-    /// writing for a kit, the first scale degree otherwise.
+impl workspace::MaterialContext<'_> {
     pub(crate) fn first_note_pitch(&self) -> Pitch {
-        self.editing_kit()
+        self.kit()
             .and_then(RackPatch::lowest_key)
             .map_or(Pitch::degree(1), Pitch::Midi)
     }
+}
 
-    /// The pitch that sounds `midi` for the instrument and active key being written for:
-    /// a fixed note for a kit, the nearest scale degree in `editing_key()` otherwise.
-    pub(crate) fn pitch_for_midi(&self, midi: u8) -> Pitch {
-        self.pitch_for_midi_at(self.cursor(), midi)
-    }
-
-    pub(crate) fn pitch_for_midi_at(&self, step: usize, midi: u8) -> Pitch {
-        self.material_context().pitch_for_midi_at(step, midi)
-    }
-    pub(crate) fn edits_for_current_notes(&self, events: Vec<NoteEvent>) -> Result<Edit> {
-        self.edits_for_notes_at_step(self.cursor(), events)
-    }
-
-    pub(crate) fn edits_for_notes_at_step(
-        &self,
+impl NoteSculptField {
+    /// Display the same voice an exact edit would target.
+    pub(crate) fn read(
+        self,
+        doc: &Document,
+        workspace: &workspace::Workspace,
+        node: Id,
         step: usize,
-        events: Vec<NoteEvent>,
-    ) -> Result<Edit> {
-        self.material_context()
-            .edits_for_notes_at_step(step, events)
-    }
-
-    pub(crate) fn current_notes(&self) -> Result<Vec<NoteEvent>> {
-        self.notes_at_step_for_edit(self.cursor())
-    }
-
-    pub(crate) fn notes_at_step_for_edit(&self, step: usize) -> Result<Vec<NoteEvent>> {
-        self.material_context().notes_at(step)
-    }
-
-    pub(crate) fn can_edit_current_node_notes(&self) -> bool {
-        self.material_context().can_edit_current_node_notes()
-    }
-
-    pub(crate) fn clamp_note_voice(&mut self) {
-        self.apply(crate::Cursor::Voice(self.note_voice()));
-    }
-
-    fn selected_voice_at(&self, step: usize, events: &[NoteEvent]) -> Option<StepVoiceInfo> {
-        let (root, scale) = self.editing_key_at(step);
-        let voices = step_voices_sorted_in_key(root, scale, events);
-        voices
-            .get(self.note_voice().min(voices.len().saturating_sub(1)))
-            .copied()
-    }
-
-    fn selected_slot_in(&self, events: &[NoteEvent]) -> Option<StepVoiceSlot> {
-        self.selected_voice_at(self.cursor(), events)
-            .map(|v| v.slot)
-    }
-
-    pub(crate) fn retrack_slot(&mut self, events: &[NoteEvent], slot: StepVoiceSlot) {
-        let (root_midi, scale) = self.editing_key();
-        let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
-        let voices = step_voices_sorted_in_key(root_midi, scale, events);
-        if let Some(pos) = voices.iter().position(|v| v.slot == slot) {
-            self.apply(crate::Cursor::Voice(pos));
-        } else {
-            self.apply(crate::Cursor::Voice(
-                self.note_voice().min(voices.len().saturating_sub(1)),
-            ));
-        }
-        if let Some(readout) = format_voice_readout(&voices, self.note_voice(), prefers_flats) {
-            self.set_status(format!("Step {} · {readout}", self.cursor() + 1));
-        }
-    }
-
-    /// Delete ONLY the selected voice at `self.cursor()` (`x`).
-    /// If an event's root is deleted and chord tones remain, promotes the next chord tone cleanly.
-    pub(crate) fn delete_selected_voice(&mut self) -> Result<Outcome> {
-        let mut events = self.current_notes()?;
-        if events.is_empty() {
-            self.apply(crate::Cursor::Voice(0));
-            self.set_status(format!("Step {} is already empty", self.cursor() + 1));
-            return Ok(Outcome::default());
-        }
-        let Some(slot) = self.selected_slot_in(&events) else {
-            return Ok(Outcome::default());
-        };
-        remove_voice_slot(&mut events, slot);
-        let edit = self.edits_for_current_notes(events.clone())?;
-        let out = self.apply(Write::Step(edit))?;
-        let (root_midi, scale) = self.editing_key();
-        let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
-        let voices = step_voices_sorted_in_key(root_midi, scale, &events);
-        self.apply(crate::Cursor::Voice(
-            self.note_voice().min(voices.len().saturating_sub(1)),
-        ));
-        self.set_status(
-            format_voice_readout(&voices, self.note_voice(), prefers_flats).map_or_else(
-                || format!("Step {} cleared", self.cursor() + 1),
-                |r| format!("Deleted voice · {r}"),
-            ),
-        );
-        Ok(out)
-    }
-
-    /// Add/stack a new chord voice on the current step.
-    /// An empty step gets the first note of the instrument being written for. Otherwise the
-    /// new voice sits above the highest one: two scale degrees up, or the next key for a
-    /// fixed note.
-    pub(crate) fn stack_chord_voice(&mut self) -> Result<Outcome> {
-        ensure!(
-            self.can_edit_current_node_notes(),
-            "Open a literal note source or variation (Enter) or local occurrence (from Placement)"
-        );
-        let mut events = self.current_notes()?;
-        let step_u32 = self.cursor() as u32;
-        let (target_slot, new_midi, new_vel) = if events.is_empty() {
-            let ev = NoteEvent::note(step_u32, self.first_note_pitch());
-            let midi = self.editing_midi_of(ev.pitch);
-            let vel = ev.velocity.as_f32();
-            events.push(ev);
-            (StepVoiceSlot::Event(0), midi, vel)
-        } else {
-            let (root_midi, scale) = self.editing_key();
-            let voices = step_voices_sorted_in_key(root_midi, scale, &events);
-            let highest = voices
-                .last()
-                .copied()
-                .context("Active step has no voices")?;
-            let owner_idx = highest.slot.event_index().min(events.len() - 1);
-            ensure!(
-                events[owner_idx].chord.len() < MAX_CHORD_TONES,
-                "Event already has maximum {} chord voices",
-                MAX_CHORD_TONES + 1
-            );
-            let pitch = match highest.pitch {
-                Pitch::Degree { degree, .. } => Pitch::degree(degree).shifted_degrees(2),
-                fixed @ Pitch::Midi(_) => fixed.nudged(1, false),
-            };
-            let tone = ChordTone {
-                pitch,
-                velocity: highest.properties.velocity,
-                gate: highest.properties.gate,
-            };
-            events[owner_idx].chord.push(tone);
-            let slot = StepVoiceSlot::Chord {
-                event: owner_idx,
-                tone: events[owner_idx].chord.len() - 1,
-            };
-            let midi = self.editing_midi_of(tone.pitch);
-            (slot, midi, tone.velocity.as_f32())
-        };
-        let edit = self.edits_for_current_notes(events.clone())?;
-        let mut out = self.apply(Write::Step(edit))?;
-        out.merge(self.apply(crate::AuditionRequest::EditedNote {
-            midi: new_midi,
-            velocity: new_vel,
-        })?);
-        self.retrack_slot(&events, target_slot);
-        Ok(out)
-    }
-
-    pub(crate) fn commit_step_coalesced_with_key(
-        &mut self,
-        events: Vec<NoteEvent>,
-        key: document::CoalesceKey,
-        coalesce: bool,
-    ) -> Result<Outcome> {
-        let edit = self.edits_for_current_notes(events)?;
-        let label = format!("Edited step {}", self.cursor() + 1);
-        self.apply(Write::Gesture(vec![edit], label, key, coalesce))
-    }
-
-    fn commit_step_coalesced(&mut self, events: Vec<NoteEvent>, coalesce: bool) -> Result<Outcome> {
-        let node = self.selected_node().unwrap_or(0);
-        self.commit_step_coalesced_with_key(
-            events,
-            document::CoalesceKey::NodeStep {
-                node,
-                scope: self.scope(),
-                step: self.cursor(),
-            },
-            coalesce,
-        )
-    }
-
-    /// Cycle step trigger condition on a literal Notes or Variation node step.
-    pub(crate) fn cycle_step_condition(&mut self, delta: i8) -> Result<Outcome> {
-        ensure!(
-            self.scope() == EditScope::Definition,
-            "Step conditions apply to node definitions"
-        );
-        let mut events = self.current_notes()?;
-        if events.is_empty() {
-            self.set_status("Empty step · add a note first");
-            return Ok(Outcome::default());
-        }
-        let slot = self
-            .selected_slot_in(&events)
-            .unwrap_or(StepVoiceSlot::Event(0));
-        let idx = slot.event_index().min(events.len() - 1);
-        events[idx].condition = events[idx].condition.cycle(delta);
-        let cond_label = if events[idx].condition.is_always() {
-            "Always (1:1)".to_string()
-        } else {
-            events[idx].condition.label()
-        };
-        let edit = self.edits_for_current_notes(events)?;
-        let out = self.apply(Write::Step(edit))?;
-        self.set_status(format!(
-            "Step {} condition → {cond_label}",
-            self.cursor() + 1
-        ));
-        Ok(out)
-    }
-
-    /// Adjust the focused note event's trigger probability (`0.0..=1.0`).
-    pub(crate) fn edit_selected_voice_probability(
-        &mut self,
-        delta: f32,
-        coalesce: bool,
-    ) -> Result<Outcome> {
-        let mut events = self.current_notes()?;
-        if events.is_empty() {
-            self.set_status("Empty step · add a note first");
-            return Ok(Outcome::default());
-        }
-        let slot = self
-            .selected_slot_in(&events)
-            .unwrap_or(StepVoiceSlot::Event(0));
-        let idx = slot.event_index().min(events.len() - 1);
-        events[idx].probability =
-            (((events[idx].probability + delta) * 100.0).round() / 100.0).clamp(0.0, 1.0);
-        let out = self.commit_step_coalesced(events.clone(), coalesce)?;
-        self.retrack_slot(&events, slot);
-        Ok(out)
-    }
-
-    /// Adjust the focused note event's retrigger count (`1..=MAX_RETRIGGER`).
-    pub(crate) fn edit_selected_voice_retrigger(&mut self, delta: i8) -> Result<Outcome> {
-        let mut events = self.current_notes()?;
-        if events.is_empty() {
-            self.set_status("Empty step · add a note first");
-            return Ok(Outcome::default());
-        }
-        let slot = self
-            .selected_slot_in(&events)
-            .unwrap_or(StepVoiceSlot::Event(0));
-        let idx = slot.event_index().min(events.len() - 1);
-        let next = (i16::from(events[idx].retrigger) + i16::from(delta))
-            .clamp(1, i16::from(MAX_RETRIGGER)) as u8;
-        events[idx].retrigger = next;
-        let edit = self.edits_for_current_notes(events.clone())?;
-        let out = self.apply(Write::Step(edit))?;
-        self.retrack_slot(&events, slot);
-        Ok(out)
-    }
-
-    /// Re-inherit the focused step from the underlying node (`Backspace` in `EditScope::Placement`
-    /// or on a `NodeBody::Variation` in `EditScope::Definition`).
-    pub(crate) fn clear_placement_step_exception(&mut self) -> Result<Outcome> {
-        if let EditScope::Placement(placement_id) = self.scope() {
-            let (_, place) = self.placement(placement_id).context("Placement missing")?;
-            let step = self.cursor() as u32;
-            if !place.exceptions.iter().any(|e| e.step == step) {
-                self.set_status(format!(
-                    "Step {} already inherits from node definition",
-                    self.cursor() + 1
-                ));
-                return Ok(Outcome::default());
-            }
-            let out = self.apply(Write::Step(Edit::SetException {
-                placement: placement_id,
-                step,
-                events: None,
-            }))?;
-            self.set_status(format!(
-                "Re-inherited step {} from node definition",
-                self.cursor() + 1
-            ));
-            return Ok(out);
-        }
-        if let Some(node_id) = self.selected_node() {
-            if let Some(Node {
-                body: NodeBody::Variation { changes, .. },
-                ..
-            }) = self.node(node_id)
-            {
-                let step = self.cursor() as u32;
-                if !changes.iter().any(|c| c.step == step) {
-                    self.set_status(format!(
-                        "Step {} already follows base node",
-                        self.cursor() + 1
-                    ));
-                    return Ok(Outcome::default());
-                }
-                let out = self.apply(Write::Step(Edit::SetVariationStep {
-                    node: node_id,
-                    step,
-                    events: None,
-                }))?;
-                self.set_status(format!(
-                    "Reverted variation step {} to base node",
-                    self.cursor() + 1
-                ));
-                return Ok(out);
-            }
-        }
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn edit_selected_voice_gate(
-        &mut self,
-        delta_steps: f32,
-        coalesce: bool,
-    ) -> Result<Outcome> {
-        self.edit_note_field(
-            self.cursor(),
-            NoteSculptField::Gate,
-            NoteEdit::Step {
-                delta: delta_steps,
-                coalesce,
-            },
-        )
-    }
-
-    pub(crate) fn edit_selected_voice_velocity(
-        &mut self,
-        delta: f32,
-        coalesce: bool,
-    ) -> Result<Outcome> {
-        self.edit_note_field(
-            self.cursor(),
-            NoteSculptField::Velocity,
-            NoteEdit::Step { delta, coalesce },
-        )
-    }
-
-    pub(crate) fn read_note_sculpt_field(
-        &self,
-        node_id: Id,
-        step: usize,
-        field: NoteSculptField,
     ) -> Option<(f32, f32, String)> {
-        let NodeValue::Notes(events) = self.value_of(Some(node_id), self.scope(), step).ok()?
-        else {
-            return None;
-        };
-        let voice = self.selected_voice_at(step, &events)?;
-        let param = field.parameter();
-        let value = field.value(voice.properties);
+        let target = NoteTarget::capture(doc, workspace, node, step).ok()?;
+        let param = self.parameter();
+        let value = self.value(target.voice.properties);
         Some((
             param.normalize(value),
             param.normalize(param.default_native()),
-            field.display(value),
+            self.display(value),
         ))
     }
+}
 
-    fn edit_note_field(
-        &mut self,
-        step: usize,
-        field: NoteSculptField,
-        edit: NoteEdit,
-    ) -> Result<Outcome> {
-        ensure!(
-            step < self.current_length(),
-            "Note step is no longer available"
-        );
-        let mut events = self.notes_at_step_for_edit(step)?;
-        let Some(voice) = self.selected_voice_at(step, &events) else {
-            self.set_status("Empty step · add a note first");
-            return Ok(Outcome::default());
-        };
-        let current = field.value(voice.properties);
-        let next = match edit {
-            NoteEdit::Step { delta, .. } => current + delta,
-            NoteEdit::Sculpt { value, .. } => value,
-            NoteEdit::Nudge {
-                direction, coarse, ..
-            } => field.nudge(current, direction, coarse),
-        };
-        let written = field.write(&mut events, voice.slot, next)?;
-        self.apply(crate::Cursor::Step(step));
-        let out = match edit {
-            NoteEdit::Step { coalesce, .. } => {
-                self.commit_step_coalesced(events.clone(), coalesce)?
-            }
-            NoteEdit::Nudge { key, .. } | NoteEdit::Sculpt { key: Some(key), .. } => {
-                self.commit_step_coalesced_with_key(events.clone(), key, true)?
-            }
-            NoteEdit::Sculpt { key: None, .. } => {
-                let edit = self.edits_for_current_notes(events.clone())?;
-                self.apply(Write::Step(edit))?
-            }
-        };
-        self.retrack_slot(&events, voice.slot);
-        if !matches!(edit, NoteEdit::Step { .. }) {
-            self.set_status(format!(
-                "Step {} · {} → {}",
-                step + 1,
-                field.label(),
-                field.display(written)
-            ));
-        }
-        Ok(out)
-    }
-
-    pub(crate) fn set_note_sculpt_field_native_with_key(
-        &mut self,
-        step: usize,
-        field: NoteSculptField,
-        native: f32,
-        key: Option<document::CoalesceKey>,
-    ) -> Result<Outcome> {
-        self.edit_note_field(step, field, NoteEdit::Sculpt { value: native, key })
-    }
-
-    pub(crate) fn nudge_note_sculpt_field(
-        &mut self,
-        node_id: Id,
-        step: usize,
-        field: NoteSculptField,
-        direction: i8,
-        coarse: bool,
-    ) -> Result<Outcome> {
-        let key = document::CoalesceKey::NoteSculpt {
-            node: node_id,
-            scope: self.scope(),
-            step,
-            field,
-        };
-        self.edit_note_field(
-            step,
-            field,
-            NoteEdit::Nudge {
-                direction,
-                coarse,
-                key,
-            },
-        )
-    }
-
-    pub(crate) fn reset_note_sculpt_field(
-        &mut self,
-        step: usize,
-        field: NoteSculptField,
-    ) -> Result<Outcome> {
-        self.set_note_sculpt_field_native_with_key(
-            step,
-            field,
-            field.parameter().default_native(),
-            None,
-        )
-    }
-
-    pub(crate) fn set_note_sculpt_field_norm(
-        &mut self,
-        step: usize,
-        field: NoteSculptField,
-        norm: f32,
-        key: document::CoalesceKey,
-    ) -> Result<Outcome> {
-        ensure!(norm.is_finite(), "Note adjustment must be finite");
-        self.set_note_sculpt_field_native_with_key(
-            step,
-            field,
-            field.parameter().denormalize(norm),
-            Some(key),
-        )
-    }
-
-    /// Select an existing voice at `(step, midi)` (auditioning it) or insert/stack a new voice
-    /// on `step` with `DEFAULT_VELOCITY` and `DEFAULT_GATE`.
-    pub(crate) fn select_or_insert_step_note(&mut self, step: usize, midi: u8) -> Result<Outcome> {
-        self.suspend_follow();
-        self.apply(crate::Cursor::Step(step));
-        if !self.can_edit_current_node_notes() {
-            self.clamp_note_voice();
-            self.set_status("Derived material is read-only · open a source or freeze to edit");
-            return Ok(Outcome::default());
-        }
-        let mut events = self.current_notes()?;
-        let (root_midi, scale) = self.editing_key();
-        let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
-        let voices = step_voices_sorted_in_key(root_midi, scale, &events);
-        if let Some(pos) = voices.iter().position(|v| v.midi == midi) {
-            self.apply(crate::Cursor::Voice(pos));
-            let vel = voices[pos].properties.velocity.as_f32();
-            if let Some(readout) = format_voice_readout(&voices, pos, prefers_flats) {
-                self.set_status(format!("Step {} · {readout}", self.cursor() + 1));
-            }
-            let mut out = Outcome::default();
-            out.merge(self.apply(crate::AuditionRequest::EditedNote {
-                midi,
-                velocity: vel,
-            })?);
-            return Ok(out);
-        }
-        let pitch = self.pitch_for_midi(midi);
-        let step_u32 = self.cursor() as u32;
-        let target_slot = if events.is_empty() {
-            events.push(NoteEvent::note(step_u32, pitch));
-            StepVoiceSlot::Event(0)
+pub(in crate::controller) fn nudge_offset(cur: f32, direction: i8, grid: bool) -> f32 {
+    let next = if grid {
+        const EPS: f32 = 1e-3;
+        if direction > 0 {
+            SUB_STEP_GRID
+                .iter()
+                .copied()
+                .find(|&pos| pos > cur + EPS)
+                .unwrap_or(SUB_STEP_GRID[SUB_STEP_GRID.len() - 1])
         } else {
-            ensure!(
-                events[0].chord.len() < MAX_CHORD_TONES,
-                "Event already has maximum {} chord voices",
-                MAX_CHORD_TONES + 1
-            );
-            events[0].chord.push(cadence_core::music::ChordTone {
-                pitch,
-                velocity: Velocity::DEFAULT,
-                gate: NoteGate::DEFAULT,
-            });
-            StepVoiceSlot::Chord {
-                event: 0,
-                tone: events[0].chord.len() - 1,
-            }
-        };
-        let edit = self.edits_for_current_notes(events.clone())?;
-        let mut out = self.apply(Write::Step(edit))?;
-        out.merge(self.apply(crate::AuditionRequest::EditedNote {
-            midi,
-            velocity: DEFAULT_VELOCITY,
-        })?);
-        self.retrack_slot(&events, target_slot);
-        Ok(out)
-    }
-
-    /// Paint a free polyphonic note at `(step, midi)` with `gate` (stacking onto any existing
-    /// voices without overwriting other pitches) or update that voice's gate during a continuous
-    /// click-drag-to-paint gesture, coalesced under `key` into a single Undo step.
-    pub(crate) fn paint_step_note_with_gate_and_key(
-        &mut self,
-        step: usize,
-        midi: u8,
-        gate: f32,
-        key: document::CoalesceKey,
-    ) -> Result<Outcome> {
-        ensure!(gate.is_finite(), "Gate must be finite");
-        let clamped_gate = NoteGate::clamped(gate);
-        self.suspend_follow();
-        self.apply(crate::Cursor::Step(step));
-        if !self.can_edit_current_node_notes() {
-            self.clamp_note_voice();
-            self.set_status("Derived material is read-only · open a source or freeze to edit");
-            return Ok(Outcome::default());
+            SUB_STEP_GRID
+                .iter()
+                .rev()
+                .copied()
+                .find(|&pos| pos < cur - EPS)
+                .unwrap_or(0.0)
         }
-        let mut events = self.current_notes()?;
-        let (root_midi, scale) = self.editing_key();
-        let voices = step_voices_sorted_in_key(root_midi, scale, &events);
-        if let Some(existing) = voices.iter().find(|v| v.midi == midi) {
-            assign_gate(
-                &mut events,
-                existing.slot,
-                NoteGate::clamped(hundredths(clamped_gate.as_f32())),
-            )?;
-            let out = self.commit_step_coalesced_with_key(events.clone(), key, true)?;
-            self.retrack_slot(&events, existing.slot);
-            return Ok(out);
-        }
-        let pitch = self.pitch_for_midi(midi);
-        let step_u32 = self.cursor() as u32;
-        let target_slot = if events.is_empty() {
-            events.push(NoteEvent::note(step_u32, pitch).with_gate(clamped_gate));
-            StepVoiceSlot::Event(0)
-        } else {
-            ensure!(
-                events[0].chord.len() < MAX_CHORD_TONES,
-                "Event already has maximum {} chord voices",
-                MAX_CHORD_TONES + 1
-            );
-            events[0].chord.push(cadence_core::music::ChordTone {
-                pitch,
-                velocity: Velocity::DEFAULT,
-                gate: clamped_gate,
-            });
-            StepVoiceSlot::Chord {
-                event: 0,
-                tone: events[0].chord.len() - 1,
-            }
-        };
-        let mut out = self.commit_step_coalesced_with_key(events.clone(), key, true)?;
-        out.merge(self.apply(crate::AuditionRequest::EditedNote {
-            midi,
-            velocity: DEFAULT_VELOCITY,
-        })?);
-        self.retrack_slot(&events, target_slot);
-        Ok(out)
-    }
+    } else {
+        (((cur + f32::from(direction) * 0.05) * 100.0).round() / 100.0)
+            .clamp(0.0, MAX_SUB_STEP_OFFSET)
+    };
+    (next * 10_000.0).round() / 10_000.0
 }
 
 /// Authoritative SPOT step-grid gate quantizer shared between note-tail drag and Quantize actions.
@@ -1314,863 +773,52 @@ pub fn snap_note_gate(raw_gate: f32) -> f32 {
     }
 }
 
-impl App {
-    /// Create a fresh standalone root material (`Notes`, `Rhythm`, or `Values`) in one atomic
-    /// undo commit and focus it inside `tile` (or the focused Pattern tile).
-    pub(crate) fn create_root_material_in_tile(
-        &mut self,
-        tile: Option<crate::layout::TileId>,
-        kind: crate::radial::RootMaterialKind,
-    ) -> Result<Outcome> {
-        use crate::radial::RootMaterialKind;
-        use cadence_core::material::{NodeBody, ValuePoint, ValueUnit};
-        use cadence_core::params::ValueMode;
-
-        let period = self.project().time_signature_at(0).steps_per_bar().max(1) as u32;
-        let (base_name, body) = match kind {
-            RootMaterialKind::Notes => (
-                "Notes",
-                NodeBody::Notes {
-                    length_steps: period,
-                    events: Vec::new(),
-                },
-            ),
-            RootMaterialKind::Rhythm => (
-                "Rhythm",
-                NodeBody::Rhythm {
-                    steps: vec![false; period as usize],
-                },
-            ),
-            RootMaterialKind::Values => (
-                "Curve",
-                NodeBody::Values {
-                    unit: ValueUnit::Normalized,
-                    period,
-                    mode: ValueMode::Ramp,
-                    points: vec![
-                        ValuePoint {
-                            step: 0,
-                            value: 0.25,
-                        },
-                        ValuePoint {
-                            step: (period / 2).max(1),
-                            value: 0.75,
-                        },
-                    ],
-                },
-            ),
-        };
-        let name = crate::unique_name_in(
-            base_name,
-            self.project().nodes.iter().filter_map(Node::name_str),
-        );
-        let out = self.apply(Request::CreateInTile {
-            name: name.clone(),
-            body,
-            tile,
-        })?;
-        self.set_status(format!("Created '{name}'"));
-        Ok(out)
-    }
-
-    /// Quantize note start micro-timing (`offset_ticks -> 0`) and/or note gate length
-    /// (`snap_note_gate`) on the active marquee selection, the focused step (when populated),
-    /// or all notes in `node_id` in one atomic undo commit.
-    pub(crate) fn quantize_pattern_notes(
-        &mut self,
-        node_id: Id,
-        step: usize,
-        mode: crate::radial::QuantizeMode,
-    ) -> Result<Outcome> {
-        use crate::radial::QuantizeMode;
-
-        let Some(node) = self.node(node_id).cloned() else {
-            bail!("Pattern node missing");
-        };
-        let NodeBody::Notes {
-            length_steps,
-            mut events,
-        } = node.body
-        else {
-            bail!("Quantize applies to editable Notes patterns");
-        };
-        let has_multi = self.editor.workspace.pattern_selection().node_id == Some(node_id)
-            && !self
-                .editor
-                .workspace
-                .pattern_selection()
-                .selected_notes
-                .is_empty();
-        let step_has_notes = events.iter().any(|ev| ev.step as usize == step);
-
-        let mut changed = 0usize;
-        for ev in &mut events {
-            let selected = if has_multi {
-                let midi = self.editing_midi_of(ev.pitch);
-                self.editor
-                    .workspace
-                    .pattern_selection()
-                    .selected_notes
-                    .contains(&(ev.step as usize, midi))
-            } else if step_has_notes {
-                ev.step as usize == step
-            } else {
-                true
-            };
-            if !selected {
-                continue;
-            }
-            let mut touched = false;
-            if matches!(mode, QuantizeMode::Start | QuantizeMode::Both) && ev.offset.abs() > 1e-4 {
-                ev.offset = 0.0;
-                touched = true;
-            }
-            if matches!(mode, QuantizeMode::Gate | QuantizeMode::Both) {
-                let snapped = snap_note_gate(ev.gate.as_f32());
-                if (snapped - ev.gate.as_f32()).abs() > 1e-4 {
-                    ev.gate = NoteGate::new(snapped)?;
-                    touched = true;
-                }
-            }
-            if touched {
-                changed += 1;
-            }
-        }
-        if changed == 0 {
-            self.set_status("Notes are already quantized to grid");
-            return Ok(Outcome::default());
-        }
-        let kind_lbl = match mode {
-            QuantizeMode::Start => "start",
-            QuantizeMode::Gate => "gate",
-            QuantizeMode::Both => "start & gate",
-        };
-        let label = format!(
-            "Quantized {changed} note{} ({kind_lbl})",
-            if changed == 1 { "" } else { "s" }
-        );
-        let out = self.apply(Write::Project(
-            vec![Edit::PutNode {
-                node: Node {
-                    id: node.id,
-                    name: node.name,
-                    body: NodeBody::Notes {
-                        length_steps,
-                        events,
-                    },
-                },
-            }],
-            label.clone(),
-        ))?;
-        self.set_status(label);
-        Ok(out)
-    }
-
-    /// Create a non-destructive child `Apply` or `Variation` branch wired to `node_id` via
-    /// `Action::CreateNode`, and inspect it inside `tile` (or the focused Pattern tile).
-    pub(crate) fn branch_pattern_node(
-        &mut self,
-        tile: Option<crate::layout::TileId>,
-        node_id: Id,
-        preset: crate::radial::BranchPatternPreset,
-    ) -> Result<Outcome> {
-        let parent_name = self
-            .node(node_id)
-            .context("Source pattern missing")?
-            .display_name();
-        let (suffix, body) = preset
-            .branch(node_id, self.project().node_type(node_id)?)
-            .context("Branch is unavailable for this source type")?;
-        let name = format!("{parent_name} · {suffix}");
-        let out = self.apply(Request::CreateInTile {
-            name: name.clone(),
-            body,
-            tile,
-        })?;
-        self.set_status(format!("Branched {name} from {parent_name}"));
-        Ok(out)
-    }
-
-    /// A shared insert redirects the output's consumers. A local insert
-    /// replaces only the selected visit or section in one commit.
-    pub(crate) fn insert_material_stage(
-        &mut self,
+pub(crate) enum StageEdit {
+    Side {
+        tile: layout::TileId,
+        node: Id,
+        slot: usize,
+        expected: Id,
+        with: Id,
+    },
+    Root {
+        tile: Option<layout::TileId>,
+        kind: radial::RootMaterialKind,
+    },
+    Branch {
+        tile: Option<layout::TileId>,
+        node: Id,
+        preset: radial::BranchPatternPreset,
+    },
+    Insert {
         tile: layout::TileId,
         name: String,
         body: NodeBody,
-    ) -> Result<Outcome> {
-        use layout::MaterialEditScope;
-        let source = body.main_source().context("No stage input")?;
-        let state = self
-            .layout()
-            .deck(tile)
-            .filter(|d| d.kind == DeckKind::Pattern)
-            .context("Material Rack closed")?
-            .state
-            .material;
-        let scope = state.edit_scope;
-        let project = self.project();
-        let name = crate::unique_name(
-            &name,
-            project.nodes.iter().filter_map(Node::name_str),
-            Some(120),
-        );
-        let id = self.document().fresh_ids(1)?[0];
-        let mut stage = Node::named(id, name.clone(), body);
-        let edits = match scope {
-            MaterialEditScope::SharedSource => vec![Edit::InsertStage { node: stage }],
-            MaterialEditScope::PlacementLocal(_) => {
-                bail!("Choose Source, Section or Visit before inserting a stage")
-            }
-            MaterialEditScope::ThisVisit(_) | MaterialEditScope::SharedSection(_) => {
-                let authored = scope.authored_stage_id(project, source);
-                let effective = project
-                    .resolve_node_override(scope.override_scope(), authored)
-                    .0;
-                let mut edits = Vec::new();
-                // An override is recursive. Preserve the original contents as
-                // an upstream node before substituting its output.
-                let input = if effective == authored {
-                    let copy = self.document().fresh_ids(2)?[1];
-                    edits.push(Edit::ForkNode {
-                        source: effective,
-                        id: copy,
-                        name: None,
-                    });
-                    copy
-                } else {
-                    effective
-                };
-                stage.body = stage
-                    .body
-                    .with_main_source(input)
-                    .context("Stage cannot receive input")?;
-                edits.push(Edit::PutNode { node: stage });
-                edits.push(scope.override_edit(authored, Some(id))?);
-                self.document().inherit_material_drivers(&mut edits)?;
-                edits
-            }
-        };
-        let out = self.apply(Write::Project(edits, format!("Added stage {name}")))?;
-        self.select_material_stage_in_tile(tile, id, None, scope.override_scope().is_none())?;
-        Ok(out)
-    }
-
-    /// in a single undoable commit so all branches in that visit/section follow automatically.
-    pub(crate) fn fork_material_node_in_scope(
-        &mut self,
-        tile: crate::layout::TileId,
-        node_id: Id,
-    ) -> Result<Outcome> {
-        use crate::layout::MaterialEditScope;
-
-        let edit_scope = self
-            .layout()
-            .deck(tile)
-            .map(|d| d.state.material.edit_scope)
-            .unwrap_or_default();
-        let source_name = self
-            .node(node_id)
-            .context("Material node missing")?
-            .display_name();
-
-        match edit_scope {
-            MaterialEditScope::ThisVisit(_) | MaterialEditScope::SharedSection(_) => {
-                let authored = edit_scope.authored_stage_id(self.project(), node_id);
-                let id = self.document().fresh_ids(1)?[0];
-                let name = crate::unique_name_in(
-                    &format!("{source_name} · Fork"),
-                    self.project().nodes.iter().filter_map(Node::name_str),
-                );
-                let mut edits = vec![
-                    Edit::ForkNode {
-                        source: node_id,
-                        id,
-                        name: Some(name.clone()),
-                    },
-                    edit_scope.override_edit(authored, Some(id))?,
-                ];
-                self.document().inherit_material_drivers(&mut edits)?;
-                let out = self.apply(Write::Project(edits, format!("Forked {name}")))?;
-                self.select_material_stage_in_tile(tile, id, None, false)?;
-                Ok(out)
-            }
-            MaterialEditScope::SharedSource | MaterialEditScope::PlacementLocal(_) => {
-                self.apply(Request::ForkInTile {
-                    source: node_id,
-                    tile,
-                })
-            }
-        }
-    }
-
-    /// Clear an active visit- or section-scoped `node_override` for `authored_node` on `tile`.
-    pub(crate) fn clear_material_scope_override(
-        &mut self,
-        tile: crate::layout::TileId,
-        authored_node: Id,
-    ) -> Result<Outcome> {
-        use crate::layout::MaterialEditScope;
-
-        let edit_scope = self
-            .layout()
-            .deck(tile)
-            .map(|d| d.state.material.edit_scope)
-            .unwrap_or_default();
-        let out = match edit_scope {
-            MaterialEditScope::ThisVisit(inst_id) => {
-                self.apply(Action::SetInstanceNodeOverride {
-                    instance: inst_id,
-                    target: authored_node,
-                    replacement: None,
-                })?
-            }
-            MaterialEditScope::SharedSection(sec_id) => {
-                self.apply(Action::SetSectionNodeOverride {
-                    section: sec_id,
-                    target: authored_node,
-                    replacement: None,
-                })?
-            }
-            _ => Outcome::default(),
-        };
-        if self.node(authored_node).is_some() {
-            self.select_material_stage_in_tile(tile, authored_node, None, false)?;
-        }
-        Ok(out)
-    }
-
-    /// Cycle discrete transform mode (currently `ArpMode` on `TransformOp::Arp`).
-    pub(crate) fn cycle_transform_mode(&mut self, node_id: Id) -> Result<Outcome> {
-        use cadence_core::material::{ArpMode, NodeBody, TransformOp};
-
-        let Some(mut node) = self.node(node_id).cloned() else {
-            return Ok(Outcome::default());
-        };
-        let next_label = match &mut node.body {
-            NodeBody::Apply {
-                op: TransformOp::Arp { mode, .. },
-                ..
-            } => {
-                let idx = ArpMode::ALL.iter().position(|m| m == mode).unwrap_or(0);
-                let next = ArpMode::ALL[(idx + 1) % ArpMode::ALL.len()];
-                *mode = next;
-                next.label()
-            }
-            _ => return Ok(Outcome::default()),
-        };
-        let out = self.apply(Write::Step(Edit::PutNode { node }))?;
-        self.set_status(format!("Arp mode → {next_label}"));
-        Ok(out)
-    }
-
-    /// Clear authored notes, hits or step overrides. A curve must retain a point.
-    pub(crate) fn clear_pattern_node(&mut self, node_id: Id) -> Result<Outcome> {
-        let Some(source) = self.node(node_id) else {
-            return Ok(Outcome::default());
-        };
-        let Some(body) = cleared_pattern_body(&source.body) else {
-            self.set_status("No authored notes, hits or overrides to clear");
-            return Ok(Outcome::default());
-        };
-        let name = source.display_name();
-        let node = Node {
-            body,
-            ..source.clone()
-        };
-        let out = self.apply(Write::Step(Edit::PutNode { node }))?;
-        self.clear_pattern_multi_selection();
-        self.set_status(format!("Cleared {name}"));
-        Ok(out)
-    }
-
-    /// Clear every authored voice matching `midi` across all steps in a literal `Notes` node
-    /// (ideal for clearing a single drum row like Hi-Hats or Snare in one click).
-    pub(crate) fn clear_pattern_pitch_row(&mut self, node_id: Id, midi: u8) -> Result<Outcome> {
-        let Some(mut node) = self.node(node_id).cloned() else {
-            return Ok(Outcome::default());
-        };
-        let (root_midi, scale) = self.editing_key();
-        let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
-        let NodeBody::Notes { events, .. } = &mut node.body else {
-            return Ok(Outcome::default());
-        };
-        let mut removed = 0usize;
-        let mut next_events = Vec::with_capacity(events.len());
-        for mut ev in events.drain(..) {
-            let main_matches = ev.pitch.midi(root_midi, scale) == midi;
-            let before_chords = ev.chord.len();
-            ev.chord
-                .retain(|ct| ct.pitch.midi(root_midi, scale) != midi);
-            removed += before_chords - ev.chord.len();
-            if main_matches {
-                removed += 1;
-                if let Some(promoted) = ev.chord.first().cloned() {
-                    ev.chord.remove(0);
-                    ev.pitch = promoted.pitch;
-                    ev.velocity = promoted.velocity;
-                    ev.gate = promoted.gate;
-                    next_events.push(ev);
-                }
-            } else {
-                next_events.push(ev);
-            }
-        }
-        if removed == 0 {
-            self.set_status(format!(
-                "No notes on {} to clear",
-                cadence_core::music::note_name_in_key(midi, prefers_flats)
-            ));
-            return Ok(Outcome::default());
-        }
-        *events = next_events;
-        let out = self.apply(Write::Step(Edit::PutNode { node }))?;
-        self.clamp_note_voice();
-        self.clear_pattern_multi_selection();
-        self.set_status(format!(
-            "Cleared {removed} {} note{}",
-            cadence_core::music::note_name_in_key(midi, prefers_flats),
-            if removed == 1 { "" } else { "s" }
-        ));
-        Ok(out)
-    }
-
-    /// Double-click deletion addresses the particular hit, including repeated pitches.
-    pub(crate) fn delete_step_note_voice(
-        &mut self,
+    },
+    Fork {
+        tile: layout::TileId,
+        node: Id,
+    },
+    Inherit {
+        tile: layout::TileId,
+        node: Id,
+    },
+    Transform {
+        node: Id,
+        op: radial::PatternQuickTransform,
+    },
+    Quantize {
+        node: Id,
         step: usize,
-        voice: usize,
+        mode: radial::QuantizeMode,
+    },
+    Interpolation(Id, Option<cadence_core::params::ValueMode>),
+    Mode(Id),
+    Clear(Id),
+    ClearPitch {
+        node: Id,
         midi: u8,
-    ) -> Result<Outcome> {
-        self.suspend_follow();
-        self.apply(crate::Cursor::Step(step));
-        if !self.can_edit_current_node_notes() {
-            return Ok(Outcome::default());
-        }
-        let events = self.current_notes()?;
-        let (root_midi, scale) = self.editing_key();
-        let voices = step_voices_sorted_in_key(root_midi, scale, &events);
-        if voices.get(voice).is_none_or(|v| v.midi != midi) {
-            return Ok(Outcome::default());
-        }
-        self.apply(crate::Cursor::Voice(voice));
-        self.delete_selected_voice()
-    }
-
-    /// Move or copy one captured voice, preserving its fractional onset.
-    pub(crate) fn move_or_duplicate_step_note(
-        &mut self,
-        source: crate::pointer::PatternNoteSource,
-        to_step: usize,
-        to_midi: u8,
-        duplicate: bool,
-        coalesce_key: Option<document::CoalesceKey>,
-    ) -> Result<Outcome> {
-        self.suspend_follow();
-        if !self.can_edit_current_node_notes() {
-            return Ok(Outcome::default());
-        }
-        use crate::pointer::PatternNoteSource;
-        let (src_step, from_voice, from_midi) = match source {
-            PatternNoteSource::Hit { step, voice, midi } => (step, voice, midi),
-            PatternNoteSource::Dragged { step, midi } => {
-                if !self.input().drag().is_active()
-                    || self.input().drag().edits_committed() == 0
-                    || self.cursor() != step
-                {
-                    return Ok(Outcome::default());
-                }
-                (step, self.note_voice(), midi)
-            }
-        };
-        let max_step = self.current_length().saturating_sub(1);
-        if src_step > max_step {
-            return Ok(Outcome::default());
-        }
-        let dst_step = to_step.min(max_step);
-        let to_midi = to_midi.min(127);
-        if src_step == dst_step && from_midi == to_midi {
-            self.apply(crate::Cursor::Note {
-                step: dst_step,
-                voice: from_voice,
-            });
-            return Ok(Outcome::default());
-        }
-
-        let mut src_events = self.notes_at_step_for_edit(src_step)?;
-        let (root_midi, scale) = self.editing_key_at(src_step);
-        let src_voices = step_voices_sorted_in_key(root_midi, scale, &src_events);
-        let Some(&src_voice) = src_voices.get(from_voice).filter(|v| v.midi == from_midi) else {
-            return Ok(Outcome::default());
-        };
-        let new_pitch = self.pitch_for_midi_at(dst_step, to_midi);
-        let (dst_root, dst_scale) = self.editing_key_at(dst_step);
-        let velocity = src_voice.properties.velocity.as_f32();
-        let is_moved_voice = |voice: &StepVoiceInfo| {
-            voice.midi == to_midi && voice.properties.offset == src_voice.properties.offset
-        };
-        if src_step == dst_step {
-            if duplicate {
-                insert_voice_into_step_events(
-                    root_midi,
-                    scale,
-                    &mut src_events,
-                    dst_step,
-                    new_pitch,
-                    src_voice.properties,
-                );
-            } else if src_voices.iter().any(is_moved_voice) {
-                return Ok(Outcome::default());
-            } else if let Some(p) = voice_pitch_mut(&mut src_events, src_voice.slot) {
-                *p = new_pitch;
-            }
-            let dst_voices = step_voices_sorted_in_key(root_midi, scale, &src_events);
-            let edit = self.edits_for_notes_at_step(dst_step, src_events)?;
-            let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
-            let mut out = match coalesce_key {
-                Some(key) => self.apply(Write::Gesture(
-                    vec![edit],
-                    format!(
-                        "Note → {}",
-                        cadence_core::music::note_name_in_key(to_midi, prefers_flats)
-                    ),
-                    key,
-                    true,
-                ))?,
-                None => self.apply(Write::Step(edit))?,
-            };
-            out.merge(self.apply(crate::AuditionRequest::EditedNote {
-                midi: to_midi,
-                velocity,
-            })?);
-            self.apply(crate::Cursor::Note {
-                step: dst_step,
-                voice: dst_voices.iter().position(is_moved_voice).unwrap_or(0),
-            });
-            return Ok(out);
-        }
-
-        let mut dst_events = self.notes_at_step_for_edit(dst_step)?;
-        // Different fractional onsets can share a pitch. A collision at the
-        // same onset keeps both the stationary and the captured voice intact.
-        if !duplicate
-            && dst_events.iter().any(|event| {
-                event.offset == src_voice.properties.offset
-                    && event_contains_midi(event, dst_root, dst_scale, to_midi)
-            })
-        {
-            return Ok(Outcome::default());
-        }
-        insert_voice_into_step_events(
-            dst_root,
-            dst_scale,
-            &mut dst_events,
-            dst_step,
-            new_pitch,
-            src_voice.properties,
-        );
-        let mut edits = Vec::new();
-        if !duplicate {
-            remove_voice_slot(&mut src_events, src_voice.slot);
-            edits.push(self.edits_for_notes_at_step(src_step, src_events)?);
-        }
-        let updated_voices = step_voices_sorted_in_key(dst_root, dst_scale, &dst_events);
-        edits.push(self.edits_for_notes_at_step(dst_step, dst_events)?);
-        let prefers_flats = cadence_core::music::key_prefers_flats(dst_root, dst_scale);
-        let note_lbl = cadence_core::music::note_name_in_key(to_midi, prefers_flats);
-        let label = if duplicate {
-            format!("Duplicated note → step {} · {note_lbl}", dst_step + 1)
-        } else {
-            format!("Moved note → step {} · {note_lbl}", dst_step + 1)
-        };
-        let mut out = match coalesce_key {
-            Some(key) => self.apply(Write::Gesture(edits, label, key, true))?,
-            None => self.apply(Write::Material(edits, label))?,
-        };
-        out.merge(self.apply(crate::AuditionRequest::EditedNote {
-            midi: to_midi,
-            velocity,
-        })?);
-        self.apply(crate::Cursor::Note {
-            step: dst_step,
-            voice: updated_voices.iter().position(is_moved_voice).unwrap_or(0),
-        });
-        Ok(out)
-    }
-
-    /// A marquee identifies (step, pitch) cells, including chords and repeated
-    /// hits. An unselected handle addresses just its exact sorted voice.
-    pub(crate) fn adjust_pattern_voices(
-        &mut self,
-        step: usize,
-        voice: usize,
-        adjustment: VoiceAdjustment,
-        key: document::CoalesceKey,
-    ) -> Result<Outcome> {
-        if step >= self.current_length() || !self.can_edit_current_node_notes() {
-            return Ok(Outcome::default());
-        }
-        let events = self.notes_at_step_for_edit(step)?;
-        let (root, scale) = self.editing_key_at(step);
-        let Some(&anchor) = step_voices_sorted_in_key(root, scale, &events).get(voice) else {
-            return Ok(Outcome::default());
-        };
-        let mut delta = adjustment.delta(anchor.properties)?;
-        let selection = self.editor.workspace.pattern_selection();
-        let grouped = selection.matches_context(self.selected_node(), self.scope())
-            && selection.selected_notes.contains(&(step, anchor.midi));
-        let (min, max) = adjustment.bounds();
-        let mut changes = Vec::new();
-        if grouped {
-            let mut last_step = None;
-            for &(s, _) in &selection.selected_notes {
-                if last_step == Some(s) {
-                    continue;
-                }
-                last_step = Some(s);
-                let events = self.notes_at_step_for_edit(s)?;
-                let (root, scale) = self.editing_key_at(s);
-                let mut members = step_voices_sorted_in_key(root, scale, &events);
-                members.retain(|v| selection.selected_notes.contains(&(s, v.midi)));
-                for member in &members {
-                    let value = adjustment.value(member.properties);
-                    delta = delta.clamp(min - value, max - value);
-                }
-                if !members.is_empty() {
-                    changes.push((s, events, members));
-                }
-            }
-        } else {
-            changes.push((step, events, vec![anchor]));
-        }
-        if delta.abs() < f32::EPSILON || changes.is_empty() {
-            return Ok(Outcome::default());
-        }
-        let mut edits = Vec::with_capacity(changes.len());
-        let mut count = 0;
-        for (s, mut events, voices) in changes {
-            count += voices.len();
-            for note in voices {
-                adjustment.apply(&mut events, note, delta)?;
-            }
-            edits.push(self.edits_for_notes_at_step(s, events)?);
-        }
-        self.suspend_follow();
-        self.apply(crate::Cursor::Note { step, voice });
-        let selection = grouped.then(|| self.editor.workspace.pattern_selection().clone());
-        let label = match adjustment {
-            VoiceAdjustment::Gate(_) => "Resized",
-            VoiceAdjustment::Velocity(_) => "Adjusted velocity on",
-        };
-        let out = self.apply(Write::Gesture(
-            edits,
-            format!("{label} {count} note{}", if count == 1 { "" } else { "s" }),
-            key,
-            true,
-        ))?;
-        if let Some(selection) = selection {
-            self.editor.workspace.retain_drag_selection(selection);
-        }
-        Ok(out)
-    }
-
-    /// Set a `NodeBody::Values` point at `index`, clamping/quantizing according to the node's
-    /// `ValueUnit` (`0.0..=1.0` for `Normalized`, integer `-63..=63` for `Degrees`).
-    pub(crate) fn set_value_point_with_key(
-        &mut self,
-        index: usize,
-        value: f32,
-        key: document::CoalesceKey,
-    ) -> Result<Outcome> {
-        ensure!(value.is_finite(), "Value must be finite");
-        self.suspend_follow();
-        let Some(node_id) = self.selected_node() else {
-            return Ok(Outcome::default());
-        };
-        let Some((unit, period)) = self.node(node_id).and_then(|n| match &n.body {
-            NodeBody::Values { unit, period, .. } => Some((*unit, *period as usize)),
-            _ => None,
-        }) else {
-            return Ok(Outcome::default());
-        };
-        let step = index.min(period.saturating_sub(1));
-        self.apply(crate::Cursor::Step(step));
-        let clamped = match unit {
-            ValueUnit::Normalized => value.clamp(0.0, 1.0),
-            ValueUnit::Degrees => value.round().clamp(
-                f32::from(*material::DEGREE_OFFSET.start()),
-                f32::from(*material::DEGREE_OFFSET.end()),
-            ),
-        };
-        let label = format!("Step {} value → {clamped:.2}", step + 1);
-        self.apply(Write::Gesture(
-            vec![Edit::SetValue {
-                node: node_id,
-                step: step as u32,
-                value: Some(clamped),
-            }],
-            label,
-            key,
-            true,
-        ))
-    }
-
-    pub(crate) fn apply_pattern_quick_transform(
-        &mut self,
-        node: Id,
-        op: crate::radial::PatternQuickTransform,
-    ) -> Result<Outcome> {
-        match op.prepare(self.project(), node, self.editing_key())? {
-            transform::Change::Wrap(op) => self.apply(Action::Wrap {
-                site: ChainSite::Node(node),
-                transform: op,
-                side: Vec::new(),
-                name: None,
-            }),
-            transform::Change::Replace { node, label } => {
-                let out = self.apply(Write::Material(vec![Edit::PutNode { node }], label))?;
-                if matches!(op, crate::radial::PatternQuickTransform::HalveLength) {
-                    self.apply(crate::Cursor::Note {
-                        step: self.cursor(),
-                        voice: 0,
-                    });
-                }
-                Ok(out)
-            }
-        }
-    }
-
-    /// Shift the focused note event's sub-step micro-timing offset (`(`/`)` musical grid snap,
-    /// `n`/`N` fine ±0.05 step), preserving focus on the moved sub-step event.
-    pub(crate) fn edit_selected_voice_offset(
-        &mut self,
-        direction: i8,
-        grid: bool,
-        coalesce: bool,
-    ) -> Result<Outcome> {
-        let events = self.current_notes()?;
-        if events.is_empty() {
-            self.set_status("Empty step · add a note first");
-            return Ok(Outcome::default());
-        }
-        let slot = self.selected_slot_in(&events).context("Voice missing")?;
-        let idx = slot.event_index();
-        let cur = events[idx].offset;
-        let next = if grid {
-            const EPS: f32 = 1e-3;
-            if direction > 0 {
-                SUB_STEP_GRID
-                    .iter()
-                    .copied()
-                    .find(|&pos| pos > cur + EPS)
-                    .unwrap_or(SUB_STEP_GRID[SUB_STEP_GRID.len() - 1])
-            } else {
-                SUB_STEP_GRID
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|&pos| pos < cur - EPS)
-                    .unwrap_or(0.0)
-            }
-        } else {
-            (((cur + f32::from(direction) * 0.05) * 100.0).round() / 100.0)
-                .clamp(0.0, MAX_SUB_STEP_OFFSET)
-        };
-        self.write_voice_offset(self.cursor(), slot, next, Some(coalesce))
-    }
-
-    fn write_voice_offset(
-        &mut self,
-        step: usize,
-        slot: StepVoiceSlot,
-        offset: f32,
-        gesture: Option<bool>,
-    ) -> Result<Outcome> {
-        let mut events = self.notes_at_step_for_edit(step)?;
-        let event = events
-            .get_mut(slot.event_index())
-            .context("Voice missing")?;
-        event.offset = (offset * 10_000.0).round() / 10_000.0;
-        let out = match gesture {
-            Some(coalesce) => self.commit_step_coalesced(events.clone(), coalesce)?,
-            None => {
-                let edit = self.edits_for_notes_at_step(step, events.clone())?;
-                self.apply(Write::Step(edit))?
-            }
-        };
-        self.apply(crate::Cursor::Step(step));
-        self.retrack_slot(&events, slot);
-        Ok(out)
-    }
-
-    /// Move a node's primary transform or generator parameter (fine or coarse).
-    /// Automatable `NodeParam`s route through `nudge_param` so driven score parameters ride live
-    /// values and macro overrides report consistently; structural parameters (`TimeScale`, `Every`,
-    /// `Euclidean`) nudge directly via `NodeBody::nudged`.
-    pub(crate) fn nudge_node_parameter(
-        &mut self,
-        node: Id,
-        direction: i8,
-        coarse: bool,
-        coalesce: bool,
-    ) -> Result<Outcome> {
-        let Some(node_obj) = self.node(node).cloned() else {
-            return Ok(Outcome::default());
-        };
-        if let Some(param) = node_obj.body.primary_node_param() {
-            return self.nudge_param(ParamRef::Node { node, param }, direction, coarse, coalesce);
-        }
-        let Some(body) = node_obj.body.nudged(i32::from(direction), coarse) else {
-            return Ok(Outcome::default());
-        };
-        if body == node_obj.body {
-            self.set_status(format!(
-                "{} · {} is at its limit",
-                node_obj.display_name(),
-                body.summary()
-            ));
-            return Ok(Outcome::default());
-        }
-        let label = format!("{} · {}", node_obj.display_name(), body.summary());
-        self.apply(Write::Gesture(
-            vec![Edit::PutNode {
-                node: Node { body, ..node_obj },
-            }],
-            label,
-            document::CoalesceKey::NodeParameter(node),
-            coalesce,
-        ))
-    }
-
-    /// Toggle rest/active state on the current step (`m` on Notes, or rhythm hit / clear value).
-    pub(crate) fn toggle_material(&mut self) -> Result<Outcome> {
-        let id = self.selected_node().context("Select material")?;
-        match &self.node(id).context("Node missing")?.body {
-            NodeBody::Rhythm { .. } => {
-                self.edit_rhythm_step(id, self.cursor(), RhythmChange::Toggle)
-            }
-            NodeBody::Values { .. } => self.apply(Write::Step(Edit::SetValue {
-                node: id,
-                step: self.cursor() as u32,
-                value: None,
-            })),
-            _ => {
-                let events = self.current_notes()?;
-                let next = if events.is_empty() {
-                    vec![NoteEvent::note(
-                        self.cursor() as u32,
-                        self.first_note_pitch(),
-                    )]
-                } else {
-                    Vec::new()
-                };
-                let edit = self.edits_for_current_notes(next)?;
-                let out = self.apply(Write::Step(edit))?;
-                self.clamp_note_voice();
-                Ok(out)
-            }
-        }
-    }
+    },
 }
 
 #[cfg(test)]
@@ -2206,20 +854,26 @@ mod tests {
         *events = vec![source.clone(), other.clone()];
         let mut app = App::new_in_memory(project, PathBuf::from("voices.json")).unwrap();
         app.apply(Action::SelectNode { node: id }).unwrap();
-        app.set_scope(EditScope::Definition);
-        app.move_or_duplicate_step_note(
-            crate::pointer::PatternNoteSource::Hit {
+        assert_eq!(
+            app.editor().workspace().pattern_scope(),
+            EditScope::Definition
+        );
+        app.apply(crate::pointer::MaterialOp::DuplicatePatternNote {
+            from: crate::pointer::PatternNoteSource::Hit {
                 step: 0,
                 midi: 67,
                 voice: 1,
             },
-            1,
-            69,
-            true,
-            None,
-        )
+            to_step: 1,
+            to_midi: 69,
+        })
         .unwrap();
-        let copied = app.notes_at_step_for_edit(1).unwrap();
+        let copied = app
+            .editor()
+            .workspace()
+            .material_context(app.document().project())
+            .notes_at(1)
+            .unwrap();
         assert_eq!(copied.len(), 2);
         assert!(copied.contains(&other));
         let copy = copied
@@ -2231,20 +885,30 @@ mod tests {
         assert_eq!(copy.offset, source.offset);
         assert_eq!(copy.probability, source.probability);
         assert_eq!(copy.retrigger, source.retrigger);
-        assert_eq!(app.notes_at_step_for_edit(0).unwrap(), vec![source.clone()]);
-        app.move_or_duplicate_step_note(
-            crate::pointer::PatternNoteSource::Hit {
+        assert_eq!(
+            app.editor()
+                .workspace()
+                .material_context(app.document().project())
+                .notes_at(0)
+                .unwrap(),
+            vec![source.clone()]
+        );
+        app.apply(crate::pointer::DragOp::MovePatternNote {
+            from: crate::pointer::PatternNoteSource::Hit {
                 step: 0,
                 midi: 67,
                 voice: 1,
             },
-            1,
-            71,
-            false,
-            None,
-        )
+            to_step: 1,
+            to_midi: 71,
+        })
         .unwrap();
-        let moved = app.notes_at_step_for_edit(1).unwrap();
+        let moved = app
+            .editor()
+            .workspace()
+            .material_context(app.document().project())
+            .notes_at(1)
+            .unwrap();
         assert_eq!(moved.len(), 2);
         let merged = moved
             .iter()
@@ -2254,8 +918,22 @@ mod tests {
         assert_eq!(merged.chord[0].velocity, tone.velocity);
         assert_eq!(merged.chord[0].gate, tone.gate);
         app.apply(Action::Undo).unwrap();
-        assert_eq!(app.notes_at_step_for_edit(0).unwrap(), vec![source]);
-        assert_eq!(app.notes_at_step_for_edit(1).unwrap(), copied);
+        assert_eq!(
+            app.editor()
+                .workspace()
+                .material_context(app.document().project())
+                .notes_at(0)
+                .unwrap(),
+            vec![source]
+        );
+        assert_eq!(
+            app.editor()
+                .workspace()
+                .material_context(app.document().project())
+                .notes_at(1)
+                .unwrap(),
+            copied
+        );
     }
 
     #[test]
@@ -2303,28 +981,51 @@ mod tests {
             .push(SectionInstance::new(inst_sec_id, sec_id, 16));
 
         let mut app = App::new_in_memory(project, PathBuf::from("/tmp/alt-key.json")).unwrap();
-        app.select_lane(Some(lane_id));
-        app.set_selected_rack(RackRef::Rack(rack_id));
-        app.choose_node(Some(node_id));
-        app.set_selected_placement(Some(pl_id));
-        app.apply(crate::Cursor::Score(None, 16));
+        app.apply(crate::Cursor::Lane(lane_id)).unwrap();
+        app.apply(crate::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+            .unwrap();
+        app.apply(crate::Action::SelectNode { node: node_id })
+            .unwrap();
+        app.apply(crate::Action::SelectPlacement { placement: pl_id })
+            .unwrap();
+        app.apply(crate::Cursor::Score(None, 16)).unwrap();
 
         // In Definition scope tied to the Chorus placement, editing_key resolves G major (67).
-        assert_eq!(app.editing_key(), (67, g_major.as_slice()));
+        assert_eq!(
+            app.editor()
+                .workspace()
+                .material_context(app.document().project())
+                .key_at(0),
+            (67, g_major.as_slice())
+        );
         // Typing G4 (MIDI 67) spells as degree 1 of G major (not degree 5 of C major).
-        assert_eq!(app.pitch_for_midi(67), Pitch::degree(1));
-        assert_eq!(app.editing_midi_of(Pitch::degree(1)), 67);
+        assert_eq!(
+            app.editor()
+                .workspace()
+                .material_context(app.document().project())
+                .pitch_for_midi_at(0, 67),
+            Pitch::degree(1)
+        );
+        assert_eq!(Pitch::degree(1).midi(67, &g_major), 67);
 
         // In Placement exception scope, painting G4 (MIDI 67) writes a degree-1 exception.
-        app.set_scope(EditScope::Placement(pl_id));
-        app.apply(crate::Cursor::Step(0));
-        app.apply_pointer_op(crate::pointer::DragOp::PaintPatternNote {
+        app.apply(crate::Action::OpenLocalScope {
+            placement: Some(pl_id),
+        })
+        .unwrap();
+        app.apply(crate::Cursor::Step(0)).unwrap();
+        app.apply(crate::pointer::DragOp::PaintPatternNote {
             step: 0,
             midi: 67,
             gate: 0.9,
         })
         .unwrap();
-        let block = app.block(pl_id).unwrap();
+        let block = app
+            .editor()
+            .workspace()
+            .arrange()
+            .block(app.document().project(), pl_id)
+            .unwrap();
         let pl = block.as_play().unwrap();
         let exc = pl
             .exceptions
@@ -2367,17 +1068,50 @@ mod tests {
 
         let mut app =
             App::new_in_memory(project, PathBuf::from("/tmp/variation-edit.json")).unwrap();
-        app.select_lane(Some(lane_id));
-        app.set_selected_rack(RackRef::Rack(rack_id));
-        app.choose_node(Some(var_id));
-        app.set_scope(EditScope::Definition);
-        app.apply(crate::Cursor::Step(0));
+        app.apply(crate::Cursor::Lane(lane_id)).unwrap();
+        app.apply(crate::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+            .unwrap();
+        app.apply(crate::Action::SelectNode { node: var_id })
+            .unwrap();
+        assert_eq!(
+            app.editor().workspace().pattern_scope(),
+            EditScope::Definition
+        );
+        app.apply(crate::Cursor::Step(0)).unwrap();
 
-        app.edit_selected_voice_probability(-0.25, false).unwrap();
-        app.edit_selected_voice_retrigger(2).unwrap();
+        app.apply(crate::Command::OpenMenu(
+            crate::RadialTarget::PatternStep {
+                node_id: var_id,
+                step: 0,
+            },
+            crate::RadialOrigin::Keyboard,
+        ))
+        .unwrap();
+        app.press_keys(["3", "="]).unwrap();
+        app.press_keys([KeyStep::text("75%"), KeyStep::stroke("Enter")])
+            .unwrap();
+        app.press_key("Esc").unwrap();
+        for _ in 0..2 {
+            crate::pointer::choose_petal(
+                &mut app,
+                crate::RadialTarget::PatternStep {
+                    node_id: var_id,
+                    step: 0,
+                },
+                |cmd| {
+                    matches!(
+                        cmd,
+                        crate::RadialCommand::PatternNoteTweak {
+                            tweak: crate::radial::PatternNoteTweak::RetriggerUp,
+                            ..
+                        }
+                    )
+                },
+            );
+        }
 
         // Base node remains untouched.
-        let base_ev = match &app.node(base_id).unwrap().body {
+        let base_ev = match &app.document().project().node(base_id).unwrap().body {
             NodeBody::Notes { events, .. } => &events[0],
             _ => panic!("expected Notes"),
         };
@@ -2385,7 +1119,7 @@ mod tests {
         assert_eq!(base_ev.retrigger, 1);
 
         // Variation carries the sparse override at step 0.
-        let var_ev = match &app.node(var_id).unwrap().body {
+        let var_ev = match &app.document().project().node(var_id).unwrap().body {
             NodeBody::Variation { changes, .. } => {
                 &changes
                     .iter()
@@ -2422,14 +1156,19 @@ mod tests {
 
         let mut app = App::new_in_memory(project, PathBuf::from("/tmp/substep-edit.json")).unwrap();
         app.apply(Action::SelectNode { node: node_id }).unwrap();
-        assert_eq!(app.cursor(), 0);
+        assert_eq!(app.editor().workspace().material_position().step(), 0);
 
         app.apply(StudioCommand::GoDeck(crate::layout::DeckKind::Pattern))
             .unwrap();
 
         // Split step 0 into 2 sub-steps via Note Radial (`Q -> S -> 2`) to add a hit at +0.50.
         app.press_keys(["q", "s", "2"]).unwrap();
-        let step0 = app.current_notes().unwrap();
+        let step0 = app
+            .editor()
+            .workspace()
+            .material_context(app.document().project())
+            .notes_at(app.editor().workspace().material_position().step())
+            .unwrap();
         assert_eq!(step0.len(), 2);
         assert!((step0[0].offset - 0.0).abs() < 1e-4);
         assert!((step0[1].offset - 0.5).abs() < 1e-4);
@@ -2456,16 +1195,26 @@ mod tests {
 
         // Select voice 1 (+0.50 pill) via pointer op, nudge +0.05s via Note Radial (`Q -> S -> E`),
         // then select voice 0 (downbeat 0.00 pill).
-        app.apply_pointer_op(crate::pointer::MaterialOp::SelectPatternNote { step: 0, voice: 1 })
+        app.apply(crate::pointer::MaterialOp::SelectPatternNote { step: 0, voice: 1 })
             .unwrap();
         let foc = focused_offsets(&app);
         assert_eq!(foc.len(), 1);
         assert!((foc[0] - 0.5).abs() < 1e-4);
 
         app.press_keys(["q", "s", "e"]).unwrap();
-        assert!((app.current_notes().unwrap()[1].offset - 0.55).abs() < 1e-2);
+        assert!(
+            (app.editor()
+                .workspace()
+                .material_context(app.document().project())
+                .notes_at(app.editor().workspace().material_position().step())
+                .unwrap()[1]
+                .offset
+                - 0.55)
+                .abs()
+                < 1e-2
+        );
 
-        app.apply_pointer_op(crate::pointer::MaterialOp::SelectPatternNote { step: 0, voice: 0 })
+        app.apply(crate::pointer::MaterialOp::SelectPatternNote { step: 0, voice: 0 })
             .unwrap();
         let foc2 = focused_offsets(&app);
         assert_eq!(foc2.len(), 1);
@@ -2473,24 +1222,63 @@ mod tests {
 
         // Undo back to single downbeat note, then split into triplets (`Q -> S -> 3`), then Undo back to 1.
         app.press_keys(["Ctrl+z", "Ctrl+z"]).unwrap();
-        assert_eq!(app.current_notes().unwrap().len(), 1);
+        assert_eq!(
+            app.editor()
+                .workspace()
+                .material_context(app.document().project())
+                .notes_at(app.editor().workspace().material_position().step())
+                .unwrap()
+                .len(),
+            1
+        );
         app.press_keys(["q", "s", "3"]).unwrap();
-        let ev3 = app.current_notes().unwrap();
+        let ev3 = app
+            .editor()
+            .workspace()
+            .material_context(app.document().project())
+            .notes_at(app.editor().workspace().material_position().step())
+            .unwrap();
         assert_eq!(ev3.len(), 3);
         assert!((ev3[1].offset - (1.0 / 3.0)).abs() < 1e-3);
         assert!((ev3[2].offset - (2.0 / 3.0)).abs() < 1e-3);
         app.press_keys(["Ctrl+z"]).unwrap();
-        let ev1 = app.current_notes().unwrap();
+        let ev1 = app
+            .editor()
+            .workspace()
+            .material_context(app.document().project())
+            .notes_at(app.editor().workspace().material_position().step())
+            .unwrap();
         assert_eq!(ev1.len(), 1);
         assert!((ev1[0].offset - 0.0).abs() < 1e-4);
 
         // An exact fractional offset is a single undoable edit.
-        app.begin_note_offset_value_input().unwrap();
+        app.apply(crate::StudioCommand::SetNoteSubStepOffset)
+            .unwrap();
         app.press_keys([KeyStep::text("2/3"), KeyStep::stroke("Enter")])
             .unwrap();
-        assert!((app.current_notes().unwrap()[0].offset - (2.0 / 3.0)).abs() < 1e-3);
+        assert!(
+            (app.editor()
+                .workspace()
+                .material_context(app.document().project())
+                .notes_at(app.editor().workspace().material_position().step())
+                .unwrap()[0]
+                .offset
+                - (2.0 / 3.0))
+                .abs()
+                < 1e-3
+        );
         app.press_keys(["Ctrl+z"]).unwrap();
-        assert!((app.current_notes().unwrap()[0].offset - 0.0).abs() < 1e-4);
+        assert!(
+            (app.editor()
+                .workspace()
+                .material_context(app.document().project())
+                .notes_at(app.editor().workspace().material_position().step())
+                .unwrap()[0]
+                .offset
+                - 0.0)
+                .abs()
+                < 1e-4
+        );
     }
 
     #[test]
@@ -2609,9 +1397,9 @@ mod tests {
             .expect("Pattern deck");
         assert_eq!(pv.steps_per_bar, 14);
         assert_eq!(pv.steps_per_beat, 2);
-        assert_eq!(app.cursor(), 0);
-        app.apply_pointer_op(crate::pointer::MaterialOp::SelectPatternStep { step: 14 })
+        assert_eq!(app.editor().workspace().material_position().step(), 0);
+        app.apply(crate::pointer::MaterialOp::SelectPatternStep { step: 14 })
             .unwrap();
-        assert_eq!(app.cursor(), 14);
+        assert_eq!(app.editor().workspace().material_position().step(), 14);
     }
 }

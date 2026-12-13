@@ -2,10 +2,10 @@
 //! pointer select a response without reproducing its save or discard policy.
 use crate::commands::ConfirmVerb;
 use crate::controller::dispatch::playback::assets::publication::PendingAsset;
-use crate::controller::dispatch::{AssetSave, Request};
-use crate::groove_browser::GrooveExport;
-use crate::{find_import_format_for_path, Action, App, Document, Id, Outcome, TakeSession};
-use anyhow::Result;
+use crate::controller::hardware::MappingReview;
+use crate::document::GrooveExport;
+use crate::{Action, Document, Id, TakeSession};
+use anyhow::{Context, Result};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -36,7 +36,7 @@ pub(crate) enum ConfirmAction {
     ReplaceAsset(Arc<PendingAsset>),
     New(Option<String>),
     Open(PathBuf),
-    ImportExternal(PathBuf),
+    ImportExternal { path: PathBuf, label: &'static str },
     Take(Arc<crate::live_session::PendingTake>),
     RecoverRecording(crate::RecordingWrite),
     DeleteRack(Id),
@@ -44,8 +44,7 @@ pub(crate) enum ConfirmAction {
     DeleteNode(Id),
     DeleteLane(Id),
     DeleteSection(Id),
-    ClearMidiMappings,
-    SwitchMidiProfile(String),
+    MidiMappings(Arc<MappingReview>),
 }
 
 #[derive(Clone, Copy)]
@@ -102,7 +101,7 @@ impl Choices {
 }
 
 impl ConfirmAction {
-    fn choices(&self, doc: &Document, takes: &TakeSession) -> Choices {
+    pub(crate) fn choices(&self, doc: &Document, takes: &TakeSession) -> Choices {
         let single = |confirm| Choices {
             confirm,
             save: None,
@@ -125,7 +124,7 @@ impl ConfirmAction {
             Self::Quit => project("Quit", "Discard & Quit", "Save & Quit"),
             Self::New(_) => project("New Project", "Discard & New", "Save & New"),
             Self::Open(_) => project("Open", "Discard & Open", "Save & Open"),
-            Self::ImportExternal(_) => project("Import", "Discard & Import", "Save & Import"),
+            Self::ImportExternal { .. } => project("Import", "Discard & Import", "Save & Import"),
             Self::ReplaceProject(..) | Self::ReplaceGrooveBank(_) | Self::ReplaceAsset(_) => {
                 single("Replace")
             }
@@ -144,112 +143,114 @@ impl ConfirmAction {
             | Self::DeleteNode(_)
             | Self::DeleteLane(_)
             | Self::DeleteSection(_) => single("Delete"),
-            Self::ClearMidiMappings => single("Clear All"),
-            Self::SwitchMidiProfile(_) => single("Switch"),
+            Self::MidiMappings(plan) => single(plan.label()),
         }
     }
 }
 
-impl App {
-    pub(crate) fn confirm_choices(&self) -> Option<Choices> {
-        Some(
-            self.overlays()
-                .confirm()?
-                .choices(self.document(), self.takes()),
-        )
+/// A confirmation can only approve work that was offered by the active sheet.
+pub(crate) enum Decision {
+    Cancel,
+    Save(AfterProjectSave),
+    Run(Action),
+    Quit,
+    ReplaceProject(ApprovedReplacement<PathBuf>),
+    ReplaceGrooves(ApprovedGrooveExport),
+    ReplaceAsset(ApprovedReplacement<PendingAsset>),
+    Take(
+        ApprovedReplacement<crate::live_session::PendingTake>,
+        TakeDisposition,
+    ),
+    Retry(crate::RecordingWrite),
+    DiscardRecording(ApprovedReplacement<crate::RecordingWrite>),
+    MidiMappings(ApprovedReplacement<MappingReview>),
+}
+
+impl crate::state::OverlayStack {
+    pub(crate) fn confirm_choices(&self, doc: &Document, takes: &TakeSession) -> Option<Choices> {
+        Some(self.confirm()?.choices(doc, takes))
     }
 
-    pub(crate) fn respond_confirm(&mut self, verb: ConfirmVerb) -> Result<Outcome> {
-        let Some(choice) = self
-            .confirm_choices()
+    pub(crate) fn decide(
+        &mut self,
+        verb: ConfirmVerb,
+        durable: &crate::DurableDocument<'_>,
+        takes: &TakeSession,
+    ) -> Result<Option<Decision>> {
+        let Some(response) = self
+            .confirm_choices(durable.document(), takes)
             .and_then(|choices| choices.resolve(verb))
         else {
-            return Ok(Outcome::default());
+            return Ok(None);
         };
-        let Some(action) = self.take_confirmation() else {
-            return Ok(Outcome::default());
-        };
-        match choice {
+        let action = self.take_confirm().context("Confirmation expired")?;
+        let decision = match response {
+            Response::Cancel => Decision::Cancel,
             Response::SaveProject(_) | Response::SaveProjectAs => {
-                self.request_save(Some(AfterProjectSave(action)))
+                Decision::Save(AfterProjectSave(action))
             }
             Response::SaveTake => {
                 let ConfirmAction::Take(pending) = action else {
-                    anyhow::bail!("Take confirmation expired");
+                    anyhow::bail!("Take confirmation expired")
                 };
-                self.apply(Request::ConfirmTake(
-                    ApprovedReplacement(pending),
-                    TakeDisposition::Save,
-                ))
+                Decision::Take(ApprovedReplacement(pending), TakeDisposition::Save)
             }
             Response::RetryRecording => {
                 let ConfirmAction::RecoverRecording(ticket) = action else {
-                    anyhow::bail!("Recording confirmation expired");
+                    anyhow::bail!("Recording confirmation expired")
                 };
-                self.retry_recording(&ticket)
+                Decision::Retry(ticket)
             }
-            Response::Proceed(_) => self.execute_confirmed_action(action),
-            Response::Cancel => {
-                self.set_status("Cancelled");
-                Ok(self.release_held())
-            }
-        }
+            Response::Proceed(_) => action.proceed(durable)?,
+        };
+        Ok(Some(decision))
     }
+}
 
-    pub(crate) fn resume_after_project_save(
-        &mut self,
-        approved: AfterProjectSave,
-    ) -> Result<Outcome> {
-        self.execute_confirmed_action(approved.0)
+impl AfterProjectSave {
+    pub(crate) fn resume(self, durable: &crate::DurableDocument<'_>) -> Result<Decision> {
+        self.0.proceed(durable)
     }
+}
 
-    fn execute_confirmed_action(&mut self, action: ConfirmAction) -> Result<Outcome> {
-        match action {
-            ConfirmAction::ReplaceGrooveBank(plan) => {
-                self.replace_groove_bank(ApprovedReplacement(plan))
+impl ConfirmAction {
+    fn proceed(self, durable: &crate::DurableDocument<'_>) -> Result<Decision> {
+        Ok(match self {
+            Self::ReplaceGrooveBank(plan) => Decision::ReplaceGrooves(ApprovedReplacement(plan)),
+            Self::ReplaceAsset(plan) => Decision::ReplaceAsset(ApprovedReplacement(plan)),
+            Self::RecoverRecording(ticket) => {
+                Decision::DiscardRecording(ApprovedReplacement(Arc::new(ticket)))
             }
-            ConfirmAction::ReplaceAsset(plan) => self.apply(Request::SaveAsset(
-                AssetSave::Replace(ApprovedReplacement(plan)),
-            )),
-            ConfirmAction::RecoverRecording(ticket) => {
-                self.discard_recording(ApprovedReplacement(Arc::new(ticket)))
-            }
-            ConfirmAction::ReplaceProject(path, expected) => {
+            Self::ReplaceProject(path, expected) => {
                 anyhow::ensure!(
-                    self.durable_document().stamp() == expected,
+                    durable.stamp() == expected,
                     "Project changed. Review the save destination again."
                 );
-                self.save_confirmed_project(ApprovedReplacement(Arc::new(path)))
+                Decision::ReplaceProject(ApprovedReplacement(Arc::new(path)))
             }
-            ConfirmAction::Quit => {
-                self.finish_take_for_exit()?;
-                Ok(Outcome {
-                    quit: true,
-                    discard_recovery: true,
-                    ..Outcome::default()
-                })
+            Self::Quit => Decision::Quit,
+            Self::New(title) => Decision::Run(Action::New { title }),
+            Self::Open(path) => Decision::Run(Action::Load { path }),
+            Self::ImportExternal { path, .. } => Decision::Run(Action::ImportExternal { path }),
+            Self::Take(pending) => {
+                Decision::Take(ApprovedReplacement(pending), TakeDisposition::Discard)
             }
-            ConfirmAction::New(title) => self.apply(Action::New { title }),
-            ConfirmAction::Open(path) => self.apply(Action::Load { path }),
-            ConfirmAction::ImportExternal(path) => self.apply(Action::ImportExternal { path }),
-            ConfirmAction::Take(pending) => self.apply(Request::ConfirmTake(
-                ApprovedReplacement(pending),
-                TakeDisposition::Discard,
-            )),
-            ConfirmAction::DeleteRack(rack) => self.apply(Action::DeleteRack { rack }),
-            ConfirmAction::DeleteEffect(device) => self.apply(Action::DeleteEffect { device }),
-            ConfirmAction::DeleteNode(node) => self.apply(Action::DeleteNode { node }),
-            ConfirmAction::DeleteLane(lane) => self.apply(Action::DeleteLane { lane }),
-            ConfirmAction::DeleteSection(section) => self.apply(Action::DeleteSection { section }),
-            ConfirmAction::ClearMidiMappings => Ok(self.clear_user_midi_mappings()),
-            ConfirmAction::SwitchMidiProfile(target_id) => {
-                Ok(self.apply_builtin_midi_profile(&target_id, true))
-            }
-        }
+            Self::DeleteRack(rack) => Decision::Run(Action::DeleteRack { rack }),
+            Self::DeleteEffect(device) => Decision::Run(Action::DeleteEffect { device }),
+            Self::DeleteNode(node) => Decision::Run(Action::DeleteNode { node }),
+            Self::DeleteLane(lane) => Decision::Run(Action::DeleteLane { lane }),
+            Self::DeleteSection(section) => Decision::Run(Action::DeleteSection { section }),
+            Self::MidiMappings(plan) => Decision::MidiMappings(ApprovedReplacement(plan)),
+        })
     }
-    pub fn confirm_prompt(&self) -> Option<(&'static str, String)> {
-        let action = self.overlays().confirm()?;
-        let choices = self.confirm_choices()?;
+
+    pub(crate) fn prompt(
+        &self,
+        document: &Document,
+        takes: &TakeSession,
+    ) -> (&'static str, String) {
+        let action = self;
+        let choices = self.choices(document, takes);
         let project = |operation: &str, clean: (&'static str, String)| {
             match choices.save {
             Some(Response::SaveProjectAs) => (
@@ -263,7 +264,7 @@ impl App {
             _ => clean,
         }
         };
-        Some(match action {
+        match action {
             ConfirmAction::RecoverRecording(_) => (
                 "UNSAVED AUDIO RECORDING",
                 "Audio is held in memory. Retry saves to an unused name.\nCancel keeps the recording. Discard permanently clears it.".into(),
@@ -281,9 +282,7 @@ impl App {
             ConfirmAction::Open(_) => project(
                 "opening another project", ("OPEN PROJECT", "Open the selected project?".into()),
             ),
-            ConfirmAction::ImportExternal(path) => {
-                let label = find_import_format_for_path(self.host_io(), path)
-                    .map_or("external song", |spec| spec.label);
+            ConfirmAction::ImportExternal { label, .. } => {
                 project(&format!("importing {label}"), ("IMPORT", format!("Import {label} into a new project?")))
             }
             ConfirmAction::Take(pending) if !pending.loading() => (
@@ -298,60 +297,29 @@ impl App {
             ConfirmAction::Take(_) => ("LOAD TAKE", "Load the selected take?".into()),
             ConfirmAction::DeleteRack(id) => (
                 "DELETE RACK",
-                self.rack_delete_summary(*id).unwrap_or_else(|_| "Rack missing".into()),
+                document.rack_delete_summary(*id).unwrap_or_else(|_| "Rack missing".into()),
             ),
             ConfirmAction::DeleteEffect(id) => (
                 "DELETE EFFECT",
-                self.effect_delete_summary(*id)
+                document.effect_delete_summary(*id)
                     .unwrap_or_else(|_| "Delete effect?".into()),
             ),
             ConfirmAction::DeleteNode(id) => (
                 "DELETE NODE",
-                self.node_delete_summary(*id)
+                document.node_delete_summary(*id)
                     .unwrap_or_else(|_| "Delete node?".into()),
             ),
             ConfirmAction::DeleteLane(id) => (
                 "DELETE LANE",
-                self.lane_delete_summary(*id)
+                document.lane_delete_summary(*id)
                     .unwrap_or_else(|_| "Delete lane?".into()),
             ),
             ConfirmAction::DeleteSection(id) => (
                 "DELETE SECTION",
-                self.section_delete_summary(*id)
+                document.section_delete_summary(*id)
                     .unwrap_or_else(|_| "Delete section?".into()),
             ),
-            ConfirmAction::ClearMidiMappings => {
-                let count = self.config().midi_mappings.len();
-                (
-                    "CLEAR USER MIDI MAPPINGS",
-                    format!(
-                        "Clear {count} user MIDI mapping{}? Built-in profile bindings remain.",
-                        if count == 1 { "" } else { "s" }
-                    ),
-                )
-            }
-            ConfirmAction::SwitchMidiProfile(target_id) => {
-                let target_name = cadence_core::midi_map::MidiProfile::by_id(target_id).name;
-                let detail = match (
-                    self.midi().custom_profile(),
-                    self.config().midi_mappings.len(),
-                ) {
-                    (Some(custom), 0) => format!(
-                        "Switch profile to {target_name}? Unloads custom profile '{}'.",
-                        custom.name
-                    ),
-                    (Some(custom), n) => format!(
-                        "Switch profile to {target_name}? Unloads custom profile '{}' and clears {n} user mapping{}.",
-                        custom.name,
-                        if n == 1 { "" } else { "s" }
-                    ),
-                    (None, n) => format!(
-                        "Switch profile to {target_name}? Clears {n} user mapping{}.",
-                        if n == 1 { "" } else { "s" }
-                    ),
-                };
-                ("SWITCH MIDI PROFILE", detail)
-            }
-        })
+            ConfirmAction::MidiMappings(plan) => plan.prompt(),
+        }
     }
 }

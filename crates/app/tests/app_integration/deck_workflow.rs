@@ -39,7 +39,7 @@ fn app() -> App {
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let one_node = app.project().lanes[0].placements[0].node;
+    let one_node = app.document().project().lanes[0].placements[0].node;
     app.apply(Action::RenameNode {
         node: one_node,
         name: Some("One motif".into()),
@@ -56,7 +56,7 @@ fn app() -> App {
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let two_node = app.project().lanes[1].placements[0].node;
+    let two_node = app.document().project().lanes[1].placements[0].node;
     app.apply(Action::RenameNode {
         node: two_node,
         name: Some("Two motif".into()),
@@ -67,7 +67,8 @@ fn app() -> App {
     app
 }
 fn node_id(app: &App, name: &str) -> u64 {
-    app.project()
+    app.document()
+        .project()
         .nodes
         .iter()
         .find(|n| n.name_str() == Some(name))
@@ -75,7 +76,8 @@ fn node_id(app: &App, name: &str) -> u64 {
         .id
 }
 fn rack(app: &App, name: &str) -> u64 {
-    app.project()
+    app.document()
+        .project()
         .racks
         .iter()
         .find(|r| r.name == name)
@@ -87,11 +89,17 @@ fn rack(app: &App, name: &str) -> u64 {
 fn home_stops_globally_and_preserves_entry_cursor_and_score() {
     for token in ["Home", "Ctrl+Home"] {
         let mut a = app();
-        let before = a.project().clone();
-        let revision = a.revision();
-        a.apply(cadence_app::Cursor::Score(None, 64));
-        a.apply(cadence_app::Cursor::Step(3));
-        a.observe_transport(51, 51 + 1, true, false);
+        let before = a.document().project().clone();
+        let revision = a.document().revision();
+        a.apply(cadence_app::Cursor::Score(None, 64)).unwrap();
+        a.apply(cadence_app::Cursor::Step(3)).unwrap();
+        a.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: 51,
+            next_step: 51 + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         a.press_keys([cadence_app::KeyStep::text("`title unfinished")])
             .unwrap();
         let out = a.press_key(token).unwrap();
@@ -102,14 +110,26 @@ fn home_stops_globally_and_preserves_entry_cursor_and_score() {
                 TransportIntent::Seek { step: 0 }
             ]
         );
-        assert_eq!(a.command_line(), Some("title unfinished"));
-        assert_eq!((a.cursor(), a.arrange_ui().step), (3, 64));
-        assert_eq!(a.playing_loop(), None);
-        assert!(!a.playing());
-        assert_eq!(a.project(), &before);
-        assert_eq!(a.revision(), revision);
+        assert_eq!(
+            a.projection(&Default::default())
+                .palette()
+                .map(|p| p.query)
+                .as_deref(),
+            Some("title unfinished")
+        );
+        assert_eq!(
+            (
+                a.editor().workspace().material_position().step(),
+                a.editor().workspace().arrange().step
+            ),
+            (3, 64)
+        );
+        assert_eq!(a.playback().playing_loop(), None);
+        assert!(!a.playback().playing());
+        assert_eq!(a.document().project(), &before);
+        assert_eq!(a.document().revision(), revision);
         let repeated = a
-            .handle_key(KeyEvent::new_with_kind(
+            .apply(KeyEvent::new_with_kind(
                 KeyCode::Home,
                 KeyModifiers::NONE,
                 KeyEventKind::Repeat,
@@ -122,97 +142,119 @@ fn home_stops_globally_and_preserves_entry_cursor_and_score() {
 #[test]
 fn end_and_start_navigation_follow_focus_without_seeking_transport() {
     let mut a = app();
-    a.observe_transport(33, 33 + 1, true, false);
-    let before = a.project().clone();
-    let revision = a.revision();
-    a.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 4 })
+    a.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+        absolute_step: 33,
+        next_step: 33 + 1,
+        playing: true,
+        pending: false,
+        ..Default::default()
+    });
+    let before = a.document().project().clone();
+    let revision = a.document().revision();
+    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 4 })
         .unwrap();
-    assert_eq!(a.cursor(), 4);
-    a.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
+    assert_eq!(a.editor().workspace().material_position().step(), 4);
+    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap();
-    assert_eq!(a.cursor(), 0);
-    a.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 4 })
+    assert_eq!(a.editor().workspace().material_position().step(), 0);
+    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 4 })
         .unwrap();
-    assert_eq!(a.cursor(), 4);
+    assert_eq!(a.editor().workspace().material_position().step(), 4);
     a.press_keys(["1"]).unwrap();
-    let end_step = (a.project().bars.get() as u32 - 1) * 16;
-    a.apply(cadence_app::Cursor::Score(None, end_step));
-    assert_eq!(a.arrange_ui().step, end_step);
-    a.apply(cadence_app::Cursor::Score(None, 0));
-    assert_eq!(a.arrange_ui().step, 0);
+    let end_step = (a.document().project().bars.get() as u32 - 1) * 16;
+    a.apply(cadence_app::Cursor::Score(None, end_step)).unwrap();
+    assert_eq!(a.editor().workspace().arrange().step, end_step);
+    a.apply(cadence_app::Cursor::Score(None, 0)).unwrap();
+    assert_eq!(a.editor().workspace().arrange().step, 0);
     a.press_keys([
         cadence_app::KeyStep::text("/"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    let last_node_idx = a.project().nodes.len() - 1;
-    a.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
+    let last_node_idx = a.document().project().nodes.len() - 1;
+    a.apply(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
         index: last_node_idx,
         open: false,
     })
     .unwrap();
-    assert_eq!(a.selected_node(), a.project().nodes.last().map(|n| n.id));
-    a.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
+    assert_eq!(
+        a.editor().workspace().selection().node(),
+        a.document().project().nodes.last().map(|n| n.id)
+    );
+    a.apply(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
         index: 0,
         open: false,
     })
     .unwrap();
-    assert_eq!(a.selected_node(), a.project().nodes.first().map(|n| n.id));
+    assert_eq!(
+        a.editor().workspace().selection().node(),
+        a.document().project().nodes.first().map(|n| n.id)
+    );
     a.press_keys(["4"]).unwrap();
-    a.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+    a.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Master,
     ))
     .unwrap();
-    assert_eq!(a.selected_rack(), RackRef::Master);
-    let first_rack = a.all_racks()[0];
-    a.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(first_rack))
+    assert_eq!(a.editor().workspace().selection().rack(), RackRef::Master);
+    let first_rack = a.controls().mixer_racks().next().unwrap();
+    a.apply(cadence_app::pointer::MixerOp::SelectMixerRack(first_rack))
         .unwrap();
-    assert_eq!(a.selected_rack(), first_rack);
+    assert_eq!(a.editor().workspace().selection().rack(), first_rack);
     let one = rack(&a, "One");
     a.apply(StudioCommand::OpenRack(RackRef::Rack(one)))
         .unwrap();
-    let last_ctrl = a.control_descriptors().len() - 1;
-    a.apply_pointer_op(cadence_app::pointer::ControlOp::SelectControlRow(last_ctrl))
+    let last_ctrl = a.controls().rows().len() - 1;
+    a.apply(cadence_app::pointer::ControlOp::SelectControlRow(last_ctrl))
         .unwrap();
-    assert_eq!(a.control_cursor(), last_ctrl);
-    a.apply_pointer_op(cadence_app::pointer::ControlOp::SelectControlRow(0))
+    assert_eq!(a.editor().workspace().control_cursor(), last_ctrl);
+    a.apply(cadence_app::pointer::ControlOp::SelectControlRow(0))
         .unwrap();
-    assert_eq!(a.control_cursor(), 0);
-    assert_eq!(a.transport_step(), 33);
-    assert!(a.playing());
-    assert_eq!(a.project(), &before);
-    assert_eq!(a.revision(), revision);
+    assert_eq!(a.editor().workspace().control_cursor(), 0);
+    assert_eq!(a.playback().transport_step(), 33);
+    assert!(a.playback().playing());
+    assert_eq!(a.document().project(), &before);
+    assert_eq!(a.document().revision(), revision);
 }
 
 #[test]
 fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project() {
     let mut a = app();
-    let before = a.project().clone();
-    let revision = a.revision();
+    let before = a.document().project().clone();
+    let revision = a.document().revision();
     let one = rack(&a, "One");
     a.apply(StudioCommand::OpenRack(RackRef::Rack(one)))
         .unwrap();
-    let target = a.detail();
+    let target = a.editor().workspace().detail();
     assert!(matches!(target, Detail::Rack(_)));
-    assert_eq!(a.focus(), Focus::Inspector);
+    assert_eq!(a.editor().workspace().focus(), Focus::Inspector);
     a.press_keys(["z"]).unwrap();
-    assert_eq!(a.mode_name(), "LAYOUT");
+    assert_eq!(a.bindings().mode_name(), "LAYOUT");
     a.press_keys(["w"]).unwrap();
-    assert!(a.deck_pinned(), "the rack deck is pinned to its sound");
+    assert!(
+        a.editor().workspace().deck_pinned(),
+        "the rack deck is pinned to its sound"
+    );
     a.press_keys(["2"]).unwrap();
     assert_eq!(
-        (a.workspace(), a.focus()),
+        (
+            a.editor().workspace().workspace(),
+            a.editor().workspace().focus()
+        ),
         (Workspace::Pattern, Focus::Canvas)
     );
-    assert_eq!(a.detail(), target, "the pinned deck keeps its sound");
-    a.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 1 })
+    assert_eq!(
+        a.editor().workspace().detail(),
+        target,
+        "the pinned deck keeps its sound"
+    );
+    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 1 })
         .unwrap();
-    assert_eq!(a.cursor(), 1);
+    assert_eq!(a.editor().workspace().material_position().step(), 1);
     // Tab visits every deck on screen and comes back.
     let mut seen = Vec::new();
     for _ in 0..4 {
         a.press_keys(["Tab"]).unwrap();
-        seen.push(a.focus());
+        seen.push(a.editor().workspace().focus());
     }
     for focus in [Focus::Canvas, Focus::Inspector] {
         assert!(seen.contains(&focus), "{focus:?} in {seen:?}");
@@ -223,7 +265,7 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
     })
     .unwrap();
     assert_eq!(
-        a.focus(),
+        a.editor().workspace().focus(),
         Focus::Inspector,
         "showing its sound focuses the pin"
     );
@@ -233,30 +275,36 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
                 == cadence_app::layout::Target::Rack(RackRef::Rack(one))
     );
     a.press_keys(["z", "z"]).unwrap();
-    assert!(a.deck_zoomed() && !a.workspace_zoomed());
+    assert!(a.editor().workspace().deck_zoomed() && !a.editor().workspace().workspace_zoomed());
     a.press_keys(["Esc"]).unwrap();
-    assert!(!a.deck_zoomed() && a.deck_active());
+    assert!(!a.editor().workspace().deck_zoomed() && a.editor().deck_active());
     a.press_keys(["z", "x"]).unwrap();
-    assert!(!a.deck_visible());
+    assert!(!a.editor().workspace().deck_visible());
     assert!(
-        !a.deck_active() && !a.deck_focused(),
+        !a.editor().deck_active() && !a.editor().deck_focused(),
         "closing the deck detaches inspector focus"
     );
     a.apply(Action::SetDeck { visible: true }).unwrap();
-    assert!(a.deck_active());
-    assert_eq!(a.detail(), target);
+    assert!(a.editor().deck_active());
+    assert_eq!(a.editor().workspace().detail(), target);
     a.press_keys(["z", "Esc"]).unwrap();
-    assert_eq!(a.mode_name(), "STUDIO");
+    assert_eq!(a.bindings().mode_name(), "STUDIO");
     a.press_keys([
         cadence_app::KeyStep::text("`title draft"),
         cadence_app::KeyStep::stroke("z"),
     ])
     .unwrap();
-    assert_eq!(a.command_line(), Some("title draftz"));
-    assert_ne!(a.mode_name(), "LAYOUT");
+    assert_eq!(
+        a.projection(&Default::default())
+            .palette()
+            .map(|p| p.query)
+            .as_deref(),
+        Some("title draftz")
+    );
+    assert_ne!(a.bindings().mode_name(), "LAYOUT");
     a.press_keys(["Esc"]).unwrap();
-    assert_eq!(a.project(), &before);
-    assert_eq!(a.revision(), revision);
+    assert_eq!(a.document().project(), &before);
+    assert_eq!(a.document().revision(), revision);
 }
 
 #[test]
@@ -265,6 +313,7 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
     let one = rack(&a, "One");
     let two = rack(&a, "Two");
     let two_lane = a
+        .document()
         .project()
         .lanes
         .iter()
@@ -278,12 +327,23 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
     a.apply(Action::PinDeck { pinned: true }).unwrap();
     a.apply(Action::SelectLane { lane: two_lane }).unwrap();
     a.press_keys(["2"]).unwrap();
-    assert_eq!(a.selected_voice_rack_id(), Some(two));
-    assert_eq!(a.detail(), Detail::Rack(RackRef::Rack(one)));
-    assert_eq!(a.scope_rack(), Some(one));
-    assert!(a.trail().last().unwrap().contains("Two motif"));
+    assert_eq!(
+        a.editor()
+            .workspace()
+            .selection()
+            .voice_rack(a.document().project()),
+        Some(two)
+    );
+    assert_eq!(
+        a.editor().workspace().detail(),
+        Detail::Rack(RackRef::Rack(one))
+    );
+    let frame = a.frame_view(&Default::default(), "");
+    assert!(frame.decks.iter().any(|deck| matches!(&deck.view, cadence_app::view::DeckView::Rack(rack) if rack.rack_ref == RackRef::Rack(one))));
+    assert!(frame.chrome.trail.last().unwrap().contains("Two motif"));
     assert!(a
-        .control_descriptors()
+        .controls()
+        .rows()
         .iter()
         .filter_map(|c| match c.target {
             ControlTarget::Param(
@@ -297,24 +357,31 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
         .all(|id| id == one));
     a.apply(Action::SetDeck { visible: true }).unwrap();
     let cutoff_idx = a
-        .control_descriptors()
+        .controls()
+        .rows()
         .iter()
         .position(|c| c.label.eq_ignore_ascii_case("Cutoff"))
         .expect("Cutoff control on pinned rack deck");
-    a.apply(cadence_app::Cursor::Control(cutoff_idx));
+    a.apply(cadence_app::Cursor::Control(cutoff_idx)).unwrap();
     a.press_keys([
         cadence_app::KeyStep::stroke("e"),
         cadence_app::KeyStep::text("2.4khz"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    let patch = a.project().voice_patch(one).unwrap();
+    let patch = a.document().project().voice_patch(one).unwrap();
     let cutoff_param = InstrumentParam::parse_for_rack("cutoff", patch, false).unwrap();
     assert!((patch.read_param_native(cutoff_param).unwrap() - 2400.0).abs() < 0.1);
-    assert_eq!(a.selected_voice_rack_id(), Some(two));
+    assert_eq!(
+        a.editor()
+            .workspace()
+            .selection()
+            .voice_rack(a.document().project()),
+        Some(two)
+    );
     a.press_keys(["Ctrl+j"]).unwrap();
     let out = a
-        .handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
+        .apply(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
         .unwrap();
     let [cadence_app::LiveNoteEvent::On(note)] = out.live_notes.as_slice() else {
         panic!("expected a single note attack");
@@ -324,16 +391,22 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
         note.lane_id, None,
         "the other lane must not drive this audition"
     );
-    a.release_held();
+    a.window_lost_focus(false);
     a.press_keys(["Ctrl+Shift+J"]).unwrap();
-    assert!(a.trail().last().unwrap().contains("One"));
+    assert!(a
+        .frame_view(&Default::default(), "")
+        .chrome
+        .trail
+        .last()
+        .unwrap()
+        .contains("One"));
 }
 
 #[test]
 fn nested_back_restores_complete_canvas_and_control_context() {
     let mut a = app();
     let one = rack(&a, "One");
-    let fx_id = a.project().max_id() + 1;
+    let fx_id = a.document().project().max_id() + 1;
     a.apply(Action::Edit {
         edit: Edit::AddEffect {
             rack: RackRef::Rack(one),
@@ -342,7 +415,7 @@ fn nested_back_restores_complete_canvas_and_control_context() {
         },
     })
     .unwrap();
-    a.apply(cadence_app::Cursor::Score(None, 48));
+    a.apply(cadence_app::Cursor::Score(None, 48)).unwrap();
     a.apply(Action::CreateNode {
         name: Some("Both motifs".into()),
         body: NodeBody::Apply {
@@ -355,81 +428,92 @@ fn nested_back_restores_complete_canvas_and_control_context() {
     .unwrap();
     a.press_keys(["/", "m", "o", "t", "i", "f", "Enter", "2"])
         .unwrap();
-    a.apply(cadence_app::Cursor::Step(3));
-    a.apply(cadence_app::Cursor::Source(1));
-    assert_eq!(a.source_cursor(), 1);
+    a.apply(cadence_app::Cursor::Step(3)).unwrap();
+    a.apply(cadence_app::Cursor::Source(1)).unwrap();
+    assert_eq!(a.editor().workspace().material_position().source(), 1);
     a.press_keys(["z", "z"]).unwrap();
-    assert!(a.workspace_zoomed());
+    assert!(a.editor().workspace().workspace_zoomed());
     let initial = (
-        a.workspace(),
-        a.focus(),
-        a.scope(),
-        a.selected_node(),
-        a.selected_lane(),
-        a.selected_placement(),
-        a.selected_voice_rack_id(),
-        a.selected_rack(),
-        a.cursor(),
-        a.arrange_ui().step,
-        a.query().to_string(),
+        a.editor().workspace().workspace(),
+        a.editor().workspace().focus(),
+        a.editor().workspace().pattern_scope(),
+        a.editor().workspace().selection().node(),
+        a.editor().workspace().selection().lane(),
+        a.editor().workspace().selection().placement(),
+        a.editor()
+            .workspace()
+            .selection()
+            .voice_rack(a.document().project()),
+        a.editor().workspace().selection().rack(),
+        a.editor().workspace().material_position().step(),
+        a.editor().workspace().arrange().step,
+        a.editor().workspace().bank().query().as_str().to_string(),
     );
     a.apply(Action::SelectRack {
         rack: RackRef::Rack(one),
     })
     .unwrap();
     assert!(
-        !a.workspace_zoomed() && !a.deck_zoomed(),
+        !a.editor().workspace().workspace_zoomed() && !a.editor().workspace().deck_zoomed(),
         "opening from a zoomed deck shows the new deck unzoomed"
     );
     a.press_keys([cadence_app::KeyStep::text("zzzz")]).unwrap();
-    assert!(!a.deck_zoomed());
+    assert!(!a.editor().workspace().deck_zoomed());
     a.apply(StudioCommand::SetRackTab(RackTab::Panel)).unwrap();
-    a.apply_pointer_op(
+    a.apply(
         crate::common::focused_source(&a).sound(cadence_app::pointer::SoundOp::SelectRackModule(1)),
     )
     .unwrap(); // focus VCO 1 module pill
     a.apply(Action::PinDeck { pinned: true }).unwrap();
     a.press_keys(["z", "z"]).unwrap();
-    assert!(a.deck_zoomed());
+    assert!(a.editor().workspace().deck_zoomed());
     a.apply(cadence_app::Cursor::Control(
-        a.control_descriptors()
+        a.controls()
+            .rows()
             .iter()
             .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx_id))
             .unwrap(),
-    ));
-    let control = a.control_cursor();
+    ))
+    .unwrap();
+    let control = a.editor().workspace().control_cursor();
     a.press_keys(["Enter"]).unwrap();
-    assert_eq!(a.detail(), Detail::Effect(fx_id));
+    assert_eq!(a.editor().workspace().detail(), Detail::Effect(fx_id));
     a.press_keys(["Esc"]).unwrap();
-    assert_eq!(a.detail(), Detail::Rack(RackRef::Rack(one)));
-    assert_eq!(a.control_cursor(), control);
-    assert_eq!(a.rack_ui().tab, RackTab::Panel);
-    assert!(a.deck_pinned() && a.deck_zoomed());
+    assert_eq!(
+        a.editor().workspace().detail(),
+        Detail::Rack(RackRef::Rack(one))
+    );
+    assert_eq!(a.editor().workspace().control_cursor(), control);
+    assert_eq!(a.editor().workspace().rack_ui().tab, RackTab::Panel);
+    assert!(a.editor().workspace().deck_pinned() && a.editor().workspace().deck_zoomed());
     a.press_keys(["Esc"]).unwrap();
-    assert!(!a.deck_zoomed());
+    assert!(!a.editor().workspace().deck_zoomed());
     a.press_keys(["Esc"]).unwrap();
     assert_eq!(
         (
-            a.workspace(),
-            a.focus(),
-            a.scope(),
-            a.selected_node(),
-            a.selected_lane(),
-            a.selected_placement(),
-            a.selected_voice_rack_id(),
-            a.selected_rack(),
-            a.cursor(),
-            a.arrange_ui().step,
-            a.query().to_string()
+            a.editor().workspace().workspace(),
+            a.editor().workspace().focus(),
+            a.editor().workspace().pattern_scope(),
+            a.editor().workspace().selection().node(),
+            a.editor().workspace().selection().lane(),
+            a.editor().workspace().selection().placement(),
+            a.editor()
+                .workspace()
+                .selection()
+                .voice_rack(a.document().project()),
+            a.editor().workspace().selection().rack(),
+            a.editor().workspace().material_position().step(),
+            a.editor().workspace().arrange().step,
+            a.editor().workspace().bank().query().as_str().to_string()
         ),
         initial
     );
-    assert!(a.workspace_zoomed());
+    assert!(a.editor().workspace().workspace_zoomed());
     assert!(
-        !a.deck_pinned(),
+        !a.editor().workspace().deck_pinned(),
         "the pin came after this point in the trail"
     );
-    assert_eq!(a.source_cursor(), 1);
+    assert_eq!(a.editor().workspace().material_position().source(), 1);
 }
 
 #[test]
@@ -437,7 +521,7 @@ fn local_source_navigation_keeps_pinned_deck_and_deletion_sanitizes_return_state
     use cadence_app::layout::Target;
     let mut a = app();
     let one = rack(&a, "One");
-    let placement = a.project().lanes[0].placements[0].id;
+    let placement = a.document().project().lanes[0].placements[0].id;
     a.apply(Action::SelectRack {
         rack: RackRef::Rack(one),
     })
@@ -447,12 +531,24 @@ fn local_source_navigation_keeps_pinned_deck_and_deletion_sanitizes_return_state
         placement: Some(placement),
     })
     .unwrap();
-    assert_eq!(a.scope(), EditScope::Placement(placement));
-    assert_eq!(a.detail(), Detail::Rack(RackRef::Rack(one)));
-    assert!(a.deck_active());
+    assert_eq!(
+        a.editor().workspace().pattern_scope(),
+        EditScope::Placement(placement)
+    );
+    assert_eq!(
+        a.editor().workspace().detail(),
+        Detail::Rack(RackRef::Rack(one))
+    );
+    assert!(a.editor().deck_active());
     a.press_keys(["g", "e", "s"]).unwrap();
-    assert_eq!(a.scope(), EditScope::Definition);
-    assert_eq!(a.detail(), Detail::Rack(RackRef::Rack(one)));
+    assert_eq!(
+        a.editor().workspace().pattern_scope(),
+        EditScope::Definition
+    );
+    assert_eq!(
+        a.editor().workspace().detail(),
+        Detail::Rack(RackRef::Rack(one))
+    );
     a.apply(Action::CreateRack {
         name: "Unused".into(),
         role: RackRole::Voice,
@@ -475,7 +571,7 @@ fn local_source_navigation_keeps_pinned_deck_and_deletion_sanitizes_return_state
     };
     assert!(!shows_unused(&a), "the deleted sound's deck is gone");
     assert_eq!(
-        a.detail(),
+        a.editor().workspace().detail(),
         Detail::Rack(RackRef::Rack(one)),
         "the other pin remains"
     );
@@ -486,18 +582,18 @@ fn local_source_navigation_keeps_pinned_deck_and_deletion_sanitizes_return_state
 #[test]
 fn normal_uppercase_u_redoes_the_same_musical_transaction() {
     let mut a = app();
-    let before = a.project().clone();
+    let before = a.document().project().clone();
     a.press_keys(["x"]).unwrap();
-    let edited = a.project().clone();
+    let edited = a.document().project().clone();
     assert_ne!(before, edited);
     a.press_keys(["Ctrl+z"]).unwrap();
-    assert_eq!(a.project(), &before);
+    assert_eq!(a.document().project(), &before);
     a.press_keys(["Ctrl+Shift+Z"]).unwrap();
-    assert_eq!(a.project(), &edited);
+    assert_eq!(a.document().project(), &edited);
     a.press_keys(["Ctrl+z"]).unwrap();
-    assert_eq!(a.project(), &before);
+    assert_eq!(a.document().project(), &before);
     a.press_keys(["Ctrl+y"]).unwrap();
-    assert_eq!(a.project(), &edited);
+    assert_eq!(a.document().project(), &edited);
 }
 
 #[test]
@@ -505,31 +601,53 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
     use cadence_core::material::NodeValue;
     for use_search in [false, true] {
         let mut a = app();
-        let placement = a.project().lanes[0].placements[0].id;
+        let placement = a.document().project().lanes[0].placements[0].id;
         a.apply(Action::OpenLocalScope {
             placement: Some(placement),
         })
         .unwrap();
-        a.apply(cadence_app::Cursor::Step(37));
-        let before = a.project().clone();
-        let revision = a.revision();
+        a.apply(cadence_app::Cursor::Step(37)).unwrap();
+        let before = a.document().project().clone();
+        let revision = a.document().revision();
         if use_search {
             a.press_keys([cadence_app::KeyStep::text("/Two")]).unwrap();
         } else {
             a.press_keys(["Tab"]).unwrap();
-            a.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
+            a.apply(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
                 index: 1,
                 open: false,
             })
             .unwrap();
         }
-        assert_eq!(a.scope(), EditScope::Definition, "use_search={use_search}");
         assert_eq!(
-            a.selected_node_object().unwrap().name_str(),
+            a.editor().workspace().pattern_scope(),
+            EditScope::Definition,
+            "use_search={use_search}"
+        );
+        assert_eq!(
+            a.editor()
+                .workspace()
+                .selection()
+                .node()
+                .and_then(|id| a.document().project().node(id))
+                .unwrap()
+                .name_str(),
             Some("Two motif")
         );
-        assert_eq!(a.current_length(), 7);
-        let NodeValue::Notes(events) = a.current_value(1).unwrap() else {
+        assert_eq!(
+            a.editor()
+                .workspace()
+                .material_context(a.document().project())
+                .length(),
+            7
+        );
+        let NodeValue::Notes(events) = a
+            .editor()
+            .workspace()
+            .material_context(a.document().project())
+            .value_at(1)
+            .unwrap()
+        else {
             panic!()
         };
         assert_eq!(
@@ -538,31 +656,55 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
             "new header/selection must read the new definition"
         );
         a.press_keys(["Esc"]).unwrap();
-        assert_eq!(a.scope(), EditScope::Placement(placement));
         assert_eq!(
-            a.selected_node_object().unwrap().name_str(),
+            a.editor().workspace().pattern_scope(),
+            EditScope::Placement(placement)
+        );
+        assert_eq!(
+            a.editor()
+                .workspace()
+                .selection()
+                .node()
+                .and_then(|id| a.document().project().node(id))
+                .unwrap()
+                .name_str(),
             Some("One motif")
         );
-        assert_eq!(a.cursor(), 37);
-        assert_eq!(a.current_length(), a.project().bars.get() * 16);
-        assert_eq!(a.project(), &before);
-        assert_eq!(a.revision(), revision);
+        assert_eq!(a.editor().workspace().material_position().step(), 37);
+        assert_eq!(
+            a.editor()
+                .workspace()
+                .material_context(a.document().project())
+                .length(),
+            a.document().project().bars.get() * 16
+        );
+        assert_eq!(a.document().project(), &before);
+        assert_eq!(a.document().revision(), revision);
     }
     let mut a = app();
-    let placement = a.project().lanes[1].placements[0].id;
+    let placement = a.document().project().lanes[1].placements[0].id;
     a.apply(Action::OpenLocalScope {
         placement: Some(placement),
     })
     .unwrap();
     a.press_keys(["Tab"]).unwrap();
-    a.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
+    a.apply(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
         index: 0,
         open: false,
     })
     .unwrap();
-    assert_eq!(a.scope(), EditScope::Definition);
     assert_eq!(
-        a.selected_node_object().unwrap().name_str(),
+        a.editor().workspace().pattern_scope(),
+        EditScope::Definition
+    );
+    assert_eq!(
+        a.editor()
+            .workspace()
+            .selection()
+            .node()
+            .and_then(|id| a.document().project().node(id))
+            .unwrap()
+            .name_str(),
         Some("One motif")
     );
     a.apply(Action::OpenLocalScope {
@@ -571,11 +713,22 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
     .unwrap();
     a.press_keys([cadence_app::KeyStep::text("/no matches anywhere")])
         .unwrap();
-    assert_eq!(a.scope(), EditScope::Definition);
-    assert!(a.selected_node().is_none());
-    assert!(a.current_value(0).is_err());
+    assert_eq!(
+        a.editor().workspace().pattern_scope(),
+        EditScope::Definition
+    );
+    assert!(a.editor().workspace().selection().node().is_none());
+    assert!(a
+        .editor()
+        .workspace()
+        .material_context(a.document().project())
+        .value_at(0)
+        .is_err());
     a.press_keys(["Esc"]).unwrap();
-    assert_eq!(a.scope(), EditScope::Placement(placement));
+    assert_eq!(
+        a.editor().workspace().pattern_scope(),
+        EditScope::Placement(placement)
+    );
 }
 
 #[test]
@@ -605,7 +758,7 @@ fn derived_source_navigation_uses_hl_chips_braces_bars_and_wb_evaluated_events()
         },
     })
     .unwrap();
-    let harmony = a.selected_node().unwrap();
+    let harmony = a.editor().workspace().selection().node().unwrap();
     a.apply(Action::CreateNode {
         name: Some("Moving".into()),
         body: NodeBody::Apply {
@@ -616,36 +769,38 @@ fn derived_source_navigation_uses_hl_chips_braces_bars_and_wb_evaluated_events()
         },
     })
     .unwrap();
-    let moving = a.selected_node().unwrap();
-    let revision = a.revision();
-    assert_eq!(a.source_cursor(), 0);
+    let moving = a.editor().workspace().selection().node().unwrap();
+    let revision = a.document().revision();
+    assert_eq!(a.editor().workspace().material_position().source(), 0);
     // Clicking a source chip (or hovering + Enter) opens the selected source with back-trail return.
-    a.set_hovered_context(Some(HoveredContext {
-        cursor_pos: [120.0, 24.0],
-        tile: None,
-        deck: Some(cadence_app::layout::DeckKind::Pattern),
-        entity: Some(HoveredEntity::PatternSource { node_id: harmony }),
-        param: None,
-        radial_target: None,
-    }));
-    a.apply_pointer_op(cadence_app::pointer::MaterialOp::OpenSourceNode { node_id: harmony })
+    a.observe_pointer(cadence_app::pointer::PointerObservation::Contact(
+        HoveredContext {
+            cursor_pos: [120.0, 24.0],
+            tile: None,
+            deck: Some(cadence_app::layout::DeckKind::Pattern),
+            entity: Some(HoveredEntity::PatternSource { node_id: harmony }),
+            param: None,
+            radial_target: None,
+        },
+    ));
+    a.apply(cadence_app::pointer::MaterialOp::OpenSourceNode { node_id: harmony })
         .unwrap();
-    a.set_hovered_context(None);
-    assert_eq!(a.selected_node(), Some(harmony));
+    a.observe_pointer(cadence_app::pointer::PointerObservation::Leave);
+    assert_eq!(a.editor().workspace().selection().node(), Some(harmony));
     a.press_keys(["Esc"]).unwrap();
-    assert_eq!(a.selected_node(), Some(moving));
+    assert_eq!(a.editor().workspace().selection().node(), Some(moving));
     // Direct step selection via pointer updates cursor without mutating project revision.
-    a.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 16 })
+    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 16 })
         .unwrap();
-    assert_eq!(a.cursor(), 16);
-    a.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
+    assert_eq!(a.editor().workspace().material_position().step(), 16);
+    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap();
-    assert_eq!(a.cursor(), 0);
-    assert_eq!(a.revision(), revision);
+    assert_eq!(a.editor().workspace().material_position().step(), 0);
+    assert_eq!(a.document().revision(), revision);
     // Tab cycles directly out to the next deck instead of trapping inside a hidden source bar.
     a.press_keys(["Tab"]).unwrap();
     assert_ne!(
-        a.focused_deck_kind(),
+        a.editor().workspace().focused_deck_kind(),
         Some(cadence_app::layout::DeckKind::Pattern)
     );
 }
@@ -675,10 +830,16 @@ fn a_pinned_pattern_keeps_its_target_while_its_source_opens_below_with_a_trail()
             .any(|t| t.pinned && t.deck.target == Target::Node(moving)),
         "the pinned tile keeps its node"
     );
-    assert!(a.trail().last().unwrap().contains("Motif"));
+    assert!(a
+        .frame_view(&Default::default(), "")
+        .chrome
+        .trail
+        .last()
+        .unwrap()
+        .contains("Motif"));
     a.press_keys(["Esc"]).unwrap();
     assert!(a.layout().focused().is_none_or(|d| d.target != source));
-    assert_eq!(a.revision(), 0);
+    assert_eq!(a.document().revision(), 0);
 }
 
 #[test]
@@ -686,16 +847,21 @@ fn a_placement_lens_replaces_forks_reshapes_and_deletes_only_that_placement() {
     let mut a = demo_app();
     a.press_keys(["1"]).unwrap();
     // Bass lane: one placement from bar 5 (step 64).
-    let bass_lane = a.project().lanes[1].id;
-    a.apply(cadence_app::Cursor::Score(Some(bass_lane), 64));
+    let bass_lane = a.document().project().lanes[1].id;
+    a.apply(cadence_app::Cursor::Score(Some(bass_lane), 64))
+        .unwrap();
     a.press_keys(["Enter"]).unwrap();
     let id = a
-        .selected_placement()
+        .editor()
+        .workspace()
+        .selection()
+        .placement()
         .expect("Enter selects the placement and focuses its Material Rack");
-    assert!(a.pattern_canvas_focused());
-    let node_of = |a: &App| a.placement(id).unwrap().1.node;
+    assert!(a.editor().workspace().pattern_canvas_focused());
+    let node_of = |a: &App| a.document().project().placement(id).unwrap().1.node;
     let original = node_of(&a);
     let others: Vec<_> = a
+        .document()
         .project()
         .lanes
         .iter()
@@ -705,12 +871,10 @@ fn a_placement_lens_replaces_forks_reshapes_and_deletes_only_that_placement() {
         .collect();
 
     // Open the placement replace picker from Score's inline contextual bar op.
-    a.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenPlacementReplacePicker {
-        placement_id: id,
-    })
-    .unwrap();
-    assert_eq!(a.mode_name(), "PICK");
-    let view = a.picker_view().unwrap();
+    a.apply(cadence_app::pointer::ScoreOp::OpenPlacementReplacePicker { placement_id: id })
+        .unwrap();
+    assert_eq!(a.bindings().mode_name(), "PICK");
+    let view = a.projection(&Default::default()).picker().unwrap();
     assert!(
         view.items.iter().any(|(_, _, current)| *current),
         "the current node is marked"
@@ -720,7 +884,7 @@ fn a_placement_lens_replaces_forks_reshapes_and_deletes_only_that_placement() {
         "the current node is listed first, ahead of its relatives"
     );
     let (motif, motif_name) = {
-        let first = &a.project().nodes[0];
+        let first = &a.document().project().nodes[0];
         (first.id, first.display_name())
     };
     a.press_keys([
@@ -729,9 +893,10 @@ fn a_placement_lens_replaces_forks_reshapes_and_deletes_only_that_placement() {
         "Enter".into(),
     ])
     .unwrap();
-    assert_eq!(a.mode_name(), "STUDIO");
+    assert_eq!(a.bindings().mode_name(), "STUDIO");
     assert_eq!(node_of(&a), motif);
     let after: Vec<_> = a
+        .document()
         .project()
         .lanes
         .iter()
@@ -745,11 +910,14 @@ fn a_placement_lens_replaces_forks_reshapes_and_deletes_only_that_placement() {
 
     // Forking the placement on Score produces a unique fork node without touching siblings.
     a.press_keys(["1"]).unwrap();
-    a.apply(cadence_app::Cursor::Score(Some(bass_lane), 64));
+    a.apply(cadence_app::Cursor::Score(Some(bass_lane), 64))
+        .unwrap();
     a.press_keys(["q", "f", "f"]).unwrap();
     let forked = node_of(&a);
     assert_ne!(forked, original);
     assert!(a
+        .document()
+        .project()
         .node(forked)
         .unwrap()
         .name_str()
@@ -758,28 +926,28 @@ fn a_placement_lens_replaces_forks_reshapes_and_deletes_only_that_placement() {
     a.press_keys(["Ctrl+z"]).unwrap();
 
     let (start, length) = {
-        let p = a.placement(id).unwrap().1;
+        let p = a.document().project().placement(id).unwrap().1;
         (p.start_step, p.length_steps)
     };
     // Reshape Placement Start and Length directly via pointer drag ops (-16 steps), then delete & undo.
-    a.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
+    a.apply(cadence_app::pointer::DragOp::MoveArrangePlacement {
         placement_id: id,
         lane_id: bass_lane,
         new_start_step: (start - 16) as u32,
     })
     .unwrap();
-    a.apply_pointer_op(cadence_app::pointer::DragOp::ResizeArrangePlacement {
+    a.apply(cadence_app::pointer::DragOp::ResizeArrangePlacement {
         lane_id: bass_lane,
         placement_id: id,
         new_length_steps: length - 16,
     })
     .unwrap();
-    let p = a.placement(id).unwrap().1;
+    let p = a.document().project().placement(id).unwrap().1;
     assert_eq!((p.start_step, p.length_steps), (start - 16, length - 16));
     a.apply(Action::DeletePlacement { placement: id }).unwrap();
-    assert!(a.placement(id).is_none());
+    assert!(a.document().project().placement(id).is_none());
     a.press_keys(["Ctrl+z", "Ctrl+z", "Ctrl+z"]).unwrap();
-    let p = a.placement(id).unwrap().1;
+    let p = a.document().project().placement(id).unwrap().1;
     assert_eq!((p.start_step, p.length_steps), (start, length));
 }
 
@@ -789,30 +957,34 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
 
     let mut a = demo_app();
     a.press_keys(["3"]).unwrap();
-    assert!(a.deck_focused());
-    assert!(matches!(a.detail(), Detail::Rack(RackRef::Rack(_))));
-    let Detail::Rack(RackRef::Rack(rack_id)) = a.detail() else {
+    assert!(a.editor().deck_focused());
+    assert!(matches!(
+        a.editor().workspace().detail(),
+        Detail::Rack(RackRef::Rack(_))
+    ));
+    let Detail::Rack(RackRef::Rack(rack_id)) = a.editor().workspace().detail() else {
         unreachable!()
     };
 
     // Switch Rack tabs with `V` Lens Pie (`v` -> `e` Patchbay -> `r` Zones -> `w` Panel).
-    assert_eq!(a.rack_ui().tab, RackTab::Panel);
+    assert_eq!(a.editor().workspace().rack_ui().tab, RackTab::Panel);
     a.press_keys(["v", "e"]).unwrap();
-    assert_eq!(a.rack_ui().tab, RackTab::Patchbay);
+    assert_eq!(a.editor().workspace().rack_ui().tab, RackTab::Patchbay);
     a.press_keys(["v", "r"]).unwrap();
-    assert_eq!(a.rack_ui().tab, RackTab::Zones);
+    assert_eq!(a.editor().workspace().rack_ui().tab, RackTab::Zones);
     a.press_keys(["v", "e"]).unwrap();
-    assert_eq!(a.rack_ui().tab, RackTab::Patchbay);
+    assert_eq!(a.editor().workspace().rack_ui().tab, RackTab::Patchbay);
     a.press_keys(["v", "w"]).unwrap();
-    assert_eq!(a.rack_ui().tab, RackTab::Panel);
+    assert_eq!(a.editor().workspace().rack_ui().tab, RackTab::Panel);
 
     // Select Sub module pill (slot 3) directly on Rack Panel.
-    a.apply_pointer_op(
+    a.apply(
         crate::common::focused_source(&a).sound(cadence_app::pointer::SoundOp::SelectRackModule(3)),
     )
     .unwrap();
     let sub_level_idx = a
-        .control_descriptors()
+        .controls()
+        .rows()
         .iter()
         .position(|c| {
             matches!(
@@ -825,7 +997,8 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
             )
         })
         .expect("Sub module Level control visible");
-    a.apply(cadence_app::Cursor::Control(sub_level_idx));
+    a.apply(cadence_app::Cursor::Control(sub_level_idx))
+        .unwrap();
 
     // Set Sub Level to 0% and verify modeless nudges step 1% (delta=1) and 5% (delta=5) in STUDIO mode.
     let sub_param = InstrumentParam::Module {
@@ -839,38 +1012,40 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
     })
     .unwrap();
     let read_sub = |app: &App| {
-        app.voice_patch(rack_id)
+        app.document()
+            .project()
+            .voice_patch(rack_id)
             .unwrap()
             .read_param_native(sub_param)
             .unwrap()
     };
-    assert_eq!(a.mode_name(), "STUDIO");
-    a.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
+    assert_eq!(a.bindings().mode_name(), "STUDIO");
+    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
         row: sub_level_idx,
         delta: 1,
     })
     .unwrap();
     assert!((read_sub(&a) - 0.01).abs() < 1e-5, "got {}", read_sub(&a));
-    a.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
         row: sub_level_idx,
         delta: 1,
     })
     .unwrap();
     assert!((read_sub(&a) - 0.02).abs() < 1e-5, "got {}", read_sub(&a));
-    a.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
         row: sub_level_idx,
         delta: -1,
     })
     .unwrap();
-    assert!(a.deck_focused());
+    assert!(a.editor().deck_focused());
     assert!((read_sub(&a) - 0.01).abs() < 1e-5, "got {}", read_sub(&a));
-    a.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
         row: sub_level_idx,
         delta: 5,
     })
     .unwrap();
     assert!((read_sub(&a) - 0.06).abs() < 1e-5, "got {}", read_sub(&a));
-    a.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
         row: sub_level_idx,
         delta: -5,
     })
@@ -878,12 +1053,13 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
     assert!((read_sub(&a) - 0.01).abs() < 1e-5, "got {}", read_sub(&a));
 
     // Select VCO A (pill 1) and verify cents snapping from -1.5 ct via modeless nudges.
-    a.apply_pointer_op(
+    a.apply(
         crate::common::focused_source(&a).sound(cadence_app::pointer::SoundOp::SelectRackModule(1)),
     )
     .unwrap();
     let fine_idx = a
-        .control_descriptors()
+        .controls()
+        .rows()
         .iter()
         .position(|c| {
             matches!(
@@ -896,7 +1072,7 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
             )
         })
         .expect("VCO A Fine control visible");
-    a.apply(cadence_app::Cursor::Control(fine_idx));
+    a.apply(cadence_app::Cursor::Control(fine_idx)).unwrap();
     let fine_param = InstrumentParam::Module {
         zone: 1,
         module: 1,
@@ -908,30 +1084,32 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
     })
     .unwrap();
     let read_fine = |app: &App| {
-        app.voice_patch(rack_id)
+        app.document()
+            .project()
+            .voice_patch(rack_id)
             .unwrap()
             .read_param_native(fine_param)
             .unwrap()
     };
-    a.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
         row: fine_idx,
         delta: 1,
     })
     .unwrap();
     assert!((read_fine(&a) - (-1.0)).abs() < 1e-5);
-    a.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
         row: fine_idx,
         delta: 1,
     })
     .unwrap();
     assert!((read_fine(&a) - 0.0).abs() < 1e-5);
-    a.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
         row: fine_idx,
         delta: 1,
     })
     .unwrap();
     assert!((read_fine(&a) - 1.0).abs() < 1e-5);
-    a.apply_pointer_op(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
         row: fine_idx,
         delta: 10,
     })
@@ -940,13 +1118,16 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
 
     // `=` / `E` opens unified ValueInput exact entry directly from STUDIO, and Esc returns directly to STUDIO.
     a.press_keys(["="]).unwrap();
-    assert_eq!(a.mode_name(), "VALUE ENTRY");
-    let vi = a.value_input_view().expect("ValueInput view");
+    assert_eq!(a.bindings().mode_name(), "VALUE ENTRY");
+    let vi = a
+        .projection(&Default::default())
+        .value_entry()
+        .expect("ValueInput view");
     assert!(vi.title.to_ascii_lowercase().contains("fine"));
     assert_eq!(vi.input, "");
     a.press_keys(["Esc"]).unwrap();
-    assert_eq!(a.mode_name(), "STUDIO");
-    assert!(a.deck_focused());
+    assert_eq!(a.bindings().mode_name(), "STUDIO");
+    assert!(a.editor().deck_focused());
 }
 
 #[test]
@@ -957,6 +1138,7 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
 
     // 1. Dual-live Bank (`G -> W`): Launch & Material are simultaneously live!
     let lead_lane = a
+        .document()
         .project()
         .lanes
         .iter()
@@ -970,33 +1152,35 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     })
     .unwrap();
     a.press_keys(["g", "w"]).unwrap();
-    a.select_bank_slot(0, 0);
+    a.apply(cadence_app::Cursor::BankSlot { lane: 0, slot: 0 })
+        .unwrap();
     a.press_keys(["Enter"]).unwrap();
     assert!(
-        a.overriding(),
+        a.playback().performance().overriding(),
         "Enter in Bank launchpad launches the selected slot"
     );
     a.press_keys(["x"]).unwrap();
     assert!(
-        !a.overriding(),
+        !a.playback().performance().overriding(),
         "x in Bank launchpad releases the lane's override"
     );
 
     // 2. Layout presets (`Z -> D -> 1..4`) switch BSP tiled layouts cleanly.
     a.press_keys(["z", "d", "1"]).unwrap();
-    assert!(a.deck_visible_kind(DeckKind::Arrange));
-    assert!(a.deck_visible_kind(DeckKind::Pattern));
+    assert!(a.editor().workspace().deck_visible_kind(DeckKind::Arrange));
+    assert!(a.editor().workspace().deck_visible_kind(DeckKind::Pattern));
     a.press_keys(["z", "d", "3"]).unwrap();
-    assert!(a.deck_visible_kind(DeckKind::Mixer));
+    assert!(a.editor().workspace().deck_visible_kind(DeckKind::Mixer));
     a.press_keys(["z", "d", "4"]).unwrap();
-    assert!(a.deck_visible_kind(DeckKind::Graph));
+    assert!(a.editor().workspace().deck_visible_kind(DeckKind::Graph));
     a.press_keys(["z", "d", "2"]).unwrap();
-    assert!(a.deck_visible_kind(DeckKind::Rack));
+    assert!(a.editor().workspace().deck_visible_kind(DeckKind::Rack));
 
     // 3. `from_here` forks edited node & splits straddling placements from cursor bar in 1 undo!
     let mut b = demo_app();
-    let baseline = b.project().clone();
+    let baseline = b.document().project().clone();
     let harmony_id = b
+        .document()
         .project()
         .nodes
         .iter()
@@ -1004,10 +1188,10 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
         .unwrap()
         .id;
     // Place cursor at bar 9 (inside Motion bars 5..16, steps 64..256).
-    b.apply(cadence_app::Cursor::Score(None, 8 * 16));
+    b.apply(cadence_app::Cursor::Score(None, 8 * 16)).unwrap();
     b.apply(Action::SelectNode { node: harmony_id }).unwrap();
-    b.set_from_here(true);
-    assert!(b.from_here());
+    b.apply(cadence_app::Command::ArmFromHere).unwrap();
+    assert!(b.playback().is_from_here_armed());
     b.apply(Action::Edit {
         edit: Edit::SetValue {
             node: harmony_id,
@@ -1016,51 +1200,57 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
         },
     })
     .unwrap();
-    assert!(!b.from_here(), "from_here disarms automatically after edit");
     assert!(
-        b.project().nodes.len() > baseline.nodes.len(),
+        !b.playback().is_from_here_armed(),
+        "from_here disarms automatically after edit"
+    );
+    assert!(
+        b.document().project().nodes.len() > baseline.nodes.len(),
         "from_here forked Harmony and its dependent derived nodes"
     );
     // Original Harmony stays completely untouched!
-    assert_eq!(b.project().node(harmony_id), baseline.node(harmony_id));
+    assert_eq!(
+        b.document().project().node(harmony_id),
+        baseline.node(harmony_id)
+    );
     // One single undo restores everything cleanly!
     b.press_keys(["Ctrl+z"]).unwrap();
-    assert_eq!(b.project(), &baseline);
+    assert_eq!(b.document().project(), &baseline);
 
     // 4. Take deck (`G -> E -> 3`): arm take, launch slot 1 on lane 0, click/extend bar range, keep range with Enter!
     let mut c = demo_app();
     c.apply(Action::SetTakeArmed { armed: true }).unwrap();
     c.apply(Action::Play { playing: true }).unwrap();
     c.apply(cadence_app::Action::Advance { steps: 16 }).unwrap();
-    c.apply_pointer_op(cadence_app::pointer::PerformanceOp::LaunchBankSlot {
+    c.apply(cadence_app::pointer::PerformanceOp::LaunchBankSlot {
         lane_idx: 0,
         slot_idx: 1,
     })
     .unwrap();
     c.apply(cadence_app::Action::Advance { steps: 48 }).unwrap();
     c.press_keys(["g", "e", "3"]).unwrap();
-    assert!(c.take_focused());
-    c.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectTakeBar {
+    assert!(c.editor().take_focused());
+    c.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 1,
         extend_mark: false,
     })
     .unwrap();
-    c.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectTakeBar {
+    c.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 1,
         extend_mark: true,
     })
     .unwrap();
-    c.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectTakeBar {
+    c.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 2,
         extend_mark: true,
     })
     .unwrap();
-    assert_eq!(c.takes().mark_start, Some(1));
-    assert_eq!(c.takes().mark_end, Some(2));
-    let rev_before = c.revision();
+    assert_eq!(c.playback().takes().mark_start, Some(1));
+    assert_eq!(c.playback().takes().mark_end, Some(2));
+    let rev_before = c.document().revision();
     c.press_keys(["Enter"]).unwrap();
     assert!(
-        c.revision() > rev_before,
+        c.document().revision() > rev_before,
         "Enter in Take deck keeps marked range"
     );
 }
@@ -1099,8 +1289,8 @@ fn rack_tab_hints_and_replace_node_picker_filtering() {
         },
     })
     .unwrap();
-    let pl_id = app.project().lanes[0].placements[0].id;
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenPlacementReplacePicker {
+    let pl_id = app.document().project().lanes[0].placements[0].id;
+    app.apply(cadence_app::pointer::ScoreOp::OpenPlacementReplacePicker {
         placement_id: pl_id,
     })
     .unwrap();
@@ -1126,8 +1316,8 @@ fn rack_tab_hints_and_replace_node_picker_filtering() {
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    assert_eq!(app.rack_ui().tab, RackTab::Panel);
-    let panel_hints = app.hints();
+    assert_eq!(app.editor().workspace().rack_ui().tab, RackTab::Panel);
+    let panel_hints = app.commands().hints();
     assert!(panel_hints
         .iter()
         .any(|(k, v)| *k == "Drag" && *v == "knobs / 2D plot"));
@@ -1136,8 +1326,8 @@ fn rack_tab_hints_and_replace_node_picker_filtering() {
         .any(|(k, v)| *k == "V / Q" && *v == "tab / bind pie"));
 
     app.press_keys(["v", "e"]).unwrap();
-    assert_eq!(app.rack_ui().tab, RackTab::Patchbay);
-    let pb_hints = app.hints();
+    assert_eq!(app.editor().workspace().rack_ui().tab, RackTab::Patchbay);
+    let pb_hints = app.commands().hints();
     assert!(pb_hints
         .iter()
         .any(|(k, v)| *k == "Drag port" && *v == "patch cable"));
@@ -1146,8 +1336,8 @@ fn rack_tab_hints_and_replace_node_picker_filtering() {
         .any(|(k, v)| *k == "Drag knob" && *v == "cable amount"));
 
     app.press_keys(["v", "r"]).unwrap();
-    assert_eq!(app.rack_ui().tab, RackTab::Zones);
-    let zone_hints = app.hints();
+    assert_eq!(app.editor().workspace().rack_ui().tab, RackTab::Zones);
+    let zone_hints = app.commands().hints();
     assert!(zone_hints
         .iter()
         .any(|(k, v)| *k == "Drag" && *v == "knobs / 2D zones"));
@@ -1201,7 +1391,8 @@ fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override
     assert_eq!(lg0.launches.len(), 9);
     assert_eq!(lg0.launches[0].slot_num, 1);
 
-    app.select_bank_slot(0, 14);
+    app.apply(cadence_app::Cursor::BankSlot { lane: 0, slot: 14 })
+        .unwrap();
     let lg14 = bank_lane0(&app);
     assert_eq!(lg14.total_launches, 22);
     assert_eq!(lg14.launches.len(), 9);
@@ -1212,14 +1403,15 @@ fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override
         lg14.launch_window_start
     );
 
-    app.select_bank_slot(0, 21);
+    app.apply(cadence_app::Cursor::BankSlot { lane: 0, slot: 21 })
+        .unwrap();
     let lg21 = bank_lane0(&app);
     assert_eq!(lg21.launch_window_start, 13);
     assert_eq!(lg21.launches.len(), 9);
     assert_eq!(lg21.launches.last().unwrap().slot_num, 22);
 
     // Unselected lane with >9 launch slots centers its window on the active override slot.
-    let lane1_id = app.project().lanes[1].id;
+    let lane1_id = app.document().project().lanes[1].id;
     let mut extra_nodes = Vec::new();
     for i in 0..12 {
         let nname = format!("ExtraBank{i}");
@@ -1234,7 +1426,7 @@ fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override
         let nid = node_id(&app, &nname);
         extra_nodes.push(nid);
     }
-    let mut lane1 = app.lane(lane1_id).unwrap().clone();
+    let mut lane1 = app.document().project().lane(lane1_id).unwrap().clone();
     for &nid in &extra_nodes {
         lane1.launch.push(Launchable {
             node: nid,
@@ -1261,7 +1453,8 @@ fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override
     })
     .unwrap();
     app.press_keys(["g", "w"]).unwrap();
-    app.select_bank_slot(0, 0); // Keep lane 1 unselected.
+    app.apply(cadence_app::Cursor::BankSlot { lane: 0, slot: 0 })
+        .unwrap(); // Keep lane 1 unselected.
     let fv_bank = app.frame_view(&snap, "ok");
     let bank = fv_bank
         .decks

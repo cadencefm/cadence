@@ -43,11 +43,15 @@ fn click_at(
 
 fn presets() -> App {
     let mut app = demo_app();
-    let rack = app.project().voice_racks().next().unwrap().id;
+    let rack = app.document().project().voice_racks().next().unwrap().id;
     app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack)))
         .unwrap();
-    app.apply(cadence_app::StudioCommand::browse_presets(&app))
-        .unwrap();
+    app.apply(cadence_app::StudioCommand::BrowsePresets(
+        app.editor()
+            .workspace()
+            .active_voice_rack(app.document().project()),
+    ))
+    .unwrap();
     app
 }
 
@@ -55,7 +59,13 @@ fn presets() -> App {
 fn double_click_resolves_the_previewed_preset_again_on_the_second_frame() {
     let mut app = presets();
     let (frame, dl) = scene(&app);
-    let row = usize::from(app.preset_browser_view().unwrap().cursor == 0);
+    let row = usize::from(
+        app.projection(&Default::default())
+            .preset_browser()
+            .unwrap()
+            .cursor
+            == 0,
+    );
     let [x, y] = center(&dl, OverlayHit::Row(row));
     dispatch_pointer_gesture_on_frame(
         &mut PointerController::new(),
@@ -71,27 +81,40 @@ fn double_click_resolves_the_previewed_preset_again_on_the_second_frame() {
         HEIGHT,
         1.0,
     );
-    assert!(app.preset_browser_view().is_none());
+    assert!(app
+        .projection(&Default::default())
+        .preset_browser()
+        .is_none());
 }
 
 #[test]
 fn changing_the_filter_or_reopening_identical_presets_interrupts_a_double_click() {
     for reopen in [false, true] {
         let mut app = presets();
-        let revision = app.revision();
+        let revision = app.document().revision();
         let (first, dl) = scene(&app);
         let start = Instant::now();
         let pos = center(&dl, OverlayHit::Row(0));
         let mut ctrl = PointerController::new();
         click_at(&mut ctrl, &mut app, start, &first, &dl, pos);
-        let original = app.preset_browser_view().unwrap();
+        let original = app
+            .projection(&Default::default())
+            .preset_browser()
+            .unwrap();
         if reopen {
-            app.apply(cadence_app::StudioCommand::browse_presets(&app))
-                .unwrap();
+            app.apply(cadence_app::StudioCommand::BrowsePresets(
+                app.editor()
+                    .workspace()
+                    .active_voice_rack(app.document().project()),
+            ))
+            .unwrap();
         } else {
             app.press_keys(["/", "s"]).unwrap();
         }
-        let current = app.preset_browser_view().unwrap();
+        let current = app
+            .projection(&Default::default())
+            .preset_browser()
+            .unwrap();
         assert!(!current.items.is_empty());
         if reopen {
             assert_eq!(original.items[0].name, current.items[0].name);
@@ -111,8 +134,11 @@ fn changing_the_filter_or_reopening_identical_presets_interrupts_a_double_click(
             &next_dl,
             pos,
         );
-        let still_open = app.preset_browser_view().unwrap();
-        assert_eq!(app.revision(), revision);
+        let still_open = app
+            .projection(&Default::default())
+            .preset_browser()
+            .unwrap();
+        assert_eq!(app.document().revision(), revision);
         assert_eq!(still_open.cursor, current.cursor);
         assert_eq!(still_open.live_preview_name, current.live_preview_name);
     }
@@ -124,7 +150,7 @@ fn stale_palette_clicks_are_rejected_at_paint_press_and_release() {
     let mut ctrl = PointerController::new();
     let start = Instant::now();
     app.apply(cadence_app::StudioCommand::OpenPalette).unwrap();
-    app.type_text("mix").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("mix")]).unwrap();
     let (first, dl) = scene(&app);
     let [x, y] = center(&dl, OverlayHit::Row(0));
     let button = PointerButtonKind::Left;
@@ -137,7 +163,7 @@ fn stale_palette_clicks_are_rejected_at_paint_press_and_release() {
         dl.hits(),
     );
     app.apply(cadence_app::StudioCommand::OpenPalette).unwrap();
-    app.type_text("mix").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("mix")]).unwrap();
     let (second, fresh) = scene(&app);
     ctrl.handle_event_at(
         start,
@@ -146,11 +172,11 @@ fn stale_palette_clicks_are_rejected_at_paint_press_and_release() {
         &second,
         fresh.hits(),
     );
-    assert!(app.palette_view().is_some());
+    assert!(app.projection(&Default::default()).palette().is_some());
     click_at(&mut ctrl, &mut app, start, &second, &dl, [x, y]);
-    assert!(app.palette_view().is_some());
+    assert!(app.projection(&Default::default()).palette().is_some());
     click_at(&mut ctrl, &mut app, start, &first, &dl, [x, y]);
-    assert!(app.palette_view().is_some());
+    assert!(app.projection(&Default::default()).palette().is_some());
     click_at(
         &mut ctrl,
         &mut app,
@@ -159,7 +185,7 @@ fn stale_palette_clicks_are_rejected_at_paint_press_and_release() {
         &fresh,
         [x, y],
     );
-    assert!(app.palette_view().is_none());
+    assert!(app.projection(&Default::default()).palette().is_none());
 }
 
 #[test]
@@ -171,7 +197,7 @@ fn a_keyboard_launched_sheet_starts_a_new_click_sequence() {
     let (first, dl) = scene(&app);
     let pos = center(&dl, OverlayHit::ActionButton(1));
     click_at(&mut ctrl, &mut app, start, &first, &dl, pos);
-    assert!(!app.is_authoring());
+    assert!(!app.bindings().authoring());
     app.press_keys(["Ctrl+n"]).unwrap();
     let (second, dl) = scene(&app);
     click_at(
@@ -183,7 +209,7 @@ fn a_keyboard_launched_sheet_starts_a_new_click_sequence() {
         pos,
     );
     assert!(
-        !app.is_authoring(),
+        !app.bindings().authoring(),
         "an explicit keyboard launch starts an independent click"
     );
 }
@@ -197,7 +223,7 @@ fn a_held_ray_cannot_fire_on_a_different_ring_or_reopened_menu() {
         let mut ctrl = PointerController::new();
         let (frame, dl) = scene(&app);
         ctrl.begin_key_pie(
-            app.workspace_pie_for_key('g').unwrap(),
+            app.bindings().workspace_pie_for_key('g').unwrap(),
             &mut app,
             &frame,
             dl.hits(),
@@ -216,21 +242,26 @@ fn a_held_ray_cannot_fire_on_a_different_ring_or_reopened_menu() {
         );
         let old_stamp = original.overlay_stamp.as_ref().unwrap();
         if reopen {
-            app.close_radial();
-            app.open_leader_radial(cadence_app::RadialLeader::Go);
+            app.apply(cadence_app::StudioCommand::DismissOverlay)
+                .unwrap();
+            app.apply(cadence_app::Command::OpenMenu(
+                cadence_app::RadialTarget::Leader(cadence_app::RadialLeader::Go),
+                cadence_app::RadialOrigin::Keyboard,
+            ))
+            .unwrap();
         } else {
             app.press_keys(["f"]).unwrap();
-            assert!(app.radial().unwrap().can_go_back());
+            assert!(app.editor().overlays().radial().unwrap().can_go_back());
         }
         let current = snapshot_frame(&app);
         assert_ne!(current.overlay_stamp.as_ref(), Some(old_stamp));
-        let active = app.radial().unwrap().clone();
+        let active = app.editor().overlays().radial().unwrap().clone();
         let focused = app.layout().focus();
         ctrl.finish_key_pie('g', &mut app, &current);
-        assert_eq!(app.radial(), Some(&active));
-        app.apply_pointer_op(old_stamp.respond(SheetOp::Ring(RingOp::Activate { index: 0 })))
+        assert_eq!(app.editor().overlays().radial(), Some(&active));
+        app.apply(old_stamp.respond(SheetOp::Ring(RingOp::Activate { index: 0 })))
             .unwrap();
-        assert_eq!(app.radial(), Some(&active));
+        assert_eq!(app.editor().overlays().radial(), Some(&active));
         assert_eq!(app.layout().focus(), focused);
         assert_eq!(ctrl.active_pie_key(), None);
     }

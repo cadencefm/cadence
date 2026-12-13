@@ -304,14 +304,7 @@ impl Click<'_> {
         match target {
             HitTarget::Rack(RackHit::ControlRow(row))
             | HitTarget::Effect(EffectHit::ControlRow(row)) => {
-                apply_op(app, ControlOp::SelectControlRow(row), outcome, redraw);
-                if let Some(address) =
-                    find_control_view_for_tile(target, tile, frame).and_then(|c| c.address)
-                {
-                    apply_op(app, ControlOp::ResetParam { address }, outcome, redraw);
-                } else {
-                    apply_op(app, ControlOp::ResetFocusedControl, outcome, redraw);
-                }
+                apply_op(app, ControlOp::ResetRow(row), outcome, redraw);
                 true
             }
             HitTarget::Mixer(MixerHit::Fader(_) | MixerHit::Pan(_)) => {

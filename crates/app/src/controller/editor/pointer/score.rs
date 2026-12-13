@@ -1,7 +1,7 @@
 use super::*;
-use crate::live_session::MixFlag;
+use crate::controller::dispatch::SelectionEdit;
 
-/// Score commands dispatched through [`App::apply_pointer_op`].
+/// Score commands dispatched through [`App::apply`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScoreOp {
     SeekArrangeStep {
@@ -107,185 +107,128 @@ pub enum ScoreOp {
 }
 
 impl ScoreOp {
-    pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
-        match self {
+    pub(in crate::controller::editor) fn resolve(
+        self,
+        document: &Document,
+        workspace: &mut crate::workspace::Workspace,
+        drag: PointerDragSession,
+    ) -> Result<Reply> {
+        use crate::workspace::{PlacementVisit, ScoreRange, Visit};
+        let project = document.project();
+        let nudge = |target| {
+            Reply::command(ScoreGesture::Nudge {
+                target,
+                direction: 1,
+                coarse: false,
+                repeat: false,
+            })
+        };
+        let section = |id, focus| Reply::Visit(Visit::Section { id, focus });
+        let select = |workspace: &mut crate::workspace::Workspace, range| {
+            let message = workspace.select_score_range(project, range).map(|count| {
+                format!(
+                    "Selected {count} placement{}",
+                    if count == 1 { "" } else { "s" }
+                )
+            });
+            Reply::LeaveFollow(message)
+        };
+        Ok(match self {
             Self::SeekArrangeStep { step } => {
-                let max_step = app.project().arrangement_steps().saturating_sub(1) as u32;
-                let clamped = step.min(max_step);
-                app.editor
-                    .workspace
-                    .anchor_score_selection(app.playback.project(), None, clamped);
-                app.apply(crate::Cursor::Score(None, clamped));
-                app.apply(Action::CueSong {
-                    step: clamped as usize,
-                    play: app.live().playing,
-                })
+                let step = step.min(project.arrangement_steps().saturating_sub(1) as u32);
+                workspace.anchor_score_selection(project, None, step);
+                Reply::Seek(step)
             }
             Self::SelectArrangeSection { instance_id } => {
-                if let Some((start_step, name)) = app
-                    .project()
-                    .instances
-                    .iter()
-                    .find(|inst| inst.id == instance_id)
-                    .map(|inst| {
-                        let name = app
-                            .project()
-                            .section(inst.section)
-                            .map_or_else(|| "Section".to_string(), |s| s.name.clone());
-                        (inst.start_step, name)
-                    })
-                {
-                    app.open_section_detail(instance_id, false);
-                    let bar = app
-                        .project()
-                        .bar_map()
-                        .bar_at_step(u64::from(start_step))
-                        .bar
-                        + 1;
-                    app.set_status(format!("Section '{name}' · bar {bar}"));
+                if project.instance(instance_id).is_some() {
+                    section(instance_id, false)
+                } else {
+                    Reply::Done
                 }
-                Ok(Outcome::default())
             }
-            Self::OpenArrangeSection { instance_id } => {
-                app.open_section_detail(instance_id, true);
-                Ok(Outcome::default())
-            }
+            Self::OpenArrangeSection { instance_id } => section(instance_id, true),
             Self::SelectFormSection { section_id } => {
-                let instances: Vec<(Id, u32, u32, String)> = app
-                    .project()
-                    .form()
-                    .into_iter()
-                    .filter(|(_, s)| s.id == section_id)
-                    .map(|(inst, s)| (inst.id, inst.start_step, s.length_steps, s.name.clone()))
-                    .collect();
-                if !instances.is_empty() {
-                    let cur_step = app.arrange_ui().step;
-                    let cur_idx = instances
-                        .iter()
-                        .position(|(_, start, len, _)| (*start..*start + *len).contains(&cur_step));
-                    let next_idx = match cur_idx {
-                        Some(idx) if instances.len() > 1 => (idx + 1) % instances.len(),
-                        Some(idx) => idx,
-                        None => 0,
-                    };
-                    let (inst_id, start_step, _, name) = &instances[next_idx];
-                    app.apply(crate::Cursor::Score(None, *start_step));
-                    app.open_section_detail(*inst_id, false);
-                    let bar = app
-                        .project()
-                        .bar_map()
-                        .bar_at_step(u64::from(*start_step))
-                        .bar
-                        + 1;
-                    if instances.len() > 1 {
-                        app.set_status(format!(
-                            "Section '{name}' pass {}/{} · bar {bar}",
-                            next_idx + 1,
-                            instances.len()
-                        ));
-                    } else {
-                        app.set_status(format!("Section '{name}' · bar {bar}"));
-                    }
-                }
-                Ok(Outcome::default())
-            }
-            Self::QuickAddSection => {
-                let project = app.project();
-                let sp_bar = (project.time_signature.steps_per_bar() as u32).max(1);
-                let default_len = sp_bar.saturating_mul(4);
-                let start_step = project
-                    .form()
-                    .into_iter()
-                    .map(|(inst, s)| inst.start_step.saturating_add(s.length_steps))
-                    .max()
-                    .unwrap_or_else(|| {
-                        let bar = project
-                            .bar_map()
-                            .bar_at_step(u64::from(app.arrange_ui().step));
-                        bar.start_step as u32
-                    });
-                let mut n = project.sections.len().saturating_add(1);
-                let name = loop {
-                    let candidate = format!("Section {n}");
-                    if !project
-                        .sections
-                        .iter()
-                        .any(|s| s.name.eq_ignore_ascii_case(&candidate))
-                    {
-                        break candidate;
-                    }
-                    n += 1;
+                let instances = project.instances_of(section_id);
+                let Some(section) = project.section(section_id) else {
+                    return Ok(Reply::Done);
                 };
-                let out = app.apply(Action::CreateSection {
-                    name,
-                    start_step,
-                    length_steps: default_len,
-                })?;
-                app.apply(crate::Cursor::Score(None, start_step));
-                app.editor.workspace.reveal_form();
-                Ok(out)
+                if instances.is_empty() {
+                    return Ok(Reply::Done);
+                }
+                let cursor = workspace.arrange().step;
+                let position = instances.iter().position(|i| {
+                    (i.start_step..i.start_step.saturating_add(section.length_steps))
+                        .contains(&cursor)
+                });
+                let next = position.map_or(0, |i| (i + 1) % instances.len());
+                Reply::Visit(Visit::Section {
+                    id: instances[next].id,
+                    focus: false,
+                })
             }
-            Self::ToggleScoreCompare => {
-                let on = app.editor.workspace.toggle_score_compare();
-                app.set_status(if on {
+            Self::QuickAddSection => Reply::command(ScoreGesture::AppendSection),
+            Self::ToggleScoreCompare => Reply::Message(
+                if workspace.toggle_score_compare() {
                     "Score Compare ON (input vs output)"
                 } else {
                     "Score Compare OFF"
-                });
-                Ok(Outcome::default())
-            }
+                }
+                .into(),
+            ),
             Self::SetScoreInlineFocus(focus) => {
-                app.set_score_inline(focus);
-                Ok(Outcome::default())
+                workspace.set_score_inline(focus);
+                Reply::Done
             }
-            Self::CyclePlacementPhase { placement_id } => app.nudge_score_control(
-                crate::ScoreControl::PlacementPhase(placement_id),
-                1,
-                false,
-                false,
-            ),
-            Self::TogglePlacementOwn { placement_id } => app.nudge_score_control(
-                crate::ScoreControl::PlacementScope(placement_id),
-                1,
-                false,
-                false,
-            ),
-            Self::OpenPlacementReplacePicker { placement_id } => app.apply(
+            Self::CyclePlacementPhase { placement_id } => {
+                nudge(ScoreControl::PlacementPhase(placement_id))
+            }
+            Self::TogglePlacementOwn { placement_id } => {
+                nudge(ScoreControl::PlacementScope(placement_id))
+            }
+            Self::OpenPlacementReplacePicker { placement_id } => Reply::command(
                 StudioCommand::ReplacePlacement(placement_id, Replacement::Node),
             ),
-            Self::OpenPlacementLocalSteps { placement_id } => app.apply(Action::OpenLocalScope {
-                placement: Some(placement_id),
-            }),
-            Self::OpenLaneReplaceRack { lane_id } => app.open_replace_lane_rack(lane_id),
-            Self::LoopSection { section_id } => app.apply(Action::LoopSection {
+            Self::OpenPlacementLocalSteps { placement_id } => {
+                Reply::command(Action::OpenLocalScope {
+                    placement: Some(placement_id),
+                })
+            }
+            Self::OpenLaneReplaceRack { lane_id } => Reply::ReplaceLaneRack(lane_id),
+            Self::LoopSection { section_id } => Reply::command(Action::LoopSection {
                 section: section_id,
             }),
-            Self::AppendSectionPass { section_id } => app.append_section_pass(section_id),
-            Self::EditSection { section_id } => {
-                app.begin_workflow(WorkflowKind::EditSection(section_id))
+            Self::AppendSectionPass { section_id } => {
+                Reply::command(ScoreGesture::AppendPass(section_id))
             }
-            Self::NudgeLaneTranspose { lane_id, delta } => {
-                let addr = ParamRef::Lane {
+            Self::EditSection { section_id } => Reply::command(StudioCommand::Workflow(
+                WorkflowKind::EditSection(section_id),
+            )),
+            Self::NudgeLaneTranspose { lane_id, delta } => Reply::command(HandGesture::Nudge {
+                address: ParamRef::Lane {
                     lane: lane_id,
-                    slot: cadence_core::params::VoiceSlotParam::Transpose,
-                };
-                app.nudge_param(addr, delta, false, app.input().drag().is_active())
+                    slot: VoiceSlotParam::Transpose,
+                },
+                direction: delta,
+                coarse: false,
+                repeat: drag.is_active(),
+            }),
+            Self::SelectArrangeLane { lane_id } => Reply::command(Cursor::Lane(lane_id)),
+            Self::OpenArrangeLane { lane_id } => {
+                Reply::command(StudioCommand::InspectLane(lane_id))
             }
-            Self::SelectArrangeLane { lane_id } => {
-                app.apply(crate::Cursor::Lane(lane_id));
-                Ok(Outcome::default())
-            }
-            Self::OpenArrangeLane { lane_id } => app.apply(StudioCommand::InspectLane(lane_id)),
             Self::ToggleLaneMute { lane_id } => {
-                app.apply(MixTarget::Lane(lane_id).toggle(MixFlag::Mute))
+                Reply::command(Command::ToggleMute(MixTarget::Lane(lane_id)))
             }
             Self::ToggleLaneSolo { lane_id } => {
-                app.apply(MixTarget::Lane(lane_id).toggle(MixFlag::Solo))
+                Reply::command(Command::ToggleSolo(MixTarget::Lane(lane_id)))
             }
             Self::CreateAndPlacePatternAt { lane_id, step } => {
-                app.create_and_place_pattern_on_lane(lane_id, step)
+                Reply::Select(SelectionEdit::CreatePlacement {
+                    lane: lane_id,
+                    step,
+                })
             }
-            Self::QuickAddLane => app.quick_add_lane(),
+            Self::QuickAddLane => Reply::command(StudioCommand::QuickAddLane),
             Self::SelectOrbitPlacement {
                 lane_id,
                 placement_id,
@@ -297,8 +240,10 @@ impl ScoreOp {
                 placement_id,
                 start_step,
             } => {
-                app.select_arrange_placement(lane_id, placement_id, start_step);
-                Ok(Outcome::default())
+                if !workspace.pick_placement(project, lane_id, placement_id, start_step) {
+                    return Ok(Reply::Done);
+                }
+                Reply::LeaveFollow(None)
             }
             Self::OpenArrangePlacement {
                 lane_id,
@@ -310,47 +255,59 @@ impl ScoreOp {
                 placement_id,
                 start_step,
                 open: true,
-            } => app.apply(Request::OpenScoreHit {
+            } => Reply::Visit(Visit::Placement(PlacementVisit::Hit {
                 lane: lane_id,
                 placement: placement_id,
                 step: start_step,
-            }),
+            })),
             Self::DuplicateArrangePlacement {
                 lane_id,
                 placement_id,
                 new_start_step,
-            } => app.duplicate_placement_to(placement_id, Some(lane_id), Some(new_start_step)),
+            } => Reply::Select(SelectionEdit::DuplicatePlacement {
+                placement: placement_id,
+                lane: Some(lane_id),
+                step: Some(new_start_step),
+            }),
             Self::MarqueeSelectArrange {
                 start_row,
                 end_row,
                 start_step,
                 end_step,
-            } => app.apply(Request::SelectScore(crate::workspace::ScoreRange::Box {
-                rows: (start_row, end_row),
-                steps: (start_step, end_step),
-            })),
+            } => select(
+                workspace,
+                ScoreRange::Box {
+                    rows: (start_row, end_row),
+                    steps: (start_step, end_step),
+                },
+            ),
             Self::ExtendArrangeSelection {
                 lane_id,
                 start_step,
                 end_step,
-            } => app.apply(Request::SelectScore(crate::workspace::ScoreRange::Extend {
-                lane: lane_id,
-                steps: (start_step, end_step),
-            })),
+            } => select(
+                workspace,
+                ScoreRange::Extend {
+                    lane: lane_id,
+                    steps: (start_step, end_step),
+                },
+            ),
             Self::DuplicateArrangePlacementsGroup {
                 items,
                 delta_lane,
                 delta_steps,
-            } => app.apply(SelectionEdit::Placements {
+            } => Reply::Select(SelectionEdit::Placements {
                 items,
                 delta_lane,
                 delta_steps,
                 operation: GroupOperation::Duplicate,
             }),
             Self::OpenOrbitLens { instance_id } => {
-                app.open_orbit(instance_id);
-                Ok(Outcome::default())
+                match instance_id.or_else(|| workspace.active_orbit_instance_id(project)) {
+                    Some(id) => section(id, true),
+                    None => Reply::command(WorkspaceOp::OpenDeck(DeckKind::Orbit)),
+                }
             }
-        }
+        })
     }
 }

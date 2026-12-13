@@ -2,7 +2,7 @@
 use super::{format_midi_note, ZoneControl};
 use crate::*;
 use cadence_core::params::parse_midi_note;
-use cadence_core::rack::{ModuleKind, MAX_CHOKE_GROUPS};
+use cadence_core::rack::MAX_CHOKE_GROUPS;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ParsedZoneField {
@@ -41,43 +41,11 @@ fn parse_choke_token(raw: &str) -> Result<Option<u8>> {
     Ok(Some(group))
 }
 
-impl App {
-    /// Open inline command entry (`Enter`) — or Sample Browser on `SamplePath` — for a Rack zone control.
-    pub(crate) fn open_zone_control(&mut self, id: Id, field: ZoneControl) -> Result<Outcome> {
-        if field == ZoneControl::SamplePath {
-            if let Some((zone_id, mod_id)) = self.voice_patch(id).and_then(|patch| {
-                let idx = self.active_zone_index(id, patch);
-                let z = patch.zones.get(idx)?;
-                let mid = z
-                    .modules
-                    .iter()
-                    .find(|m| matches!(m.kind, ModuleKind::Sampler(_)))
-                    .map(|m| m.id);
-                Some((z.id, mid))
-            }) {
-                return self.begin_sample_browser(browser::BrowserTarget::AssignModule {
-                    rack: id,
-                    zone_id,
-                    module_id: mod_id,
-                });
-            }
-            return Ok(Outcome::default());
-        }
-        if field.units_hint().is_some() {
-            return self.begin_zone_field_value_input(id, field, String::new());
-        }
-        Ok(Outcome::default())
-    }
-
+impl ZoneControl {
     /// Parse and validate text input for a structural Rack zone field (SPOT for `ValueInput`).
-    pub(crate) fn parse_zone_field_text(
-        &self,
-        id: Id,
-        field: ZoneControl,
-        raw: &str,
-    ) -> Result<(ParsedZoneField, String)> {
+    pub(crate) fn parse(self, raw: &str) -> Result<(ParsedZoneField, String)> {
         let trimmed = raw.trim();
-        ensure!(self.voice_rack(id).is_some(), "Sound Rack missing");
+        let field = self;
         match field {
             ZoneControl::LowMidi => {
                 let midi = parse_midi_token(trimmed)?;
@@ -111,18 +79,69 @@ impl App {
             }
         }
     }
+}
 
-    /// Commit a pre-validated `ParsedZoneField` to the active Rack zone.
-    pub(crate) fn commit_parsed_zone_field(
-        &mut self,
-        id: Id,
-        parsed: ParsedZoneField,
-    ) -> Result<Outcome> {
-        let mut rack = self.clone_rack_patch(id)?;
-        ensure!(!rack.zones.is_empty(), "Rack has no zones");
-        let idx = self.active_zone_index(id, &rack);
-        let zone = &mut rack.zones[idx];
-        let label = match parsed {
+impl ZoneControl {
+    pub(crate) fn adjustment(
+        self,
+        zone: &RackZone,
+        edit: crate::controls::Adjustment,
+    ) -> Option<ParsedZoneField> {
+        use crate::controls::Adjustment;
+        use ParsedZoneField as Value;
+        let (direction, coarse) = match edit {
+            Adjustment::Reset => {
+                return match self {
+                    Self::LowMidi => Some(Value::LowMidi(0)),
+                    Self::HighMidi => Some(Value::HighMidi(127)),
+                    Self::LowVel => Some(Value::LowVel(0.0)),
+                    Self::HighVel => Some(Value::HighVel(1.0)),
+                    Self::ChokeGroup => Some(Value::ChokeGroup(None)),
+                    Self::Name | Self::SamplePath => None,
+                }
+            }
+            Adjustment::Nudge {
+                direction, coarse, ..
+            } => (direction, coarse),
+        };
+        let midi = |current| {
+            (i16::from(current) + i16::from(direction) * if coarse { 12 } else { 1 }).clamp(0, 127)
+                as u8
+        };
+        let velocity = |value: f32| {
+            (((value * 100.).round() + f32::from(direction) * if coarse { 5.0 } else { 1.0 })
+                / 100.)
+                .clamp(0., 1.)
+        };
+        Some(match self {
+            Self::LowMidi => Value::LowMidi(midi(zone.low_midi)),
+            Self::HighMidi => Value::HighMidi(midi(zone.high_midi)),
+            Self::LowVel => Value::LowVel(velocity(zone.low_vel)),
+            Self::HighVel => Value::HighVel(velocity(zone.high_vel)),
+            Self::ChokeGroup => {
+                let slots = i16::from(MAX_CHOKE_GROUPS) + 1;
+                let next = (i16::from(zone.choke_group.unwrap_or(0)) + i16::from(direction))
+                    .rem_euclid(slots) as u8;
+                Value::ChokeGroup((next != 0).then_some(next))
+            }
+            Self::Name | Self::SamplePath => return None,
+        })
+    }
+}
+
+impl ParsedZoneField {
+    pub(crate) fn field(&self) -> ZoneControl {
+        match self {
+            Self::LowMidi(_) => ZoneControl::LowMidi,
+            Self::HighMidi(_) => ZoneControl::HighMidi,
+            Self::LowVel(_) => ZoneControl::LowVel,
+            Self::HighVel(_) => ZoneControl::HighVel,
+            Self::ChokeGroup(_) => ZoneControl::ChokeGroup,
+        }
+    }
+
+    pub(crate) fn write(self, zone: &mut RackZone) -> Result<String> {
+        let label = match self {
             ParsedZoneField::LowMidi(midi) => {
                 zone.set_low_midi(midi);
                 format!(
@@ -164,101 +183,6 @@ impl App {
             }
         };
         zone.validate()?;
-        self.apply(Write::Project(
-            vec![Edit::UpdateRackVoice { id, voice: rack }],
-            label,
-        ))
-    }
-
-    /// Nudge a focused Rack structural zone control (fine or coarse, with undo coalescing).
-    pub(crate) fn nudge_zone_control(
-        &mut self,
-        id: Id,
-        field: ZoneControl,
-        direction: i8,
-        coarse: bool,
-        coalesce: bool,
-    ) -> Result<Outcome> {
-        if !field.is_adjustable() {
-            return Ok(Outcome::default());
-        }
-        let mut rack = self.clone_rack_patch(id)?;
-        if rack.zones.is_empty() {
-            return Ok(Outcome::default());
-        }
-        let idx = self.active_zone_index(id, &rack);
-        let zone = &mut rack.zones[idx];
-        let label = match field {
-            ZoneControl::LowMidi => {
-                let step = if coarse { 12 } else { 1 };
-                let next =
-                    (i16::from(zone.low_midi) + i16::from(direction) * step).clamp(0, 127) as u8;
-                zone.set_low_midi(next);
-                format!(
-                    "Zone {} MIDI Low → {}",
-                    zone.name,
-                    format_midi_note(zone.low_midi)
-                )
-            }
-            ZoneControl::HighMidi => {
-                let step = if coarse { 12 } else { 1 };
-                let next =
-                    (i16::from(zone.high_midi) + i16::from(direction) * step).clamp(0, 127) as u8;
-                zone.set_high_midi(next);
-                format!(
-                    "Zone {} MIDI High → {}",
-                    zone.name,
-                    format_midi_note(zone.high_midi)
-                )
-            }
-            ZoneControl::LowVel => {
-                let step_pct = if coarse { 5.0 } else { 1.0 };
-                let next = (((zone.low_vel * 100.0).round() + f32::from(direction) * step_pct)
-                    / 100.0)
-                    .clamp(0.0, 1.0);
-                zone.set_low_vel(next);
-                format!("Zone {} Vel Low → {:.0}%", zone.name, zone.low_vel * 100.0)
-            }
-            ZoneControl::HighVel => {
-                let step_pct = if coarse { 5.0 } else { 1.0 };
-                let next = (((zone.high_vel * 100.0).round() + f32::from(direction) * step_pct)
-                    / 100.0)
-                    .clamp(0.0, 1.0);
-                zone.set_high_vel(next);
-                format!(
-                    "Zone {} Vel High → {:.0}%",
-                    zone.name,
-                    zone.high_vel * 100.0
-                )
-            }
-            ZoneControl::ChokeGroup => {
-                let cur = i16::from(zone.choke_group.unwrap_or(0));
-                let slots = i16::from(MAX_CHOKE_GROUPS) + 1;
-                let next = (cur + i16::from(direction)).rem_euclid(slots) as u8;
-                let group = (next > 0).then_some(next);
-                zone.set_choke_group(group)?;
-                format!(
-                    "Zone {} Choke → {}",
-                    zone.name,
-                    match group {
-                        None => "None".into(),
-                        Some(g) => format!("Group {g}"),
-                    }
-                )
-            }
-            ZoneControl::Name | ZoneControl::SamplePath => {
-                return Ok(Outcome::default());
-            }
-        };
-        self.apply(Write::Gesture(
-            vec![Edit::UpdateRackVoice { id, voice: rack }],
-            label,
-            document::CoalesceKey::Zone {
-                rack: id,
-                zone_idx: idx,
-                field,
-            },
-            coalesce,
-        ))
+        Ok(label)
     }
 }

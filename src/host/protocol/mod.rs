@@ -533,7 +533,11 @@ fn rack_meters_json(app: &App, snapshot: &AudioSnapshot) -> Vec<serde_json::Valu
         .map(|m| {
             let name = match m.rack {
                 RackRef::Master => "Master",
-                RackRef::Rack(id) => app.project().rack(id).map_or("Rack", |r| r.name.as_str()),
+                RackRef::Rack(id) => app
+                    .document()
+                    .project()
+                    .rack(id)
+                    .map_or("Rack", |r| r.name.as_str()),
             };
             serde_json::json!({
                 "rack": RackRefDto::from(m.rack),
@@ -669,7 +673,7 @@ fn effective_bpm(
             &fallback
         }
     };
-    app.active_bpm(snap)
+    app.playback().active_bpm(snap)
 }
 
 fn transport_json(
@@ -687,7 +691,7 @@ fn transport_json(
         "pending": snapshot.pending,
         "next_step": snapshot.next_step,
         "active_bpm": effective_bpm(app, Some(snapshot), audio, false),
-        "active_time_signature": app.active_time_signature_label(snapshot),
+        "active_time_signature": app.playback().active_time_signature_label(snapshot),
     })
 }
 
@@ -817,7 +821,9 @@ fn error_response(
 }
 
 fn focused_deck_label(app: &App) -> Option<String> {
-    app.focused_deck_kind()
+    app.editor()
+        .workspace()
+        .focused_deck_kind()
         .map(|kind| format!("{kind:?}").to_ascii_lowercase())
 }
 
@@ -914,8 +920,8 @@ fn finish_state_response(
     };
     if opts.quit || opts.keys_sent.is_some() || opts.pointer.is_some() {
         response["quit"] = serde_json::json!(opts.quit);
-        response["mode"] = serde_json::json!(app.mode_name());
-        response["workspace"] = state_json::workspace_json(app.workspace());
+        response["mode"] = serde_json::json!(app.bindings().mode_name());
+        response["workspace"] = state_json::workspace_json(app.editor().workspace().workspace());
         response["focused_deck"] = serde_json::json!(focused_deck_label(app));
     }
     if let Some(keys_sent) = opts.keys_sent {
@@ -944,7 +950,7 @@ fn finish_state_response(
         }
     };
     response["active_time_signature"] =
-        serde_json::json!(app.active_time_signature_label(meter_snap));
+        serde_json::json!(app.playback().active_time_signature_label(meter_snap));
 
     if let Some(snap) = snapshot.as_ref() {
         if opts.compact {
@@ -957,7 +963,7 @@ fn finish_state_response(
     }
 
     if opts.had_export {
-        if let Some(summary) = &app.last_export_summary() {
+        if let Some(summary) = &app.playback().last_export() {
             response["export"] = serde_json::json!({
                 "target": summary.target,
                 "files_written": summary.files_written,
@@ -1138,14 +1144,14 @@ pub fn execute_host_request(
     if op_count == 0 {
         return HostRequestOutcome::immediate_error(error_response(
             id,
-            app.revision(),
+            app.document().revision(),
             "Request must specify one of: action, keys, meters, listen, screenshot, or pointer",
         ));
     }
     if op_count > 1 {
         return HostRequestOutcome::immediate_error(error_response(
             id,
-            app.revision(),
+            app.document().revision(),
             "Request may specify only one of: action, keys, meters, listen, screenshot, or pointer",
         ));
     }
@@ -1153,7 +1159,7 @@ pub fn execute_host_request(
     if let Err(error) = app.check_revision(request.expected_revision) {
         return HostRequestOutcome::immediate_error(error_response(
             id,
-            app.revision(),
+            app.document().revision(),
             error.to_string(),
         ));
     }
@@ -1162,14 +1168,14 @@ pub fn execute_host_request(
         if let Err(err) = ptr_req.validate() {
             return HostRequestOutcome::immediate_error(error_response(
                 id,
-                app.revision(),
+                app.document().revision(),
                 format!("{err:#}"),
             ));
         }
         if let Err(err) = settle_browser_with_hooks(app, ctx.audio.as_deref_mut(), hooks, false) {
             return HostRequestOutcome::immediate_error(error_response(
                 id,
-                app.revision(),
+                app.document().revision(),
                 format!("Browser settle before pointer failed: {err:#}"),
             ));
         }
@@ -1225,7 +1231,7 @@ pub fn execute_host_request(
             }
             Err(err) => HostRequestOutcome::immediate_error(error_response(
                 id,
-                app.revision(),
+                app.document().revision(),
                 format!("{err:#}"),
             )),
         };
@@ -1237,14 +1243,14 @@ pub fn execute_host_request(
                 response: serde_json::json!({
                     "id": id,
                     "ok": true,
-                    "revision": app.revision(),
+                    "revision": app.document().revision(),
                     "screenshot": {
                         "path": captured.path.display().to_string(),
                         "width": captured.width,
                         "height": captured.height,
                         "scale": captured.scale,
-                        "mode": app.mode_name(),
-                        "workspace": state_json::workspace_json(app.workspace()),
+                        "mode": app.bindings().mode_name(),
+                        "workspace": state_json::workspace_json(app.editor().workspace().workspace()),
                         "focused_deck": focused_deck_label(app),
                         "status": app.status(),
                     },
@@ -1256,7 +1262,7 @@ pub fn execute_host_request(
             },
             Err(err) => HostRequestOutcome::immediate_error(error_response(
                 id,
-                app.revision(),
+                app.document().revision(),
                 format!("{err:#}"),
             )),
         };
@@ -1277,7 +1283,7 @@ pub fn execute_host_request(
                 return HostRequestOutcome::Immediate {
                     response: error_response(
                         id,
-                        app.revision(),
+                        app.document().revision(),
                         format!("Browser settle before key {} failed: {err:#}", idx + 1),
                     ),
                     mutated: keys_sent > 0,
@@ -1286,13 +1292,13 @@ pub fn execute_host_request(
                     audio_reconfigured,
                 };
             }
-            let outcome = match app.dispatch_decoded_key(decoded) {
+            let outcome = match app.apply(decoded) {
                 Ok(out) => out,
                 Err(err) => {
                     return HostRequestOutcome::Immediate {
                         response: error_response(
                             id,
-                            app.revision(),
+                            app.document().revision(),
                             format!("Key {} failed: {err:#}", idx + 1),
                         ),
                         mutated: keys_sent > 0,
@@ -1366,8 +1372,8 @@ pub fn execute_host_request(
             } else {
                 let empty = AudioSnapshot::default();
                 (
-                    app.playing(),
-                    app.transport_step(),
+                    app.playback().playing(),
+                    app.playback().transport_step(),
                     effective_bpm(app, Some(&empty), None, false),
                     Vec::new(),
                     Vec::new(),
@@ -1379,15 +1385,15 @@ pub fn execute_host_request(
             response: serde_json::json!({
                 "id": id,
                 "ok": true,
-                "revision": app.revision(),
+                "revision": app.document().revision(),
                 "playing": playing,
                 "step": step,
-                "bpm": app.project().bpm.as_f64(),
+                "bpm": app.document().project().bpm.as_f64(),
                 "active_bpm": active_bpm,
-                "time_signature": app.project().time_signature.label(),
-                "active_time_signature": app.project().time_signature_at(app.song_position(step)).label(),
+                "time_signature": app.document().project().time_signature.label(),
+                "active_time_signature": app.document().project().time_signature_at(app.playback().song_position(step)).label(),
                 "status": app.status(),
-                "dirty": app.dirty(),
+                "dirty": app.document().dirty(),
                 "rack_meters": rack_meters,
                 "effect_meters": effect_meters,
                 "health": health,
@@ -1404,7 +1410,7 @@ pub fn execute_host_request(
         if let Err(err) = listen.validate_sample_rate() {
             return HostRequestOutcome::immediate_error(error_response(
                 id,
-                app.revision(),
+                app.document().revision(),
                 err.to_string(),
             ));
         }
@@ -1422,7 +1428,7 @@ pub fn execute_host_request(
                         response: serde_json::json!({
                             "id": id,
                             "ok": true,
-                            "revision": app.revision(),
+                            "revision": app.document().revision(),
                             "listen": report,
                         }),
                         mutated: false,
@@ -1432,7 +1438,7 @@ pub fn execute_host_request(
                     },
                     Err(err) => HostRequestOutcome::immediate_error(error_response(
                         id,
-                        app.revision(),
+                        app.document().revision(),
                         format!("{err:#}"),
                     )),
                 }
@@ -1445,14 +1451,14 @@ pub fn execute_host_request(
                 let Some(audio) = ctx.audio.as_deref() else {
                     return HostRequestOutcome::immediate_error(error_response(
                         id,
-                        app.revision(),
+                        app.document().revision(),
                         "listen --live requires a running audio engine (use live GUI --ctl or --stdio; use listen --bars for offline rendering)",
                     ));
                 };
                 if !seconds.is_finite() || seconds <= 0.0 {
                     return HostRequestOutcome::immediate_error(error_response(
                         id,
-                        app.revision(),
+                        app.document().revision(),
                         "listen --live seconds must be a positive finite number",
                     ));
                 };
@@ -1463,7 +1469,7 @@ pub fn execute_host_request(
                     {
                         return HostRequestOutcome::immediate_error(error_response(
                             id,
-                            app.revision(),
+                            app.document().revision(),
                             "Another live audio capture is already in progress; retry once it finishes",
                         ));
                     }
@@ -1476,7 +1482,7 @@ pub fn execute_host_request(
                 let dest = out_path.unwrap_or_else(|| ctx.default_ear_path.clone());
                 HostRequestOutcome::DeferredLiveListen(LiveListenJob {
                     id,
-                    revision: app.revision(),
+                    revision: app.document().revision(),
                     seconds: clamped,
                     sample_rate,
                     out_path: dest,
@@ -1527,7 +1533,7 @@ pub fn execute_host_request(
         }
         Err(error) => HostRequestOutcome::immediate_error(error_response(
             id,
-            app.revision(),
+            app.document().revision(),
             format!("{error:#}"),
         )),
     }
@@ -1544,7 +1550,7 @@ pub fn execute_host_request_bytes(
         Ok(request) => execute_host_request(app, request, ctx, hooks),
         Err(error) => HostRequestOutcome::immediate_error(error_response(
             None,
-            app.revision(),
+            app.document().revision(),
             error.to_string(),
         )),
     }
@@ -1565,7 +1571,7 @@ fn default_headless_eye_path() -> PathBuf {
 }
 
 fn tick_live(app: &mut App, audio: &mut AudioRuntime) -> Result<()> {
-    audio.set_rack_activity_watch(app.active_patchbay_target());
+    audio.set_rack_activity_watch(app.controls().visible_patchbay());
     let mut hooks = HeadlessOutcomeHooks;
     match app.poll_browser_updates() {
         Ok(outcome) => {
@@ -1610,7 +1616,7 @@ fn run_live_listen_with_ticks(
     }
 
     let req_id = job.request_id().cloned();
-    let rev = app.revision();
+    let rev = app.document().revision();
     let cancel = Arc::new(AtomicBool::new(false));
     let worker_cancel = Arc::clone(&cancel);
     let (done_tx, done_rx) = mpsc::sync_channel::<(serde_json::Value, bool)>(1);
@@ -1713,8 +1719,11 @@ pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Ok(Ok(OwnedRequestLine::Oversized)) => {
                     failed = true;
-                    let response =
-                        error_response(None, app.revision(), "JSONL request exceeds 64 KiB");
+                    let response = error_response(
+                        None,
+                        app.document().revision(),
+                        "JSONL request exceeds 64 KiB",
+                    );
                     serde_json::to_writer(&mut stdout, &response)?;
                     writeln!(stdout)?;
                     stdout.flush()?;
@@ -1756,7 +1765,7 @@ pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
         }
         let shutdown = app.shutdown();
         apply_outcome_with_hooks(app, Some(audio), &shutdown, &mut hooks)?;
-        app.takes().require_saved_recovery()?;
+        app.playback().takes().require_saved_recovery()?;
         if failed {
             bail!("one or more JSONL requests failed; successful requests remain applied");
         }
@@ -1779,7 +1788,11 @@ pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
             RequestLine::Eof => break,
             RequestLine::Oversized => {
                 failed = true;
-                error_response(None, app.revision(), "JSONL request exceeds 64 KiB")
+                error_response(
+                    None,
+                    app.document().revision(),
+                    "JSONL request exceeds 64 KiB",
+                )
             }
             RequestLine::Complete if line.iter().all(u8::is_ascii_whitespace) => continue,
             RequestLine::Complete => {
@@ -1817,7 +1830,7 @@ pub fn process_requests<R: BufRead + Send + 'static, W: Write>(
     }
     let shutdown = app.shutdown();
     apply_outcome_with_hooks(app, None, &shutdown, &mut hooks)?;
-    app.takes().require_saved_recovery()?;
+    app.playback().takes().require_saved_recovery()?;
     if failed {
         bail!("one or more JSONL requests failed; successful requests remain applied");
     }
@@ -1923,9 +1936,12 @@ mod tests {
             Arc::new(MemoryHostIo::default()),
         )
         .unwrap();
-        let mut audio =
-            AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
-                .unwrap();
+        let mut audio = AudioRuntime::start_with_samples(
+            app.playback().audio_score().clone(),
+            app.assets().resolved().bank(),
+            true,
+        )
+        .unwrap();
         let busy = Arc::new(AtomicBool::new(false));
         let mut ctx = HostRequestContext {
             audio: Some(&mut audio),
@@ -1992,9 +2008,12 @@ mod tests {
             Arc::new(MemoryHostIo::default()),
         )
         .unwrap();
-        let mut audio =
-            AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
-                .unwrap();
+        let mut audio = AudioRuntime::start_with_samples(
+            app.playback().audio_score().clone(),
+            app.assets().resolved().bank(),
+            true,
+        )
+        .unwrap();
         let mut ctx = HostRequestContext {
             audio: Some(&mut audio),
             default_ear_path: PathBuf::from("/virtual/ear.wav"),
@@ -2022,8 +2041,11 @@ mod tests {
         };
         assert!(!failed);
         assert_eq!(response["ok"], true);
-        assert_eq!(response["bpm"], app.project().bpm.as_f64());
-        assert_eq!(response["active_bpm"], app.project().bpm.as_f64());
+        assert_eq!(response["bpm"], app.document().project().bpm.as_f64());
+        assert_eq!(
+            response["active_bpm"],
+            app.document().project().bpm.as_f64()
+        );
         assert_eq!(response["health"]["status"], "silent");
         assert_eq!(response["health"]["overloaded"], false);
         assert_eq!(response["health"]["failed"], false);
@@ -2053,10 +2075,13 @@ mod tests {
         };
         assert!(!rescan_failed);
         assert_eq!(rescan_resp["ok"], true);
-        assert_eq!(rescan_resp["active_bpm"], app.project().bpm.as_f64());
+        assert_eq!(
+            rescan_resp["active_bpm"],
+            app.document().project().bpm.as_f64()
+        );
         assert_eq!(
             rescan_resp["transport"]["active_bpm"],
-            app.project().bpm.as_f64()
+            app.document().project().bpm.as_f64()
         );
         assert_eq!(rescan_resp["transport"]["health"]["status"], "silent");
         assert!(app.devices().inventory.silent_mode);
@@ -2195,7 +2220,7 @@ mod tests {
         let Some(cadence_app::RecordingHostCommand::Arm { request }) = arm.recording_command else {
             panic!("expected an arm request")
         };
-        app.claim_recording_arm(&request).unwrap();
+        app.recording_input().claim(&request).unwrap();
         assert!(has_fatal_side_effect(
             &app.apply(Action::CancelAudioRecord).unwrap()
         ));
@@ -2224,9 +2249,12 @@ mod tests {
             Arc::new(MemoryHostIo::default()),
         )
         .unwrap();
-        let mut audio =
-            AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
-                .unwrap();
+        let mut audio = AudioRuntime::start_with_samples(
+            app.playback().audio_score().clone(),
+            app.assets().resolved().bank(),
+            true,
+        )
+        .unwrap();
         let mut ctx = HostRequestContext {
             audio: Some(&mut audio),
             default_ear_path: PathBuf::from("/virtual/ear.wav"),
@@ -2237,7 +2265,7 @@ mod tests {
         let mut hooks = FailingRecordingHooks;
 
         // Configure a virtual audio input so `ToggleAudioRecord` emits `recording_command`.
-        app.set_audio_inventory(cadence_core::runtime::AudioInventory {
+        app.observe_audio_inventory(cadence_core::runtime::AudioInventory {
             active_input: Some("Virtual Mic".into()),
             active_input_sample_rate: 48_000,
             active_input_channels: 2,
@@ -2254,7 +2282,7 @@ mod tests {
         });
         app.apply_config(cadence_core::config::UserConfig {
             audio_input_device: Some("Virtual Mic".into()),
-            show_output_monitor: app.monitor_visible(),
+            show_output_monitor: app.editor().workspace().monitor_visible(),
             ..app.config().clone()
         })
         .unwrap();
@@ -2351,9 +2379,12 @@ mod tests {
             PathBuf::from("cancel_listen.json"),
         )
         .unwrap();
-        let mut audio =
-            AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
-                .unwrap();
+        let mut audio = AudioRuntime::start_with_samples(
+            app.playback().audio_score().clone(),
+            app.assets().resolved().bank(),
+            true,
+        )
+        .unwrap();
         let mut hooks = HeadlessOutcomeHooks;
         let busy = Arc::new(AtomicBool::new(false));
         let ear =

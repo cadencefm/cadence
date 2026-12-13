@@ -277,9 +277,9 @@ pub struct MixerRackView {
 impl crate::view::FrameProjection<'_> {
     pub(super) fn build_mixer_view(&self, tile: &crate::layout::Tile) -> MixerDeckView {
         let snapshot = self.snapshot;
-        let project = self.app.project();
-        let solo_audition = self.app.is_solo_auditioning();
-        let (selected_index, window) = self.app.lenses().mixer_window(tile, project);
+        let project = self.playback.document().project();
+        let solo_audition = self.playback.is_solo_auditioning();
+        let (selected_index, window) = self.workspace.mixer_window(tile, project);
         let query_time = self.query_time;
         let mut live_cache = super::live_params::LiveParamCache::for_snapshot(snapshot);
 
@@ -296,11 +296,18 @@ impl crate::view::FrameProjection<'_> {
                     .collect();
                 let output_target = (!rack.is_master()).then_some(channel.out.output);
                 let route_name = output_target
-                    .map_or("DAC / WAV output", |target| self.app.rack_name(target))
+                    .map_or("DAC / WAV output", |target| {
+                        crate::workspace::mixer::label(self.playback.document().project(), target)
+                    })
                     .to_owned();
                 let send_targets = rack
                     .id()
-                    .map(|id| self.app.rack_send_targets(id))
+                    .map(|id| {
+                        crate::workspace::mixer::send_targets(
+                            self.playback.document().project(),
+                            id,
+                        )
+                    })
                     .unwrap_or_default();
                 let mut sends = Vec::with_capacity(send_targets.len());
                 let mut send_targets_view = Vec::with_capacity(send_targets.len());
@@ -309,25 +316,27 @@ impl crate::view::FrameProjection<'_> {
                 for (target, explicit) in send_targets {
                     let addr = ParamRef::Send { rack, target };
                     let amount = self
-                        .app
                         .evaluate_live_param_cached(addr, query_time, &mut live_cache)
                         .or(explicit)
                         .unwrap_or_default();
                     let target = RackRef::Rack(target);
-                    sends.push((self.app.rack_name(target).to_owned(), amount));
+                    sends.push((
+                        crate::workspace::mixer::label(self.playback.document().project(), target)
+                            .to_owned(),
+                        amount,
+                    ));
                     send_targets_view.push((target, amount));
                     send_addresses.push(addr);
-                    send_controlled.push(self.app.param_is_controlled(addr));
+                    send_controlled.push(self.parameters.param_is_controlled(addr));
                 }
 
                 let gain_addr = ParamRef::Out {
                     rack,
                     param: OutParam::Gain,
                 };
-                let level_modulators = self.app.rack_modulator_labels(gain_addr, query_time);
-                let (eff_gain_val, automated_gain_scale, gain_dynamic) = self
-                    .app
-                    .evaluate_effective_rack_gain_at(rack, gain, query_time, &mut live_cache);
+                let level_modulators = self.rack_modulator_labels(gain_addr, query_time);
+                let (eff_gain_val, automated_gain_scale, gain_dynamic) =
+                    self.evaluate_effective_rack_gain_at(rack, gain, query_time, &mut live_cache);
                 let effective_gain = gain_dynamic.then_some(eff_gain_val);
                 let effective_gain_db = effective_gain.map(format_db);
 
@@ -335,9 +344,8 @@ impl crate::view::FrameProjection<'_> {
                     rack,
                     param: OutParam::Pan,
                 };
-                let pan_modulators = self.app.rack_modulator_labels(pan_addr, query_time);
+                let pan_modulators = self.rack_modulator_labels(pan_addr, query_time);
                 let effective_pan = self
-                    .app
                     .evaluate_live_param_cached(pan_addr, query_time, &mut live_cache)
                     .map(|v| OutParam::Pan.denormalize(v));
                 let effective_pan_label = effective_pan.map(format_pan);
@@ -347,7 +355,7 @@ impl crate::view::FrameProjection<'_> {
                 let mut duck_sources = Vec::new();
                 for d in project.ducks.iter().filter(|d| d.target == rack) {
                     ducks.push(d.name.clone());
-                    let lane = self.app.lane(d.source_lane);
+                    let lane = self.playback.document().project().lane(d.source_lane);
                     let src_name = lane.map_or("Missing", |l| l.name.as_str()).to_string();
                     duck_details.push((d.depth, d.recovery_ms, src_name));
                     if let Some(src_rack) = lane.map(|l| RackRef::Rack(l.rack)) {
@@ -384,8 +392,8 @@ impl crate::view::FrameProjection<'_> {
                     gain_db: format_db(gain),
                     pan,
                     pan_label: format_pan(pan),
-                    muted: self.app.flags().rack_muted(rack),
-                    solo: self.app.flags().rack_solo(rack),
+                    muted: self.playback.document().flags().rack_muted(rack),
+                    solo: self.playback.document().flags().rack_solo(rack),
                     route_name,
                     output_target,
                     sends,
@@ -420,7 +428,7 @@ impl crate::view::FrameProjection<'_> {
             zoom: window.zoom(),
             racks,
             selected_index,
-            hovered_rack: self.app.lenses().hovered_mixer_rack(tile.id),
+            hovered_rack: self.workspace.hovered_mixer_rack(tile.id),
             bank_follow_selection: window.bank_follow(),
             detail_follow_selection: window.detail_follow(),
             hovered_chip_scroll: window.hovered_chip_scroll(),
@@ -725,26 +733,34 @@ mod tests {
         let mut app = App::new_in_memory(mixer_project(), "mixers.json".into()).unwrap();
         app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
         let first = app.layout().focus();
-        let strip = app.all_racks()[0];
-        app.apply_pointer_op(MixerOp::SelectMixerRack(strip))
-            .unwrap();
-        app.apply(crate::Cursor::Mixer(MixerSlot::Pan));
-        app.apply_pointer_op(WorkspaceOp::ToggleTilePin(first))
-            .unwrap();
-        app.apply_pointer_op(WorkspaceOp::SplitTile {
+        let strip = app.controls().mixer_racks().next().unwrap();
+        app.apply(MixerOp::SelectMixerRack(strip)).unwrap();
+        app.apply(crate::Cursor::Mixer(MixerSlot::Pan)).unwrap();
+        app.apply(WorkspaceOp::ToggleTilePin(first)).unwrap();
+        app.apply(WorkspaceOp::SplitTile {
             tile: first,
             axis: SplitAxis::Horizontal,
             kind: Some(DeckKind::Mixer),
         })
         .unwrap();
         let second = app.layout().focus();
-        app.set_mixer_viewport(first, super::MixerCapacity::new(1, 2, false));
-        app.set_mixer_viewport(second, super::MixerCapacity::new(5, 4, true));
-        app.sync_viewport_metrics();
-        app.apply_pointer_op(MixerOp::SelectMixerRack(RackRef::Master))
+        app.observe_panes(
+            Default::default(),
+            [(
+                first,
+                crate::view::PaneCapacity::Mixer(super::MixerCapacity::new(1, 2, false)),
+            )],
+        );
+        app.observe_panes(
+            Default::default(),
+            [(
+                second,
+                crate::view::PaneCapacity::Mixer(super::MixerCapacity::new(5, 4, true)),
+            )],
+        );
+        app.apply(MixerOp::SelectMixerRack(RackRef::Master))
             .unwrap();
-        app.apply_pointer_op(WorkspaceOp::ToggleTilePin(second))
-            .unwrap();
+        app.apply(WorkspaceOp::ToggleTilePin(second)).unwrap();
 
         let mixer = |app: &App, id| {
             let frame = app.frame_view(&AudioSnapshot::default(), "");
@@ -767,19 +783,19 @@ mod tests {
         };
         let pan = |app: &mut App, tile, delta_x, delta_y| {
             use crate::pointer::{ViewportOp, ViewportTarget};
-            app.apply_pointer_op(ViewportOp::ScrollDeck {
+            app.apply(ViewportOp::ScrollDeck {
                 target: ViewportTarget::at(&hover(tile)).unwrap(),
                 delta_x,
                 delta_y,
             })
             .unwrap();
         };
-        app.set_hovered_context(Some(hover(first)));
+        app.observe_pointer(crate::pointer::PointerObservation::Contact(hover(first)));
         pan(&mut app, first, 0.0, 9.0);
         let a = mixer(&app, first);
         let b = mixer(&app, second);
         assert_eq!(app.layout().focus(), second);
-        assert_eq!(app.selected_rack(), RackRef::Master);
+        assert_eq!(app.editor().workspace().selection().rack(), RackRef::Master);
         assert_eq!(a.selected_index, 0);
         assert!(a.racks[0].selected);
         assert!(b.racks.last().unwrap().selected);
@@ -790,29 +806,36 @@ mod tests {
         assert_eq!((a.detail_scroll, b.detail_scroll), (3, 0));
         assert_eq!((a.hovered_rack, b.hovered_rack), (Some(strip), None));
         pan(&mut app, first, 100.0, 0.0);
-        assert_eq!(mixer(&app, first).bank_scroll, app.all_racks().len() - 1);
+        assert_eq!(
+            mixer(&app, first).bank_scroll,
+            app.controls().mixer_racks().count() - 1
+        );
         assert_eq!(mixer(&app, second).bank_scroll, 0);
 
-        app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
-        assert_eq!(app.selected_rack(), strip);
-        assert_eq!(app.mixer_ui().page_size(), 1);
-        assert_eq!(app.mixer_ui().slot(), MixerSlot::Pan);
-        app.set_hovered_context(Some(hover(second)));
+        app.apply(WorkspaceOp::FocusTile(first)).unwrap();
+        assert_eq!(app.editor().workspace().selection().rack(), strip);
+        assert_eq!(app.editor().workspace().mixer().page_size(), 1);
+        assert_eq!(app.editor().workspace().mixer().slot(), MixerSlot::Pan);
+        app.observe_pointer(crate::pointer::PointerObservation::Contact(hover(second)));
         pan(&mut app, second, 0.0, 8.0);
         assert_eq!(mixer(&app, second).hovered_chip_scroll, Some((strip, 1)));
         assert_eq!(mixer(&app, first).hovered_chip_scroll, None);
         assert_eq!(mixer(&app, first).detail_scroll, 3);
-        app.apply_pointer_op(WorkspaceOp::ToggleTilePin(second))
-            .unwrap();
+        app.apply(WorkspaceOp::ToggleTilePin(second)).unwrap();
         assert_eq!(mixer(&app, second).selected_index, 0);
         assert_eq!(mixer(&app, second).focused_slot, MixerSlot::Fader);
-        app.apply_pointer_op(WorkspaceOp::CloseTile(second))
-            .unwrap();
-        let before = *app.mixer_ui();
-        app.set_hovered_context(Some(hover(first)));
+        app.apply(WorkspaceOp::CloseTile(second)).unwrap();
+        let before = *app.editor().workspace().mixer();
+        app.observe_pointer(crate::pointer::PointerObservation::Contact(hover(first)));
         pan(&mut app, second, -2.0, -2.0);
-        app.set_mixer_viewport(second, super::MixerCapacity::new(8, 8, true));
-        assert_eq!(*app.mixer_ui(), before);
+        app.observe_panes(
+            Default::default(),
+            [(
+                second,
+                crate::view::PaneCapacity::Mixer(super::MixerCapacity::new(8, 8, true)),
+            )],
+        );
+        assert_eq!(*app.editor().workspace().mixer(), before);
     }
 
     #[test]
@@ -822,11 +845,19 @@ mod tests {
         let mut app = App::new_in_memory(project, "scroll.json".into()).unwrap();
         app.apply(StudioCommand::GoDeck(crate::layout::DeckKind::Mixer))
             .unwrap();
-        app.set_mixer_viewport(app.layout().focus(), super::MixerCapacity::new(5, 3, true));
-        app.sync_viewport_metrics();
-        assert_eq!(app.mixer_ui().page_size(), 5);
-        assert_eq!(app.mixer_ui().detail_rows(), 3);
-        app.set_selected_rack(RackRef::Rack(r0_id));
+        app.observe_panes(
+            Default::default(),
+            [(
+                app.layout().focus(),
+                crate::view::PaneCapacity::Mixer(super::MixerCapacity::new(5, 3, true)),
+            )],
+        );
+        assert_eq!(app.editor().workspace().mixer().page_size(), 5);
+        assert_eq!(app.editor().workspace().mixer().detail_rows(), 3);
+        app.apply(crate::pointer::MixerOp::SelectMixerRack(RackRef::Rack(
+            r0_id,
+        )))
+        .unwrap();
 
         let snap = AudioSnapshot::default();
         let get_mixer = |a: &App| -> super::MixerDeckView {
@@ -842,42 +873,54 @@ mod tests {
 
         // Visual top-to-bottom slot focus (`FX0 -> FX1 -> FX2 -> FX3 -> OUT -> Fader -> Pan`)
         // scrolls `detail_scroll` smoothly across the 3-row chip bay and resets on Rack switch.
-        assert_eq!(app.mixer_ui().slot(), crate::MixerSlot::Fader);
+        assert_eq!(
+            app.editor().workspace().mixer().slot(),
+            crate::MixerSlot::Fader
+        );
         assert_eq!(get_mixer(&app).detail_scroll, 0);
-        app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerSlot(
+        app.apply(crate::pointer::MixerOp::SelectMixerSlot(
             crate::MixerSlot::Pan,
         ))
         .unwrap();
-        assert_eq!(app.mixer_ui().slot(), crate::MixerSlot::Pan);
+        assert_eq!(
+            app.editor().workspace().mixer().slot(),
+            crate::MixerSlot::Pan
+        );
 
         // Select Output (row 4 in chip bay), scrolling the 3-row chip window to offset 2.
-        app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerSlot(
+        app.apply(crate::pointer::MixerOp::SelectMixerSlot(
             crate::MixerSlot::Output,
         ))
         .unwrap();
-        assert_eq!(app.mixer_ui().slot(), crate::MixerSlot::Output);
+        assert_eq!(
+            app.editor().workspace().mixer().slot(),
+            crate::MixerSlot::Output
+        );
         assert_eq!(get_mixer(&app).detail_scroll, 2);
 
         // Select FX0 (row 0) -> chip window scrolls smoothly back to 0.
-        app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerSlot(
+        app.apply(crate::pointer::MixerOp::SelectMixerSlot(
             crate::MixerSlot::Insert(0),
         ))
         .unwrap();
-        assert_eq!(app.mixer_ui().slot(), crate::MixerSlot::Insert(0));
+        assert_eq!(
+            app.editor().workspace().mixer().slot(),
+            crate::MixerSlot::Insert(0)
+        );
         assert_eq!(get_mixer(&app).detail_scroll, 0);
-        app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerSlot(
+        app.apply(crate::pointer::MixerOp::SelectMixerSlot(
             crate::MixerSlot::Insert(2),
         ))
         .unwrap();
         assert_eq!(get_mixer(&app).detail_scroll, 0);
-        app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerSlot(
+        app.apply(crate::pointer::MixerOp::SelectMixerSlot(
             crate::MixerSlot::Output,
         ))
         .unwrap();
         assert_eq!(get_mixer(&app).detail_scroll, 2);
 
         // Select Master directly: bank_scroll stays 0 while Master is selected, detail_scroll resets!
-        app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerRack(RackRef::Master))
+        app.apply(crate::pointer::MixerOp::SelectMixerRack(RackRef::Master))
             .unwrap();
         let m_master = get_mixer(&app);
         assert_eq!(
@@ -891,7 +934,7 @@ mod tests {
         let m_before_end = get_mixer(&app);
         let first_ref = m_before_end.racks[0].rack;
         let last_non_master_ref = m_before_end.racks[m_before_end.racks.len() - 2].rack;
-        app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerRack(
+        app.apply(crate::pointer::MixerOp::SelectMixerRack(
             last_non_master_ref,
         ))
         .unwrap();
@@ -901,7 +944,7 @@ mod tests {
         assert_eq!(m_end.bank_scroll, bank_len - 5);
 
         // Select first strip -> bank_scroll returns cleanly to 0.
-        app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerRack(first_ref))
+        app.apply(crate::pointer::MixerOp::SelectMixerRack(first_ref))
             .unwrap();
         let m_start = get_mixer(&app);
         assert_eq!(m_start.selected_index, 0);

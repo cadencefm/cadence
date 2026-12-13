@@ -6,7 +6,7 @@ use crate::file_hub::{FileHubState, SaveRow};
 use crate::radial::{RadialOrigin, RadialPetalKind};
 use crate::state::{ActiveOverlay, OverlayCard};
 use crate::{
-    App, BrowserView, EventInspectionView, GrooveBrowserView, PaletteView, PickerView,
+    BrowserView, EventInspectionView, GrooveBrowserView, PaletteView, PickerView,
     PresetBrowserView, SongPropertiesView, ValueInputView,
 };
 use cadence_core::music::note_name;
@@ -544,24 +544,24 @@ impl crate::SettingsUiState {
     }
 }
 
-impl App {
+impl crate::view::FrameProjection<'_> {
     pub(crate) fn build_help_view(&self) -> HelpView {
-        self.overlays()
+        self.overlays
             .help()
-            .view(self.overlays().card_scroll().unwrap_or_default())
+            .view(self.overlays.card_scroll().unwrap_or_default())
     }
 
     pub(crate) fn build_settings_view(&self) -> SettingsView {
-        self.overlays().settings().view(
-            self.preferences(),
-            self.project(),
-            self.monitor_visible(),
-            self.host_io().config_path().display().to_string(),
+        self.overlays.settings().view(
+            self.hardware.preferences(),
+            self.playback.document().project(),
+            self.workspace.monitor_visible(),
+            self.config_path.clone(),
         )
     }
 
     pub(crate) fn build_file_hub_view(&self) -> Option<FileHubView> {
-        let hub = self.overlays().file_hub()?;
+        let hub = self.overlays.file_hub()?;
         let tabs = crate::FileHubTab::ALL
             .iter()
             .map(|&t| (t.label(), t == hub.tab))
@@ -619,12 +619,7 @@ impl App {
                     .and_then(|e| hub.preview_cache.get(&e.path).cloned())
                     .unwrap_or_else(|| match hub.tab {
                         crate::FileHubTab::Import => {
-                            let formats: Vec<&str> = self
-                                .host_io()
-                                .supported_import_formats()
-                                .into_iter()
-                                .map(|spec| spec.label)
-                                .collect();
+                            let formats=&hub.formats;
                             if formats.is_empty() {
                                 "Select an Instrument preset, Groove bank, or MIDI profile"
                                     .into()
@@ -650,27 +645,30 @@ impl App {
                 let selected = hub.save_row()?;
                 let rows = SaveRow::ALL
                     .into_iter()
-                    .map(|row| row.view(hub, self.document(), selected))
+                    .map(|row| row.view(hub, self.playback.document(), selected))
                     .collect();
                 let preview = match selected {
                     SaveRow::Bundle => "Portable Bundle gathers every referenced audio sample into <dir>/samples/ with relative links for easy sharing.".into(),
                     SaveRow::Preset => "Saves the active Rack instrument to a standalone reusable JSON preset.".into(),
                     SaveRow::MidiProfile => "Saves your active controller profile and custom MIDI Learn mappings as a portable JSON file.".into(),
-                    SaveRow::Take => match self.takes().event_count() {
-                        Some(changes) => format!("Saves live take ({}) as portable .take.jsonl", super::take_description(self.take_bar_count(), changes)),
+                    SaveRow::Take => match self.playback.takes().event_count() {
+                        Some(changes) => format!("Saves live take ({}) as portable .take.jsonl", super::take_description(self.playback.take_bar_count(), changes)),
                         None => "Record a live take or load a .take.jsonl file before exporting.".into(),
                     },
-                    SaveRow::Project | SaveRow::ProjectAs => format!("Active project: \"{}\" · {} bars @ {:.1} BPM · {} racks", self.project().title, self.project().bars.get(), self.project().bpm.as_f64(), self.project().racks.len()),
+                    SaveRow::Project | SaveRow::ProjectAs => format!("Active project: \"{}\" · {} bars @ {:.1} BPM · {} racks", self.playback.document().project().title, self.playback.document().project().bars.get(), self.playback.document().project().bpm.as_f64(), self.playback.document().project().racks.len()),
                 };
                 (rows, preview)
             }
             crate::FileHubTab::Export => {
-                let bar_map = self.project().bar_map();
+                let bar_map = self.playback.document().project().bar_map();
                 let scope_text = match hub.export_scope {
                     crate::ExportScopeKind::FullSong => {
-                        format!("Full Song ({} bars)", self.project().bars.get())
+                        format!(
+                            "Full Song ({} bars)",
+                            self.playback.document().project().bars.get()
+                        )
                     }
-                    crate::ExportScopeKind::LoopRegion => match self.playing_loop() {
+                    crate::ExportScopeKind::LoopRegion => match self.playback.playing_loop() {
                         Some((s, e)) => {
                             let b0 = bar_map.bar_at_step(u64::from(s)).bar + 1;
                             let b1 = bar_map.bars_covering(u64::from(e)).max(b0);
@@ -679,7 +677,7 @@ impl App {
                         None => {
                             format!(
                                 "Loop Region (none → full {} bars)",
-                                self.project().bars.get()
+                                self.playback.document().project().bars.get()
                             )
                         }
                     },
@@ -687,10 +685,10 @@ impl App {
                         format!("Custom ({} bars)", hub.export_custom_bars)
                     }
                     crate::ExportScopeKind::ActiveTake => {
-                        if self.takes().has_material() {
+                        if self.playback.takes().has_material() {
                             format!(
                                 "Active Take ({})",
-                                super::take_length(self.take_bar_count())
+                                super::take_length(self.playback.take_bar_count())
                             )
                         } else {
                             "Active Take (no take recorded yet)".into()
@@ -781,17 +779,17 @@ impl App {
                     },
                 ];
                 let preview = if hub.export_scope == crate::ExportScopeKind::ActiveTake {
-                    if self.takes().has_material() {
+                    if self.playback.takes().has_material() {
                         "Stereo playback of the recorded performance with two bars for effect tails"
                             .to_owned()
                     } else {
                         "Record or open a take before rendering".to_owned()
                     }
-                } else if self.ready() {
+                } else if self.ready {
                     format!(
                         "Ready to render \"{}\" @ {:.1} BPM · 32-bit float mix, 16-bit PCM WAV output",
-                        self.project().title,
-                        self.project().bpm.as_f64()
+                        self.playback.document().project().title,
+                        self.playback.document().project().bpm.as_f64()
                     )
                 } else {
                     "Missing sample assets · choose Inspect Sample Assets & Readiness in the Action Palette".into()
@@ -811,42 +809,72 @@ impl App {
             cursor: hub.cursor,
             scroll_offset: hub.scroll_offset,
             preview,
-            export_summary: self.session().last_export().cloned(),
+            export_summary: self.playback.last_export().cloned(),
         })
     }
+}
 
-    pub(crate) fn card_last_start(&self, kind: OverlayCard) -> usize {
-        match kind {
-            OverlayCard::Help => self.overlays().help().entries().count().saturating_sub(1),
+impl crate::state::OverlayStack {
+    pub(crate) fn inspection_lines(
+        &self,
+        doc: &crate::Document,
+        w: &crate::workspace::Workspace,
+        assets: &crate::AssetCatalogs,
+    ) -> Vec<String> {
+        match self.top() {
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Assets,
+                ..
+            }) => assets.inspect_assets(doc.compiled()).format_lines(),
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Inspect,
+                ..
+            }) => {
+                let info = crate::NodeInspection::read(doc, w, None);
+                let block = info
+                    .placement
+                    .as_ref()
+                    .and_then(|p| w.arrange().block(doc.project(), p.id));
+                info.format_lines(
+                    doc.project(),
+                    w.material_state().edit_scope,
+                    block
+                        .as_ref()
+                        .map(|b| (b, doc.format_placement_starts(b.start_step(), b.home))),
+                )
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub(crate) fn navigate_card(
+        &mut self,
+        doc: &crate::Document,
+        w: &crate::workspace::Workspace,
+        assets: &crate::AssetCatalogs,
+        motion: crate::state::CardMove,
+    ) {
+        let Some(ActiveOverlay::Card { kind, .. }) = self.top() else {
+            return;
+        };
+        let last = match kind {
+            OverlayCard::Help => self.help().entries().count().saturating_sub(1),
             OverlayCard::Inspect | OverlayCard::Assets => self
-                .overlays()
                 .inspection_viewport()
-                .last_start(&self.inspect_overlay_lines()),
-        }
+                .last_start(&self.inspection_lines(doc, w, assets)),
+        };
+        self.move_card(motion, last);
     }
+}
 
-    pub(crate) fn inspect_overlay_lines(&self) -> Vec<String> {
-        if self.show_assets() {
-            return self.inspect_assets().format_lines();
-        }
-        let info = self.inspect(None);
-        let block = info.placement.as_ref().and_then(|p| self.block(p.id));
-        info.format_lines(
-            self.project(),
-            self.lenses().material_state().edit_scope,
-            block
-                .as_ref()
-                .map(|b| (b, self.format_placement_starts(b.start_step(), b.home))),
-        )
-    }
-
+impl super::FrameProjection<'_> {
     pub(crate) fn build_radial_halo_view(
         &self,
         snapshot: &AudioSnapshot,
     ) -> Option<RadialHaloView> {
-        let (state, inline_val) = self.overlays().radial_with_inline_value_input()?;
+        let (state, inline_val) = self.overlays.radial_with_inline_value_input()?;
         let ring = state.active_ring()?;
-        let query_time = self.live_query_time(snapshot);
+        let query_time = self.query_time;
         let mut cache = crate::view::live_params::LiveParamCache::for_snapshot(snapshot);
         let selected =
             (!ring.petals.is_empty() && ring.hover_active).then(|| ring.clamped_cursor());
@@ -875,8 +903,9 @@ impl App {
                         ..
                     } => {
                         let default_norm = self
+                            .parameters
                             .default_param_native(*address)
-                            .and_then(|v| self.normalized_for_native(*address, v));
+                            .and_then(|v| self.parameters.normalized_for_native(*address, v));
                         let (base_norm, effective_norm, value_label, is_dynamic) = if *disabled {
                             (0.0, 0.0, "Empty".into(), false)
                         } else if let ParamRef::Out {
@@ -884,7 +913,8 @@ impl App {
                             param: cadence_core::mixer::OutParam::Gain,
                         } = *address
                         {
-                            let base_gain = self.read_param_native(*address).unwrap_or(1.0);
+                            let base_gain =
+                                self.parameters.read_param_native(*address).unwrap_or(1.0);
                             let base_n = cadence_core::mixer::OutParam::Gain
                                 .normalize(base_gain)
                                 .clamp(0.0, 1.0);
@@ -902,8 +932,9 @@ impl App {
                         } else {
                             let live_norm =
                                 self.evaluate_live_param_cached(*address, query_time, &mut cache);
-                            let raw_native = self.read_param_native(*address);
+                            let raw_native = self.parameters.read_param_native(*address);
                             let base_n = self
+                                .parameters
                                 .read_param_normalized(*address)
                                 .or(default_norm)
                                 .unwrap_or(0.0)
@@ -920,13 +951,14 @@ impl App {
                                         }
                                 );
                             let value_label = if let Some(ln) = live_norm {
-                                self.format_param_normalized_value(*address, ln)
+                                self.parameters.format_param_normalized_value(*address, ln)
                             } else if is_inherited_unset {
                                 "Inherited".into()
                             } else if let Some(native) = raw_native {
-                                self.format_param(*address, native)
+                                self.parameters.format_param(*address, native)
                             } else {
-                                self.format_param_normalized_value(*address, eff_n)
+                                self.parameters
+                                    .format_param_normalized_value(*address, eff_n)
                             };
                             (base_n, eff_n, value_label, live_norm.is_some())
                         };
@@ -969,11 +1001,15 @@ impl App {
                         step,
                         field,
                     } => {
-                        let (base_norm, default_norm, value_label, disabled) =
-                            match self.read_note_sculpt_field(*node_id, *step, *field) {
-                                Some((norm, def, label)) => (norm, Some(def), label, false),
-                                None => (0.0, None, "Empty".into(), true),
-                            };
+                        let (base_norm, default_norm, value_label, disabled) = match field.read(
+                            self.playback.document(),
+                            self.workspace,
+                            *node_id,
+                            *step,
+                        ) {
+                            Some((norm, def, label)) => (norm, Some(def), label, false),
+                            None => (0.0, None, "Empty".into(), true),
+                        };
                         (
                             petal.label.clone(),
                             RadialPetalKindView::Sculpt {
@@ -1020,7 +1056,11 @@ impl App {
         };
 
         let (value_input_text, value_input_hint) = if inline_val.is_some() {
-            if let Some(viv) = self.value_input_view() {
+            if let Some(viv) = self
+                .overlays
+                .value_input()
+                .map(|input| input.view(self.playback.document(), self.workspace, self.assets))
+            {
                 let hint = viv.error.or(viv.live_preview).unwrap_or(viv.units_hint);
                 (Some(viv.input), Some(hint))
             } else {
@@ -1032,7 +1072,7 @@ impl App {
 
         Some(RadialHaloView {
             title: state.crown_title(),
-            subtitle: state.crown_subtitle(self.session()),
+            subtitle: state.crown_subtitle(self.playback.stage()),
             breadcrumb: state.breadcrumb(),
             anchor,
             compact,
@@ -1049,7 +1089,7 @@ impl App {
         use crate::{RackTab, RadialTarget};
         use cadence_core::macros::MAX_PROJECT_MACROS;
 
-        let scope = self.normal_scope();
+        let scope = self.bindings.scope;
         match target {
             RadialTarget::ArrangePlacement { placement_id, .. } => {
                 Some(FocusedEntityAnchor::ArrangePlacement {
@@ -1065,21 +1105,32 @@ impl App {
                 })
             }
             RadialTarget::PatternStep { node_id, step } => {
-                if scope == NormalScope::Bank && self.bank_target_is_material() {
+                if scope == NormalScope::Bank && self.workspace.bank_target_is_material() {
                     return self
-                        .visible_nodes()
-                        .into_iter()
+                        .bank_query(self.workspace.bank(), true)
+                        .visible_nodes(self.playback.document().project())
                         .position(|n| n.id == *node_id)
                         .map(FocusedEntityAnchor::BankMaterialRow);
                 }
-                let source_node_id = self.node(*node_id).and_then(|n| {
-                    let srcs = n.body.sources();
-                    srcs.get(self.source_cursor().min(srcs.len().saturating_sub(1)))
-                        .copied()
-                });
+                let source_node_id =
+                    self.playback
+                        .document()
+                        .project()
+                        .node(*node_id)
+                        .and_then(|n| {
+                            let srcs = n.body.sources();
+                            srcs.get(
+                                self.workspace
+                                    .pattern_state()
+                                    .position
+                                    .source()
+                                    .min(srcs.len().saturating_sub(1)),
+                            )
+                            .copied()
+                        });
                 Some(FocusedEntityAnchor::PatternStep {
                     step: *step,
-                    voice: self.note_voice(),
+                    voice: self.workspace.pattern_state().position.voice(),
                     source_node_id,
                 })
             }
@@ -1093,50 +1144,61 @@ impl App {
                 zone_id,
                 module_id,
             } => {
-                if self.rack_ui().tab == RackTab::Patchbay {
+                if self.workspace.rack_ui().tab == RackTab::Patchbay {
                     Some(FocusedEntityAnchor::RackPatchbayNode {
                         module_id: *module_id,
                     })
                 } else {
                     let pill_idx = self
+                        .playback
+                        .document()
+                        .project()
                         .voice_patch(*rack_id)
                         .and_then(|patch| patch.zone(*zone_id).map(|z| (patch, z)))
-                        .map_or(self.rack_ui().panel_slot, |(patch, zone)| {
+                        .map_or(self.workspace.rack_ui().panel_slot, |(patch, zone)| {
                             let pills = crate::rack::rack_panel_pills(patch, zone);
-                            self.rack_ui().panel_slot.min(pills.len().saturating_sub(1))
+                            self.workspace
+                                .rack_ui()
+                                .panel_slot
+                                .min(pills.len().saturating_sub(1))
                         });
                     Some(FocusedEntityAnchor::RackModulePill(pill_idx))
                 }
             }
             RadialTarget::RackZone { rack_id, .. } => {
                 let z_idx = self
+                    .playback
+                    .document()
+                    .project()
                     .voice_patch(*rack_id)
-                    .map_or(0, |patch| self.active_zone_index(*rack_id, patch));
+                    .map_or(0, |patch| self.workspace.active_zone_index(*rack_id, patch));
                 Some(FocusedEntityAnchor::RackZonePill(z_idx))
             }
             RadialTarget::Effect { .. } => match scope {
                 NormalScope::Mixer => Some(FocusedEntityAnchor::MixerSlot {
-                    rack: self.selected_rack(),
-                    slot: self.mixer_ui().slot(),
+                    rack: self.workspace.selection().rack(),
+                    slot: self.workspace.mixer().slot(),
                 }),
-                NormalScope::DetailRackBus => {
-                    Some(FocusedEntityAnchor::RackControlRow(self.control_cursor()))
-                }
-                _ => Some(FocusedEntityAnchor::EffectControlRow(self.control_cursor())),
+                NormalScope::DetailRackBus => Some(FocusedEntityAnchor::RackControlRow(
+                    self.workspace.control_cursor(),
+                )),
+                _ => Some(FocusedEntityAnchor::EffectControlRow(
+                    self.workspace.control_cursor(),
+                )),
             },
             RadialTarget::MixerRack { rack } => match scope {
-                NormalScope::DetailRackBus => {
-                    Some(FocusedEntityAnchor::RackControlRow(self.control_cursor()))
-                }
+                NormalScope::DetailRackBus => Some(FocusedEntityAnchor::RackControlRow(
+                    self.workspace.control_cursor(),
+                )),
                 _ => Some(FocusedEntityAnchor::MixerSlot {
                     rack: *rack,
-                    slot: self.mixer_ui().slot(),
+                    slot: self.workspace.mixer().slot(),
                 }),
             },
             RadialTarget::Sample { slice_index, .. } => {
                 Some(FocusedEntityAnchor::SampleSliceOrToolbar {
                     slice_index: *slice_index,
-                    toolbar_index: self.lenses().sample().toolbar_field().index(),
+                    toolbar_index: self.workspace.sample().toolbar_field().index(),
                 })
             }
             RadialTarget::Bank { lane_idx, slot_idx } => match slot_idx {
@@ -1145,9 +1207,9 @@ impl App {
                     slot_idx: *s,
                 }),
                 None => self
-                    .visible_nodes()
-                    .into_iter()
-                    .position(|n| Some(n.id) == self.selected_node())
+                    .bank_query(self.workspace.bank(), true)
+                    .visible_nodes(self.playback.document().project())
+                    .position(|n| Some(n.id) == self.workspace.selection().node())
                     .map(FocusedEntityAnchor::BankMaterialRow),
             },
             RadialTarget::GraphNode {
@@ -1165,22 +1227,26 @@ impl App {
             RadialTarget::ChainStage { .. } => None,
             RadialTarget::FocusedParam { .. } => match scope {
                 NormalScope::Mixer => Some(FocusedEntityAnchor::MixerSlot {
-                    rack: self.selected_rack(),
-                    slot: self.mixer_ui().slot(),
+                    rack: self.workspace.selection().rack(),
+                    slot: self.workspace.mixer().slot(),
                 }),
                 NormalScope::DetailRackPanel
                 | NormalScope::DetailRackZones
-                | NormalScope::DetailRackBus => {
-                    Some(FocusedEntityAnchor::RackControlRow(self.control_cursor()))
-                }
+                | NormalScope::DetailRackBus => Some(FocusedEntityAnchor::RackControlRow(
+                    self.workspace.control_cursor(),
+                )),
                 NormalScope::DetailRackPatchbay => self
+                    .workspace
                     .rack_ui()
                     .patchbay_cable_id
                     .map(|cable_id| FocusedEntityAnchor::RackPatchbayCable { cable_id })
                     .or_else(|| {
-                        if let Some(rack_id) = self.detail_voice_rack_id() {
-                            self.active_rack_zone(rack_id)
-                                .and_then(|z| self.focused_patchbay_module_in(z))
+                        if let crate::Detail::Rack(crate::RackRef::Rack(rack_id)) =
+                            self.workspace.detail()
+                        {
+                            self.workspace
+                                .active_rack_zone(self.playback.document().project(), rack_id)
+                                .and_then(|z| self.workspace.rack_ui().patchbay_module(z))
                                 .map(|module_id| FocusedEntityAnchor::RackPatchbayNode {
                                     module_id,
                                 })
@@ -1188,23 +1254,25 @@ impl App {
                             None
                         }
                     }),
-                NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
-                    Some(FocusedEntityAnchor::EffectControlRow(self.control_cursor()))
-                }
+                NormalScope::DetailEffect | NormalScope::DetailFilterEffect => Some(
+                    FocusedEntityAnchor::EffectControlRow(self.workspace.control_cursor()),
+                ),
                 NormalScope::Sample => Some(FocusedEntityAnchor::SampleSliceOrToolbar {
                     slice_index: None,
-                    toolbar_index: self.lenses().sample().toolbar_field().index(),
+                    toolbar_index: self.workspace.sample().toolbar_field().index(),
                 }),
-                NormalScope::Macros => Some(FocusedEntityAnchor::MacroDial(self.macro_ui().slot())),
+                NormalScope::Macros => Some(FocusedEntityAnchor::MacroDial(
+                    self.workspace.macros().slot(),
+                )),
                 NormalScope::GraphComposition => Some(FocusedEntityAnchor::GraphNode {
                     is_composition: true,
-                    col: self.lenses().graph().composition().position().0,
-                    row: self.lenses().graph().composition().position().1,
+                    col: self.workspace.graph().composition().position().0,
+                    row: self.workspace.graph().composition().position().1,
                 }),
                 _ if crate::commands::ScopeSet::PatternAll.matches(scope) => {
                     Some(FocusedEntityAnchor::PatternStep {
-                        step: self.cursor(),
-                        voice: self.note_voice(),
+                        step: self.workspace.pattern_state().position.step(),
+                        voice: self.workspace.pattern_state().position.voice(),
                         source_node_id: None,
                     })
                 }
@@ -1220,16 +1288,16 @@ impl App {
             | RadialTarget::MaterialNode { .. }
             | RadialTarget::NewMaterial { .. } => None,
             RadialTarget::DeckGeneric { deck } => match deck {
-                crate::layout::DeckKind::Take => {
-                    Some(FocusedEntityAnchor::TakeBar(self.takes().cursor_bar))
-                }
+                crate::layout::DeckKind::Take => Some(FocusedEntityAnchor::TakeBar(
+                    self.playback.takes().cursor_bar,
+                )),
                 _ => None,
             },
             RadialTarget::Leader(_) => match scope {
                 _ if crate::commands::ScopeSet::PatternAll.matches(scope) => {
                     Some(FocusedEntityAnchor::PatternStep {
-                        step: self.cursor(),
-                        voice: self.note_voice(),
+                        step: self.workspace.pattern_state().position.step(),
+                        voice: self.workspace.pattern_state().position.voice(),
                         source_node_id: None,
                     })
                 }
@@ -1238,11 +1306,62 @@ impl App {
         }
     }
 
+    pub fn value_entry(&self) -> Option<ValueInputView> {
+        self.overlays
+            .value_input()
+            .map(|input| input.view(self.playback.document(), self.workspace, self.assets))
+    }
+
+    pub fn preset_browser(&self) -> Option<PresetBrowserView> {
+        self.overlays.preset_browser().map(|state| state.view())
+    }
+
+    pub fn groove_browser(&self) -> Option<GrooveBrowserView> {
+        self.overlays
+            .groove_browser()
+            .map(|state| state.view(self.playback.document().project(), self.assets))
+    }
+
+    pub fn song_properties(&self) -> Option<SongPropertiesView> {
+        self.overlays
+            .song_props()
+            .map(|sp| sp.view(self.playback.document()))
+    }
+
+    pub fn palette(&self) -> Option<PaletteView> {
+        self.overlays.palette().map(|palette| palette.view())
+    }
+
+    pub fn sample_browser(&self) -> Option<BrowserView> {
+        self.overlays
+            .browser_view(self.playback.document().project(), self.assets)
+    }
+
+    pub fn authoring(&self) -> Option<DraftView> {
+        self.overlays
+            .properties()
+            .map(|sheet| sheet.view(self.playback.document().project()))
+    }
+
+    pub fn picker(&self) -> Option<PickerView> {
+        self.overlays
+            .picker()
+            .map(|picker| picker.view(self.playback.document().project(), self.workspace))
+    }
+
+    pub fn confirm_prompt(&self) -> Option<(&'static str, String)> {
+        self.overlays
+            .confirm()
+            .map(|action| action.prompt(self.playback.document(), self.playback.takes()))
+    }
+
     pub(super) fn build_overlay_view(&self, snapshot: &AudioSnapshot) -> Option<OverlayView> {
-        match self.overlays().top()? {
-            ActiveOverlay::Confirm(_) => {
+        match self.overlays.top()? {
+            ActiveOverlay::Confirm(action) => {
+                let document = self.playback.document();
+                let takes = self.playback.takes();
                 let (title, message) = self.confirm_prompt()?;
-                let choices = self.confirm_choices()?;
+                let choices = action.choices(document, takes);
                 Some(OverlayView::Confirm {
                     title,
                     message,
@@ -1254,27 +1373,27 @@ impl App {
                 .build_radial_halo_view(snapshot)
                 .map(OverlayView::Radial),
             ActiveOverlay::ValueInput(_) => {
-                if self.overlays().radial_with_inline_value_input().is_some() {
+                if self.overlays.radial_with_inline_value_input().is_some() {
                     self.build_radial_halo_view(snapshot)
                         .map(OverlayView::Radial)
                 } else {
-                    self.value_input_view().map(OverlayView::ValueInput)
+                    self.value_entry().map(OverlayView::ValueInput)
                 }
             }
             ActiveOverlay::FileHub(_) => self.build_file_hub_view().map(OverlayView::FileHub),
             ActiveOverlay::PresetBrowser(_) => {
-                self.preset_browser_view().map(OverlayView::PresetBrowser)
+                self.preset_browser().map(OverlayView::PresetBrowser)
             }
             ActiveOverlay::GrooveBrowser(_) => {
-                self.groove_browser_view().map(OverlayView::GrooveBrowser)
+                self.groove_browser().map(OverlayView::GrooveBrowser)
             }
             ActiveOverlay::SongProperties(_) => {
-                self.song_properties_view().map(OverlayView::SongProperties)
+                self.song_properties().map(OverlayView::SongProperties)
             }
-            ActiveOverlay::Palette(_) => self.palette_view().map(OverlayView::Palette),
-            ActiveOverlay::Browser(_) => self.browser_view().map(OverlayView::Browser),
-            ActiveOverlay::Properties(_) => self.authoring_view().map(OverlayView::Authoring),
-            ActiveOverlay::Picker(_) => self.picker_view().map(OverlayView::Picker),
+            ActiveOverlay::Palette(_) => self.palette().map(OverlayView::Palette),
+            ActiveOverlay::Browser(_) => self.sample_browser().map(OverlayView::Browser),
+            ActiveOverlay::Properties(_) => self.authoring().map(OverlayView::Authoring),
+            ActiveOverlay::Picker(_) => self.picker().map(OverlayView::Picker),
             ActiveOverlay::ArrangementInspect => self
                 .arrangement_inspection()
                 .map(OverlayView::EventInspection),
@@ -1287,16 +1406,26 @@ impl App {
                 kind: OverlayCard::Inspect | OverlayCard::Assets,
                 scroll,
             } => {
-                let allow_sample_reload = self.show_assets();
+                let allow_sample_reload = matches!(
+                    self.overlays.top(),
+                    Some(ActiveOverlay::Card {
+                        kind: OverlayCard::Assets,
+                        ..
+                    })
+                );
                 Some(OverlayView::Inspect {
                     title: if allow_sample_reload {
                         "ASSETS · paths / readiness"
                     } else {
                         "INSPECT · definitions / references / scope"
                     },
-                    lines: self.inspect_overlay_lines(),
+                    lines: self.overlays.inspection_lines(
+                        self.playback.document(),
+                        self.workspace,
+                        self.assets,
+                    ),
                     scroll: *scroll,
-                    viewport: self.overlays().inspection_viewport(),
+                    viewport: self.overlays.inspection_viewport(),
                     allow_sample_reload,
                 })
             }

@@ -2,10 +2,10 @@
 use super::available::Group;
 use crate::drafts::WorkflowKind;
 use crate::layout::DeckKind;
-use crate::{App, DevicesTab, FileHubTab, SampleCommand, SampleEditOp};
 use crate::{
     ConductorSlotParam, EntityRef, Id, ParamRef, PinScope, RackRef, SongPropRow, TransportCommand,
 };
+use crate::{DevicesTab, FileHubTab, SampleCommand, SampleEditOp};
 use cadence_core::config::ThemeId;
 use cadence_core::mixer::EffectKindTag;
 use cadence_core::rack::{module_sample_key, ModuleSampleKey};
@@ -183,10 +183,6 @@ impl StudioCommand {
         scroll: 0,
     };
 
-    pub fn browse_presets(app: &App) -> Self {
-        Self::BrowsePresets(app.active_voice_rack_id())
-    }
-
     pub(crate) const fn file_tab(tab: FileHubTab) -> Self {
         Self::FileHub(crate::FileHubTarget::Tab(tab))
     }
@@ -256,9 +252,10 @@ impl CommandSpec {
 }
 
 /// Bind each source to the subject visible when the catalog was requested.
-pub(super) fn commands(app: &App) -> impl Iterator<Item = CommandSpec> {
-    let sample = app
-        .resolve_sample_deck_target()
+pub(super) fn commands(view: &super::CommandView<'_>) -> impl Iterator<Item = CommandSpec> {
+    let workspace = view.editor.workspace();
+    let sample = workspace
+        .resolve_sample_deck_target(view.playback.document().project())
         .map(|(rack, zone, module)| module_sample_key(rack, zone, module));
     let samples = sample.into_iter().flat_map(|target| {
         SAMPLES.iter().map(move |spec| {
@@ -275,7 +272,7 @@ pub(super) fn commands(app: &App) -> impl Iterator<Item = CommandSpec> {
             )
         })
     });
-    let freeze = app.selected_node().map(|node| {
+    let freeze = workspace.selection().node().map(|node| {
         cmd(
             "create.freeze_node",
             Group::Create,
@@ -1165,7 +1162,7 @@ mod tests {
             RadialLeader::Stage,
             RadialLeader::Interpolation,
         ] {
-            let ring = app.build_leader_radial_ring(leader);
+            let ring = app.commands().menu().build_leader_radial_ring(leader);
             let mut root_tags = HashSet::new();
             for p in &ring.petals {
                 if let Some(t) = p.tag {
@@ -1178,7 +1175,7 @@ mod tests {
         }
 
         let mut ids = HashSet::new();
-        for spec in commands(&app) {
+        for spec in commands(&app.commands()) {
             assert!(
                 ids.insert(spec.id),
                 "Duplicate CommandSpec id {:?}",
@@ -1198,17 +1195,38 @@ mod tests {
                 ("t", NormalVerb::OpenLeader(crate::RadialLeader::Transport)),
                 ("z", NormalVerb::OpenLeader(crate::RadialLeader::Window)),
                 ("v", NormalVerb::OpenLeader(crate::RadialLeader::Lens)),
-                ("e", NormalVerb::ExactValueEntry),
-                ("0", NormalVerb::ResetDefault),
-                ("d", NormalVerb::DuplicateOrDerive),
-                ("Shift+d", NormalVerb::DeriveTransform),
-                ("x", NormalVerb::DeleteOrClear),
-                ("X", NormalVerb::DeleteContainer),
+                (
+                    "e",
+                    NormalVerb::Target(crate::commands::TargetVerb::ExactValueEntry),
+                ),
+                (
+                    "0",
+                    NormalVerb::Target(crate::commands::TargetVerb::ResetDefault),
+                ),
+                (
+                    "d",
+                    NormalVerb::Target(crate::commands::TargetVerb::DuplicateOrDerive),
+                ),
+                (
+                    "Shift+d",
+                    NormalVerb::Target(crate::commands::TargetVerb::DeriveTransform),
+                ),
+                (
+                    "x",
+                    NormalVerb::Target(crate::commands::TargetVerb::DeleteOrClear),
+                ),
+                (
+                    "X",
+                    NormalVerb::Target(crate::commands::TargetVerb::DeleteContainer),
+                ),
                 (
                     "Space",
                     NormalVerb::Studio(StudioCommand::PlayOrStopPreview),
                 ),
-                ("Shift+Space", NormalVerb::PlayFromTarget),
+                (
+                    "Shift+Space",
+                    NormalVerb::Target(crate::commands::TargetVerb::PlayFromTarget),
+                ),
             ] {
                 let key = parse_key_stroke(stroke).unwrap();
                 assert_eq!(
@@ -1295,7 +1313,10 @@ mod tests {
             RadialLeader::Stage,
             RadialLeader::Interpolation,
         ] {
-            let ring = app.build_radial_ring(RadialTarget::Leader(leader));
+            let ring = app
+                .commands()
+                .menu()
+                .build_radial_ring(RadialTarget::Leader(leader));
             assert_ring(&ring, &format!("Leader::{leader:?}"));
         }
 
@@ -1311,36 +1332,49 @@ mod tests {
             DeckKind::Mixer,
         ] {
             let _ = app.apply(StudioCommand::GoDeck(deck));
-            let ring = app.build_radial_ring(RadialTarget::Leader(RadialLeader::Lens));
+            let ring = app
+                .commands()
+                .menu()
+                .build_radial_ring(RadialTarget::Leader(RadialLeader::Lens));
             assert_ring(&ring, &format!("Lens::{deck:?}"));
         }
         app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
             .unwrap();
         assert_ring(
-            &app.build_radial_ring(RadialTarget::Leader(RadialLeader::Lens)),
+            &app.commands()
+                .menu()
+                .build_radial_ring(RadialTarget::Leader(RadialLeader::Lens)),
             "Lens::GraphComposition",
         );
         app.apply(StudioCommand::GoDevices(DevicesTab::Midi))
             .unwrap();
         assert_ring(
-            &app.build_radial_ring(RadialTarget::Leader(RadialLeader::Lens)),
+            &app.commands()
+                .menu()
+                .build_radial_ring(RadialTarget::Leader(RadialLeader::Lens)),
             "Lens::DevicesMidi",
         );
 
-        let lane_id = app.project().lanes[0].id;
-        let placement_id = app.project().lanes[0].placements[0].id;
-        let instance_id = app.project().instances[0].id;
-        let synth_id = app.project().racks[0].id;
+        let lane_id = app.document().project().lanes[0].id;
+        let placement_id = app.document().project().lanes[0].placements[0].id;
+        let instance_id = app.document().project().instances[0].id;
+        let synth_id = app.document().project().racks[0].id;
         let kit_id = app
+            .document()
             .project()
             .racks
             .iter()
             .find(|r| r.name == "KitForRadial")
             .unwrap()
             .id;
-        let cable_id = app.project().racks[0].voice_patch().unwrap().zones[0].cables[0].id;
-        let filter_fx = app.project().master.chain[0].id;
-        let reverb_fx = app.project().master.chain[1].id;
+        let cable_id = app.document().project().racks[0]
+            .voice_patch()
+            .unwrap()
+            .zones[0]
+            .cables[0]
+            .id;
+        let filter_fx = app.document().project().master.chain[0].id;
+        let reverb_fx = app.document().project().master.chain[1].id;
         let rack0 = RackRef::Rack(synth_id);
 
         let mut targets = vec![
@@ -1415,7 +1449,7 @@ mod tests {
                 },
             },
         ];
-        for node in &app.project().nodes {
+        for node in &app.document().project().nodes {
             targets.push(RadialTarget::PatternStep {
                 node_id: node.id,
                 step: 0,
@@ -1443,7 +1477,7 @@ mod tests {
         }
 
         for target in targets {
-            let ring = app.build_radial_ring(target);
+            let ring = app.commands().menu().build_radial_ring(target);
             assert_ring(&ring, &format!("{target:?}"));
         }
     }
@@ -1457,8 +1491,8 @@ mod tests {
 
         let app =
             App::new_in_memory(Project::demo(), PathBuf::from("catalog_pie_paths.json")).unwrap();
-        let shortcuts = app.palette_shortcuts();
-        for spec in commands(&app) {
+        let shortcuts = app.commands().palette_shortcuts();
+        for spec in commands(&app.commands()) {
             let shortcut = shortcuts.label(spec.op);
             for clause in shortcut.split(" · ") {
                 for alt in clause.split(" / ") {
@@ -1472,7 +1506,7 @@ mod tests {
                         "Z" => RadialLeader::Window,
                         _ => continue,
                     };
-                    let root = app.build_leader_radial_ring(leader);
+                    let root = app.commands().menu().build_leader_radial_ring(leader);
                     let mut cur_title = root.title;
                     let mut cur_petals = root.petals;
                     for (depth, step_str) in parts[1..].iter().enumerate() {

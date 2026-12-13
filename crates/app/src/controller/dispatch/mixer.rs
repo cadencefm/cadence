@@ -1,5 +1,6 @@
 //! Sound Rack lifecycle, stereo effect chains, routing, and safe-delete action handlers.
 use crate::*;
+use crate::{document::SongEdit, workspace::RackEdit};
 use cadence_core::mixer::EffectKindTag;
 
 use crate::live_session::{MixFlag, SwitchIntent};
@@ -13,44 +14,10 @@ pub enum MixTarget {
 }
 
 impl MixTarget {
-    pub(crate) fn toggle(self, flag: MixFlag) -> Request {
-        Request::Switch(self, flag, SwitchIntent::Toggle)
-    }
-
-    pub(super) fn change(
-        self,
-        app: &mut App,
-        flag: MixFlag,
-        intent: SwitchIntent,
-    ) -> Result<Outcome> {
-        match self {
-            Self::Lane(lane) => app.switch_lane(lane, flag, intent),
-            Self::Rack(rack) => app.switch_rack(rack, flag, intent),
-            Self::Zone { rack, zone } => {
-                let target = app
-                    .voice_patch(rack)
-                    .context("Sound Rack missing")?
-                    .zone(zone)
-                    .with_context(|| format!("Zone z{zone} missing"))?;
-                let (edit, verb) = match flag {
-                    MixFlag::Mute => {
-                        let muted = intent.resolve(|| target.muted);
-                        (
-                            Edit::SetRackZoneMuted { rack, zone, muted },
-                            if muted { "Muted" } else { "Unmuted" },
-                        )
-                    }
-                    MixFlag::Solo => {
-                        let solo = intent.resolve(|| target.solo);
-                        (
-                            Edit::SetRackZoneSolo { rack, zone, solo },
-                            if solo { "Soloed" } else { "Unsoloed" },
-                        )
-                    }
-                };
-                let label = format!("{verb} zone {}", target.name);
-                app.commit(vec![edit], label)
-            }
+    pub(crate) fn toggle(self, flag: MixFlag) -> Command {
+        match flag {
+            MixFlag::Mute => Command::ToggleMute(self),
+            MixFlag::Solo => Command::ToggleSolo(self),
         }
     }
 }
@@ -65,54 +32,114 @@ pub enum BypassTarget {
     RackMod { rack: RackRef, modulator: u16 },
 }
 
-impl BypassTarget {
-    pub(crate) fn toggle(self) -> Request {
-        Request::Bypass(self, SwitchIntent::Toggle)
-    }
+pub(super) enum Bypass {
+    MuteRack(Id),
+    Edit(Box<SongEdit>),
+}
 
-    pub(super) fn change(self, app: &mut App, intent: SwitchIntent) -> Result<Outcome> {
-        match self {
-            Self::Node(id) => app.apply_set_node_bypass(id, intent),
+impl BypassTarget {
+    pub(super) fn plan(self, document: &Document, intent: SwitchIntent) -> Result<Bypass> {
+        let edit = match self {
+            Self::Node(id) => document.apply_set_node_bypass(id, intent)?,
             Self::Module { rack, zone, module } => {
-                app.apply_rack_set_module_bypass(rack, zone, module, intent)
+                let module_ref = document
+                    .authored_project()
+                    .voice_patch(rack)
+                    .context("Sound Rack missing")?
+                    .zone(zone)
+                    .context("Zone missing")?
+                    .module(module)
+                    .context("Module missing")?;
+                if matches!(intent, SwitchIntent::Toggle) && !module_ref.kind.tag().is_bypassable()
+                {
+                    return Ok(Bypass::MuteRack(rack));
+                }
+                document.apply_rack_set_module_bypass(rack, zone, module, intent)?
             }
-            Self::Effect(id) => app.apply_set_effect_bypass(id, intent),
+            Self::Effect(id) => document.apply_set_effect_bypass(id, intent)?,
             Self::RackMod { rack, modulator } => {
-                app.apply_rack_set_modulator_bypass(rack, modulator, intent)
+                document.apply_rack_set_modulator_bypass(rack, modulator, intent)?
             }
-        }
+        };
+        Ok(Bypass::Edit(Box::new(edit)))
     }
 }
 
-impl App {
-    pub(super) fn apply_create_rack(
-        &mut self,
-        name: String,
-        role: RackRole,
-        sound: Option<workflow::SoundChoice>,
-    ) -> Result<Outcome> {
-        let make = match role {
-            RackRole::Voice => {
-                let choice = sound.unwrap_or(workflow::SoundChoice::Template(RackTemplate::Synth));
-                let patch = self.materialize_sound_choice(&choice, false)?;
-                return self.create_voice_rack(name, patch);
-            }
-            RackRole::Bus => Rack::bus,
-            RackRole::Return => Rack::return_rack,
-            RackRole::Master => bail!("Master Rack already exists and cannot be duplicated"),
+impl Document {
+    pub(super) fn apply_set_node_bypass(
+        &self,
+        node: Id,
+        intent: crate::live_session::SwitchIntent,
+    ) -> Result<crate::document::SongEdit> {
+        let target = self.authored_project().node(node).context("Node missing")?;
+        let name = target.display_name();
+        let NodeBody::Apply { op, bypassed, .. } = &target.body else {
+            bail!("'{name}' is not a transform stage");
         };
-        let id = self.document().fresh_ids(1)?[0];
-        let out = self.commit(
-            vec![Edit::CreateRack {
-                rack: make(id, name),
-            }],
-            format!("Created {} Rack {id}", role.label()),
-        )?;
-        self.reveal_after_edit(StudioCommand::OpenRack(RackRef::Rack(id)));
-        Ok(out)
+        ensure!(op.can_bypass(), "{} cannot be bypassed", op.label());
+        let bypassed = intent.resolve(|| *bypassed);
+        let state = if bypassed { "bypassed" } else { "active" };
+        let edit = crate::document::SongEdit::new(
+            vec![Edit::SetNodeBypass { node, bypassed }],
+            format!("Node '{name}' {state}"),
+        );
+        Ok(match intent {
+            crate::live_session::SwitchIntent::Toggle => edit.material(),
+            crate::live_session::SwitchIntent::Set(_) => edit,
+        })
     }
 
-    pub(super) fn apply_rename_rack(&mut self, rack: Id, name: String) -> Result<Outcome> {
+    pub(super) fn zone_switch(
+        &self,
+        rack: Id,
+        zone: u16,
+        flag: MixFlag,
+        intent: SwitchIntent,
+    ) -> Result<SongEdit> {
+        let target = self
+            .authored_project()
+            .voice_patch(rack)
+            .context("Sound Rack missing")?
+            .zone(zone)
+            .with_context(|| format!("Zone z{zone} missing"))?;
+        let (edit, verb) = match flag {
+            MixFlag::Mute => {
+                let muted = intent.resolve(|| target.muted);
+                (
+                    Edit::SetRackZoneMuted { rack, zone, muted },
+                    if muted { "Muted" } else { "Unmuted" },
+                )
+            }
+            MixFlag::Solo => {
+                let solo = intent.resolve(|| target.solo);
+                (
+                    Edit::SetRackZoneSolo { rack, zone, solo },
+                    if solo { "Soloed" } else { "Unsoloed" },
+                )
+            }
+        };
+        let label = format!("{verb} zone {}", target.name);
+        Ok(SongEdit::new(vec![edit], label))
+    }
+
+    pub(super) fn create_rack(
+        &self,
+        name: String,
+        role: RackRole,
+        sound: Option<RackPatch>,
+    ) -> Result<SongEdit> {
+        let id = self.fresh_ids(1)?[0];
+        let rack = match role {
+            RackRole::Voice => Rack::voice(id, name, sound.context("Voice Rack needs a patch")?),
+            RackRole::Bus => Rack::bus(id, name),
+            RackRole::Return => Rack::return_rack(id, name),
+            RackRole::Master => bail!("Master Rack already exists and cannot be duplicated"),
+        };
+        let label = format!("Created {} Rack {id}", role.label());
+        Ok(SongEdit::new(vec![Edit::CreateRack { rack }], label).rack(RackEdit::Created(id)))
+    }
+
+    pub(super) fn apply_rename_rack(&self, rack: Id, name: String) -> Result<SongEdit> {
         let trimmed = drafts::form::validate_printable_name("Rack", &name, 80)?;
         ensure!(
             !trimmed.eq_ignore_ascii_case("Master"),
@@ -120,14 +147,19 @@ impl App {
         );
         ensure!(
             !self
-                .project()
+                .authored_project()
                 .racks
                 .iter()
                 .any(|r| r.id != rack && r.name.eq_ignore_ascii_case(&trimmed)),
             "A Rack named '{trimmed}' already exists"
         );
-        let old_name = self.rack(rack).context("Rack missing")?.name.clone();
-        self.commit(
+        let old_name = self
+            .authored_project()
+            .rack(rack)
+            .context("Rack missing")?
+            .name
+            .clone();
+        Ok(SongEdit::new(
             vec![Edit::UpdateRackMeta {
                 id: rack,
                 name: Some(trimmed.clone()),
@@ -135,18 +167,15 @@ impl App {
                 sends: None,
             }],
             format!("Renamed Rack '{old_name}' → '{trimmed}'"),
-        )
+        ))
     }
 
-    pub(super) fn apply_add_effect(
-        &mut self,
-        rack: RackRef,
-        kind: EffectKindTag,
-    ) -> Result<Outcome> {
-        let id = self.document().fresh_ids(1)?[0];
+    pub(super) fn apply_add_effect(&self, rack: RackRef, kind: EffectKindTag) -> Result<SongEdit> {
+        let id = self.fresh_ids(1)?[0];
         let mut device = kind.default_device(id);
         if device.supports_param(EffectParam::Mix) {
             if self
+                .authored_project()
                 .rack_ref(rack)
                 .is_some_and(|r| r.role() == RackRole::Return)
             {
@@ -155,29 +184,27 @@ impl App {
                 device.write_normalized(EffectParam::Mix, 0.3)?;
             }
         }
-        let in_same_rack = self.detail() == Detail::Rack(rack);
-        let out = self.commit(
+        Ok(SongEdit::new(
             vec![Edit::AddEffect {
                 rack,
                 device,
                 index: None,
             }],
             format!("Added {} device {id}", kind.label()),
-        )?;
-        self.set_selected_rack(rack);
-        if in_same_rack {
-            self.set_rack_chain_focus(rack, RackChainFocus::Effect(id));
-        } else {
-            self.push_back();
-            self.show_detail(Detail::Effect(id));
-        }
-        Ok(out)
+        )
+        .rack(RackEdit::AddedEffect(rack, id)))
     }
 
     pub(crate) fn effect_delete_summary(&self, device: Id) -> Result<String> {
-        let (owner, dev) = self.effect(device).context("Effect missing")?;
-        let owner_name = self.rack_name(owner);
-        let project = self.project();
+        let (owner, dev) = self
+            .authored_project()
+            .device(device)
+            .context("Effect missing")?;
+        let owner_name = self
+            .authored_project()
+            .rack_name(owner)
+            .context("Rack missing")?;
+        let project = self.authored_project();
         let mods = project
             .modulations
             .iter()
@@ -221,17 +248,13 @@ impl App {
         }
     }
 
-    pub(crate) fn request_delete_effect(&mut self, device: Id) -> Result<Outcome> {
-        let msg = self.effect_delete_summary(device)?;
-        self.open_confirm_overlay(ConfirmAction::DeleteEffect(device));
-        self.set_status(msg);
-        Ok(Outcome::default())
-    }
-
-    pub(super) fn apply_delete_effect(&mut self, device: Id) -> Result<Outcome> {
-        let (owner, dev) = self.effect(device).context("Effect missing")?;
+    pub(super) fn apply_delete_effect(&self, device: Id) -> Result<SongEdit> {
+        let (owner, dev) = self
+            .authored_project()
+            .device(device)
+            .context("Effect missing")?;
         let name = dev.name.clone();
-        let project = self.project();
+        let project = self.authored_project();
         let pruned_link_ids: Vec<u16> = project
             .rack_ref(owner)
             .map(|r| {
@@ -260,22 +283,21 @@ impl App {
             .collect();
         push_clear_pinned_values(project, matches_dev, &mut edits);
         edits.push(Edit::RemoveEffect { device });
-        let out = self.commit(edits, format!("Deleted effect {name}"))?;
-        if self.detail() == Detail::Effect(device) {
-            self.set_selected_rack(owner);
-            self.show_detail(Detail::Rack(owner));
-        }
-        Ok(out)
+        Ok(SongEdit::new(edits, format!("Deleted effect {name}")))
     }
 
     pub(super) fn apply_move_effect(
-        &mut self,
+        &self,
         device: Id,
         rack: RackRef,
         position: usize,
-    ) -> Result<Outcome> {
-        let dest_name = self.rack_name(rack).to_string();
-        self.commit(
+    ) -> Result<SongEdit> {
+        let dest_name = self
+            .authored_project()
+            .rack_name(rack)
+            .context("Rack missing")?
+            .to_string();
+        Ok(SongEdit::new(
             vec![Edit::MoveEffect {
                 device,
                 target_rack: rack,
@@ -283,17 +305,22 @@ impl App {
             }],
             format!("Moved effect {device} → {dest_name} slot {}", position + 1),
         )
+        .rack(RackEdit::MovedEffect { rack, device }))
     }
 
     pub(super) fn apply_set_effect_bypass(
-        &mut self,
+        &self,
         device: Id,
         intent: SwitchIntent,
-    ) -> Result<Outcome> {
-        let effect = self.effect(device).context("Effect missing")?.1;
+    ) -> Result<SongEdit> {
+        let effect = self
+            .authored_project()
+            .device(device)
+            .context("Effect missing")?
+            .1;
         let bypassed = intent.resolve(|| effect.bypassed);
         let name = effect.name.clone();
-        self.commit(
+        Ok(SongEdit::new(
             vec![Edit::UpdateEffect {
                 device,
                 name: None,
@@ -301,18 +328,19 @@ impl App {
                 kind: None,
             }],
             format!("{} {}", name, if bypassed { "bypassed" } else { "active" }),
-        )
+        ))
     }
 
-    pub(super) fn apply_rename_effect(&mut self, device: Id, name: String) -> Result<Outcome> {
+    pub(super) fn apply_rename_effect(&self, device: Id, name: String) -> Result<SongEdit> {
         let trimmed = drafts::form::validate_printable_name("Effect", &name, 80)?;
         let old_name = self
-            .effect(device)
+            .authored_project()
+            .device(device)
             .context("Effect missing")?
             .1
             .name
             .clone();
-        self.commit(
+        Ok(SongEdit::new(
             vec![Edit::UpdateEffect {
                 device,
                 name: Some(trimmed.clone()),
@@ -320,13 +348,22 @@ impl App {
                 kind: None,
             }],
             format!("Renamed effect '{old_name}' → '{trimmed}'"),
-        )
+        ))
     }
 
-    pub(super) fn apply_set_rack_output(&mut self, rack: Id, output: RackRef) -> Result<Outcome> {
-        let rack_name = self.rack(rack).context("Rack missing")?.name.clone();
-        let out_name = self.rack_name(output).to_string();
-        self.commit(
+    pub(super) fn apply_set_rack_output(&self, rack: Id, output: RackRef) -> Result<SongEdit> {
+        let rack_name = self
+            .authored_project()
+            .rack(rack)
+            .context("Rack missing")?
+            .name
+            .clone();
+        let out_name = self
+            .authored_project()
+            .rack_name(output)
+            .context("Rack missing")?
+            .to_string();
+        Ok(SongEdit::new(
             vec![Edit::UpdateRackMeta {
                 id: rack,
                 name: None,
@@ -334,27 +371,30 @@ impl App {
                 sends: None,
             }],
             format!("{rack_name} output → {out_name}"),
-        )
+        ))
     }
 
     pub(super) fn apply_set_rack_send(
-        &mut self,
+        &self,
         rack: Id,
         target: Id,
         amount: Option<f32>,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         let mut edits = Vec::new();
-        push_rack_send(self.project(), rack, target, amount, &mut edits)?;
-        self.commit(edits, "Updated Rack send".into())
+        push_rack_send(self.authored_project(), rack, target, amount, &mut edits)?;
+        Ok(SongEdit::new(edits, "Updated Rack send".into()))
     }
 
     pub(super) fn apply_rack_add_modulator(
-        &mut self,
+        &self,
         rack: RackRef,
         kind: cadence_core::mixer::RackModKindTag,
         name: Option<String>,
-    ) -> Result<Outcome> {
-        let rack_obj = self.rack_ref(rack).context("Rack missing")?;
+    ) -> Result<SongEdit> {
+        let rack_obj = self
+            .authored_project()
+            .rack_ref(rack)
+            .context("Rack missing")?;
         ensure!(
             rack_obj.modulators.len() < cadence_core::mixer::MAX_RACK_MODULATORS,
             "Rack already has the maximum {} modulators",
@@ -372,23 +412,24 @@ impl App {
             bypassed: false,
             trigger_lane: None,
         };
-        let rack_name = self.rack_name(rack).to_string();
-        let out = self.commit(
+        let rack_name = self
+            .authored_project()
+            .rack_name(rack)
+            .context("Rack missing")?
+            .to_string();
+        Ok(SongEdit::new(
             vec![Edit::AddRackModulator { rack, modulator }],
             format!("Added {mod_name} to {rack_name}"),
-        )?;
-        if self.detail() == Detail::Rack(rack) {
-            self.set_rack_chain_focus(rack, RackChainFocus::Modulator(mod_id));
-        }
-        Ok(out)
+        )
+        .rack(RackEdit::AddedModulator(rack, mod_id)))
     }
 
     pub(super) fn apply_rack_remove_modulator(
-        &mut self,
+        &self,
         rack: RackRef,
         modulator: u16,
-    ) -> Result<Outcome> {
-        let project = self.project();
+    ) -> Result<SongEdit> {
+        let project = self.authored_project();
         let rack_obj = project.rack_ref(rack).context("Rack missing")?;
         let mod_name = rack_obj
             .modulator(modulator)
@@ -418,22 +459,26 @@ impl App {
             .collect();
         push_clear_pinned_values(project, matches_mod, &mut edits);
         edits.push(Edit::RemoveRackModulator { rack, modulator });
-        self.commit(edits, format!("Removed modulator {mod_name}"))
+        Ok(SongEdit::new(
+            edits,
+            format!("Removed modulator {mod_name}"),
+        ))
     }
 
     pub(super) fn apply_rack_set_modulator_bypass(
-        &mut self,
+        &self,
         rack: RackRef,
         modulator: u16,
         intent: SwitchIntent,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         let m = self
+            .authored_project()
             .rack_ref(rack)
             .and_then(|r| r.modulator(modulator))
             .context("Rack modulator missing")?;
         let bypassed = intent.resolve(|| m.bypassed);
         let mod_name = m.name.clone();
-        self.commit(
+        Ok(SongEdit::new(
             vec![Edit::UpdateRackModulator {
                 rack,
                 modulator,
@@ -445,16 +490,17 @@ impl App {
                 "{} {mod_name}",
                 if bypassed { "Bypassed" } else { "Enabled" }
             ),
-        )
+        ))
     }
 
     pub(super) fn apply_rack_set_modulator_trigger_lane(
-        &mut self,
+        &self,
         rack: RackRef,
         modulator: u16,
         lane: Option<Id>,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         let mod_name = self
+            .authored_project()
             .rack_ref(rack)
             .and_then(|r| r.modulator(modulator))
             .context("Rack modulator missing")?
@@ -462,12 +508,13 @@ impl App {
             .clone();
         let lane_label = match lane {
             Some(lid) => self
+                .authored_project()
                 .lane(lid)
                 .map(|l| l.name.clone())
                 .context("Trigger lane missing")?,
             None => "Any Incoming".into(),
         };
-        self.commit(
+        Ok(SongEdit::new(
             vec![Edit::UpdateRackModulator {
                 rack,
                 modulator,
@@ -476,18 +523,21 @@ impl App {
                 trigger_lane: Some(lane),
             }],
             format!("{mod_name} trigger → {lane_label}"),
-        )
+        ))
     }
 
     pub(super) fn apply_rack_add_mod_link(
-        &mut self,
+        &self,
         rack: RackRef,
         from_mod: u16,
         target: cadence_core::mixer::RackModTarget,
         amount: f32,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         ensure!(amount.is_finite(), "Modulation depth must be finite");
-        let rack_obj = self.rack_ref(rack).context("Rack missing")?;
+        let rack_obj = self
+            .authored_project()
+            .rack_ref(rack)
+            .context("Rack missing")?;
         let mod_name = rack_obj
             .modulator(from_mod)
             .context("Rack modulator missing")?
@@ -508,22 +558,18 @@ impl App {
         let link_id = rack_obj.next_mod_link_id();
         let clamped = amount.clamp(-1.0, 1.0);
         let link = cadence_core::mixer::RackModLink::new(link_id, from_mod, target, clamped);
-        self.commit(
+        Ok(SongEdit::new(
             vec![Edit::AddRackModLink { rack, link }],
             format!(
                 "Linked {mod_name} → {} ({:+.0}%)",
-                self.project().format_rack_mod_target(rack, target),
+                self.authored_project().format_rack_mod_target(rack, target),
                 clamped * 100.0
             ),
-        )
+        ))
     }
 
-    pub(super) fn apply_rack_remove_mod_link(
-        &mut self,
-        rack: RackRef,
-        link: u16,
-    ) -> Result<Outcome> {
-        let project = self.project();
+    pub(super) fn apply_rack_remove_mod_link(&self, rack: RackRef, link: u16) -> Result<SongEdit> {
+        let project = self.authored_project();
         let rack_obj = project.rack_ref(rack).context("Rack missing")?;
         ensure!(rack_obj.mod_link(link).is_some(), "Modulation link missing");
         let matches_link = |addr: ParamRef| matches!(addr, ParamRef::RackModLink { rack: r, link: l } if r == rack && l == link);
@@ -535,7 +581,7 @@ impl App {
             .collect();
         push_clear_pinned_values(project, matches_link, &mut edits);
         edits.push(Edit::RemoveRackModLink { rack, link });
-        self.commit(edits, "Removed rack modulation link".into())
+        Ok(SongEdit::new(edits, "Removed rack modulation link".into()))
     }
 
     fn param_targets_rack(addr: ParamRef, id: Id, chain_ids: &[Id], lane_ids: &[Id]) -> bool {
@@ -560,7 +606,7 @@ impl App {
     }
 
     pub(crate) fn rack_delete_summary(&self, id: Id) -> Result<String> {
-        let project = self.project();
+        let project = self.authored_project();
         let rack = project.rack(id).context("Rack missing")?;
         let chain_ids: Vec<Id> = rack.chain.iter().map(|d| d.id).collect();
         let lane_ids: Vec<Id> = project
@@ -671,21 +717,126 @@ impl App {
         Ok(detail)
     }
 
+    pub(super) fn unlink_graph_cables(&self, cables: &[view::GraphCable]) -> Result<SongEdit> {
+        use crate::view::GraphCable;
+        use std::collections::{BTreeMap, BTreeSet};
+        let mut edits: Vec<Edit> = Vec::new();
+        let mut mod_ids: BTreeSet<Id> = BTreeSet::new();
+        let mut duck_ids: BTreeSet<Id> = BTreeSet::new();
+        let mut send_removals: BTreeMap<Id, BTreeSet<Id>> = BTreeMap::new();
+        let mut bus_resets: BTreeSet<Id> = BTreeSet::new();
+        let mut filter_env_devs: BTreeSet<Id> = BTreeSet::new();
+        let mut macro_binding_removals: BTreeMap<u8, Vec<usize>> = BTreeMap::new();
+
+        for cable in cables {
+            match *cable {
+                GraphCable::Modulation(id) => {
+                    mod_ids.insert(id);
+                }
+                GraphCable::Duck(id) => {
+                    duck_ids.insert(id);
+                }
+                GraphCable::Send { source, target, .. } => {
+                    send_removals.entry(source).or_default().insert(target);
+                    for m in &self.authored_project().modulations {
+                        if matches!(
+                            m.target,
+                            ParamRef::Send {
+                                rack: RackRef::Rack(r),
+                                target: ret,
+                            } if r == source && ret == target
+                        ) {
+                            mod_ids.insert(m.id);
+                        }
+                    }
+                }
+                GraphCable::BusRoute { rack, .. } => {
+                    bus_resets.insert(rack);
+                }
+                GraphCable::FilterEnv { device, .. } => {
+                    filter_env_devs.insert(device);
+                }
+                GraphCable::MacroBinding { index, binding } => {
+                    macro_binding_removals
+                        .entry(index)
+                        .or_default()
+                        .push(binding);
+                }
+            }
+        }
+        for id in mod_ids {
+            edits.push(Edit::RemoveModulation { id });
+        }
+        for id in duck_ids {
+            edits.push(Edit::RemoveDuck { id });
+        }
+        let mut touched_racks: BTreeSet<Id> = send_removals.keys().copied().collect();
+        touched_racks.extend(bus_resets.iter().copied());
+        for rack_id in touched_racks {
+            if let Some(r) = self.authored_project().rack(rack_id) {
+                let sends = send_removals.get(&rack_id).map(|targets| {
+                    r.out
+                        .sends
+                        .iter()
+                        .filter(|s| !targets.contains(&s.target))
+                        .cloned()
+                        .collect()
+                });
+                let output = bus_resets.contains(&rack_id).then_some(RackRef::Master);
+                edits.push(Edit::UpdateRackMeta {
+                    id: rack_id,
+                    name: None,
+                    output,
+                    sends,
+                });
+            }
+        }
+        for dev_id in filter_env_devs {
+            edits.push(self.filter_source_edit(dev_id, None)?);
+        }
+        for (index, mut bindings) in macro_binding_removals {
+            if let Some(mut mac) = self.authored_project().macro_control(index).cloned() {
+                bindings.sort_unstable();
+                bindings.dedup();
+                for b_idx in bindings.into_iter().rev() {
+                    if b_idx < mac.bindings.len() {
+                        mac.bindings.remove(b_idx);
+                    }
+                }
+                edits.push(Edit::PutMacro { macro_control: mac });
+            }
+        }
+        let n = cables.len();
+        Ok(SongEdit::new(edits, format!("Unlinked {n} cables")))
+    }
+
+    fn filter_source_edit(&self, device: Id, next: Option<Id>) -> Result<Edit> {
+        let (_, effect) = self
+            .authored_project()
+            .device(device)
+            .context("Effect missing")?;
+        let cadence_core::mixer::EffectKind::Filter(mut patch) = effect.kind else {
+            bail!("Only Filter effects support a rhythmic envelope source");
+        };
+        patch.env_node_id = next;
+        Ok(Edit::UpdateEffect {
+            device,
+            name: None,
+            bypassed: None,
+            kind: Some(cadence_core::mixer::EffectKind::Filter(patch)),
+        })
+    }
+
     pub(super) fn apply_set_filter_env_source(
-        &mut self,
+        &self,
         device: Id,
         next: Option<Id>,
-    ) -> Result<Outcome> {
-        let edit = self.effect_edit(device, |d| match &mut d.kind {
-            cadence_core::mixer::EffectKind::Filter(fp) => {
-                fp.env_node_id = next;
-                Ok(())
-            }
-            _ => bail!("Only Filter effects support a rhythmic envelope source"),
-        })?;
+        groove_count: usize,
+    ) -> Result<SongEdit> {
+        let edit = self.filter_source_edit(device, next)?;
         let label = match next {
             None => {
-                let count = self.filter_grooves().len();
+                let count = groove_count;
                 if count == 0 {
                     "Env Source → Groove Bank (empty · neutral pulse)".into()
                 } else {
@@ -697,28 +848,18 @@ impl App {
             }
             Some(nid) => format!(
                 "Env Source → Node: {}",
-                self.node(nid)
+                self.authored_project()
+                    .node(nid)
                     .map_or_else(|| "?".to_string(), |n| n.display_name())
             ),
         };
-        let out = self.commit(vec![edit], label.clone())?;
-        self.set_status(label);
-        Ok(out)
+        Ok(SongEdit::new(vec![edit], label))
     }
 
-    pub(crate) fn request_delete_rack(&mut self, id: Id) -> Result<Outcome> {
-        let detail = self.rack_delete_summary(id)?;
-        let single_line = detail.replace('\n', " · ");
-        self.open_confirm_overlay(ConfirmAction::DeleteRack(id));
-        self.set_status(single_line);
-        Ok(Outcome::default())
-    }
-
-    pub(super) fn delete_rack_safe(&mut self, id: Id) -> Result<Outcome> {
-        let project = self.project();
+    pub(super) fn delete_rack_safe(&self, id: Id) -> Result<SongEdit> {
+        let project = self.authored_project();
         let rack = project.rack(id).context("Rack missing")?;
         let rack_name = rack.name.clone();
-        let was_voice = rack.role() == RackRole::Voice;
         let chain_ids: Vec<Id> = rack.chain.iter().map(|d| d.id).collect();
         let lane_ids: Vec<Id> = project
             .lanes
@@ -787,33 +928,7 @@ impl App {
             format!("Deleted Rack '{rack_name}'")
         };
 
-        let was_viewing_deleted = self.detail() == Detail::Rack(RackRef::Rack(id))
-            || matches!(self.detail(), Detail::Effect(dev) if chain_ids.contains(&dev));
-
-        let out = self.commit(edits, label)?;
-        if self
-            .selected_lane()
-            .is_some_and(|lid| lane_ids.contains(&lid))
-        {
-            self.select_lane(self.project().lanes.first().map(|l| l.id));
-        }
-        let next_rack = if was_voice {
-            self.project()
-                .voice_racks()
-                .next()
-                .map_or(RackRef::Master, |r| RackRef::Rack(r.id))
-        } else {
-            RackRef::Master
-        };
-        if self.selected_rack() == RackRef::Rack(id) {
-            self.set_selected_rack(next_rack);
-        }
-        if was_viewing_deleted {
-            self.set_selected_rack(next_rack);
-            self.show_detail(Detail::Rack(next_rack));
-        }
-        self.normalize_focus();
-        Ok(out)
+        Ok(SongEdit::new(edits, label))
     }
 }
 

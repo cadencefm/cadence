@@ -1,7 +1,6 @@
 //! Semantic Take deck view: bar-by-bar strip of heard performance, override/edit
 //! markers, loop indicators, and range selection for `Action::KeepRange` / `Alt+c`.
 pub use crate::live_session::TakeEventMarker;
-use crate::App;
 
 #[derive(Clone, Debug)]
 pub struct TakeDeckView {
@@ -109,22 +108,18 @@ pub struct TakeBarSummary {
     pub in_mark: bool,
 }
 
-impl App {
-    pub(crate) fn take_bar_count(&self) -> usize {
-        self.session()
-            .take_summary()
-            .map_or(0, |summary| summary.bars.len())
-    }
-}
-
 impl super::FrameProjection<'_> {
     pub(super) fn build_take_view(&self) -> TakeDeckView {
-        let take_armed = self.app.takes().armed;
-        let active_recording = self.app.take_recording().is_some();
-        let take_capped = self.app.take_capped();
-        let visual_selecting = self.app.takes().visual_anchor.is_some();
+        let take_armed = self.playback.takes().armed;
+        let active_recording = self.playback.takes().recording().is_some();
+        let take_capped = self.playback.takes().is_capped();
+        let visual_selecting = self.playback.takes().visual_anchor.is_some();
 
-        let Some(cached) = self.app.session().take_summary() else {
+        let Some(cached) = self
+            .playback
+            .takes()
+            .summary(self.playback.transport_next())
+        else {
             return TakeDeckView {
                 take_armed,
                 active_recording,
@@ -133,7 +128,7 @@ impl super::FrameProjection<'_> {
                 review_error: None,
                 visual_selecting: false,
                 empty: true,
-                title: self.app.project().title.to_string(),
+                title: self.playback.document().project().title.to_string(),
                 total_bars: 0,
                 cursor_bar: 0,
                 mark_range: None,
@@ -144,13 +139,13 @@ impl super::FrameProjection<'_> {
 
         let total_bars = cached.bars.len();
         let cursor_bar = self
-            .app
+            .playback
             .takes()
             .cursor_bar
             .min(total_bars.saturating_sub(1));
         let mark_range = clamp_take_mark_range(
-            self.app.takes().mark_start,
-            self.app.takes().mark_end,
+            self.playback.takes().mark_start,
+            self.playback.takes().mark_end,
             cursor_bar,
             total_bars,
         );
@@ -174,7 +169,7 @@ impl super::FrameProjection<'_> {
             take_armed,
             active_recording,
             take_capped,
-            recovery_required: self.app.takes().recovery_notice().is_some(),
+            recovery_required: self.playback.takes().recovery_notice().is_some(),
             review_error: cached.review_error.clone(),
             visual_selecting,
             empty: false,

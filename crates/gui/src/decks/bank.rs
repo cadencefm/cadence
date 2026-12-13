@@ -132,28 +132,21 @@ impl LaunchGeometry {
     }
 }
 
-pub(crate) fn update_bank_viewport(
-    app: &mut cadence_app::App,
-    tile: cadence_app::layout::TileId,
+pub(crate) fn bank_capacity(
     w: f32,
     h: f32,
-) {
-    let Some(context) = app.bank_viewport_context(tile) else {
-        return;
-    };
-    let zoomed = app.layout().zoomed();
-    let family = app.config().font_family;
+    context: cadence_app::view::BankViewportContext,
+    sections: &[cadence_app::view::BankSectionItem],
+    jam: bool,
+    zoomed: bool,
+    family: cadence_app::view::FontFamily,
+) -> BankCapacity {
     let metrics = crate::font::global_slug_atlas().metrics_for(family, false);
     let font = crate::metrics::FontTokens::from_family(family, metrics, 1.0);
     let limit = section_limit(h, zoomed);
-    let sections = if limit > 0 {
-        app.bank_sections_view()
-    } else {
-        Vec::new()
-    };
     let window = paginate_section_pills(
-        &sections,
-        app.is_jam(),
+        sections,
+        jam,
         context.section_scroll,
         w,
         font.small * font.mono_advance_ratio,
@@ -180,17 +173,14 @@ pub(crate) fn update_bank_viewport(
         - MATERIAL_PAD
         - MATERIAL_HEADER;
     let material = (material_h / material_row_h(context.zoom)).floor().max(1.0) as usize;
-    app.set_bank_viewport(
-        tile,
-        BankCapacity::new(
-            geometry.rows,
-            material,
-            slots,
-            window.total_rows,
-            limit,
-            window.first_row,
-        ),
-    );
+    BankCapacity::new(
+        geometry.rows,
+        material,
+        slots,
+        window.total_rows,
+        limit,
+        window.first_row,
+    )
 }
 
 fn draw_bank_empty_create_row(

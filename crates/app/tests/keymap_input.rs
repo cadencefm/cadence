@@ -23,11 +23,11 @@ fn hermetic_app(project: Project, filename: &str) -> (tempfile::TempDir, App) {
 }
 
 fn send(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> cadence_app::Outcome {
-    app.handle_key(KeyEvent::new(code, modifiers)).unwrap()
+    app.apply(KeyEvent::new(code, modifiers)).unwrap()
 }
 
 fn send_repeat(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> cadence_app::Outcome {
-    app.handle_key(KeyEvent::new_with_kind(
+    app.apply(KeyEvent::new_with_kind(
         code,
         modifiers,
         KeyEventKind::Repeat,
@@ -37,8 +37,8 @@ fn send_repeat(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> cadence
 
 fn snap_view(app: &App) -> cadence_app::view::FrameView {
     let snap = AudioSnapshot {
-        playing: app.playing(),
-        absolute_step: app.transport_step(),
+        playing: app.playback().playing(),
+        absolute_step: app.playback().transport_step(),
         sample_rate: 48_000,
         ..AudioSnapshot::default()
     };
@@ -105,6 +105,7 @@ fn full_scope_app() -> (tempfile::TempDir, App) {
     })
     .unwrap();
     let voice_rack = app
+        .document()
         .project()
         .voice_racks()
         .next()
@@ -131,6 +132,7 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
     let (_dir, mut app) = full_scope_app();
 
     let derived_id = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -138,6 +140,7 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
         .expect("derived node")
         .id;
     let notes_id = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -145,6 +148,7 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
         .expect("Motif node")
         .id;
     let values_id = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -152,6 +156,7 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
         .expect("ScopeVal node")
         .id;
     let rhythm_id = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -159,6 +164,7 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
         .expect("ScopeRhy node")
         .id;
     let euc_id = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -166,6 +172,7 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
         .expect("ScopeEuc node")
         .id;
     let placement_id = app
+        .document()
         .project()
         .lanes
         .iter()
@@ -173,10 +180,17 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
         .next()
         .expect("placement")
         .id;
-    let section_instance_id = app.project().instances[0].id;
-    let lane_id = app.project().lanes[0].id;
-    let voice_rack_id = app.project().voice_racks().next().expect("voice rack").id;
+    let section_instance_id = app.document().project().instances[0].id;
+    let lane_id = app.document().project().lanes[0].id;
+    let voice_rack_id = app
+        .document()
+        .project()
+        .voice_racks()
+        .next()
+        .expect("voice rack")
+        .id;
     let kit_id = app
+        .document()
         .project()
         .racks
         .iter()
@@ -184,12 +198,14 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
         .expect("ScopeKit")
         .id;
     let filter_id = app
+        .document()
         .project()
         .all_effects()
         .find(|d| matches!(d.kind, EffectKind::Filter(_)))
         .expect("filter")
         .id;
     let delay_id = app
+        .document()
         .project()
         .all_effects()
         .find(|d| matches!(d.kind, EffectKind::Delay(_)))
@@ -198,17 +214,20 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
 
     let assert_modeless_scope = |app: &mut App, label: &str| {
         assert_eq!(
-            app.mode_name(),
+            app.bindings().mode_name(),
             "STUDIO",
             "{label}: workspace must remain modeless STUDIO"
         );
-        assert_eq!(app.ui_mode_kind(), UiModeKind::Normal);
+        assert_eq!(
+            app.frame_view(&Default::default(), "").chrome.mode_kind,
+            UiModeKind::Normal
+        );
         assert!(
-            !app.hints().is_empty(),
+            !app.commands().hints().is_empty(),
             "{label}: STUDIO hints must be non-empty"
         );
-        let rev_before = app.revision();
-        let proj_before = app.project().clone();
+        let rev_before = app.document().revision();
+        let proj_before = app.document().project().clone();
         let cfg_before = app.config().clone();
         for (code, mods) in [
             (KeyCode::Char('h'), KeyModifiers::NONE),
@@ -229,26 +248,30 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
         ] {
             send(app, code, mods);
             assert_eq!(
-                app.mode_name(),
+                app.bindings().mode_name(),
                 "STUDIO",
                 "{label}: unbound motion key {code:?} must stay in STUDIO"
             );
-            assert_eq!(app.revision(), rev_before, "{label}: {code:?} mutated rev");
-            assert_eq!(app.project(), &proj_before);
+            assert_eq!(
+                app.document().revision(),
+                rev_before,
+                "{label}: {code:?} mutated rev"
+            );
+            assert_eq!(app.document().project(), &proj_before);
             assert_eq!(app.config(), &cfg_before);
         }
 
         // `e` opens Exact Value Entry (or properties sheet when no scalar is focused), staying modeless.
         app.press_keys(["e"]).unwrap();
         assert_ne!(
-            app.mode_name(),
+            app.bindings().mode_name(),
             "EDIT",
             "{label}: `e` must stay modeless and never report EDIT"
         );
-        if app.mode_name() != "STUDIO" {
+        if app.bindings().mode_name() != "STUDIO" {
             app.press_keys(["Esc"]).unwrap();
         }
-        assert_eq!(app.mode_name(), "STUDIO");
+        assert_eq!(app.bindings().mode_name(), "STUDIO");
     };
 
     // 1-2. ArrangePlacements & ArrangeEvaluated
@@ -327,7 +350,7 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
     assert_modeless_scope(&mut app, "DetailPlacement");
 
     // 19. DetailSection
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangeSection {
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangeSection {
         instance_id: section_instance_id,
     })
     .unwrap();
@@ -378,44 +401,64 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
 
     // 1. Direct `1..5` left-hand deck focus (`5` always focuses Sample; `G → W` focuses Bank).
     app.press_keys(["1"]).unwrap();
-    assert_eq!(app.focused_canvas(), Some(Workspace::Arrange));
+    assert_eq!(
+        app.editor().workspace().focused_canvas(),
+        Some(Workspace::Arrange)
+    );
     app.press_keys(["2"]).unwrap();
-    assert_eq!(app.focused_canvas(), Some(Workspace::Pattern));
+    assert_eq!(
+        app.editor().workspace().focused_canvas(),
+        Some(Workspace::Pattern)
+    );
     app.press_keys(["3"]).unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Rack));
+    assert_eq!(
+        app.editor().workspace().focused_deck_kind(),
+        Some(DeckKind::Rack)
+    );
     app.press_keys(["4"]).unwrap();
-    assert_eq!(app.focused_canvas(), Some(Workspace::Mixer));
+    assert_eq!(
+        app.editor().workspace().focused_canvas(),
+        Some(Workspace::Mixer)
+    );
     app.press_keys(["5"]).unwrap();
     assert_eq!(
-        app.focused_deck_kind(),
+        app.editor().workspace().focused_deck_kind(),
         Some(DeckKind::Sample),
         "`5` must focus Sample consistently with G → 5 and tile lens switchers"
     );
     app.press_keys(["g", "w"]).unwrap();
     assert_eq!(
-        app.focused_deck_kind(),
+        app.editor().workspace().focused_deck_kind(),
         Some(DeckKind::Bank),
         "`G → W` must focus Bank"
     );
 
     // `Tab` and `Shift+Tab` cycle split pane focus cleanly.
     app.press_keys(["z", "d", "1"]).unwrap(); // Arrange + Pattern split
-    let focused_a = app.focused_deck_kind();
+    let focused_a = app.editor().workspace().focused_deck_kind();
     app.press_keys(["Tab"]).unwrap();
-    let focused_b = app.focused_deck_kind();
+    let focused_b = app.editor().workspace().focused_deck_kind();
     assert_ne!(focused_a, focused_b);
     send(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT);
-    assert_eq!(app.focused_deck_kind(), focused_a);
+    assert_eq!(app.editor().workspace().focused_deck_kind(), focused_a);
 
     // 2. Action Palette summoners: `` ` ``, `Ctrl+K`, `Ctrl+Shift+P` (`:` stays unbound).
     for step in ["`", "Ctrl+k", "Ctrl+Shift+P"] {
         app.press_keys([step]).unwrap();
-        assert_eq!(app.mode_name(), "PALETTE", "{step} must summon PALETTE");
+        assert_eq!(
+            app.bindings().mode_name(),
+            "PALETTE",
+            "{step} must summon PALETTE"
+        );
         app.press_keys(["Esc"]).unwrap();
-        assert_eq!(app.mode_name(), "STUDIO");
+        assert_eq!(app.bindings().mode_name(), "STUDIO");
     }
     app.press_keys([":"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO", "`:` must stay unbound");
+    assert_eq!(
+        app.bindings().mode_name(),
+        "STUDIO",
+        "`:` must stay unbound"
+    );
 
     // 3. Full CUA shortcuts (`Ctrl+F` & `Ctrl+O` File Hub, `Ctrl+Shift+S` Save As, `Ctrl+Shift+E` Export,
     //    `Ctrl+N` Create, `Ctrl+Shift+N` New Project, `Ctrl+,` Settings, `Ctrl+I` Song Props,
@@ -437,50 +480,51 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
     ] {
         send(&mut app, KeyCode::Char(ch), mods);
         assert_eq!(
-            app.mode_name(),
+            app.bindings().mode_name(),
             expected_mode,
             "Chord ({ch:?}, {mods:?}) must open {expected_mode}"
         );
         send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-        assert_eq!(app.mode_name(), "STUDIO");
+        assert_eq!(app.bindings().mode_name(), "STUDIO");
     }
 
     send(&mut app, KeyCode::Char('?'), ctrl);
-    assert_eq!(app.mode_name(), "HELP");
+    assert_eq!(app.bindings().mode_name(), "HELP");
     send(&mut app, KeyCode::Char('?'), ctrl);
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 
     // 4. `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Y`, and `Ctrl+R` Undo & Redo in Workspace AND SongProperties.
-    let bpm_orig = app.project().bpm.as_f64();
+    let bpm_orig = app.document().project().bpm.as_f64();
     app.apply(Action::SetTempo { bpm: 142.0 }).unwrap();
-    assert_eq!(app.project().bpm.as_f64(), 142.0);
+    assert_eq!(app.document().project().bpm.as_f64(), 142.0);
     send(&mut app, KeyCode::Char('z'), ctrl);
-    assert_eq!(app.project().bpm.as_f64(), bpm_orig);
+    assert_eq!(app.document().project().bpm.as_f64(), bpm_orig);
     send(&mut app, KeyCode::Char('Z'), cs);
-    assert_eq!(app.project().bpm.as_f64(), 142.0);
+    assert_eq!(app.document().project().bpm.as_f64(), 142.0);
     send(&mut app, KeyCode::Char('z'), ctrl);
-    assert_eq!(app.project().bpm.as_f64(), bpm_orig);
+    assert_eq!(app.document().project().bpm.as_f64(), bpm_orig);
     send(&mut app, KeyCode::Char('y'), ctrl);
-    assert_eq!(app.project().bpm.as_f64(), 142.0);
+    assert_eq!(app.document().project().bpm.as_f64(), 142.0);
     send(&mut app, KeyCode::Char('z'), ctrl);
-    assert_eq!(app.project().bpm.as_f64(), bpm_orig);
+    assert_eq!(app.document().project().bpm.as_f64(), bpm_orig);
     send(&mut app, KeyCode::Char('r'), ctrl);
-    assert_eq!(app.project().bpm.as_f64(), 142.0);
+    assert_eq!(app.document().project().bpm.as_f64(), 142.0);
 
     app.apply(StudioCommand::SongProperties {
         row: SongPropRow::Tempo,
         edit: false,
     })
     .unwrap();
-    assert_eq!(app.mode_name(), "SONG PROPS");
+    assert_eq!(app.bindings().mode_name(), "SONG PROPS");
     send(&mut app, KeyCode::Char('z'), ctrl);
-    assert_eq!(app.project().bpm.as_f64(), bpm_orig);
+    assert_eq!(app.document().project().bpm.as_f64(), bpm_orig);
     send(&mut app, KeyCode::Char('Z'), cs);
-    assert_eq!(app.project().bpm.as_f64(), 142.0);
+    assert_eq!(app.document().project().bpm.as_f64(), 142.0);
     send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
     // 5. `Ctrl+X/C/V/A` CUA clipboard & selection on Pattern Notes.
     let notes_id = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -489,10 +533,10 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
         .id;
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
+    app.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap();
     let step0_count = |app: &App| -> usize {
-        match &app.project().node(notes_id).unwrap().body {
+        match &app.document().project().node(notes_id).unwrap().body {
             cadence_core::material::NodeBody::Notes { events, .. } => {
                 events.iter().filter(|e| e.step == 0).count()
             }
@@ -507,32 +551,37 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
     send(&mut app, KeyCode::Char('v'), ctrl);
     assert_eq!(step0_count(&app), step0_before);
     send(&mut app, KeyCode::Char('a'), ctrl);
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 
     // 6. `Ctrl+J` & `Ctrl+Shift+J` toggle Jam (including cancelling active PresetBrowser preview).
-    let voice_rack_id = app.project().voice_racks().next().unwrap().id;
+    let voice_rack_id = app.document().project().voice_racks().next().unwrap().id;
     app.apply(StudioCommand::OpenRack(RackRef::Rack(voice_rack_id)))
         .unwrap();
-    app.apply(StudioCommand::browse_presets(&app)).unwrap();
-    assert_eq!(app.mode_name(), "PRESETS");
+    app.apply(cadence_app::StudioCommand::BrowsePresets(
+        app.editor()
+            .workspace()
+            .active_voice_rack(app.document().project()),
+    ))
+    .unwrap();
+    assert_eq!(app.bindings().mode_name(), "PRESETS");
     send(&mut app, KeyCode::Char('J'), cs);
-    assert_eq!(app.mode_name(), "JAM");
+    assert_eq!(app.bindings().mode_name(), "JAM");
     send(&mut app, KeyCode::Char('j'), ctrl);
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 
     // 7. `Ctrl+Q` triggers Confirm guard when project is dirty.
-    assert!(app.dirty());
+    assert!(app.document().dirty());
     let quit_out = send(&mut app, KeyCode::Char('q'), ctrl);
     assert!(!quit_out.quit);
-    assert_eq!(app.mode_name(), "CONFIRM");
+    assert_eq!(app.bindings().mode_name(), "CONFIRM");
     send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 
     // 8. `Ctrl+U` clears text in Search; `Ctrl+=/+/-` & `Ctrl+0` zoom in STUDIO and STEP INSERT.
     app.press_keys(["/", "a", "b", "c"]).unwrap();
-    assert_eq!(app.mode_name(), "SEARCH");
+    assert_eq!(app.bindings().mode_name(), "SEARCH");
     send(&mut app, KeyCode::Char('u'), ctrl);
-    assert_eq!(app.mode_name(), "SEARCH");
+    assert_eq!(app.bindings().mode_name(), "SEARCH");
     send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
     app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
@@ -540,7 +589,7 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
     send(&mut app, KeyCode::Char('+'), cs);
     send(&mut app, KeyCode::Char('-'), ctrl);
     send(&mut app, KeyCode::Char('0'), ctrl);
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 }
 
 #[test]
@@ -586,7 +635,10 @@ fn unified_cursor_pies_q_g_t_z_v_enforce_safe_tags_petal_cap_and_crown_value_ent
         RadialLeader::Stage,
         RadialLeader::Interpolation,
     ] {
-        let ring = app.build_radial_ring(RadialTarget::Leader(leader));
+        let ring = app
+            .commands()
+            .menu()
+            .build_radial_ring(RadialTarget::Leader(leader));
         check_ring_tree(&ring);
     }
 
@@ -595,38 +647,47 @@ fn unified_cursor_pies_q_g_t_z_v_enforce_safe_tags_petal_cap_and_crown_value_ent
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     let status_before = app.status().to_string();
     app.press_keys(["g"]).unwrap();
-    assert_eq!(app.mode_name(), "GO");
+    assert_eq!(app.bindings().mode_name(), "GO");
     app.press_keys(["e"]).unwrap(); // `More Decks ▸`
-    assert_eq!(app.radial().unwrap().depth(), 2);
+    assert_eq!(app.editor().overlays().radial().unwrap().depth(), 2);
     app.press_keys(["Backspace"]).unwrap();
-    assert_eq!(app.radial().unwrap().depth(), 1);
+    assert_eq!(app.editor().overlays().radial().unwrap().depth(), 1);
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
     assert_eq!(app.status(), status_before);
 
     // `G -> 4` jumps to Mixer; `Q` opens MixerRack Pie; `=` opens inline crown ValueInput; `0` resets unity!
     app.press_keys(["g", "4"]).unwrap();
-    assert_eq!(app.focused_canvas(), Some(Workspace::Mixer));
+    assert_eq!(
+        app.editor().workspace().focused_canvas(),
+        Some(Workspace::Mixer)
+    );
     app.press_keys(["q"]).unwrap();
     assert!(matches!(
-        app.radial().map(|r| r.target),
+        app.editor().overlays().radial().map(|r| r.target),
         Some(RadialTarget::MixerRack { .. })
     ));
-    check_ring_tree(app.radial().and_then(RadialMenuState::active_ring).unwrap());
+    check_ring_tree(
+        app.editor()
+            .overlays()
+            .radial()
+            .and_then(RadialMenuState::active_ring)
+            .unwrap(),
+    );
     app.press_keys(["=", "-", "3", "Enter"]).unwrap();
     assert!(
-        app.radial().is_some(),
+        app.editor().overlays().radial().is_some(),
         "committing `=` crown ValueInput returns directly to the open radial"
     );
     app.press_keys(["0", "Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 
     // `T -> E` loops section, `T -> X` clears loop; `Z -> Z` maximizes & restores; `V` switches Arrange views.
     app.press_keys(["1"]).unwrap();
     app.press_keys(["t", "e"]).unwrap();
-    assert!(app.loop_region().is_some());
+    assert!(app.playback().loop_region().is_some());
     app.press_keys(["t", "x"]).unwrap();
-    assert!(app.loop_region().is_none());
+    assert!(app.playback().loop_region().is_none());
 
     app.press_keys(["z", "z"]).unwrap();
     assert!(app.layout().zoomed());
@@ -634,17 +695,24 @@ fn unified_cursor_pies_q_g_t_z_v_enforce_safe_tags_petal_cap_and_crown_value_ent
     assert!(!app.layout().zoomed());
 
     app.press_keys(["v", "e"]).unwrap();
-    assert_eq!(app.arrange_ui().view, ArrangeView::Overview);
+    assert_eq!(
+        app.editor().workspace().arrange().view,
+        ArrangeView::Overview
+    );
     app.press_keys(["v", "r"]).unwrap();
-    assert_eq!(app.arrange_ui().view, ArrangeView::Roll);
+    assert_eq!(app.editor().workspace().arrange().view, ArrangeView::Roll);
     app.press_keys(["v", "w"]).unwrap();
-    assert_eq!(app.arrange_ui().view, ArrangeView::Placements);
+    assert_eq!(
+        app.editor().workspace().arrange().view,
+        ArrangeView::Placements
+    );
 
     // Pointer-anchored `Q` / `G` pies preserve exact cursor coordinates in `RadialHaloView`.
-    app.open_radial(
+    app.apply(cadence_app::Command::OpenMenu(
         RadialTarget::Leader(RadialLeader::Go),
         RadialOrigin::Pointer { x: 412.0, y: 288.0 },
-    );
+    ))
+    .unwrap();
     match snap_view(&app).overlay {
         Some(OverlayView::Radial(rad)) => {
             assert_eq!(
@@ -669,20 +737,23 @@ fn repeat_gating_and_alt_live_layer_isolation_hold_across_studio_and_modals() {
     for ch in [
         '2', '3', '4', '5', 'q', 'g', 't', 'z', 'v', 'w', 's', 'x', 'c',
     ] {
-        let rev_before = app.revision();
+        let rev_before = app.document().revision();
         send_repeat(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
         assert_eq!(
-            app.mode_name(),
+            app.bindings().mode_name(),
             "STUDIO",
             "Repeat on {ch:?} must not summon pie or modal"
         );
-        assert_eq!(app.focused_canvas(), Some(Workspace::Arrange));
-        assert_eq!(app.revision(), rev_before);
+        assert_eq!(
+            app.editor().workspace().focused_canvas(),
+            Some(Workspace::Arrange)
+        );
+        assert_eq!(app.document().revision(), rev_before);
     }
     send_repeat(&mut app, KeyCode::Char('P'), cs);
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
     send_repeat(&mut app, KeyCode::Char('f'), ctrl);
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 
     // 2. Non-live `Alt` keys never mutate state in STUDIO, Settings, or Help.
     for enter_seq in [vec![], vec!["Ctrl+,"], vec!["?"]] {
@@ -690,8 +761,8 @@ fn repeat_gating_and_alt_live_layer_isolation_hold_across_studio_and_modals() {
         if !enter_seq.is_empty() {
             app.press_keys(enter_seq).unwrap();
         }
-        let mode_before = app.mode_name();
-        let rev_before = app.revision();
+        let mode_before = app.bindings().mode_name();
+        let rev_before = app.document().revision();
         for code in [
             KeyCode::Char('h'),
             KeyCode::Char('j'),
@@ -704,8 +775,8 @@ fn repeat_gating_and_alt_live_layer_isolation_hold_across_studio_and_modals() {
             KeyCode::Backspace,
         ] {
             send(&mut app, code, alt);
-            assert_eq!(app.revision(), rev_before);
-            assert_eq!(app.mode_name(), mode_before);
+            assert_eq!(app.document().revision(), rev_before);
+            assert_eq!(app.bindings().mode_name(), mode_before);
         }
     }
     app.press_keys(["Esc", "Esc"]).unwrap();
@@ -713,38 +784,38 @@ fn repeat_gating_and_alt_live_layer_isolation_hold_across_studio_and_modals() {
     // 3. Live `Alt+q`, `Alt+m`, `Alt+Shift+M`, and `Alt+Enter` work cleanly in modeless STUDIO,
     //    while `KeyEventKind::Repeat` on `Alt+m` is blocked.
     app.press_keys(["1"]).unwrap();
-    let lane0 = app.project().lanes[0].id;
+    let lane0 = app.document().project().lanes[0].id;
     send_repeat(&mut app, KeyCode::Char('m'), alt);
-    assert!(!app.flags().lane_muted(lane0));
+    assert!(!app.document().flags().lane_muted(lane0));
 
     send(&mut app, KeyCode::Char('q'), alt);
-    assert_eq!(app.lane_layer(), Some(lane0));
+    assert_eq!(app.editor().lane_layer(), Some(lane0));
     send(&mut app, KeyCode::Char('1'), KeyModifiers::NONE);
-    assert_eq!(app.lane_layer(), None);
+    assert_eq!(app.editor().lane_layer(), None);
 
     send(&mut app, KeyCode::Char('m'), alt);
-    assert!(app.flags().lane_muted(lane0));
+    assert!(app.document().flags().lane_muted(lane0));
     send(&mut app, KeyCode::Char('M'), alt | KeyModifiers::SHIFT);
-    assert!(!app.flags().lane_muted(lane0));
+    assert!(!app.document().flags().lane_muted(lane0));
 
     send(&mut app, KeyCode::Enter, alt);
-    assert!(app.staging().is_some());
+    assert!(app.playback().stage().changes().is_some());
     send(&mut app, KeyCode::Enter, alt);
-    assert!(app.staging().is_none());
+    assert!(app.playback().stage().changes().is_none());
     app.press_keys(["Esc"]).unwrap();
 
     // 4. Confirm blocks Repeat; Settings & SongProperties navigate rows with `Down`/`Up` and adjust with `Left`/`Right`.
     app.apply(Action::SetTempo { bpm: 136.0 }).unwrap();
     send(&mut app, KeyCode::Char('q'), ctrl);
-    assert_eq!(app.mode_name(), "CONFIRM");
+    assert_eq!(app.bindings().mode_name(), "CONFIRM");
     let confirm_out = send_repeat(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
     assert!(!confirm_out.quit);
     send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
     app.apply(StudioCommand::OpenSettings).unwrap();
-    let sc_before = app.settings_ui().cursor();
+    let sc_before = app.editor().overlays().settings().cursor();
     send_repeat(&mut app, KeyCode::Down, KeyModifiers::NONE);
-    assert_eq!(app.settings_ui().cursor(), sc_before + 1);
+    assert_eq!(app.editor().overlays().settings().cursor(), sc_before + 1);
     send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
     app.apply(StudioCommand::SongProperties {
@@ -752,13 +823,13 @@ fn repeat_gating_and_alt_live_layer_isolation_hold_across_studio_and_modals() {
         edit: false,
     })
     .unwrap();
-    let bpm_before = app.project().bpm.as_f64();
+    let bpm_before = app.document().project().bpm.as_f64();
     send(&mut app, KeyCode::Right, KeyModifiers::NONE);
-    assert_eq!(app.project().bpm.as_f64(), bpm_before + 1.0);
+    assert_eq!(app.document().project().bpm.as_f64(), bpm_before + 1.0);
     send(&mut app, KeyCode::Char('z'), ctrl);
-    assert_eq!(app.project().bpm.as_f64(), bpm_before);
+    assert_eq!(app.document().project().bpm.as_f64(), bpm_before);
     send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 }
 
 #[test]
@@ -767,14 +838,14 @@ fn dynamic_picker_digit_ranges_macros_slots_and_modal_sheets_work_end_to_end() {
 
     // 1. Dynamic Picker digit ranges (`1–3/Enter`, `1/Enter`, `1–4/Enter`, `1–9, 0/Enter`) via `C`.
     app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+    app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Master,
     ))
     .unwrap();
     app.press_keys(["c"]).unwrap();
-    assert_eq!(app.mode_name(), "PICK");
+    assert_eq!(app.bindings().mode_name(), "PICK");
     assert_eq!(
-        app.hints()[0],
+        app.commands().hints()[0],
         ("1–3/Enter".to_string(), "choose".to_string())
     );
     app.press_keys([
@@ -784,32 +855,32 @@ fn dynamic_picker_digit_ranges_macros_slots_and_modal_sheets_work_end_to_end() {
     ])
     .unwrap();
     assert_eq!(
-        app.hints()[0],
+        app.commands().hints()[0],
         ("1/Enter".to_string(), "choose".to_string())
     );
     app.press_keys(["Esc", "Esc"]).unwrap();
 
-    let first_rack = app.project().racks[0].id;
-    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+    let first_rack = app.document().project().racks[0].id;
+    app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Rack(first_rack),
     ))
     .unwrap();
     app.press_keys(["c"]).unwrap();
     assert_eq!(
-        app.hints()[0],
+        app.commands().hints()[0],
         ("1–4/Enter".to_string(), "choose".to_string())
     );
     app.press_keys(["Esc"]).unwrap();
 
-    let voice_rack_id = app.project().voice_racks().next().unwrap().id;
+    let voice_rack_id = app.document().project().voice_racks().next().unwrap().id;
     app.apply(StudioCommand::OpenRack(RackRef::Rack(voice_rack_id)))
         .unwrap();
     app.apply(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
     app.press_keys(["c"]).unwrap();
-    assert_eq!(app.mode_name(), "PICK");
+    assert_eq!(app.bindings().mode_name(), "PICK");
     assert_eq!(
-        app.hints()[0],
+        app.commands().hints()[0],
         ("1–9, 0/Enter".to_string(), "choose".to_string())
     );
     app.press_keys(["Esc"]).unwrap();
@@ -817,19 +888,21 @@ fn dynamic_picker_digit_ranges_macros_slots_and_modal_sheets_work_end_to_end() {
     // 2. Macros slot selection via `cadence_app::pointer::PerformanceOp::SelectMacro` across `0..8`.
     app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
     for slot in 0..8u8 {
-        app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacro { index: slot })
+        app.apply(cadence_app::pointer::PerformanceOp::SelectMacro { index: slot })
             .unwrap();
-        assert_eq!(app.macro_ui().slot(), slot);
+        assert_eq!(app.editor().workspace().macros().slot(), slot);
     }
 
     // 3. FileHub Export & Help arrow navigation (`↑/↓/←/→/Tab/?`).
-    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Export))
-        .unwrap();
-    assert_eq!(app.mode_name(), "FILES");
+    app.apply(cadence_app::StudioCommand::FileHub(
+        cadence_app::FileHubTarget::Tab(FileHubTab::Export),
+    ))
+    .unwrap();
+    assert_eq!(app.bindings().mode_name(), "FILES");
     app.press_keys(["e", "+", "Down", "Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "FILES");
+    assert_eq!(app.bindings().mode_name(), "FILES");
     app.press_keys(["Tab", "Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 
     app.press_keys([
         KeyStep::stroke("?"),
@@ -844,5 +917,5 @@ fn dynamic_picker_digit_ranges_macros_slots_and_modal_sheets_work_end_to_end() {
         KeyStep::stroke("?"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 }

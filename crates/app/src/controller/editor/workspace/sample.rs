@@ -179,7 +179,7 @@ impl SampleDeckUiState {
 }
 
 impl Workspace {
-    pub(crate) fn sample(&self) -> &SampleDeckUiState {
+    pub fn sample(&self) -> &SampleDeckUiState {
         self.lens_at(DeckKind::Sample, None)
             .map_or(&self.fallback_sample, |deck| &deck.state.sample)
     }

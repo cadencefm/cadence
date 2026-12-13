@@ -104,18 +104,18 @@ impl MacroGeometry {
     }
 }
 
-pub(crate) fn update_macros_viewport(
-    app: &mut cadence_app::App,
-    tile: cadence_app::layout::TileId,
+pub(crate) fn macro_capacity(
     w: f32,
     h: f32,
-) {
-    let Some((zoom, bindings)) = app.macro_viewport_context(tile) else {
-        return;
-    };
+    zoom: cadence_app::view::ListZoom,
+    bindings: usize,
+) -> cadence_app::view::PaneCapacity {
     let geometry = MacroGeometry::new(w, h, cadence_app::view::MAX_PROJECT_MACROS, bindings, zoom);
     let rows = geometry.panel.map_or(1, |p| p.visible);
-    app.set_macros_viewport(tile, geometry.slots, rows);
+    cadence_app::view::PaneCapacity::Macros {
+        slots: geometry.slots,
+        bindings: rows,
+    }
 }
 
 pub fn draw_macros(

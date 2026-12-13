@@ -36,7 +36,8 @@ fn app() -> App {
 }
 
 fn lane(app: &App, name: &str) -> Id {
-    app.project()
+    app.document()
+        .project()
         .lanes
         .iter()
         .find(|l| l.name == name)
@@ -45,11 +46,16 @@ fn lane(app: &App, name: &str) -> Id {
 }
 
 fn launchable(app: &App, lane_name: &str, index: usize) -> Launchable {
-    app.project().lane(lane(app, lane_name)).unwrap().launch[index]
+    app.document()
+        .project()
+        .lane(lane(app, lane_name))
+        .unwrap()
+        .launch[index]
 }
 
 fn node(app: &App, name: &str) -> Id {
-    app.project()
+    app.document()
+        .project()
         .nodes
         .iter()
         .find(|n| n.name_str() == Some(name))
@@ -77,31 +83,38 @@ where
 fn mute_and_solo_are_live_state_outside_undo_and_revision() {
     let mut app = app();
     let lead = lane(&app, "Lead");
-    let revision = app.revision();
+    let revision = app.document().revision();
     app.apply(Action::SetLaneMuted {
         lane: lead,
         muted: true,
     })
     .unwrap();
-    assert_eq!(app.revision(), revision, "mutes are not song revisions");
-    assert!(app.flags().lane_muted(lead));
-    assert!(app.dirty(), "the saved project keeps how you left it");
-    app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
-    assert_eq!(app.revision(), revision + 1);
-    app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project().bpm.as_f64(), 136.0);
+    assert_eq!(
+        app.document().revision(),
+        revision,
+        "mutes are not song revisions"
+    );
+    assert!(app.document().flags().lane_muted(lead));
     assert!(
-        app.flags().lane_muted(lead),
+        app.document().dirty(),
+        "the saved project keeps how you left it"
+    );
+    app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
+    assert_eq!(app.document().revision(), revision + 1);
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.document().project().bpm.as_f64(), 136.0);
+    assert!(
+        app.document().flags().lane_muted(lead),
         "undo restores material, not live flags"
     );
-    let rack = app.project().racks[0].id;
+    let rack = app.document().project().racks[0].id;
     app.apply(Action::SetRackMuted {
         rack: cadence_core::mixer::RackRef::Rack(rack),
         muted: true,
     })
     .unwrap();
     assert_eq!(
-        app.revision(),
+        app.document().revision(),
         revision + 2,
         "undo is a revision; the mute is not"
     );
@@ -121,13 +134,24 @@ fn launches_land_on_the_bar_and_a_late_press_joins_the_downbeat() {
         at: None,
     })
     .unwrap();
-    assert_eq!(app.live().pending().len(), 1);
-    assert_eq!(app.live().pending()[0].at, 16);
+    assert_eq!(app.playback().performance().pending().len(), 1);
+    assert_eq!(app.playback().performance().pending()[0].at, 16);
     advance(&mut app, 13);
-    assert_eq!(app.live().pending().len(), 1, "step 16 has not played yet");
+    assert_eq!(
+        app.playback().performance().pending().len(),
+        1,
+        "step 16 has not played yet"
+    );
     advance(&mut app, 1);
-    assert!(app.live().pending().is_empty());
-    assert_eq!(app.live().lane_state(bass_lane).unwrap().anchor, 16);
+    assert!(app.playback().performance().pending().is_empty());
+    assert_eq!(
+        app.playback()
+            .performance()
+            .lane_state(bass_lane)
+            .unwrap()
+            .anchor,
+        16
+    );
     // The downbeat just played: a press now still lands on it.
     let drums_lane = lane(&app, "Drums");
     let pulse = launchable(&app, "Drums", 0);
@@ -137,8 +161,15 @@ fn launches_land_on_the_bar_and_a_late_press_joins_the_downbeat() {
         at: None,
     })
     .unwrap();
-    assert!(app.live().pending().is_empty());
-    assert_eq!(app.live().lane_state(drums_lane).unwrap().anchor, 16);
+    assert!(app.playback().performance().pending().is_empty());
+    assert_eq!(
+        app.playback()
+            .performance()
+            .lane_state(drums_lane)
+            .unwrap()
+            .anchor,
+        16
+    );
     // A count chooses a longer boundary for one launch.
     advance(&mut app, 4);
     let lead_lane = lane(&app, "Lead");
@@ -149,21 +180,24 @@ fn launches_land_on_the_bar_and_a_late_press_joins_the_downbeat() {
         at: Some(Boundary::Bars { count: 4 }),
     })
     .unwrap();
-    assert_eq!(app.live().pending()[0].at, 64);
+    assert_eq!(app.playback().performance().pending()[0].at, 64);
 }
 
 #[test]
 fn a_launch_on_another_lane_keeps_a_lane_that_shares_its_instrument_playing() {
     let mut app = app();
     let lead_lane = lane(&app, "Lead");
-    let saw_rack = app.project().lane(lead_lane).unwrap().rack;
+    let saw_rack = app.document().project().lane(lead_lane).unwrap().rack;
     app.apply(Action::CreateLane {
         name: "Lead Counter".into(),
         rack: saw_rack,
     })
     .unwrap();
     let counter_lane = lane(&app, "Lead Counter");
-    assert_eq!(app.project().lane(counter_lane).unwrap().rack, saw_rack);
+    assert_eq!(
+        app.document().project().lane(counter_lane).unwrap().rack,
+        saw_rack
+    );
     let motif = node(&app, "Motif");
     app.apply(Action::AddLaunchable {
         lane: counter_lane,
@@ -180,7 +214,7 @@ fn a_launch_on_another_lane_keeps_a_lane_that_shares_its_instrument_playing() {
     })
     .unwrap();
     advance(&mut app, 17);
-    assert!(app.live().lane_state(lead_lane).is_some());
+    assert!(app.playback().performance().lane_state(lead_lane).is_some());
     app.apply(Action::Launch {
         lane: counter_lane,
         entry: counter_motif,
@@ -189,12 +223,20 @@ fn a_launch_on_another_lane_keeps_a_lane_that_shares_its_instrument_playing() {
     .unwrap();
     advance(&mut app, 16);
     assert_eq!(
-        app.live().lane_state(lead_lane).unwrap().entry,
+        app.playback()
+            .performance()
+            .lane_state(lead_lane)
+            .unwrap()
+            .entry,
         moving,
         "Lead and Lead Counter share the Saw, and both lanes keep playing"
     );
     assert_eq!(
-        app.live().lane_state(counter_lane).unwrap().entry,
+        app.playback()
+            .performance()
+            .lane_state(counter_lane)
+            .unwrap()
+            .entry,
         counter_motif
     );
 }
@@ -218,21 +260,26 @@ fn edits_on_launch_timing_change_the_document_now_and_the_sound_on_the_bar() {
     })
     .unwrap();
     advance(&mut app, 70);
-    let mut up = app.project().lane(lead_lane).unwrap().clone();
+    let mut up = app.document().project().lane(lead_lane).unwrap().clone();
     up.voice.transpose = Some(12);
     app.apply(Action::Edit {
         edit: Edit::PutLane { lane: up },
     })
     .unwrap();
     assert_eq!(
-        app.project().lane(lead_lane).unwrap().voice.transpose,
+        app.document()
+            .project()
+            .lane(lead_lane)
+            .unwrap()
+            .voice
+            .transpose,
         Some(12)
     );
-    assert_eq!(app.live().pending().len(), 1);
-    assert_eq!(app.live().pending()[0].at, 80);
-    let compiled = app.audio_project();
+    assert_eq!(app.playback().performance().pending().len(), 1);
+    assert_eq!(app.playback().performance().pending()[0].at, 80);
+    let compiled = app.playback().audio_score();
     let saw = compiled.rack_index(1).unwrap();
-    let reference = app.compiled_project();
+    let reference = app.document().compiled();
     let mut checked = (false, false);
     for step in 70..112u64 {
         let live = compiled.event_for(saw, step);
@@ -265,13 +312,20 @@ fn home_ends_the_performance_and_returns_to_the_song() {
     })
     .unwrap();
     advance(&mut app, 40);
-    assert_eq!(app.live().lane_state(drums_lane).unwrap().anchor, 16);
+    assert_eq!(
+        app.playback()
+            .performance()
+            .lane_state(drums_lane)
+            .unwrap()
+            .anchor,
+        16
+    );
     app.apply(Action::Stop).unwrap();
-    assert!(!app.overriding());
-    assert!(!app.playing());
-    assert_eq!(app.transport_step(), 0);
+    assert!(!app.playback().overriding());
+    assert!(!app.playback().playing());
+    assert_eq!(app.playback().transport_step(), 0);
     assert!(
-        app.live().active().is_empty(),
+        app.playback().performance().active().is_empty(),
         "every lane plays the arrangement"
     );
 }
@@ -291,8 +345,8 @@ fn cues_preserve_overrides_and_audition_layers_cleanly_while_playing() {
     })
     .unwrap();
     advance(&mut app, 20);
-    assert!(app.overriding());
-    let motif = app.project().nodes[0].id;
+    assert!(app.playback().overriding());
+    let motif = app.document().project().nodes[0].id;
     let out = app
         .apply(Action::Audition {
             node: motif,
@@ -303,10 +357,10 @@ fn cues_preserve_overrides_and_audition_layers_cleanly_while_playing() {
         out.transport.is_empty(),
         "layered audition never seeks or stops"
     );
-    let aud = app.audition().unwrap();
+    let aud = app.playback().performance().audition.unwrap();
     assert!(!aud.solo, "audition while playing is layered");
     assert_eq!(aud.anchor, 32, "joins on the next launch boundary");
-    assert!(app.overriding(), "active overrides stay intact");
+    assert!(app.playback().overriding(), "active overrides stay intact");
 
     // Cue preserves active overrides!
     app.apply(Action::CueSong {
@@ -314,8 +368,11 @@ fn cues_preserve_overrides_and_audition_layers_cleanly_while_playing() {
         play: true,
     })
     .unwrap();
-    assert!(app.overriding(), "cues preserve active overrides");
-    assert_eq!(app.song_step_heard(), 64);
+    assert!(
+        app.playback().overriding(),
+        "cues preserve active overrides"
+    );
+    assert_eq!(app.playback().song_step_heard(), 64);
 }
 
 #[test]
@@ -324,34 +381,48 @@ fn jam_keys_launch_slots_and_toggle_lanes_over_the_arrangement() {
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     playing_live(&mut app);
     keys(&mut app, ["Ctrl+j"]);
-    assert!(app.is_jam());
+    assert!(app.bindings().jamming());
     advance(&mut app, 4);
     keys(&mut app, ["w", "1"]);
-    assert_eq!(app.live().pending().len(), 1);
+    assert_eq!(app.playback().performance().pending().len(), 1);
     advance(&mut app, 16);
-    assert!(app.live().lane_state(lane(&app, "Bass")).is_some());
+    assert!(app
+        .playback()
+        .performance()
+        .lane_state(lane(&app, "Bass"))
+        .is_some());
     keys(&mut app, ["w", "w"]);
     assert_eq!(
-        app.live().pending().len(),
+        app.playback().performance().pending().len(),
         1,
         "toggling a playing lane releases it"
     );
     advance(&mut app, 16);
-    assert!(app.live().lane_state(lane(&app, "Bass")).is_none());
+    assert!(app
+        .playback()
+        .performance()
+        .lane_state(lane(&app, "Bass"))
+        .is_none());
     keys(&mut app, ["w", "w"]);
     advance(&mut app, 16);
     assert!(
-        app.live().lane_state(lane(&app, "Bass")).is_some(),
+        app.playback()
+            .performance()
+            .lane_state(lane(&app, "Bass"))
+            .is_some(),
         "toggling again relaunches its last slot"
     );
     keys(&mut app, [cadence_app::KeyStep::text("e1q2")]);
     advance(&mut app, 16);
-    assert_eq!(app.live().active().len(), 3);
+    assert_eq!(app.playback().performance().active().len(), 3);
     keys(&mut app, ["Alt+X"]);
     advance(&mut app, 16);
-    assert!(app.live().active().is_empty(), "Alt-X releases every lane");
+    assert!(
+        app.playback().performance().active().is_empty(),
+        "Alt-X releases every lane"
+    );
     keys(&mut app, ["Esc"]);
-    assert!(!app.is_jam());
+    assert!(!app.bindings().jamming());
 }
 
 #[test]
@@ -371,7 +442,7 @@ fn a_take_replays_its_changes_and_renders_identically() {
     .unwrap();
     advance(&mut app, 8);
     assert!(
-        app.take_recording().is_some(),
+        app.playback().take_recording().is_some(),
         "playing automatically opens the always-running take journal"
     );
     let bass_lane = lane(&app, "Bass");
@@ -405,11 +476,14 @@ fn a_take_replays_its_changes_and_renders_identically() {
     .unwrap();
     let take = load_take(&path).unwrap();
     assert_eq!(take.header.start_step, 0);
-    assert_eq!(take.end_step, app.live().next_step);
+    assert_eq!(take.end_step, app.playback().performance().next_step);
     assert!(take.events.len() >= 4);
     let states = take.states().unwrap();
     let last = &states.last().unwrap();
-    assert_eq!(last.1.active.len(), app.live().active().len());
+    assert_eq!(
+        last.1.active.len(),
+        app.playback().performance().active().len()
+    );
     let scores = take.compile(1).unwrap();
     assert_eq!(
         scores.len(),
@@ -447,26 +521,35 @@ fn staging_collects_gestures_previews_them_and_fires_them_together() {
     // Alt-Enter starts staging; launches and mutes collect instead of landing.
     keys(&mut app, ["Alt+Enter", "Alt+q", "1", "Alt+w", "Alt+m"]);
     assert!(
-        app.live().pending().is_empty(),
+        app.playback().performance().pending().is_empty(),
         "staged gestures do not land"
     );
-    assert!(!app.flags().lane_muted(lane(&app, "Bass")));
-    assert_eq!(app.staging().unwrap().len(), 2);
+    assert!(!app.document().flags().lane_muted(lane(&app, "Bass")));
+    assert_eq!(app.playback().stage().changes().unwrap().len(), 2);
     keys(&mut app, ["Alt+Enter", "Enter"]);
-    assert!(app.staging().is_none());
-    assert!(app.live().pending().iter().all(|p| p.at == 16));
+    assert!(app.playback().stage().changes().is_none());
+    assert!(app
+        .playback()
+        .performance()
+        .pending()
+        .iter()
+        .all(|p| p.at == 16));
     advance(&mut app, 16);
-    assert!(app.live().lane_state(lane(&app, "Lead")).is_some());
-    assert!(app.flags().lane_muted(lane(&app, "Bass")));
+    assert!(app
+        .playback()
+        .performance()
+        .lane_state(lane(&app, "Lead"))
+        .is_some());
+    assert!(app.document().flags().lane_muted(lane(&app, "Bass")));
     // Discarding leaves the staged change unapplied.
     keys(&mut app, ["Alt+Enter", "Alt+w", "Alt+m"]);
     app.apply(Action::FinishStaging {
         choice: StageChoice::Discard,
     })
     .unwrap();
-    assert!(app.staging().is_none());
+    assert!(app.playback().stage().changes().is_none());
     assert!(
-        app.flags().lane_muted(lane(&app, "Bass")),
+        app.document().flags().lane_muted(lane(&app, "Bass")),
         "discarding leaves the staged unmute unapplied"
     );
 }
@@ -619,7 +702,11 @@ fn press(app: &mut App, c: char) -> cadence_app::Outcome {
         cadence_app::keys::KeyCode::Char(c),
         cadence_app::keys::KeyModifiers::NONE,
     );
-    app.handle_script_key(key).unwrap()
+    app.apply(cadence_app::DecodedKey {
+        event: key,
+        sustain: false,
+    })
+    .unwrap()
 }
 
 #[test]
@@ -629,17 +716,17 @@ fn the_alt_layer_launches_slots_from_compose_without_leaving_it() {
     let motif = node(&app, "Motif");
     app.apply(Action::SelectNode { node: motif }).unwrap();
     keys(&mut app, ["c"]);
-    assert_eq!(app.mode_name(), "COMPOSE");
-    let cursor = app.cursor();
+    assert_eq!(app.bindings().mode_name(), "COMPOSE");
+    let cursor = app.editor().workspace().material_position().step();
     keys(&mut app, ["Alt+w", "1"]);
     assert_eq!(
-        app.live().pending().len(),
+        app.playback().performance().pending().len(),
         1,
         "Alt-w and then 1 launches Bass's first slot"
     );
-    assert_eq!(app.mode_name(), "COMPOSE");
+    assert_eq!(app.bindings().mode_name(), "COMPOSE");
     assert_eq!(
-        app.cursor(),
+        app.editor().workspace().material_position().step(),
         cursor,
         "the digit chose a slot, not a duration"
     );
@@ -649,25 +736,29 @@ fn the_alt_layer_launches_slots_from_compose_without_leaving_it() {
 fn a_lane_key_then_a_note_plays_that_lane_and_caps_lock_only_accents() {
     let mut app = app();
     keys(&mut app, ["Ctrl+j"]);
-    assert!(app.is_jam());
-    let selected = app.selected_lane();
+    assert!(app.bindings().jamming());
+    let selected = app.editor().workspace().selection().lane();
     keys(&mut app, ["w"]);
     let out = press(&mut app, 'z');
-    let bass = app.project().lane(lane(&app, "Bass")).map(|l| l.rack);
+    let bass = app
+        .document()
+        .project()
+        .lane(lane(&app, "Bass"))
+        .map(|l| l.rack);
     let [cadence_app::LiveNoteEvent::On(note)] = out.live_notes.as_slice() else {
         panic!("expected a bass note")
     };
     assert_eq!(Some(note.rack_id), bass);
     assert!(note.velocity < 1.0);
     assert_eq!(
-        app.selected_lane(),
+        app.editor().workspace().selection().lane(),
         selected,
         "naming a lane never moves the selection"
     );
-    assert_eq!(app.focused_lane(), Some(lane(&app, "Bass")));
+    assert_eq!(app.editor().focused_lane(), Some(lane(&app, "Bass")));
     // With Caps Lock on, lane keys still name lanes and notes are accented.
     keys(&mut app, ["E"]);
-    assert_eq!(app.lane_layer(), Some(lane(&app, "Drums")));
+    assert_eq!(app.editor().lane_layer(), Some(lane(&app, "Drums")));
     let out = press(&mut app, 'Z');
     let [cadence_app::LiveNoteEvent::On(note)] = out.live_notes.as_slice() else {
         panic!("expected an accented drum note")
@@ -675,34 +766,43 @@ fn a_lane_key_then_a_note_plays_that_lane_and_caps_lock_only_accents() {
     assert_eq!(note.velocity, 1.0);
     assert_eq!(
         Some(note.rack_id),
-        app.project().lane(lane(&app, "Drums")).map(|l| l.rack)
+        app.document()
+            .project()
+            .lane(lane(&app, "Drums"))
+            .map(|l| l.rack)
     );
     keys(&mut app, ["Ctrl+Shift+J"]);
-    assert!(!app.is_jam());
+    assert!(!app.bindings().jamming());
 }
 
 #[test]
 fn alt_chords_mute_named_lanes_and_alt_shift_acts_on_every_lane() {
     let mut app = app();
-    let revision = app.revision();
+    let revision = app.document().revision();
     keys(&mut app, ["Alt+q", "Alt+m", "Alt+w", "Alt+m"]);
-    assert!(app.flags().lane_muted(lane(&app, "Lead")));
-    assert!(app.flags().lane_muted(lane(&app, "Bass")));
+    assert!(app.document().flags().lane_muted(lane(&app, "Lead")));
+    assert!(app.document().flags().lane_muted(lane(&app, "Bass")));
     keys(&mut app, ["Alt+M"]);
     assert!(app
+        .document()
         .project()
         .lanes
         .iter()
-        .all(|l| !app.flags().lane_muted(l.id)));
+        .all(|l| !app.document().flags().lane_muted(l.id)));
     keys(&mut app, ["Alt+e", "Alt+s"]);
-    assert!(app.flags().lane_solo(lane(&app, "Drums")));
+    assert!(app.document().flags().lane_solo(lane(&app, "Drums")));
     keys(&mut app, ["Alt+S"]);
     assert!(app
+        .document()
         .project()
         .lanes
         .iter()
-        .all(|l| !app.flags().lane_solo(l.id)));
-    assert_eq!(app.revision(), revision, "mutes and solos stay live state");
+        .all(|l| !app.document().flags().lane_solo(l.id)));
+    assert_eq!(
+        app.document().revision(),
+        revision,
+        "mutes and solos stay live state"
+    );
 }
 
 #[test]
@@ -713,24 +813,34 @@ fn a_node_launched_while_the_song_plays_overrides_its_lane_over_the_arrangement(
     let motif_entry = launchable(&app, "Lead", 0);
     let motif_node = motif_entry.node;
     app.apply(Action::Play { playing: true }).unwrap();
-    app.observe_transport(69, 70, true, false);
+    app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+        absolute_step: 69,
+        next_step: 70,
+        playing: true,
+        pending: false,
+        ..Default::default()
+    });
     keys(&mut app, ["Alt+q", "1"]);
     assert_eq!(
-        app.live().pending().len(),
+        app.playback().performance().pending().len(),
         1,
         "the launch waits for its bar"
     );
     advance(&mut app, 16);
     assert!(
-        app.overriding(),
+        app.playback().overriding(),
         "once landed, the launch overrides the arrangement"
     );
     assert_eq!(
-        app.live().lane_state(lead).map(|s| s.entry),
+        app.playback()
+            .performance()
+            .lane_state(lead)
+            .map(|s| s.entry),
         Some(motif_entry)
     );
     let origins = |app: &App, lane: Id, from: u32| -> Vec<Id> {
-        app.audio_project()
+        app.playback()
+            .audio_score()
             .provenance
             .iter()
             .filter(|o| o.lane == lane && o.song_step >= from && o.song_step < from + 64)
@@ -746,17 +856,21 @@ fn a_node_launched_while_the_song_plays_overrides_its_lane_over_the_arrangement(
     // Release: Lead's arrangement plays again from the next bar.
     keys(&mut app, ["Alt+x"]);
     advance(&mut app, 16);
-    assert!(app.live().lane_state(lead).is_none());
-    let moving = app.project().lane(lead).unwrap().placements[1].node;
+    assert!(app.playback().performance().lane_state(lead).is_none());
+    let moving = app.document().project().lane(lead).unwrap().placements[1].node;
     let after = origins(&app, lead, 112);
     assert!(!after.is_empty() && after.iter().all(|n| *n == moving));
     // Keep: the override becomes a placement, splitting what it covers.
     keys(&mut app, ["Alt+q", "1"]);
     advance(&mut app, 48);
-    let revision = app.revision();
+    let revision = app.document().revision();
     keys(&mut app, ["Alt+c"]);
-    assert_eq!(app.revision(), revision + 1, "keep is one undoable edit");
-    let placements = &app.project().lane(lead).unwrap().placements;
+    assert_eq!(
+        app.document().revision(),
+        revision + 1,
+        "keep is one undoable edit"
+    );
+    let placements = &app.document().project().lane(lead).unwrap().placements;
     let kept = placements
         .iter()
         .find(|p| p.node == motif_node && p.start_step >= 64)
@@ -768,12 +882,12 @@ fn a_node_launched_while_the_song_plays_overrides_its_lane_over_the_arrangement(
         assert!(!overlaps, "kept placements never overlap the arrangement");
     }
     keys(&mut app, ["Home"]);
-    assert!(!app.overriding(), "Home returns to the song");
+    assert!(!app.playback().overriding(), "Home returns to the song");
 }
 
 fn frame(app: &App) -> cadence_app::view::FrameView {
     let snapshot = cadence_core::runtime::AudioSnapshot {
-        absolute_step: app.live().next_step,
+        absolute_step: app.playback().performance().next_step,
         playing: true,
         sample_rate: 48000,
         ..Default::default()
@@ -913,7 +1027,7 @@ fn arrange_marks_staged_gestures_and_song_edits_waiting_for_their_bar() {
     })
     .unwrap();
     let lead_lane = lane(&app, "Lead");
-    let mut up = app.project().lane(lead_lane).unwrap().clone();
+    let mut up = app.document().project().lane(lead_lane).unwrap().clone();
     up.voice.transpose = Some(12);
     app.apply(Action::Edit {
         edit: Edit::PutLane { lane: up },
@@ -940,16 +1054,17 @@ fn an_edit_from_jam_or_palette_keeps_the_view_following_the_performance() {
     use cadence_core::follow::FollowMode;
     let mut app = app();
     keys(&mut app, ["t", "w"]);
-    assert_eq!(app.follow_mode(), FollowMode::Active);
+    assert_eq!(app.playback().follow_mode(), FollowMode::Active);
     playing_live(&mut app);
     let harmony = app
+        .document()
         .project()
         .nodes
         .iter()
         .find(|n| matches!(n.body, NodeBody::Values { .. }))
         .expect("a values node")
         .id;
-    let revision = app.revision();
+    let revision = app.document().revision();
     keys(&mut app, ["Ctrl+j"]);
     app.apply(Action::Edit {
         edit: Edit::SetValue {
@@ -959,33 +1074,42 @@ fn an_edit_from_jam_or_palette_keeps_the_view_following_the_performance() {
         },
     })
     .unwrap();
-    assert!(app.revision() > revision, "the edit changed the material");
-    assert!(app.is_jam(), "typed edits during Jam stay in Jam");
-    assert_eq!(app.follow_mode(), FollowMode::Active);
+    assert!(
+        app.document().revision() > revision,
+        "the edit changed the material"
+    );
+    assert!(
+        app.bindings().jamming(),
+        "typed edits during Jam stay in Jam"
+    );
+    assert_eq!(app.playback().follow_mode(), FollowMode::Active);
 
     // Invoking a Fuzzy Action Palette command from Jam executes it and returns to Jam.
-    let rev_before_palette = app.revision();
+    let rev_before_palette = app.document().revision();
     keys(
         &mut app,
         [KeyStep::text("`Cycle Song End Rule"), "Enter".into()],
     );
     assert!(
-        app.revision() > rev_before_palette,
+        app.document().revision() > rev_before_palette,
         "the Palette action committed an edit"
     );
-    assert!(app.is_jam(), "the Fuzzy Action Palette returns to Jam");
-    assert_eq!(app.follow_mode(), FollowMode::Active);
+    assert!(
+        app.bindings().jamming(),
+        "the Fuzzy Action Palette returns to Jam"
+    );
+    assert_eq!(app.playback().follow_mode(), FollowMode::Active);
 
     keys(&mut app, ["Esc"]);
-    assert!(!app.is_jam());
-    app.apply_pointer_op(ViewportOp::ScrollDeck {
+    assert!(!app.bindings().jamming());
+    app.apply(ViewportOp::ScrollDeck {
         target: ViewportTarget::active(cadence_app::DeckKind::Arrange),
         delta_x: 16.0,
         delta_y: 0.0,
     })
     .unwrap();
     assert_eq!(
-        app.follow_mode(),
+        app.playback().follow_mode(),
         FollowMode::Suspended,
         "outside Jam, scrolling still parks the view"
     );
@@ -1010,16 +1134,16 @@ fn layered_audition_leaves_other_instruments_untouched_and_never_records_or_keep
         },
     })
     .unwrap();
-    let aud_node = app.selected_node().unwrap();
-    app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+    let aud_node = app.editor().workspace().selection().node().unwrap();
+    app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
         cadence_core::mixer::RackRef::Rack(1),
     ))
     .unwrap(); // Lead (Saw rack 1)
 
-    let baseline = app.audio_project().clone();
-    let bass_idx = app.audio_project().rack_index(2).unwrap();
-    let drums_idx = app.audio_project().rack_index(3).unwrap();
-    let lead_idx = app.audio_project().rack_index(1).unwrap();
+    let baseline = app.playback().audio_score().clone();
+    let bass_idx = app.playback().audio_score().rack_index(2).unwrap();
+    let drums_idx = app.playback().audio_score().rack_index(3).unwrap();
+    let lead_idx = app.playback().audio_score().rack_index(1).unwrap();
 
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     playing_live(&mut app);
@@ -1036,13 +1160,13 @@ fn layered_audition_leaves_other_instruments_untouched_and_never_records_or_keep
         out.transport.is_empty(),
         "layered audition never seeks/stops"
     );
-    let aud = app.audition().unwrap();
+    let aud = app.playback().performance().audition.unwrap();
     assert!(!aud.solo);
     assert_eq!(aud.rack, 1);
     assert_eq!(aud.anchor, 80, "lands on next bar boundary");
 
     // Every OTHER instrument (Bass & Drums) is 100% identical across steps 64..144!
-    let layered = app.audio_project().clone();
+    let layered = app.playback().audio_score().clone();
     for step in 64..144u64 {
         let b0 = baseline.event_for(bass_idx, step);
         let b1 = layered.event_for(bass_idx, step);
@@ -1057,19 +1181,19 @@ fn layered_audition_leaves_other_instruments_untouched_and_never_records_or_keep
 
     // Advance while auditioning, try Keep (must refuse because audition is not an override), then stop.
     advance(&mut app, 32);
-    let rev = app.revision();
+    let rev = app.document().revision();
     assert!(
         app.apply(Action::KeepOverride { lane: None }).is_err(),
         "Keep must never include an audition"
     );
-    assert_eq!(app.revision(), rev);
+    assert_eq!(app.document().revision(), rev);
     let stop_out = app.apply(Action::StopAudition).unwrap();
     assert!(stop_out.changed);
     assert!(
         stop_out.transport.is_empty(),
         "stopping layered audition keeps rolling"
     );
-    assert!(app.playing());
+    assert!(app.playback().playing());
 
     app.apply(Action::SaveTake {
         path: Some(take_path.clone()),
@@ -1122,7 +1246,7 @@ fn arbitrary_length_take_past_256_bars_compiles_and_renders() {
 fn growing_keep_atomic_keep_all_and_range_keep_with_auto_forking() {
     // 1. Growing Keep in Song mode grows bar-by-bar in ONE undo entry.
     let mut a = app();
-    let baseline = a.project().clone();
+    let baseline = a.document().project().clone();
     let lead_lane = lane(&a, "Lead");
     let bass_lane = lane(&a, "Bass");
     let motif_entry = launchable(&a, "Lead", 0);
@@ -1142,6 +1266,8 @@ fn growing_keep_atomic_keep_all_and_range_keep_with_auto_forking() {
     })
     .unwrap(); // keep Lead from bar 2 (growing!)
     let pl_bar2 = a
+        .document()
+        .project()
         .lane(lead_lane)
         .unwrap()
         .placements
@@ -1154,6 +1280,8 @@ fn growing_keep_atomic_keep_all_and_range_keep_with_auto_forking() {
     // Advance 2 more bars while override stays active: placement grows automatically!
     advance(&mut a, 32);
     let pl_grown = a
+        .document()
+        .project()
         .lane(lead_lane)
         .unwrap()
         .placements
@@ -1172,13 +1300,13 @@ fn growing_keep_atomic_keep_all_and_range_keep_with_auto_forking() {
     advance(&mut a, 16);
     a.apply(Action::Undo).unwrap();
     assert_eq!(
-        a.lane(lead_lane).unwrap().placements,
+        a.document().project().lane(lead_lane).unwrap().placements,
         baseline.lane(lead_lane).unwrap().placements,
         "one Undo reverts the entire growing keep"
     );
 
     // 2. KeepOverride(None) keeps multiple active overrides in ONE single undo transaction.
-    let before_all = a.project().clone();
+    let before_all = a.document().project().clone();
     a.apply(Action::Launch {
         lane: lead_lane,
         entry: motif_entry,
@@ -1195,7 +1323,7 @@ fn growing_keep_atomic_keep_all_and_range_keep_with_auto_forking() {
     a.apply(Action::KeepOverride { lane: None }).unwrap();
     a.apply(Action::Undo).unwrap();
     assert_eq!(
-        a.project(),
+        a.document().project(),
         &before_all,
         "KeepOverride(None) must commit all lanes in a single undoable transaction"
     );
@@ -1203,6 +1331,7 @@ fn growing_keep_atomic_keep_all_and_range_keep_with_auto_forking() {
     // 3. KeepRange keeps take bars with automatic definition forking for mid-take edits.
     let mut b = app();
     let mut harmony_node = b
+        .document()
         .project()
         .nodes
         .iter()
@@ -1217,7 +1346,7 @@ fn growing_keep_atomic_keep_all_and_range_keep_with_auto_forking() {
         });
         points.sort_by_key(|pt| pt.step);
     }
-    let nodes_before = b.project().nodes.len();
+    let nodes_before = b.document().project().nodes.len();
     b.apply(Action::SetTakeArmed { armed: true }).unwrap();
     b.apply(Action::Play { playing: true }).unwrap();
     advance(&mut b, 64); // bars 1..4
@@ -1236,11 +1365,12 @@ fn growing_keep_atomic_keep_all_and_range_keep_with_auto_forking() {
     })
     .unwrap();
     assert!(
-        b.project().nodes.len() > nodes_before,
+        b.document().project().nodes.len() > nodes_before,
         "mid-take edit must fork the edited node and dependents on KeepRange"
     );
     assert!(
-        b.project()
+        b.document()
+            .project()
             .nodes
             .iter()
             .any(|n| n.name_str().is_some_and(|s| s.contains("take"))),
@@ -1266,7 +1396,7 @@ fn growing_keep_preserves_pending_live_changes() {
     })
     .unwrap();
     advance(&mut a, 17);
-    assert!(a.live().lane_state(lead_lane).is_some());
+    assert!(a.playback().performance().lane_state(lead_lane).is_some());
 
     // Start a Growing Keep on Lead.
     a.apply(Action::KeepOverride {
@@ -1282,7 +1412,8 @@ fn growing_keep_preserves_pending_live_changes() {
     })
     .unwrap();
     let queued_at = a
-        .live()
+        .playback()
+        .performance()
         .pending()
         .iter()
         .find_map(|p| match p.change {
@@ -1295,7 +1426,7 @@ fn growing_keep_preserves_pending_live_changes() {
     // Advance across step 32 so `grow_active_keeps` commits a kept bar without dropping pending launches.
     advance(&mut a, 16);
     assert!(
-        a.live().pending().iter().any(|p| matches!(
+        a.playback().performance().pending().iter().any(|p| matches!(
             p.change,
             cadence_core::live::Change::Launch { lane, .. } if lane == bass_lane && p.at == queued_at
         )),
@@ -1306,7 +1437,7 @@ fn growing_keep_preserves_pending_live_changes() {
     let remaining = queued_at.saturating_sub(33) + 2;
     advance(&mut a, remaining);
     assert!(
-        a.live().lane_state(bass_lane).is_some(),
+        a.playback().performance().lane_state(bass_lane).is_some(),
         "Preserved pending launch must fire on its scheduled boundary"
     );
 }
@@ -1321,8 +1452,8 @@ fn cancelling_pending_flags_restores_doc_flags_from_heard_and_remaining() {
 
     let lead_lane = lane(&a, "Lead");
     let bass_lane = lane(&a, "Bass");
-    assert!(!a.flags().lane_muted(lead_lane));
-    assert!(!a.flags().lane_muted(bass_lane));
+    assert!(!a.document().flags().lane_muted(lead_lane));
+    assert!(!a.document().flags().lane_muted(bass_lane));
 
     // Stage and fire a mute on Lead for bar 2 (step 16) -> queues Change::Flags #1.
     a.apply(Action::Stage).unwrap();
@@ -1335,8 +1466,8 @@ fn cancelling_pending_flags_restores_doc_flags_from_heard_and_remaining() {
         choice: StageChoice::Fire,
     })
     .unwrap();
-    assert_eq!(a.live().pending().len(), 1);
-    assert!(a.flags().lane_muted(lead_lane));
+    assert_eq!(a.playback().performance().pending().len(), 1);
+    assert!(a.document().flags().lane_muted(lead_lane));
 
     // Advance slightly inside bar 1, then stage and fire a mute on Bass -> queues Change::Flags #2.
     advance(&mut a, 1);
@@ -1350,28 +1481,28 @@ fn cancelling_pending_flags_restores_doc_flags_from_heard_and_remaining() {
         choice: StageChoice::Fire,
     })
     .unwrap();
-    assert_eq!(a.live().pending().len(), 2);
-    assert!(a.flags().lane_muted(lead_lane));
-    assert!(a.flags().lane_muted(bass_lane));
+    assert_eq!(a.playback().performance().pending().len(), 2);
+    assert!(a.document().flags().lane_muted(lead_lane));
+    assert!(a.document().flags().lane_muted(bass_lane));
 
     // Cancel only the last pending Change::Flags -> Bass mute reverts while Lead mute stays pending.
     a.apply(Action::CancelPending { all: false }).unwrap();
-    assert_eq!(a.live().pending().len(), 1);
+    assert_eq!(a.playback().performance().pending().len(), 1);
     assert!(
-        a.flags().lane_muted(lead_lane),
+        a.document().flags().lane_muted(lead_lane),
         "Remaining pending Lead mute must stay reflected in doc.flags()"
     );
     assert!(
-        !a.flags().lane_muted(bass_lane),
+        !a.document().flags().lane_muted(bass_lane),
         "Cancelled Bass mute must revert out of doc.flags()"
     );
 
     // Cancel all remaining pending changes -> Lead mute reverts to live.heard_flags().
     a.apply(Action::CancelPending { all: true }).unwrap();
-    assert!(a.live().pending().is_empty());
+    assert!(a.playback().performance().pending().is_empty());
     assert!(
-        !a.flags().lane_muted(lead_lane),
+        !a.document().flags().lane_muted(lead_lane),
         "Cancelling all pending flags must restore doc.flags() to heard_flags()"
     );
-    assert!(!a.flags().lane_muted(bass_lane));
+    assert!(!a.document().flags().lane_muted(bass_lane));
 }

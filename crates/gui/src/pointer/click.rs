@@ -274,7 +274,12 @@ impl PointerController {
             }
             other => {
                 if other.uses_undo_drag_session() {
-                    app.end_pointer_drag();
+                    apply_op(
+                        app,
+                        cadence_app::Command::EndDrag,
+                        &mut outcome,
+                        &mut redraw,
+                    );
                 }
                 redraw = true;
             }
@@ -869,33 +874,14 @@ impl Click<'_> {
         {
             if let Some(ctrl) = find_control_view_for_tile(target, tile, frame) {
                 let is_knob = ctrl.normalized.is_some() && !ctrl.discrete;
-                if ctrl.is_chain_item {
-                    apply_op(app, ControlOp::SelectControlRow(row), outcome, redraw);
-                    apply_op(app, ControlOp::OpenFocusedControl, outcome, redraw);
-                    return;
-                }
-                if !is_knob && !ctrl.disabled {
-                    apply_op(app, ControlOp::SelectControlRow(row), outcome, redraw);
-                    if ctrl.steppable {
-                        let delta: i8 = if pos[0] < bounds.x + bounds.w * 0.35 {
-                            -1
-                        } else {
-                            1
-                        };
-                        let wrap_addr = (!ctrl.controlled).then_some(ctrl.address).flatten();
-                        apply_op(
-                            app,
-                            ControlOp::ClickControl {
-                                row,
-                                delta,
-                                wrap: wrap_addr,
-                            },
-                            outcome,
-                            redraw,
-                        );
+                if ctrl.is_chain_item || (!is_knob && !ctrl.disabled) {
+                    const DECREMENT_FRACTION: f32 = 0.35;
+                    let delta = if pos[0] < bounds.x + bounds.w * DECREMENT_FRACTION {
+                        -1
                     } else {
-                        apply_op(app, ControlOp::OpenFocusedControl, outcome, redraw);
-                    }
+                        1
+                    };
+                    apply_op(app, ControlOp::ClickControl { row, delta }, outcome, redraw);
                     return;
                 }
             }

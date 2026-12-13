@@ -1,7 +1,13 @@
 //! Clipboard operations on authored placements, notes, rhythm hits and values.
 //! A paste is one undoable edit. At an occupied cell it can advance or overwrite.
+use super::group::SelectionPlan;
+use super::EditDecision;
+use crate::controller::dispatch::SelectionEdit;
+use crate::document::SongEdit;
 use crate::selection::{CopiedNoteVoice, CopiedPlacementItem};
+use crate::workspace::EditFocus;
 use crate::*;
+use cadence_core::material::MAX_BARS;
 use std::collections::HashSet;
 
 #[derive(Clone, Debug)]
@@ -39,449 +45,452 @@ fn format_notes_yank_status(start: usize, take: usize) -> String {
     }
 }
 
-fn paste_start(
-    cursor: usize,
-    len: usize,
-    after: bool,
-    occupied: impl FnOnce(usize) -> bool,
-) -> usize {
-    let step = cursor.min(len.saturating_sub(1));
-    if after && occupied(step) {
-        (step + 1) % len.max(1)
-    } else {
-        step
+pub(in crate::controller) enum ClipboardOp {
+    Copy,
+    Cut,
+    Paste { after: bool },
+    CopySelection,
+}
+
+pub(super) struct Copied {
+    pub(super) clip: Clip,
+    pub(super) label: String,
+}
+
+enum Destination {
+    Paste { after: bool },
+    Duplicate(usize),
+}
+
+impl Destination {
+    fn start(
+        &self,
+        cursor: usize,
+        len: usize,
+        occupied: impl FnOnce(usize) -> Result<bool>,
+    ) -> Result<usize> {
+        ensure!(len != 0, "Empty material");
+        let step = cursor.min(len - 1);
+        match self {
+            Self::Paste { after: true } if occupied(step)? => Ok((step + 1) % len),
+            Self::Paste { .. } => Ok(step),
+            Self::Duplicate(start) => {
+                ensure!(
+                    *start < len,
+                    "Selection reaches the end of the {len}-step pattern"
+                );
+                Ok(*start)
+            }
+        }
+    }
+
+    fn write(
+        &self,
+        edits: Vec<Edit>,
+        start: usize,
+        span: usize,
+        label: String,
+    ) -> Result<EditDecision> {
+        ensure!(!edits.is_empty(), "Nothing fits at the current step");
+        let focus = match self {
+            Self::Paste { .. } => EditFocus::Step(start),
+            Self::Duplicate(_) => EditFocus::Steps(start, start + span - 1),
+        };
+        Ok(EditDecision::Write(
+            SongEdit::new(edits, label).material().focus(focus),
+        ))
+    }
+
+    fn verb(&self) -> &'static str {
+        match self {
+            Self::Paste { .. } => "Pasted",
+            Self::Duplicate(_) => "Duplicated",
+        }
     }
 }
 
-impl App {
-    fn copied(&mut self, message: String) {
-        self.set_status(message);
-        if let Some(paste) = self.shortcut_hint(crate::commands::StudioCommand::Paste) {
-            self.feedback.append(&format!(" · {paste} pastes"));
-        }
+impl SelectionPlan<'_> {
+    fn node(&self) -> Result<&Node> {
+        self.workspace
+            .selection()
+            .node()
+            .and_then(|id| self.document.authored_project().node(id))
+            .context("Select material")
     }
 
-    pub(super) fn cut_selection(&mut self) -> Result<Outcome> {
-        if self.sync_hovered_selection_for_action().is_none() {
-            return Ok(Outcome::default());
-        }
-        if self.on_placements() && self.has_arrange_multi_selection() {
-            if self.arrange_selection().has_placements() {
-                let (span_steps, items) = self.build_selected_placements_clip()?;
-                self.editor.copy(Clip::Placements { span_steps, items });
+    pub(super) fn copy(&self) -> Result<Copied> {
+        let project = self.document.authored_project();
+        let w = self.workspace;
+        if w.on_placements() {
+            if w.arrange_selection().has_placements() {
+                let (span_steps, items) = w.build_selected_placements_clip(project)?;
+                let count = items.len();
+                return Ok(Copied {
+                    clip: Clip::Placements { span_steps, items },
+                    label: format!(
+                        "Copied {count} placement{}",
+                        if count == 1 { "" } else { "s" }
+                    ),
+                });
             }
-            return self.delete_arrange_multi_selection();
-        }
-        if self.on_steps() && self.has_pattern_multi_selection() {
-            self.copy_active_pattern_multi_selection()?;
-            return self.delete_pattern_multi_selection();
-        }
-        self.yank(1)?;
-        let scope = self.normal_scope();
-        self.execute_delete_or_unlink(scope)
-            .unwrap_or_else(|| Ok(Outcome::default()))
-    }
-
-    pub(super) fn copy_span(&mut self, count: usize) -> Result<Outcome> {
-        if self.sync_hovered_selection_for_action().is_none() {
-            return Ok(Outcome::default());
-        }
-        self.yank(count.max(1))
-    }
-
-    pub(super) fn copy_selection(&mut self) -> Result<Outcome> {
-        if self.sync_hovered_selection_for_action().is_none() {
-            return Ok(Outcome::default());
-        }
-        if self.on_placements() && self.arrange_selection().has_placements() {
-            let (span_steps, items) = self.build_selected_placements_clip()?;
-            let count = items.len();
-            self.editor.copy(Clip::Placements { span_steps, items });
-            self.copied(format!(
-                "Copied {count} placement{}",
-                if count == 1 { "" } else { "s" }
-            ));
-            return Ok(Outcome::default());
-        }
-        if self.on_steps() && self.has_pattern_multi_selection() {
-            return self.copy_active_pattern_multi_selection();
-        }
-        self.yank(1)
-    }
-
-    fn copy_active_pattern_multi_selection(&mut self) -> Result<Outcome> {
-        if self.has_pattern_notes_multi_selection() {
-            let (span, anchor_midi, voices) = self.build_selected_notes_box_clip()?;
-            let count = voices.len();
-            self.editor.copy(Clip::NotesBox {
-                span,
-                anchor_midi,
-                voices,
-            });
-            self.copied(format!(
-                "Copied {count} note{} ({span} step{})",
-                if count == 1 { "" } else { "s" },
-                if span == 1 { "" } else { "s" }
-            ));
-            return Ok(Outcome::default());
-        }
-        if let Some((s0, s1)) = self.pattern_selection().step_range {
-            return self.copy_steps(s0, s1.saturating_sub(s0) + 1);
-        }
-        self.yank(1)
-    }
-
-    pub(super) fn paste_selection(&mut self) -> Result<Outcome> {
-        self.focus_hovered_spot_for_action();
-        self.paste(true)
-    }
-
-    pub(super) fn paste_in_place(&mut self) -> Result<Outcome> {
-        self.focus_hovered_spot_for_action();
-        self.paste(false)
-    }
-
-    pub(super) fn select_all_context(&mut self) -> Result<Outcome> {
-        if self.sync_hovered_selection_for_action().is_none() {
-            return Ok(Outcome::default());
-        }
-        if self.take_focused() {
-            self.select_whole_take();
-            return Ok(Outcome::default());
-        }
-        if self.pattern_canvas_focused() {
-            self.select_all_pattern_visual()?;
-            if self.has_pattern_multi_selection() {
-                let saved_status = self.feedback.suspend();
-                let _ = self.copy_active_pattern_multi_selection();
-                self.feedback.restore(saved_status);
-            }
-            return Ok(Outcome::default());
-        }
-        if self.on_placements() {
-            self.select_all_arrange_visual();
-            if self.arrange_selection().has_placements() {
-                let saved_status = self.feedback.suspend();
-                if let Ok((span_steps, items)) = self.build_selected_placements_clip() {
-                    self.editor.copy(Clip::Placements { span_steps, items });
-                }
-                self.feedback.restore(saved_status);
-            }
-            return Ok(Outcome::default());
-        }
-        self.open_radial_from_focus()
-    }
-    fn on_placements(&self) -> bool {
-        self.arrange_canvas_focused() && self.arrange_ui().view == ArrangeView::Placements
-    }
-
-    fn on_steps(&self) -> bool {
-        self.pattern_canvas_focused()
-    }
-
-    fn yank(&mut self, count: usize) -> Result<Outcome> {
-        let span = count.max(1);
-        if self.on_placements() {
-            let (_, placement) = self
-                .selected_placement()
-                .and_then(|id| self.placement(id))
-                .context("Move onto a placement to yank it")?;
-            let name = self
+            let block = w
+                .selection()
+                .placement()
+                .and_then(|id| w.arrange().block(project, id))
+                .context("Move onto a placement to copy it")?;
+            let placement = block
+                .as_play()
+                .context("Select a playable placement to copy")?;
+            let name = project
                 .node(placement.node)
-                .map_or_else(|| "placement".into(), Node::display_name);
-            self.editor.copy(Clip::Placement(placement.clone()));
-            self.copied(format!("Copied {name}"));
-            return Ok(Outcome::default());
+                .context("Material missing")?
+                .display_name();
+            return Ok(Copied {
+                clip: Clip::Placement(placement.clone()),
+                label: format!("Copied {name}"),
+            });
         }
         ensure!(
-            self.on_steps(),
+            w.pattern_canvas_focused(),
             "Select a placement in Score or steps in the Material Rack to copy"
         );
-        self.copy_steps(self.cursor(), span)
-    }
-
-    fn copy_steps(&mut self, start: usize, span: usize) -> Result<Outcome> {
-        let len = self.current_length().max(1);
-        let start = start.min(len - 1);
-        let take = span.min(len.saturating_sub(start)).max(1);
-
-        if matches!(self.scope(), EditScope::Placement(_)) {
-            let mut steps = Vec::with_capacity(take);
-            for offset in 0..take {
-                match self.value_of(self.selected_node(), self.scope(), start + offset)? {
-                    NodeValue::Notes(events) => steps.push(events),
-                    _ => bail!("Expected note step in placement scope"),
-                }
-            }
-            self.editor.copy(Clip::Notes(steps));
-            self.copied(format_notes_yank_status(start, take));
-            return Ok(Outcome::default());
+        if w.has_pattern_notes_multi_selection() {
+            let (span, anchor_midi, voices) = w.build_selected_notes_box_clip(project)?;
+            let count = voices.len();
+            ensure!(count != 0, "Select notes first");
+            return Ok(Copied {
+                clip: Clip::NotesBox {
+                    span,
+                    anchor_midi,
+                    voices,
+                },
+                label: format!(
+                    "Copied {count} note{} ({span} step{})",
+                    if count == 1 { "" } else { "s" },
+                    if span == 1 { "" } else { "s" }
+                ),
+            });
         }
-
-        let node = self
-            .selected_node_object()
-            .context("Select a node")?
-            .clone();
-        let ty = self.project().node_type(node.id)?;
-        match ty {
+        let (start, end) = self.step_range();
+        let take = end - start + 1;
+        let node = self.node()?;
+        let scope = w.pattern_scope();
+        let read = |step| self.material.value_of(Some(node.id), scope, step);
+        let ty = match scope {
+            EditScope::Definition => project.node_type(node.id)?,
+            EditScope::Placement(_) => NodeType::Notes,
+        };
+        let (clip, label) = match ty {
             NodeType::Notes => {
-                let mut steps = Vec::with_capacity(take);
-                for offset in 0..take {
-                    match self.value_of(Some(node.id), EditScope::Definition, start + offset)? {
-                        NodeValue::Notes(events) => steps.push(events),
+                let steps = (start..=end)
+                    .map(|step| match read(step)? {
+                        NodeValue::Notes(events) => Ok(events),
                         _ => bail!("Expected note step"),
-                    }
-                }
-                self.editor.copy(Clip::Notes(steps));
-                self.copied(format_notes_yank_status(start, take));
+                    })
+                    .collect::<Result<_>>()?;
+                (Clip::Notes(steps), format_notes_yank_status(start, take))
             }
             NodeType::Rhythm => {
-                let mut hits = Vec::with_capacity(take);
-                for offset in 0..take {
-                    match self.value_of(Some(node.id), EditScope::Definition, start + offset)? {
-                        NodeValue::Rhythm(active) => hits.push(active),
+                let hits = (start..=end)
+                    .map(|step| match read(step)? {
+                        NodeValue::Rhythm(active) => Ok(active),
                         _ => bail!("Expected rhythm hit"),
-                    }
-                }
-                let active_count = hits.iter().filter(|&&on| on).count();
-                self.editor.copy(Clip::Rhythm(hits));
-                self.copied(if take == 1 {
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let count = hits.iter().filter(|&&v| v).count();
+                let label = if take == 1 {
                     format!(
                         "Copied rhythm step {} ({})",
                         start + 1,
-                        if active_count > 0 { "hit" } else { "rest" }
+                        if count > 0 { "hit" } else { "rest" }
                     )
                 } else {
-                    format!("Copied {take} rhythm steps ({active_count} hits)")
-                });
+                    format!("Copied {take} rhythm steps ({count} hits)")
+                };
+                (Clip::Rhythm(hits), label)
             }
             NodeType::Values(unit) => {
-                let span_u32 = take as u32;
-                let points = if take == 1 {
-                    let NodeValue::Value(value) = self.resolve_node(node.id, start as i64)? else {
-                        bail!("Expected scalar value");
-                    };
-                    vec![ValuePoint { step: 0, value }]
-                } else if let NodeBody::Values { points, .. } = &node.body {
-                    let start_u32 = start as u32;
-                    let end_u32 = start_u32 + span_u32;
-                    let mut span_pts: Vec<ValuePoint> = points
+                let sample = |step| match read(step)? {
+                    NodeValue::Value(value) => Ok(ValuePoint {
+                        step: (step - start) as u32,
+                        value,
+                    }),
+                    _ => bail!("Expected scalar value"),
+                };
+                let points = if let NodeBody::Values { points, .. } = &node.body {
+                    let mut copied = points
                         .iter()
-                        .filter(|p| p.step >= start_u32 && p.step < end_u32)
+                        .filter(|p| (start..=end).contains(&(p.step as usize)))
                         .map(|p| ValuePoint {
-                            step: p.step - start_u32,
+                            step: p.step - start as u32,
                             value: p.value,
                         })
-                        .collect();
-                    if span_pts.is_empty() {
-                        let NodeValue::Value(value) = self.resolve_node(node.id, start as i64)?
-                        else {
-                            bail!("Expected scalar value");
-                        };
-                        span_pts.push(ValuePoint { step: 0, value });
+                        .collect::<Vec<_>>();
+                    if copied.is_empty() {
+                        copied.push(sample(start)?);
                     }
-                    span_pts
+                    copied
                 } else {
-                    let mut sampled = Vec::with_capacity(take);
-                    for offset in 0..take {
-                        let NodeValue::Value(value) =
-                            self.resolve_node(node.id, (start + offset) as i64)?
-                        else {
-                            bail!("Expected scalar value");
-                        };
-                        sampled.push(ValuePoint {
-                            step: offset as u32,
-                            value,
-                        });
-                    }
-                    sampled
+                    (start..=end).map(sample).collect::<Result<_>>()?
                 };
-                let count_pts = points.len();
-                self.editor.copy(Clip::Values {
-                    unit,
-                    span: span_u32,
-                    points,
-                });
-                self.copied(if take == 1 {
+                let count = points.len();
+                let label = if take == 1 {
                     format!("Copied value at step {}", start + 1)
                 } else {
                     format!(
-                        "Copied {count_pts} value point{} ({take} steps)",
-                        if count_pts == 1 { "" } else { "s" }
+                        "Copied {count} value point{} ({take} steps)",
+                        if count == 1 { "" } else { "s" }
                     )
-                });
+                };
+                (
+                    Clip::Values {
+                        unit,
+                        span: take as u32,
+                        points,
+                    },
+                    label,
+                )
             }
-        }
-        Ok(Outcome::default())
+        };
+        Ok(Copied { clip, label })
     }
 
-    fn paste(&mut self, after: bool) -> Result<Outcome> {
+    fn step_range(&self) -> (usize, usize) {
+        let w = self.workspace;
+        let cursor = w.pattern_state().position.step();
+        let selection = w.pattern_selection();
+        let (start, end) = if w.has_pattern_multi_selection() {
+            selection
+                .note_box
+                .map(|(steps, _)| steps)
+                .or(selection.step_range)
+        } else {
+            None
+        }
+        .unwrap_or((cursor, cursor));
+        let last = self.material.length().saturating_sub(1);
+        (start.min(last), end.max(start).min(last))
+    }
+
+    pub(super) fn cut(&self, clip: &Clip) -> Result<EditDecision> {
+        match clip {
+            Clip::Placement(p) => self
+                .document
+                .apply_delete_placement(self.workspace.arrange(), p.id)
+                .map(EditDecision::Write),
+            Clip::Placements { .. } => self.plan(SelectionEdit::DeletePlacements),
+            Clip::Notes(_) => {
+                let (start, end) = self.step_range();
+                let edits = (start..=end)
+                    .map(|s| self.material.edits_for_notes_at_step(s, Vec::new()))
+                    .collect::<Result<_>>()?;
+                Ok(EditDecision::Write(
+                    SongEdit::new(edits, format!("Cut note steps {}–{}", start + 1, end + 1))
+                        .material()
+                        .focus(EditFocus::ClearMaterial),
+                ))
+            }
+            Clip::NotesBox { .. } | Clip::Rhythm(_) | Clip::Values { .. } => {
+                self.plan(SelectionEdit::DeleteMaterial)
+            }
+        }
+    }
+
+    pub(super) fn duplicate_material(&self) -> Result<EditDecision> {
+        let start = self.step_range().1 + 1;
+        let clip = self.copy()?.clip;
+        self.write(clip, Destination::Duplicate(start))
+    }
+
+    pub(super) fn paste(&self, after: bool) -> Result<EditDecision> {
         let clip = self
-            .lenses()
+            .workspace
             .copied_material()
             .context("Nothing copied · copy a placement or material steps first")?;
+        self.write(clip, Destination::Paste { after })
+    }
+
+    pub(super) fn place_copy(
+        &self,
+        mut placement: Placement,
+        home: Home,
+        lane: Id,
+        step: u32,
+        verb: &str,
+    ) -> Result<EditDecision> {
+        let project = self.document.authored_project();
+        let id = self.document.fresh_ids(1)?[0];
+        let end = step
+            .checked_add(placement.length_steps)
+            .context("Placement extends past arrangement bounds")?;
+        let map = project.bar_map();
+        let bars = map.bars_covering(u64::from(end));
+        ensure!(
+            bars <= MAX_BARS,
+            "Placement extends past the {MAX_BARS}-bar limit"
+        );
+        placement.id = id;
+        placement.start_step = i32::try_from(step).context("Placement start out of bounds")?;
+        let label = if home.instance().is_some() {
+            format!(
+                "{verb} {}",
+                super::material::block_label(project, home, Some(placement.node))
+            )
+        } else {
+            let name = project
+                .node(placement.node)
+                .context("Material missing")?
+                .display_name();
+            let span = map.bar_at_step(u64::from(step));
+            let mut label = format!("{verb} '{name}' at bar {}", span.bar + 1);
+            let rel = u64::from(step) - span.start_step;
+            if rel != 0 {
+                label.push_str(&format!(" · step {}", rel + 1));
+            }
+            label
+        };
+        let mut edits = Vec::new();
+        if bars > project.bars.get() {
+            edits.push(Edit::SetBars { bars });
+        }
+        edits.push(
+            project
+                .put_block(home, lane, placement)
+                .context("Destination section missing")?,
+        );
+        Ok(EditDecision::Write(SongEdit::new(edits, label).focus(
+            EditFocus::Position {
+                placement: id,
+                step,
+            },
+        )))
+    }
+
+    fn write(&self, clip: Clip, destination: Destination) -> Result<EditDecision> {
+        let project = self.document.authored_project();
+        let w = self.workspace;
+        let after = matches!(destination, Destination::Paste { after: true });
+        let cursor = w.pattern_state().position.step();
+        let verb = destination.verb();
         match clip {
-            Clip::Placement(mut placement) => {
-                ensure!(self.on_placements(), "Paste placements in Arrange");
-                let lane = self.selected_lane().context("Select a lane")?;
-                let under = self
-                    .selected_placement()
-                    .and_then(|id| self.block(id))
-                    .filter(|block| block.lane == lane);
-                let bar_map = self.project().bar_map();
-                let start_i64 = match (after, &under) {
-                    (true, Some(block)) => {
-                        i64::from(block.start_step()) + i64::from(block.length_steps())
-                    }
-                    _ => bar_map.snap_bar_down(u64::from(self.arrange_ui().step)) as i64,
-                };
-                let start = u32::try_from(start_i64)
-                    .ok()
-                    .context("Paste target is before bar 1")?;
-                let end_step = start
-                    .checked_add(placement.length_steps)
-                    .context("Pasted placement extends past arrangement bounds")?;
-                let end_bar = bar_map.bars_covering(u64::from(end_step));
-                ensure!(
-                    end_bar <= cadence_core::material::MAX_BARS,
-                    "Cannot paste placement past the {}-bar arrangement limit",
-                    cadence_core::material::MAX_BARS
-                );
-                let node_name = self
-                    .node(placement.node)
-                    .map_or_else(|| "placement".into(), Node::display_name);
-                placement.start_step = start as i32;
-                placement.id = self.document().fresh_ids(1)?[0];
-                // It is written where the block under the cursor is, so that it is heard
-                // there: under a section's block a placement of the song would not be.
-                let home = under.map_or(Home::Song, |block| block.home);
-                // Pasting past the end lengthens the song in the same edit.
-                let mut edits = Vec::new();
-                if end_bar > self.project().bars.get() {
-                    edits.push(Edit::SetBars { bars: end_bar });
-                }
-                edits.push(self.put_placement_in(home, lane, placement)?);
-                let span = bar_map.bar_at_step(u64::from(start));
-                let label = if u64::from(start) == span.start_step {
-                    format!("Pasted '{node_name}' at bar {}", span.bar + 1)
-                } else {
-                    format!(
-                        "Pasted '{node_name}' at bar {} · step {}",
-                        span.bar + 1,
-                        u64::from(start) - span.start_step + 1
+            Clip::Placement(placement) => {
+                ensure!(w.on_placements(), "Paste placements in Arrange");
+                let lane = w.selection().lane().context("Select a lane")?;
+                let under = w
+                    .selection()
+                    .placement()
+                    .and_then(|id| w.arrange().block(project, id))
+                    .filter(|b| b.lane == lane);
+                let start = match (after, &under) {
+                    (true, Some(block)) => u32::try_from(
+                        i64::from(block.start_step()) + i64::from(block.length_steps()),
                     )
+                    .context("Paste target is before bar 1")?,
+                    _ => project.bar_map().snap_bar_down(u64::from(w.arrange().step)) as u32,
                 };
-                let out = self.commit(edits, label)?;
-                self.move_score_cursor(None, start);
-                Ok(out)
+                self.place_copy(
+                    placement,
+                    under.map_or(Home::Song, |b| b.home),
+                    lane,
+                    start,
+                    verb,
+                )
             }
             Clip::Placements { span_steps, items } => {
-                ensure!(self.on_placements(), "Paste placements in Arrange");
-                let project = self.project();
-                ensure!(!project.lanes.is_empty(), "Create a lane first");
-                let target_lane_idx = self
-                    .selected_lane()
-                    .and_then(|lid| project.lanes.iter().position(|l| l.id == lid))
-                    .unwrap_or(0);
-                let target_step = if after && self.has_arrange_multi_selection() {
-                    self.arrange_selection().bounds().map_or(
-                        self.arrange_ui().step.saturating_add(span_steps),
-                        |(_, (s0, _))| s0.saturating_add(span_steps),
-                    )
+                ensure!(w.on_placements(), "Paste placements in Arrange");
+                let lane = w
+                    .selection()
+                    .lane()
+                    .and_then(|id| project.lanes.iter().position(|lane| lane.id == id))
+                    .context("Select a lane")?;
+                let step = if after && w.has_arrange_multi_selection() {
+                    w.arrange_selection()
+                        .bounds()
+                        .map_or(w.arrange().step, |(_, steps)| steps.0)
+                        .saturating_add(span_steps)
                 } else {
-                    self.arrange_ui().step
+                    w.arrange().step
                 };
-                self.paste_placements_group_at(target_lane_idx, target_step, &items, "Pasted")
+                self.paste_placements_group_at(lane, step, &items, verb)
             }
             Clip::NotesBox {
                 span,
                 anchor_midi,
                 voices,
             } => {
-                ensure!(self.on_steps(), "Paste notes in Pattern");
-                let target_midi = self.pattern_selection().target_midi.unwrap_or(anchor_midi);
-                let delta_midi = i16::from(target_midi) - i16::from(anchor_midi);
-                let start = self.cursor().min(self.current_length().max(1) - 1);
-                self.paste_notes_box_at(start, delta_midi, span, &voices, "Pasted")
+                ensure!(w.pattern_canvas_focused(), "Paste notes in Pattern");
+                let start = destination.start(cursor, self.material.length(), |_| Ok(false))?;
+                let delta = match destination {
+                    Destination::Duplicate(_) => 0,
+                    Destination::Paste { .. } => {
+                        i16::from(w.pattern_selection().target_midi.unwrap_or(anchor_midi))
+                            - i16::from(anchor_midi)
+                    }
+                };
+                self.paste_notes_box_at(start, delta, span, &voices, verb)
             }
             Clip::Notes(steps) => {
-                ensure!(self.on_steps(), "Paste notes in Pattern");
-                let len = self.current_length().max(1);
-                let start = paste_start(
-                    self.cursor(),
-                    len,
-                    after,
-                    |step| matches!(self.current_value(step), Ok(NodeValue::Notes(events)) if !events.is_empty()),
-                );
+                ensure!(w.pattern_canvas_focused(), "Paste notes in Pattern");
+                let len = self.material.length();
+                let start = destination.start(cursor, len, |step| {
+                    Ok(!self.material.notes_at(step)?.is_empty())
+                })?;
                 let edits = steps
                     .into_iter()
                     .take(len - start)
                     .enumerate()
-                    .map(|(offset, events)| self.edits_for_notes_at_step(start + offset, events))
+                    .map(|(offset, events)| {
+                        self.material
+                            .edits_for_notes_at_step(start + offset, events)
+                    })
                     .collect::<Result<Vec<_>>>()?;
-                ensure!(!edits.is_empty(), "Nothing fits at the current step");
-                let pasted = edits.len();
-                let label = if pasted == 1 {
-                    format!("Pasted note step at step {}", start + 1)
+                let n = edits.len();
+                let label = if n == 1 {
+                    format!("{verb} note step at step {}", start + 1)
                 } else {
-                    format!("Pasted {pasted} note steps at step {}", start + 1)
+                    format!("{verb} {n} note steps at step {}", start + 1)
                 };
-                let out = self.commit_material(edits, label)?;
-                self.apply(crate::Cursor::Step(start));
-                Ok(out)
+                destination.write(edits, start, n, label)
             }
             Clip::Rhythm(hits) => {
-                ensure!(self.on_steps(), "Paste rhythm in Pattern");
                 ensure!(
-                    self.scope() == EditScope::Definition,
-                    "Switch to Definition scope to paste rhythm hits"
+                    w.pattern_canvas_focused() && w.pattern_scope() == EditScope::Definition,
+                    "Paste rhythm hits in Definition scope"
                 );
-                let node = self
-                    .selected_node_object()
-                    .context("Select a literal rhythm node")?;
+                let node = self.node()?;
                 let NodeBody::Rhythm { steps } = &node.body else {
                     bail!("Select a literal Rhythm node to paste rhythm hits");
                 };
-                let node_id = node.id;
-                let len = steps.len().max(1);
-                let start = paste_start(self.cursor(), len, after, |step| {
-                    steps.get(step).copied().unwrap_or(false)
-                });
-                let first_active = hits.first().copied().unwrap_or(false);
-                let edits: Vec<Edit> = hits
+                let start = destination.start(cursor, steps.len(), |step| Ok(steps[step]))?;
+                let first = if hits.first() == Some(&true) {
+                    "hit"
+                } else {
+                    "rest"
+                };
+                let edits = hits
                     .into_iter()
+                    .take(steps.len() - start)
                     .enumerate()
-                    .take_while(|(offset, _)| start + offset < len)
-                    .map(|(offset, active)| Edit::SetRhythm {
-                        node: node_id,
-                        step: start + offset,
+                    .map(|(i, active)| Edit::SetRhythm {
+                        node: node.id,
+                        step: start + i,
                         active,
                     })
-                    .collect();
-                ensure!(!edits.is_empty(), "Nothing fits at the current step");
-                let pasted = edits.len();
-                let label = if pasted == 1 {
-                    format!(
-                        "Pasted rhythm {} at step {}",
-                        if first_active { "hit" } else { "rest" },
-                        start + 1
-                    )
+                    .collect::<Vec<_>>();
+                let n = edits.len();
+                let label = if n == 1 {
+                    format!("{verb} rhythm {first} at step {}", start + 1)
                 } else {
-                    format!("Pasted {pasted} rhythm steps at step {}", start + 1)
+                    format!("{verb} {n} rhythm steps at step {}", start + 1)
                 };
-                let out = self.commit_material(edits, label)?;
-                self.apply(crate::Cursor::Step(start));
-                Ok(out)
+                destination.write(edits, start, n, label)
             }
             Clip::Values { unit, span, points } => {
-                ensure!(self.on_steps(), "Paste values in Pattern");
                 ensure!(
-                    self.scope() == EditScope::Definition,
-                    "Switch to Definition scope to paste values"
+                    w.pattern_canvas_focused() && w.pattern_scope() == EditScope::Definition,
+                    "Paste values in Definition scope"
                 );
-                let node = self
-                    .selected_node_object()
-                    .context("Select a literal value node")?;
+                let node = self.node()?;
                 let NodeBody::Values {
                     unit: dest_unit,
                     period,
@@ -492,57 +501,48 @@ impl App {
                     bail!("Select a literal Values or Degrees node to paste values");
                 };
                 ensure!(
-                    *dest_unit == unit,
+                    unit == *dest_unit,
                     "Clipboard holds {} values, target node is {}",
                     unit_label(unit),
                     unit_label(*dest_unit)
                 );
-                let node_id = node.id;
-                let period = *period;
-                let dest_start = paste_start(self.cursor(), period as usize, after, |step| {
-                    existing.iter().any(|p| p.step as usize == step)
-                }) as u32;
-                let dest_end = dest_start.saturating_add(span).min(period);
+                let start = destination.start(cursor, *period as usize, |step| {
+                    Ok(existing.iter().any(|p| p.step as usize == step))
+                })? as u32;
+                let end = start.saturating_add(span).min(*period);
                 let mut edits = Vec::new();
-                let mut written_steps = HashSet::new();
-                for pt in &points {
-                    let target_step = dest_start.saturating_add(pt.step);
-                    if target_step < period {
-                        written_steps.insert(target_step);
+                let mut written = HashSet::new();
+                for p in points {
+                    let step = start.saturating_add(p.step);
+                    if step < end {
+                        written.insert(step);
                         edits.push(Edit::SetValue {
-                            node: node_id,
-                            step: target_step,
-                            value: Some(pt.value),
+                            node: node.id,
+                            step,
+                            value: Some(p.value),
                         });
                     }
                 }
                 ensure!(
-                    !written_steps.is_empty(),
+                    !written.is_empty(),
                     "No clipboard value points fit within this node's period"
                 );
-                if span > 1 {
-                    for old in existing {
-                        if old.step >= dest_start
-                            && old.step < dest_end
-                            && !written_steps.contains(&old.step)
-                        {
-                            edits.push(Edit::SetValue {
-                                node: node_id,
-                                step: old.step,
-                                value: None,
-                            });
-                        }
+                for old in existing {
+                    if (start..end).contains(&old.step) && !written.contains(&old.step) {
+                        edits.push(Edit::SetValue {
+                            node: node.id,
+                            step: old.step,
+                            value: None,
+                        });
                     }
                 }
-                let written = written_steps.len();
-                let label = if written == 1 {
-                    format!("Pasted value point at step {}", dest_start + 1)
+                let n = written.len();
+                let label = if n == 1 {
+                    format!("{verb} value point at step {}", start + 1)
                 } else {
-                    format!("Pasted {written} value points at step {}", dest_start + 1)
+                    format!("{verb} {n} value points at step {}", start + 1)
                 };
-                let out = self.commit_material(edits, label)?;
-                self.apply(crate::Cursor::Step(dest_start as usize));
-                Ok(out)
+                destination.write(edits, start as usize, (end - start) as usize, label)
             }
         }
     }

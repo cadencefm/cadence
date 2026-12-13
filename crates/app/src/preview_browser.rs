@@ -286,24 +286,30 @@ mod tests {
     use std::path::PathBuf;
 
     fn preview_replacement(app: &mut App) {
-        let rack = app.project().lanes[0].rack;
+        let rack = app.document().project().lanes[0].rack;
         app.apply(StudioCommand::OpenRack(crate::RackRef::Rack(rack)))
             .unwrap();
-        app.apply(StudioCommand::browse_presets(app)).unwrap();
+        app.apply(crate::StudioCommand::BrowsePresets(
+            app.editor()
+                .workspace()
+                .active_voice_rack(app.document().project()),
+        ))
+        .unwrap();
         let row = app
-            .preset_browser_view()
+            .projection(&Default::default())
+            .preset_browser()
             .unwrap()
             .items
             .iter()
             .position(|item| !item.is_original)
             .unwrap();
-        app.apply_pointer_op(
+        app.apply(
             app.overlay_stamp()
                 .unwrap()
                 .respond(crate::pointer::SheetOp::SelectRow(row)),
         )
         .unwrap();
-        assert!(!app.dirty());
+        assert!(!app.document().dirty());
     }
 
     #[test]
@@ -311,8 +317,8 @@ mod tests {
         let original = Project::demo();
         let mut app = App::new_in_memory(original.clone(), "song.json".into()).unwrap();
         preview_replacement(&mut app);
-        let trial = app.project().clone();
-        let audio = app.audio_project().clone();
+        let trial = app.document().project().clone();
+        let audio = app.playback().audio_score().clone();
         let source = app.durable_document().stamp();
         let rows = app.overlay_stamp().unwrap();
         assert_ne!(trial, original);
@@ -342,9 +348,12 @@ mod tests {
             },
         ] {
             assert!(app.apply(action).is_err());
-            assert!(app.preset_browser_view().is_some());
-            assert_eq!(app.project(), &trial);
-            assert_eq!(app.audio_project(), &audio);
+            assert!(app
+                .projection(&Default::default())
+                .preset_browser()
+                .is_some());
+            assert_eq!(app.document().project(), &trial);
+            assert_eq!(app.playback().audio_score(), &audio);
             assert_eq!(app.durable_document().project(), &original);
             assert_eq!(app.durable_document().stamp(), source);
             assert_eq!(app.overlay_stamp().as_ref(), Some(&rows));
@@ -354,10 +363,13 @@ mod tests {
         assert!(app.apply(Action::SelectNode { node: 999 }).is_err());
         assert_eq!(app.overlay_stamp().as_ref(), Some(&help));
         app.press_key("Esc").unwrap();
-        assert!(app.preset_browser_view().is_some());
-        assert_eq!(app.project(), &trial);
+        assert!(app
+            .projection(&Default::default())
+            .preset_browser()
+            .is_some());
+        assert_eq!(app.document().project(), &trial);
         app.press_key("Esc").unwrap();
-        assert_eq!(app.project(), &original);
+        assert_eq!(app.document().project(), &original);
     }
 
     #[test]
@@ -365,38 +377,54 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), "demo.json".into()).unwrap();
         preview_replacement(&mut app);
         app.press_key("A").unwrap();
-        assert!(app.has_preview_audition(), "{}", app.status());
+        assert!(app.playback().previewing(), "{}", app.status());
         assert!(app.apply(Action::DeleteEffect { device: 999 }).is_err());
-        assert!(app.has_preview_audition());
+        assert!(app.playback().previewing());
         let out = app.press_key("Enter").unwrap();
         assert!(matches!(out.audition, Some(crate::AuditionCommand::Stop)));
-        assert!(!app.has_preview_audition());
-        assert_eq!(app.revision(), 1);
+        assert!(!app.playback().previewing());
+        assert_eq!(app.document().revision(), 1);
         app.apply(Action::Undo).unwrap();
-        assert_eq!(app.project(), &Project::demo());
+        assert_eq!(app.document().project(), &Project::demo());
     }
 
     #[test]
     fn invalid_live_window_leaves_the_trial_and_save_destination_untouched() {
         let original = Project::demo();
-        let mut app = App::new_in_memory(original, "song.json".into()).unwrap();
+        let io = std::sync::Arc::new(crate::MemoryHostIo::new("/virtual"));
+        let mut app = App::new_with_host_io(original, "song.json".into(), io.clone()).unwrap();
         preview_replacement(&mut app);
-        let trial = app.project().clone();
-        let score = app.audio_project().clone();
+        let trial = app.document().project().clone();
+        let score = app.playback().audio_score().clone();
         let path = PathBuf::from("/virtual/session.json");
         let next = u64::MAX - 256;
-        app.set_unpolled_transport(next - 1, next, true);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: next - 1,
+            next_step: next,
+            playing: true,
+            ..Default::default()
+        });
         app.press_key("Down").unwrap();
-        assert!(app.preset_browser_view().unwrap().preview_error.is_some());
+        assert!(app
+            .projection(&Default::default())
+            .preset_browser()
+            .unwrap()
+            .preview_error
+            .is_some());
         assert!(app.apply(Action::Save { path: path.clone() }).is_err());
-        assert!(!app.host_io().exists(&path));
-        assert_eq!(app.project(), &trial);
-        assert_eq!(app.audio_project(), &score);
-        assert!(app.has_preview_browser());
-        app.set_unpolled_transport(0, 0, false);
+        assert!(!crate::FileLookup::exists(io.as_ref(), &path));
+        assert_eq!(app.document().project(), &trial);
+        assert_eq!(app.playback().audio_score(), &score);
+        assert!(app.editor().overlays().is_preview_browser());
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: 0,
+            next_step: 0,
+            playing: false,
+            ..Default::default()
+        });
         app.apply(Action::Save { path: path.clone() }).unwrap();
-        assert!(app.host_io().is_file(&path));
-        assert!(!app.has_preview_browser());
+        assert!(crate::FileLookup::is_file(io.as_ref(), &path));
+        assert!(!app.editor().overlays().is_preview_browser());
     }
 
     #[test]
@@ -406,17 +434,17 @@ mod tests {
         app.apply(Action::SetTakeArmed { armed: true }).unwrap();
         preview_replacement(&mut app);
         app.apply(Action::Stop).unwrap();
-        assert_ne!(app.project(), &original);
-        assert_eq!(app.live().heard(), &original);
+        assert_ne!(app.document().project(), &original);
+        assert_eq!(app.playback().performance().heard(), &original);
         app.apply(Action::Play { playing: true }).unwrap();
         app.apply(crate::Action::Advance { steps: 4 }).unwrap();
-        let take = app.current_take().unwrap();
+        let take = app.playback().current_take().unwrap();
         assert_eq!(*take.header.project, original);
-        assert_eq!(app.revision(), 0);
-        assert!(app.has_preview_browser());
+        assert_eq!(app.document().revision(), 0);
+        assert!(app.editor().overlays().is_preview_browser());
         app.press_key("Esc").unwrap();
-        assert_eq!(app.project(), &original);
-        assert!(app.playing());
+        assert_eq!(app.document().project(), &original);
+        assert!(app.playback().playing());
     }
 
     #[test]
@@ -425,43 +453,53 @@ mod tests {
         let lane = original.lanes[0].id;
         let mut app = App::new_in_memory(original.clone(), "demo.json".into()).unwrap();
         preview_replacement(&mut app);
-        assert_ne!(app.project(), &original);
+        assert_ne!(app.document().project(), &original);
         app.apply(Action::RenameLane {
             lane,
             name: "New lead".into(),
         })
         .unwrap();
-        assert!(!app.has_preview_browser());
+        assert!(!app.editor().overlays().is_preview_browser());
         let mut expected = original.clone();
         expected.lanes[0].name = "New lead".into();
-        assert_eq!(app.project(), &expected);
+        assert_eq!(app.document().project(), &expected);
         app.apply(Action::Undo).unwrap();
-        assert_eq!(app.project(), &original);
+        assert_eq!(app.document().project(), &original);
         preview_replacement(&mut app);
         app.apply(Action::Redo).unwrap();
-        assert_eq!(app.project(), &expected);
+        assert_eq!(app.document().project(), &expected);
     }
 
     #[test]
     fn save_uses_committed_patch_and_live_flags_during_audition() {
         let original = Project::demo();
-        let mut app = App::new_in_memory(original.clone(), "demo.json".into()).unwrap();
+        let io = std::sync::Arc::new(crate::MemoryHostIo::new("/virtual"));
+        let mut app =
+            App::new_with_host_io(original.clone(), "demo.json".into(), io.clone()).unwrap();
         preview_replacement(&mut app);
         let lane = original.lanes[0].id;
         app.apply(Action::SetLaneMuted { lane, muted: true })
             .unwrap();
-        assert!(app.dirty());
-        assert!(app.has_preview_browser());
+        assert!(app.document().dirty());
+        assert!(app.editor().overlays().is_preview_browser());
         let path = PathBuf::from("/virtual/snapshot.json");
-        app.save_project(&path).unwrap();
-        let (saved, flags) = crate::load_document_with_io(app.host_io(), &path).unwrap();
+        let snapshot = app.durable_document();
+        crate::HostIo::save_document(
+            io.as_ref(),
+            &path,
+            snapshot.project(),
+            snapshot.flags(),
+            cadence_core::store::WriteMode::CreateNew,
+        )
+        .unwrap();
+        let (saved, flags) = crate::HostIo::load_document(io.as_ref(), &path).unwrap();
         assert_eq!(saved, original);
         assert!(flags.muted_lanes.contains(&lane));
-        assert!(app.has_preview_browser());
+        assert!(app.editor().overlays().is_preview_browser());
         app.apply(Action::Save { path }).unwrap();
-        assert!(!app.has_preview_browser());
-        assert!(!app.dirty());
-        assert_eq!(app.project(), &original);
+        assert!(!app.editor().overlays().is_preview_browser());
+        assert!(!app.document().dirty());
+        assert_eq!(app.document().project(), &original);
     }
 
     #[test]
@@ -470,12 +508,20 @@ mod tests {
         let mut app = App::new_in_memory(original.clone(), "preview.json".into()).unwrap();
         preview_replacement(&mut app);
         app.apply(StudioCommand::OpenSettings).unwrap();
-        assert!(!app.dirty());
+        assert!(!app.document().dirty());
         app.press_keys(["Esc"]).unwrap();
-        assert!(app.preset_browser_view().is_some());
-        app.apply(StudioCommand::browse_presets(&app)).unwrap();
+        assert!(app
+            .projection(&Default::default())
+            .preset_browser()
+            .is_some());
+        app.apply(crate::StudioCommand::BrowsePresets(
+            app.editor()
+                .workspace()
+                .active_voice_rack(app.document().project()),
+        ))
+        .unwrap();
         app.press_keys(["Esc"]).unwrap();
-        assert_eq!(app.project(), &original);
+        assert_eq!(app.document().project(), &original);
         preview_replacement(&mut app);
         app.apply(StudioCommand::HELP).unwrap();
         app.apply(Action::RenameLane {
@@ -483,9 +529,9 @@ mod tests {
             name: "New lead".into(),
         })
         .unwrap();
-        assert!(!app.has_preview_browser());
+        assert!(!app.editor().overlays().is_preview_browser());
         app.apply(Action::Undo).unwrap();
-        assert_eq!(app.project(), &original);
+        assert_eq!(app.document().project(), &original);
     }
 
     #[test]
@@ -499,8 +545,8 @@ mod tests {
             name: "New lead".into(),
         })
         .unwrap();
-        let expected = app.project().clone();
+        let expected = app.document().project().clone();
         assert!(preview.checked_original(app.document()).is_err());
-        assert_eq!(app.project(), &expected);
+        assert_eq!(app.document().project(), &expected);
     }
 }

@@ -3,6 +3,7 @@
 //! while keeping `cadence-app` strictly free of OS filesystem defaults and `cadence-formats`.
 
 use anyhow::{Context, Result};
+use cadence_app::FileLookup;
 use cadence_app::{DirEntryInfo, FileMetadataSummary, HostIo, ImportFormatSpec, ImportedProject};
 use cadence_core::assets::PortableBundle;
 use cadence_core::config::UserConfig;
@@ -49,7 +50,7 @@ impl FormatsHostIo {
     }
 }
 
-impl HostIo for FormatsHostIo {
+impl FileLookup for FormatsHostIo {
     fn bundled_root(&self) -> Option<PathBuf> {
         match &self.backend {
             StorageBackend::Os => cadence_formats::resources::bundled_root(),
@@ -120,6 +121,60 @@ impl HostIo for FormatsHostIo {
         }
     }
 
+    fn load_take(&self, path: &Path, recover: bool) -> Result<Take> {
+        // Session journals belong to the backend that created their writer.
+        if let StorageBackend::Virtual(inner) = &self.backend {
+            if store::is_journal_destination(path) {
+                return inner.load_take(path, recover);
+            }
+        }
+        let bytes = self
+            .read_bounded(path, MAX_TAKE_BYTES)
+            .with_context(|| format!("Reading take {}", path.display()))?;
+        cadence_formats::take::parse_take_jsonl(&bytes, recover)
+            .with_context(|| format!("Parsing take {}", path.display()))
+    }
+
+    fn peek_file_summary(&self, path: &Path) -> Option<FileMetadataSummary> {
+        if let Ok(len) = self.file_len(path) {
+            if len > MAX_PREVIEW_BYTES {
+                return Some(FileMetadataSummary::TooLarge { bytes: len });
+            }
+        }
+        let Ok(bytes) = self.read_bounded(path, MAX_PREVIEW_BYTES) else {
+            return None;
+        };
+        Some(peek_json_summary(&bytes))
+    }
+
+    fn supported_import_formats(&self) -> Vec<ImportFormatSpec> {
+        cadence_formats::supported_import_formats()
+            .iter()
+            .map(|spec| ImportFormatSpec {
+                id: spec.id,
+                label: spec.label,
+                badge: spec.badge,
+                extensions: spec.extensions,
+                max_bytes: spec.max_bytes,
+            })
+            .collect()
+    }
+
+    fn is_known_import_path(&self, path: &Path) -> bool {
+        cadence_formats::is_known_import_path(path)
+    }
+
+    fn peek_import_header_bytes(
+        &self,
+        ext: &str,
+        bytes: &[u8],
+        fallback_title: &str,
+    ) -> Result<String> {
+        cadence_formats::peek_import_header_bytes(ext, bytes, fallback_title)
+    }
+}
+
+impl HostIo for FormatsHostIo {
     fn write_atomic(
         &self,
         path: &Path,
@@ -318,20 +373,6 @@ impl HostIo for FormatsHostIo {
         }
     }
 
-    fn load_take(&self, path: &Path, recover: bool) -> Result<Take> {
-        // Session journals belong to the backend that created their writer.
-        if let StorageBackend::Virtual(inner) = &self.backend {
-            if store::is_journal_destination(path) {
-                return inner.load_take(path, recover);
-            }
-        }
-        let bytes = self
-            .read_bounded(path, MAX_TAKE_BYTES)
-            .with_context(|| format!("Reading take {}", path.display()))?;
-        cadence_formats::take::parse_take_jsonl(&bytes, recover)
-            .with_context(|| format!("Parsing take {}", path.display()))
-    }
-
     fn save_take(
         &self,
         path: &Path,
@@ -360,44 +401,6 @@ impl HostIo for FormatsHostIo {
             StorageBackend::Os => cadence_core::sampler::load_sample_file(path, label),
             StorageBackend::Virtual(inner) => inner.load_sample_file(path, label),
         }
-    }
-
-    fn peek_file_summary(&self, path: &Path) -> Option<FileMetadataSummary> {
-        if let Ok(len) = self.file_len(path) {
-            if len > MAX_PREVIEW_BYTES {
-                return Some(FileMetadataSummary::TooLarge { bytes: len });
-            }
-        }
-        let Ok(bytes) = self.read_bounded(path, MAX_PREVIEW_BYTES) else {
-            return None;
-        };
-        Some(peek_json_summary(&bytes))
-    }
-
-    fn supported_import_formats(&self) -> Vec<ImportFormatSpec> {
-        cadence_formats::supported_import_formats()
-            .iter()
-            .map(|spec| ImportFormatSpec {
-                id: spec.id,
-                label: spec.label,
-                badge: spec.badge,
-                extensions: spec.extensions,
-                max_bytes: spec.max_bytes,
-            })
-            .collect()
-    }
-
-    fn is_known_import_path(&self, path: &Path) -> bool {
-        cadence_formats::is_known_import_path(path)
-    }
-
-    fn peek_import_header_bytes(
-        &self,
-        ext: &str,
-        bytes: &[u8],
-        fallback_title: &str,
-    ) -> Result<String> {
-        cadence_formats::peek_import_header_bytes(ext, bytes, fallback_title)
     }
 
     fn import_bytes_with_presets(

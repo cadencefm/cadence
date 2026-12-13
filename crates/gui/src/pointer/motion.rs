@@ -106,7 +106,7 @@ mod output {
             }
         }
 
-        pub(super) fn emit(&mut self, op: impl Into<PointerOp>) {
+        pub(super) fn emit(&mut self, op: impl Into<cadence_app::Command>) {
             apply_op(self.app, op, self.result, self.redraw);
         }
 

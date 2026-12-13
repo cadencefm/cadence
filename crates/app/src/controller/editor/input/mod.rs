@@ -13,11 +13,13 @@ mod parse;
 mod prefixes;
 pub(crate) mod responder;
 mod route;
+pub(in crate::controller) use route::KeyOrigin;
 mod search;
-pub(crate) use search::{MaterialQuery, SearchInput};
+pub use search::MaterialQuery;
+pub(crate) use search::SearchInput;
 
 pub(crate) use keyboard::{midi_note, NOTE_KEYS};
 pub use parse::{format_key_stroke, normalize_shifted_key, parse_key_stroke};
 
 mod session;
-pub(crate) use session::Input;
+pub use session::Input;

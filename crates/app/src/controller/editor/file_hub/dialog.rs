@@ -1,5 +1,7 @@
 //! A native chooser can complete exactly once, for the state that opened it.
-use super::{ExportMode, ExportScopeKind, FileHubState, FileHubTab, SaveRow};
+use super::{
+    export, ExportMode, ExportScopeKind, FileHubState, FileHubTab, Operation, Reply, SaveRow,
+};
 use crate::controller::dispatch::AssetSave;
 use crate::generation::Generation;
 use crate::live_session::TakeStamp;
@@ -30,7 +32,7 @@ pub(crate) enum ProjectFile {}
 pub(crate) enum TakeFile {}
 pub(crate) enum RackPresetFile {}
 pub(crate) enum MidiProfileFile {}
-pub(super) enum ExportFile {}
+pub(in crate::controller) enum ExportFile {}
 
 impl<T> ChosenFile<T> {
     fn new(path: PathBuf) -> Self {
@@ -42,8 +44,7 @@ impl<T> ChosenFile<T> {
     }
 }
 
-/// Return the original request to [`App::finish_file_dialog`], including on
-/// cancellation. Clones refer to the same single-use permission.
+/// Clones refer to the same single-use permission. A cancellation consumes it too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileDialogRequest(Arc<Dialog>);
 
@@ -76,29 +77,158 @@ impl FileDialogRequest {
         &self.0.kind
     }
 
-    fn matches(&self, app: &App) -> bool {
-        app.overlay_stamp().as_ref() == Some(&self.0.sheet)
-            && app.durable_document().stamp() == self.0.document
-            && self.0.source == self.0.kind.source(app)
+    pub fn complete(&self, path: Option<PathBuf>) -> Command {
+        Command::FileSelection {
+            request: self.clone(),
+            path,
+        }
+    }
+
+    pub(in crate::controller) fn current(
+        &self,
+        stack: &OverlayStack,
+        context: &DialogContext,
+    ) -> bool {
+        stack.dialog_pending(&self.0.id) && self.matches(stack, context)
+    }
+
+    fn matches(&self, stack: &OverlayStack, c: &DialogContext) -> bool {
+        c.sheet.as_ref() == Some(&self.0.sheet)
+            && c.document == self.0.document
+            && self.0.source == self.0.kind.source(stack, c)
+    }
+
+    pub(in crate::controller::editor) fn consume(
+        &self,
+        stack: &mut OverlayStack,
+        context: &DialogContext,
+        path: Option<PathBuf>,
+    ) -> Result<Reply> {
+        ensure!(
+            stack.consume_dialog(&self.0.id) && self.matches(stack, context),
+            "File dialog expired. Reopen the chooser from the current sheet."
+        );
+        let Some(path) = path else {
+            return Ok(Reply::Message("File dialog cancelled".into()));
+        };
+        use FileDialogKind::*;
+        Ok(match self.description() {
+            OpenProject | ImportAsset => Reply::File(Operation::Import(path)),
+            SaveProjectAs { .. } => Reply::File(Operation::ChosenProject(ChosenFile::new(path))),
+            SaveBundleDir => Reply::command(Action::SaveBundle { dir: path }),
+            SaveRackPreset { .. } => Reply::File(Operation::SaveAsset(AssetSave::ChosenPreset(
+                ChosenFile::new(path),
+            ))),
+            SaveMidiProfile { .. } => Reply::File(Operation::SaveAsset(AssetSave::ChosenProfile(
+                ChosenFile::new(path),
+            ))),
+            SaveTake { .. } => Reply::File(Operation::SaveTake(
+                crate::perform::TakeDestination::Chosen(ChosenFile::new(path)),
+            )),
+            ExportWav { .. } | ExportStemsDir => {
+                let hub = stack.file_hub().context("Export sheet closed")?;
+                let mode = if matches!(self.description(), ExportWav { .. }) {
+                    ExportMode::MasterWav
+                } else {
+                    ExportMode::MasterAndStems
+                };
+                Reply::File(Operation::Export(export::Export::from_hub(
+                    hub,
+                    mode,
+                    export::Destination::Chosen(ChosenFile::new(path)),
+                )))
+            }
+            PickSampleDir | PickPresetDir => {
+                let kind = if matches!(self.description(), PickSampleDir) {
+                    SettingsDirKind::SampleDirs
+                } else {
+                    SettingsDirKind::PresetDirs
+                };
+                Reply::Setting(preferences::Change::Directory(
+                    kind,
+                    preferences::DirectoryEdit::Add(path.display().to_string()),
+                ))
+            }
+            PickWorkflowSampleFolder => Reply::SampleFolder(path),
+        })
+    }
+}
+
+pub(in crate::controller) struct DialogContext {
+    pub(in crate::controller) sheet: Option<OverlayStamp>,
+    pub(in crate::controller) document: PersistenceStamp,
+    pub(in crate::controller) rack: Option<Id>,
+    pub(in crate::controller) midi: Generation,
+    pub(in crate::controller) take: TakeStamp,
+    pub(in crate::controller) grooves: Generation,
+    pub(in crate::controller) region: Option<(u32, u32)>,
+}
+
+pub(in crate::controller) enum DialogTarget {
+    Hub,
+    Settings(SettingsDirKind),
+    Workflow,
+}
+
+impl DialogTarget {
+    pub(in crate::controller::editor) fn issue(
+        self,
+        stack: &mut OverlayStack,
+        doc: &Document,
+        c: DialogContext,
+    ) -> Result<FileDialogRequest> {
+        let kind = match self {
+            Self::Hub => stack
+                .file_hub()
+                .context("Open File Hub to choose a file")?
+                .dialog_kind(doc)?,
+            Self::Settings(kind) => {
+                ensure!(
+                    matches!(stack.top(), Some(ActiveOverlay::Settings)),
+                    "Open Settings to choose a folder"
+                );
+                match kind {
+                    SettingsDirKind::SampleDirs => FileDialogKind::PickSampleDir,
+                    SettingsDirKind::PresetDirs => FileDialogKind::PickPresetDir,
+                }
+            }
+            Self::Workflow => {
+                ensure!(
+                    stack.workflow().is_some_and(
+                        |draft| draft.active_field() == crate::drafts::DraftField::SampleFolder
+                    ),
+                    "Select the sample folder field first"
+                );
+                FileDialogKind::PickWorkflowSampleFolder
+            }
+        };
+        let source = kind.source(stack, &c);
+        Ok(FileDialogRequest(Arc::new(Dialog {
+            sheet: c.sheet.context("No active dialog source")?,
+            document: c.document,
+            source,
+            kind,
+            id: stack.start_dialog(),
+        })))
     }
 }
 
 impl FileDialogKind {
-    fn source(&self, app: &App) -> Source {
+    fn source(&self, stack: &OverlayStack, c: &DialogContext) -> Source {
         match self {
             Self::SaveRackPreset { .. } | Self::OpenProject | Self::ImportAsset => {
-                Source::Rack(app.active_voice_rack_id())
+                Source::Rack(c.rack)
             }
-            Self::SaveMidiProfile { .. } => Source::Midi(app.preferences().midi_generation()),
-            Self::SaveTake { .. } => Source::Take(app.takes().stamp()),
+            Self::SaveMidiProfile { .. } => Source::Midi(c.midi.clone()),
+            Self::SaveTake { .. } => Source::Take(c.take),
             Self::ExportWav { .. } | Self::ExportStemsDir => {
-                let scope = app.overlays().file_hub().map(|hub| hub.export_scope);
+                let scope = stack.file_hub().map(|h| h.export_scope);
                 Source::Export {
-                    grooves: app.assets.groove_generation(),
-                    region: scope
-                        .filter(|s| *s == ExportScopeKind::LoopRegion)
-                        .and_then(|_| app.playing_loop()),
-                    take: (scope == Some(ExportScopeKind::ActiveTake)).then(|| app.takes().stamp()),
+                    grooves: c.grooves.clone(),
+                    region: c
+                        .region
+                        .filter(|_| scope == Some(ExportScopeKind::LoopRegion)),
+                    take: (scope == Some(ExportScopeKind::ActiveTake)).then_some(c.take),
                 }
             }
             Self::SaveProjectAs { .. }
@@ -155,125 +285,17 @@ impl FileHubState {
     }
 }
 
-impl App {
-    pub(crate) fn request_file_hub_dialog(&mut self) -> Result<Outcome> {
-        let hub = self
-            .overlays()
-            .file_hub()
-            .context("Open File Hub to choose a file")?;
-        self.issue_dialog(hub.dialog_kind(self.document())?)
-    }
-
-    pub(crate) fn request_settings_directory(&mut self, kind: SettingsDirKind) -> Result<Outcome> {
-        ensure!(
-            matches!(self.overlays().top(), Some(ActiveOverlay::Settings)),
-            "Open Settings to choose a folder"
-        );
-        self.issue_dialog(match kind {
-            SettingsDirKind::SampleDirs => FileDialogKind::PickSampleDir,
-            SettingsDirKind::PresetDirs => FileDialogKind::PickPresetDir,
-        })
-    }
-
-    pub(crate) fn request_workflow_folder(&mut self) -> Result<Outcome> {
-        ensure!(
-            self.overlays().workflow().is_some_and(
-                |draft| draft.active_field() == crate::drafts::DraftField::SampleFolder
-            ),
-            "Select the sample folder field first"
-        );
-        self.issue_dialog(FileDialogKind::PickWorkflowSampleFolder)
-    }
-
-    fn issue_dialog(&mut self, kind: FileDialogKind) -> Result<Outcome> {
-        let request = FileDialogRequest(Arc::new(Dialog {
-            sheet: self.overlay_stamp().context("No active dialog source")?,
-            document: self.durable_document().stamp(),
-            source: kind.source(self),
-            kind,
-            id: self.editor.overlays.start_dialog(),
-        }));
-        self.set_status("Opening native OS file dialog…");
-        Ok(Outcome {
-            file_dialog: Some(request),
-            ..Outcome::default()
-        })
-    }
-
-    /// Check before displaying a possibly delayed host effect. Completion
-    /// checks again even if the sheet changes while the chooser is open.
-    pub fn is_file_dialog_current(&self, request: &FileDialogRequest) -> bool {
-        self.editor.overlays.dialog_pending(&request.0.id) && request.matches(self)
-    }
-
-    pub fn finish_file_dialog(
-        &mut self,
-        request: &FileDialogRequest,
-        selection: Option<PathBuf>,
-    ) -> Result<Outcome> {
-        ensure!(
-            self.editor.overlays.consume_dialog(&request.0.id) && request.matches(self),
-            "File dialog expired. Reopen the chooser from the current sheet."
-        );
-        let Some(path) = selection else {
-            self.set_status("File dialog cancelled");
-            return Ok(Outcome::default());
-        };
-        let result = self.apply_file_selection(request.description(), path);
-        self.sync_viewports();
-        result
-    }
-
-    fn save_chosen_asset<T>(
-        &mut self,
-        path: PathBuf,
-        write: impl FnOnce(ChosenFile<T>) -> Request,
-    ) -> Result<Outcome> {
+impl FileHubState {
+    pub(in crate::controller::editor) fn accept_dialog_path(&mut self, path: &Path) {
         let display = path.display().to_string();
-        let out = self.apply(write(ChosenFile::new(path)))?;
-        if let Some(hub) = self.editor.overlays.file_hub_mut() {
-            hub.set_save_path(display);
-        }
-        Ok(out)
-    }
-
-    fn apply_file_selection(&mut self, req: &FileDialogKind, path: PathBuf) -> Result<Outcome> {
-        match req {
-            FileDialogKind::OpenProject | FileDialogKind::ImportAsset => {
-                self.import_file_hub_asset(&path)
+        match self.tab {
+            FileHubTab::Save => self.set_save_path(display),
+            FileHubTab::Export => {
+                self.editing_field = None;
+                self.editing_export = false;
+                self.set_export_dest(display)
             }
-            FileDialogKind::SaveProjectAs { .. } => self.save_chosen_project(ChosenFile::new(path)),
-            FileDialogKind::SaveBundleDir => {
-                let out = self.apply(Action::SaveBundle { dir: path.clone() })?;
-                if let Some(hub) = self.editor.overlays.file_hub_mut() {
-                    hub.set_save_path(path.display().to_string());
-                }
-                Ok(out)
-            }
-            FileDialogKind::SaveRackPreset { .. } => self.save_chosen_asset(path, |file| {
-                Request::SaveAsset(AssetSave::ChosenPreset(file))
-            }),
-            FileDialogKind::SaveMidiProfile { .. } => self.save_chosen_asset(path, |file| {
-                Request::SaveAsset(AssetSave::ChosenProfile(file))
-            }),
-            FileDialogKind::SaveTake { .. } => self.save_chosen_asset(path, |file| {
-                Request::SaveTake(crate::perform::TakeDestination::Chosen(file))
-            }),
-            FileDialogKind::ExportWav { .. } => {
-                self.apply_export_dialog_result(ExportMode::MasterWav, ChosenFile::new(path))
-            }
-            FileDialogKind::ExportStemsDir => {
-                self.apply_export_dialog_result(ExportMode::MasterAndStems, ChosenFile::new(path))
-            }
-            FileDialogKind::PickSampleDir => self.apply(Request::Directory(
-                SettingsDirKind::SampleDirs,
-                preferences::DirectoryEdit::Add(path.display().to_string()),
-            )),
-            FileDialogKind::PickPresetDir => self.apply(Request::Directory(
-                SettingsDirKind::PresetDirs,
-                preferences::DirectoryEdit::Add(path.display().to_string()),
-            )),
-            FileDialogKind::PickWorkflowSampleFolder => self.apply_workflow_sample_folder(path),
+            _ => {}
         }
     }
 }

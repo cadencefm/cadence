@@ -1,6 +1,6 @@
 use super::*;
 
-/// Control commands dispatched through [`App::apply_pointer_op`].
+/// Control commands dispatched through [`App::apply`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum ControlOp {
     StepDiscrete {
@@ -10,11 +10,11 @@ pub enum ControlOp {
     ClickControl {
         row: usize,
         delta: i8,
-        wrap: Option<ParamRef>,
     },
     SelectControlRow(usize),
-    OpenFocusedControl,
-    ResetFocusedControl,
+    OpenRow(usize),
+    ResetRow(usize),
+    OpenCurrent,
     ResetParam {
         address: ParamRef,
     },
@@ -28,47 +28,23 @@ pub enum ControlOp {
 }
 
 impl ControlOp {
-    pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
-        match self {
+    pub(in crate::controller::editor) fn resolve(self, params: Parameters<'_>) -> Result<Reply> {
+        Ok(match self {
             Self::StepDiscrete { address, delta } => {
-                let cur = app.hand_position(address).context("Parameter missing")?;
-                let next = app.param_native_nudge_normalized(address, cur, i32::from(delta), false);
-                let norm = if (next - cur).abs() <= f32::EPSILON {
-                    if delta > 0 {
-                        0.0
-                    } else {
-                        1.0
-                    }
-                } else {
-                    next
-                };
-                app.pointer_set_param_normalized(address, norm)
+                Reply::command(HandGesture::StepDiscrete { address, delta })
             }
-            Self::ClickControl { row, delta, wrap } => {
-                let baseline = wrap.and_then(|a| app.hand_position(a).map(|v| (a, v)));
-                let out = DragOp::NudgeControlRow { row, delta }.dispatch(app)?;
-                if let Some((address, prev)) = baseline {
-                    let at_limit = (delta > 0 && prev >= 0.999) || (delta < 0 && prev <= 0.001);
-                    if at_limit && app.hand_position(address) == Some(prev) {
-                        return app.pointer_set_param_normalized(
-                            address,
-                            if delta > 0 { 0.0 } else { 1.0 },
-                        );
-                    }
-                }
-                Ok(out)
+            Self::ClickControl { row, delta } => {
+                Reply::Control(row, super::super::RowAction::Click(delta))
             }
-            Self::SelectControlRow(row) => {
-                app.apply(crate::Cursor::Control(row));
-                Ok(Outcome::default())
+            Self::SelectControlRow(row) => Reply::command(Cursor::Control(row)),
+            Self::OpenRow(row) => Reply::Control(row, super::super::RowAction::Open),
+            Self::ResetRow(row) => Reply::Control(row, super::super::RowAction::Reset),
+            Self::OpenCurrent => Reply::OpenCurrent,
+            Self::ResetParam { address } => Reply::command(HandGesture::Reset(address)),
+            Self::OpenParamValueInput { address } => Reply::OpenParameter(address),
+            Self::BindControl { source, address } => {
+                Reply::command(params.binding_action(source, address)?)
             }
-            Self::OpenFocusedControl => app.open_current(),
-            Self::ResetFocusedControl => app.reset_focused_control(),
-            Self::ResetParam { address } => app.reset_param_default(address),
-            Self::OpenParamValueInput { address } => {
-                app.begin_param_value_input(address, String::new())
-            }
-            Self::BindControl { source, address } => app.bind_control(source, address),
-        }
+        })
     }
 }

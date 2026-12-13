@@ -25,11 +25,14 @@ fn velocity_stem_edits_the_root_until_a_lower_chord_tone_is_selected() {
             }])],
     })
     .unwrap();
-    app.set_zoomed(true);
-    app.apply(cadence_app::Cursor::Step(0));
-    let original = app.project().clone();
+    if !app.layout().zoomed() {
+        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+    }
+    app.apply(cadence_app::Cursor::Step(0)).unwrap();
+    let original = app.document().project().clone();
     let velocities = |app: &App| {
-        let NodeBody::Notes { events, .. } = &app.project().node(id).unwrap().body else {
+        let NodeBody::Notes { events, .. } = &app.document().project().node(id).unwrap().body
+        else {
             panic!("expected notes")
         };
         let root = events.iter().find(|e| e.step == 1).unwrap();
@@ -55,7 +58,13 @@ fn velocity_stem_edits_the_root_until_a_lower_chord_tone_is_selected() {
                 &frame,
                 dl.hits(),
             );
-            assert_eq!((app.cursor(), app.note_voice()), (1, 0));
+            assert_eq!(
+                (
+                    app.editor().workspace().material_position().step(),
+                    app.editor().workspace().material_position().voice()
+                ),
+                (1, 0)
+            );
         }
         let (frame, dl) = scene(&app);
         let [x, y] = visible_hit_point_in(
@@ -80,7 +89,7 @@ fn velocity_stem_edits_the_root_until_a_lower_chord_tone_is_selected() {
         assert!(after[voice] > before[voice]);
         assert_eq!(after[1 - voice], before[1 - voice]);
         app.apply(Action::Undo).unwrap();
-        assert_eq!(app.project(), &original);
+        assert_eq!(app.document().project(), &original);
     }
 }
 
@@ -117,7 +126,7 @@ fn material_drag_ends_when_the_following_twin_changes_visit_or_song_step() {
         SectionInstance::new(7, 4, 16),
     ]);
     let open = |app: &mut App, start_step| {
-        app.apply_pointer_op(ScoreOp::OpenArrangePlacement {
+        app.apply(ScoreOp::OpenArrangePlacement {
             lane_id: 3,
             placement_id: 5,
             start_step,
@@ -138,8 +147,7 @@ fn material_drag_ends_when_the_following_twin_changes_visit_or_song_step() {
     for next_step in [0, 20] {
         let mut app = App::new_in_memory(project.clone(), "repeated.json".into()).unwrap();
         let pinned = open(&mut app, 0);
-        app.apply_pointer_op(WorkspaceOp::ToggleTilePin(pinned))
-            .unwrap();
+        app.apply(WorkspaceOp::ToggleTilePin(pinned)).unwrap();
         let following = open(&mut app, 16);
         assert_ne!(pinned, following);
         let (frame, dl) = scene(&app);
@@ -177,8 +185,8 @@ fn material_drag_ends_when_the_following_twin_changes_visit_or_song_step() {
             &frame,
             dl.hits(),
         );
-        assert_eq!(app.pointer_drag_session().edits_committed(), 1);
-        let moved = app.project().clone();
+        assert_eq!(app.editor().input().drag().edits_committed(), 1);
+        let moved = app.document().project().clone();
         assert_eq!(
             occurrence(&snapshot_frame(&app), following),
             occurrence(&frame, following)
@@ -200,9 +208,9 @@ fn material_drag_ends_when_the_following_twin_changes_visit_or_song_step() {
             new_dl.hits(),
         );
         assert!(!pointer.is_dragging());
-        assert!(!app.pointer_drag_session().is_active());
-        assert_eq!(app.project(), &moved);
+        assert!(!app.editor().input().drag().is_active());
+        assert_eq!(app.document().project(), &moved);
         app.apply(Action::Undo).unwrap();
-        assert_eq!(app.project(), &project);
+        assert_eq!(app.document().project(), &project);
     }
 }

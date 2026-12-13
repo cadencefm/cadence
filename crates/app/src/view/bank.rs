@@ -1,6 +1,6 @@
 //! Semantic Bank deck view: sections strip, lane launchpad, and material library.
 use crate::workspace::is_bank_material;
-use crate::{App, LANE_KEYS, SECTION_KEYS};
+use crate::SECTION_KEYS;
 use cadence_core::live::Change;
 use cadence_core::material::{Id, Node, PhaseMode};
 
@@ -147,47 +147,37 @@ impl BankCapacity {
     }
 }
 
-impl App {
-    fn bank_query<'a>(
+impl crate::view::FrameProjection<'_> {
+    pub(super) fn bank_query<'a>(
         &'a self,
         bank: &'a crate::BankUiState,
         focused: bool,
     ) -> &'a crate::input::MaterialQuery {
-        self.overlays()
+        self.overlays
             .search_query()
             .filter(|_| focused)
             .unwrap_or_else(|| bank.query())
     }
-
-    pub(crate) fn bank_visible_nodes(
-        &self,
-        bank: &crate::BankUiState,
-        focused: bool,
-    ) -> Vec<&Node> {
-        let project = self.project();
-        let pointers = project.pointer_counts();
-        let query = self.bank_query(bank, focused);
-        project
-            .nodes
-            .iter()
-            .filter(|node| is_bank_material(node, &pointers) && query.matches(node))
-            .collect()
-    }
-
-    pub fn bank_sections_view(&self) -> Vec<BankSectionItem> {
-        let project = self.project();
-        let heard = self.song_step_heard();
-        let heard_section = self.section_heard_at(heard);
+}
+impl crate::commands::performance::PerformanceBank<'_> {
+    pub(crate) fn section_items(self, playback: &crate::Playback) -> Vec<BankSectionItem> {
+        let project = playback.document().project();
+        let heard = playback.song_step_heard();
+        let heard_section = playback.document().section_heard_at(heard);
         let queued_section_start: Option<u64> =
-            self.live().pending().iter().find_map(|p| match p.change {
-                Change::Timeline { segment } => Some(segment.song),
-                _ => None,
-            });
-        let queued_section = queued_section_start.and_then(|start| self.section_starting_at(start));
-        let staged_section = self.staged_section();
+            playback
+                .performance()
+                .pending()
+                .iter()
+                .find_map(|p| match p.change {
+                    Change::Timeline { segment } => Some(segment.song),
+                    _ => None,
+                });
+        let queued_section =
+            queued_section_start.and_then(|start| playback.document().section_starting_at(start));
+        let staged_section = playback.stage().staged_section();
         let bar_map = project.bar_map();
-        self.effective_bank_sections()
-            .into_iter()
+        self.sections()
             .enumerate()
             .filter_map(|(i, id)| {
                 let s = project.section(id)?;
@@ -198,7 +188,8 @@ impl App {
                     .unwrap_or(project.time_signature)
                     .steps_per_bar();
                 Some(BankSectionItem {
-                    instance: self
+                    instance: playback
+                        .document()
                         .resolve_placed_section_for_id(id)
                         .map(|placed| placed.instance),
                     key_char: SECTION_KEYS.get(i).copied(),
@@ -219,33 +210,37 @@ impl App {
 
 impl super::FrameProjection<'_> {
     pub(super) fn build_bank_view(&self, bank: &crate::BankUiState, focused: bool) -> BankDeckView {
-        let project = self.app.project();
-        let heard = self.app.song_step_heard();
-        let sections = self.app.bank_sections_view();
+        let project = self.playback.document().project();
+        let heard = self.playback.song_step_heard();
+        let sections = self.bank.section_items(self.playback);
         let bar_map = project.bar_map();
-        let bank_lanes = self.app.play_bank_lanes();
         let window = BANK_VISIBLE_LAUNCH_SLOTS.max(bank.projected_slots());
         let selected_lane_idx = bank.lane_index();
         let mut lanes = Vec::with_capacity(project.lanes.len());
         let sheets = project.sheets();
         for (index, lane) in project.lanes.iter().enumerate() {
             let lane_id = lane.id;
-            let key_char = bank_lanes
-                .iter()
-                .position(|&id| id == lane_id)
-                .and_then(|pos| LANE_KEYS.get(pos).copied());
+            let key_char = self.bank.lane_key(lane_id);
             let rack_name = self
-                .app
+                .playback
+                .document()
+                .project()
                 .rack(lane.rack)
                 .map_or_else(|| "?".into(), |r| r.name.clone());
-            let overriding = self.app.live().lane_state(lane_id).map(|s| s.entry);
-            let staged_launch_entry = self.app.staged_launch_on_lane(lane_id);
-            let staged_release = self.app.staged_release_on_lane(lane_id);
+            let overriding = self
+                .playback
+                .performance()
+                .lane_state(lane_id)
+                .map(|s| s.entry);
+            let staged_launch_entry = self.playback.stage().staged_launch(lane_id);
+            let staged_release = self.playback.stage().staged_release(lane_id);
             let arranged = sheets
                 .at(lane_id, heard)
                 .and_then(|played| played.as_play().map(|p| p.node))
                 .filter(|_| {
-                    overriding.is_none() && self.app.playing() && !self.app.is_solo_auditioning()
+                    overriding.is_none()
+                        && self.playback.playing()
+                        && !self.playback.is_solo_auditioning()
                 });
             let all_launch = &lane.launch;
             let total_launches = all_launch.len();
@@ -259,7 +254,7 @@ impl super::FrameProjection<'_> {
                     .min(total_launches - window)
             } else {
                 let pending_idx = all_launch.iter().position(|slot| {
-                    self.app.live().pending().iter().any(|p| {
+                    self.playback.performance().pending().iter().any(|p| {
                         matches!(p.change, Change::Launch { lane, entry } if lane == lane_id && entry == *slot)
                     })
                 });
@@ -281,12 +276,12 @@ impl super::FrameProjection<'_> {
                 .skip(launch_window_start)
                 .take(window)
                 .map(|(n, slot)| {
-                    let pending = self.app.live().pending().iter().find(|p| {
+                    let pending = self.playback.performance().pending().iter().find(|p| {
                         matches!(p.change, Change::Launch { lane, entry } if lane == lane_id && entry == *slot)
                     });
                     let status = if let Some(p) = pending {
                         BankLaunchStatus::PendingLaunch {
-                            bar: bar_map.bar_at_step(self.app.song_position(p.at)).bar as u64 + 1,
+                            bar: bar_map.bar_at_step(self.playback.song_position(p.at)).bar as u64 + 1,
                         }
                     } else if overriding == Some(*slot) {
                         BankLaunchStatus::Overriding
@@ -298,8 +293,7 @@ impl super::FrameProjection<'_> {
                     BankLaunchEntry {
                         slot_num: n + 1,
                         node_id: slot.node,
-                        node_name: self
-                            .app.node(slot.node)
+                        node_name: self.playback.document().project().node(slot.node)
                             .map_or_else(|| "?".into(), Node::display_name),
                         phase: slot.phase,
                         offset_steps: slot.offset_steps,
@@ -315,10 +309,16 @@ impl super::FrameProjection<'_> {
                 rack_id: lane.rack,
                 rack_name,
                 key_char,
-                muted: self.app.flags().lane_muted(lane_id),
-                solo: self.app.flags().lane_solo(lane_id),
-                staged_mute: self.app.staged_lane_mute(lane_id),
-                staged_solo: self.app.staged_lane_solo(lane_id),
+                muted: self.playback.document().flags().lane_muted(lane_id),
+                solo: self.playback.document().flags().lane_solo(lane_id),
+                staged_mute: self
+                    .playback
+                    .stage()
+                    .staged_flag(lane_id, crate::live_session::MixFlag::Mute),
+                staged_solo: self
+                    .playback
+                    .stage()
+                    .staged_flag(lane_id, crate::live_session::MixFlag::Solo),
                 staged_release,
                 total_launches,
                 launch_window_start,
@@ -327,7 +327,7 @@ impl super::FrameProjection<'_> {
         }
 
         let pointers = project.pointer_counts();
-        let query = self.app.bank_query(bank, focused);
+        let query = self.bank_query(bank, focused);
         let eligible = project
             .nodes
             .iter()
@@ -354,7 +354,12 @@ impl super::FrameProjection<'_> {
                     kind_label,
                     kind_summary,
                     bypassed,
-                    period: self.app.node_period(n.id),
+                    period: self
+                        .playback
+                        .document()
+                        .project()
+                        .editor_period(n.id)
+                        .unwrap_or(1),
                     pointer_count,
                     pointer_badge: (pointer_count >= 2).then(|| format!("×{pointer_count}")),
                     selected: Some(n.id) == bank.selected_node(),
@@ -363,18 +368,14 @@ impl super::FrameProjection<'_> {
             })
             .collect();
 
-        let section_bank_count = project.sections.len().div_ceil(SECTION_KEYS.len()).max(1);
-        let section_bank = if self.app.bank_sections().is_empty() {
-            0
-        } else {
-            self.app.clamped_bank()
-        };
+        let section_bank_count = self.bank.section_count();
+        let section_bank = self.bank.section_index();
 
         BankDeckView {
             zoom: bank.zoom(),
-            jam_active: self.app.is_jam(),
-            zoomed: self.app.layout().zoomed(),
-            staging_count: self.app.staging().map(<[_]>::len),
+            jam_active: self.jam,
+            zoomed: self.workspace.layout().zoomed(),
+            staging_count: self.playback.stage().changes().map(<[_]>::len),
             selected_lane_idx,
             selected_launch_idx: bank.slot_index(),
             section_scroll: bank.section_scroll(),
@@ -385,7 +386,7 @@ impl super::FrameProjection<'_> {
             material_follow_selection: bank.follows_material(),
             lane_scroll: bank.lane_scroll(),
             lane_follow_selection: bank.follows_lanes(),
-            search_query: (focused && self.app.overlays().search_query().is_some()
+            search_query: (focused && self.overlays.search_query().is_some()
                 || !query.as_str().is_empty())
             .then(|| query.as_str().to_owned()),
             section_bank,

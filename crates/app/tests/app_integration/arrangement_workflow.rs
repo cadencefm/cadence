@@ -166,25 +166,34 @@ fn key(step: u32, tone: u8) -> EventKey {
 #[test]
 fn view_menu_commands_and_typed_queries_are_observational() {
     let mut a = app(project());
-    let original = a.project().clone();
-    a.apply(cadence_app::Cursor::Score(None, 41));
-    a.apply(cadence_app::Cursor::Step(3));
+    let original = a.document().project().clone();
+    a.apply(cadence_app::Cursor::Score(None, 41)).unwrap();
+    a.apply(cadence_app::Cursor::Step(3)).unwrap();
     for (keys, view) in [
         (["v", "e"], ArrangeView::Overview),
         (["v", "r"], ArrangeView::Roll),
         (["v", "w"], ArrangeView::Placements),
     ] {
         a.press_keys(keys).unwrap();
-        assert_eq!(a.arrange_ui().view, view);
-        assert_eq!((a.arrange_ui().step, a.cursor()), (41, 3));
+        assert_eq!(a.editor().workspace().arrange().view, view);
+        assert_eq!(
+            (
+                a.editor().workspace().arrange().step,
+                a.editor().workspace().material_position().step()
+            ),
+            (41, 3)
+        );
     }
     a.press_keys(["v", "Esc"]).unwrap();
-    assert_eq!(a.arrange_ui().view, ArrangeView::Placements);
+    assert_eq!(
+        a.editor().workspace().arrange().view,
+        ArrangeView::Placements
+    );
     a.apply(Action::SetArrangeView {
         view: ArrangeView::Roll,
     })
     .unwrap();
-    assert_eq!(a.arrange_ui().view, ArrangeView::Roll);
+    assert_eq!(a.editor().workspace().arrange().view, ArrangeView::Roll);
     a.apply(Action::SetArrangeView {
         view: ArrangeView::Overview,
     })
@@ -201,10 +210,10 @@ fn view_menu_commands_and_typed_queries_are_observational() {
         panic!("expected ArrangementEvent inspection");
     };
     assert_eq!(insp.note.pattern_time, 24);
-    assert_eq!(a.arrange_ui().view, ArrangeView::Overview);
-    assert_eq!(a.project(), &original);
-    assert_eq!(a.revision(), 0);
-    assert!(!a.dirty());
+    assert_eq!(a.editor().workspace().arrange().view, ArrangeView::Overview);
+    assert_eq!(a.document().project(), &original);
+    assert_eq!(a.document().revision(), 0);
+    assert!(!a.document().dirty());
     assert!(!a.apply(Action::Undo).unwrap().changed);
 }
 
@@ -237,7 +246,7 @@ fn evaluated_navigation_has_step_chord_lane_and_page_semantics() {
         view: ArrangeView::Roll,
     })
     .unwrap();
-    a.apply(cadence_app::Cursor::Score(Some(33), 0));
+    a.apply(cadence_app::Cursor::Score(Some(33), 0)).unwrap();
     let ev_key = |placement: Id, step: u32, tone: u8| EventKey {
         placement,
         song_step: step,
@@ -246,38 +255,47 @@ fn evaluated_navigation_has_step_chord_lane_and_page_semantics() {
     };
     select(&mut a, ev_key(34, 0, 1));
     assert_eq!(
-        (a.arrange_ui().step, a.arrange_ui().event.unwrap().tone),
+        (
+            a.editor().workspace().arrange().step,
+            a.editor().workspace().arrange().event.unwrap().tone
+        ),
         (0, 1)
     );
     select(&mut a, ev_key(34, 0, 2));
     assert_eq!(
-        (a.arrange_ui().step, a.arrange_ui().event.unwrap().tone),
+        (
+            a.editor().workspace().arrange().step,
+            a.editor().workspace().arrange().event.unwrap().tone
+        ),
         (0, 2)
     );
     select(&mut a, ev_key(34, 1, 0));
     assert_eq!(
-        (a.arrange_ui().step, a.arrange_ui().event.unwrap().tone),
+        (
+            a.editor().workspace().arrange().step,
+            a.editor().workspace().arrange().event.unwrap().tone
+        ),
         (1, 0)
     );
-    a.apply(cadence_app::Cursor::Score(Some(33), 3));
-    assert_eq!(a.arrange_ui().step, 3);
-    assert!(a.arrange_ui().event.is_none());
-    a.apply(cadence_app::Cursor::Score(Some(23), 3));
-    assert_eq!(a.selected_lane(), Some(23));
-    assert_eq!(a.arrange_ui().step, 3);
-    a.apply(cadence_app::Cursor::Score(Some(33), 3));
-    assert_eq!(a.selected_lane(), Some(33));
-    assert_eq!(a.arrange_ui().step, 3);
-    a.apply(cadence_app::Cursor::Score(None, 35));
-    assert_eq!(a.arrange_ui().step, 35);
-    a.apply(cadence_app::Cursor::Score(None, 127));
-    assert_eq!(a.arrange_ui().step, 127);
-    a.apply(cadence_app::Cursor::Score(None, 0));
-    assert_eq!(a.arrange_ui().step, 0);
+    a.apply(cadence_app::Cursor::Score(Some(33), 3)).unwrap();
+    assert_eq!(a.editor().workspace().arrange().step, 3);
+    assert!(a.editor().workspace().arrange().event.is_none());
+    a.apply(cadence_app::Cursor::Score(Some(23), 3)).unwrap();
+    assert_eq!(a.editor().workspace().selection().lane(), Some(23));
+    assert_eq!(a.editor().workspace().arrange().step, 3);
+    a.apply(cadence_app::Cursor::Score(Some(33), 3)).unwrap();
+    assert_eq!(a.editor().workspace().selection().lane(), Some(33));
+    assert_eq!(a.editor().workspace().arrange().step, 3);
+    a.apply(cadence_app::Cursor::Score(None, 35)).unwrap();
+    assert_eq!(a.editor().workspace().arrange().step, 35);
+    a.apply(cadence_app::Cursor::Score(None, 127)).unwrap();
+    assert_eq!(a.editor().workspace().arrange().step, 127);
+    a.apply(cadence_app::Cursor::Score(None, 0)).unwrap();
+    assert_eq!(a.editor().workspace().arrange().step, 0);
     a.press_keys(["v", "w"]).unwrap();
-    a.apply(cadence_app::Cursor::Score(None, 16));
-    assert_eq!(a.arrange_ui().step, 16);
-    assert_eq!(a.revision(), 0);
+    a.apply(cadence_app::Cursor::Score(None, 16)).unwrap();
+    assert_eq!(a.editor().workspace().arrange().step, 16);
+    assert_eq!(a.document().revision(), 0);
 }
 
 #[test]
@@ -285,7 +303,10 @@ fn provenance_follows_each_source_clock_then_restores_the_exact_inspector() {
     let mut a = app(project());
     select(&mut a, key(43, 0));
     a.press_keys(["Enter"]).unwrap();
-    let inspector = a.arrangement_inspection().unwrap();
+    let inspector = a
+        .projection(&Default::default())
+        .arrangement_inspection()
+        .unwrap();
     assert_eq!(inspector.event.unwrap().midi, 81); // A4 plus lane voice octave.
     assert_eq!(
         (
@@ -296,7 +317,10 @@ fn provenance_follows_each_source_clock_then_restores_the_exact_inspector() {
         (3, 24, 320)
     );
     a.press_keys(["Down"]).unwrap();
-    let selected = a.arrangement_inspection().unwrap();
+    let selected = a
+        .projection(&Default::default())
+        .arrangement_inspection()
+        .unwrap();
     assert_eq!(
         (
             selected.sources[selected.selected].node,
@@ -306,24 +330,48 @@ fn provenance_follows_each_source_clock_then_restores_the_exact_inspector() {
     );
     a.press_keys(["s"]).unwrap();
     assert_eq!(
-        (a.workspace(), a.selected_node(), a.cursor(), a.scope()),
+        (
+            a.editor().workspace().workspace(),
+            a.editor().workspace().selection().node(),
+            a.editor().workspace().material_position().step(),
+            a.editor().workspace().pattern_scope()
+        ),
         (Workspace::Pattern, Some(1), 4, EditScope::Definition)
     );
-    assert_eq!(a.arrange_ui().step, 43);
+    assert_eq!(a.editor().workspace().arrange().step, 43);
     a.press_keys(["Esc"]).unwrap();
-    assert!(a.is_arrangement_inspection());
-    assert_eq!(a.arrangement_inspection().unwrap().selected, 1);
-    assert_eq!(a.arrange_ui().event, Some(key(43, 0)));
+    assert!(a
+        .projection(&Default::default())
+        .is_arrangement_inspection());
+    assert_eq!(
+        a.projection(&Default::default())
+            .arrangement_inspection()
+            .unwrap()
+            .selected,
+        1
+    );
+    assert_eq!(a.editor().workspace().arrange().event, Some(key(43, 0)));
     a.press_keys(["Down", "Enter"]).unwrap();
-    assert_eq!((a.selected_node(), a.cursor()), (Some(2), 24));
+    assert_eq!(
+        (
+            a.editor().workspace().selection().node(),
+            a.editor().workspace().material_position().step()
+        ),
+        (Some(2), 24)
+    );
     a.press_keys(["Esc", "Esc"]).unwrap();
     assert_eq!(
-        (a.workspace(), a.focus()),
+        (
+            a.editor().workspace().workspace(),
+            a.editor().workspace().focus()
+        ),
         (Workspace::Arrange, Focus::Canvas)
     );
-    assert!(!a.is_arrangement_inspection());
-    assert_eq!(a.arrange_ui().step, 43);
-    assert_eq!(a.revision(), 0);
+    assert!(!a
+        .projection(&Default::default())
+        .is_arrangement_inspection());
+    assert_eq!(a.editor().workspace().arrange().step, 43);
+    assert_eq!(a.document().revision(), 0);
 }
 
 #[test]
@@ -336,16 +384,28 @@ fn local_follow_uses_occurrence_coordinates_and_pre_voice_note_values() {
     let mut a = app(p);
     select(&mut a, key(43, 0));
     a.press_keys(["Enter"]).unwrap();
-    let v = a.arrangement_inspection().unwrap();
+    let v = a
+        .projection(&Default::default())
+        .arrangement_inspection()
+        .unwrap();
     assert_eq!(v.event.unwrap().midi, 74); // D4 local intent plus lane voice +12.
     assert!(v
         .sources
         .iter()
         .all(|s| s.role.contains("replaced locally")));
     a.press_keys(["o"]).unwrap();
-    assert_eq!(a.scope(), EditScope::Placement(24));
-    assert_eq!(a.cursor(), 27);
-    let NodeValue::Notes(notes) = a.current_value(a.cursor()).unwrap() else {
+    assert_eq!(
+        a.editor().workspace().pattern_scope(),
+        EditScope::Placement(24)
+    );
+    assert_eq!(a.editor().workspace().material_position().step(), 27);
+    let NodeValue::Notes(notes) = a
+        .editor()
+        .workspace()
+        .material_context(a.document().project())
+        .value_at(a.editor().workspace().material_position().step())
+        .unwrap()
+    else {
         panic!()
     };
     assert_eq!(
@@ -354,15 +414,26 @@ fn local_follow_uses_occurrence_coordinates_and_pre_voice_note_values() {
         "local editor stores D4 intent, not the octave-shifted event"
     );
     a.press_keys(["x"]).unwrap();
-    assert_eq!(a.revision(), 1);
+    assert_eq!(a.document().revision(), 1);
     a.press_keys(["Esc"]).unwrap();
-    assert!(a.is_arrangement_inspection());
+    assert!(a
+        .projection(&Default::default())
+        .is_arrangement_inspection());
     assert!(
-        a.arrangement_inspection().unwrap().error.is_some(),
+        a.projection(&Default::default())
+            .arrangement_inspection()
+            .unwrap()
+            .error
+            .is_some(),
         "removed event does not silently retarget"
     );
     a.press_keys(["Esc", "Ctrl+z"]).unwrap();
-    assert!(a.selected_arrangement_event().is_some());
+    assert!(a
+        .editor()
+        .workspace()
+        .arrange()
+        .selected_event(a.document())
+        .is_some());
 }
 
 #[test]
@@ -387,24 +458,39 @@ fn incoming_tail_inspects_and_edits_its_owner_across_a_different_placement() {
         view: ArrangeView::Roll,
     })
     .unwrap();
-    a.apply(cadence_app::Cursor::Score(Some(23), 17));
-    assert_eq!(a.selected_placement(), Some(25));
-    assert_eq!(a.arrange_ui().step, 17);
-    let note = a.selected_arrangement_event().unwrap();
+    a.apply(cadence_app::Cursor::Score(Some(23), 17)).unwrap();
+    assert_eq!(a.editor().workspace().selection().placement(), Some(25));
+    assert_eq!(a.editor().workspace().arrange().step, 17);
+    let note = a
+        .editor()
+        .workspace()
+        .arrange()
+        .selected_event(a.document())
+        .unwrap();
     assert_eq!(note.key, key(15, 0));
     a.press_keys(["Enter", "o"]).unwrap();
-    assert_eq!(a.scope(), EditScope::Placement(24));
-    assert_eq!(a.cursor(), 15);
-    assert_eq!(a.arrange_ui().step, 17);
-    a.press_keys(["Esc"]).unwrap();
-    assert!(a.is_arrangement_inspection());
     assert_eq!(
-        a.arrangement_inspection().unwrap().event.unwrap().key,
+        a.editor().workspace().pattern_scope(),
+        EditScope::Placement(24)
+    );
+    assert_eq!(a.editor().workspace().material_position().step(), 15);
+    assert_eq!(a.editor().workspace().arrange().step, 17);
+    a.press_keys(["Esc"]).unwrap();
+    assert!(a
+        .projection(&Default::default())
+        .is_arrangement_inspection());
+    assert_eq!(
+        a.projection(&Default::default())
+            .arrangement_inspection()
+            .unwrap()
+            .event
+            .unwrap()
+            .key,
         key(15, 0)
     );
     a.press_keys(["Esc"]).unwrap();
-    assert_eq!(a.selected_placement(), Some(25));
-    assert_eq!(a.arrange_ui().step, 17);
+    assert_eq!(a.editor().workspace().selection().placement(), Some(25));
+    assert_eq!(a.editor().workspace().arrange().step, 17);
 }
 
 #[test]
@@ -412,24 +498,41 @@ fn follow_home_and_instrument_controls_preserve_parked_event_selection() {
     let mut a = app(project());
     select(&mut a, key(43, 0));
     a.press_keys(["t", "w"]).unwrap();
-    a.observe_transport(100, 100 + 1, true, false);
-    assert_eq!(a.arrange_view_page(100, 4).start, 64);
-    assert_eq!(a.arrange_ui().step, 43);
+    a.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+        absolute_step: 100,
+        next_step: 100 + 1,
+        playing: true,
+        pending: false,
+        ..Default::default()
+    });
+    assert_eq!(
+        a.editor()
+            .workspace()
+            .score_state()
+            .page_at(a.playback(), 100, 4)
+            .start,
+        64
+    );
+    assert_eq!(a.editor().workspace().arrange().step, 43);
     a.press_keys(["Enter", "i"]).unwrap();
-    assert_eq!(a.follow_mode(), FollowMode::Active);
+    assert_eq!(a.playback().follow_mode(), FollowMode::Active);
     a.press_keys(["Backspace"]).unwrap();
-    assert!(a.is_arrangement_inspection());
-    assert_eq!(a.arrange_ui().event, Some(key(43, 0)));
-    assert_eq!(a.arrange_ui().step, 43);
+    assert!(a
+        .projection(&Default::default())
+        .is_arrangement_inspection());
+    assert_eq!(a.editor().workspace().arrange().event, Some(key(43, 0)));
+    assert_eq!(a.editor().workspace().arrange().step, 43);
     a.press_keys(["Home"]).unwrap();
-    assert_eq!(a.transport_step(), 0);
-    assert_eq!(a.arrange_ui().step, 43);
-    assert!(a.is_arrangement_inspection());
+    assert_eq!(a.playback().transport_step(), 0);
+    assert_eq!(a.editor().workspace().arrange().step, 43);
+    assert!(a
+        .projection(&Default::default())
+        .is_arrangement_inspection());
     a.press_keys(["Esc"]).unwrap();
-    a.apply(cadence_app::Cursor::Score(None, 44));
-    assert_eq!(a.follow_mode(), FollowMode::Suspended);
+    a.apply(cadence_app::Cursor::Score(None, 44)).unwrap();
+    assert_eq!(a.playback().follow_mode(), FollowMode::Suspended);
     a.press_keys(["t", "w"]).unwrap();
-    assert_eq!(a.follow_mode(), FollowMode::Active);
+    assert_eq!(a.playback().follow_mode(), FollowMode::Active);
 }
 
 #[test]
@@ -440,18 +543,23 @@ fn deleted_or_replaced_objects_cannot_reuse_an_old_event_selection() {
         edit: Edit::RemovePlacement { id: 24 },
     })
     .unwrap();
-    assert!(a.arrange_ui().event.is_none());
-    assert!(a.selected_arrangement_event().is_none());
+    assert!(a.editor().workspace().arrange().event.is_none());
+    assert!(a
+        .editor()
+        .workspace()
+        .arrange()
+        .selected_event(a.document())
+        .is_none());
     assert!(a
         .apply(Action::SelectArrangementEvent { event: key(43, 0) })
         .is_err());
     a.apply(Action::Undo).unwrap();
     select(&mut a, key(43, 0));
     a.apply(Action::New { title: None }).unwrap();
-    assert!(a.arrange_ui().event.is_none());
+    assert!(a.editor().workspace().arrange().event.is_none());
     a.apply(Action::Undo).unwrap();
     assert!(
-        a.arrange_ui().event.is_none(),
+        a.editor().workspace().arrange().event.is_none(),
         "document changes clear ephemeral note identities"
     );
 }
@@ -460,38 +568,64 @@ fn deleted_or_replaced_objects_cannot_reuse_an_old_event_selection() {
 fn pitch_bank_anchor_stays_parked_through_rests_and_resets_for_another_lane() {
     let mut a = app(project());
     select(&mut a, key(43, 0));
-    let pitch = a.selected_arrangement_event().unwrap().midi;
-    assert_eq!(a.arrange_ui().pitch_anchor, Some(pitch));
-    let original = a.project().clone();
+    let pitch = a
+        .editor()
+        .workspace()
+        .arrange()
+        .selected_event(a.document())
+        .unwrap()
+        .midi;
+    assert_eq!(a.editor().workspace().arrange().pitch_anchor, Some(pitch));
+    let original = a.document().project().clone();
     a.press_keys(["v", "r"]).unwrap();
-    a.apply(cadence_app::Cursor::Score(None, 65));
-    assert_eq!(a.arrange_ui().step, 65);
-    assert!(a.selected_arrangement_event().is_none());
-    assert_eq!(a.arrange_ui().pitch_anchor, Some(pitch));
-    a.observe_transport(20, 20 + 1, true, false);
+    a.apply(cadence_app::Cursor::Score(None, 65)).unwrap();
+    assert_eq!(a.editor().workspace().arrange().step, 65);
+    assert!(a
+        .editor()
+        .workspace()
+        .arrange()
+        .selected_event(a.document())
+        .is_none());
+    assert_eq!(a.editor().workspace().arrange().pitch_anchor, Some(pitch));
+    a.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+        absolute_step: 20,
+        next_step: 20 + 1,
+        playing: true,
+        pending: false,
+        ..Default::default()
+    });
     assert_eq!(
-        a.arrange_ui().pitch_anchor,
+        a.editor().workspace().arrange().pitch_anchor,
         Some(pitch),
         "playback cannot drag the pitch bank"
     );
-    a.apply(cadence_app::Cursor::Score(Some(33), 65));
+    a.apply(cadence_app::Cursor::Score(Some(33), 65)).unwrap();
     assert_eq!(
-        a.arrange_ui().pitch_anchor,
-        Some(a.selected_arrangement_event().unwrap().midi)
+        a.editor().workspace().arrange().pitch_anchor,
+        Some(
+            a.editor()
+                .workspace()
+                .arrange()
+                .selected_event(a.document())
+                .unwrap()
+                .midi
+        )
     );
     a.apply(Action::SelectLane { lane: 23 }).unwrap();
     assert!(
-        a.arrange_ui().pitch_anchor.is_none(),
+        a.editor().workspace().arrange().pitch_anchor.is_none(),
         "empty new lane does not inherit another lane's pitch"
     );
     select(&mut a, key(43, 0));
     a.press_keys(["Enter", "Down", "s", "Esc"]).unwrap();
-    assert_eq!(a.arrange_ui().pitch_anchor, Some(pitch));
-    assert!(a.is_arrangement_inspection());
-    assert_eq!(a.project(), &original);
-    assert_eq!(a.revision(), 0);
+    assert_eq!(a.editor().workspace().arrange().pitch_anchor, Some(pitch));
+    assert!(a
+        .projection(&Default::default())
+        .is_arrangement_inspection());
+    assert_eq!(a.document().project(), &original);
+    assert_eq!(a.document().revision(), 0);
     a.apply(Action::New { title: None }).unwrap();
-    assert!(a.arrange_ui().pitch_anchor.is_none());
+    assert!(a.editor().workspace().arrange().pitch_anchor.is_none());
 }
 
 #[test]
@@ -511,7 +645,7 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
             rest(),
         ],
     );
-    let kit = app.project().racks[0].id;
+    let kit = app.document().project().racks[0].id;
     placed_synth(
         &mut app,
         "Bass",
@@ -526,8 +660,8 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
             rest(),
         ],
     );
-    let racks = app.project().racks.len();
-    let revision = app.revision();
+    let racks = app.document().project().racks.len();
+    let revision = app.document().revision();
 
     // `PlacedSound::Rack(kit)` shares the existing kit and gives the lane its own row.
     placed_on_rack(
@@ -545,9 +679,10 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
             rest(),
         ],
     );
-    assert_eq!(app.revision(), revision + 1, "one transaction");
-    assert_eq!(app.project().racks.len(), racks);
+    assert_eq!(app.document().revision(), revision + 1, "one transaction");
+    assert_eq!(app.document().project().racks.len(), racks);
     let hats = app
+        .document()
         .project()
         .lanes
         .iter()
@@ -557,6 +692,7 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
     // The new lane sits directly below the lane it shares the kit with, above Bass, and
     // Arrange joins the two with a bracket.
     let names: Vec<_> = app
+        .document()
         .project()
         .lanes
         .iter()
@@ -580,7 +716,7 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
     assert_eq!(joined, [(false, true), (true, false), (false, false)]);
 
     // Both lanes reach the kit over the same bars.
-    let score = app.project().compile().unwrap();
+    let score = app.document().project().compile().unwrap();
     let kit_index = score.rack_index(kit).unwrap();
     let lanes_heard = |score: &cadence_core::score::ScoreWindow| {
         let mut lanes: Vec<_> = (0..8_u64)
@@ -609,13 +745,14 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
     })
     .unwrap();
     let names: Vec<_> = app
+        .document()
         .project()
         .lanes
         .iter()
         .map(|l| l.name.as_str())
         .collect();
     assert_eq!(names, ["Kick", "Hats", "Clap", "Bass"]);
-    assert_eq!(app.project().racks.len(), racks);
+    assert_eq!(app.document().project().racks.len(), racks);
 
     let missing = app
         .apply(Action::PlacedLane {
@@ -662,7 +799,7 @@ fn loop_region_sets_start_and_length_and_rejects_empty_ranges() {
 #[test]
 fn a_placement_local_edit_says_it_changed_only_that_placement() {
     let mut app = demo_app();
-    let lane = app.project().lanes[0].clone();
+    let lane = app.document().project().lanes[0].clone();
     let placement = lane.placements[0].id;
     app.apply(Action::Edit {
         edit: Edit::SetException {
@@ -703,15 +840,16 @@ fn the_add_launchable_picker_lists_unused_nodes_first() {
         },
     })
     .unwrap();
-    let spare = app.project().nodes.last().unwrap().id;
-    assert!(app.project().consumers(spare).is_empty());
+    let spare = app.document().project().nodes.last().unwrap().id;
+    assert!(app.document().project().consumers(spare).is_empty());
     assert!(!app
+        .document()
         .project()
-        .consumers(app.project().lanes[0].placements[0].node)
+        .consumers(app.document().project().lanes[0].placements[0].node)
         .is_empty());
 
     app.press_keys(["g", "w", "c"]).unwrap();
-    let picker = app.picker_view().unwrap();
+    let picker = app.projection(&Default::default()).picker().unwrap();
     assert_eq!(picker.items[0].0, "Spare");
     assert!(
         picker.items[0].1.ends_with("· unused"),
@@ -745,7 +883,7 @@ fn notes_written_for_a_kit_are_fixed_and_do_not_move_with_the_key() {
             rest(),
         ],
     );
-    let kit = app.project().racks[0].id;
+    let kit = app.document().project().racks[0].id;
     placed_synth(
         &mut app,
         "Lead",
@@ -762,12 +900,17 @@ fn notes_written_for_a_kit_are_fixed_and_do_not_move_with_the_key() {
     );
     let lane_note = |app: &App, lane_name: &str, step_idx: u32| -> NoteEvent {
         let lane = app
+            .document()
             .project()
             .lanes
             .iter()
             .find(|l| l.name == lane_name)
             .unwrap();
-        let node = app.project().node(lane.placements[0].node).unwrap();
+        let node = app
+            .document()
+            .project()
+            .node(lane.placements[0].node)
+            .unwrap();
         match &node.body {
             NodeBody::Notes { events, .. } => {
                 events.iter().find(|e| e.step == step_idx).cloned().unwrap()
@@ -782,7 +925,7 @@ fn notes_written_for_a_kit_are_fixed_and_do_not_move_with_the_key() {
         "a note for a pitched instrument is a degree of the key"
     );
     let sounding = |app: &App, lane_name: &str| {
-        let project = app.project();
+        let project = app.document().project();
         project.midi_of(lane_note(app, lane_name, 0).pitch)
     };
     assert_eq!((sounding(&app, "Kick"), sounding(&app, "Lead")), (36, 62));
@@ -805,6 +948,7 @@ fn notes_written_for_a_kit_are_fixed_and_do_not_move_with_the_key() {
     })
     .unwrap();
     let mixed = match &app
+        .document()
         .project()
         .nodes
         .iter()
@@ -836,10 +980,10 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
         "Kick",
         vec![step_midi(36), rest(), rest(), rest()],
     );
-    let node_id = app.project().nodes[0].id;
+    let node_id = app.document().project().nodes[0].id;
     app.apply(Action::SelectNode { node: node_id }).unwrap();
     let note_at = |app: &App, step_idx: u32| -> NoteEvent {
-        match &app.project().node(node_id).unwrap().body {
+        match &app.document().project().node(node_id).unwrap().body {
             NodeBody::Notes { events, .. } => {
                 events.iter().find(|e| e.step == step_idx).cloned().unwrap()
             }
@@ -848,7 +992,7 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
     };
 
     app.press_keys(["2"]).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MovePatternNote {
+    app.apply(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: 36,
@@ -859,7 +1003,7 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
     })
     .unwrap();
     assert_eq!(note_at(&app, 0).pitch, Pitch::Midi(37), "one semitone up");
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MovePatternNote {
+    app.apply(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: 37,
@@ -870,7 +1014,7 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
     })
     .unwrap();
     assert_eq!(note_at(&app, 0).pitch, Pitch::Midi(49), "an octave up");
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MovePatternNote {
+    app.apply(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: 49,
@@ -884,10 +1028,10 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
 
     // A new note on an empty step starts on the kit's first pad (`q -> a` Insert Note), and a
     // stacked voice takes the next key up via `q` Note Radial -> Chord & Triad -> Stack Voice.
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 1 })
+    app.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 1 })
         .unwrap();
     app.press_keys(["q", "a"]).unwrap();
-    let kit_low = app.project().racks[0]
+    let kit_low = app.document().project().racks[0]
         .voice_patch()
         .unwrap()
         .lowest_key()
@@ -897,7 +1041,7 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
     assert_eq!(note_at(&app, 1).chord[0].pitch, Pitch::Midi(kit_low + 1));
 
     // Direct note painting writes a fixed MIDI note for a kit.
-    app.apply_pointer_op(cadence_app::pointer::DragOp::PaintPatternNote {
+    app.apply(cadence_app::pointer::DragOp::PaintPatternNote {
         step: 2,
         midi: kit_low,
         gate: 0.9,
@@ -929,13 +1073,13 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
         },
     })
     .unwrap();
-    let harmony_id = app.selected_node().unwrap();
+    let harmony_id = app.editor().workspace().selection().node().unwrap();
     placed_synth(&mut app, "Lead", vec![step_deg(0); 4]);
-    let lead_lane = app.project().lanes[0].id;
-    let lead_node = app.project().lanes[0].placements[0].node;
+    let lead_lane = app.document().project().lanes[0].id;
+    let lead_node = app.document().project().lanes[0].placements[0].node;
     placed_synth(&mut app, "Bass", vec![step_deg(0); 4]);
-    let bass_lane = app.project().lanes[1].id;
-    let bass_pl = app.project().lanes[1].placements[0].id;
+    let bass_lane = app.document().project().lanes[1].id;
+    let bass_pl = app.document().project().lanes[1].placements[0].id;
     placed_kit(
         &mut app,
         "Kick",
@@ -943,7 +1087,7 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
     );
 
     let heard = |app: &App, lane: usize, step: u64| -> Vec<(f32, u8)> {
-        let project = app.project();
+        let project = app.document().project();
         let lane_id = project.lanes[lane].id;
         let score = project.compile().unwrap();
         let origins: Vec<_> = score
@@ -979,7 +1123,11 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
     );
     assert_eq!(heard(&app, 1, 16)[0].1, tonic + 5, "so is the bass");
     assert_eq!(heard(&app, 2, 16)[0].1, 36, "the kick stays on its pad");
-    assert_eq!(app.project().nodes.len(), 4, "nothing was derived");
+    assert_eq!(
+        app.document().project().nodes.len(),
+        4,
+        "nothing was derived"
+    );
 
     // Swing is set once, on the song.
     app.apply(Action::SetSongFeel { amount: Some(0.20) })
@@ -1059,7 +1207,8 @@ fn song_properties_cycles_the_harmony_and_nudges_the_feel() {
     .unwrap();
     app.press_keys(["Ctrl+i"]).unwrap();
     let row = |app: &App, label: &str| -> String {
-        app.song_properties_view()
+        app.projection(&Default::default())
+            .song_properties()
             .unwrap()
             .rows
             .into_iter()
@@ -1072,7 +1221,8 @@ fn song_properties_cycles_the_harmony_and_nudges_the_feel() {
 
     // Rows: Title (0), Tempo (1), Bars (2), Time Signature (3), End Rule (4), Key Root (5), Scale (6), Harmony (7), Feel (8).
     let harmony_row_idx = app
-        .song_properties_view()
+        .projection(&Default::default())
+        .song_properties()
         .unwrap()
         .rows
         .iter()
@@ -1093,11 +1243,11 @@ fn song_properties_cycles_the_harmony_and_nudges_the_feel() {
     app.press_keys(["Down", "Right", "Right", "Right", "Shift+Right"])
         .unwrap();
     assert_eq!(row(&app, "Feel"), "swing 8%");
-    assert_eq!(app.project().feel, Some(0.08));
+    assert_eq!(app.document().project().feel, Some(0.08));
     app.press_keys(["Shift+Left", "Left", "Left", "Left"])
         .unwrap();
     assert_eq!(row(&app, "Feel"), "straight");
-    assert_eq!(app.project().feel, None);
+    assert_eq!(app.document().project().feel, None);
 }
 
 #[test]
@@ -1128,9 +1278,9 @@ fn a_section_can_set_its_own_key_and_harmony() {
         },
     })
     .unwrap();
-    let lift_id = app.selected_node().unwrap();
+    let lift_id = app.editor().workspace().selection().node().unwrap();
     placed_synth(&mut app, "Lead", vec![step_deg(0); 4]);
-    let lead_node = app.project().lanes[0].placements[0].node;
+    let lead_node = app.document().project().lanes[0].placements[0].node;
     app.apply(Action::CreateSection {
         name: "Verse".into(),
         start_step: 0,
@@ -1143,9 +1293,16 @@ fn a_section_can_set_its_own_key_and_harmony() {
         length_steps: 32,
     })
     .unwrap();
-    let chorus = app.project().sections[1].id;
+    let chorus = app.document().project().sections[1].id;
 
-    let midi_at = |app: &App, step: u64| app.project().compile().unwrap().step_events(step)[0].midi;
+    let midi_at = |app: &App, step: u64| {
+        app.document()
+            .project()
+            .compile()
+            .unwrap()
+            .step_events(step)[0]
+            .midi
+    };
     assert_eq!((midi_at(&app, 0), midi_at(&app, 32)), (62, 62));
 
     app.apply(Action::SetSectionKey {
@@ -1201,7 +1358,7 @@ fn a_section_can_set_its_own_key_and_harmony() {
         length_steps: 16,
     })
     .unwrap();
-    let refrain = &app.project().sections[1];
+    let refrain = &app.document().project().sections[1];
     assert!(refrain.conductor.key.is_some() && refrain.conductor.harmony.is_some());
 
     app.apply(Action::SetSectionKey {
@@ -1253,14 +1410,14 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
         },
     })
     .unwrap();
-    let harmony_id = app.selected_node().unwrap();
+    let harmony_id = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::SetSongHarmony {
         node: Some(harmony_id),
     })
     .unwrap();
     placed_synth(&mut app, "Lead", vec![rest(); 16]);
-    let lead_lane = app.project().lanes[0].id;
-    let lead_node = app.project().lanes[0].placements[0].node;
+    let lead_lane = app.document().project().lanes[0].id;
+    let lead_node = app.document().project().lanes[0].placements[0].node;
     app.apply(Action::UpdateLane {
         lane: lead_lane,
         rack: None,
@@ -1276,7 +1433,7 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
         length_steps: 32,
     })
     .unwrap();
-    let chorus = app.project().sections[0].id;
+    let chorus = app.document().project().sections[0].id;
     app.apply(Action::SetSectionKey {
         section: chorus,
         key: Some(Key {
@@ -1286,12 +1443,14 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
     })
     .unwrap();
     app.apply(Action::SelectNode { node: lead_node }).unwrap();
-    app.toggle_midi_record();
+    app.apply(cadence_app::StudioCommand::ToggleMidiRecord)
+        .unwrap();
 
     // Play A4 (MIDI 69) at three places: under the plain song, under the harmony, and in
     // the chorus key. Each time the lane is heard an octave up.
     let heard_at = |app: &App, step: u64| -> Vec<u8> {
-        app.project()
+        app.document()
+            .project()
             .compile()
             .unwrap()
             .step_events(step)
@@ -1300,14 +1459,20 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
             .collect()
     };
     for (step, pattern_step) in [(2_u64, 2_u32), (19, 3), (37, 5)] {
-        app.observe_transport(step, step + 1, true, false);
-        app.handle_midi(MidiMessage::NoteOn {
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
+        app.apply(MidiMessage::NoteOn {
             channel: 0,
             note: 69,
             velocity: 100,
         })
         .unwrap();
-        app.handle_midi(MidiMessage::NoteOff {
+        app.apply(MidiMessage::NoteOff {
             channel: 0,
             note: 69,
         })
@@ -1317,7 +1482,7 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
             [69],
             "step {step} plays back the A that was played"
         );
-        let written = match &app.project().node(lead_node).unwrap().body {
+        let written = match &app.document().project().node(lead_node).unwrap().body {
             NodeBody::Notes { events, .. } => {
                 events
                     .iter()
@@ -1334,15 +1499,21 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
     }
 
     // Entering a note while stopped spells it in the song key, as the Pattern deck shows it.
-    app.observe_transport(0, 0, false, false);
-    app.apply(cadence_app::Cursor::Step(8));
-    app.handle_midi(MidiMessage::NoteOn {
+    app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+        absolute_step: 0,
+        next_step: 0,
+        playing: false,
+        pending: false,
+        ..Default::default()
+    });
+    app.apply(cadence_app::Cursor::Step(8)).unwrap();
+    app.apply(MidiMessage::NoteOn {
         channel: 0,
         note: 62,
         velocity: 100,
     })
     .unwrap();
-    let written = match &app.project().node(lead_node).unwrap().body {
+    let written = match &app.document().project().node(lead_node).unwrap().body {
         NodeBody::Notes { events, .. } => events.iter().find(|e| e.step == 8).unwrap().pitch,
         other => panic!("expected notes, got {other:?}"),
     };
@@ -1382,14 +1553,14 @@ fn a_section_is_defined_once_and_placed_as_instances() {
         length_steps: 32,
     })
     .unwrap();
-    let verse = app.project().sections[0].id;
+    let verse = app.document().project().sections[0].id;
     app.apply(Action::CreateSection {
         name: "Chorus".into(),
         start_step: 32,
         length_steps: 32,
     })
     .unwrap();
-    let chorus = app.project().sections[1].id;
+    let chorus = app.document().project().sections[1].id;
     app.apply(Action::SetSectionKey {
         section: chorus,
         key: Some(Key {
@@ -1398,7 +1569,14 @@ fn a_section_is_defined_once_and_placed_as_instances() {
         }),
     })
     .unwrap();
-    let midi_at = |app: &App, step: u64| app.project().compile().unwrap().step_events(step)[0].midi;
+    let midi_at = |app: &App, step: u64| {
+        app.document()
+            .project()
+            .compile()
+            .unwrap()
+            .step_events(step)[0]
+            .midi
+    };
 
     // Placed again, the chorus brings its key to the new place. One definition, two instances.
     app.apply(Action::PlaceSection {
@@ -1406,15 +1584,15 @@ fn a_section_is_defined_once_and_placed_as_instances() {
         start_step: 64,
     })
     .unwrap();
-    let verse_inst2 = app.project().instances.last().unwrap().id;
+    let verse_inst2 = app.document().project().instances.last().unwrap().id;
     app.apply(Action::PlaceSection {
         section: chorus,
         start_step: 96,
     })
     .unwrap();
-    let chorus_inst2 = app.project().instances.last().unwrap().id;
-    assert_eq!(app.project().sections.len(), 2);
-    assert_eq!(app.project().instances_of(chorus).len(), 2);
+    let chorus_inst2 = app.document().project().instances.last().unwrap().id;
+    assert_eq!(app.document().project().sections.len(), 2);
+    assert_eq!(app.document().project().instances_of(chorus).len(), 2);
     assert_eq!(
         [0, 32, 64, 96].map(|step| midi_at(&app, step)),
         [62, 65, 62, 65]
@@ -1463,13 +1641,16 @@ fn a_section_is_defined_once_and_placed_as_instances() {
             .collect::<Vec<_>>(),
         [("Verse", 1), ("Chorus", 3), ("Chorus", 5)]
     );
-    let verse_inst1 = app.project().instances_of(verse)[0].id;
+    let verse_inst1 = app.document().project().instances_of(verse)[0].id;
     app.apply(Action::MoveSectionInstance {
         instance: verse_inst1,
         start_step: 96,
     })
     .unwrap();
-    assert_eq!(app.project().instances_of(verse)[0].start_step, 96);
+    assert_eq!(
+        app.document().project().instances_of(verse)[0].start_step,
+        96
+    );
 
     // Placing past the end makes the song longer.
     app.apply(Action::PlaceSection {
@@ -1477,14 +1658,19 @@ fn a_section_is_defined_once_and_placed_as_instances() {
         start_step: 160,
     })
     .unwrap();
-    assert_eq!(app.project().bars.get(), 12);
+    assert_eq!(app.document().project().bars.get(), 12);
 
     // Deleting the section takes its instances with it; undo brings both back.
     app.apply(Action::DeleteSection { section: chorus })
         .unwrap();
-    assert!(app.project().instances.iter().all(|i| i.section != chorus));
+    assert!(app
+        .document()
+        .project()
+        .instances
+        .iter()
+        .all(|i| i.section != chorus));
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project().instances_of(chorus).len(), 2);
+    assert_eq!(app.document().project().instances_of(chorus).len(), 2);
 }
 
 #[test]
@@ -1498,14 +1684,14 @@ fn a_section_key_goes_to_its_next_instance_and_wraps_to_the_first() {
         length_steps: 32,
     })
     .unwrap();
-    let verse = app.project().sections[0].id;
+    let verse = app.document().project().sections[0].id;
     app.apply(Action::CreateSection {
         name: "Chorus".into(),
         start_step: 32,
         length_steps: 32,
     })
     .unwrap();
-    let chorus = app.project().sections[1].id;
+    let chorus = app.document().project().sections[1].id;
     app.apply(Action::PlaceSection {
         section: verse,
         start_step: 64,
@@ -1519,13 +1705,13 @@ fn a_section_key_goes_to_its_next_instance_and_wraps_to_the_first() {
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
 
     // Stopped: the Chorus key steps through its instances from the cursor and wraps.
-    assert_eq!(app.arrange_ui().step, 0);
+    assert_eq!(app.editor().workspace().arrange().step, 0);
     app.press_keys(["Alt+2"]).unwrap();
-    assert_eq!(app.arrange_ui().step, 32);
+    assert_eq!(app.editor().workspace().arrange().step, 32);
     app.press_keys(["Alt+2"]).unwrap();
-    assert_eq!(app.arrange_ui().step, 96);
+    assert_eq!(app.editor().workspace().arrange().step, 96);
     app.press_keys(["Alt+2"]).unwrap();
-    assert_eq!(app.arrange_ui().step, 32);
+    assert_eq!(app.editor().workspace().arrange().step, 32);
 
     // The band under the playhead is the one that is lit, not every instance of it.
     let bands = arrange_bands(&app);
@@ -1544,25 +1730,34 @@ fn a_section_key_goes_to_its_next_instance_and_wraps_to_the_first() {
     })
     .unwrap();
     app.press_keys(["Alt+1"]).unwrap();
-    let (at, segment) = app.live().pending_timeline().expect("a queued jump");
+    let (at, segment) = app
+        .playback()
+        .performance()
+        .pending_timeline()
+        .expect("a queued jump");
     assert_eq!(segment.song, 64, "the next verse");
     assert_eq!(
-        app.song_position(at - 1),
+        app.playback().song_position(at - 1),
         31,
         "it lands after the last step of the verse being heard"
     );
 
     // Moving the cursor into a section instance lets `LoopSection` (`t -> e`) target that instance.
     app.apply(Action::Stop).unwrap();
-    app.apply(cadence_app::Cursor::Score(None, 70));
+    app.apply(cadence_app::Cursor::Score(None, 70)).unwrap();
     app.press_keys(["t", "e"]).unwrap();
-    assert_eq!(app.playing_loop().or(app.loop_region()), Some((64, 96)));
+    assert_eq!(
+        app.playback()
+            .playing_loop()
+            .or(app.playback().loop_region()),
+        Some((64, 96))
+    );
 }
 
 /// Every note the song plays, as `(step, midi)`.
 fn song_notes(app: &App) -> Vec<(u64, u8)> {
-    let score = app.project().compile().unwrap();
-    (0..app.project().arrangement_steps() as u64)
+    let score = app.document().project().compile().unwrap();
+    (0..app.document().project().arrangement_steps() as u64)
         .flat_map(|step| {
             score
                 .step_events(step)
@@ -1616,7 +1811,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
         length_steps: 32,
     })
     .unwrap();
-    let verse = app.project().sections[0].id;
+    let verse = app.document().project().sections[0].id;
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     let before = song_notes(&app);
     let at = |notes: &[(u64, u8)], from: u64, len: u64| -> Vec<(u64, u8)> {
@@ -1634,7 +1829,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
     })
     .unwrap();
     assert_eq!(song_notes(&app), before);
-    assert_eq!(app.project().sections[0].items.len(), 2);
+    assert_eq!(app.document().project().sections[0].items.len(), 2);
     assert_eq!(
         arrange_blocks(&app, 0),
         [
@@ -1679,33 +1874,40 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
     );
 
     // The cursor on a section's block selects it, like a placement of the song.
-    let lead_lane_id = app.project().lanes[0].id;
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane_id), 64));
+    let lead_lane_id = app.document().project().lanes[0].id;
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane_id), 64))
+        .unwrap();
     assert_eq!(
-        app.selected_placement(),
-        Some(app.project().sections[0].items[0].id())
+        app.editor().workspace().selection().placement(),
+        Some(app.document().project().sections[0].items[0].id())
     );
     assert_eq!(
-        app.selected_node(),
-        app.project().sections[0].items[0].as_play().map(|p| p.node)
+        app.editor().workspace().selection().node(),
+        app.document().project().sections[0].items[0]
+            .as_play()
+            .map(|p| p.node)
     );
-    assert_eq!(app.selected_lane(), Some(lead_lane_id));
+    assert_eq!(
+        app.editor().workspace().selection().lane(),
+        Some(lead_lane_id)
+    );
     // Enter opens the block's Material Rack and says whose block it is.
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
     assert!(
         app.status()
             .contains("This block is Verse's · changes reach every Verse"),
         "{}",
         app.status()
     );
-    assert!(app.pattern_canvas_focused());
+    assert!(app.editor().workspace().pattern_canvas_focused());
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     // One bar to the left is bar 4, which the song plays itself.
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane_id), 48));
-    assert_eq!(app.arrange_ui().step, 48);
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane_id), 48))
+        .unwrap();
+    assert_eq!(app.editor().workspace().arrange().step, 48);
     assert!(
-        app.selected_placement().is_some(),
+        app.editor().workspace().selection().placement().is_some(),
         "a placement of the song is selected"
     );
 
@@ -1716,7 +1918,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
     })
     .unwrap();
     assert_eq!(song_notes(&app), placed);
-    assert_eq!(app.project().instances.len(), 1);
+    assert_eq!(app.document().project().instances.len(), 1);
     assert_eq!(
         arrange_blocks(&app, 0)[2].3,
         None,
@@ -1746,7 +1948,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
         at(&placed, 96, 32),
         "and bars 1–2 now play the same"
     );
-    assert_eq!(app.project().instances.len(), 2);
+    assert_eq!(app.document().project().instances.len(), 2);
 
     // Each step is one undo.
     app.apply(Action::Undo).unwrap();
@@ -1755,7 +1957,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
     app.apply(Action::Undo).unwrap();
     app.apply(Action::Undo).unwrap();
     assert_eq!(song_notes(&app), before);
-    assert!(app.project().sections[0].items.is_empty());
+    assert!(app.document().project().sections[0].items.is_empty());
 }
 
 #[test]
@@ -1773,7 +1975,7 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
         length_steps: 32,
     })
     .unwrap();
-    let verse = app.project().sections[0].id;
+    let verse = app.document().project().sections[0].id;
     app.apply(Action::CaptureSection {
         section: verse,
         at_step: None,
@@ -1785,7 +1987,7 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
     })
     .unwrap();
     // A second Notes node that the Lead lane can launch.
-    let lane = app.project().lanes[0].id;
+    let lane = app.document().project().lanes[0].id;
     app.apply(Action::CreateNode {
         name: Some("Fill".into()),
         body: NodeBody::Notes {
@@ -1794,13 +1996,13 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
         },
     })
     .unwrap();
-    let fill = app.selected_node().unwrap();
+    let fill = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::AddLaunchable {
         lane,
         entry: Launchable::new(fill),
     })
     .unwrap();
-    let song_before = app.project().lanes[0].placements.clone();
+    let song_before = app.document().project().lanes[0].placements.clone();
     let notes_before = song_notes(&app);
     let in_bars = |notes: &[(u64, u8)], from: u64, len: u64| -> Vec<(u64, u8)> {
         notes
@@ -1821,7 +2023,7 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
     .unwrap();
     app.apply(Action::Advance { steps: 4 }).unwrap();
     app.press_keys(["Alt+c"]).unwrap();
-    let own = |app: &App| app.project().instances[0].overrides.clone();
+    let own = |app: &App| app.document().project().instances[0].overrides.clone();
     assert_eq!(own(&app).len(), 1);
     assert_eq!(
         (
@@ -1832,17 +2034,17 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
         (lane, fill, 0)
     );
     assert_eq!(
-        app.project().lanes[0].placements,
+        app.document().project().lanes[0].placements,
         song_before,
         "nothing is left on the song under the Verse"
     );
-    assert!(app.project().instances[1].overrides.is_empty());
+    assert!(app.document().project().instances[1].overrides.is_empty());
 
     // It keeps growing with the playhead, still as the instance's own.
     let first_length = own(&app)[0].length_steps();
     app.apply(Action::Advance { steps: 16 }).unwrap();
     assert!(own(&app)[0].length_steps() > first_length);
-    assert_eq!(app.project().lanes[0].placements, song_before);
+    assert_eq!(app.document().project().lanes[0].placements, song_before);
     app.apply(Action::Stop).unwrap();
 
     // The first Verse plays the fill where it was kept; the second is as it was.
@@ -1857,7 +2059,8 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
 
     // Arrange marks the block as this instance's own, and the keys edit it here only.
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lane), 0));
+    app.apply(cadence_app::Cursor::Score(Some(lane), 0))
+        .unwrap();
     let frame = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
     let arrange = frame
         .decks
@@ -1898,7 +2101,7 @@ fn a_sections_block_can_be_made_one_instances_own() {
         length_steps: 32,
     })
     .unwrap();
-    let verse = app.project().sections[0].id;
+    let verse = app.document().project().sections[0].id;
     app.apply(Action::CaptureSection {
         section: verse,
         at_step: None,
@@ -1909,15 +2112,15 @@ fn a_sections_block_can_be_made_one_instances_own() {
         start_step: 64,
     })
     .unwrap();
-    let second_inst = app.project().instances[1].id;
+    let second_inst = app.document().project().instances[1].id;
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
     let notes_before = song_notes(&app);
 
     // In the second Verse, make the block that Verse's own. Nothing changes in sound.
-    app.apply(cadence_app::Cursor::Score(None, 64));
+    app.apply(cadence_app::Cursor::Score(None, 64)).unwrap();
     app.apply(Action::OwnSectionBlock { placement: None })
         .unwrap();
-    assert_eq!(app.project().instances[1].overrides.len(), 1);
+    assert_eq!(app.document().project().instances[1].overrides.len(), 1);
     assert_eq!(song_notes(&app), notes_before);
     assert!(
         app.apply(Action::OwnSectionBlock { placement: None })
@@ -1926,17 +2129,23 @@ fn a_sections_block_can_be_made_one_instances_own() {
     );
 
     // Now pointer resizing changes the second Verse only.
-    let lead_lane_id = app.project().lanes[0].id;
-    let own_block_id = app.project().instances[1].overrides[0].id();
-    app.apply_pointer_op(cadence_app::pointer::DragOp::ResizeArrangePlacement {
+    let lead_lane_id = app.document().project().lanes[0].id;
+    let own_block_id = app.document().project().instances[1].overrides[0].id();
+    app.apply(cadence_app::pointer::DragOp::ResizeArrangePlacement {
         lane_id: lead_lane_id,
         placement_id: own_block_id,
         new_length_steps: 16,
     })
     .unwrap();
     assert!(app.status().contains("in this Verse"), "{}", app.status());
-    assert_eq!(app.project().instances[1].overrides[0].length_steps(), 16);
-    assert_eq!(app.project().sections[0].items[0].length_steps(), 32);
+    assert_eq!(
+        app.document().project().instances[1].overrides[0].length_steps(),
+        16
+    );
+    assert_eq!(
+        app.document().project().sections[0].items[0].length_steps(),
+        32
+    );
     let notes = song_notes(&app);
     let first: Vec<_> = notes.iter().filter(|(step, _)| *step < 32).collect();
     let before_first: Vec<_> = notes_before.iter().filter(|(step, _)| *step < 32).collect();
@@ -1951,9 +2160,9 @@ fn a_sections_block_can_be_made_one_instances_own() {
     })
     .unwrap();
     assert_eq!(song_notes(&app), with_own);
-    assert_eq!(app.project().instances.len(), 1);
+    assert_eq!(app.document().project().instances.len(), 1);
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project().instances[1].overrides.len(), 1);
+    assert_eq!(app.document().project().instances[1].overrides.len(), 1);
 
     // Moving the instance takes what is its own along; removing it gives the section's back.
     app.apply(Action::MoveSectionInstance {
@@ -1961,11 +2170,11 @@ fn a_sections_block_can_be_made_one_instances_own() {
         start_step: 96,
     })
     .unwrap();
-    assert_eq!(app.project().instances[1].start_step, 96);
-    assert_eq!(app.project().instances[1].overrides.len(), 1);
-    app.apply(cadence_app::Cursor::Score(None, 96));
+    assert_eq!(app.document().project().instances[1].start_step, 96);
+    assert_eq!(app.document().project().instances[1].overrides.len(), 1);
+    app.apply(cadence_app::Cursor::Score(None, 96)).unwrap();
     app.press_keys(["x"]).unwrap();
-    assert!(app.project().instances[1].overrides.is_empty());
+    assert!(app.document().project().instances[1].overrides.is_empty());
 }
 
 #[test]
@@ -1984,26 +2193,28 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
     })
     .unwrap();
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    let verse = app.project().sections[0].id;
+    let verse = app.document().project().sections[0].id;
 
     // With the cursor inside the Verse, the palette offers to capture and to detach.
-    app.apply(cadence_app::Cursor::Score(None, 4));
+    app.apply(cadence_app::Cursor::Score(None, 4)).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("`capture verse"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.project().sections[0].items.len(), 1);
+    assert_eq!(app.document().project().sections[0].items.len(), 1);
 
     // Elsewhere it offers to place the section there.
-    app.apply(cadence_app::Cursor::Score(None, 4 * 16 + 3));
+    app.apply(cadence_app::Cursor::Score(None, 4 * 16 + 3))
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("`verse here"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
     assert_eq!(
-        app.project()
+        app.document()
+            .project()
             .instances_of(verse)
             .iter()
             .map(|instance| instance.start_step)
@@ -2017,7 +2228,7 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.project().instances_of(verse).len(), 1);
+    assert_eq!(app.document().project().instances_of(verse).len(), 1);
     assert!(
         app.status().contains("the song's own again"),
         "{}",
@@ -2025,14 +2236,15 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
     );
 
     // Away from every instance, the section can be redefined from the cursor's bar.
-    app.apply(cadence_app::Cursor::Score(None, 6 * 16));
+    app.apply(cadence_app::Cursor::Score(None, 6 * 16)).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("`redefine verse"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
     assert_eq!(
-        app.project()
+        app.document()
+            .project()
             .instances_of(verse)
             .iter()
             .map(|instance| instance.start_step)
@@ -2056,7 +2268,7 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
         length_steps: 64,
     })
     .unwrap();
-    let verse_id = app.project().sections[0].id;
+    let verse_id = app.document().project().sections[0].id;
     app.apply(Action::CaptureSection {
         section: verse_id,
         at_step: None,
@@ -2069,11 +2281,11 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     .unwrap();
     // The song's own Lead in bars 5–8 lies under the second verse; take it away so that
     // the two verses have nothing but the section to play.
-    let under = app.project().lanes[0].placements[0].id;
+    let under = app.document().project().lanes[0].placements[0].id;
     app.apply(Action::DeletePlacement { placement: under })
         .unwrap();
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    let verse = |app: &App| app.project().sections[0].clone();
+    let verse = |app: &App| app.document().project().sections[0].clone();
     let blocks = |app: &App, lane: usize| -> Vec<(u32, u32, bool)> {
         arrange_blocks(app, lane)
             .into_iter()
@@ -2105,9 +2317,9 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     assert_eq!(blocks(&app, 0), [(1, 4, true), (5, 4, true)]);
 
     // Resizing the block via pointer resizes it in both verses.
-    let lead_lane0 = app.project().lanes[0].id;
+    let lead_lane0 = app.document().project().lanes[0].id;
     let first_item_id = verse(&app).items[0].id();
-    app.apply_pointer_op(cadence_app::pointer::DragOp::ResizeArrangePlacement {
+    app.apply(cadence_app::pointer::DragOp::ResizeArrangePlacement {
         lane_id: lead_lane0,
         placement_id: first_item_id,
         new_length_steps: 32,
@@ -2121,7 +2333,11 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     // Duplicating (`d`) puts a second block after it in the section, and so in both verses.
     app.press_keys(["d"]).unwrap();
     assert_eq!(verse(&app).items.len(), 2);
-    assert_eq!(app.arrange_ui().step, 32, "the cursor is on the copy");
+    assert_eq!(
+        app.editor().workspace().arrange().step,
+        32,
+        "the cursor is on the copy"
+    );
     assert_eq!(
         blocks(&app, 0),
         [(1, 2, true), (3, 2, true), (5, 2, true), (7, 2, true)]
@@ -2132,7 +2348,7 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     // the section end creates an overhanging tail (and dragging left brings it back).
     let copy_item_id = verse(&app).items[1].id();
     assert!(
-        app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
+        app.apply(cadence_app::pointer::DragOp::MoveArrangePlacement {
             lane_id: lead_lane0,
             placement_id: copy_item_id,
             new_start_step: 28,
@@ -2141,14 +2357,14 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
         "the first block is there"
     );
     assert_eq!(verse(&app).items[1].start_step(), 32);
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
+    app.apply(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: lead_lane0,
         placement_id: copy_item_id,
         new_start_step: 36,
     })
     .unwrap();
     assert_eq!(verse(&app).items[1].start_step(), 36);
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
+    app.apply(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: lead_lane0,
         placement_id: copy_item_id,
         new_start_step: 32,
@@ -2169,39 +2385,44 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     app.apply(Action::Redo).unwrap();
 
     // Moving the remaining block along in the second verse moves it in both verses, and the cursor with it.
-    app.apply(cadence_app::Cursor::Score(None, 64));
+    app.apply(cadence_app::Cursor::Score(None, 64)).unwrap();
     let rem_item_id = verse(&app).items[0].id();
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
+    app.apply(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: lead_lane0,
         placement_id: rem_item_id,
         new_start_step: 68,
     })
     .unwrap();
     assert_eq!(verse(&app).items[0].start_step(), 4);
-    assert_eq!(app.arrange_ui().step, 68, "still in the second verse");
+    assert_eq!(
+        app.editor().workspace().arrange().step,
+        68,
+        "still in the second verse"
+    );
     instances_agree(&app);
 
     // Moving it to another lane moves it there in both verses.
     // Place Bass from step 0 so it runs under both verses.
     placed_synth(&mut app, "Bass", vec![step_deg(7)]);
-    let lead_lane = app.project().lanes[0].id;
-    let bass_lane = app.project().lanes[1].id;
+    let lead_lane = app.document().project().lanes[0].id;
+    let bass_lane = app.document().project().lanes[1].id;
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 8));
-    assert_eq!(app.selected_lane(), Some(lead_lane));
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 8))
+        .unwrap();
+    assert_eq!(app.editor().workspace().selection().lane(), Some(lead_lane));
     assert_eq!(
-        app.selected_placement(),
+        app.editor().workspace().selection().placement(),
         Some(verse(&app).items[0].id()),
         "on the Verse's block"
     );
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
+    app.apply(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: bass_lane,
         placement_id: rem_item_id,
         new_start_step: 4,
     })
     .unwrap();
     assert_eq!(verse(&app).items[0].lane(), bass_lane);
-    assert_eq!(app.selected_lane(), Some(bass_lane));
+    assert_eq!(app.editor().workspace().selection().lane(), Some(bass_lane));
     assert!(blocks(&app, 0).iter().all(|(_, _, in_section)| !in_section));
     assert_eq!(
         blocks(&app, 1)
@@ -2222,21 +2443,21 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         "Lead",
         [0, 1, 2, 3, 4].into_iter().map(step_deg).collect(),
     );
-    let lead_rack = app.project().racks[0].id;
+    let lead_rack = app.document().project().racks[0].id;
     placed_on_rack(
         &mut app,
         "Answer",
         lead_rack,
         [7, 6, 5, 4].into_iter().map(step_deg).collect(),
     );
-    let answer_node = app.project().lanes[1].placements[0].node;
+    let answer_node = app.document().project().lanes[1].placements[0].node;
     app.apply(Action::CreateSection {
         name: "Verse".into(),
         start_step: 0,
         length_steps: 64,
     })
     .unwrap();
-    let verse_id = app.project().sections[0].id;
+    let verse_id = app.document().project().sections[0].id;
     app.apply(Action::CaptureSection {
         section: verse_id,
         at_step: None,
@@ -2247,14 +2468,18 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         start_step: 64,
     })
     .unwrap();
-    for lane in 0..app.project().lanes.len() {
-        while let Some(under) = app.project().lanes[lane].placements.first().map(|p| p.id) {
+    for lane in 0..app.document().project().lanes.len() {
+        while let Some(under) = app.document().project().lanes[lane]
+            .placements
+            .first()
+            .map(|p| p.id)
+        {
             app.apply(Action::DeletePlacement { placement: under })
                 .unwrap();
         }
     }
-    let verse = |app: &App| app.project().sections[0].clone();
-    let lead_lane = app.project().lanes[0].id;
+    let verse = |app: &App| app.document().project().sections[0].clone();
+    let lead_lane = app.document().project().lanes[0].id;
     let block = verse(&app)
         .items
         .iter()
@@ -2281,11 +2506,26 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
 
     // In the second verse, Enter opens the block in Material Rack and projects B05 in Score's inline bar.
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 64));
-    assert_eq!(app.selected_placement(), Some(block));
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 64))
+        .unwrap();
+    assert_eq!(
+        app.editor().workspace().selection().placement(),
+        Some(block)
+    );
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.selected_placement(), Some(block));
-    assert_eq!(app.placement(block).unwrap().1.start_step, 64);
+    assert_eq!(
+        app.editor().workspace().selection().placement(),
+        Some(block)
+    );
+    assert_eq!(
+        app.editor()
+            .workspace()
+            .arrange()
+            .block(app.document().project(), block)
+            .unwrap()
+            .start_step(),
+        64
+    );
     let frame = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
     let inline_bar = frame
         .decks
@@ -2311,14 +2551,18 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
     // the one written in the section.
     app.apply(Action::SelectPlacement { placement: block })
         .unwrap();
-    assert_eq!(app.arrange_ui().step, 64, "still in the second verse");
+    assert_eq!(
+        app.editor().workspace().arrange().step,
+        64,
+        "still in the second verse"
+    );
     assert_eq!(item(&app).phase, PhaseMode::Section);
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::CyclePlacementPhase {
+    app.apply(cadence_app::pointer::ScoreOp::CyclePlacementPhase {
         placement_id: block,
     })
     .unwrap();
     assert_eq!(item(&app).phase, PhaseMode::Restart);
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::CyclePlacementPhase {
+    app.apply(cadence_app::pointer::ScoreOp::CyclePlacementPhase {
         placement_id: block,
     })
     .unwrap();
@@ -2328,20 +2572,20 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         heard(&app, 64),
         "on the song's clock the verses differ"
     );
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::CyclePlacementPhase {
+    app.apply(cadence_app::pointer::ScoreOp::CyclePlacementPhase {
         placement_id: block,
     })
     .unwrap();
     assert_eq!(item(&app).phase, PhaseMode::Section);
     assert_eq!(heard(&app, 0), heard(&app, 64));
-    app.apply_pointer_op(cadence_app::pointer::DragOp::SetPlacementOffset {
+    app.apply(cadence_app::pointer::DragOp::SetPlacementOffset {
         placement_id: block,
         offset_steps: 1,
     })
     .unwrap();
     assert_eq!(item(&app).offset_steps, 1);
     assert_eq!(heard(&app, 0), heard(&app, 64));
-    app.apply_pointer_op(cadence_app::pointer::DragOp::SetPlacementOffset {
+    app.apply(cadence_app::pointer::DragOp::SetPlacementOffset {
         placement_id: block,
         offset_steps: 0,
     })
@@ -2354,9 +2598,12 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         placement: Some(block),
     })
     .unwrap();
-    assert_eq!(app.scope(), EditScope::Placement(block));
+    assert_eq!(
+        app.editor().workspace().pattern_scope(),
+        EditScope::Placement(block)
+    );
     let midi_step0 = before[0].1;
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MovePatternNote {
+    app.apply(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: midi_step0,
@@ -2398,7 +2645,8 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
 
     // Copy and paste put a copy after it in the section, so in both verses.
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 64));
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 64))
+        .unwrap();
     app.press_keys(["Ctrl+c", "Ctrl+v"]).unwrap();
     let on_lead: Vec<_> = verse(&app)
         .items
@@ -2411,7 +2659,7 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         on_lead,
         [(0, 32, PhaseMode::Section), (32, 32, PhaseMode::Section)]
     );
-    assert!(app.project().lanes[0].placements.is_empty());
+    assert!(app.document().project().lanes[0].placements.is_empty());
     assert_eq!(heard(&app, 0), heard(&app, 64));
     // Pasting after the end of Verse creates a valid overhanging tail; pasting on top of an
     // existing block in the same section still rejects overlap.
@@ -2425,7 +2673,8 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         3
     );
     app.apply(Action::Undo).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 96));
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 96))
+        .unwrap();
     let overlap = app.press_keys(["Ctrl+Shift+V"]).unwrap_err();
     assert!(
         overlap.to_string().contains("lie over each other"),
@@ -2433,7 +2682,12 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
     );
 
     // The copy can play another node: the choice is the section's.
-    let copy = app.selected_placement().expect("the pasted copy");
+    let copy = app
+        .editor()
+        .workspace()
+        .selection()
+        .placement()
+        .expect("the pasted copy");
     app.apply(Action::UpdatePlacement {
         placement: copy,
         node: Some(answer_node),
@@ -2467,14 +2721,14 @@ fn the_views_that_follow_placements_see_a_sections_blocks() {
         length_steps: 64,
     })
     .unwrap();
-    let verse = app.project().sections[0].id;
+    let verse = app.document().project().sections[0].id;
     app.apply(Action::CaptureSection {
         section: verse,
         at_step: None,
     })
     .unwrap();
-    assert!(app.project().lanes[0].placements.is_empty());
-    let item = app.project().sections[0].items[0].id();
+    assert!(app.document().project().lanes[0].placements.is_empty());
+    let item = app.document().project().sections[0].items[0].id();
 
     // A note the Verse plays can be inspected like any other: its provenance names the
     // lane and the block that made it.
@@ -2493,8 +2747,11 @@ fn the_views_that_follow_placements_see_a_sections_blocks() {
         },
     );
     app.press_keys(["Enter"]).unwrap();
-    assert!(app.is_arrangement_inspection());
+    assert!(app
+        .projection(&Default::default())
+        .is_arrangement_inspection());
     let inspector = app
+        .projection(&Default::default())
         .arrangement_inspection()
         .expect("the inspector opens for a note a section plays");
     assert_eq!(inspector.error, None);
@@ -2510,7 +2767,10 @@ fn the_views_that_follow_placements_see_a_sections_blocks() {
     app.press_keys(["Esc"]).unwrap();
 
     // The Pattern deck does not call the node unused: it is placed, by the Verse.
-    let node = app.project().sections[0].items[0].as_play().unwrap().node;
+    let node = app.document().project().sections[0].items[0]
+        .as_play()
+        .unwrap()
+        .node;
     app.apply(Action::SelectNode { node }).unwrap();
     let frame = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
     let status = frame
@@ -2562,7 +2822,7 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
         },
     })
     .unwrap();
-    let prog = app.selected_node().unwrap();
+    let prog = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::SetSongHarmony { node: Some(prog) })
         .unwrap();
     app.apply(Action::SetSongFeel { amount: Some(0.15) })
@@ -2571,8 +2831,8 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
         rule: EndRule::Stop,
     })
     .unwrap();
-    assert_eq!(app.project().harmony, Some(prog));
-    assert!((app.project().feel.unwrap() - 0.15).abs() < 1e-4);
+    assert_eq!(app.document().project().harmony, Some(prog));
+    assert!((app.document().project().feel.unwrap() - 0.15).abs() < 1e-4);
 
     // Create, capture, place twice, resize, rename, set key/harmony, move, and loop a section.
     app.apply(Action::CreateSection {
@@ -2581,7 +2841,7 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
         length_steps: 32,
     })
     .unwrap();
-    let sec_id = app.project().sections[0].id;
+    let sec_id = app.document().project().sections[0].id;
     app.apply(Action::CaptureSection {
         section: sec_id,
         at_step: Some(0),
@@ -2592,15 +2852,15 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
         start_step: 64,
     })
     .unwrap();
-    assert_eq!(app.project().instances.len(), 2);
-    let second_inst = app.project().instances[1].id;
+    assert_eq!(app.document().project().instances.len(), 2);
+    let second_inst = app.document().project().instances[1].id;
 
     app.apply(Action::MoveSectionInstance {
         instance: second_inst,
         start_step: 96,
     })
     .unwrap();
-    assert_eq!(app.project().instances[1].start_step, 96);
+    assert_eq!(app.document().project().instances[1].start_step, 96);
 
     app.apply(Action::SetSectionKey {
         section: sec_id,
@@ -2620,38 +2880,43 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
         length_steps: 48,
     })
     .unwrap();
-    assert_eq!(app.project().sections[0].length_steps, 48);
+    assert_eq!(app.document().project().sections[0].length_steps, 48);
     app.apply(Action::RenameSection {
         section: sec_id,
         name: "Hook".into(),
     })
     .unwrap();
-    assert_eq!(app.project().sections[0].name, "Hook");
+    assert_eq!(app.document().project().sections[0].name, "Hook");
 
     // Loop actions.
     app.apply(Action::LoopSection { section: sec_id }).unwrap();
-    assert!(app.playing_loop().is_some());
+    assert!(app.playback().playing_loop().is_some());
     app.apply(Action::DisableLoop).unwrap();
-    assert!(app.playing_loop().is_none());
+    assert!(app.playback().playing_loop().is_none());
     app.apply(Action::SetLoopRegion {
         start_step: 0,
         length_steps: 32,
     })
     .unwrap();
-    assert!(app.playing_loop().is_some());
+    assert!(app.playback().playing_loop().is_some());
     app.apply(Action::ClearLoop).unwrap();
-    assert!(app.playing_loop().is_none());
+    assert!(app.playback().playing_loop().is_none());
 
     // Open the shared section block in Score and toggle its Own / Shared scope via inline bar op.
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(None, 96));
+    app.apply(cadence_app::Cursor::Score(None, 96)).unwrap();
     app.press_keys(["Enter"]).unwrap();
     assert!(
         !app.status().contains(":section"),
         "block reach status must stay concise and human-readable: {}",
         app.status()
     );
-    let shared_pl_id = app.selected_placement().expect("selected section block");
+    let shared_pl_id = app
+        .editor()
+        .workspace()
+        .selection()
+        .placement()
+        .expect("selected section block");
     let scope_of = |app: &App| -> &'static str {
         let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
         fv.decks
@@ -2672,15 +2937,15 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
     assert_eq!(scope_of(&app), "Section");
 
     // Toggling `Own` promotes the block to this instance's own override cleanly.
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::TogglePlacementOwn {
+    app.apply(cadence_app::pointer::ScoreOp::TogglePlacementOwn {
         placement_id: shared_pl_id,
     })
     .unwrap();
     assert_eq!(scope_of(&app), "This visit");
-    assert_eq!(app.project().instances[1].overrides.len(), 1);
+    assert_eq!(app.document().project().instances[1].overrides.len(), 1);
 
     // Update placement clock atomically via Action::UpdatePlacement.
-    let own_id = app.project().instances[1].overrides[0].id();
+    let own_id = app.document().project().instances[1].overrides[0].id();
     app.apply(Action::UpdatePlacement {
         placement: own_id,
         node: None,
@@ -2692,33 +2957,38 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
         voice: None,
     })
     .unwrap();
-    let ov_pl = app.project().instances[1].overrides[0].as_play().unwrap();
+    let ov_pl = app.document().project().instances[1].overrides[0]
+        .as_play()
+        .unwrap();
     assert_eq!(ov_pl.length_steps, 32);
     assert_eq!(ov_pl.phase, PhaseMode::Restart);
     assert_eq!(ov_pl.offset_steps, 4);
 
     // Toggling `Own` again reverts cleanly to the shared section block.
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::TogglePlacementOwn {
+    app.apply(cadence_app::pointer::ScoreOp::TogglePlacementOwn {
         placement_id: own_id,
     })
     .unwrap();
     assert_eq!(scope_of(&app), "Section");
-    assert!(app.project().instances[1].overrides.is_empty());
+    assert!(app.document().project().instances[1].overrides.is_empty());
 
     // Opening placement-local step exceptions via Score inline bar op opens Placement scope cleanly.
-    let cur_pl = app.selected_placement().unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenPlacementLocalSteps {
+    let cur_pl = app.editor().workspace().selection().placement().unwrap();
+    app.apply(cadence_app::pointer::ScoreOp::OpenPlacementLocalSteps {
         placement_id: cur_pl,
     })
     .unwrap();
-    assert!(matches!(app.scope(), cadence_app::EditScope::Placement(_)));
+    assert!(matches!(
+        app.editor().workspace().pattern_scope(),
+        cadence_app::EditScope::Placement(_)
+    ));
 
     // UnplaceSection removes the second instance cleanly.
     app.apply(Action::UnplaceSection {
         instance: second_inst,
     })
     .unwrap();
-    assert_eq!(app.project().instances.len(), 1);
+    assert_eq!(app.document().project().instances.len(), 1);
 }
 
 #[test]
@@ -2733,7 +3003,7 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
         "Lead",
         [0, 2, 4, 5].into_iter().map(step_deg).collect(),
     );
-    let lead_lane = app.project().lanes[0].id;
+    let lead_lane = app.document().project().lanes[0].id;
 
     // Create Chorus (32 steps) at bar 1 (0) and bar 3 (32), and capture bar 1 into Chorus.
     app.apply(Action::CreateSection {
@@ -2742,7 +3012,7 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
         length_steps: 32,
     })
     .unwrap();
-    let chorus_id = app.project().sections[0].id;
+    let chorus_id = app.document().project().sections[0].id;
     app.apply(Action::CaptureSection {
         section: chorus_id,
         at_step: Some(0),
@@ -2753,9 +3023,9 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
         start_step: 32,
     })
     .unwrap();
-    let inst2_id = app.project().instances[1].id;
+    let inst2_id = app.document().project().instances[1].id;
     // Clear Song sheet over bar 3..4 (32..64) so Chorus owns bars 1..4, while Song sheet owns bars 5..6 (64..96).
-    let song_pl_id = app.project().lanes[0].placements[0].id;
+    let song_pl_id = app.document().project().lanes[0].placements[0].id;
     app.apply(Action::UpdatePlacement {
         placement: song_pl_id,
         node: None,
@@ -2769,8 +3039,9 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
     .unwrap();
 
     // Score inline bar represents the Play block cleanly by node name.
-    let play_item_id = app.project().sections[0].items[0].id();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0));
+    let play_item_id = app.document().project().sections[0].items[0].id();
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0))
+        .unwrap();
     app.apply(Action::SelectPlacement {
         placement: play_item_id,
     })
@@ -2802,7 +3073,7 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
         instance: None,
     })
     .unwrap();
-    let silence_id = app.project().sections[0]
+    let silence_id = app.document().project().sections[0]
         .items
         .iter()
         .find_map(|item| match item {
@@ -2816,7 +3087,7 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
         })
         .expect("section silence item at 8..16");
 
-    let score = app.project().compile().unwrap();
+    let score = app.document().project().compile().unwrap();
     for step in [8u64, 12, 15, 40, 44, 47] {
         assert!(
             score.step_events(step).is_empty(),
@@ -2870,17 +3141,17 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
         instance: None,
     })
     .unwrap();
-    assert!(app.project().sections[0]
+    assert!(app.document().project().sections[0]
         .items
         .iter()
         .all(|item| !item.is_silence()));
     app.apply(Action::Undo).unwrap();
-    assert!(app.project().sections[0]
+    assert!(app.document().project().sections[0]
         .items
         .iter()
         .any(|item| item.is_silence()));
     app.apply(Action::Redo).unwrap();
-    assert!(app.project().sections[0]
+    assert!(app.document().project().sections[0]
         .items
         .iter()
         .all(|item| !item.is_silence()));
@@ -2895,18 +3166,21 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
         instance: None,
     })
     .unwrap();
-    assert!(app.project().instances[1].overrides.iter().any(|item| {
-        matches!(
-            item,
-            Item::Silence {
-                lane,
-                start_step: 16,
-                length_steps: 8,
-                ..
-            } if *lane == lead_lane
-        )
-    }));
-    let score2 = app.project().compile().unwrap();
+    assert!(app.document().project().instances[1]
+        .overrides
+        .iter()
+        .any(|item| {
+            matches!(
+                item,
+                Item::Silence {
+                    lane,
+                    start_step: 16,
+                    length_steps: 8,
+                    ..
+                } if *lane == lead_lane
+            )
+        }));
+    let score2 = app.document().project().compile().unwrap();
     assert!(!score2.step_events(16).is_empty(), "inst 1 unaffected");
     assert!(score2.step_events(48).is_empty(), "inst 2 silenced");
 
@@ -2918,7 +3192,7 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
         instance: None,
     })
     .unwrap();
-    assert!(app.project().instances[1].overrides.is_empty());
+    assert!(app.document().project().instances[1].overrides.is_empty());
 
     // 3. Explicit instance override on inst 2 (song 36..40 -> local 4..8).
     app.apply(Action::SilenceLane {
@@ -2929,16 +3203,19 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
         instance: Some(inst2_id),
     })
     .unwrap();
-    assert!(app.project().instances[1].overrides.iter().any(|item| {
-        matches!(
-            item,
-            Item::Silence {
-                start_step: 4,
-                length_steps: 4,
-                ..
-            }
-        )
-    }));
+    assert!(app.document().project().instances[1]
+        .overrides
+        .iter()
+        .any(|item| {
+            matches!(
+                item,
+                Item::Silence {
+                    start_step: 4,
+                    length_steps: 4,
+                    ..
+                }
+            )
+        }));
 
     // 4. Outside any section, SilenceLane clears the Song sheet placement range cleanly.
     app.apply(Action::SilenceLane {
@@ -2949,9 +3226,15 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
         instance: None,
     })
     .unwrap();
-    assert_eq!(app.project().lanes[0].placements.len(), 1);
-    assert_eq!(app.project().lanes[0].placements[0].start_step, 80);
-    assert_eq!(app.project().lanes[0].placements[0].length_steps, 16);
+    assert_eq!(app.document().project().lanes[0].placements.len(), 1);
+    assert_eq!(
+        app.document().project().lanes[0].placements[0].start_step,
+        80
+    );
+    assert_eq!(
+        app.document().project().lanes[0].placements[0].length_steps,
+        16
+    );
 }
 
 #[test]
@@ -2963,7 +3246,7 @@ fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pick
         "Lead",
         [0, 2, 4, 6].into_iter().map(step_deg).collect(),
     );
-    let lead_lane = app.project().lanes[0].id;
+    let lead_lane = app.document().project().lanes[0].id;
     app.apply(Action::CreateNode {
         name: Some("Alt".into()),
         body: NodeBody::Notes {
@@ -2972,7 +3255,7 @@ fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pick
         },
     })
     .unwrap();
-    let alt_node = app.selected_node().unwrap();
+    let alt_node = app.editor().workspace().selection().node().unwrap();
 
     // Place Chorus (32 steps) at bar 2 (step 16) and bar 4 (step 48).
     app.apply(Action::CreateSection {
@@ -2981,7 +3264,7 @@ fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pick
         length_steps: 32,
     })
     .unwrap();
-    let chorus_id = app.project().sections[0].id;
+    let chorus_id = app.document().project().sections[0].id;
     app.apply(Action::CaptureSection {
         section: chorus_id,
         at_step: Some(16),
@@ -2993,7 +3276,7 @@ fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pick
     })
     .unwrap();
     // Remove the remaining Song sheet placements on Lead so only Chorus plays.
-    let song_ids: Vec<Id> = app.project().lanes[0]
+    let song_ids: Vec<Id> = app.document().project().lanes[0]
         .placements
         .iter()
         .map(|p| p.id)
@@ -3005,21 +3288,22 @@ fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pick
 
     // Slide the section item left into pickup territory (start_step = -4) via pointer drag!
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 16));
-    let sec_item_0 = app.project().sections[0].items[0].id();
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 16))
+        .unwrap();
+    let sec_item_0 = app.document().project().sections[0].items[0].id();
+    app.apply(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: lead_lane,
         placement_id: sec_item_0,
         new_start_step: 12,
     })
     .unwrap();
     assert_eq!(
-        app.project().sections[0].items[0].start_step(),
+        app.document().project().sections[0].items[0].start_step(),
         -4,
         "sliding a section block left via pointer drag must create a negative-start pickup"
     );
-    let shared_pickup_id = app.project().sections[0].items[0].id();
-    let score_before = app.project().compile().unwrap();
+    let shared_pickup_id = app.document().project().sections[0].items[0].id();
+    let score_before = app.document().project().compile().unwrap();
     assert!(
         !score_before.step_events(12).is_empty(),
         "inst 1 pickup plays at step 12"
@@ -3030,13 +3314,14 @@ fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pick
     );
 
     // Own the pickup in instance 2 (cursor at step 44 inside the pickup overhang before inst 2!).
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 44));
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 44))
+        .unwrap();
     app.apply(Action::OwnSectionBlock {
         placement: Some(shared_pickup_id),
     })
     .unwrap();
-    assert_eq!(app.project().instances[1].overrides.len(), 1);
-    let owned_item = &app.project().instances[1].overrides[0];
+    assert_eq!(app.document().project().instances[1].overrides.len(), 1);
+    let owned_item = &app.document().project().instances[1].overrides[0];
     assert_eq!(
         owned_item.start_step(),
         -4,
@@ -3057,7 +3342,7 @@ fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pick
         voice: None,
     })
     .unwrap();
-    let score_after = app.project().compile().unwrap();
+    let score_after = app.document().project().compile().unwrap();
     let inst1_pickup = score_after.step_events(12)[0].midi;
     let inst2_pickup = score_after.step_events(44)[0].midi;
     assert_ne!(
@@ -3075,8 +3360,8 @@ fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pick
         placement: owned_id,
     })
     .unwrap();
-    assert!(app.project().instances[1].overrides.is_empty());
-    let score_reverted = app.project().compile().unwrap();
+    assert!(app.document().project().instances[1].overrides.is_empty());
+    let score_reverted = app.document().project().compile().unwrap();
     assert_eq!(score_reverted.step_events(44)[0].midi, inst1_pickup);
 }
 
@@ -3091,7 +3376,7 @@ fn keeping_a_muted_lane_over_a_section_emits_silence_overrides() {
         "Lead",
         [0, 2, 4, 5].into_iter().map(step_deg).collect(),
     );
-    let lead_lane = app.project().lanes[0].id;
+    let lead_lane = app.document().project().lanes[0].id;
 
     // Capture bar 1..2 into Verse (32 steps) and place Verse twice (0..32 and 32..64).
     app.apply(Action::CreateSection {
@@ -3100,7 +3385,7 @@ fn keeping_a_muted_lane_over_a_section_emits_silence_overrides() {
         length_steps: 32,
     })
     .unwrap();
-    let verse_id = app.project().sections[0].id;
+    let verse_id = app.document().project().sections[0].id;
     app.apply(Action::CaptureSection {
         section: verse_id,
         at_step: Some(0),
@@ -3111,7 +3396,7 @@ fn keeping_a_muted_lane_over_a_section_emits_silence_overrides() {
         start_step: 32,
     })
     .unwrap();
-    let song_ids: Vec<Id> = app.project().lanes[0]
+    let song_ids: Vec<Id> = app.document().project().lanes[0]
         .placements
         .iter()
         .map(|p| p.id)
@@ -3147,23 +3432,26 @@ fn keeping_a_muted_lane_over_a_section_emits_silence_overrides() {
     })
     .unwrap();
     assert!(
-        app.project().instances[0].overrides.iter().any(|item| {
-            matches!(
-                item,
-                Item::Silence {
-                    lane,
-                    start_step: 16,
-                    length_steps: 16,
-                    ..
-                } if *lane == lead_lane
-            )
-        }),
+        app.document().project().instances[0]
+            .overrides
+            .iter()
+            .any(|item| {
+                matches!(
+                    item,
+                    Item::Silence {
+                        lane,
+                        start_step: 16,
+                        length_steps: 16,
+                        ..
+                    } if *lane == lead_lane
+                )
+            }),
         "muting a lane over a section and keeping must emit Item::Silence override: {:?}",
-        app.project().instances[0].overrides
+        app.document().project().instances[0].overrides
     );
-    assert!(app.project().instances[1].overrides.is_empty());
+    assert!(app.document().project().instances[1].overrides.is_empty());
 
-    let score = app.project().compile().unwrap();
+    let score = app.document().project().compile().unwrap();
     for step in 0..16u64 {
         assert!(
             !score.step_events(step).is_empty(),
@@ -3185,7 +3473,7 @@ fn keeping_a_muted_lane_over_a_section_emits_silence_overrides() {
 
     // Undo removes the silence override cleanly.
     app.apply(Action::Undo).unwrap();
-    assert!(app.project().instances[0].overrides.is_empty());
+    assert!(app.document().project().instances[0].overrides.is_empty());
 }
 
 #[test]
@@ -3196,10 +3484,10 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
         "Lead",
         [0, 2, 4, 7].into_iter().map(step_deg).collect(),
     );
-    let lead_lane = app.project().lanes[0].id;
-    let pl_id = app.project().lanes[0].placements[0].id;
-    let motif_id = app.project().lanes[0].placements[0].node;
-    let rack_id = app.project().racks[0].id;
+    let lead_lane = app.document().project().lanes[0].id;
+    let pl_id = app.document().project().lanes[0].placements[0].id;
+    let motif_id = app.document().project().lanes[0].placements[0].node;
+    let rack_id = app.document().project().racks[0].id;
     let site = ChainSite::Placement(pl_id);
 
     // Wrap Motif -> Transpose (+2 st) -> Shift (1 step).
@@ -3210,7 +3498,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
         name: Some("Up".into()),
     })
     .unwrap();
-    let up_id = app.project().lanes[0].placements[0].node;
+    let up_id = app.document().project().lanes[0].placements[0].node;
     app.apply(Action::Wrap {
         site,
         transform: TransformOp::Shift { steps: 1 },
@@ -3218,8 +3506,11 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
         name: Some("Slide".into()),
     })
     .unwrap();
-    let slide_id = app.project().lanes[0].placements[0].node;
-    assert_eq!(app.project().lanes[0].placements[0].node, slide_id);
+    let slide_id = app.document().project().lanes[0].placements[0].node;
+    assert_eq!(
+        app.document().project().lanes[0].placements[0].node,
+        slide_id
+    );
 
     // Chain order is source-first: [Motif, Up, Slide].
     // Move Up later (+1) past Slide: new order is Motif -> Slide -> Up.
@@ -3229,9 +3520,9 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
         direction: 1,
     })
     .unwrap();
-    assert_eq!(app.project().lanes[0].placements[0].node, up_id);
+    assert_eq!(app.document().project().lanes[0].placements[0].node, up_id);
     assert!(matches!(
-        app.project().node(up_id).unwrap().body,
+        app.document().project().node(up_id).unwrap().body,
         NodeBody::Apply {
             op: TransformOp::Transpose { .. },
             main,
@@ -3239,7 +3530,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
         } if main == slide_id
     ));
     assert!(matches!(
-        app.project().node(slide_id).unwrap().body,
+        app.document().project().node(slide_id).unwrap().body,
         NodeBody::Apply {
             op: TransformOp::Shift { .. },
             main,
@@ -3249,9 +3540,12 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
 
     // Undo restores original order Motif -> Up -> Slide cleanly.
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project().lanes[0].placements[0].node, slide_id);
+    assert_eq!(
+        app.document().project().lanes[0].placements[0].node,
+        slide_id
+    );
     assert!(matches!(
-        app.project().node(slide_id).unwrap().body,
+        app.document().project().node(slide_id).unwrap().body,
         NodeBody::Apply {
             op: TransformOp::Shift { .. },
             main,
@@ -3266,7 +3560,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
         direction: -1,
     })
     .unwrap();
-    assert_eq!(app.project().lanes[0].placements[0].node, up_id);
+    assert_eq!(app.document().project().lanes[0].placements[0].node, up_id);
     app.apply(Action::Undo).unwrap();
 
     // Shared transform refusal: adding `up_id` to launch slots gives it 2 readers.
@@ -3275,7 +3569,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
         entry: Launchable::new(up_id),
     })
     .unwrap();
-    let before_shared = app.project().clone();
+    let before_shared = app.document().project().clone();
     let err = app
         .apply(Action::ReorderChain {
             site,
@@ -3288,7 +3582,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
             || err.to_string().to_lowercase().contains("reader"),
         "expected shared-reader refusal message, got: {err}"
     );
-    assert_eq!(app.project(), &before_shared);
+    assert_eq!(app.document().project(), &before_shared);
 
     // Incompatible type refusal: chain is [Vals, Comb, CombUp]; moving CombUp earlier
     // below NotesFromValues cannot work because NotesFromValues expects Values, not Notes!
@@ -3299,7 +3593,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
         },
     })
     .unwrap();
-    let rhy_id = app.selected_node().unwrap();
+    let rhy_id = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Vals".into()),
         body: NodeBody::Values {
@@ -3319,7 +3613,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
         },
     })
     .unwrap();
-    let vals_id = app.selected_node().unwrap();
+    let vals_id = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::CreateNode {
         name: Some("Comb".into()),
         body: NodeBody::Apply {
@@ -3334,13 +3628,13 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
         },
     })
     .unwrap();
-    let comb_id = app.selected_node().unwrap();
+    let comb_id = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::CreateLane {
         name: "CombLane".into(),
         rack: rack_id,
     })
     .unwrap();
-    let comb_lane = app.project().lanes.last().unwrap().id;
+    let comb_lane = app.document().project().lanes.last().unwrap().id;
     app.apply(Action::PlaceNode {
         lane: comb_lane,
         node: comb_id,
@@ -3352,7 +3646,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let comb_pl = app.project().lane(comb_lane).unwrap().placements[0].id;
+    let comb_pl = app.document().project().lane(comb_lane).unwrap().placements[0].id;
     let comb_site = ChainSite::Placement(comb_pl);
     app.apply(Action::Wrap {
         site: comb_site,
@@ -3361,8 +3655,8 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
         name: Some("CombUp".into()),
     })
     .unwrap();
-    let comb_up_id = app.project().lane(comb_lane).unwrap().placements[0].node;
-    let before_incompat = app.project().clone();
+    let comb_up_id = app.document().project().lane(comb_lane).unwrap().placements[0].node;
+    let before_incompat = app.document().project().clone();
     assert!(
         app.apply(Action::ReorderChain {
             site: comb_site,
@@ -3372,7 +3666,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
         .is_err(),
         "swapping Transpose below NotesFromValues must be rejected as type-incompatible"
     );
-    assert_eq!(app.project(), &before_incompat);
+    assert_eq!(app.document().project(), &before_incompat);
 }
 
 #[test]
@@ -3385,8 +3679,8 @@ fn extract_rhythm_contour_actions_and_section_offset_display_normalization() {
         vec![step_deg(0), rest(), step_deg(4), step_deg(2)],
     );
     placed_synth(&mut app, "Hats", vec![step_deg(0); 4]);
-    let lead_node = app.project().lanes[0].placements[0].node;
-    let hats_pl = app.project().lanes[1].placements[0].id;
+    let lead_node = app.document().project().lanes[0].placements[0].node;
+    let hats_pl = app.document().project().lanes[1].placements[0].id;
 
     // 1. ExtractRhythm & ExtractContour actions create valid nodes, select them, and undo/redo cleanly.
     app.apply(Action::ExtractRhythm {
@@ -3394,35 +3688,54 @@ fn extract_rhythm_contour_actions_and_section_offset_display_normalization() {
         name: None,
     })
     .unwrap();
-    let rhy_id = app.selected_node().expect("extracted rhythm selected");
+    let rhy_id = app
+        .editor()
+        .workspace()
+        .selection()
+        .node()
+        .expect("extracted rhythm selected");
     assert_eq!(
-        app.project().node(rhy_id).unwrap().body,
+        app.document().project().node(rhy_id).unwrap().body,
         NodeBody::Rhythm {
             steps: vec![true, false, true, true],
         }
     );
-    let rhy_name_1 = app.project().node(rhy_id).unwrap().display_name();
+    let rhy_name_1 = app
+        .document()
+        .project()
+        .node(rhy_id)
+        .unwrap()
+        .display_name();
     app.apply(Action::ExtractRhythm {
         source: lead_node,
         name: None,
     })
     .unwrap();
-    let rhy_id_2 = app.selected_node().unwrap();
+    let rhy_id_2 = app.editor().workspace().selection().node().unwrap();
     assert_ne!(
-        app.project().node(rhy_id_2).unwrap().display_name(),
+        app.document()
+            .project()
+            .node(rhy_id_2)
+            .unwrap()
+            .display_name(),
         rhy_name_1,
         "repeated auto-named extraction must pick a unique name"
     );
     app.apply(Action::Undo).unwrap();
-    assert!(app.project().node(rhy_id_2).is_none());
+    assert!(app.document().project().node(rhy_id_2).is_none());
 
     app.apply(Action::ExtractContour {
         source: lead_node,
         name: Some("Lead Contour".into()),
     })
     .unwrap();
-    let contour_id = app.selected_node().expect("extracted contour selected");
-    let contour = app.project().node(contour_id).unwrap();
+    let contour_id = app
+        .editor()
+        .workspace()
+        .selection()
+        .node()
+        .expect("extracted contour selected");
+    let contour = app.document().project().node(contour_id).unwrap();
     assert_eq!(contour.name_str(), Some("Lead Contour"));
     assert!(matches!(
         &contour.body,
@@ -3434,9 +3747,9 @@ fn extract_rhythm_contour_actions_and_section_offset_display_normalization() {
         } if points.len() == 3
     ));
     app.apply(Action::Undo).unwrap();
-    assert!(app.project().node(contour_id).is_none());
+    assert!(app.document().project().node(contour_id).is_none());
     app.apply(Action::Redo).unwrap();
-    assert!(app.project().node(contour_id).is_some());
+    assert!(app.document().project().node(contour_id).is_some());
 
     // 2. Capture at bar 9 (step 128): strictly periodic Lead normalizes offset_steps 128 -> 0,
     // while Chance-wrapped Hats preserves exact offset_steps == 128.
@@ -3456,13 +3769,13 @@ fn extract_rhythm_contour_actions_and_section_offset_display_normalization() {
         length_steps: 32,
     })
     .unwrap();
-    let chorus_id = app.project().sections[0].id;
+    let chorus_id = app.document().project().sections[0].id;
     app.apply(Action::CaptureSection {
         section: chorus_id,
         at_step: Some(128),
     })
     .unwrap();
-    let chorus = &app.project().sections[0];
+    let chorus = &app.document().project().sections[0];
     let lead_item = chorus.items[0].as_play().unwrap();
     let hats_item = chorus.items[1].as_play().unwrap();
     assert_eq!(
@@ -3524,7 +3837,7 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
         "Lead",
         [0, 2, 4, 7].into_iter().map(step_deg).collect(),
     );
-    let lead_lane = app.project().lanes[0].id;
+    let lead_lane = app.document().project().lanes[0].id;
 
     // Create a 4-bar section `Verse` at bar 1 and place a second instance at bar 5.
     app.apply(Action::CreateSection {
@@ -3533,7 +3846,7 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
         length_steps: 64,
     })
     .unwrap();
-    let verse_id = app.project().sections[0].id;
+    let verse_id = app.document().project().sections[0].id;
     app.apply(Action::PlaceSection {
         section: verse_id,
         start_step: 64,
@@ -3542,7 +3855,8 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
 
     // Focus Arrange on bar 1 of Lead (Song placement showing through Verse).
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0));
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0))
+        .unwrap();
 
     // 1. Capture the Song placement under Verse into `Section.items`.
     app.press_keys([
@@ -3550,36 +3864,46 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.project().section(verse_id).unwrap().items.len(), 1);
+    assert_eq!(
+        app.document()
+            .project()
+            .section(verse_id)
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
     assert!(
-        app.project().lanes[0].placements.is_empty()
-            || app.project().lanes[0]
+        app.document().project().lanes[0].placements.is_empty()
+            || app.document().project().lanes[0]
                 .placements
                 .iter()
                 .all(|p| p.start_step >= 64)
     );
 
     // 2. Make the highlighted section block this instance's own override (`‡`) and revert back to shared (`§`).
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0));
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0))
+        .unwrap();
     app.apply(Action::OwnSectionBlock { placement: None })
         .unwrap();
-    assert_eq!(app.project().instances[0].overrides.len(), 1);
-    assert!(app.project().instances[1].overrides.is_empty());
-    let own0_id = app.project().instances[0].overrides[0].id();
+    assert_eq!(app.document().project().instances[0].overrides.len(), 1);
+    assert!(app.document().project().instances[1].overrides.is_empty());
+    let own0_id = app.document().project().instances[0].overrides[0].id();
     app.apply(Action::RevertSectionBlock { placement: own0_id })
         .unwrap();
-    assert!(app.project().instances[0].overrides.is_empty());
+    assert!(app.document().project().instances[0].overrides.is_empty());
 
     // 3. Silence the lane at cursor (inserting an `Item::Silence` override),
     //    which surfaces `is_silence: true` in ArrangeDeckView, can be resized/moved/deleted,
     //    and toggles cleanly back off when repeated.
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0));
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0))
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("`Silence Lane at Cursor"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert!(app.project().instances[0]
+    assert!(app.document().project().instances[0]
         .overrides
         .iter()
         .any(|item| item.is_silence()));
@@ -3604,19 +3928,22 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
     let sil_id = sil_block.id;
 
     // Resize silence block shorter (-4 steps -> 60) via pointer and undo (`Ctrl+z`)!
-    app.apply_pointer_op(cadence_app::pointer::DragOp::ResizeArrangePlacement {
+    app.apply(cadence_app::pointer::DragOp::ResizeArrangePlacement {
         lane_id: lead_lane,
         placement_id: sil_id,
         new_length_steps: 60,
     })
     .unwrap();
     assert_eq!(
-        app.project().instances[0].overrides[0].length_steps(),
+        app.document().project().instances[0].overrides[0].length_steps(),
         60,
         "silence block must stay selected and resizable"
     );
     app.press_keys(["Ctrl+z"]).unwrap();
-    assert_eq!(app.project().instances[0].overrides[0].length_steps(), 64);
+    assert_eq!(
+        app.document().project().instances[0].overrides[0].length_steps(),
+        64
+    );
 
     // Toggle silence back off via Palette.
     app.press_keys([
@@ -3625,18 +3952,19 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
     ])
     .unwrap();
     assert!(
-        app.project().instances[0].overrides.is_empty(),
+        app.document().project().instances[0].overrides.is_empty(),
         "repeating Silence Lane at Cursor must toggle exact silence override off cleanly"
     );
 
     // 4. `q -> t -> f` opens the transform wrap authoring draft directly from Arrange without switching decks!
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0));
-    let node_before = app.project().section(verse_id).unwrap().items[0]
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0))
+        .unwrap();
+    let node_before = app.document().project().section(verse_id).unwrap().items[0]
         .as_play()
         .unwrap()
         .node;
     app.press_keys(["q", "t", "f"]).unwrap();
-    assert_eq!(app.mode_name(), "AUTHORING");
+    assert_eq!(app.bindings().mode_name(), "AUTHORING");
     // Choose Transpose (`t`), set semitones to `+5`, accept -> wraps the block's chain in place!
     app.press_keys([
         cadence_app::KeyStep::stroke("t"),
@@ -3644,15 +3972,18 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
-    assert_eq!(app.focused_canvas(), Some(Workspace::Arrange));
-    let node_after = app.project().section(verse_id).unwrap().items[0]
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
+    assert_eq!(
+        app.editor().workspace().focused_canvas(),
+        Some(Workspace::Arrange)
+    );
+    let node_after = app.document().project().section(verse_id).unwrap().items[0]
         .as_play()
         .unwrap()
         .node;
     assert_ne!(node_after, node_before);
     assert!(matches!(
-        app.project().node(node_after).unwrap().body,
+        app.document().project().node(node_after).unwrap().body,
         NodeBody::Apply {
             op: TransformOp::Transpose { semitones: 5 },
             main,
@@ -3661,19 +3992,20 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
     ));
 
     // 5. Detach the covering section instance back into Song placements.
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0));
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0))
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("`detach verse"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
     assert_eq!(
-        app.project().instances_of(verse_id).len(),
+        app.document().project().instances_of(verse_id).len(),
         1,
         "first Verse instance detached; second instance remains"
     );
     assert!(
-        app.project().lanes[0]
+        app.document().project().lanes[0]
             .placements
             .iter()
             .any(|p| p.start_step == 0 && p.length_steps == 64),
@@ -3688,22 +4020,26 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
 
     let mut app = empty_app();
     placed_kit(&mut app, "Kick", vec![step_midi(36), rest()]);
-    let kit_id = app.project().racks[0].id;
-    let kit_name = app.project().rack(kit_id).unwrap().name.clone();
+    let kit_id = app.document().project().racks[0].id;
+    let kit_name = app.document().project().rack(kit_id).unwrap().name.clone();
     placed_synth(&mut app, "Bass", vec![step_deg(0), step_deg(2)]);
     placed_on_rack(&mut app, "Hats", kit_id, vec![rest(), step_midi(42)]);
     placed_on_rack(&mut app, "Clap", kit_id, vec![rest(), step_midi(39)]);
 
     // Lanes are [Kick, Hats, Clap, Bass] (3 lanes share `kit_id`, Bass is standalone).
-    let kick_lane = app.project().lanes[0].id;
-    let bass_lane = app.project().lanes[3].id;
+    let kick_lane = app.document().project().lanes[0].id;
+    let bass_lane = app.document().project().lanes[3].id;
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(kick_lane), 0));
+    app.apply(cadence_app::Cursor::Score(Some(kick_lane), 0))
+        .unwrap();
     let snap = AudioSnapshot::default();
 
     // Unfolded Overview exposes shared-rack brackets on Kick/Hats/Clap.
     app.press_keys(["v", "e"]).unwrap();
-    assert_eq!(app.arrange_ui().view, ArrangeView::Overview);
+    assert_eq!(
+        app.editor().workspace().arrange().view,
+        ArrangeView::Overview
+    );
     let frame_unfolded = app.frame_view(&snap, "ready");
     let ov_unfolded = frame_unfolded
         .decks
@@ -3733,9 +4069,11 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
     assert!(kit_notes_unfolded > 0);
 
     // Fold on Bass (unshared rack) leaves folding unchanged with clear status message.
-    app.apply(cadence_app::Cursor::Score(Some(bass_lane), 0));
-    app.toggle_fold_shared_lanes().unwrap();
-    assert!(app.arrange_ui().folded_racks.is_empty());
+    app.apply(cadence_app::Cursor::Score(Some(bass_lane), 0))
+        .unwrap();
+    app.apply(cadence_app::StudioCommand::ToggleFoldSharedLanes)
+        .unwrap();
+    assert!(app.editor().workspace().arrange().folded_racks.is_empty());
     assert!(
         app.status().contains("2+ lanes"),
         "folding unshared lane must explain requirement, got: {}",
@@ -3743,9 +4081,16 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
     );
 
     // Fold on Kick (shared Kit) collapses Kick+Hats+Clap into one row with `folded_count: Some(3)`.
-    app.apply(cadence_app::Cursor::Score(Some(kick_lane), 0));
-    app.toggle_fold_shared_lanes().unwrap();
-    assert!(app.arrange_ui().folded_racks.contains(&kit_id));
+    app.apply(cadence_app::Cursor::Score(Some(kick_lane), 0))
+        .unwrap();
+    app.apply(cadence_app::StudioCommand::ToggleFoldSharedLanes)
+        .unwrap();
+    assert!(app
+        .editor()
+        .workspace()
+        .arrange()
+        .folded_racks
+        .contains(&kit_id));
 
     let frame_folded_ov = app.frame_view(&snap, "ready");
     let ov_folded = frame_folded_ov
@@ -3798,17 +4143,18 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
     );
 
     // Pointer lane selection moves cleanly across visible rows without getting stuck!
-    assert_eq!(app.selected_lane(), Some(kick_lane));
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: bass_lane })
+    assert_eq!(app.editor().workspace().selection().lane(), Some(kick_lane));
+    app.apply(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: bass_lane })
         .unwrap();
-    assert_eq!(app.selected_lane(), Some(bass_lane));
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: kick_lane })
+    assert_eq!(app.editor().workspace().selection().lane(), Some(bass_lane));
+    app.apply(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: kick_lane })
         .unwrap();
-    assert_eq!(app.selected_lane(), Some(kick_lane));
+    assert_eq!(app.editor().workspace().selection().lane(), Some(kick_lane));
 
     // Unfolding restores all 4 lanes.
-    app.toggle_fold_shared_lanes().unwrap();
-    assert!(app.arrange_ui().folded_racks.is_empty());
+    app.apply(cadence_app::StudioCommand::ToggleFoldSharedLanes)
+        .unwrap();
+    assert!(app.editor().workspace().arrange().folded_racks.is_empty());
     let frame_restored = app.frame_view(&snap, "ready");
     let pl_restored = frame_restored
         .decks
@@ -3829,10 +4175,10 @@ fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
         "Lead",
         [0, 2, 4, 7].into_iter().map(step_deg).collect(),
     );
-    let lane_id = app.project().lanes[0].id;
-    let pl_id = app.project().lanes[0].placements[0].id;
-    let motif_id = app.project().lanes[0].placements[0].node;
-    let rack_id = app.project().racks[0].id;
+    let lane_id = app.document().project().lanes[0].id;
+    let pl_id = app.document().project().lanes[0].placements[0].id;
+    let motif_id = app.document().project().lanes[0].placements[0].node;
+    let rack_id = app.document().project().racks[0].id;
     let site = ChainSite::Placement(pl_id);
 
     app.apply(Action::Wrap {
@@ -3842,7 +4188,7 @@ fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
         name: Some("Up".into()),
     })
     .unwrap();
-    let up_id = app.project().lanes[0].placements[0].node;
+    let up_id = app.document().project().lanes[0].placements[0].node;
     app.apply(Action::Wrap {
         site,
         transform: TransformOp::Shift { steps: 1 },
@@ -3850,7 +4196,7 @@ fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
         name: Some("Slide".into()),
     })
     .unwrap();
-    let slide_id = app.project().lanes[0].placements[0].node;
+    let slide_id = app.document().project().lanes[0].placements[0].node;
 
     // Reorder `Up` later (+1) past `Slide` -> [Motif, Slide, Up].
     app.apply(Action::ReorderChain {
@@ -3859,9 +4205,9 @@ fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
         direction: 1,
     })
     .unwrap();
-    assert_eq!(app.project().lanes[0].placements[0].node, up_id);
+    assert_eq!(app.document().project().lanes[0].placements[0].node, up_id);
     assert_eq!(
-        app.project().chain(up_id),
+        app.document().project().chain(up_id),
         vec![motif_id, slide_id, up_id],
         "reordering must move Up later in chain"
     );
@@ -3873,9 +4219,12 @@ fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
         direction: -1,
     })
     .unwrap();
-    assert_eq!(app.project().lanes[0].placements[0].node, slide_id);
     assert_eq!(
-        app.project().chain(slide_id),
+        app.document().project().lanes[0].placements[0].node,
+        slide_id
+    );
+    assert_eq!(
+        app.document().project().chain(slide_id),
         vec![motif_id, up_id, slide_id]
     );
 
@@ -3885,7 +4234,7 @@ fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
         rack: rack_id,
     })
     .unwrap();
-    let mirror_lane = app.project().lanes.last().unwrap().id;
+    let mirror_lane = app.document().project().lanes.last().unwrap().id;
     app.apply(Action::PlaceNode {
         lane: mirror_lane,
         node: up_id,
@@ -3897,7 +4246,7 @@ fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let before_shared = app.project().clone();
+    let before_shared = app.document().project().clone();
     let err = app
         .apply(Action::ReorderChain {
             site,
@@ -3909,7 +4258,7 @@ fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
         err.to_string().to_lowercase().contains("shared"),
         "expected shared refusal, got: {err}"
     );
-    assert_eq!(app.project(), &before_shared);
+    assert_eq!(app.document().project(), &before_shared);
     let _ = lane_id;
 }
 
@@ -3939,7 +4288,7 @@ fn edit_section_draft_edits_section_harmony_field() {
         },
     })
     .unwrap();
-    let lift_id = app.selected_node().unwrap();
+    let lift_id = app.editor().workspace().selection().node().unwrap();
 
     app.apply(Action::CreateSection {
         name: "Chorus".into(),
@@ -3947,18 +4296,26 @@ fn edit_section_draft_edits_section_harmony_field() {
         length_steps: 64,
     })
     .unwrap();
-    let chorus_id = app.project().sections[0].id;
+    let chorus_id = app.document().project().sections[0].id;
     assert_eq!(
-        app.project().section(chorus_id).unwrap().conductor.harmony,
+        app.document()
+            .project()
+            .section(chorus_id)
+            .unwrap()
+            .conductor
+            .harmony,
         None
     );
 
     // Press `r` on Chorus in Arrange -> EDIT SECTION draft exposes Key, Harmony, Tempo, and Feel.
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(None, 0));
+    app.apply(cadence_app::Cursor::Score(None, 0)).unwrap();
     app.press_keys(["r"]).unwrap();
-    assert_eq!(app.mode_name(), "WORKFLOW");
-    let wf_view = app.authoring_view().expect("EDIT SECTION workflow");
+    assert_eq!(app.bindings().mode_name(), "WORKFLOW");
+    let wf_view = app
+        .projection(&Default::default())
+        .authoring()
+        .expect("EDIT SECTION workflow");
     assert_eq!(wf_view.title, "EDIT SECTION");
     assert!(
         wf_view.fields.iter().any(|f| f.label == "Harmony"),
@@ -3969,9 +4326,14 @@ fn edit_section_draft_edits_section_harmony_field() {
     // Accept Name, Start, Duration, Key, then move down (`Down`) to "Lift Chords" and Ctrl+Enter to submit!
     app.press_keys(["Enter", "Enter", "Enter", "Enter", "Down", "Ctrl+Enter"])
         .unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
     assert_eq!(
-        app.project().section(chorus_id).unwrap().conductor.harmony,
+        app.document()
+            .project()
+            .section(chorus_id)
+            .unwrap()
+            .conductor
+            .harmony,
         Some(lift_id),
         "EDIT SECTION draft must persist chosen Degrees node on Section.conductor.harmony"
     );
@@ -3993,9 +4355,14 @@ fn edit_section_draft_edits_section_harmony_field() {
     // Re-open EDIT SECTION (`r`) and clear harmony back to None (`n` shortcut) cleanly.
     app.press_keys(["r", "Enter", "Enter", "Enter", "Enter", "n", "Ctrl+Enter"])
         .unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
     assert_eq!(
-        app.project().section(chorus_id).unwrap().conductor.harmony,
+        app.document()
+            .project()
+            .section(chorus_id)
+            .unwrap()
+            .conductor
+            .harmony,
         None
     );
 }
@@ -4005,16 +4372,16 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     let mut app = empty_app();
     app.apply(Action::SetBars { bars: 8 }).unwrap();
     placed_kit(&mut app, "Kick", vec![step_midi(36), rest()]);
-    let kit_id = app.project().racks[0].id;
+    let kit_id = app.document().project().racks[0].id;
     placed_on_rack(&mut app, "Hats", kit_id, vec![rest(), step_midi(42)]);
     placed_synth(
         &mut app,
         "Lead",
         vec![step_deg(0), rest(), step_deg(4), step_deg(2)],
     );
-    let lead_lane = app.project().lanes[2].id;
-    let lead_node = app.project().lanes[2].placements[0].node;
-    let kick_lane = app.project().lanes[0].id;
+    let lead_lane = app.document().project().lanes[2].id;
+    let lead_node = app.document().project().lanes[2].placements[0].node;
+    let kick_lane = app.document().project().lanes[0].id;
 
     app.apply(Action::CreateSection {
         name: "Verse".into(),
@@ -4026,8 +4393,11 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     // Helper: open Palette with query, assert top match contains expected label, execute it.
     let run_palette = |app: &mut App, query: &str, expected_label: &str| {
         app.apply(StudioCommand::OpenPalette).unwrap();
-        app.type_text(query).unwrap();
-        let view = app.palette_view().expect("Palette open");
+        app.press_keys([cadence_app::KeyStep::text(query)]).unwrap();
+        let view = app
+            .projection(&Default::default())
+            .palette()
+            .expect("Palette open");
         let top = view
             .items
             .first()
@@ -4042,10 +4412,11 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
 
     // 1. Silence Lane at Cursor via Palette.
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0));
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0))
+        .unwrap();
     run_palette(&mut app, "Silence Lane at Cursor", "Silence Lane at Cursor");
     assert!(
-        app.project().instances[0]
+        app.document().project().instances[0]
             .overrides
             .iter()
             .any(|item| item.is_silence() && item.lane() == lead_lane),
@@ -4055,24 +4426,36 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     app.apply(Action::Undo).unwrap();
 
     // 2. Fold / Unfold Shared Rack Lanes via Palette.
-    app.apply(cadence_app::Cursor::Score(Some(kick_lane), 0));
+    app.apply(cadence_app::Cursor::Score(Some(kick_lane), 0))
+        .unwrap();
     run_palette(
         &mut app,
         "Fold / Unfold Shared Rack Lanes",
         "Fold / Unfold Shared Rack Lanes",
     );
-    assert!(app.arrange_ui().folded_racks.contains(&kit_id));
+    assert!(app
+        .editor()
+        .workspace()
+        .arrange()
+        .folded_racks
+        .contains(&kit_id));
     run_palette(
         &mut app,
         "Fold / Unfold Shared Rack Lanes",
         "Fold / Unfold Shared Rack Lanes",
     );
-    assert!(!app.arrange_ui().folded_racks.contains(&kit_id));
+    assert!(!app
+        .editor()
+        .workspace()
+        .arrange()
+        .folded_racks
+        .contains(&kit_id));
 
     // 3. Wrap / Add Transform via Palette from Arrange, Bank, and Pattern.
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0));
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0))
+        .unwrap();
     run_palette(&mut app, "Wrap / Add Transform", "Wrap / Add Transform");
-    assert_eq!(app.mode_name(), "AUTHORING");
+    assert_eq!(app.bindings().mode_name(), "AUTHORING");
     app.press_keys(["Esc"]).unwrap();
 
     app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
@@ -4082,35 +4465,41 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     })
     .unwrap();
     let lane_index = app
+        .document()
         .project()
         .lanes
         .iter()
         .position(|lane| lane.id == lead_lane)
         .unwrap();
-    app.select_bank_slot(lane_index, 0);
+    app.apply(cadence_app::Cursor::BankSlot {
+        lane: lane_index,
+        slot: 0,
+    })
+    .unwrap();
     run_palette(&mut app, "Wrap / Add Transform", "Wrap / Add Transform");
-    assert_eq!(app.mode_name(), "AUTHORING");
+    assert_eq!(app.bindings().mode_name(), "AUTHORING");
     app.press_keys(["Esc"]).unwrap();
 
     app.apply(Action::SelectNode { node: lead_node }).unwrap();
     app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
     run_palette(&mut app, "Wrap / Add Transform", "Wrap / Add Transform");
-    assert_eq!(app.mode_name(), "AUTHORING");
+    assert_eq!(app.bindings().mode_name(), "AUTHORING");
     app.press_keys(["Esc"]).unwrap();
 
     // 4. Extract Rhythm from Node & Extract Contour from Node via Palette.
     app.apply(Action::SelectNode { node: lead_node }).unwrap();
     app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
-    let nodes_before = app.project().nodes.len();
+    let nodes_before = app.document().project().nodes.len();
     run_palette(
         &mut app,
         "Extract Rhythm from Node",
         "Extract Rhythm from Node",
     );
-    assert_eq!(app.project().nodes.len(), nodes_before + 1);
+    assert_eq!(app.document().project().nodes.len(), nodes_before + 1);
     assert!(matches!(
-        app.project()
-            .node(app.selected_node().unwrap())
+        app.document()
+            .project()
+            .node(app.editor().workspace().selection().node().unwrap())
             .unwrap()
             .body,
         NodeBody::Rhythm { .. }
@@ -4122,10 +4511,11 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
         "Extract Contour from Node",
         "Extract Contour from Node",
     );
-    assert_eq!(app.project().nodes.len(), nodes_before + 2);
+    assert_eq!(app.document().project().nodes.len(), nodes_before + 2);
     assert!(matches!(
-        app.project()
-            .node(app.selected_node().unwrap())
+        app.document()
+            .project()
+            .node(app.editor().workspace().selection().node().unwrap())
             .unwrap()
             .body,
         NodeBody::Values {
@@ -4154,23 +4544,30 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
     };
 
     let fold_at_bar_145 = |app: &mut App| {
-        let lane = app.project().lanes[0].id;
-        let rack = app.project().lanes[0].rack;
+        let lane = app.document().project().lanes[0].id;
+        let rack = app.document().project().lanes[0].rack;
         app.apply(Action::CreateLane {
             name: "Counterpoint".into(),
             rack,
         })
         .unwrap();
         app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-        app.apply(cadence_app::Cursor::Score(Some(lane), 144 * 16));
-        app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+        app.apply(cadence_app::Cursor::Score(Some(lane), 144 * 16))
+            .unwrap();
+        app.apply(ViewportOp::ZoomDeckHorizontal {
             target: ViewportTarget::active(DeckKind::Arrange),
-            factor: 1.5 / app.score_viewport().zoom,
+            factor: 1.5 / app.editor().workspace().score_state().zoom,
             anchor: None,
         })
         .unwrap();
-        app.toggle_fold_shared_lanes().unwrap();
-        assert!(app.arrange_ui().folded_racks.contains(&rack));
+        app.apply(cadence_app::StudioCommand::ToggleFoldSharedLanes)
+            .unwrap();
+        assert!(app
+            .editor()
+            .workspace()
+            .arrange()
+            .folded_racks
+            .contains(&rack));
     };
 
     let saved_path = PathBuf::from("/virtual/short.json");
@@ -4185,15 +4582,18 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
 
     // 1. Action::New resets cursor, scroll, folded lanes, and deck zoom cleanly.
     app.apply(Action::New { title: None }).unwrap();
-    assert_eq!(app.arrange_ui().step, 0);
+    assert_eq!(app.editor().workspace().arrange().step, 0);
     assert_eq!(arrange_page_start(&app), 0);
-    assert!(app.arrange_ui().folded_racks.is_empty());
-    assert_eq!(app.arrange_ui().event, None);
-    assert!((app.score_viewport().zoom - 1.0).abs() < 1e-6);
+    assert!(app.editor().workspace().arrange().folded_racks.is_empty());
+    assert_eq!(app.editor().workspace().arrange().event, None);
+    assert!((app.editor().workspace().score_state().zoom - 1.0).abs() < 1e-6);
 
     // Opening `Ctrl+N -> p` immediately defaults to full 16-bar song (Start: 1, Duration: 16).
     app.press_keys(["Ctrl+n", "p"]).unwrap();
-    let view = app.authoring_view().expect("NEW PLACED LANE draft");
+    let view = app
+        .projection(&Default::default())
+        .authoring()
+        .expect("NEW PLACED LANE draft");
     let start_val = view
         .fields
         .iter()
@@ -4220,10 +4620,10 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
 
     // 2. Action::Load from a high cursor position and folded lanes resets arrange_ui identically.
     app.apply(Action::Load { path: saved_path }).unwrap();
-    assert_eq!(app.arrange_ui().step, 0);
+    assert_eq!(app.editor().workspace().arrange().step, 0);
     assert_eq!(arrange_page_start(&app), 0);
-    assert!(app.arrange_ui().folded_racks.is_empty());
-    assert!((app.score_viewport().zoom - 1.0).abs() < 1e-6);
+    assert!(app.editor().workspace().arrange().folded_racks.is_empty());
+    assert!((app.editor().workspace().score_state().zoom - 1.0).abs() < 1e-6);
 }
 
 #[test]
@@ -4244,7 +4644,7 @@ fn new_placed_lane_supports_shared_kit_defaults_new_notes_filters_kits_and_leads
         .unwrap();
 
     let mut app = empty_app();
-    app.apply(cadence_app::SessionCommand::supply_presets(
+    app.apply(cadence_app::Command::SupplyPresets(
         cadence_formats::presets::discover_from_roots(&[
             crate::common::repo_root().join("presets"),
             fx_dir,
@@ -4254,12 +4654,18 @@ fn new_placed_lane_supports_shared_kit_defaults_new_notes_filters_kits_and_leads
 
     // 1. `p Placed lane` is #1 in the `Ctrl+N` Create Menu, so `Ctrl+N` + `Enter` opens `NEW PLACED LANE`.
     app.press_keys(["Ctrl+n"]).unwrap();
-    let menu = app.authoring_view().expect("Create menu");
+    let menu = app
+        .projection(&Default::default())
+        .authoring()
+        .expect("Create menu");
     assert_eq!(menu.selected, Some(0));
     assert_eq!(menu.candidates[0].key, Some('p'));
     assert_eq!(menu.candidates[0].label, "Placed lane");
     app.press_keys(["Enter"]).unwrap();
-    let draft_view = app.authoring_view().expect("NEW PLACED LANE opened");
+    let draft_view = app
+        .projection(&Default::default())
+        .authoring()
+        .expect("NEW PLACED LANE opened");
     assert_eq!(draft_view.title, "NEW PLACED LANE");
 
     // 2. Create 1st lane (`Kick`) using a Kit preset (`TR-909 Synth`) and verify KitSource filtering.
@@ -4273,7 +4679,10 @@ fn new_placed_lane_supports_shared_kit_defaults_new_notes_filters_kits_and_leads
         cadence_app::KeyStep::stroke("d"),     // Kit / Multi-Zone -> KitSource
     ])
     .unwrap();
-    let kit_view = app.authoring_view().expect("KitSource picker");
+    let kit_view = app
+        .projection(&Default::default())
+        .authoring()
+        .expect("KitSource picker");
     assert_eq!(kit_view.field, DraftField::KitSource);
     let labels: Vec<&str> = kit_view
         .candidates
@@ -4294,15 +4703,18 @@ fn new_placed_lane_supports_shared_kit_defaults_new_notes_filters_kits_and_leads
         cadence_app::KeyStep::stroke("Ctrl+Enter"),
     ])
     .unwrap();
-    assert_eq!(app.project().lanes.len(), 1);
-    assert_eq!(app.project().lanes[0].name, "Kick");
-    let kit_rack_id = app.project().racks[0].id;
+    assert_eq!(app.document().project().lanes.len(), 1);
+    assert_eq!(app.document().project().lanes[0].name, "Kick");
+    let kit_rack_id = app.document().project().racks[0].id;
     // Leave step insert back to Normal before creating the second lane.
     app.press_keys(["Esc"]).unwrap();
 
     // 3. Open `Ctrl+N -> p` again with Kick's node already present: Note material MUST default to `+ New Notes (inline)`!
     app.press_keys(["Ctrl+n", "p"]).unwrap();
-    let second_view = app.authoring_view().expect("2nd NEW PLACED LANE");
+    let second_view = app
+        .projection(&Default::default())
+        .authoring()
+        .expect("2nd NEW PLACED LANE");
     let node_field = second_view
         .fields
         .iter()
@@ -4320,16 +4732,23 @@ fn new_placed_lane_supports_shared_kit_defaults_new_notes_filters_kits_and_leads
         cadence_app::KeyStep::stroke("Ctrl+Enter"),
     ])
     .unwrap();
-    assert_eq!(app.project().lanes.len(), 2);
-    assert_eq!(app.project().lanes[1].name, "Hats");
-    assert_eq!(app.project().racks.len(), 1);
-    let hats_lane = &app.project().lanes[1];
+    assert_eq!(app.document().project().lanes.len(), 2);
+    assert_eq!(app.document().project().lanes[1].name, "Hats");
+    assert_eq!(app.document().project().racks.len(), 1);
+    let hats_lane = &app.document().project().lanes[1];
     assert_eq!(hats_lane.rack, kit_rack_id);
     let hats_placement = &hats_lane.placements[0];
     assert_eq!(hats_placement.start_step, 0);
     assert_eq!(hats_placement.length_steps, 256);
-    assert_eq!(app.project().node(hats_placement.node).unwrap().name, None);
-    app.project().validate().unwrap();
+    assert_eq!(
+        app.document()
+            .project()
+            .node(hats_placement.node)
+            .unwrap()
+            .name,
+        None
+    );
+    app.document().project().validate().unwrap();
 }
 
 #[test]
@@ -4340,9 +4759,13 @@ fn ctrl_enter_commits_workflow_and_authoring_defaults_or_stops_on_invalid_field(
 
     // 1. Workflow (`NEW PLACED LANE`): footer & mode hints advertise `Cmd/Ctrl+Enter commit`.
     app.press_keys(["Ctrl+n", "p"]).unwrap();
-    let view = app.authoring_view().expect("workflow view");
+    let view = app
+        .projection(&Default::default())
+        .authoring()
+        .expect("workflow view");
     assert!(view.can_commit);
     let commit = app
+        .commands()
         .hints()
         .iter()
         .find(|(_, label)| label == "commit")
@@ -4354,11 +4777,14 @@ fn ctrl_enter_commits_workflow_and_authoring_defaults_or_stops_on_invalid_field(
 
     // Empty required name stops on `Name` with validation error and mutates nothing.
     app.press_keys(["Ctrl+u", "Ctrl+Enter"]).unwrap();
-    assert!(app.is_authoring());
-    let err_view = app.authoring_view().expect("stays in draft on error");
+    assert!(app.bindings().authoring());
+    let err_view = app
+        .projection(&Default::default())
+        .authoring()
+        .expect("stays in draft on error");
     assert_eq!(err_view.field, DraftField::Name);
     assert!(err_view.error.is_some());
-    assert!(app.project().lanes.is_empty());
+    assert!(app.document().project().lanes.is_empty());
 
     // Valid name + Ctrl+Enter from field 1 commits the entire PlacedLane graph at once!
     app.press_keys([
@@ -4366,21 +4792,27 @@ fn ctrl_enter_commits_workflow_and_authoring_defaults_or_stops_on_invalid_field(
         cadence_app::KeyStep::stroke("Ctrl+Enter"),
     ])
     .unwrap();
-    assert!(!app.is_authoring());
-    assert_eq!(app.project().lanes.len(), 1);
-    assert_eq!(app.project().lanes[0].name, "Bass");
-    assert_eq!(app.project().nodes.len(), 1);
-    assert_eq!(app.project().nodes[0].name, None);
-    assert_eq!(app.project().racks[0].name, "Bass");
+    assert!(!app.bindings().authoring());
+    assert_eq!(app.document().project().lanes.len(), 1);
+    assert_eq!(app.document().project().lanes[0].name, "Bass");
+    assert_eq!(app.document().project().nodes.len(), 1);
+    assert_eq!(app.document().project().nodes[0].name, None);
+    assert_eq!(app.document().project().racks[0].name, "Bass");
     app.press_keys(["Esc"]).unwrap(); // exit Step Insert
 
     // 2. Authoring (`NEW NODE` via `Ctrl+N -> n`): clearing prefilled name stops on `Name`, valid name commits in one chord!
     app.press_keys(["Ctrl+n", "n"]).unwrap();
-    let node_view = app.authoring_view().expect("node authoring view");
+    let node_view = app
+        .projection(&Default::default())
+        .authoring()
+        .expect("node authoring view");
     assert!(node_view.can_commit);
     app.press_keys(["Ctrl+u", "Ctrl+Enter"]).unwrap();
-    assert!(app.is_authoring());
-    let node_err = app.authoring_view().expect("node draft stays open");
+    assert!(app.bindings().authoring());
+    let node_err = app
+        .projection(&Default::default())
+        .authoring()
+        .expect("node draft stays open");
     assert_eq!(node_err.field, DraftField::Name);
     assert!(node_err.error.is_some());
 
@@ -4389,8 +4821,9 @@ fn ctrl_enter_commits_workflow_and_authoring_defaults_or_stops_on_invalid_field(
         cadence_app::KeyStep::stroke("Ctrl+Enter"),
     ])
     .unwrap();
-    assert!(!app.is_authoring());
+    assert!(!app.bindings().authoring());
     assert!(app
+        .document()
         .project()
         .nodes
         .iter()
@@ -4420,7 +4853,7 @@ fn unbracketed_song_loop_loops_full_song_and_chrome_formats_scale_and_loop_unamb
 
     // Pressing `\` with no remembered loop region loops the full 16-bar song (not bars 1–1!).
     app.press_keys(["\\"]).unwrap();
-    assert_eq!(app.playing_loop(), Some((0, 256)));
+    assert_eq!(app.playback().playing_loop(), Some((0, 256)));
     assert_eq!(app.status(), "Looping bars 1–16");
     let looping_fv = app.frame_view(&snap, "silent");
     assert_eq!(looping_fv.chrome.source_label, "LOOP");
@@ -4428,7 +4861,7 @@ fn unbracketed_song_loop_loops_full_song_and_chrome_formats_scale_and_loop_unamb
 
     // Pressing `\` again returns to linear song playback with "no loop".
     app.press_keys(["\\"]).unwrap();
-    assert_eq!(app.playing_loop(), None);
+    assert_eq!(app.playback().playing_loop(), None);
     assert_eq!(app.status(), "Playing the song");
     assert_eq!(app.frame_view(&snap, "silent").chrome.loop_label, "no loop");
 
@@ -4462,8 +4895,8 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
         "Lead",
         [0, 2, 4, 7].into_iter().map(step_deg).collect(),
     );
-    let lead_lane = app.project().lanes[0].id;
-    let song_pl_id = app.project().lanes[0].placements[0].id;
+    let lead_lane = app.document().project().lanes[0].id;
+    let song_pl_id = app.document().project().lanes[0].placements[0].id;
 
     // Create Chorus covering bars 9..=16 (steps 128..256), focus Arrange on bar 9, and capture.
     app.apply(Action::CreateSection {
@@ -4472,20 +4905,24 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
         length_steps: 128,
     })
     .unwrap();
-    let chorus_id = app.project().sections[0].id;
+    let chorus_id = app.document().project().sections[0].id;
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 128));
-    assert_eq!(app.selected_placement(), Some(song_pl_id));
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 128))
+        .unwrap();
+    assert_eq!(
+        app.editor().workspace().selection().placement(),
+        Some(song_pl_id)
+    );
 
     app.apply(Action::CaptureSection {
         section: chorus_id,
         at_step: Some(128),
     })
     .unwrap();
-    let sec_item_id = app.project().sections[0].items[0].id();
+    let sec_item_id = app.document().project().sections[0].items[0].id();
     assert_ne!(sec_item_id, song_pl_id);
     assert_eq!(
-        app.project().sections[0].items[0]
+        app.document().project().sections[0].items[0]
             .as_play()
             .expect("captured Play item")
             .context,
@@ -4493,7 +4930,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
         "CaptureSection must set ContextMode::Own so pickups read their section conductor"
     );
     assert_eq!(
-        app.selected_placement(),
+        app.editor().workspace().selection().placement(),
         Some(sec_item_id),
         "CaptureSection must immediately select the captured section block at bar 9"
     );
@@ -4501,27 +4938,33 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     // Undo and Redo in Arrange keep selected_placement synced with what plays under the cursor.
     app.apply(Action::Undo).unwrap();
     assert_eq!(
-        app.selected_placement(),
+        app.editor().workspace().selection().placement(),
         Some(song_pl_id),
         "Undo must re-select the restored bar 1-16 song placement at bar 9"
     );
     app.apply(Action::Redo).unwrap();
     assert_eq!(
-        app.selected_placement(),
+        app.editor().workspace().selection().placement(),
         Some(sec_item_id),
         "Redo must re-select the captured section block at bar 9"
     );
 
     // Slide the captured section block left via pointer drag into pickup territory (-4 steps before Chorus).
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
+    app.apply(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: lead_lane,
         placement_id: sec_item_id,
         new_start_step: 124,
     })
     .unwrap();
-    assert_eq!(app.project().sections[0].items[0].start_step(), -4);
-    assert_eq!(app.arrange_ui().step, 124);
-    assert_eq!(app.selected_placement(), Some(sec_item_id));
+    assert_eq!(
+        app.document().project().sections[0].items[0].start_step(),
+        -4
+    );
+    assert_eq!(app.editor().workspace().arrange().step, 124);
+    assert_eq!(
+        app.editor().workspace().selection().placement(),
+        Some(sec_item_id)
+    );
     assert!(
         app.status().contains("pickup -4 steps before Chorus"),
         "status: {}",
@@ -4551,18 +4994,30 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     assert_eq!(inline_placement_bar(&app), ("8.4".into(), "Section"));
 
     app.press_keys(["e", "8", "Enter"]).unwrap();
-    assert_eq!(app.project().sections[0].items[0].start_step(), -16);
+    assert_eq!(
+        app.document().project().sections[0].items[0].start_step(),
+        -16
+    );
     assert_eq!(inline_placement_bar(&app), ("8.1".into(), "Section"));
 
     // Exact step input back to pickup -4s (`125s` = 0-based step 124) and then bar 1 (`1` = step 0, local -128).
     app.press_keys(["e", "1", "2", "5", "s", "Enter"]).unwrap();
-    assert_eq!(app.project().sections[0].items[0].start_step(), -4);
+    assert_eq!(
+        app.document().project().sections[0].items[0].start_step(),
+        -4
+    );
     app.press_keys(["e", "1", "Enter"]).unwrap();
-    assert_eq!(app.project().sections[0].items[0].start_step(), -128);
+    assert_eq!(
+        app.document().project().sections[0].items[0].start_step(),
+        -128
+    );
 
     // Return to bar 9 (local 0) and verify Score inline bar shows bar `9.1`.
     app.press_keys(["e", "9", "Enter"]).unwrap();
-    assert_eq!(app.project().sections[0].items[0].start_step(), 0);
+    assert_eq!(
+        app.document().project().sections[0].items[0].start_step(),
+        0
+    );
     assert_eq!(inline_placement_bar(&app), ("9.1".into(), "Section"));
 
     // Instance override pickup shows `This visit` cleanly.
@@ -4570,9 +5025,12 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
         placement: Some(sec_item_id),
     })
     .unwrap();
-    let own_id = app.project().instances[0].overrides[0].id();
-    assert_eq!(app.selected_placement(), Some(own_id));
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacement {
+    let own_id = app.document().project().instances[0].overrides[0].id();
+    assert_eq!(
+        app.editor().workspace().selection().placement(),
+        Some(own_id)
+    );
+    app.apply(cadence_app::pointer::DragOp::MoveArrangePlacement {
         placement_id: own_id,
         lane_id: lead_lane,
         new_start_step: 124,
@@ -4592,7 +5050,8 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     app.apply(Action::RevertSectionBlock { placement: own_id })
         .unwrap();
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 128));
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 128))
+        .unwrap();
     // Shrink Chorus item to 4 bars at bars 13..=16 (local 64..128), then duplicate into bars 17..=20 (tail!).
     app.apply(Action::UpdatePlacement {
         placement: sec_item_id,
@@ -4605,40 +5064,51 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
         voice: None,
     })
     .unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 192));
-    assert_eq!(app.selected_placement(), Some(sec_item_id));
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 192))
+        .unwrap();
+    assert_eq!(
+        app.editor().workspace().selection().placement(),
+        Some(sec_item_id)
+    );
     app.press_keys(["d"]).unwrap();
     assert_eq!(
-        app.project().sections[0].items.len(),
+        app.document().project().sections[0].items.len(),
         2,
         "duplicating at section end must succeed into tail territory"
     );
-    assert_eq!(app.project().sections[0].items[1].start_step(), 128);
+    assert_eq!(
+        app.document().project().sections[0].items[1].start_step(),
+        128
+    );
 
     // Copy and paste after the tail block creates a 3rd block further into tail territory.
     app.press_keys(["Ctrl+c", "Ctrl+v"]).unwrap();
     assert_eq!(
-        app.project().sections[0].items.len(),
+        app.document().project().sections[0].items.len(),
         3,
         "pasting after a section tail block must succeed within song bounds"
     );
-    assert_eq!(app.project().sections[0].items[2].start_step(), 192);
+    assert_eq!(
+        app.document().project().sections[0].items[2].start_step(),
+        192
+    );
 
     // DetachSection syncs selection onto the newly detached Song placement under the cursor.
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 192));
+    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 192))
+        .unwrap();
     app.apply(Action::DetachSection {
         section: chorus_id,
         at_step: Some(128),
     })
     .unwrap();
-    let detached_id = app.project().lanes[0]
+    let detached_id = app.document().project().lanes[0]
         .placements
         .iter()
         .find(|p| p.start_step == 192)
         .expect("detached song placement at bar 13")
         .id;
     assert_eq!(
-        app.selected_placement(),
+        app.editor().workspace().selection().placement(),
         Some(detached_id),
         "DetachSection must sync selected_placement to the newly written Song placement"
     );
@@ -4669,13 +5139,15 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
     .unwrap();
 
     let dirty_cursors = |app: &mut App| {
-        app.apply(cadence_app::Cursor::Mixer(MixerSlot::Output));
-        if !app.project().lanes.is_empty() {
-            app.select_bank_slot(1, 1);
+        app.apply(cadence_app::Cursor::Mixer(MixerSlot::Output))
+            .unwrap();
+        if !app.document().project().lanes.is_empty() {
+            app.apply(cadence_app::Cursor::BankSlot { lane: 1, slot: 1 })
+                .unwrap();
         }
         app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Graph))
             .unwrap();
-        app.apply_pointer_op(crate::common::focused_source(app).graph(
+        app.apply(crate::common::focused_source(app).graph(
             cadence_app::pointer::GraphOp::SelectNode {
                 col: 0,
                 row: 1,
@@ -4683,19 +5155,31 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
             },
         ))
         .unwrap();
-        app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectMacroBinding {
+        app.apply(cadence_app::pointer::PerformanceOp::SelectMacroBinding {
             index: 6,
             binding: 0,
         })
         .unwrap();
     };
     let assert_cursors_reset = |app: &App, context: &str| {
-        assert_eq!(app.mixer_ui().slot(), MixerSlot::Fader, "{context}");
-        assert_eq!(app.bank_ui().lane_index(), 0, "{context}");
-        assert_eq!(app.bank_ui().slot_index(), 0, "{context}");
-        assert_eq!(app.graph_position(), (0, 0), "{context}");
-        assert_eq!(app.macro_ui().slot(), 0, "{context}");
-        assert_eq!(app.macro_ui().binding(), None, "{context}");
+        assert_eq!(
+            app.editor().workspace().mixer().slot(),
+            MixerSlot::Fader,
+            "{context}"
+        );
+        assert_eq!(app.editor().workspace().bank().lane_index(), 0, "{context}");
+        assert_eq!(app.editor().workspace().bank().slot_index(), 0, "{context}");
+        assert_eq!(
+            app.editor().workspace().graph().current().position(),
+            (0, 0),
+            "{context}"
+        );
+        assert_eq!(app.editor().workspace().macros().slot(), 0, "{context}");
+        assert_eq!(
+            app.editor().workspace().macros().binding(),
+            None,
+            "{context}"
+        );
     };
 
     dirty_cursors(&mut app);
@@ -4759,23 +5243,26 @@ fn unnamed_multi_zone_pad_kit_writes_fixed_midi_notes_and_snaps_jam_octave() {
     });
 
     let mut app = App::new_in_memory(project, "unnamed-kit.json".into()).unwrap();
-    assert!(app.project().racks[0].voice_patch().unwrap().is_kit());
+    assert!(app.document().project().racks[0]
+        .voice_patch()
+        .unwrap()
+        .is_kit());
 
     // Entering Jam from default octave 4 snaps to octave 2 (C2 = MIDI 36) for the pad kit.
-    assert_eq!(app.note_octave(), 4);
+    assert_eq!(app.editor().note_octave(), 4);
     app.press_keys(["Ctrl+j"]).unwrap();
-    assert_eq!(app.note_octave(), 2);
+    assert_eq!(app.editor().note_octave(), 2);
     app.press_keys(["Esc"]).unwrap();
 
     // Painting a note directly on the pad kit writes fixed Pitch::Midi(36), not a scale degree.
     app.press_keys(["2"]).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::DragOp::PaintPatternNote {
+    app.apply(cadence_app::pointer::DragOp::PaintPatternNote {
         step: 0,
         midi: 36,
         gate: 0.9,
     })
     .unwrap();
-    let NodeBody::Notes { events, .. } = &app.project().node(3).unwrap().body else {
+    let NodeBody::Notes { events, .. } = &app.document().project().node(3).unwrap().body else {
         panic!("expected Notes node");
     };
     let step0 = events.iter().find(|e| e.step == 0).expect("step 0 note");
@@ -4799,8 +5286,8 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
         "Lead",
         vec![step_deg(0), rest(), step_deg(2), rest()],
     );
-    let lead_lane = app.project().lanes[0].id;
-    let main_node = app.project().lanes[0].placements[0].node;
+    let lead_lane = app.document().project().lanes[0].id;
+    let main_node = app.document().project().lanes[0].placements[0].node;
 
     // Create an alternate Hook node for live launching on Lead.
     app.apply(Action::CreateNode {
@@ -4811,7 +5298,7 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
         },
     })
     .unwrap();
-    let hook_node = app.selected_node().unwrap();
+    let hook_node = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::AddLaunchable {
         lane: lead_lane,
         entry: Launchable::new(hook_node),
@@ -4823,7 +5310,10 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
     app.apply(cadence_app::Action::Advance { steps: 449 })
         .unwrap();
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    assert_eq!(app.current_take().unwrap().header.start_step, 449);
+    assert_eq!(
+        app.playback().current_take().unwrap().header.start_step,
+        449
+    );
 
     // Wrap past bar 32 -> bar 1 into bar 2 (step 530), launch Hook at bar 3 (step 544 -> song 32).
     app.apply(cadence_app::Action::Advance { steps: 81 })
@@ -4875,11 +5365,11 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
     .unwrap();
 
     assert_eq!(
-        app.project().bars.get(),
+        app.document().project().bars.get(),
         32,
         "full-song EndRule::Loop KeepRange must not extend project.bars.get()"
     );
-    let placements = &app.project().lane(lead_lane).unwrap().placements;
+    let placements = &app.document().project().lane(lead_lane).unwrap().placements;
     assert_eq!(
         placements
             .iter()
@@ -4893,7 +5383,7 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
         "kept take range must align to exact song bar boundaries B03..=B05 with zero offset drift"
     );
 
-    let score = app.project().compile().unwrap();
+    let score = app.document().project().compile().unwrap();
     let origin_node_at = |step: u32| -> Id {
         score
             .provenance
@@ -4908,8 +5398,16 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
     assert_eq!(origin_node_at(80), main_node);
 
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project().bars.get(), 32);
-    assert_eq!(app.project().lane(lead_lane).unwrap().placements.len(), 1);
+    assert_eq!(app.document().project().bars.get(), 32);
+    assert_eq!(
+        app.document()
+            .project()
+            .lane(lead_lane)
+            .unwrap()
+            .placements
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -4929,10 +5427,10 @@ fn rack_mute_and_solo_take_effect_immediately_without_landing_pending_changes() 
         "Bass",
         vec![step_deg(0), rest(), step_deg(2), rest()],
     );
-    let lead_lane = app.project().lanes[0].id;
-    let bass_lane = app.project().lanes[1].id;
-    let lead_rack = app.project().racks[0].id;
-    let bass_rack = app.project().racks[1].id;
+    let lead_lane = app.document().project().lanes[0].id;
+    let bass_lane = app.document().project().lanes[1].id;
+    let lead_rack = app.document().project().racks[0].id;
+    let bass_rack = app.document().project().racks[1].id;
 
     // Second launchable node on Lead and two sections (Verse 0..64, Chorus 64..128).
     app.apply(Action::CreateNode {
@@ -4943,7 +5441,7 @@ fn rack_mute_and_solo_take_effect_immediately_without_landing_pending_changes() 
         },
     })
     .unwrap();
-    let alt_node = app.selected_node().unwrap();
+    let alt_node = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::AddLaunchable {
         lane: lead_lane,
         entry: Launchable::new(alt_node),
@@ -4961,7 +5459,7 @@ fn rack_mute_and_solo_take_effect_immediately_without_landing_pending_changes() 
         length_steps: 64,
     })
     .unwrap();
-    let chorus_id = app.project().sections[1].id;
+    let chorus_id = app.document().project().sections[1].id;
 
     // Arm take recording, start playback, and move mid-bar to step 4.
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
@@ -4986,8 +5484,8 @@ fn rack_mute_and_solo_take_effect_immediately_without_landing_pending_changes() 
         muted: true,
     })
     .unwrap();
-    assert_eq!(app.live_state().pending.len(), 3);
-    assert!(!app.overriding());
+    assert_eq!(app.playback().live_state().pending.len(), 3);
+    assert!(!app.playback().performance().overriding());
 
     // Mute Lead's rack and solo Bass's rack mid-bar: must take effect immediately on
     // heard mixer flags without landing the queued launch, section jump, or lane mute early!
@@ -5008,32 +5506,34 @@ fn rack_mute_and_solo_take_effect_immediately_without_landing_pending_changes() 
     .unwrap();
 
     assert!(app
-        .audio_project()
+        .playback()
+        .audio_score()
         .mixer
         .flags
         .rack_muted(RackRef::Rack(lead_rack)));
     assert!(app
-        .audio_project()
+        .playback()
+        .audio_score()
         .mixer
         .flags
         .rack_solo(RackRef::Rack(bass_rack)));
     assert_eq!(
-        app.live_state().pending.len(),
+        app.playback().live_state().pending.len(),
         3,
         "rack mute/solo must leave all queued bar-boundary changes pending"
     );
     assert!(
-        !app.overriding(),
+        !app.playback().performance().overriding(),
         "queued lane launch must not land early on rack mute/solo"
     );
     assert!(
-        app.song_step_heard() < 64,
+        app.playback().song_step_heard() < 64,
         "queued section jump must not land early on rack mute/solo"
     );
 
     // The active take recorded the rack flags at step 4 without prematurely recording the
     // still-pending Bass lane mute.
-    let mid_take = app.current_take().unwrap();
+    let mid_take = app.playback().current_take().unwrap();
     let last_flags = mid_take
         .events
         .iter()
@@ -5055,20 +5555,22 @@ fn rack_mute_and_solo_take_effect_immediately_without_landing_pending_changes() 
     // the immediate rack mute/solo intact.
     app.apply(cadence_app::Action::Advance { steps: 13 })
         .unwrap();
-    assert!(app.live_state().pending.is_empty());
-    assert!(app.overriding());
+    assert!(app.playback().live_state().pending.is_empty());
+    assert!(app.playback().performance().overriding());
     assert!(
-        app.song_step_heard() >= 64,
+        app.playback().song_step_heard() >= 64,
         "queued section jump must land on bar 2 boundary"
     );
-    assert!(app.flags().lane_muted(bass_lane));
+    assert!(app.document().flags().lane_muted(bass_lane));
     assert!(app
-        .audio_project()
+        .playback()
+        .audio_score()
         .mixer
         .flags
         .rack_muted(RackRef::Rack(lead_rack)));
     assert!(app
-        .audio_project()
+        .playback()
+        .audio_score()
         .mixer
         .flags
         .rack_solo(RackRef::Rack(bass_rack)));

@@ -32,16 +32,22 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let lane_id = app.project().lanes[0].id;
-    let pl_id = app.project().lanes[0].placements[0].id;
-    let inline_notes_id = app.project().lanes[0].placements[0].node;
+    let lane_id = app.document().project().lanes[0].id;
+    let pl_id = app.document().project().lanes[0].placements[0].id;
+    let inline_notes_id = app.document().project().lanes[0].placements[0].node;
 
     assert!(
-        !app.node(inline_notes_id).unwrap().is_named(),
+        !app.document()
+            .project()
+            .node(inline_notes_id)
+            .unwrap()
+            .is_named(),
         "PlacedLane must create an unnamed inline Notes node"
     );
     assert!(
-        !app.visible_nodes().iter().any(|n| n.id == inline_notes_id),
+        !app.editor()
+            .visible_nodes(app.document().project())
+            .any(|n| n.id == inline_notes_id),
         "unnamed 1-pointer node must stay inline and out of Bank Material"
     );
 
@@ -56,16 +62,21 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
     })
     .unwrap();
     let named_id = app
+        .document()
         .project()
         .nodes
         .iter()
         .find(|n| n.name_str() == Some("Bank Motif"))
         .expect("named standalone node")
         .id;
-    assert!(app.node(named_id).unwrap().is_named());
-    assert!(app.visible_nodes().iter().any(|n| n.id == named_id));
+    assert!(app.document().project().node(named_id).unwrap().is_named());
+    assert!(app
+        .editor()
+        .visible_nodes(app.document().project())
+        .any(|n| n.id == named_id));
     assert_eq!(
-        app.project()
+        app.document()
+            .project()
             .pointer_counts()
             .get(&named_id)
             .copied()
@@ -81,9 +92,17 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
         name: None,
     })
     .unwrap();
-    let vel_stage_id = app.placement(pl_id).unwrap().1.node;
-    assert!(!app.node(vel_stage_id).unwrap().is_named());
-    assert!(!app.visible_nodes().iter().any(|n| n.id == vel_stage_id));
+    let vel_stage_id = app.document().project().placement(pl_id).unwrap().1.node;
+    assert!(!app
+        .document()
+        .project()
+        .node(vel_stage_id)
+        .unwrap()
+        .is_named());
+    assert!(!app
+        .editor()
+        .visible_nodes(app.document().project())
+        .any(|n| n.id == vel_stage_id));
 
     // 4. Wrapping `TransformOp::Control` via the authoring form with "+ New inline control curve"
     //    creates BOTH an unnamed Control stage AND an unnamed inline 1-pointer side curve.
@@ -93,7 +112,7 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
         KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "AUTHORING");
+    assert_eq!(app.bindings().mode_name(), "AUTHORING");
     // Step back to ControlSource, pick "+ New inline control curve", advance to ControlTarget ("cutoff"), and submit.
     app.press_keys([
         KeyStep::stroke("Shift+Tab"),
@@ -103,11 +122,11 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
         KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 
-    let ctrl_stage_id = app.placement(pl_id).unwrap().1.node;
+    let ctrl_stage_id = app.document().project().placement(pl_id).unwrap().1.node;
     assert_ne!(ctrl_stage_id, vel_stage_id);
-    let ctrl_node = app.node(ctrl_stage_id).unwrap();
+    let ctrl_node = app.document().project().node(ctrl_stage_id).unwrap();
     assert!(!ctrl_node.is_named());
     let inline_curve_id = match &ctrl_node.body {
         NodeBody::Apply {
@@ -121,7 +140,7 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
         }
         other => panic!("expected Control Apply stage, got {other:?}"),
     };
-    let inline_curve = app.node(inline_curve_id).unwrap();
+    let inline_curve = app.document().project().node(inline_curve_id).unwrap();
     assert!(!inline_curve.is_named());
     assert!(matches!(
         inline_curve.body,
@@ -130,8 +149,14 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
             ..
         }
     ));
-    assert!(!app.visible_nodes().iter().any(|n| n.id == ctrl_stage_id));
-    assert!(!app.visible_nodes().iter().any(|n| n.id == inline_curve_id));
+    assert!(!app
+        .editor()
+        .visible_nodes(app.document().project())
+        .any(|n| n.id == ctrl_stage_id));
+    assert!(!app
+        .editor()
+        .visible_nodes(app.document().project())
+        .any(|n| n.id == inline_curve_id));
 
     // 5. Unwrapping the unnamed Control stage automatically GCs BOTH the unnamed stage AND
     //    its unreferenced unnamed inline side curve; Undo restores both cleanly!
@@ -141,34 +166,40 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
     })
     .unwrap();
     assert!(
-        app.node(ctrl_stage_id).is_none(),
+        app.document().project().node(ctrl_stage_id).is_none(),
         "unwrapped unnamed stage with 0 pointers must be GC'd"
     );
     assert!(
-        app.node(inline_curve_id).is_none(),
+        app.document().project().node(inline_curve_id).is_none(),
         "inline unnamed side curve orphaned by unwrap must be GC'd"
     );
-    assert_eq!(app.placement(pl_id).unwrap().1.node, vel_stage_id);
+    assert_eq!(
+        app.document().project().placement(pl_id).unwrap().1.node,
+        vel_stage_id
+    );
     assert!(
-        app.node(named_id).is_some(),
+        app.document().project().node(named_id).is_some(),
         "0-pointer named node must remain in Bank"
     );
 
     app.apply(Action::Undo).unwrap();
-    assert!(app.node(ctrl_stage_id).is_some());
-    assert!(app.node(inline_curve_id).is_some());
-    assert_eq!(app.placement(pl_id).unwrap().1.node, ctrl_stage_id);
+    assert!(app.document().project().node(ctrl_stage_id).is_some());
+    assert!(app.document().project().node(inline_curve_id).is_some());
+    assert_eq!(
+        app.document().project().placement(pl_id).unwrap().1.node,
+        ctrl_stage_id
+    );
 
     // 6. Deleting the sole placement GCs the entire chain of unnamed nodes (Control stage,
     //    inline curve, Velocity stage, and inline Notes source) while named nodes stay in Bank.
     app.apply(Action::DeletePlacement { placement: pl_id })
         .unwrap();
-    assert!(app.node(ctrl_stage_id).is_none());
-    assert!(app.node(inline_curve_id).is_none());
-    assert!(app.node(vel_stage_id).is_none());
-    assert!(app.node(inline_notes_id).is_none());
+    assert!(app.document().project().node(ctrl_stage_id).is_none());
+    assert!(app.document().project().node(inline_curve_id).is_none());
+    assert!(app.document().project().node(vel_stage_id).is_none());
+    assert!(app.document().project().node(inline_notes_id).is_none());
     assert!(
-        app.node(named_id).is_some(),
+        app.document().project().node(named_id).is_some(),
         "named node in Bank stays as unused after unrelated placement delete"
     );
 
@@ -180,17 +211,20 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
         name: Some("Promoted Lead".into()),
     })
     .unwrap();
-    assert!(app.visible_nodes().iter().any(|n| n.id == inline_notes_id));
+    assert!(app
+        .editor()
+        .visible_nodes(app.document().project())
+        .any(|n| n.id == inline_notes_id));
 
     app.apply(Action::DeletePlacement { placement: pl_id })
         .unwrap();
-    assert!(app.node(ctrl_stage_id).is_none());
-    assert!(app.node(vel_stage_id).is_none());
+    assert!(app.document().project().node(ctrl_stage_id).is_none());
+    assert!(app.document().project().node(vel_stage_id).is_none());
     assert!(
-        app.node(inline_notes_id).is_some(),
+        app.document().project().node(inline_notes_id).is_some(),
         "promoted named node must survive placement deletion as an unused Bank node"
     );
-    assert!(app.lane(lane_id).is_some());
+    assert!(app.document().project().lane(lane_id).is_some());
 }
 
 #[test]
@@ -204,13 +238,13 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let rack_id = app.project().voice_racks().next().unwrap().id;
+    let rack_id = app.document().project().voice_racks().next().unwrap().id;
     app.apply(Action::CreateLane {
         name: "Main".into(),
         rack: rack_id,
     })
     .unwrap();
-    let lane_id = app.project().lanes[0].id;
+    let lane_id = app.document().project().lanes[0].id;
 
     // Create a base Notes node with probability and retrigger metadata.
     let base_ev0 = NoteEvent::degree(0, 1)
@@ -229,7 +263,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         },
     })
     .unwrap();
-    let base_id = app.selected_node().unwrap();
+    let base_id = app.editor().workspace().selection().node().unwrap();
 
     // 1. VaryNode creates a NodeBody::Variation following BaseLead.
     app.apply(Action::VaryNode {
@@ -237,9 +271,9 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         name: Some("Lead Var".into()),
     })
     .unwrap();
-    let var_id = app.selected_node().unwrap();
+    let var_id = app.editor().workspace().selection().node().unwrap();
     assert!(matches!(
-        app.node(var_id).unwrap().body,
+        app.document().project().node(var_id).unwrap().body,
         NodeBody::Variation { base, ref changes } if base == base_id && changes.is_empty()
     ));
 
@@ -251,7 +285,10 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     })
     .unwrap();
     assert_eq!(
-        app.value_of(Some(var_id), EditScope::Definition, 2)
+        app.editor()
+            .workspace()
+            .material_context(app.document().project())
+            .value_of(Some(var_id), EditScope::Definition, 2)
             .unwrap()
             .notes()
             .unwrap()[0]
@@ -274,10 +311,16 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     // Interactive pointer note move on Variation preserves probability (0.50) & retrigger (4)!
     app.apply(Action::SelectNode { node: var_id }).unwrap();
     app.press_keys(["2"]).unwrap();
-    app.apply(cadence_app::Cursor::Step(0));
-    let from_midi = app.project().midi_of(cadence_core::music::Pitch::degree(4));
-    let to_midi = app.project().midi_of(cadence_core::music::Pitch::degree(5));
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MovePatternNote {
+    app.apply(cadence_app::Cursor::Step(0)).unwrap();
+    let from_midi = app
+        .document()
+        .project()
+        .midi_of(cadence_core::music::Pitch::degree(4));
+    let to_midi = app
+        .document()
+        .project()
+        .midi_of(cadence_core::music::Pitch::degree(5));
+    app.apply(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: from_midi,
@@ -289,6 +332,9 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     .unwrap();
 
     let var_val0 = app
+        .editor()
+        .workspace()
+        .material_context(app.document().project())
         .value_of(Some(var_id), EditScope::Definition, 0)
         .unwrap();
     let var_step0 = &var_val0.notes().unwrap()[0];
@@ -297,6 +343,9 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     assert_eq!(var_step0.retrigger, 4);
     // BaseLead step 0 remains completely unchanged.
     let base_val0 = app
+        .editor()
+        .workspace()
+        .material_context(app.document().project())
         .value_of(Some(base_id), EditScope::Definition, 0)
         .unwrap();
     let base_step0 = &base_val0.notes().unwrap()[0];
@@ -311,8 +360,8 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         name: Some("Lead Flat".into()),
     })
     .unwrap();
-    let flat_id = app.selected_node().unwrap();
-    match &app.node(flat_id).unwrap().body {
+    let flat_id = app.editor().workspace().selection().node().unwrap();
+    match &app.document().project().node(flat_id).unwrap().body {
         NodeBody::Notes {
             length_steps,
             events,
@@ -336,7 +385,10 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     })
     .unwrap();
     assert_eq!(
-        app.value_of(Some(var_id), EditScope::Definition, 2)
+        app.editor()
+            .workspace()
+            .material_context(app.document().project())
+            .value_of(Some(var_id), EditScope::Definition, 2)
             .unwrap()
             .notes()
             .unwrap()[0]
@@ -344,7 +396,10 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         cadence_core::music::Pitch::degree(7)
     );
     assert_eq!(
-        app.value_of(Some(flat_id), EditScope::Definition, 2)
+        app.editor()
+            .workspace()
+            .material_context(app.document().project())
+            .value_of(Some(flat_id), EditScope::Definition, 2)
             .unwrap()
             .notes()
             .unwrap()[0]
@@ -360,7 +415,10 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     })
     .unwrap();
     assert_eq!(
-        app.value_of(Some(var_id), EditScope::Definition, 0)
+        app.editor()
+            .workspace()
+            .material_context(app.document().project())
+            .value_of(Some(var_id), EditScope::Definition, 0)
             .unwrap()
             .notes()
             .unwrap()[0]
@@ -380,7 +438,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let pl_a = app.selected_placement().unwrap();
+    let pl_a = app.editor().workspace().selection().placement().unwrap();
     app.apply(Action::PlaceNode {
         lane: lane_id,
         node: flat_id,
@@ -392,7 +450,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let _pl_b = app.selected_placement().unwrap();
+    let _pl_b = app.editor().workspace().selection().placement().unwrap();
 
     // Override step 2 on pl_a to a fixed MIDI note (MIDI 76) and silence step 0 on pl_a.
     app.apply(Action::SetException {
@@ -413,15 +471,21 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         placement: Some(pl_a),
     })
     .unwrap();
-    assert_eq!(app.scope(), EditScope::Placement(pl_a));
+    assert_eq!(
+        app.editor().workspace().pattern_scope(),
+        EditScope::Placement(pl_a)
+    );
     assert!(app
+        .editor()
+        .workspace()
+        .material_context(app.document().project())
         .value_of(Some(flat_id), EditScope::Placement(pl_a), 0)
         .unwrap()
         .notes()
         .unwrap()
         .is_empty());
 
-    let compiled = app.compiled_project();
+    let compiled = app.document().compiled();
     assert!(
         compiled.step_events(0).is_empty(),
         "explicit rest exception silences pl_a step 0"
@@ -442,8 +506,8 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     })
     .unwrap();
     assert_eq!(
-        app.compiled_project().step_events(2)[0].midi,
-        app.compiled_project().step_events(18)[0].midi
+        app.document().compiled().step_events(2)[0].midi,
+        app.document().compiled().step_events(18)[0].midi
     );
 }
 
@@ -463,9 +527,9 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let pl_id = app.project().lanes[0].placements[0].id;
-    let rack_id = app.project().voice_racks().next().unwrap().id;
-    let base_vel = app.compiled_project().step_events(0)[0].velocity;
+    let pl_id = app.document().project().lanes[0].placements[0].id;
+    let rack_id = app.document().project().voice_racks().next().unwrap().id;
+    let base_vel = app.document().compiled().step_events(0)[0].velocity;
     assert!((base_vel - 0.8).abs() < 1e-4);
 
     // 1. Wrap `TransformOp::Velocity { scale: 0.5 }` -> velocity halves to 0.4.
@@ -476,8 +540,8 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
         name: None,
     })
     .unwrap();
-    let vel_stage = app.placement(pl_id).unwrap().1.node;
-    let scaled_vel = app.compiled_project().step_events(0)[0].velocity;
+    let vel_stage = app.document().project().placement(pl_id).unwrap().1.node;
+    let scaled_vel = app.document().compiled().step_events(0)[0].velocity;
     assert!(
         (scaled_vel - 0.4).abs() < 1e-4,
         "Velocity 50% stage must halve 0.8 -> 0.4, got {scaled_vel}"
@@ -489,8 +553,14 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
         bypassed: true,
     })
     .unwrap();
-    assert!(app.node(vel_stage).unwrap().body.is_bypassed());
-    assert!((app.compiled_project().step_events(0)[0].velocity - 0.8).abs() < 1e-4);
+    assert!(app
+        .document()
+        .project()
+        .node(vel_stage)
+        .unwrap()
+        .body
+        .is_bypassed());
+    assert!((app.document().compiled().step_events(0)[0].velocity - 0.8).abs() < 1e-4);
 
     // Re-enabling restores 0.4.
     app.apply(Action::SetNodeBypass {
@@ -498,7 +568,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
         bypassed: false,
     })
     .unwrap();
-    assert!((app.compiled_project().step_events(0)[0].velocity - 0.4).abs() < 1e-4);
+    assert!((app.document().compiled().step_events(0)[0].velocity - 0.4).abs() < 1e-4);
 
     // Structural transforms (`TimeScale`) cannot be bypassed.
     app.apply(Action::Wrap {
@@ -508,7 +578,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
         name: None,
     })
     .unwrap();
-    let ts_stage = app.placement(pl_id).unwrap().1.node;
+    let ts_stage = app.document().project().placement(pl_id).unwrap().1.node;
     assert!(
         app.apply(Action::SetNodeBypass {
             node: ts_stage,
@@ -537,7 +607,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
         },
     })
     .unwrap();
-    let curve_id = app.selected_node().unwrap();
+    let curve_id = app.editor().workspace().selection().node().unwrap();
 
     app.apply(Action::Wrap {
         site: ChainSite::Placement(pl_id),
@@ -548,21 +618,21 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
         name: None,
     })
     .unwrap();
-    let ctrl_stage = app.placement(pl_id).unwrap().1.node;
+    let ctrl_stage = app.document().project().placement(pl_id).unwrap().1.node;
 
     let expected_param = InstrumentParam::parse_for_rack(
         "cutoff",
-        app.project().voice_patch(rack_id).unwrap(),
+        app.document().project().voice_patch(rack_id).unwrap(),
         true,
     )
     .expect("cutoff resolves on Synth rack");
 
     assert!(
-        app.project().check_control_warnings().is_empty(),
+        app.document().project().check_control_warnings().is_empty(),
         "valid single Control stage must emit zero warnings"
     );
     {
-        let score = app.compiled_project();
+        let score = app.document().compiled();
         let ev = &score.step_events(0)[0];
         let locks = score.event_locks(ev);
         assert_eq!(locks.len(), 1);
@@ -577,7 +647,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
     })
     .unwrap();
     {
-        let score = app.compiled_project();
+        let score = app.document().compiled();
         assert!(score.event_locks(&score.step_events(0)[0]).is_empty());
     }
     app.apply(Action::SetNodeBypass {
@@ -597,7 +667,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
         name: None,
     })
     .unwrap();
-    let dup_ctrl = app.placement(pl_id).unwrap().1.node;
+    let dup_ctrl = app.document().project().placement(pl_id).unwrap().1.node;
     app.apply(Action::Wrap {
         site: ChainSite::Placement(pl_id),
         transform: TransformOp::Control {
@@ -607,9 +677,9 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
         name: None,
     })
     .unwrap();
-    let bad_ctrl = app.placement(pl_id).unwrap().1.node;
+    let bad_ctrl = app.document().project().placement(pl_id).unwrap().1.node;
 
-    let warnings = app.project().check_control_warnings();
+    let warnings = app.document().project().check_control_warnings();
     assert!(
         warnings.iter().any(|w| w.message.contains("same target")),
         "expected duplicate control target warning, got {warnings:?}"
@@ -647,7 +717,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
     })
     .unwrap();
     assert!(
-        app.project().check_control_warnings().is_empty(),
+        app.document().project().check_control_warnings().is_empty(),
         "bypassing offending control stages must suppress their warnings"
     );
 }

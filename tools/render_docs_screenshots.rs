@@ -86,6 +86,7 @@ fn load_mit_project_app(rel_path: &str) -> App {
 
 fn open_rack_by_name(app: &mut App, name: &str) {
     let id = app
+        .document()
         .project()
         .racks
         .iter()
@@ -98,6 +99,7 @@ fn open_rack_by_name(app: &mut App, name: &str) {
 
 fn open_node_by_name(app: &mut App, name: &str) {
     let id = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -403,26 +405,30 @@ fn main() {
         let mut app = load_mit_project_app("examples/demo/project.json");
         app.apply(Action::SetMonitor { visible: true }).unwrap();
         let step = 400; // Lead downbeat in Drop 1
-        app.apply(cadence_app::Cursor::Score(None, step as u32));
-        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
-        app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternNote {
-            step: 16,
-            voice: 0,
-        })
-        .unwrap();
-        app.apply_pointer_op(cadence_app::pointer::MaterialOp::TogglePatternGhosts)
+        app.apply(cadence_app::Cursor::Score(None, step as u32))
             .unwrap();
-        app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
+        app.apply(cadence_app::pointer::MaterialOp::SelectPatternNote { step: 16, voice: 0 })
+            .unwrap();
+        app.apply(cadence_app::pointer::MaterialOp::TogglePatternGhosts)
+            .unwrap();
+        app.apply(ViewportOp::ZoomDeckHorizontal {
             anchor: None,
             target: ViewportTarget::active(DeckKind::Pattern),
             factor: 0.5,
         })
         .unwrap();
         app.apply(Action::SetFollow { enabled: true }).unwrap();
-        app.observe_transport(step, step + 1, true, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
-            app.project(),
+            app.document().project(),
             step,
             0.35,
             &afterglow_scopes,
@@ -458,17 +464,31 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/iron-circuit/project.json");
         let step = 404; // Bar 26 — Overload
-        app.observe_transport(step, step + 1, true, false);
-        let snap =
-            snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.35, &iron_scopes);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
+        let snap = snapshot_from_telemetry(
+            &iron_telemetry,
+            app.document().project(),
+            step,
+            0.35,
+            &iron_scopes,
+        );
         app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
         app.apply(StudioCommand::SetGraphMode(GraphMode::Signal))
             .unwrap();
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
 
         // Select the `Rhythm` Group bus in MIXER / FX so TR-808, TR-909, nested
         // Percussion -> Rhythm -> Master DAG, FX inserts, and Macros all illuminate together.
         let rhythm_rack_id = app
+            .document()
             .project()
             .racks
             .iter()
@@ -488,7 +508,7 @@ fn main() {
         for (c, col) in gv.columns.iter().enumerate() {
             for (r, node) in col.nodes.iter().enumerate() {
                 if node.target == GraphTarget::Rack(RackRef::Rack(rhythm_rack_id)) {
-                    app.apply_pointer_op(fv_probe.focused_lens_source().unwrap().graph(
+                    app.apply(fv_probe.focused_lens_source().unwrap().graph(
                         cadence_app::pointer::GraphOp::SelectNode {
                             col: c,
                             row: r,
@@ -614,24 +634,33 @@ fn main() {
         )
         .unwrap();
         let step = 404; // Bar 26.2.1 (404 % 64 = 20 -> strong visible ghost fader & pan offsets!)
-        app.observe_transport(step, step + 1, true, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
-            app.project(),
+            app.document().project(),
             step,
             0.35,
             &afterglow_scopes,
         );
         app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
         let drums = app
+            .document()
             .project()
             .racks
             .iter()
             .find(|rack| rack.name == "Drums")
             .expect("Drums bus")
             .id;
-        app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
             RackRef::Rack(drums),
         ))
         .unwrap();
@@ -667,9 +696,20 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/iron-circuit/project.json");
         let step = 460; // Overload
-        app.observe_transport(step, step + 1, true, false);
-        let snap =
-            snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.30, &iron_scopes);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
+        let snap = snapshot_from_telemetry(
+            &iron_telemetry,
+            app.document().project(),
+            step,
+            0.30,
+            &iron_scopes,
+        );
         open_rack_by_name(&mut app, "TR-808");
         app.apply(Action::ZoneSelect {
             rack: None,
@@ -678,7 +718,9 @@ fn main() {
         .unwrap();
         app.apply(StudioCommand::SetRackTab(RackTab::Zones))
             .unwrap();
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
         // Focus the ZONE Choke Group / Zone Gain inspector row cleanly.
         let zone_row = app
             .frame_view(&snap, AUDIO_STATUS)
@@ -689,7 +731,7 @@ fn main() {
                 _ => None,
             })
             .unwrap_or(0);
-        app.apply(cadence_app::Cursor::Control(zone_row));
+        app.apply(cadence_app::Cursor::Control(zone_row)).unwrap();
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let rv = fv
@@ -722,10 +764,16 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
         let step = 368; // Build 1 peak: M1 Filter Lift = 0.94 sweeps Anthem Lead cutoff visibly bright!
-        app.observe_transport(step, step + 1, true, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
-            app.project(),
+            app.document().project(),
             step,
             0.40,
             &afterglow_scopes,
@@ -733,8 +781,10 @@ fn main() {
         open_rack_by_name(&mut app, "Anthem Lead");
         app.apply(StudioCommand::SetRackTab(RackTab::Panel))
             .unwrap();
-        app.apply(cadence_app::Cursor::Panel(0));
-        app.set_zoomed(true);
+        app.apply(cadence_app::Cursor::Panel(0)).unwrap();
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
         // Highlight the live-modulated Cutoff row in the balanced 2-column Overview layout.
         let cutoff_row = app
             .frame_view(&snap, AUDIO_STATUS)
@@ -745,7 +795,7 @@ fn main() {
                 _ => None,
             })
             .unwrap_or(0);
-        app.apply(cadence_app::Cursor::Control(cutoff_row));
+        app.apply(cadence_app::Cursor::Control(cutoff_row)).unwrap();
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         assert_eq!(fv.chrome.mode_kind, UiModeKind::Normal);
@@ -784,10 +834,22 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/iron-circuit/project.json");
         let step = 598; // Voltage Drop peak: M6 Pad Gate active sweep + Pad Gate Groove step 7 accent (vel 1.0)
-        app.observe_transport(step, step + 1, true, false);
-        let snap =
-            snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.25, &iron_scopes);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
+        let snap = snapshot_from_telemetry(
+            &iron_telemetry,
+            app.document().project(),
+            step,
+            0.25,
+            &iron_scopes,
+        );
         let pad_gate_id = app
+            .document()
             .project()
             .racks
             .iter()
@@ -796,10 +858,10 @@ fn main() {
             .expect("Pad Gate rhythmic Filter effect in Iron Circuit")
             .id;
         app.apply(StudioCommand::OpenEffect(pad_gate_id)).unwrap();
-        if !app.layout().zoomed() {
-            app.set_zoomed(true);
+        if !app.layout().zoomed() && !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
-        app.apply(cadence_app::Cursor::Control(1)); // Focus Cutoff (live-modulated parameter)
+        app.apply(cadence_app::Cursor::Control(1)).unwrap(); // Focus Cutoff (live-modulated parameter)
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let ev = fv
@@ -834,14 +896,26 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/iron-circuit/project.json");
         let step = 502;
-        app.apply(cadence_app::Cursor::Score(None, step as u32));
+        app.apply(cadence_app::Cursor::Score(None, step as u32))
+            .unwrap();
         app.apply(Action::SetFollow { enabled: true }).unwrap();
-        app.observe_transport(step, step + 1, true, false);
-        let snap =
-            snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.30, &iron_scopes);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
+        let snap = snapshot_from_telemetry(
+            &iron_telemetry,
+            app.document().project(),
+            step,
+            0.30,
+            &iron_scopes,
+        );
         // Select M6 Pad Gate — M6 has Hz->kHz, oct, ms, INV badge + live MOD sweep!
         app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
-        app.apply(cadence_app::Cursor::Macro(5));
+        app.apply(cadence_app::Cursor::Macro(5)).unwrap();
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let mv = fv
@@ -870,22 +944,27 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
         let step = 518; // Breakdown Bar 33 where Bell Shimmer plays
-        app.observe_transport(step, step + 1, true, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
-            app.project(),
+            app.document().project(),
             step,
             0.35,
             &afterglow_scopes,
         );
         open_node_by_name(&mut app, "Bell Shimmer");
         app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
-        app.set_zoomed(true);
-        app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternNote {
-            step: 3,
-            voice: 1,
-        })
-        .unwrap();
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
+        app.apply(cadence_app::pointer::MaterialOp::SelectPatternNote { step: 3, voice: 1 })
+            .unwrap();
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let pv = fv
@@ -910,13 +989,21 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
         let step = 404; // Bar 26 Drop 1
-        app.apply(cadence_app::Cursor::Score(None, step as u32));
+        app.apply(cadence_app::Cursor::Score(None, step as u32))
+            .unwrap();
         app.apply(Action::SetFollow { enabled: true }).unwrap();
 
         // Launch a live override on Bell (`Bell Shimmer`) on Drop 1 downbeat (Bar 25.1.1)
         // where Bell has open arrangement space so the hatched LIVE override bar reads crisply!
-        app.observe_transport(384, 385, true, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: 384,
+            next_step: 385,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         if let Some(bell_lane) = app
+            .document()
             .project()
             .lanes
             .iter()
@@ -932,20 +1019,26 @@ fn main() {
                 .unwrap();
             }
         }
-        app.observe_transport(step, step + 1, true, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
-            app.project(),
+            app.document().project(),
             step,
             0.35,
             &afterglow_scopes,
         );
         // The Lead layer is open while the live input holds an F-minor triad.
-        app.apply(cadence_app::SessionCommand::jam(true)).unwrap();
-        app.apply_pointer_op(cadence_app::pointer::PerformanceOp::JamKey('q'))
+        app.apply(cadence_app::StudioCommand::ToggleJam).unwrap();
+        app.apply(cadence_app::pointer::PerformanceOp::JamKey('q'))
             .unwrap();
         for note in [65_u8, 68, 72] {
-            app.handle_midi(MidiMessage::NoteOn {
+            app.apply(MidiMessage::NoteOn {
                 channel: 0,
                 note,
                 velocity: 108,
@@ -989,35 +1082,43 @@ fn main() {
         let mut app = load_mit_project_app("examples/demo/project.json");
         app.apply_config(cadence_core::config::UserConfig {
             theme: ThemeId::StudioLight,
-            show_output_monitor: app.monitor_visible(),
+            show_output_monitor: app.editor().workspace().monitor_visible(),
             ..app.config().clone()
         })
         .unwrap();
         app.set_config_persist_on_change(false);
         let step = 404; // Bar 26 Drop 1
-        app.apply(cadence_app::Cursor::Score(None, step as u32));
+        app.apply(cadence_app::Cursor::Score(None, step as u32))
+            .unwrap();
         app.apply(Action::SetFollow { enabled: true }).unwrap();
-        app.observe_transport(step, step + 1, true, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
-            app.project(),
+            app.document().project(),
             step,
             0.35,
             &afterglow_scopes,
         );
-        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+        app.apply(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
             WorkspacePreset::Mix,
         ))
         .unwrap();
         app.apply(Action::SetMonitor { visible: true }).unwrap();
         let drums_id = app
+            .document()
             .project()
             .racks
             .iter()
             .find(|r| r.name == "Drums")
             .expect("Drums bus rack in Afterglow")
             .id;
-        app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+        app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
             RackRef::Rack(drums_id),
         ))
         .unwrap();
@@ -1180,11 +1281,17 @@ fn main() {
             FormatsHostIo::default_os(),
         )
         .unwrap();
-        app.observe_transport(step, step + 1, true, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         open_rack_by_name(&mut app, "Acid 303");
         app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
             .unwrap();
-        app.apply_pointer_op(
+        app.apply(
             app.frame_view(&AudioSnapshot::default(), AUDIO_STATUS)
                 .focused_lens_source()
                 .unwrap()
@@ -1192,14 +1299,19 @@ fn main() {
         )
         .unwrap();
         app.apply(Action::SetFollow { enabled: true }).unwrap();
-        app.apply_pointer_op(ViewportOp::ZoomDeckVertical {
+        app.apply(ViewportOp::ZoomDeckVertical {
             target: ViewportTarget::active(DeckKind::Rack),
             factor: 1.6,
         })
         .unwrap();
 
-        let mut snap =
-            snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.35, &iron_scopes);
+        let mut snap = snapshot_from_telemetry(
+            &iron_telemetry,
+            app.document().project(),
+            step,
+            0.35,
+            &iron_scopes,
+        );
         snap.set_rack_activity(rack_activity);
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let rv = fv
@@ -1246,8 +1358,14 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
         let step = 404;
-        app.observe_transport(step, step + 1, true, false);
-        app.set_audio_inventory(AudioInventory {
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
+        app.observe_audio_inventory(AudioInventory {
             outputs: vec![
                 AudioDeviceInfo {
                     name: "MacBook Pro Speakers".into(),
@@ -1300,15 +1418,17 @@ fn main() {
             audio_input_monitor: InputMonitorMode::Auto,
             audio_input_latency_ms: 2.5,
             ui_scale: 1.25,
-            show_output_monitor: app.monitor_visible(),
+            show_output_monitor: app.editor().workspace().monitor_visible(),
             ..app.config().clone()
         })
         .unwrap();
         app.set_config_persist_on_change(false);
         app.apply(StudioCommand::GoDevices(DevicesTab::Audio))
             .unwrap();
-        app.set_zoomed(true);
-        app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
+        app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
             row: cadence_app::AudioDeckRow::ALL
                 .iter()
                 .position(|&row| row == cadence_app::AudioDeckRow::LatencyTrim)
@@ -1319,7 +1439,7 @@ fn main() {
 
         let mut snap = snapshot_from_telemetry(
             &afterglow_telemetry,
-            app.project(),
+            app.document().project(),
             step,
             0.35,
             &afterglow_scopes,
@@ -1374,7 +1494,13 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
         let step = 404;
-        app.observe_transport(step, step + 1, true, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         assert!(app
             .observe_midi_ports(
                 vec!["Arturia MiniLab 3 MIDI".into(), "Launchpad X".into()],
@@ -1390,7 +1516,7 @@ fn main() {
             "Arturia MiniLab 3 DAW".into(),
         ));
         let mut fixture = app.config().clone();
-        fixture.show_output_monitor = app.monitor_visible();
+        fixture.show_output_monitor = app.editor().workspace().monitor_visible();
         fixture.midi_in_port = Some("Arturia MiniLab 3 MIDI".into());
         fixture.midi_out_port = Some("Arturia MiniLab 3 DAW".into());
         fixture.midi_pad_mode = MidiPadMode::Sections;
@@ -1421,13 +1547,13 @@ fn main() {
         ));
         app.apply_config(fixture).unwrap();
         app.set_config_persist_on_change(false);
-        app.handle_midi(MidiMessage::Control {
+        app.apply(MidiMessage::Control {
             channel: 0,
             controller: 74,
             value: 92,
         })
         .unwrap();
-        app.handle_midi(MidiMessage::NoteOn {
+        app.apply(MidiMessage::NoteOn {
             channel: 0,
             note: 65,
             velocity: 108,
@@ -1435,11 +1561,13 @@ fn main() {
         .unwrap();
         app.apply(StudioCommand::GoDevices(DevicesTab::Midi))
             .unwrap();
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
 
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
-            app.project(),
+            app.document().project(),
             step,
             0.35,
             &afterglow_scopes,
@@ -1463,26 +1591,44 @@ fn main() {
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/iron-circuit/project.json");
-        app.apply(cadence_app::SessionCommand::supply_presets(
+        app.apply(cadence_app::Command::SupplyPresets(
             cadence_formats::presets::discover_from_roots(&[repo_root().join("presets")]),
         ))
         .unwrap();
         let step = 404;
-        app.observe_transport(step, step + 1, true, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         open_rack_by_name(&mut app, "Acid 303");
         app.apply(StudioCommand::SetRackTab(RackTab::Panel))
             .unwrap();
-        app.set_zoomed(true);
-        app.apply(StudioCommand::browse_presets(&app)).unwrap();
-        app.apply_pointer_op(
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
+        app.apply(cadence_app::StudioCommand::BrowsePresets(
+            app.editor()
+                .workspace()
+                .active_voice_rack(app.document().project()),
+        ))
+        .unwrap();
+        app.apply(
             app.overlay_stamp()
                 .unwrap()
                 .respond(cadence_app::pointer::SheetOp::SelectRow(1)),
         )
         .unwrap();
 
-        let snap =
-            snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.35, &iron_scopes);
+        let snap = snapshot_from_telemetry(
+            &iron_telemetry,
+            app.document().project(),
+            step,
+            0.35,
+            &iron_scopes,
+        );
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         assert!(
             matches!(&fv.overlay, Some(OverlayView::PresetBrowser(browser)) if browser.preview_error.is_none() && browser.live_preview_name.is_some() && browser.cursor==1)
@@ -1498,11 +1644,18 @@ fn main() {
         let take_path = repo_root().join("examples/fivefold-live/takes/set.take.jsonl");
         app.apply(Action::LoadTake { path: take_path }).unwrap();
         let step = 15 * 16 + 4; // Bar 16.2 — peak of Clap Build + Noise Lift into Prism
-        app.apply(cadence_app::Cursor::Score(None, step as u32));
+        app.apply(cadence_app::Cursor::Score(None, step as u32))
+            .unwrap();
         app.apply(Action::SetFollow { enabled: true }).unwrap();
-        app.observe_transport(step, step + 1, false, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: false,
+            pending: false,
+            ..Default::default()
+        });
         app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
-        app.apply_pointer_op(cadence_app::pointer::PerformanceOp::MarqueeSelectTakeBars {
+        app.apply(cadence_app::pointer::PerformanceOp::MarqueeSelectTakeBars {
             start_bar: 13,
             end_bar: 16,
         })
@@ -1530,15 +1683,23 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
         let step = 404;
-        app.apply(cadence_app::Cursor::Score(None, step as u32));
+        app.apply(cadence_app::Cursor::Score(None, step as u32))
+            .unwrap();
         app.apply(Action::SetFollow { enabled: true }).unwrap();
-        app.observe_transport(step, step + 1, true, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         app.apply(StudioCommand::OpenPalette).unwrap();
-        app.type_text("filter").unwrap();
+        app.press_keys([cadence_app::KeyStep::text("filter")])
+            .unwrap();
 
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
-            app.project(),
+            app.document().project(),
             step,
             0.35,
             &afterglow_scopes,
@@ -1559,20 +1720,27 @@ fn main() {
             theme: ThemeId::MidnightNeon,
             sample_dirs: vec!["/virtual/studio/Samples".into()],
             preset_dirs: vec!["/virtual/studio/Presets".into()],
-            show_output_monitor: app.monitor_visible(),
+            show_output_monitor: app.editor().workspace().monitor_visible(),
             ..app.config().clone()
         })
         .unwrap();
         app.set_config_persist_on_change(false);
         let step = 404;
-        app.apply(cadence_app::Cursor::Score(None, step as u32));
+        app.apply(cadence_app::Cursor::Score(None, step as u32))
+            .unwrap();
         app.apply(Action::SetFollow { enabled: true }).unwrap();
-        app.observe_transport(step, step + 1, true, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         app.apply(StudioCommand::OpenSettings).unwrap();
 
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
-            app.project(),
+            app.document().project(),
             step,
             0.35,
             &afterglow_scopes,
@@ -1634,14 +1802,22 @@ fn main() {
         assert!(app.ready(), "Brass Pad MIT sample must load cleanly");
 
         let step = 404;
-        app.observe_transport(step, step + 1, true, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
             .unwrap();
         // Open Sample / Waveform & Slicer Deck full-screen and focus slice 2 ('Swell').
         app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
             .unwrap();
-        app.set_zoomed(true);
-        app.apply_pointer_op(
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
+        app.apply(
             app.frame_view(&AudioSnapshot::default(), AUDIO_STATUS)
                 .focused_lens_source()
                 .unwrap()
@@ -1651,7 +1827,7 @@ fn main() {
 
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
-            app.project(),
+            app.document().project(),
             step,
             0.35,
             &afterglow_scopes,
@@ -1685,10 +1861,16 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
         let step = 400; // Lead downbeat in Drop 1
-        app.observe_transport(step, step + 1, true, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
-            app.project(),
+            app.document().project(),
             step,
             0.35,
             &afterglow_scopes,
@@ -1696,7 +1878,9 @@ fn main() {
         app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
         app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
             .unwrap();
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
 
         // Select the harmony so every chain that follows it lights up across the lanes.
         let view = |app: &App| {
@@ -1722,7 +1906,7 @@ fn main() {
                     .map(|row| (col, row))
             })
             .expect("Afterglow has a Harmony node");
-        app.apply_pointer_op(
+        app.apply(
             app.frame_view(&snap, AUDIO_STATUS)
                 .focused_lens_source()
                 .unwrap()
@@ -1758,14 +1942,16 @@ fn main() {
         let mut app = load_mit_project_app("examples/demo/project.json");
         let step = 404;
         let lane_id = app
+            .document()
             .project()
             .lanes
             .iter()
             .find(|lane| lane.name == "Arp")
             .expect("Arp lane")
             .id;
-        app.apply(cadence_app::Cursor::Score(Some(lane_id), step as u32));
-        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+        app.apply(cadence_app::Cursor::Score(Some(lane_id), step as u32))
+            .unwrap();
+        app.apply(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
             WorkspacePreset::SoundDesign,
         ))
         .unwrap();
@@ -1773,15 +1959,21 @@ fn main() {
             .layout()
             .active_tile_id_for_kind(DeckKind::Pattern)
             .expect("Material Rack tile");
-        app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialRackTab {
+        app.apply(cadence_app::pointer::MaterialOp::SetMaterialRackTab {
             tile,
             tab: MaterialRackTab::Patchbay,
         })
         .unwrap();
-        app.observe_transport(step, step + 1, true, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: step,
+            next_step: step + 1,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         let snap = snapshot_from_telemetry(
             &afterglow_telemetry,
-            app.project(),
+            app.document().project(),
             step,
             0.35,
             &afterglow_scopes,

@@ -144,14 +144,17 @@ impl crate::view::FrameProjection<'_> {
         const MAX_ORBIT_RINGS: usize = 6;
         const MAX_ORBIT_CYCLE_STEPS: u32 = 256;
 
-        let project = self.app.project();
-        let resolved_inst = target_instance.or_else(|| self.app.active_orbit_instance_id());
-        let placed = resolved_inst.and_then(|id| self.app.resolve_placed_section_for_id(id));
+        let project = self.playback.document().project();
+        let resolved_inst =
+            target_instance.or_else(|| self.workspace.active_orbit_instance_id(project));
+        let placed =
+            resolved_inst.and_then(|id| self.playback.document().resolve_placed_section_for_id(id));
 
         let hero_block = self
-            .app
-            .selected_placement()
-            .and_then(|pid| self.app.block(pid));
+            .workspace
+            .selection()
+            .placement()
+            .and_then(|pid| self.workspace.arrange().block(project, pid));
         let (window_start, span_steps, section_name, section_instance_id) = match &placed {
             Some(sec) => (
                 sec.start_step,
@@ -180,11 +183,11 @@ impl crate::view::FrameProjection<'_> {
         let spb = meter.steps_per_bar().max(1) as u32;
         let spbt = meter.steps_per_beat().max(1) as u8;
         let sheets = project.sheets();
-        let live_values = self.app.live().live_values();
+        let live_values = self.playback.performance().live_values();
 
         let smooth_pos = snapshot
             .playing
-            .then(|| self.app.song_position_smooth(snapshot))
+            .then(|| self.playback.song_position_smooth(snapshot))
             .flatten();
         let master_playhead_norm = smooth_pos.and_then(|pos| {
             (pos >= f64::from(window_start) && pos < f64::from(window_end)).then(|| {
@@ -193,7 +196,10 @@ impl crate::view::FrameProjection<'_> {
             })
         });
 
-        let hovered = self.app.hovered_context().and_then(|hover| hover.entity);
+        let hovered = self
+            .workspace
+            .hovered_context()
+            .and_then(|hover| hover.entity);
 
         // Count every represented lane, but only sample the visible rings.
         // A selected part takes priority within its lane and across the window.
@@ -204,9 +210,9 @@ impl crate::view::FrameProjection<'_> {
                 .iter()
                 .take_while(|played| played.from < window_end)
                 .filter(|played| played.until > window_start && played.as_play().is_some())
-                .min_by_key(|played| Some(played.id()) != self.app.selected_placement());
+                .min_by_key(|played| Some(played.id()) != self.workspace.selection().placement());
             if let Some(played) = candidate {
-                let selected = Some(played.id()) == self.app.selected_placement();
+                let selected = Some(played.id()) == self.workspace.selection().placement();
                 candidates.push((played, selected));
             }
         }
@@ -297,7 +303,7 @@ impl crate::view::FrameProjection<'_> {
             let playhead_angle_norm = smooth_pos
                 .filter(|_| master_playhead_norm.is_some())
                 .and_then(|pos| {
-                    if !self.app.flags().lane_enabled(lane.id) {
+                    if !self.playback.document().flags().lane_enabled(lane.id) {
                         return None;
                     }
                     let active_here = sheets
@@ -310,7 +316,9 @@ impl crate::view::FrameProjection<'_> {
 
             let phase_angle_norm = (*offset_steps as f32 / cycle_f).rem_euclid(1.0);
             let node_name = self
-                .app
+                .playback
+                .document()
+                .project()
                 .node(
                     project
                         .resolve_node_override(ctx.override_scope, placement.node)
@@ -318,7 +326,9 @@ impl crate::view::FrameProjection<'_> {
                 )
                 .map_or_else(|| "?".into(), Node::display_name);
             let rack_name = self
-                .app
+                .playback
+                .document()
+                .project()
                 .rack(lane.rack)
                 .map_or_else(|| "?".into(), |r| r.name.clone());
             let color_index = project
@@ -357,7 +367,7 @@ impl crate::view::FrameProjection<'_> {
                 phase_angle_norm,
                 is_hero,
                 is_hovered,
-                muted: !self.app.flags().lane_enabled(lane.id),
+                muted: !self.playback.document().flags().lane_enabled(lane.id),
                 notes,
                 playhead_angle_norm,
             });
@@ -376,7 +386,7 @@ impl crate::view::FrameProjection<'_> {
             None => "ORBIT".to_string(),
         };
         let scope = section_instance_id
-            .and_then(|id| self.app.visit_label(id))
+            .and_then(|id| self.playback.document().visit_label(id))
             .map_or_else(|| span_lbl.clone(), |label| format!("{label} · {span_lbl}"));
         let header = if lane_count > rings.len() {
             format!("{scope} · {} of {lane_count} lanes", rings.len())
@@ -416,12 +426,16 @@ mod tests {
     fn activating_section_opens_standalone_orbit_lens_and_cross_highlights_selected_ring() {
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("orbit_lens.json")).unwrap();
-        let inst = app.project().instances[0].clone();
-        app.open_section_detail(inst.id, true);
+        let inst = app.document().project().instances[0].clone();
+        app.apply(crate::StudioCommand::OpenSection(inst.id))
+            .unwrap();
 
-        assert_eq!(app.focused_deck_kind(), Some(DeckKind::Orbit));
         assert_eq!(
-            app.lenses().score_state().inline_focus,
+            app.editor().workspace().focused_deck_kind(),
+            Some(DeckKind::Orbit)
+        );
+        assert_eq!(
+            app.editor().workspace().score_state().inline_focus,
             ScoreInlineFocus::Section(inst.section)
         );
 
@@ -443,14 +457,14 @@ mod tests {
         // Selecting a placement ring highlights it as hero and updates Score + Material Rack context.
         let ring = &orbit.rings[0];
         let pid = ring.placement_id;
-        app.apply_pointer_op(crate::pointer::ScoreOp::SelectOrbitPlacement {
+        app.apply(crate::pointer::ScoreOp::SelectOrbitPlacement {
             lane_id: ring.lane_id,
             placement_id: pid,
             start_step: ring.start_step,
             open: false,
         })
         .unwrap();
-        assert_eq!(app.selected_placement(), Some(pid));
+        assert_eq!(app.editor().workspace().selection().placement(), Some(pid));
 
         let frame2 = app.frame_view(&AudioSnapshot::default(), "");
         let orbit2 = frame2

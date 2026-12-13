@@ -1,6 +1,6 @@
 //! Semantic Pattern deck view (sparse NoteEvents, Rhythm, Values, Variation, Apply transforms, smooth multi-use playheads).
 use crate::layout::{MaterialEditScope, MaterialRackState, MaterialRackTab};
-use crate::{kind_label, App, EditScope};
+use crate::{kind_label, EditScope};
 use cadence_core::material::{
     Boundary, ContextMode, EvalContext, Id, NodeBody, NodeOverrideScope, NodeType, NodeValue,
     Project, StepResolution, TransformOp, ValueUnit,
@@ -599,14 +599,11 @@ impl crate::view::FrameProjection<'_> {
         let note_voice = state.position.voice();
         let source_cursor = state.position.source();
         let zoom = state.pattern_zoom();
-        let step_scroll = state.pattern_step_scroll;
-        let free_pan = state.pattern_free_pan;
         let material = state.material;
-        let project = self.app.project();
-        let context =
-            self.app
-                .lenses()
-                .material_context_for(project, node_id, scope, Some(&material));
+        let project = self.playback.document().project();
+        let context = self
+            .workspace
+            .material_context_for(project, node_id, scope, Some(&material));
         let key_for_step = context.step_keys();
         let (key_root, key_scale) = key_for_step(cursor);
         let prefers_flats = key_prefers_flats(key_root, key_scale);
@@ -619,7 +616,7 @@ impl crate::view::FrameProjection<'_> {
         let meter = context.meter_at(cursor);
         let steps_per_bar = meter.steps_per_bar();
         let steps_per_beat = meter.steps_per_beat();
-        let Some(node) = node_id.and_then(|id| self.app.node(id)) else {
+        let Some(node) = node_id.and_then(|id| self.playback.document().project().node(id)) else {
             return PatternDeckView {
                 empty: true,
                 node_id: None,
@@ -663,46 +660,40 @@ impl crate::view::FrameProjection<'_> {
         };
 
         let length = context.length().max(1);
-        let (visible_steps, effective_zoom) = App::pattern_window(length, steps_per_bar, zoom);
-        let observed_step = self.app.observed_transport_step(snapshot);
-        let request = self
-            .app
-            .playback_request_of(Some(node.id), scope, observed_step);
-        let projection = request.and_then(|req| {
-            playback::pattern_playback_live(
-                project,
-                self.app.flags(),
-                self.app.live_projection(observed_step),
-                req,
+        let (visible_steps, effective_zoom) =
+            crate::workspace::Workspace::pattern_window(length, steps_per_bar, zoom);
+        let observed_step = self.playback.observed_transport_step(snapshot);
+        let (projection, page) = context
+            .following(self.playback, observed_step, cursor, visible_steps)
+            .map(|(projection, page)| (Some(projection), page))
+            .unwrap_or_else(|_| {
+                let start = (cursor / visible_steps) * visible_steps;
+                (
+                    None,
+                    cadence_core::follow::FollowPage {
+                        start,
+                        count: visible_steps,
+                        anchor: None,
+                        origin: cadence_core::follow::PageOrigin::Editing,
+                    },
+                )
+            });
+        let page_start = state
+            .page_for_material(
+                length,
+                visible_steps,
+                page,
+                focused,
+                pinned,
+                self.playback.follow().active(),
             )
-            .ok()
-        });
-        let page = request.zip(projection.as_ref()).and_then(|(req, proj)| {
-            self.app
-                .session()
-                .follow()
-                .pattern_page_from_projection(req, proj, cursor, visible_steps)
-                .ok()
-        });
-        // Only active Follow may move an unfocused, unpinned tile. Keep its
-        // independent scroll origin intact when pinning or suspending Follow.
-        let follow_active = self.app.session().follow().active();
-        let local_viewport = if focused {
-            !follow_active
-                && free_pan
-                && Some(node.id) == self.app.selected_node()
-                && scope == self.app.scope()
-        } else {
-            pinned || !follow_active
-        };
-        let page_start = if local_viewport {
-            step_scroll.min(length.saturating_sub(visible_steps))
-        } else {
-            page.map_or((cursor / visible_steps) * visible_steps, |p| p.start)
-                .min(length.saturating_sub(1))
-        };
+            .start
+            .min(length.saturating_sub(1));
         let page_steps = visible_steps.min(length.saturating_sub(page_start)).max(1);
 
+        let clock = projection
+            .as_ref()
+            .map(|_| self.playback.playback_clock(observed_step));
         let markers = projection.map(|p| p.markers).unwrap_or_default();
 
         let sub_frac = if snapshot.playing {
@@ -719,13 +710,8 @@ impl crate::view::FrameProjection<'_> {
             })
             .collect();
 
-        let playback_status = self.pattern_playback_status(
-            node.id,
-            scope,
-            request.map(|r| r.clock),
-            &markers,
-            snapshot.playing,
-        );
+        let playback_status =
+            self.pattern_playback_status(node.id, scope, clock, &markers, snapshot.playing);
 
         let raw_sources = node.body.sources();
         let active_source = source_cursor.min(raw_sources.len().saturating_sub(1));
@@ -733,17 +719,17 @@ impl crate::view::FrameProjection<'_> {
             .into_iter()
             .enumerate()
             .map(|(i, id)| {
-                let (name, kind, bypassed) =
-                    self.app
-                        .node(id)
-                        .map_or(("missing".into(), String::new(), false), |n| {
-                            let mut summary = n.body.summary();
-                            let byp = n.body.is_bypassed();
-                            if byp {
-                                summary.push_str(" (bypassed)");
-                            }
-                            (n.display_name(), summary, byp)
-                        });
+                let (name, kind, bypassed) = self.playback.document().project().node(id).map_or(
+                    ("missing".into(), String::new(), false),
+                    |n| {
+                        let mut summary = n.body.summary();
+                        let byp = n.body.is_bypassed();
+                        if byp {
+                            summary.push_str(" (bypassed)");
+                        }
+                        (n.display_name(), summary, byp)
+                    },
+                );
                 PatternSourceChip {
                     id,
                     name,
@@ -1041,20 +1027,20 @@ impl crate::view::FrameProjection<'_> {
                         }
                     }
                     let ghost_notes = if state.bloom.ghosts_visible() && zone_labels.is_empty() {
-                        self.app.collect_sibling_ghost_notes(
+                        self.workspace.collect_sibling_ghost_notes(
+                            self.playback,
                             node.id,
                             scope,
                             state.material.occurrence,
-                            page_start,
-                            page_steps,
+                            page_start..page_start + page_steps,
                             (&mut min_midi, &mut max_midi),
                         )
                     } else {
                         Vec::new()
                     };
-                    let compose_halo = if focused {
-                        self.app.build_pattern_compose_halo(
-                            node.id, scope, page_start, page_steps, cursor, length,
+                    let compose_halo = if focused && self.bindings.composing() {
+                        self.workspace.build_pattern_compose_halo(
+                            node.id, &context, page_start, page_steps, cursor, length,
                         )
                     } else {
                         None
@@ -1096,7 +1082,7 @@ impl crate::view::FrameProjection<'_> {
         let voice_readout =
             crate::editing::format_voice_readout(&voices, selected_voice, prefers_flats);
         let consumers = if matches!(content, PatternContentView::Values { .. }) {
-            self.app.values_node_consumers(node.id)
+            crate::links_ui::values_node_consumers(project, node.id)
         } else {
             Vec::new()
         };
@@ -1184,7 +1170,7 @@ impl crate::view::FrameProjection<'_> {
             page_start,
             page_steps,
             cursor,
-            phrase_bloom_active: focused && self.app.is_compose_halo_active(),
+            phrase_bloom_active: focused && self.bindings.composing(),
             selected_voice,
             voice_readout,
             focused,
@@ -1221,7 +1207,7 @@ impl crate::view::FrameProjection<'_> {
         context: &crate::workspace::MaterialContext<'a>,
         key_for_step: &impl Fn(usize) -> (u8, &'a [i8]),
     ) -> MaterialRackView {
-        let project = self.app.project();
+        let project = self.playback.document().project();
         let available_placement = context.available_placement();
         let visit_inst_id = material
             .occurrence
@@ -1229,14 +1215,23 @@ impl crate::view::FrameProjection<'_> {
             .filter(|&iid| project.instance(iid).is_some())
             .or_else(|| {
                 available_placement
-                    .and_then(|pid| self.app.block(pid))
+                    .and_then(|pid| self.workspace.arrange().block(project, pid))
                     .and_then(|b| b.home.instance())
                     .map(|ia| ia.id)
             })
-            .or_else(|| self.app.section_at_cursor().map(|s| s.instance));
+            .or_else(|| {
+                self.playback
+                    .document()
+                    .placed_section_at(self.workspace.arrange().step)
+                    .map(|s| s.instance)
+            });
 
-        let available_visit =
-            visit_inst_id.and_then(|id| self.app.visit_label(id).map(|label| (id, label)));
+        let available_visit = visit_inst_id.and_then(|id| {
+            self.playback
+                .document()
+                .visit_label(id)
+                .map(|label| (id, label))
+        });
 
         let available_section = visit_inst_id
             .and_then(|iid| project.instance(iid))
@@ -1262,7 +1257,9 @@ impl crate::view::FrameProjection<'_> {
             .with_scope(edit_scope)
             .output_for(project, focused_id);
         let output_name = self
-            .app
+            .playback
+            .document()
+            .project()
             .node(output_node_id)
             .map_or_else(|| "Material".into(), |n| n.display_name());
 
@@ -1279,7 +1276,7 @@ impl crate::view::FrameProjection<'_> {
             context_mode: ContextMode::Follow,
             sheet_owner: None,
             override_scope,
-            live_values: self.app.live().live_values(),
+            live_values: self.playback.performance().live_values(),
         };
 
         // Follow every stage allowed by the material graph depth bound.
@@ -1295,11 +1292,16 @@ impl crate::view::FrameProjection<'_> {
                 break;
             }
             chain_rev.push((authored, effective, ov_scope));
-            cur = self.app.node(effective).and_then(|n| match &n.body {
-                NodeBody::Apply { main, .. } => Some(*main),
-                NodeBody::Variation { base, .. } => Some(*base),
-                _ => None,
-            });
+            cur = self
+                .playback
+                .document()
+                .project()
+                .node(effective)
+                .and_then(|n| match &n.body {
+                    NodeBody::Apply { main, .. } => Some(*main),
+                    NodeBody::Variation { base, .. } => Some(*base),
+                    _ => None,
+                });
         }
         chain_rev.reverse();
 
@@ -1309,13 +1311,17 @@ impl crate::view::FrameProjection<'_> {
                          is_output: bool,
                          is_side_source: bool|
          -> MaterialStageChipView {
-            let period = self.app.node_period(effective).max(1);
+            let period = project.editor_period(effective).unwrap_or(1);
             let stream_kind = project
                 .node_type_in(effective, override_scope)
                 .map(MaterialStreamKind::from_node_type)
                 .unwrap_or(MaterialStreamKind::Notes);
-            let (name, kind_tag, detail, bypassed, can_bypass) =
-                self.app.node(effective).map_or_else(
+            let (name, kind_tag, detail, bypassed, can_bypass) = self
+                .playback
+                .document()
+                .project()
+                .node(effective)
+                .map_or_else(
                     || ("Missing".into(), "NODE", String::new(), false, false),
                     |n| {
                         (
@@ -1383,7 +1389,7 @@ impl crate::view::FrameProjection<'_> {
 
         // Typed side-input pills for the currently focused transform stage.
         let mut side_inputs = Vec::new();
-        if let Some(focused_node) = self.app.node(focused_id) {
+        if let Some(focused_node) = self.playback.document().project().node(focused_id) {
             if matches!(focused_node.body, NodeBody::Apply { .. }) {
                 for (side_index, (authored_side, role_label)) in focused_node
                     .body
@@ -1398,10 +1404,15 @@ impl crate::view::FrameProjection<'_> {
                         .node_type_in(eff_side, override_scope)
                         .map(MaterialStreamKind::from_node_type)
                         .unwrap_or(MaterialStreamKind::Normalized);
-                    let (name, kind_tag) = self.app.node(eff_side).map_or_else(
-                        || ("Missing".into(), "NODE"),
-                        |n| (n.display_name(), stage_kind_tag(&n.body)),
-                    );
+                    let (name, kind_tag) = self
+                        .playback
+                        .document()
+                        .project()
+                        .node(eff_side)
+                        .map_or_else(
+                            || ("Missing".into(), "NODE"),
+                            |n| (n.display_name(), stage_kind_tag(&n.body)),
+                        );
                     let override_badge = match ov_scope {
                         Some(NodeOverrideScope::Instance(_)) => Some("VISIT"),
                         Some(NodeOverrideScope::Section(_)) => Some("SEC"),
@@ -1436,7 +1447,7 @@ impl crate::view::FrameProjection<'_> {
             _ => false,
         };
 
-        let uses_count = self.app.material_uses(focused_id).len();
+        let uses_count = crate::workspace::Workspace::material_uses(project, focused_id).len();
 
         // Collapsible `Trace step` provenance ribbon powered by `cadence-core` trace APIs.
         let (trace_summary, trace_ribbon) = if material.trace_open {
@@ -1549,7 +1560,7 @@ impl crate::view::FrameProjection<'_> {
         visible_steps: usize,
         bar_steps: usize,
     ) -> Option<MaterialMonitorStripView> {
-        let project = self.app.project();
+        let project = self.playback.document().project();
         let lane = project.lane(at.lane)?;
         let block = at.block(project)?;
         let placement = block.as_play()?;
@@ -1576,7 +1587,7 @@ impl crate::view::FrameProjection<'_> {
                             played.instance,
                             played.from,
                             step,
-                            self.app.live().live_values(),
+                            self.playback.performance().live_values(),
                             &mut notes,
                         )
                         .ok()?;
@@ -1620,9 +1631,9 @@ impl crate::view::FrameProjection<'_> {
         eval_ctx: &EvalContext<'_>,
         key_for_step: &impl Fn(usize) -> (u8, &'a [i8]),
     ) -> Option<MaterialMonitorStripView> {
-        let project = self.app.project();
+        let project = self.playback.document().project();
         let (eff_id, _) = project.resolve_node_override(eval_ctx.override_scope, node_id);
-        let node = self.app.node(eff_id)?;
+        let node = self.playback.document().project().node(eff_id)?;
         let node_ty = project.node_type_in(eff_id, eval_ctx.override_scope).ok()?;
         let kind =
             self.evaluate_preview_kind(eff_id, page_start, page_steps, eval_ctx, key_for_step)?;
@@ -1632,7 +1643,7 @@ impl crate::view::FrameProjection<'_> {
             badge,
             kind_label: kind_label(&node.body),
             stream_kind: MaterialStreamKind::from_node_type(node_ty),
-            period: self.app.node_period(eff_id).max(1),
+            period: project.editor_period(eff_id).unwrap_or(1),
             is_output,
             kind,
         })
@@ -1646,7 +1657,7 @@ impl crate::view::FrameProjection<'_> {
         eval_ctx: &EvalContext<'_>,
         key_for_step: &impl Fn(usize) -> (u8, &'a [i8]),
     ) -> Option<SourcePreviewKind> {
-        let project = self.app.project();
+        let project = self.playback.document().project();
         let steps = page_steps.max(1);
         match project
             .node_type_in(node_id, eval_ctx.override_scope)
@@ -1713,7 +1724,8 @@ impl crate::view::FrameProjection<'_> {
         (0..count)
             .map(|bar| {
                 let step = page_start + bar * page_steps / count;
-                self.app
+                self.playback
+                    .document()
                     .project()
                     .evaluate_node_in(eval_ctx, node_id, step as i64)
                     .ok()
@@ -1733,14 +1745,16 @@ impl crate::view::FrameProjection<'_> {
         eval_ctx: &EvalContext<'_>,
         key_for_step: &impl Fn(usize) -> (u8, &'a [i8]),
     ) -> (Option<String>, Vec<MaterialTraceStageView>) {
-        let project = self.app.project();
+        let project = self.playback.document().project();
         let (key_root, key_scale) = key_for_step(cursor);
         let prefers_flats = key_prefers_flats(key_root, key_scale);
 
         let (summary, stages) = if let Some(at) = material.occurrence {
-            let Ok(trace) =
-                project.trace_step(at.lane, at.song_step, self.app.live().live_values())
-            else {
+            let Ok(trace) = project.trace_step(
+                at.lane,
+                at.song_step,
+                self.playback.performance().live_values(),
+            ) else {
                 return (Some("Placement unavailable".into()), Vec::new());
             };
             let resolution = match trace.resolution {
@@ -1763,7 +1777,9 @@ impl crate::view::FrameProjection<'_> {
             .map(|stage| {
                 let id = stage.effective_node;
                 let kind_tag = self
-                    .app
+                    .playback
+                    .document()
+                    .project()
                     .node(id)
                     .map_or("NODE", |n| stage_kind_tag(&n.body));
                 let muted_here =
@@ -1802,16 +1818,19 @@ impl crate::view::FrameProjection<'_> {
         edit_context: EvalContext<'a>,
     ) -> Option<(EvalContext<'a>, i64)> {
         let snapshot = self.snapshot;
-        let project = self.app.project();
+        let project = self.playback.document().project();
         let (lane, placement, song_step, reading) = if snapshot.playing {
-            let observed = self.app.observed_transport_step(snapshot);
-            let request =
-                self.app
-                    .playback_request_of(Some(output), EditScope::Definition, observed)?;
+            let observed = self.playback.observed_transport_step(snapshot);
+            let request = cadence_core::playback::PlaybackRequest {
+                node: output,
+                scope: cadence_core::playback::PlaybackScope::Definition,
+                preferred_placement: occurrence.map(|at| at.placement),
+                clock: self.playback.playback_clock(observed),
+            };
             let playback = playback::pattern_playback_live(
                 project,
-                self.app.flags(),
-                self.app.live_projection(observed),
+                self.playback.document().flags(),
+                self.playback.live_projection(observed),
                 request,
             )
             .ok()?;
@@ -1830,7 +1849,7 @@ impl crate::view::FrameProjection<'_> {
             (
                 lane,
                 placement,
-                self.app.song_position_opt(observed)?,
+                self.playback.song_position_opt(observed)?,
                 Some(time),
             )
         } else if let Some(at) = occurrence {
@@ -1866,7 +1885,7 @@ impl crate::view::FrameProjection<'_> {
         pointer_counts: &HashMap<Id, usize>,
         eval_ctx: &EvalContext<'_>,
     ) -> MaterialPatchbayView {
-        let project = self.app.project();
+        let project = self.playback.document().project();
         let scope = eval_ctx.override_scope;
         let resolve = |id| project.resolve_node_override(scope, id).0;
         let output = resolve(output_node_id);
@@ -1955,8 +1974,8 @@ impl crate::view::FrameProjection<'_> {
         output_pitch_range: Option<(u8, u8)>,
         key_for_step: &impl Fn(usize) -> (u8, &'a [i8]),
     ) -> Option<TransformStageView> {
-        let project = self.app.project();
-        let node = self.app.node(node_id)?;
+        let project = self.playback.document().project();
+        let node = self.playback.document().project().node(node_id)?;
         let (is_apply, bypassed, op_label, mode_label, source_node_id) = match &node.body {
             NodeBody::Apply {
                 op, bypassed, main, ..
@@ -1995,10 +2014,15 @@ impl crate::view::FrameProjection<'_> {
             _ => return None,
         };
 
-        let (source_name, source_kind_label) = self.app.node(source_node_id).map_or_else(
-            || ("Source".into(), String::new()),
-            |src| (src.display_name(), src.body.summary()),
-        );
+        let (source_name, source_kind_label) = self
+            .playback
+            .document()
+            .project()
+            .node(source_node_id)
+            .map_or_else(
+                || ("Source".into(), String::new()),
+                |src| (src.display_name(), src.body.summary()),
+            );
 
         let steps = page_steps.max(1);
         let upstream_preview = match project.node_type(source_node_id).ok() {
@@ -2079,14 +2103,17 @@ impl crate::view::FrameProjection<'_> {
                     node: node_id,
                     param,
                 };
-                let base_norm = self.app.read_param_normalized(address).unwrap_or(0.5);
-                let driven = self.app.driven_value_at(address, query_time);
+                let base_norm = self
+                    .parameters
+                    .read_param_normalized(address)
+                    .unwrap_or(0.5);
+                let driven = self.parameters.driven_value_at(address, query_time);
                 let effective_norm = driven.as_ref().map(|d| d.value);
-                let controlled = driven.is_some() || self.app.param_is_controlled(address);
+                let controlled = driven.is_some() || self.parameters.param_is_controlled(address);
                 let (lo, hi) = param.bounds();
                 let bipolar = lo < 0.0 && hi > 0.0;
                 let value_label = self
-                    .app
+                    .parameters
                     .format_param_normalized_value(address, effective_norm.unwrap_or(base_norm));
                 TransformControlView {
                     param,
@@ -2140,26 +2167,29 @@ impl crate::view::FrameProjection<'_> {
                 }
             );
         }
-        if self.app.is_solo_auditioning() {
+        if self.playback.is_solo_auditioning() {
             return "Audition uses other material".into();
         }
-        let project = self.app.project();
+        let project = self.playback.document().project();
         match scope {
             EditScope::Placement(placement_id) => {
                 if matches!(clock, Some(PlaybackClock::PastEnd)) {
                     return "At song end".into();
                 }
-                let Some((lane, place)) = self.app.placement(placement_id) else {
+                let Some(block) = self.workspace.arrange().block(project, placement_id) else {
+                    return "Unused in song".into();
+                };
+                let Some(place) = block.as_play() else {
                     return "Unused in song".into();
                 };
                 let end = place.end_step().unwrap_or(place.start_step);
                 if let Some(PlaybackClock::Song { step }) = clock {
                     let song_time = step.rem_euclid(project.arrangement_steps().max(1) as f64);
                     if song_time >= f64::from(place.start_step) && song_time < f64::from(end) {
-                        if !self.app.flags().lane_enabled(lane.id) {
+                        if !self.playback.document().flags().lane_enabled(block.lane) {
                             return "Lane muted".into();
                         }
-                        if self.app.live().lane_state(lane.id).is_some() {
+                        if self.playback.performance().lane_state(block.lane).is_some() {
                             return "Lane overridden".into();
                         }
                         return "Placed · idle here".into();
@@ -2250,26 +2280,26 @@ impl crate::view::FrameProjection<'_> {
                     if !covering.is_empty() {
                         if covering
                             .iter()
-                            .all(|&lane_id| !self.app.flags().lane_enabled(lane_id))
+                            .all(|&lane_id| !self.playback.document().flags().lane_enabled(lane_id))
                         {
                             return "Lane muted".into();
                         }
-                        if covering
-                            .iter()
-                            .any(|&lane_id| self.app.live().lane_state(lane_id).is_some())
-                        {
+                        if covering.iter().any(|&lane_id| {
+                            self.playback.performance().lane_state(lane_id).is_some()
+                        }) {
                             return "Lane overridden".into();
                         }
                         if covering
                             .iter()
-                            .any(|&lane_id| !self.app.flags().lane_enabled(lane_id))
+                            .any(|&lane_id| !self.playback.document().flags().lane_enabled(lane_id))
                         {
                             return "Lane muted".into();
                         }
                         return "Placed · idle here".into();
                     }
-                    if self.app.live().active().iter().any(|ov| {
-                        roots.contains(&ov.entry.node) && !self.app.flags().lane_enabled(ov.lane)
+                    if self.playback.performance().active().iter().any(|ov| {
+                        roots.contains(&ov.entry.node)
+                            && !self.playback.document().flags().lane_enabled(ov.lane)
                     }) {
                         return "Lane muted".into();
                     }
@@ -2590,6 +2620,7 @@ mod tests {
     use crate::host_io::MemoryHostIo;
     use crate::view::DeckView;
     use crate::Action;
+    use crate::App;
     use cadence_core::domain::{NoteGate, Velocity};
     use cadence_core::material::{
         Lane, Node, NodeBody, Placement, Project, TransformOp, ValuePoint,
@@ -2602,6 +2633,7 @@ mod tests {
 
     fn open_pattern_view(app: &mut App, name: &str) -> PatternDeckView {
         let node = app
+            .document()
             .project()
             .nodes
             .iter()
@@ -2653,6 +2685,7 @@ mod tests {
         })
         .unwrap();
         let sweep_id = app
+            .document()
             .project()
             .nodes
             .iter()
@@ -2740,6 +2773,7 @@ mod tests {
         };
         let &(rx, rv) = &curve[2]; // rel = 0.5 step on a 16-step page
         let expected = app
+            .document()
             .project()
             .value_at(node_id, pv.page_start as f64 + rx)
             .unwrap();
@@ -2812,7 +2846,7 @@ mod tests {
 
         let mut app = App::new_in_memory(project, "kit-roll-view.json".into()).unwrap();
         let kit_pv = open_pattern_view(&mut app, "Kit Roll");
-        assert_eq!(app.note_octave(), 2);
+        assert_eq!(app.editor().note_octave(), 2);
         let PatternContentView::Notes {
             pitch_range: (lo, hi),
             zone_labels,
@@ -3147,9 +3181,9 @@ mod tests {
         section.node_overrides.push((2, 28));
         project.sections.push(section);
         let app = App::new_in_memory(project, "masks.json".into()).unwrap();
-        let mut context = app.project().definition_context();
+        let mut context = app.document().project().definition_context();
         context.override_scope = Some(NodeOverrideScope::Section(30));
-        let counts = app.project().pointer_counts();
+        let counts = app.document().project().pointer_counts();
         let project_graph = |edit_scope| {
             app.projection(&Default::default())
                 .build_material_patchbay_view(
@@ -3226,7 +3260,7 @@ mod tests {
             placement: 5,
             song_step: 17,
         };
-        let context = app.project().definition_context();
+        let context = app.document().project().definition_context();
         let read = |playing, absolute_step| {
             let snapshot = AudioSnapshot {
                 playing,
@@ -3261,7 +3295,7 @@ mod tests {
             },
         ));
         let app = App::new_in_memory(project, "alternating.json".into()).unwrap();
-        let project = app.project();
+        let project = app.document().project();
         let context = project.definition_context();
         let mut graph = app
             .projection(&Default::default())
@@ -3351,12 +3385,12 @@ mod tests {
         ));
 
         let mut app = App::new_in_memory(project, "material-rack.json".into()).unwrap();
-        app.apply_pointer_op(crate::pointer::WorkspaceOp::ApplyWorkspacePreset(
+        app.apply(crate::pointer::WorkspaceOp::ApplyWorkspacePreset(
             WorkspacePreset::Compose,
         ))
         .unwrap();
         let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-        app.apply_pointer_op(crate::pointer::MaterialOp::SelectMaterialStage {
+        app.apply(crate::pointer::MaterialOp::SelectMaterialStage {
             tile,
             node_id: arp_id,
             step: None,
@@ -3365,15 +3399,15 @@ mod tests {
 
         // Step upstream to `Pad Chords` -> `output_node` stays anchored at `Sparkle Arp`,
         // `Placement Out` live monitor appears, and `Harmony` shows as a typed side input!
-        app.apply_pointer_op(crate::pointer::MaterialOp::SelectMaterialStage {
+        app.apply(crate::pointer::MaterialOp::SelectMaterialStage {
             tile,
             node_id: follow_id,
             step: None,
         })
         .unwrap();
-        app.apply_pointer_op(crate::pointer::MaterialOp::ToggleMaterialTrace { tile })
+        app.apply(crate::pointer::MaterialOp::ToggleMaterialTrace { tile })
             .unwrap();
-        app.apply_pointer_op(crate::pointer::MaterialOp::SetMaterialRackTab {
+        app.apply(crate::pointer::MaterialOp::SetMaterialRackTab {
             tile,
             tab: MaterialRackTab::Patchbay,
         })

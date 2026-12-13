@@ -152,30 +152,110 @@ pub(crate) const NORMAL_BINDINGS: &[ScopedBinding<NormalSpec, NormalVerb>] = &[
         NormalVerb::OpenLeader(crate::RadialLeader::Lens),
         false,
     ),
-    sbind(GLOBAL, ch('w'), NormalVerb::MuteOrBypass, false),
-    sbind(GLOBAL, ch('s'), NormalVerb::SoloTarget, false),
-    sbind(GLOBAL, ch('e'), NormalVerb::ExactValueEntry, false),
-    sbind(GLOBAL, ch('='), NormalVerb::ExactValueEntry, false),
-    sbind(GLOBAL, ch('0'), NormalVerb::ResetDefault, false),
-    sbind(GLOBAL, ch('r'), NormalVerb::RenameOrProperties, false),
-    sbind(GLOBAL, ch('m'), NormalVerb::MidiLearn, false),
-    sbind(GLOBAL, ch('a'), NormalVerb::AuditionTarget, false),
-    sbind(GLOBAL, ch('d'), NormalVerb::DuplicateOrDerive, false),
-    sbind(SHIFT, ch('d'), NormalVerb::DeriveTransform, false),
+    sbind(
+        GLOBAL,
+        ch('w'),
+        NormalVerb::Target(crate::commands::TargetVerb::MuteOrBypass),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        ch('s'),
+        NormalVerb::Target(crate::commands::TargetVerb::SoloTarget),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        ch('e'),
+        NormalVerb::Target(crate::commands::TargetVerb::ExactValueEntry),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        ch('='),
+        NormalVerb::Target(crate::commands::TargetVerb::ExactValueEntry),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        ch('0'),
+        NormalVerb::Target(crate::commands::TargetVerb::ResetDefault),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        ch('r'),
+        NormalVerb::Target(crate::commands::TargetVerb::RenameOrProperties),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        ch('m'),
+        NormalVerb::Target(crate::commands::TargetVerb::MidiLearn),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        ch('a'),
+        NormalVerb::Target(crate::commands::TargetVerb::AuditionTarget),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        ch('d'),
+        NormalVerb::Target(crate::commands::TargetVerb::DuplicateOrDerive),
+        false,
+    ),
+    sbind(
+        SHIFT,
+        ch('d'),
+        NormalVerb::Target(crate::commands::TargetVerb::DeriveTransform),
+        false,
+    ),
     sbind(GLOBAL, ch('f'), NormalVerb::FitFrameZoom, false),
-    sbind(GLOBAL, ch('x'), NormalVerb::DeleteOrClear, false),
-    sbind(GLOBAL, KeyCode::Delete, NormalVerb::DeleteOrClear, false),
+    sbind(
+        GLOBAL,
+        ch('x'),
+        NormalVerb::Target(crate::commands::TargetVerb::DeleteOrClear),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        KeyCode::Delete,
+        NormalVerb::Target(crate::commands::TargetVerb::DeleteOrClear),
+        false,
+    ),
     sbind(GLOBAL, KeyCode::Backspace, NormalVerb::GoBack, false),
-    sbind(SHIFT, ch('x'), NormalVerb::DeleteContainer, false),
-    sbind(GLOBAL, ch('c'), NormalVerb::ComposeOrCreate, false),
-    sbind(GLOBAL, KeyCode::Enter, NormalVerb::ActivateOrOpen, false),
+    sbind(
+        SHIFT,
+        ch('x'),
+        NormalVerb::Target(crate::commands::TargetVerb::DeleteContainer),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        ch('c'),
+        NormalVerb::Target(crate::commands::TargetVerb::ComposeOrCreate),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        KeyCode::Enter,
+        NormalVerb::Target(crate::commands::TargetVerb::ActivateOrOpen),
+        false,
+    ),
     sbind(
         GLOBAL,
         ch(' '),
         NormalVerb::Studio(StudioCommand::PlayOrStopPreview),
         false,
     ),
-    sbind(SHIFT, ch(' '), NormalVerb::PlayFromTarget, false),
+    sbind(
+        SHIFT,
+        ch(' '),
+        NormalVerb::Target(crate::commands::TargetVerb::PlayFromTarget),
+        false,
+    ),
     sbind(
         GLOBAL,
         ch('\\'),
@@ -293,15 +373,6 @@ impl BloomMode {
         };
         self.bindings()
             .find_map(|(ch, action)| (ch == c).then_some(action))
-    }
-}
-
-impl crate::App {
-    pub(crate) fn bloom_input(&self) -> Option<BloomMode> {
-        self.lenses()
-            .bloom()
-            .mode()
-            .filter(|_| self.is_compose_halo_active())
     }
 }
 

@@ -71,7 +71,7 @@ pub struct MacrosDeckView {
 
 impl crate::view::FrameProjection<'_> {
     pub(super) fn build_macros_view(&self, macros: &crate::MacroUiState) -> MacrosDeckView {
-        let project = self.app.project();
+        let project = self.playback.document().project();
         let query_time = self.query_time;
         let selected_index = usize::from(macros.slot());
         let selected_binding = macros.binding();
@@ -81,15 +81,17 @@ impl crate::view::FrameProjection<'_> {
 
         for slot_i in 0..MAX_PROJECT_MACROS {
             let index = slot_i as u8;
-            let live_mod = self.app.live_macro_modulation_at(index, query_time);
+            let live_mod = self.parameters.live_macro_modulation_at(index, query_time);
             let effective_value = live_mod.as_ref().map(|driven| driven.value);
             let live_value = live_mod.as_ref().is_some_and(|driven| driven.live);
             let driver_label = live_mod.map(|driven| driven.driver_label);
-            let midi_badge = self.app.midi_badge_for_macro(slot_i);
-            let learning = self.app.is_macro_learning(slot_i);
-            let active_edit = self
-                .app
-                .value_input_matches_control(&crate::ControlTarget::Macro(index));
+            let midi_badge = self.midi.midi_badge_for_macro(slot_i);
+            let learning = self.capture.midi().is_macro_learning(slot_i);
+            let active_edit =
+                self.overlays
+                    .value_input_matches_control(&crate::ControlTarget::Param(
+                        crate::ParamRef::Macro { index },
+                    ));
             let selected = slot_i == selected_index;
 
             if let Some(mac) = project.macro_control(index) {
@@ -101,7 +103,8 @@ impl crate::view::FrameProjection<'_> {
                     .iter()
                     .enumerate()
                     .map(|(b_idx, b)| {
-                        let (target_kind, target_name) = self.app.format_macro_target(b.target);
+                        let (target_kind, target_name) =
+                            self.parameters.format_macro_target(b.target);
                         let current_norm = b.evaluate(eval_pos);
                         MacroBindingView {
                             index: b_idx,
@@ -112,10 +115,14 @@ impl crate::view::FrameProjection<'_> {
                             inverted: b.is_inverted(),
                             current_norm,
                             current_display: self
-                                .app
+                                .parameters
                                 .format_param_normalized_value(b.target, current_norm),
-                            min_display: self.app.format_param_normalized_value(b.target, b.min),
-                            max_display: self.app.format_param_normalized_value(b.target, b.max),
+                            min_display: self
+                                .parameters
+                                .format_param_normalized_value(b.target, b.min),
+                            max_display: self
+                                .parameters
+                                .format_param_normalized_value(b.target, b.max),
                             selected: selected && selected_binding == Some(b_idx),
                         }
                     })
@@ -161,7 +168,7 @@ impl crate::view::FrameProjection<'_> {
             selected_binding,
             active_count,
             total_bindings,
-            recording: self.app.midi().recording(),
+            recording: self.capture.midi().recording(),
         }
     }
 }
@@ -180,6 +187,7 @@ mod tests {
     fn macro_binding_min_and_max_display_use_native_parameter_units() {
         let mut app = App::new_in_memory(Project::demo(), "macros-unit.json".into()).unwrap();
         let saw = app
+            .document()
             .project()
             .racks
             .iter()
@@ -194,7 +202,7 @@ mod tests {
             .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
             .expect("Saw filter module")
             .id;
-        let rack_ref = RackRef::Rack(app.project().racks[0].id);
+        let rack_ref = RackRef::Rack(app.document().project().racks[0].id);
 
         app.apply(Action::BindMacro {
             index: 0,
@@ -230,7 +238,7 @@ mod tests {
         .unwrap();
         let view = app
             .projection(&AudioSnapshot::default())
-            .build_macros_view(app.macro_ui());
+            .build_macros_view(app.editor().workspace().macros());
         let bindings = &view.slots[0].bindings;
         assert_eq!(bindings.len(), 3);
         // Cutoff min/max format in Hz/kHz, not raw %.

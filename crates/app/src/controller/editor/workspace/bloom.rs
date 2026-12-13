@@ -114,3 +114,18 @@ impl Workspace {
         self.pattern_state_mut().bloom.pitch = Some(midi);
     }
 }
+
+impl Workspace {
+    pub(in crate::controller::editor) fn advance_phrase(
+        &mut self,
+        project: &crate::Project,
+        tick: u32,
+        midi: Option<u8>,
+    ) {
+        self.move_material_cursor(project, (tick / TICKS_PER_STEP) as usize, 0);
+        self.set_sub_ticks(tick % TICKS_PER_STEP);
+        if let Some(pitch) = midi {
+            self.remember_bloom_pitch(pitch);
+        }
+    }
+}

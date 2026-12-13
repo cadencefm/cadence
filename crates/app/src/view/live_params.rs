@@ -12,7 +12,6 @@
 //! All views share [`App::live_query_time`] so modulated curves and meters track
 //! smooth sub-step song position (`song_position_smooth`) across loops and live
 //! section jumps without desyncing on raw `absolute_step`.
-use crate::App;
 use cadence_core::dsp::MAX_CHANNEL_GAIN;
 use cadence_core::macros::MacroControl;
 use cadence_core::material::{Id, PhaseMode};
@@ -58,115 +57,7 @@ pub(super) struct LiveFrames {
     pub params: SamplerParams,
 }
 
-/// What a driven parameter is doing at one moment.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Driven {
-    /// The normalized value in effect (`0.0..=1.0`).
-    pub value: f32,
-    /// What plays when no live override is held.
-    pub driver_label: String,
-    /// True when a live value is heard in place of the curve or written value.
-    pub live: bool,
-}
-
-impl App {
-    /// Smooth song position in steps for projecting live automated curves and meters.
-    ///
-    /// While playing, uses [`App::song_position_smooth`] so loop regions and live
-    /// section jumps stay locked to heard audio; falls back to sub-step solo audition
-    /// position or last heard step if `song_position_smooth` returns `None`.
-    /// While stopped, projects at the current `arrange_step` cursor.
-    pub(crate) fn live_query_time(&self, snapshot: &AudioSnapshot) -> f64 {
-        if snapshot.playing {
-            self.song_position_smooth(snapshot).unwrap_or_else(|| {
-                if self.is_solo_auditioning() {
-                    snapshot.absolute_step as f64
-                        + f64::from(snapshot.step_fraction.clamp(0.0, 0.9999))
-                } else {
-                    self.song_step_heard() as f64
-                }
-            })
-        } else {
-            self.arrange_ui().step as f64
-        }
-    }
-
-    /// Label (`‡Section` for instance override, `§Section` for section default) if a
-    /// section or instance value covers `target` at `step`.
-    pub(crate) fn active_section_value_label(&self, target: ParamRef, step: u64) -> Option<String> {
-        let (inst, sec) = self.project().instance_at(step)?;
-        if inst.values.iter().any(|(a, _)| *a == target) {
-            Some(format!("‡{}", sec.name))
-        } else if sec.values.iter().any(|(a, _)| *a == target) {
-            Some(format!("§{}", sec.name))
-        } else {
-            None
-        }
-    }
-
-    /// What drives `target` at `query_time`: its live value if it has one, otherwise its
-    /// direct modulation curve or covering section/instance value. `None` when none of those
-    /// drive `target` at `query_time`.
-    pub(crate) fn driven_value_at(&self, target: ParamRef, query_time: f64) -> Option<Driven> {
-        let project = self.project();
-        let step = query_time.max(0.0).floor() as u64;
-        let live = self.live().live_value(target);
-        let driver = project.driver(target);
-        let curve_name = driver.map(|m| {
-            project
-                .node(m.node)
-                .map_or_else(|| m.name.clone(), |n| n.display_name())
-        });
-
-        if let Some(value) = live {
-            let driver_label = curve_name
-                .or_else(|| self.active_section_value_label(target, step))
-                .or_else(|| {
-                    project
-                        .controlling_macro(target)
-                        .map(|(mac, _)| format!("M{} {}", mac.index + 1, mac.name))
-                })
-                .unwrap_or_else(|| {
-                    self.read_param_native(target).map_or_else(
-                        || "inherited value".to_owned(),
-                        |base| format!("Base {}", self.format_param(target, base)),
-                    )
-                });
-            return Some(Driven {
-                value: value.clamp(0.0, 1.0),
-                driver_label,
-                live: true,
-            });
-        }
-        if let Some(driver_label) = curve_name {
-            let value = project.modulation_at(target, query_time, self.live().live_values())?;
-            return Some(Driven {
-                value,
-                driver_label,
-                live: false,
-            });
-        }
-        if let Some(native) = project.section_value_at(target, step) {
-            let frames = target
-                .as_voice()
-                .map_or(0, |(rack, ip)| self.total_frames_for_voice_param(rack, ip));
-            let value = project
-                .normalize_param_native_with_frames(target, native, frames)?
-                .clamp(0.0, 1.0);
-            return Some(Driven {
-                value,
-                driver_label: self.active_section_value_label(target, step)?,
-                live: false,
-            });
-        }
-        None
-    }
-
-    /// What drives Project Macro `index` at `query_time`, if anything dynamic does.
-    pub(crate) fn live_macro_modulation_at(&self, index: u8, query_time: f64) -> Option<Driven> {
-        self.driven_value_at(ParamRef::Macro { index }, query_time)
-    }
-
+impl crate::view::FrameProjection<'_> {
     /// Collect active `TransformOp::Control` curve values targeting Voice Rack `rack_id` at
     /// `query_time`, strictly respecting enabled lane flags, active live overrides, solo audition,
     /// and arranged sheet placement bounds (`[played.from, played.until)`).
@@ -178,7 +69,7 @@ impl App {
         query_time: f64,
     ) -> HashMap<InstrumentParam, f32> {
         let mut out = HashMap::new();
-        let project = self.project();
+        let project = self.playback.document().project();
         let Some(patch) = project.voice_patch(rack_id) else {
             return out;
         };
@@ -186,7 +77,7 @@ impl App {
         let frac = (query_time - query_time.floor()).clamp(0.0, 0.9999);
 
         let mut active_roots: Vec<(Id, f64)> = Vec::new();
-        if let Some(aud) = self.live().audition {
+        if let Some(aud) = self.playback.performance().audition {
             if aud.rack == rack_id {
                 active_roots.push((aud.node, query_time));
             }
@@ -200,16 +91,17 @@ impl App {
         let has_matching_lanes = project
             .lanes
             .iter()
-            .any(|l| l.rack == rack_id && self.flags().lane_enabled(l.id));
+            .any(|l| l.rack == rack_id && self.playback.document().flags().lane_enabled(l.id));
         if has_matching_lanes {
             let sheets = project.sheets();
             for lane in project.lanes.iter().filter(|l| l.rack == rack_id) {
-                if !self.flags().lane_enabled(lane.id) {
+                if !self.playback.document().flags().lane_enabled(lane.id) {
                     continue;
                 }
-                if let (Some(state), Some(from_step)) =
-                    (self.live().lane_state(lane.id), self.override_from(lane.id))
-                {
+                if let (Some(state), Some(from_step)) = (
+                    self.playback.performance().lane_state(lane.id),
+                    self.playback.override_from(lane.id),
+                ) {
                     if step >= from_step {
                         let pat_step = match state.entry.phase {
                             PhaseMode::Song => step as i64 + i64::from(state.entry.offset_steps),
@@ -250,7 +142,7 @@ impl App {
         if active_roots.is_empty() {
             return;
         }
-        let project = self.project();
+        let project = self.playback.document().project();
         for &(root_id, pat_time) in active_roots {
             crate::controls::walk_chain_control_stages(
                 project,
@@ -276,7 +168,7 @@ impl App {
 
     fn collect_rack_control_pills(&self, rack_id: Id) -> HashMap<InstrumentParam, Vec<String>> {
         let mut out: HashMap<InstrumentParam, Vec<String>> = HashMap::new();
-        let project = self.project();
+        let project = self.playback.document().project();
         let Some(patch) = project.voice_patch(rack_id) else {
             return out;
         };
@@ -322,23 +214,22 @@ impl App {
     ) -> Option<LiveFrames> {
         cache.ensure_query_time(time);
         *cache.sampler_frames.entry(key).or_insert_with(|| {
-            let decoded = self.rack_sample(key)?.frames;
+            let decoded = self.assets.resolved().sample(key)?.frames;
             if decoded == 0 {
                 return None;
             }
-            let controls = self.project().sampler_controls_at(
+            let controls = self.playback.document().project().sampler_controls_at(
                 key.rack_id,
                 key.zone_id,
                 key.module_id,
                 time,
-                self.live().live_values(),
+                self.playback.performance().live_values(),
             );
             if controls == FrameControls::default() {
                 return None;
             }
-            let mut params = self
-                .sampler_module_at(key.rack_id, key.zone_id, key.module_id)?
-                .params();
+            let mut params =
+                crate::param_ops::sampler_module(self.playback.document().project(), key)?.params();
             params.apply_frame_controls(controls, decoded);
             Some(LiveFrames { controls, params })
         })
@@ -369,7 +260,7 @@ impl App {
         }
         resolved
             .params
-            .frame_readout(param, self.rack_sample(key)?.frames)
+            .frame_readout(param, self.assets.resolved().sample(key)?.frames)
     }
 
     /// Evaluate the live normalized value (`0.0..=1.0`) of `address` at `query_time`
@@ -384,7 +275,7 @@ impl App {
         cache: &mut LiveParamCache,
     ) -> Option<f32> {
         if address.is_frame_based() {
-            if self.total_frames_for_param(address) == 0 {
+            if self.parameters.total_frames_for_param(address) == 0 {
                 return None;
             }
             if let Some((_, value)) = self.live_frame_readout(address, query_time, cache) {
@@ -393,7 +284,7 @@ impl App {
         }
         let base_live = self.evaluate_base_live_param_inner(address, query_time, cache);
         if let Some(delta) = self.rack_mod_delta_at(address, query_time, cache) {
-            let base = base_live.or_else(|| self.read_param_normalized(address))?;
+            let base = base_live.or_else(|| self.parameters.read_param_normalized(address))?;
             return Some((base + delta).clamp(0.0, 1.0));
         }
 
@@ -406,9 +297,9 @@ impl App {
         query_time: f64,
         cache: &mut LiveParamCache,
     ) -> Option<f32> {
-        let project = self.project();
+        let project = self.playback.document().project();
         let step = query_time.max(0.0).floor() as u64;
-        let live_values = self.live().live_values();
+        let live_values = self.playback.performance().live_values();
 
         // Direct out-gain modulation (and any live value riding it) compiles to
         // multiplicative `OutGainScale` via `evaluate_rack_gain_scale_at`.
@@ -416,7 +307,7 @@ impl App {
         let direct_gain_scale = address.is_out_gain() && project.driver(address).is_some();
 
         if !direct_gain_scale {
-            if self.live().live_value(address).is_some() {
+            if self.playback.performance().live_value(address).is_some() {
                 return project.resolve_param_at(address, Some(step), live_values);
             }
             if let Some(value) = project.modulation_at(address, query_time, live_values) {
@@ -426,9 +317,9 @@ impl App {
 
         if let Some(native) = project.section_value_at(address, step) {
             if direct_gain_scale {
-                let frames = address
-                    .as_voice()
-                    .map_or(0, |(rack, ip)| self.total_frames_for_voice_param(rack, ip));
+                let frames = address.as_voice().map_or(0, |(rack, ip)| {
+                    self.parameters.total_frames_for_voice_param(rack, ip)
+                });
                 return project
                     .normalize_param_native_with_frames(address, native, frames)
                     .map(|v| v.clamp(0.0, 1.0));
@@ -437,7 +328,10 @@ impl App {
         }
 
         if let Some((mac, binding)) = project.controlling_macro(address) {
-            if let Some(driven) = self.live_macro_modulation_at(mac.index, query_time) {
+            if let Some(driven) = self
+                .parameters
+                .live_macro_modulation_at(mac.index, query_time)
+            {
                 return Some(binding.evaluate(driven.value).clamp(0.0, 1.0));
             }
             if direct_gain_scale {
@@ -505,9 +399,9 @@ impl App {
         let RackModKind::Lfo(lfo) = kind else {
             return None;
         };
-        let bpm = self.project().tempo_at(
+        let bpm = self.playback.document().project().tempo_at(
             query_time.max(0.0).floor() as u64,
-            self.live().live_values(),
+            self.playback.performance().live_values(),
         );
         Some(lfo.eval_at_steps(query_time, bpm) as f32)
     }
@@ -518,8 +412,8 @@ impl App {
         query_time: f64,
         cache: &mut LiveParamCache,
     ) -> Option<f32> {
-        let (rack_ref, target) = self.rack_mod_target(address)?;
-        let rack = self.project().rack_ref(rack_ref)?;
+        let (rack_ref, target) = self.parameters.rack_mod_target(address)?;
+        let rack = self.playback.document().project().rack_ref(rack_ref)?;
         rack.mod_links
             .iter()
             .filter(|link| link.target == target)
@@ -542,10 +436,10 @@ impl App {
 
     /// Collect names of non-bypassed rack-level modulators (`Lfo` or `Env`) linked to `address`.
     fn rack_mod_source_labels(&self, address: ParamRef) -> Vec<String> {
-        let Some((rack_ref, target)) = self.rack_mod_target(address) else {
+        let Some((rack_ref, target)) = self.parameters.rack_mod_target(address) else {
             return Vec::new();
         };
-        let Some(rack) = self.rack_ref(rack_ref) else {
+        let Some(rack) = self.playback.document().project().rack_ref(rack_ref) else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -573,8 +467,9 @@ impl App {
             rack,
             param: OutParam::Gain,
         };
-        self.project().driver(addr)?;
-        self.driven_value_at(addr, query_time)
+        self.playback.document().project().driver(addr)?;
+        self.parameters
+            .driven_value_at(addr, query_time)
             .map(|driven| driven.value)
     }
 
@@ -614,9 +509,9 @@ impl App {
     /// surfacing `LIVE`, direct modulation curves, covering `§Section` / `‡Instance` values via
     /// [`App::driven_value_at`], and bound Project Macro labels (`M1 <name>`).
     pub(crate) fn rack_modulator_labels(&self, address: ParamRef, query_time: f64) -> Vec<String> {
-        let project = self.project();
+        let project = self.playback.document().project();
         let step = query_time.max(0.0).floor() as u64;
-        let driven = self.driven_value_at(address, query_time);
+        let driven = self.parameters.driven_value_at(address, query_time);
         let mut labels = Vec::new();
         let mut push_unique = |label: String| {
             if !labels.iter().any(|existing| existing == &label) {
@@ -635,11 +530,11 @@ impl App {
             push_unique(name);
         }
 
-        if let Some(sec_label) = self.active_section_value_label(address, step) {
+        if let Some(sec_label) = self.parameters.active_section_value_label(address, step) {
             push_unique(sec_label);
         }
 
-        for mac_label in self.macro_modulator_labels(address) {
+        for mac_label in self.parameters.macro_modulator_labels(address) {
             push_unique(mac_label);
         }
 
@@ -650,21 +545,6 @@ impl App {
         labels
     }
 
-    /// Return formatted Macro labels (`"M1 <name>"`) bound to `address`, in ascending macro index order.
-    pub(crate) fn macro_modulator_labels(&self, address: ParamRef) -> Vec<String> {
-        let mut ordered: Vec<&MacroControl> = self
-            .project()
-            .macros
-            .iter()
-            .filter(|mac| mac.bindings.iter().any(|b| b.target == address))
-            .collect();
-        ordered.sort_by_key(|m| m.index);
-        ordered
-            .into_iter()
-            .map(|mac| format!("M{} {}", mac.index + 1, mac.name))
-            .collect()
-    }
-
     /// Single point of truth for compact driver pills (`LIVE`, `M1`, Mod name, `§Section`, `‡Section`, `Ctrl:Lane`)
     /// surfaced on controlled parameter rows across Rack, Channel, Effect, Lane, and Placement decks,
     /// caching per-instrument node graph walks across rows in `cache`.
@@ -673,11 +553,11 @@ impl App {
         address: ParamRef,
         cache: &mut LiveParamCache,
     ) -> Vec<String> {
-        let project = self.project();
+        let project = self.playback.document().project();
         let mut pills = Vec::new();
 
         // A live value is what is heard, so it is named first.
-        if self.live().live_value(address).is_some() {
+        if self.playback.performance().live_value(address).is_some() {
             pills.push("LIVE".into());
         }
 
@@ -743,6 +623,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::App;
     use cadence_core::material::Project;
     use cadence_core::mixer::{Rack, RackModTarget};
     use cadence_core::rack::{LfoModule, LfoShape};
@@ -785,14 +666,15 @@ mod tests {
         };
         let projected = |snapshot: &AudioSnapshot| {
             let mut cache = LiveParamCache::for_snapshot(snapshot);
-            app.evaluate_live_param_cached(
-                ParamRef::Out {
-                    rack: owner,
-                    param: OutParam::Pan,
-                },
-                1.,
-                &mut cache,
-            )
+            app.projection(&Default::default())
+                .evaluate_live_param_cached(
+                    ParamRef::Out {
+                        rack: owner,
+                        param: OutParam::Pan,
+                    },
+                    1.,
+                    &mut cache,
+                )
         };
         assert!((projected(&snapshot).unwrap() - 0.4).abs() < 1e-5);
         snapshot.rack_meters[0].modulators[5] = RackModOutput::new(3, 0.);

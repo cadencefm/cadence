@@ -9,19 +9,19 @@
 use super::{RadialCommand, RadialLeader, RadialPetal, RadialRing};
 use crate::commands::performance::LiveVerb;
 use crate::layout::DeckKind;
-use crate::{App, ArrangeView, DevicesTab, GraphMode, RackTab, StageChoice};
+use crate::{ArrangeView, DevicesTab, GraphMode, RackTab, StageChoice};
 use crate::{StudioCommand, TransportCommand as Transport};
 use cadence_core::material::NodeType;
 use cadence_core::params::ValueMode;
 
-impl App {
+impl super::Menu<'_> {
     pub(super) fn reset_zoom_petal(&self, key: char, deck: DeckKind) -> RadialPetal {
-        let target = crate::pointer::ViewportTarget::tile(self.layout().focus(), deck);
+        let target = crate::pointer::ViewportTarget::tile(self.workspace.layout().focus(), deck);
         RadialPetal::action(key, "Reset Zoom", RadialCommand::ResetDeckZoom { target })
     }
 
     pub(super) fn tile_zoom_petal(&self, key: char) -> RadialPetal {
-        let label = if self.layout().zoomed() {
+        let label = if self.workspace.layout().zoomed() {
             "Restore Split Tiles"
         } else {
             "Maximize Tile"
@@ -29,7 +29,7 @@ impl App {
         RadialPetal::action(key, label, StudioCommand::ToggleZoom)
     }
 
-    pub(crate) fn build_leader_radial_ring(&self, leader: RadialLeader) -> RadialRing {
+    pub fn build_leader_radial_ring(&self, leader: RadialLeader) -> RadialRing {
         match leader {
             RadialLeader::Go => self.build_go_leader_ring(),
             RadialLeader::Transport => self.build_transport_leader_ring(),
@@ -89,7 +89,7 @@ impl App {
     }
 
     fn build_transport_leader_ring(&self) -> RadialRing {
-        let take_label = if self.takes().armed {
+        let take_label = if self.playback.takes().armed {
             "Disarm Take"
         } else {
             "Arm Take"
@@ -127,7 +127,7 @@ impl App {
                 'd',
                 "End Rule",
                 Transport::CycleEndRule,
-                Some(self.end_rule().label().into()),
+                Some(self.playback.end_rule().label().into()),
             ),
             RadialPetal::subring('r', "Record & Bounce", "RECORD", rec_petals),
             RadialPetal::subring('s', "Cue & Pending", "CUE", cue_petals),
@@ -158,7 +158,12 @@ impl App {
             self.tile_zoom_petal('z'),
             RadialPetal::action(
                 'w',
-                if self.layout().focused_tile().is_some_and(|tile| tile.pinned) {
+                if self
+                    .workspace
+                    .layout()
+                    .focused_tile()
+                    .is_some_and(|tile| tile.pinned)
+                {
                     "Unpin Tile"
                 } else {
                     "Pin Tile"
@@ -181,10 +186,13 @@ impl App {
     }
 
     fn build_lens_leader_ring(&self) -> RadialRing {
-        let active_deck = self.focused_deck_kind().unwrap_or(DeckKind::Arrange);
+        let active_deck = self
+            .workspace
+            .focused_deck_kind()
+            .unwrap_or(DeckKind::Arrange);
         match active_deck {
             DeckKind::Rack => {
-                let cur = self.rack_ui().tab;
+                let cur = self.workspace.rack_ui().tab;
                 let petals = vec![
                     RadialPetal::action_with_badge(
                         'w',
@@ -212,7 +220,7 @@ impl App {
                 )
             }
             DeckKind::Arrange => {
-                let cur = self.arrange_ui().view;
+                let cur = self.workspace.arrange().view;
                 let petals = vec![
                     RadialPetal::action_with_badge(
                         'w',
@@ -240,7 +248,7 @@ impl App {
                 )
             }
             DeckKind::Graph => {
-                let cur = self.lenses().graph().mode();
+                let cur = self.workspace.graph().mode();
                 let petals = vec![
                     RadialPetal::action_with_badge(
                         'w',
@@ -284,7 +292,7 @@ impl App {
                 )
             }
             DeckKind::Midi => {
-                let cur = self.devices().tab;
+                let cur = self.capture.devices().tab;
                 let petals = vec![
                     RadialPetal::action_with_badge(
                         'w',
@@ -321,39 +329,33 @@ impl App {
         }
     }
 
-    pub(in crate::controller) fn next_pattern_scope(&self) -> Option<crate::EditScope> {
-        use crate::EditScope;
-        match self.scope() {
-            EditScope::Placement(_) => Some(EditScope::Definition),
-            EditScope::Definition => self
-                .material_context()
-                .available_placement()
-                .map(EditScope::Placement),
-        }
-    }
-
     fn build_pattern_leader_ring(&self) -> RadialRing {
         let mut petals = Vec::new();
-        if let Some(node) = self.selected_node_object() {
+        if let Some(node) = self
+            .workspace
+            .selection()
+            .node()
+            .and_then(|id| self.project.node(id))
+        {
             if crate::value_editor::editable_value_mode(&node.body).is_some() {
                 return self.build_interpolation_leader_ring();
             }
-            if self.project().node_type(node.id).ok() == Some(NodeType::Notes) {
-                if self.normal_scope() == crate::commands::NormalScope::PatternNotes {
+            if self.project.node_type(node.id).ok() == Some(NodeType::Notes) {
+                if self.bindings.scope == crate::commands::NormalScope::PatternNotes {
                     petals.push(RadialPetal::action_with_badge(
                         'w',
                         "Phrase Bloom Halo",
                         RadialCommand::TogglePhraseBloom,
-                        self.lenses().bloom().active().then(|| "ON".into()),
+                        self.workspace.bloom().active().then(|| "ON".into()),
                     ));
                 }
                 petals.push(RadialPetal::action_with_badge(
                     'e',
                     "Sibling Ghosts",
                     RadialCommand::TogglePatternGhosts,
-                    self.lenses().bloom().ghosts_visible().then(|| "ON".into()),
+                    self.workspace.bloom().ghosts_visible().then(|| "ON".into()),
                 ));
-                if let Some(next) = self.next_pattern_scope() {
+                if let Some(next) = self.workspace.next_pattern_scope(self.project) {
                     let (label, badge) = match next {
                         crate::EditScope::Definition => ("Shared Definition", "LOCAL"),
                         crate::EditScope::Placement(_) => ("Exceptions", "DEF"),
@@ -426,6 +428,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::App;
     use crate::{
         Action, EditScope, NodeBody, Project, RadialPetalKind, RadialTarget, ValuePoint, ValueUnit,
     };
@@ -444,9 +447,15 @@ mod tests {
 
     fn tags(app: &mut App, keys: &[&str]) -> String {
         app.press_keys(keys.iter().copied()).unwrap();
-        let ring = app.radial().unwrap().active_ring().unwrap();
+        let ring = app
+            .editor()
+            .overlays()
+            .radial()
+            .unwrap()
+            .active_ring()
+            .unwrap();
         let tags = ring.petals.iter().filter_map(|petal| petal.tag).collect();
-        app.close_radial();
+        app.apply(crate::StudioCommand::DismissOverlay).unwrap();
         tags
     }
 
@@ -482,22 +491,44 @@ mod tests {
             (curve(ValueUnit::Normalized, 8), "2w"),
         ] {
             let mut app = pattern(body);
-            let node_id = app.selected_node().unwrap();
-            let ring = app.build_radial_ring(RadialTarget::BranchPattern {
-                tile: None,
-                node_id,
-            });
+            let node_id = app.editor().workspace().selection().node().unwrap();
+            let ring = app
+                .commands()
+                .menu()
+                .build_radial_ring(RadialTarget::BranchPattern {
+                    tile: None,
+                    node_id,
+                });
             assert_eq!(
                 ring.petals.iter().filter_map(|p| p.tag).collect::<String>(),
                 expected
             );
-            for petal in ring.petals {
-                let RadialPetalKind::Action { command, .. } = petal.kind else {
+            for (index, petal) in ring.petals.into_iter().enumerate() {
+                let RadialPetalKind::Action { .. } = petal.kind else {
                     panic!()
                 };
-                app.apply(crate::Request::Radial(command)).unwrap();
+                app.apply(crate::Command::OpenMenu(
+                    RadialTarget::BranchPattern {
+                        tile: None,
+                        node_id,
+                    },
+                    crate::RadialOrigin::Keyboard,
+                ))
+                .unwrap();
+                let stamp = app.overlay_stamp().unwrap();
+                app.apply(stamp.respond(crate::pointer::SheetOp::Ring(
+                    crate::pointer::RingOp::Activate { index },
+                )))
+                .unwrap();
                 assert_eq!(
-                    app.selected_node_object().unwrap().body.main_source(),
+                    app.editor()
+                        .workspace()
+                        .selection()
+                        .node()
+                        .and_then(|id| app.document().project().node(id))
+                        .unwrap()
+                        .body
+                        .main_source(),
                     Some(node_id)
                 );
             }
@@ -517,7 +548,15 @@ mod tests {
         assert!(!tags(&mut values, &["q", "f"]).contains('c'));
         assert_eq!(tags(&mut values, &["v"]), "wer");
         values.press_keys(["v", "r"]).unwrap();
-        assert_eq!(values.value_cursor().unwrap().mode, ValueMode::Ramp);
+        assert_eq!(
+            values
+                .editor()
+                .workspace()
+                .value_cursor(values.document().project())
+                .unwrap()
+                .mode,
+            ValueMode::Ramp
+        );
     }
 
     #[test]
@@ -542,14 +581,20 @@ mod tests {
         });
         assert_eq!(tags(&mut detached, &["v"]), "we");
         let mut app = App::new_in_memory(Project::demo(), "score.json".into()).unwrap();
-        let id = app.project().lanes[0].placements[0].id;
+        let id = app.document().project().lanes[0].placements[0].id;
         app.apply(Action::OpenLocalScope {
             placement: Some(id),
         })
         .unwrap();
         app.press_keys(["v", "r"]).unwrap();
-        assert_eq!(app.scope(), EditScope::Definition);
+        assert_eq!(
+            app.editor().workspace().pattern_scope(),
+            EditScope::Definition
+        );
         app.press_keys(["v", "r"]).unwrap();
-        assert_eq!(app.scope(), EditScope::Placement(id));
+        assert_eq!(
+            app.editor().workspace().pattern_scope(),
+            EditScope::Placement(id)
+        );
     }
 }

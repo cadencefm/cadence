@@ -2,7 +2,7 @@
 //! Letter case matters, e.g. a sample reload and a library rescan are different gestures.
 use super::{bindings::ubind, dialog, ScopedBinding, ShortcutHint, ShortcutIndex, Unscoped};
 use crate::state::ActiveOverlay;
-use crate::{App, FileHubTab, KeyCode, KeyEvent, KeyModifiers};
+use crate::{FileHubTab, KeyCode, KeyEvent, KeyModifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BrowserScope {
@@ -14,8 +14,8 @@ pub(super) enum BrowserScope {
 }
 
 impl BrowserScope {
-    pub(super) fn active(app: &App) -> Option<Self> {
-        match app.overlays().top()? {
+    pub(super) fn active(view: &super::CommandView<'_>) -> Option<Self> {
+        match view.editor.overlays().top()? {
             ActiveOverlay::Browser(browser) if !browser.input.searching() => Some(Self::Samples),
             ActiveOverlay::PresetBrowser(browser) if !browser.list.searching() => {
                 Some(Self::Presets)
@@ -23,7 +23,11 @@ impl BrowserScope {
             ActiveOverlay::GrooveBrowser(browser) if !browser.list.searching() => {
                 Some(Self::Grooves)
             }
-            ActiveOverlay::Picker(_) if app.picker_supports_audition() => {
+            ActiveOverlay::Picker(picker)
+                if picker
+                    .audition(view.playback.document().project(), view.editor.workspace())
+                    .is_some() =>
+            {
                 Some(Self::AuditionPicker)
             }
             ActiveOverlay::FileHub(hub)

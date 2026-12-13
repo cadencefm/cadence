@@ -114,13 +114,13 @@ impl SoloTarget {
 }
 
 fn audition_flags(app: &App, solo: &[String]) -> Result<(LiveFlags, Vec<String>)> {
-    let mut flags = app.flags().clone();
+    let mut flags = app.document().flags().clone();
     let mut keys = Vec::with_capacity(solo.len());
     if !solo.is_empty() {
         flags.solo_lanes.clear();
         flags.solo_racks.clear();
         for token in solo {
-            let target = SoloTarget::resolve(app.project(), token)?;
+            let target = SoloTarget::resolve(app.document().project(), token)?;
             target.apply(&mut flags)?;
             keys.push(target.key());
         }
@@ -263,13 +263,16 @@ pub(super) fn bars(
         "Listen range {start_bar}..{end_bar} exceeds maximum {MAX_LISTEN_BARS} bars"
     );
     let (flags, resolved_solo) = audition_flags(app, solo)?;
-    let grooves = app.filter_grooves().compiled_bank();
-    let score = app.project().compile_with_grooves(&flags, &[], grooves)?;
+    let grooves = app.assets().filter_grooves().compiled_bank();
+    let score = app
+        .document()
+        .project()
+        .compile_with_grooves(&flags, &[], grooves)?;
     let (render, meters) = render_bar_range_report(
         &score,
-        &app.project().bar_map(),
+        &app.document().project().bar_map(),
         (start_bar - 1) as usize..(end_bar - 1) as usize,
-        app.sample_bank(),
+        app.assets().resolved().bank(),
         Some(path),
         sample_rate,
     )?;

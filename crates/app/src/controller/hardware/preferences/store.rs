@@ -86,7 +86,7 @@ pub(crate) struct InputUpdate {
 }
 
 impl Preferences {
-    pub(super) fn defaults_for_reset(&self) -> Self {
+    pub(in crate::controller::hardware) fn defaults_for_reset(&self) -> Self {
         Self {
             config: UserConfig::default(),
             midi_generation: Generation::default(),
@@ -97,7 +97,7 @@ impl Preferences {
         }
     }
 
-    pub(super) fn automatic(&mut self, enabled: bool) {
+    pub(in crate::controller::hardware) fn automatic(&mut self, enabled: bool) {
         self.policy.automatic = enabled;
     }
 
@@ -148,7 +148,7 @@ impl Preferences {
         })
     }
 
-    pub(super) fn remember_window(
+    pub(in crate::controller::hardware) fn remember_window(
         &mut self,
         width: u32,
         height: u32,
@@ -177,17 +177,11 @@ impl Preferences {
     pub(super) fn theme(&mut self, theme: ThemeId) {
         self.config.theme = theme;
     }
-    pub(super) fn cycle_meter(&mut self, delta: i32) {
-        self.config.top_bar_meter = self.config.top_bar_meter.cycle(delta);
-    }
-    pub(super) fn show_lane_meters(&mut self, visible: bool) {
-        self.config.show_arrange_lane_meters = visible;
-    }
-    pub(super) fn show_output(&mut self, visible: bool) {
+    pub(in crate::controller::hardware) fn show_output(&mut self, visible: bool) {
         self.policy.dirty = true;
         self.config.show_output_monitor = visible;
     }
-    pub(super) fn record_takes(&mut self, armed: bool) {
+    pub(in crate::controller::hardware) fn record_takes(&mut self, armed: bool) {
         self.policy.dirty = true;
         self.config.auto_record_takes = armed;
     }
@@ -226,6 +220,14 @@ impl Preferences {
         };
         let defaults = reset.as_ref();
         let cfg = &mut self.config;
+        let timing = |field| {
+            ProjectTiming(match edit {
+                Adjustment::Move { direction, .. } => {
+                    crate::TimingChange::Nudge(field, direction, false)
+                }
+                Adjustment::Reset => crate::TimingChange::Reset(field),
+            })
+        };
         let result = match row {
             Row::Theme => {
                 cfg.theme = defaults.map_or_else(|| cfg.theme.cycle(direction), |d| d.theme);
@@ -335,9 +337,9 @@ impl Preferences {
                 };
                 Message(format!("Default new-song scale: {}", scale_label(&scale)))
             }
-            Row::LaunchQuantize => ProjectTiming(Timing::Launch),
-            Row::EditTiming => ProjectTiming(Timing::Edits),
-            Row::LateTolerance => ProjectTiming(Timing::Tolerance),
+            Row::LaunchQuantize => timing(Timing::Launch),
+            Row::EditTiming => timing(Timing::Edits),
+            Row::LateTolerance => timing(Timing::Tolerance),
         };
         if !matches!(result, ProjectTiming(_) | RecordTakes(_) | Monitor(_)) {
             self.policy.dirty = true;
@@ -389,7 +391,7 @@ impl Preferences {
         Ok(())
     }
 
-    pub(super) fn check_replacement(
+    pub(in crate::controller::hardware) fn check_replacement(
         &self,
         next: &UserConfig,
         recording: &crate::RecordingState,
@@ -481,18 +483,14 @@ impl Preferences {
         self.midi_generation.invalidate();
         self.config.midi_profile_path = Some(path.to_owned());
     }
-    pub(crate) fn builtin_profile(&mut self, id: &str, clear: bool) -> MidiProfile {
-        let profile = MidiProfile::by_id(id);
+    pub(in crate::controller::hardware) fn builtin_profile(&mut self, profile: &MidiProfile) {
         self.midi_generation.invalidate();
         self.config.midi_profile_path = None;
         self.config.midi_profile.clone_from(&profile.id);
-        if clear {
-            self.clear_mappings();
-        }
-        profile
+        self.config.midi_mappings.clear();
     }
 
-    pub(crate) fn clear_mappings(&mut self) -> usize {
+    pub(in crate::controller::hardware) fn clear_mappings(&mut self) -> usize {
         let count = self.config.midi_mappings.len();
         if count > 0 {
             self.config.midi_mappings.clear();
@@ -657,12 +655,21 @@ mod tests {
             App::new_with_host_io(Project::demo(), "session.json".into(), io.clone()).unwrap();
         app.apply_config(UserConfig::default()).unwrap();
         app.set_config_persist_on_change(false);
-        app.record_recent_project(std::path::Path::new("songs/first.json"))
-            .unwrap();
-        app.record_recent_project(std::path::Path::new("second.json"))
-            .unwrap();
-        app.record_recent_project(std::path::Path::new("./songs/first.json"))
-            .unwrap();
+        app.attach_session(
+            "/virtual/takes".into(),
+            Some(std::path::Path::new("songs/first.json")),
+        )
+        .unwrap();
+        app.attach_session(
+            "/virtual/takes".into(),
+            Some(std::path::Path::new("second.json")),
+        )
+        .unwrap();
+        app.attach_session(
+            "/virtual/takes".into(),
+            Some(std::path::Path::new("./songs/first.json")),
+        )
+        .unwrap();
         assert!(io.saved_config().is_none());
         assert!(app.config_dirty());
         assert_eq!(
@@ -672,14 +679,17 @@ mod tests {
                 PathBuf::from("/virtual/second.json"),
             ]
         );
-        app.save_config().unwrap();
+        app.apply(crate::StudioCommand::SaveConfig).unwrap();
         assert_eq!(
             io.saved_config().unwrap().recent_projects,
             app.config().recent_projects
         );
         app.set_config_persist_on_change(true);
-        app.record_recent_project(std::path::Path::new("third.json"))
-            .unwrap();
+        app.attach_session(
+            "/virtual/takes".into(),
+            Some(std::path::Path::new("third.json")),
+        )
+        .unwrap();
         assert_eq!(
             io.saved_config().unwrap().recent_projects[0],
             PathBuf::from("/virtual/third.json")
@@ -694,7 +704,7 @@ mod tests {
             App::new_with_host_io(Project::demo(), "session.json".into(), io.clone()).unwrap();
         app.set_config_persist_on_change(false);
         let original = app.config().clone();
-        let visible = app.monitor_visible();
+        let visible = app.editor().workspace().monitor_visible();
         let invalid = UserConfig {
             ui_scale: f32::NAN,
             show_output_monitor: !visible,
@@ -702,9 +712,12 @@ mod tests {
         };
         assert!(app.apply_config(invalid).is_err());
         assert_eq!(app.config(), &original);
-        assert_eq!(app.monitor_visible(), visible);
-        app.record_recent_project(std::path::Path::new("recovered.json"))
-            .unwrap();
+        assert_eq!(app.editor().workspace().monitor_visible(), visible);
+        app.attach_session(
+            "/virtual/takes".into(),
+            Some(std::path::Path::new("recovered.json")),
+        )
+        .unwrap();
         assert!(io.saved_config().is_none());
     }
 
@@ -715,11 +728,12 @@ mod tests {
             App::new_with_host_io(Project::demo(), "manual.json".into(), io.clone()).unwrap();
         app.apply_config(UserConfig::default()).unwrap();
         app.set_config_persist_on_change(false);
-        app.reset_config().unwrap();
+        app.apply(crate::StudioCommand::OpenSettings).unwrap();
+        app.press_key("r").unwrap();
         app.persist_window_state(1230, 812, false, false);
         assert!(app.config_dirty());
         assert!(io.saved_config().is_none());
-        app.save_config().unwrap();
+        app.apply(crate::StudioCommand::SaveConfig).unwrap();
         assert!(!app.config_dirty());
         assert_eq!(io.saved_config().unwrap().window_width, Some(1230));
     }

@@ -858,16 +858,11 @@ impl crate::view::FrameProjection<'_> {
         live_cache: &mut LiveParamCache,
     ) -> EffectDeckView {
         let query_time = self.query_time;
-        let raw_controls = self.app.control_descriptors_for(Detail::Effect(id));
-        let (controls, control_cursor) = map_controls_with_cache(
-            self.app,
-            &raw_controls,
-            cursor,
-            Some(query_time),
-            live_cache,
-        );
+        let raw_controls = self.controls().for_detail(Detail::Effect(id));
+        let (controls, control_cursor) =
+            map_controls_with_cache(self, &raw_controls, cursor, Some(query_time), live_cache);
 
-        let Some((owner, device)) = self.app.effect(id) else {
+        let Some((owner, device)) = self.playback.document().project().device(id) else {
             return EffectDeckView {
                 id,
                 name: format!("Effect {id}"),
@@ -881,7 +876,8 @@ impl crate::view::FrameProjection<'_> {
             };
         };
 
-        let rack_name = self.app.rack_name(owner).to_string();
+        let rack_name =
+            crate::workspace::mixer::label(self.playback.document().project(), owner).to_string();
         let visual = self.build_effect_visual_for(id, live_cache);
         let pods = build_effect_pods(&device.kind, &controls);
         EffectDeckView {
@@ -906,21 +902,21 @@ impl crate::view::FrameProjection<'_> {
     ) -> EffectVisualView {
         let query_time = self.query_time;
         let snapshot = self.snapshot;
-        let Some((_, device)) = self.app.effect(id) else {
+        let Some((_, device)) = self.playback.document().project().device(id) else {
             return EffectVisualView::Missing;
         };
 
-        let project = self.app.project();
+        let project = self.playback.document().project();
         let sr = effective_sr(snapshot.sample_rate);
         let query_step = query_time.max(0.0).floor() as u64;
-        let bpm = project.tempo_at(query_step, self.app.live().live_values());
+        let bpm = project.tempo_at(query_step, self.playback.performance().live_values());
 
         // Resolve any active Effect parameter modulations, Macro bindings, or Rack Modulators.
         let mut modulated_kind = device.kind;
         let mut any_modulated = false;
         let mut mod_cutoff_hz = None;
         for &param in device.params() {
-            if let Some(norm) = self.app.evaluate_live_param_cached(
+            if let Some(norm) = self.evaluate_live_param_cached(
                 ParamRef::Effect { device: id, param },
                 query_time,
                 live_cache,
@@ -961,7 +957,7 @@ impl crate::view::FrameProjection<'_> {
                     let (compiled, source_label) = match eff.env_node_id {
                         Some(pid) => {
                             let c = project.compile_filter_node(pid).unwrap_or_else(|| {
-                                self.app.filter_grooves().compiled(eff.env_pattern)
+                                self.assets.filter_grooves().compiled(eff.env_pattern)
                             });
                             let lbl = project.node(pid).map_or_else(
                                 || format!("Node #{pid}"),
@@ -970,8 +966,8 @@ impl crate::view::FrameProjection<'_> {
                             (c, lbl)
                         }
                         None => (
-                            self.app.filter_grooves().compiled(eff.env_pattern),
-                            self.app.filter_grooves().preset(eff.env_pattern).name,
+                            self.assets.filter_grooves().compiled(eff.env_pattern),
+                            self.assets.filter_grooves().preset(eff.env_pattern).name,
                         ),
                     };
                     let (active_step, env_level) =
@@ -1146,7 +1142,10 @@ mod tests {
                 _ => None,
             })
             .expect("Compressor EffectDeckView");
-        assert_eq!(comp_deck.rack_name, app.rack_name(RackRef::Master));
+        assert_eq!(
+            comp_deck.rack_name,
+            app.document().project().rack_name(RackRef::Master).unwrap()
+        );
         assert!(!comp_deck.bypassed);
         match &comp_deck.visual {
             EffectVisualView::Compressor {
@@ -1723,7 +1722,8 @@ mod tests {
 
         // Pressing Enter on the Macro link jumps straight to gk on Macro slot M3 (index 2) binding 0.
         let macro_row = app
-            .control_descriptors()
+            .controls()
+            .rows()
             .iter()
             .position(|c| {
                 matches!(
@@ -1735,10 +1735,10 @@ mod tests {
                 )
             })
             .expect("MacroBinding LINKS control");
-        app.apply(crate::Cursor::Control(macro_row));
+        app.apply(crate::Cursor::Control(macro_row)).unwrap();
         app.press_keys(["Enter"]).unwrap();
-        assert!(app.macros_focused());
-        assert_eq!(app.macro_ui().slot(), 2);
-        assert_eq!(app.macro_ui().binding(), Some(0));
+        assert!(app.editor().macros_focused());
+        assert_eq!(app.editor().workspace().macros().slot(), 2);
+        assert_eq!(app.editor().workspace().macros().binding(), Some(0));
     }
 }

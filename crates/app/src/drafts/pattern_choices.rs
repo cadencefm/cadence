@@ -298,3 +298,45 @@ impl DraftField {
         !self.material_options().is_empty()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::CREATE_CHOICES;
+    use cadence_core::material::Project;
+    use std::collections::HashSet;
+    #[test]
+    fn creation_shortcuts_and_rows_open_the_same_draft() {
+        use crate::{KeyCode, KeyEvent, KeyModifiers};
+        const RESERVED: [char; 3] = ['j', 'k', '/'];
+        let project = Project::demo();
+        let mut menu = crate::drafts::PropertySheet::create(None);
+        let mut seen = HashSet::new();
+        for (index, choice) in CREATE_CHOICES.iter().enumerate() {
+            let (key, label, detail) = (choice.key, choice.label, choice.detail);
+            let lower = key.to_ascii_lowercase();
+            assert_eq!(key, lower, "Create menu '{label}' key must be lowercase");
+            assert!(
+                !RESERVED.contains(&lower),
+                "Create menu '{label}' key '{key}' collides with {RESERVED:?}"
+            );
+            assert!(
+                seen.insert(lower),
+                "Create menu has duplicate shortcut '{key}' on '{label}'"
+            );
+            assert!(
+                !label.is_empty() && !detail.is_empty(),
+                "Create menu entry '{key}' must have a non-empty label and description"
+            );
+            assert!(menu.select_candidate(&project, index));
+            for code in [KeyCode::Enter, KeyCode::Char(key)] {
+                let action = menu.handle_key(&project, KeyEvent::new(code, KeyModifiers::NONE));
+                assert!(
+                    matches!(action, crate::drafts::SheetAction::Create(selected) if selected == choice.value)
+                );
+            }
+        }
+        assert!(CREATE_CHOICES
+            .iter()
+            .any(|choice| choice.label == "Section"));
+    }
+}

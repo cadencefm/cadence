@@ -186,11 +186,8 @@ impl Workspace {
         project: &Project,
         ids: Option<BTreeSet<Id>>,
         steps: (u32, u32),
-        first: Option<(Id, Id, u32)>,
+        (lane, placement, start): (Id, Id, u32),
     ) {
-        let Some((lane, placement, start)) = first else {
-            return;
-        };
         let groups = self.arrange().visible_groups(project);
         let position = self.position_mut();
         let selection = Arc::make_mut(&mut position.selection);

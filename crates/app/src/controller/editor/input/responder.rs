@@ -30,7 +30,7 @@ impl PieBinding {
     }
 }
 
-impl App {
+impl crate::Editor {
     /// Inspect which responder currently owns primary keyboard focus.
     pub fn active_responder(&self) -> ResponderId {
         match self.overlays().top() {
@@ -57,7 +57,7 @@ impl App {
             Some(ActiveOverlay::GrooveBrowser(gb)) => gb.list.searching(),
             Some(ActiveOverlay::Picker(p)) => p.searching(),
             Some(ActiveOverlay::FileHub(h)) => h.input.searching() || h.editing_field.is_some(),
-            Some(ActiveOverlay::SongProperties(sp)) => sp.title_buf.is_some(),
+            Some(ActiveOverlay::SongProperties(sp)) => sp.editing_title(),
             Some(ActiveOverlay::Card {
                 kind: OverlayCard::Help,
                 ..
@@ -65,6 +65,99 @@ impl App {
             Some(ActiveOverlay::Settings) => self.overlays().settings().editing().is_some(),
             _ => false,
         }
+    }
+
+    pub(crate) fn chord_context(&self) -> crate::commands::ChordContext {
+        use crate::commands::ChordContext;
+        match self.overlays().top() {
+            Some(ActiveOverlay::Card {
+                kind: OverlayCard::Help,
+                ..
+            }) => ChordContext::Help,
+            Some(ActiveOverlay::Settings) => ChordContext::Settings,
+            Some(ActiveOverlay::PresetBrowser(_) | ActiveOverlay::GrooveBrowser(_)) => {
+                ChordContext::PreviewBrowser
+            }
+            Some(ActiveOverlay::SongProperties(sp)) if !sp.editing_title() => {
+                ChordContext::SongProperties
+            }
+            Some(_) => ChordContext::Other,
+            None => match self.input().mode() {
+                WorkspaceMode::Normal => ChordContext::Workspace,
+                WorkspaceMode::Jam => ChordContext::Jam,
+            },
+        }
+    }
+
+    pub(crate) fn bindings(&self, project: &Project, capture: &CaptureSession) -> Bindings {
+        let scope = self.normal_scope(project, capture.devices().tab);
+        let chord = self.chord_context();
+        let bloom = self.workspace().bloom().mode().filter(|_| {
+            chord == commands::ChordContext::Workspace
+                && scope == commands::NormalScope::PatternNotes
+        });
+        Bindings {
+            responder: self.active_responder(),
+            authoring: self.overlays().properties().is_some(),
+            name: self.mode_name(bloom.is_some()),
+            scope,
+            chord,
+            bloom,
+            learning: capture.midi().learn_target().is_some(),
+        }
+    }
+}
+
+/// The effective input scopes for the current event or frame.
+#[derive(Copy, Clone)]
+pub struct Bindings {
+    responder: ResponderId,
+    authoring: bool,
+    name: &'static str,
+    pub(crate) scope: commands::NormalScope,
+    pub(crate) chord: commands::ChordContext,
+    pub(crate) bloom: Option<commands::BloomMode>,
+    pub(crate) learning: bool,
+}
+
+impl Bindings {
+    pub fn editing_value(self) -> bool {
+        self.responder == ResponderId::ValueEntry
+    }
+    pub fn confirming(self) -> bool {
+        self.responder == ResponderId::Confirm
+    }
+    pub fn jamming(self) -> bool {
+        self.responder == ResponderId::Jam
+    }
+    pub fn authoring(self) -> bool {
+        self.authoring
+    }
+
+    pub fn mode_name(self) -> &'static str {
+        self.name
+    }
+    pub fn responder(self) -> ResponderId {
+        self.responder
+    }
+    pub fn composing(self) -> bool {
+        self.bloom.is_some()
+    }
+
+    pub(crate) fn studio_binding(
+        self,
+        key: KeyEvent,
+    ) -> Option<&'static commands::ScopedBinding<commands::NormalSpec, commands::NormalVerb>> {
+        if key
+            .modifiers
+            .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)
+            || self.responder != ResponderId::ActiveDeck
+            || commands::unlearns_midi(self.learning, key)
+            || self.bloom.is_some_and(|mode| mode.action(key).is_some())
+        {
+            return None;
+        }
+        commands::resolve_normal_binding(self.scope, key)
     }
 
     /// Native pointer capture is eligible only if the active keyboard mapping
@@ -79,147 +172,5 @@ impl App {
             _ => return None,
         };
         Some(PieBinding { key, leader })
-    }
-
-    pub(super) fn route_press(&mut self, key: KeyEvent, sustain_notes: bool) -> Result<Outcome> {
-        use crate::commands::{dialog, resolve_chord_binding, resolve_confirm_binding};
-        use ResponderId::*;
-        let repeat = key.kind == KeyEventKind::Repeat;
-        if key.code == KeyCode::Home {
-            return if repeat {
-                Ok(Outcome::default())
-            } else {
-                self.apply(Action::Stop)
-            };
-        }
-        if key.code == dialog::CANCEL {
-            if let Some(overlay) = self.editor.overlays.top() {
-                self.feedback.dismissing(overlay);
-            }
-        }
-        let owner = self.active_responder();
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        // Combined modifiers do not name a Studio chord or a live gesture.
-        if ctrl && alt {
-            return Ok(Outcome::default());
-        }
-        // Naming a lane captures one subsequent stroke. Alt still addresses
-        // that lane, while a command chord may never double as a launch.
-        if !matches!(owner, Confirm | ValueEntry | SheetTextCapture) {
-            if let Some(lane) = self.editor.input.take_lane_layer() {
-                if !ctrl
-                    && (self.overlays().is_empty()
-                        || self.radial().is_some_and(RadialMenuState::reviewing_stage))
-                {
-                    if let Some(result) = self.lane_layer_key(lane, key) {
-                        return result;
-                    }
-                }
-            }
-        }
-        if ctrl {
-            if let Some(binding) = resolve_chord_binding(self.chord_context(), key) {
-                if repeat && !binding.repeatable {
-                    return Ok(Outcome::default());
-                }
-                return self.apply(binding.verb);
-            }
-        }
-
-        match owner {
-            Confirm => match resolve_confirm_binding(key.code) {
-                Some(binding) if !ctrl && !alt && (!repeat || binding.repeatable) => {
-                    self.respond_confirm(binding.verb)
-                }
-                _ => Ok(Outcome::default()),
-            },
-            ValueEntry => self.handle_value_input(key),
-            Radial => self.handle_radial_key(key),
-            SheetTextCapture | ModalSheet if alt => Ok(Outcome::default()),
-            SheetTextCapture | ModalSheet => self.dispatch_top_modal_sheet(key),
-            Jam | ActiveDeck if alt => self
-                .handle_alt(key)
-                .unwrap_or_else(|| Ok(Outcome::default())),
-            Jam | ActiveDeck if ctrl => Ok(Outcome::default()),
-            Jam => self.handle_jam(key, sustain_notes),
-            ActiveDeck if key.code == dialog::CANCEL => self.handle_escape(),
-            ActiveDeck => self
-                .handle_phrase_bloom_key(key)
-                .unwrap_or_else(|| self.handle_normal_key(key)),
-        }
-    }
-
-    fn dispatch_top_modal_sheet(&mut self, key: KeyEvent) -> Result<Outcome> {
-        match self.overlays().top() {
-            Some(ActiveOverlay::Properties(_)) => self.handle_property_sheet(key),
-            Some(ActiveOverlay::Browser(_)) => self.handle_browser(key),
-            Some(ActiveOverlay::PresetBrowser(_)) => self.handle_preset_browser(key),
-            Some(ActiveOverlay::GrooveBrowser(_)) => self.handle_groove_browser(key),
-            Some(ActiveOverlay::SongProperties(_)) => self.handle_song_properties(key),
-            Some(ActiveOverlay::Palette(_)) => self.handle_palette(key),
-            Some(ActiveOverlay::FileHub(_)) => self.handle_file_hub(key),
-            Some(ActiveOverlay::Picker(_)) => self.handle_picker(key),
-            Some(ActiveOverlay::ArrangementInspect) => self.handle_arrangement_inspection(key),
-            Some(ActiveOverlay::Search { .. }) => {
-                if key.modifiers.contains(KeyModifiers::CONTROL)
-                    && crate::commands::normalize_chord_key(key)
-                        != (crate::commands::CLEAR_TEXT, false)
-                {
-                    return Ok(Outcome::default());
-                }
-                if key.code == crate::commands::dialog::CANCEL {
-                    return self.handle_escape();
-                }
-                self.handle_search_overlay(key)
-            }
-            Some(ActiveOverlay::Card {
-                kind: OverlayCard::Help,
-                ..
-            }) => {
-                if key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !(self.overlays().help().searching()
-                        && crate::commands::normalize_chord_key(key)
-                            == (crate::commands::CLEAR_TEXT, false))
-                {
-                    return Ok(Outcome::default());
-                }
-                if !self.overlays().help().searching()
-                    && key.code == crate::commands::dialog::CANCEL
-                {
-                    return self.handle_escape();
-                }
-                self.handle_help_overlay(key)
-            }
-            Some(ActiveOverlay::Settings) => {
-                if key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !(self.overlays().settings().editing().is_some()
-                        && crate::commands::normalize_chord_key(key)
-                            == (crate::commands::CLEAR_TEXT, false))
-                {
-                    return Ok(Outcome::default());
-                }
-                if key.code == crate::commands::dialog::CANCEL {
-                    return self.handle_escape();
-                }
-                self.handle_settings_overlay(key)
-            }
-            Some(ActiveOverlay::Card {
-                kind: OverlayCard::Inspect | OverlayCard::Assets,
-                ..
-            }) => {
-                if key.modifiers.contains(KeyModifiers::CONTROL) {
-                    return Ok(Outcome::default());
-                }
-                if key.code == crate::commands::dialog::CANCEL {
-                    return self.handle_escape();
-                }
-                self.handle_inspect_overlay(key)
-            }
-            Some(
-                ActiveOverlay::Confirm(_) | ActiveOverlay::ValueInput(_) | ActiveOverlay::Radial(_),
-            )
-            | None => Ok(Outcome::default()),
-        }
     }
 }

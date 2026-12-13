@@ -190,13 +190,12 @@ impl Click<'_> {
                     }
                 }
             }
-            HitTarget::Rack(RackHit::ControlRow(_))
-            | HitTarget::Effect(EffectHit::ControlRow(_)) => {
+            HitTarget::Rack(RackHit::ControlRow(row))
+            | HitTarget::Effect(EffectHit::ControlRow(row)) => {
                 if find_control_view_for_tile(target, tile, frame)
                     .is_none_or(|c| !c.steppable || (c.normalized.is_some() && !c.discrete))
                 {
-                    let _ = self.select(app, outcome, redraw);
-                    apply_op(app, ControlOp::OpenFocusedControl, outcome, redraw);
+                    apply_op(app, ControlOp::OpenRow(row), outcome, redraw);
                     return true;
                 }
             }
@@ -342,7 +341,7 @@ impl Click<'_> {
             }
             HitTarget::Mixer(MixerHit::DetailRow { .. }) => {
                 let _ = self.select(app, outcome, redraw);
-                apply_op(app, ControlOp::OpenFocusedControl, outcome, redraw);
+                apply_op(app, ControlOp::OpenCurrent, outcome, redraw);
                 return true;
             }
             HitTarget::Macros(MacroHit::Dial(_) | MacroHit::BindingRow { .. }) => {

@@ -3,7 +3,7 @@ use super::{keyboard, WorkspaceMode};
 use crate::navigation::KitZoneLayout;
 use crate::{Id, PointerDragSession};
 
-pub(crate) struct Input {
+pub struct Input {
     drag: PointerDragSession,
     workspace_mode: WorkspaceMode,
     /// The octave of the Jam keyboard.
@@ -41,7 +41,7 @@ impl Input {
         self.lane_layer = None;
         self.focused_lane = None;
     }
-    pub(super) fn enter_jam(&mut self) {
+    pub(in crate::controller::editor) fn enter_jam(&mut self) {
         self.workspace_mode = WorkspaceMode::Jam;
         self.lane_layer = None;
         self.focused_lane = None;
@@ -73,7 +73,7 @@ impl Input {
         self.bank
     }
 
-    pub(super) fn octave(&self) -> i8 {
+    pub(crate) fn octave(&self) -> i8 {
         self.octave
     }
 
@@ -93,7 +93,7 @@ impl Input {
         }
     }
 
-    pub(crate) fn drag(&self) -> PointerDragSession {
+    pub fn drag(&self) -> PointerDragSession {
         self.drag
     }
     pub(crate) fn begin_drag(&mut self, revision: u64) {

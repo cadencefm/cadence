@@ -1,7 +1,7 @@
 use super::*;
 use crate::sample_deck::SampleRegion;
 
-/// Sample commands dispatched through [`App::apply_pointer_op`].
+/// Sample commands dispatched through [`App::apply`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum SampleOp {
     SetSampleCrop {
@@ -45,140 +45,104 @@ pub enum SampleOp {
 }
 
 impl SampleOp {
-    pub(super) fn dispatch(
+    pub(super) fn resolve(
         self,
-        app: &mut App,
-        rack: Id,
-        zone: u16,
-        module: u16,
-    ) -> Result<Outcome> {
-        let target = (rack, zone, module);
-        match self {
-            Self::OpenWaveEditor { x, y } => {
-                app.open_radial(
-                    RadialTarget::Sample {
-                        rack_id: rack,
-                        zone_id: zone,
-                        module_id: module,
-                        slice_index: None,
-                    },
-                    RadialOrigin::Pointer { x, y },
-                );
-                Ok(Outcome::default())
-            }
+        playback: &Playback,
+        assets: &AssetCatalogs,
+        workspace: &mut crate::workspace::Workspace,
+        key: cadence_core::rack::ModuleSampleKey,
+        drag: PointerDragSession,
+    ) -> Result<Reply> {
+        use crate::sample_deck::{assign_sample, SampleEdit, SampleLens};
+        let document = playback.document();
+        let cadence_core::rack::ModuleSampleKey {
+            rack_id: rack,
+            zone_id: zone,
+            module_id: module,
+        } = key;
+        let lens = |w| SampleLens::new(document, w, assets, key);
+        Ok(match self {
+            Self::OpenWaveEditor { x, y } => Reply::command(OverlayOp::OpenRadial {
+                target: RadialTarget::Sample {
+                    rack_id: rack,
+                    zone_id: zone,
+                    module_id: module,
+                    slice_index: None,
+                },
+                anchor_x: x,
+                anchor_y: y,
+            }),
             Self::SetSampleCrop { start, end } => {
-                Self::drag_sample_region(app, target, SampleRegion::Crop, start, end)
+                lens(workspace)?.adjust_sample_region(SampleRegion::Crop, start, end, drag)
             }
             Self::SetSampleLoop { start, end } => {
-                Self::drag_sample_region(app, target, SampleRegion::Loop, start, end)
+                lens(workspace)?.adjust_sample_region(SampleRegion::Loop, start, end, drag)
             }
-            Self::MoveSampleSlice { index, frame } => {
-                Self::move_sample_slice(app, target, index, frame)
+            Self::MoveSampleSlice { index, frame } => Reply::SampleEdit(SampleEdit::Marker {
+                target: key,
+                index,
+                frame,
+                gesture: crate::controller::dispatch::SliceGesture::Pointer,
+            }),
+            Self::SetSampleCursor { frame } => workspace.seek_media(document, assets, key, frame),
+            Self::SelectSampleSlice { index } => {
+                let Some(marker) = crate::param_ops::sampler_module(document.project(), key)
+                    .and_then(|s| s.slices.get(index))
+                else {
+                    return Ok(Reply::Done);
+                };
+                workspace.seek_media(document, assets, key, marker.frame)
+            }
+            Self::SelectSampleToolbar(index) => workspace
+                .select_sample_field(index)
+                .map_or(Reply::Done, |field| {
+                    Reply::Message(format!("Sample toolbar · {}", field.label()))
+                }),
+            Self::ResetSampleToolbar { field_idx } => {
+                if workspace.select_sample_field(field_idx).is_none() {
+                    return Ok(Reply::Done);
+                }
+                lens(workspace)?.reset()
             }
             Self::NudgeSampleToolbar { field_idx, delta } => {
-                if app
-                    .editor
-                    .workspace
-                    .select_sample_field(field_idx)
-                    .is_some()
-                {
-                    return app.nudge_sample_deck(
-                        target,
-                        delta,
-                        false,
-                        app.input().drag().is_active(),
-                    );
+                if workspace.select_sample_field(field_idx).is_none() {
+                    return Ok(Reply::Done);
                 }
-                Ok(Outcome::default())
-            }
-            Self::SetSampleCursor { frame } => {
-                app.seek_sample_frame(target, frame);
-                Ok(Outcome::default())
-            }
-            Self::SelectSampleSlice { index } => {
-                app.seek_sample_slice(target, index);
-                Ok(Outcome::default())
-            }
-            Self::SelectSampleToolbar(index) => {
-                if let Some(field) = app.editor.workspace.select_sample_field(index) {
-                    app.set_status(format!("Sample toolbar · {}", field.label()));
-                }
-                Ok(Outcome::default())
-            }
-            Self::ResetSampleToolbar { field_idx } => {
-                if app
-                    .editor
-                    .workspace
-                    .select_sample_field(field_idx)
-                    .is_some()
-                {
-                    return app.reset_sample_deck(target);
-                }
-                Ok(Outcome::default())
+                lens(workspace)?.nudge(delta, false, drag.is_active())?
             }
             Self::OpenSampleToolbarValueInput { field_idx } => {
-                if let Some(field) = app.editor.workspace.select_sample_field(field_idx) {
-                    return app.begin_sample_toolbar_value_input(field);
-                }
-                Ok(Outcome::default())
-            }
-            Self::CycleSampleLoopMode => {
-                let Some(sampler) = app.sampler_module_at(rack, zone, module) else {
-                    return Ok(Outcome::default());
+                let Some(field) = workspace.select_sample_field(field_idx) else {
+                    return Ok(Reply::Done);
                 };
-                let next = sampler.loop_mode.cycle(1);
-                app.apply(Action::SetSamplerRegion {
-                    rack,
-                    zone,
-                    module,
-                    sample_start: None,
-                    sample_end: None,
-                    loop_mode: Some(next),
-                    loop_start: None,
-                    loop_end: None,
-                    loop_xfade_ms: None,
+                value_editor::Fields::new(playback, workspace, assets)
+                    .begin_sample_toolbar_value_input(field)?
+            }
+            Self::CycleSampleLoopMode => lens(workspace)?.cycle_loop(),
+            Self::ToggleSampleSnapZero => Reply::SampleSetting(
+                crate::workspace::SampleSetting::SnapZero(!workspace.sample().snap_zero()),
+            ),
+            Self::WriteSampleRiffMetadata => Reply::command(StudioCommand::Sample {
+                target: key,
+                command: SampleCommand::WriteMetadata,
+            }),
+            Self::SampleSliceOrKitAction => {
+                let command = if workspace
+                    .active_sample_marker(
+                        Parameters::for_edit(playback, assets, workspace.arrange().step),
+                        key,
+                    )
+                    .is_some()
+                {
+                    SampleCommand::BuildKit
+                } else {
+                    SampleCommand::DetectHits
+                };
+                Reply::command(StudioCommand::Sample {
+                    target: key,
+                    command,
                 })
             }
-            Self::ToggleSampleSnapZero => Ok(app.toggle_sample_snap()),
-            Self::WriteSampleRiffMetadata => {
-                app.apply(Action::WriteSampleRiffMetadata { rack, zone, module })
-            }
-            Self::SampleSliceOrKitAction => {
-                if app.active_sample_marker(rack, zone, module).is_some() {
-                    app.open_slice_to_kit_picker(rack, zone, module)
-                } else {
-                    app.auto_slice_transients(rack, zone, module)
-                }
-            }
-            Self::BrowseSamples => app.sample_deck_browse_assign(target),
-        }
-    }
-
-    fn drag_sample_region(
-        app: &mut App,
-        (rack, zone, module): (Id, u16, u16),
-        region: SampleRegion,
-        start: Option<usize>,
-        end: Option<usize>,
-    ) -> Result<Outcome> {
-        let key = app
-            .input()
-            .drag()
-            .key(CoalesceKey::SampleRegion { rack, zone, module });
-        app.adjust_sample_region((rack, zone, module), region, start, end, key)
-    }
-
-    fn move_sample_slice(
-        app: &mut App,
-        (rack, zone, module): (Id, u16, u16),
-        index: usize,
-        frame: usize,
-    ) -> Result<Outcome> {
-        app.apply(Request::MoveSlice {
-            target: module_sample_key(rack, zone, module),
-            index,
-            frame,
-            gesture: crate::controller::dispatch::SliceGesture::Pointer,
+            Self::BrowseSamples => assign_sample(key),
         })
     }
 }

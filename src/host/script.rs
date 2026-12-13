@@ -88,7 +88,10 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
         }
         if !quit {
             if let Some(advance) = &step.advance {
-                let meter = app.project().time_signature_at(app.song_step_heard());
+                let meter = app
+                    .document()
+                    .project()
+                    .time_signature_at(app.playback().song_step_heard());
                 let steps = cadence_core::music::parse_duration_in_meter(
                     advance,
                     meter,
@@ -100,10 +103,12 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
         }
         let document = app.durable_document();
         let project = document.project();
-        let live = app.live_state();
+        let live = app.playback().live_state();
         let default_snapshot = AudioSnapshot::default();
-        let active_bpm = app.active_bpm(&default_snapshot);
-        let active_time_signature = app.active_time_signature_label(&default_snapshot);
+        let active_bpm = app.playback().active_bpm(&default_snapshot);
+        let active_time_signature = app
+            .playback()
+            .active_time_signature_label(&default_snapshot);
         let placements = project
             .lanes
             .iter()
@@ -126,15 +131,15 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
             "active_bpm": active_bpm,
             "active_time_signature": active_time_signature,
             "ready": app.ready(),
-            "mode": app.mode_name(),
-            "draft_open": app.is_authoring(),
-            "value_entry_open": app.is_value_input(),
+            "mode": app.bindings().mode_name(),
+            "draft_open": app.bindings().authoring(),
+            "value_entry_open": app.bindings().editing_value(),
             "step": live.next_step,
             "playing": live.playing,
             "active": live.active.len(),
             "pending": live.pending.len(),
             "launchables": project.lanes.iter().map(|l| l.launch.len()).sum::<usize>(),
-            "workspace": state_json::workspace_json(app.workspace()),
+            "workspace": state_json::workspace_json(app.editor().workspace().workspace()),
             "quit": quit,
         });
         state_json::add_document_fields(&mut state, &document);
@@ -208,7 +213,7 @@ mod tests {
         let mut app = test_app(project);
         app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack)))
             .unwrap();
-        let revision = app.revision();
+        let revision = app.document().revision();
         let inspect = |app: &mut App, compact: bool| {
             let request = json!({
                 "expected_revision": revision,
@@ -235,8 +240,12 @@ mod tests {
         };
         let original = inspect(&mut app, false);
         assert_eq!(original["preview_active"], false);
-        app.apply(cadence_app::StudioCommand::browse_presets(&app))
-            .unwrap();
+        app.apply(cadence_app::StudioCommand::BrowsePresets(
+            app.editor()
+                .workspace()
+                .active_voice_rack(app.document().project()),
+        ))
+        .unwrap();
         let trial = inspect(&mut app, false);
         assert_eq!(trial["preview_active"], true);
         assert_eq!(trial["dirty"], false);
@@ -281,7 +290,7 @@ mod tests {
     #[test]
     fn replay_key_script_executes_action_actions_keys_advance_and_expect_in_order() {
         let mut app = test_app(Project::demo());
-        let orig_bars = app.project().bars.get();
+        let orig_bars = app.document().project().bars.get();
         let expanded_bars = orig_bars + 4;
         let script = format!(
             concat!(
@@ -300,7 +309,7 @@ mod tests {
         let summary = replay_key_script_str(&mut app, &script).unwrap();
         assert_eq!(summary["ok"], true);
         assert_eq!(summary["key_steps"], 4);
-        assert_eq!(app.project().bpm.as_f64(), 140.0);
+        assert_eq!(app.document().project().bpm.as_f64(), 140.0);
     }
 
     #[test]
@@ -336,7 +345,7 @@ mod tests {
         let summary = replay_key_script_str(&mut app, script).unwrap();
         assert_eq!(summary["ok"], true);
         assert_eq!(summary["key_steps"], 1);
-        assert_ne!(app.project().bpm.as_f64(), 199.0);
+        assert_ne!(app.document().project().bpm.as_f64(), 199.0);
 
         // 2. Triggering an interactive file dialog in headless key replay surfaces the host error
         // instead of silently discarding `Outcome`.

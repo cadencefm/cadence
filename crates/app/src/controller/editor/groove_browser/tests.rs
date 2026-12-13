@@ -36,14 +36,16 @@ fn session(io: &Arc<MemoryHostIo>, root: &str) -> App {
             ..FilterPatch::default()
         }),
     });
-    App::with_host_io(
+    let mut app = App::with_host_io(
         project,
         LiveFlags::default(),
         DocumentPath::Opened(Path::new(root).join("song.json")),
         SampleLibrary::empty_virtual(root.into()),
         io.clone(),
     )
-    .unwrap()
+    .unwrap();
+    app.apply(StudioCommand::OpenEffect(FILTER)).unwrap();
+    app
 }
 
 fn enter_name(app: &mut App, name: &str) {
@@ -60,23 +62,23 @@ fn rejected_edit_preserves_the_heard_groove_and_load_is_one_undo() {
     let io = Arc::new(MemoryHostIo::new(SONG));
     io.insert_filter_grooves_file(LOCAL, bank(&[(7, 77), (19, 103)]));
     let mut app = session(&io, SONG);
-    let original = app.project().clone();
+    let original = app.document().project().clone();
     app.apply(crate::StudioCommand::BrowseFilterGrooves(Some(FILTER)))
         .unwrap();
     app.press_key("Down").unwrap();
-    let trial = app.project().clone();
-    let window = app.audio_project().clone();
+    let trial = app.document().project().clone();
+    let window = app.playback().audio_score().clone();
     assert_ne!(trial, original);
     assert!(app.apply(Action::DeleteEffect { device: 999 }).is_err());
-    assert_eq!(app.project(), &trial);
-    assert_eq!(app.audio_project(), &window);
+    assert_eq!(app.document().project(), &trial);
+    assert_eq!(app.playback().audio_score(), &window);
     assert_eq!(app.durable_document().project(), &original);
     app.press_key("Enter").unwrap();
-    assert_eq!(app.project(), &trial);
-    assert_eq!(app.revision(), 1);
-    assert!(!app.has_preview_browser());
+    assert_eq!(app.document().project(), &trial);
+    assert_eq!(app.document().revision(), 1);
+    assert!(!app.editor().overlays().is_preview_browser());
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project(), &original);
+    assert_eq!(app.document().project(), &original);
 }
 
 #[test]
@@ -91,14 +93,17 @@ fn exporting_an_imported_groove_does_not_copy_or_activate_a_bank() {
         path: EXTERNAL.into(),
     })
     .unwrap();
-    let before = app.project().clone();
-    let audio = app.audio_project().clone();
-    let revision = app.revision();
+    let before = app.document().project().clone();
+    let audio = app.playback().audio_score().clone();
+    let revision = app.document().revision();
     app.apply(crate::StudioCommand::BrowseFilterGrooves(Some(FILTER)))
         .unwrap();
     app.press_keys(["Down", "s"]).unwrap();
     assert_eq!(
-        app.value_input_view().unwrap().subtitle,
+        app.projection(&Default::default())
+            .value_entry()
+            .unwrap()
+            .subtitle,
         "presets/custom.grooves.json"
     );
     assert!(app.status().contains(CUSTOM));
@@ -115,15 +120,18 @@ fn exporting_an_imported_groove_does_not_copy_or_activate_a_bank() {
         io.saved_filter_grooves(LOCAL).unwrap().grooves(),
         local.grooves()
     );
-    assert_eq!(app.project(), &before);
-    assert_eq!(app.audio_project(), &audio);
+    assert_eq!(app.document().project(), &before);
+    assert_eq!(app.playback().audio_score(), &audio);
     assert_eq!(
-        app.filter_grooves().source_path(),
+        app.assets().filter_grooves().source_path(),
         Some(Path::new(EXTERNAL))
     );
-    assert_eq!(app.revision(), revision);
+    assert_eq!(app.document().revision(), revision);
     let reopened = session(&io, SONG);
-    assert_eq!(reopened.filter_grooves().grooves(), local.grooves());
+    assert_eq!(
+        reopened.assets().filter_grooves().grooves(),
+        local.grooves()
+    );
 }
 
 #[test]
@@ -132,14 +140,20 @@ fn adding_to_an_existing_project_bank_requires_the_current_confirmation() {
     let local = bank(&[(7, 67), (9, 98)]);
     io.insert_filter_grooves_file(LOCAL, local.clone());
     let mut app = session(&io, SONG);
-    app.begin_save_filter_groove(FILTER).unwrap();
+    app.apply(crate::StudioCommand::SaveFilterGroove).unwrap();
     assert_eq!(
-        app.value_input_view().unwrap().subtitle,
+        app.projection(&Default::default())
+            .value_entry()
+            .unwrap()
+            .subtitle,
         "presets/filter_grooves.json"
     );
     assert!(app.status().contains(LOCAL));
     enter_name(&mut app, "22 Reply");
-    let (_, prompt) = app.confirm_prompt().unwrap();
+    let (_, prompt) = app
+        .projection(&Default::default())
+        .confirm_prompt()
+        .unwrap();
     assert!(prompt.starts_with("presets/filter_grooves.json\nAdd slot 22"));
     assert!(prompt.contains("22 Reply"));
     let stale = app
@@ -147,38 +161,47 @@ fn adding_to_an_existing_project_bank_requires_the_current_confirmation() {
         .unwrap()
         .respond(SheetOp::ActivateButton(0));
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.value_input_view().unwrap().input, "22 Reply");
+    assert_eq!(
+        app.projection(&Default::default())
+            .value_entry()
+            .unwrap()
+            .input,
+        "22 Reply"
+    );
     assert_eq!(
         io.saved_filter_grooves(LOCAL).unwrap().grooves(),
         local.grooves()
     );
     app.press_keys(["Enter"]).unwrap();
-    app.apply_pointer_op(stale).unwrap();
-    assert!(app.in_confirm_mode());
+    app.apply(stale).unwrap();
+    assert!(app.bindings().confirming());
     assert_eq!(
         io.saved_filter_grooves(LOCAL).unwrap().grooves(),
         local.grooves()
     );
-    app.apply_pointer_op(
+    app.apply(
         app.overlay_stamp()
             .unwrap()
             .respond(SheetOp::ActivateButton(0)),
     )
     .unwrap();
-    assert!(!app.in_confirm_mode() && !app.is_value_input());
+    assert!(!app.bindings().confirming() && !app.bindings().editing_value());
     let updated = io.saved_filter_grooves(LOCAL).unwrap();
     assert_eq!(updated.len(), 3);
     assert_eq!(updated.get(7), local.get(7));
     assert_eq!(updated.get(9), local.get(9));
     assert_eq!(updated.compiled(22), local.compiled(7));
-    assert_eq!(app.filter_grooves().grooves(), local.grooves());
-    assert!(!app.dirty());
+    assert_eq!(app.assets().filter_grooves().grooves(), local.grooves());
+    assert!(!app.document().dirty());
 
     // Replacing a slot also leaves the running bank and every reference alone.
-    app.begin_save_filter_groove(FILTER).unwrap();
+    app.apply(crate::StudioCommand::SaveFilterGroove).unwrap();
     let name = format!("Counter {}", "Pulse ".repeat(9));
     enter_name(&mut app, &format!("9 {name}"));
-    let (_, prompt) = app.confirm_prompt().unwrap();
+    let (_, prompt) = app
+        .projection(&Default::default())
+        .confirm_prompt()
+        .unwrap();
     assert!(prompt.starts_with("presets/filter_grooves.json\nReplace slot 09"));
     assert!(prompt.contains("09 Pulse") && prompt.contains(name.trim()));
     app.press_keys(["y"]).unwrap();
@@ -187,10 +210,10 @@ fn adding_to_an_existing_project_bank_requires_the_current_confirmation() {
         local.compiled(7)
     );
     assert_eq!(
-        app.audio_project().mixer.resolve_filter_groove(9),
+        app.playback().audio_score().mixer.resolve_filter_groove(9),
         local.compiled(9)
     );
-    assert!(!app.dirty());
+    assert!(!app.document().dirty());
 }
 
 #[test]
@@ -200,7 +223,7 @@ fn changed_source_or_destination_invalidates_a_pending_replacement() {
     let changed = bank(&[(7, 28)]);
     io.insert_filter_grooves_file(LOCAL, local.clone());
     let mut app = session(&io, SONG);
-    app.begin_save_filter_groove(FILTER).unwrap();
+    app.apply(crate::StudioCommand::SaveFilterGroove).unwrap();
     enter_name(&mut app, "Counter");
     io.insert_filter_grooves_file(LOCAL, changed.clone());
     assert!(app.press_keys(["y"]).is_err());
@@ -208,11 +231,11 @@ fn changed_source_or_destination_invalidates_a_pending_replacement() {
         io.saved_filter_grooves(LOCAL).unwrap().grooves(),
         changed.grooves()
     );
-    assert_eq!(app.filter_grooves().grooves(), local.grooves());
-    assert!(!app.dirty());
+    assert_eq!(app.assets().filter_grooves().grooves(), local.grooves());
+    assert!(!app.document().dirty());
     app.press_keys(["Esc"]).unwrap();
 
-    app.begin_save_filter_groove(FILTER).unwrap();
+    app.apply(crate::StudioCommand::SaveFilterGroove).unwrap();
     enter_name(&mut app, "Reply");
     app.apply(Action::SetTempo { bpm: 153.0 }).unwrap();
     app.apply(Action::Undo).unwrap();
@@ -223,7 +246,7 @@ fn changed_source_or_destination_invalidates_a_pending_replacement() {
     );
     app.press_keys(["Esc"]).unwrap();
 
-    app.begin_save_filter_groove(FILTER).unwrap();
+    app.apply(crate::StudioCommand::SaveFilterGroove).unwrap();
     enter_name(&mut app, "Reply");
     app.apply(Action::ReloadGrooveBank).unwrap();
     io.insert_filter_grooves_file(EXTERNAL, local);
@@ -243,19 +266,29 @@ fn new_bank_collision_and_malformed_input_leave_audio_and_files_untouched() {
     let io = Arc::new(MemoryHostIo::new(SONG));
     io.set_filter_grooves(bank(&[(7, 47)]));
     let mut app = session(&io, SONG);
-    let before = app.audio_project().clone();
-    app.begin_save_filter_groove(FILTER).unwrap();
+    let before = app.playback().audio_score().clone();
+    app.apply(crate::StudioCommand::SaveFilterGroove).unwrap();
     enter_name(&mut app, "128 Invalid");
-    assert!(app.value_input_view().unwrap().error.is_some());
+    assert!(app
+        .projection(&Default::default())
+        .value_entry()
+        .unwrap()
+        .error
+        .is_some());
     assert!(!io.exists(Path::new(CUSTOM)));
     io.insert_file(CUSTOM, b"unrelated");
     enter_name(&mut app, "Reply");
-    assert!(app.value_input_view().unwrap().error.is_some());
+    assert!(app
+        .projection(&Default::default())
+        .value_entry()
+        .unwrap()
+        .error
+        .is_some());
     app.press_keys(["Esc"]).unwrap();
-    assert!(app.begin_save_filter_groove(FILTER).is_err());
+    assert!(app.apply(crate::StudioCommand::SaveFilterGroove).is_err());
     assert_eq!(io.read_file(CUSTOM).unwrap(), b"unrelated");
-    assert_eq!(app.audio_project(), &before);
-    assert!(!app.dirty());
+    assert_eq!(app.playback().audio_score(), &before);
+    assert!(!app.document().dirty());
 }
 
 #[test]
@@ -264,16 +297,20 @@ fn bundled_presets_and_missing_slots_cannot_be_exported_as_local_grooves() {
     io.set_bundled_root("/studio");
     io.insert_filter_grooves_file("/studio/presets/filter_grooves.json", bank(&[(7, 63)]));
     let mut app = session(&io, "/studio");
-    assert!(app.begin_save_filter_groove(FILTER).is_err());
+    assert!(app.apply(crate::StudioCommand::SaveFilterGroove).is_err());
     assert_eq!(io.file_paths().len(), 1);
 
     let mut example = session(&io, "/studio/examples/track");
     io.set_filter_grooves(bank(&[(3, 17)]));
     example.apply(Action::ReloadGrooveBank).unwrap();
-    assert!(example.begin_save_filter_groove(FILTER).is_err());
+    assert!(example
+        .apply(crate::StudioCommand::SaveFilterGroove)
+        .is_err());
     io.set_filter_grooves(bank(&[(7, 49)]));
     example.apply(Action::ReloadGrooveBank).unwrap();
-    example.begin_save_filter_groove(FILTER).unwrap();
+    example
+        .apply(crate::StudioCommand::SaveFilterGroove)
+        .unwrap();
     enter_name(&mut example, "Call");
     assert_eq!(
         io.saved_filter_grooves("/studio/examples/track/presets/custom.grooves.json")

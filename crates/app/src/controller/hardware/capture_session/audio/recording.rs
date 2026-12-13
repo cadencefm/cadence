@@ -2,11 +2,8 @@
 //! Only the host drains the device. A sealed buffer no longer depends on it.
 use super::progress::RecordingProgress;
 use super::CaptureSession;
-use crate::{
-    generation::Generation, App, ConfirmAction, Outcome, RecordingHostCommand, RecordingMode,
-    RecordingRequest,
-};
-use anyhow::{ensure, Context, Result};
+use crate::{generation::Generation, RecordingHostCommand, RecordingMode, RecordingRequest};
+use anyhow::{ensure, Result};
 use cadence_core::runtime::{AudioInputTelemetry, CaptureClock, CapturePhase};
 use cadence_core::sampler::RecordedWavStats;
 use std::path::Path;
@@ -143,76 +140,11 @@ impl RecordingState {
             .then_some("Recording held in memory · use Record Audio to retry")
     }
 
-    fn seal(
-        &mut self,
-        request: Arc<RecordingRequest>,
-        audio: CapturedAudio,
-    ) -> Result<RecordingWrite> {
-        ensure!(
-            self.active()
-                .is_some_and(|active| active.dispatched && Arc::ptr_eq(&active.request, &request)),
-            "Recording is no longer active"
-        );
-        ensure!(!audio.frames.is_empty(), "No audio frames captured");
-        let ticket = RecordingWrite(Generation::default());
-        self.state = Recording::Retained(Box::new(Retained {
-            request,
-            audio,
-            ticket: ticket.clone(),
-            failure: None,
-        }));
-        Ok(ticket)
-    }
-
-    fn publish(
-        &mut self,
-        ticket: &RecordingWrite,
-        step_secs: f64,
-        write: impl FnOnce(&CapturedAudio, &Path) -> Result<RecordedWavStats>,
-    ) -> Result<crate::bounce::SampleLandingSpec> {
-        let held = self.retained_mut(ticket)?;
-        ensure!(
-            held.failure.is_none(),
-            "This recording write has already been attempted"
-        );
-        let stats = write(&held.audio, &held.request.output_path).inspect_err(|error| {
-            held.failure = Some(format!("{error:#}"));
-        })?;
-        let landing = held.request.landing(step_secs, &held.audio, stats);
-        // The WAV is durable. Release the buffer before decoding the file for playback.
-        self.state = Recording::Idle;
-        Ok(landing)
-    }
-
     fn retained_mut(&mut self, ticket: &RecordingWrite) -> Result<&mut Retained> {
         match &mut self.state {
             Recording::Retained(held) if held.ticket == *ticket => Ok(held),
             _ => anyhow::bail!("Recording request expired"),
         }
-    }
-    fn retry(
-        &mut self,
-        ticket: &RecordingWrite,
-        destination: Option<(String, std::path::PathBuf)>,
-    ) -> Result<RecordingWrite> {
-        let held = self.retained_mut(ticket)?;
-        if let Some((relative, absolute)) = destination {
-            let request = Arc::make_mut(&mut held.request);
-            request.relative_path = relative;
-            request.output_path = absolute;
-        }
-        held.failure = None;
-        held.ticket.0.invalidate();
-        Ok(held.ticket.clone())
-    }
-
-    fn discard(
-        &mut self,
-        approved: crate::confirmation::ApprovedReplacement<RecordingWrite>,
-    ) -> Result<()> {
-        self.retained(approved.plan())?;
-        self.state = Recording::Idle;
-        Ok(())
     }
     pub(crate) fn pending_write(&self) -> Option<RecordingWrite> {
         match &self.state {
@@ -260,19 +192,9 @@ impl RecordingState {
 }
 
 impl CaptureSession {
-    pub(crate) fn begin_recording(
-        &mut self,
-        request: RecordingRequest,
-    ) -> Result<RecordingHostCommand> {
+    pub(in crate::controller::hardware) fn reserve_recording(&mut self) -> Result<Arm<'_>> {
         self.recording.require_released()?;
-        let request = Arc::new(request);
-        self.recording.state = Recording::Active(Active {
-            request: Arc::clone(&request),
-            dispatched: false,
-            progress: RecordingProgress::start(request.arm_spec.quantized),
-            peaks: Vec::new(),
-        });
-        Ok(RecordingHostCommand::Arm { request })
+        Ok(Arm(&mut self.recording))
     }
 
     pub(crate) fn stop_recording(&mut self) -> Option<RecordingHostCommand> {
@@ -294,20 +216,24 @@ impl CaptureSession {
         self.recording.state = Recording::Idle;
         command
     }
-
-    fn complete_recording(&mut self, request: &Arc<RecordingRequest>) -> Result<()> {
-        ensure!(
-            self.recording.owns(request),
-            "Recording is no longer active"
-        );
-        self.recording.state = Recording::Idle;
-        Ok(())
-    }
 }
 
-impl RecordingState {
-    fn claim_arm(&mut self, request: &Arc<RecordingRequest>) -> Result<()> {
-        let Recording::Active(active) = &mut self.state else {
+/// Host access to one capture. An input driver can acknowledge an arm,
+/// report peaks and seal a buffer. Only the session can create another arm,
+/// publish the sealed audio, retry it or authorize discard.
+pub struct RecordingInput<'a> {
+    recording: &'a mut RecordingState,
+}
+
+impl<'a> RecordingInput<'a> {
+    pub(in crate::controller::hardware) fn bind(capture: &'a mut CaptureSession) -> Self {
+        Self {
+            recording: &mut capture.recording,
+        }
+    }
+
+    pub fn claim(&mut self, request: &Arc<RecordingRequest>) -> Result<()> {
+        let Recording::Active(active) = &mut self.recording.state else {
             anyhow::bail!("Recording request expired")
         };
         ensure!(
@@ -320,139 +246,119 @@ impl RecordingState {
         Ok(())
     }
 
-    fn update_peaks(&mut self, request: &Arc<RecordingRequest>, peaks: Vec<(f32, f32)>) {
-        if let Recording::Active(active) = &mut self.state {
+    pub fn update_peaks(&mut self, request: &Arc<RecordingRequest>, peaks: Vec<(f32, f32)>) {
+        if let Recording::Active(active) = &mut self.recording.state {
             if active.dispatched && Arc::ptr_eq(request, &active.request) {
                 active.peaks = peaks;
             }
         }
     }
-}
 
-impl App {
-    /// The hardware gate may be opened only once for each arm.
-    pub fn claim_recording_arm(&mut self, request: &Arc<RecordingRequest>) -> Result<()> {
-        self.hardware.capture.recording.claim_arm(request)
-    }
-
-    pub fn set_recording_preview_peaks(
-        &mut self,
-        request: &Arc<RecordingRequest>,
-        peaks: Vec<(f32, f32)>,
-    ) {
-        self.hardware.capture.recording.update_peaks(request, peaks);
-    }
-
-    pub fn disarm_recording(&mut self, request: &Arc<RecordingRequest>) {
-        if self.hardware.capture.complete_recording(request).is_ok() {
-            self.set_status("Recording stopped before input began");
-        }
-    }
-
-    pub fn recording_for_exit(&mut self) -> Result<Option<RecordingWrite>> {
-        let Some(ticket) = self.recording().pending_write() else {
-            return Ok(None);
-        };
-        if self.recording().retained(&ticket)?.failure.is_some() {
-            return Ok(self.retry_recording(&ticket)?.recording_write);
-        }
-        Ok(Some(ticket))
-    }
-
-    /// Hand off drained input before attempting any fallible file operation.
-    pub fn seal_recording(
+    pub fn seal(
         &mut self,
         request: Arc<RecordingRequest>,
         audio: CapturedAudio,
     ) -> Result<RecordingWrite> {
-        self.hardware.capture.recording.seal(request, audio)
-    }
-    /// The host borrows samples only during a current, exclusive publication.
-    /// No file error or delayed response can consume a different performance.
-    pub fn publish_recording(
-        &mut self,
-        ticket: &RecordingWrite,
-        write: impl FnOnce(&CapturedAudio, &Path) -> Result<RecordedWavStats>,
-    ) -> Result<Outcome> {
-        let io = self.io.as_ref();
-        let project = self.playback.document().current_save_path();
-        let result = self.hardware.capture.recording.publish(
-            ticket,
-            self.document().compiled().step_seconds(),
-            |audio, path| {
-                io.check_generated_output(path, project)?;
-                write(audio, path)
-            },
+        ensure!(
+            self.recording
+                .active()
+                .is_some_and(|active| active.dispatched && Arc::ptr_eq(&active.request, &request)),
+            "Recording is no longer active"
         );
-        let landing = match result {
-            Ok(written) => written,
-            Err(error) => {
-                if self.recording().pending_write().as_ref() == Some(ticket) {
-                    self.clear_status();
-                    self.offer_recording_recovery();
-                }
-                return Err(error);
-            }
-        };
-        let path = landing.output_path.clone();
-        let result = self
-            .land_recorded_sample(landing)
-            .with_context(|| format!("WAV saved at {}", path.display()));
-        if let Err(error) = &result {
-            self.report_recording_error(format!("{error:#}"));
-        }
-        result
+        ensure!(!audio.frames.is_empty(), "No audio frames captured");
+        let ticket = RecordingWrite(Generation::default());
+        self.recording.state = Recording::Retained(Box::new(Retained {
+            request,
+            audio,
+            ticket: ticket.clone(),
+            failure: None,
+        }));
+        Ok(ticket)
     }
 
-    pub(crate) fn offer_recording_recovery(&mut self) -> bool {
-        let Some(ticket) = self.recording().pending_write() else {
+    pub(in crate::controller) fn disarm(&mut self, request: &Arc<RecordingRequest>) -> bool {
+        if !self.recording.owns(request) {
             return false;
-        };
-        self.open_confirm_overlay(ConfirmAction::RecoverRecording(ticket));
+        }
+        self.recording.state = Recording::Idle;
         true
     }
 
-    pub(crate) fn discard_recording(
+    pub(in crate::controller) fn fail(&mut self, message: String) -> bool {
+        if self.recording.is_active() || self.recording.needs_recovery() {
+            return false;
+        }
+        self.recording.state = Recording::Failed(format!("Audio recording failed: {message}"));
+        true
+    }
+
+    pub(in crate::controller) fn retry(
+        &mut self,
+        ticket: &RecordingWrite,
+        document: &crate::DurableDocument<'_>,
+    ) -> Result<RecordingWrite> {
+        let request = &self.recording.retained(ticket)?.request;
+        let destination =
+            document.retry_recording_path(&request.output_path, &request.rack_name)?;
+        let held = self.recording.retained_mut(ticket)?;
+        if let Some((relative, absolute)) = destination {
+            let request = Arc::make_mut(&mut held.request);
+            request.relative_path = relative;
+            request.output_path = absolute;
+        }
+        held.failure = None;
+        held.ticket.0.invalidate();
+        Ok(held.ticket.clone())
+    }
+
+    pub(in crate::controller) fn discard(
         &mut self,
         approved: crate::confirmation::ApprovedReplacement<RecordingWrite>,
-    ) -> Result<Outcome> {
-        self.hardware.capture.recording.discard(approved)?;
-        self.set_status("Discarded unsaved audio recording");
-        Ok(Outcome::default())
+    ) -> Result<()> {
+        self.recording.retained(approved.plan())?;
+        self.recording.state = Recording::Idle;
+        Ok(())
     }
 
-    pub(crate) fn retry_recording(&mut self, ticket: &RecordingWrite) -> Result<Outcome> {
-        let held = self.recording().retained(ticket)?;
-        let request = &held.request;
-        let destination = if self.io.exists(&request.output_path) {
-            Some(self.recording_paths(&request.rack_name)?)
-        } else {
-            None
-        };
-        let retry = self.hardware.capture.recording.retry(ticket, destination)?;
-        if matches!(self.overlays().confirm(), Some(ConfirmAction::RecoverRecording(previous)) if previous == ticket)
-        {
-            self.cancel_confirmation();
-        }
-        self.set_status("Saving retained recording…");
-        Ok(Outcome {
-            recording_write: Some(retry),
-            ..Outcome::default()
-        })
+    /// Hand off an immutable buffer. No host callback receives a session or
+    /// decides which recording to release after publication.
+    pub(in crate::controller) fn publish(
+        &mut self,
+        ticket: &RecordingWrite,
+        document: &crate::DurableDocument<'_>,
+        write: impl FnOnce(&CapturedAudio, &Path) -> Result<RecordedWavStats>,
+    ) -> Result<crate::bounce::SampleLandingSpec> {
+        let held = self.recording.retained_mut(ticket)?;
+        ensure!(
+            held.failure.is_none(),
+            "This recording write has already been attempted"
+        );
+        let path = &held.request.output_path;
+        let stats = document
+            .check_generated_output(path)
+            .and_then(|()| write(&held.audio, path))
+            .inspect_err(|error| held.failure = Some(format!("{error:#}")))?;
+        let landing = held
+            .request
+            .landing(document.score().step_seconds(), &held.audio, stats);
+        self.recording.state = Recording::Idle;
+        Ok(landing)
     }
+}
 
-    pub fn reject_capture(&mut self, request: &Arc<RecordingRequest>, reason: impl Into<String>) {
-        if self.recording().owns(request) {
-            self.hardware.capture.recording.state = Recording::Idle;
-            self.report_recording_error(reason.into());
-        }
-    }
+pub(in crate::controller) struct Arm<'a>(&'a mut RecordingState);
 
-    pub(crate) fn report_recording_error(&mut self, message: String) {
-        if !self.recording().is_active() && !self.recording().needs_recovery() {
-            self.hardware.capture.recording.state =
-                Recording::Failed(format!("Audio recording failed: {message}"));
-            self.clear_status();
-        }
+impl Arm<'_> {
+    /// The exclusive reservation prevents a second arm between validation
+    /// and a successful transport cue. Dropping it leaves the input idle.
+    pub(in crate::controller) fn commit(self, request: RecordingRequest) -> RecordingHostCommand {
+        let request = Arc::new(request);
+        self.0.state = Recording::Active(Active {
+            request: Arc::clone(&request),
+            dispatched: false,
+            progress: RecordingProgress::start(request.arm_spec.quantized),
+            peaks: Vec::new(),
+        });
+        RecordingHostCommand::Arm { request }
     }
 }

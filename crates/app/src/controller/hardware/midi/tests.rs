@@ -6,18 +6,18 @@ use cadence_core::runtime::MidiMessage;
 #[test]
 fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.json")).unwrap();
-    let rack_id = app.project().voice_racks().next().unwrap().id;
+    let rack_id = app.document().project().voice_racks().next().unwrap().id;
     app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
     // Focus Cutoff or first parameter on the Sound Rack deck.
-    app.apply(crate::Cursor::Control(0));
-    let target_addr = match app.control_descriptors()[0].target {
+    app.apply(crate::Cursor::Control(0)).unwrap();
+    let target_addr = match app.controls().rows()[0].target {
         ControlTarget::Param(addr) => addr,
         _ => panic!("expected param control"),
     };
 
     // 1. Arm MIDI Learn, send CC 74 on ch 0 -> binds immediately!
-    app.toggle_midi_learn();
+    app.apply(crate::StudioCommand::MidiLearn).unwrap();
     assert_eq!(
         app.midi().learn_target(),
         Some(MidiTarget::Param {
@@ -25,7 +25,7 @@ fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
         })
     );
     let learn_out = app
-        .handle_midi(MidiMessage::Control {
+        .apply(MidiMessage::Control {
             channel: 0,
             controller: 74,
             value: 64,
@@ -33,7 +33,9 @@ fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
         .unwrap();
     assert!(app.midi().learn_target().is_none());
     assert_eq!(
-        app.midi_badge_for_param(target_addr).as_deref(),
+        app.midi_surface()
+            .midi_badge_for_param(target_addr)
+            .as_deref(),
         Some("CC 74")
     );
     assert!(learn_out
@@ -42,17 +44,18 @@ fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
         .any(|f| matches!(f, MidiFeedback::Display { .. })));
 
     // 2. Soft pickup prevents jumping when CC starts far away from current value.
-    app.set_midi_pickup_choice(true);
-    let before = app.read_param_normalized(target_addr).unwrap();
+    app.apply(crate::Action::SetMidiPickup { enabled: true })
+        .unwrap();
+    let before = app.parameters().read_param_normalized(target_addr).unwrap();
     let far_cc: u8 = if before > 0.5 { 2 } else { 125 };
     let pickup_out = app
-        .handle_midi(MidiMessage::Control {
+        .apply(MidiMessage::Control {
             channel: 0,
             controller: 74,
             value: far_cc,
         })
         .unwrap();
-    assert!((app.read_param_normalized(target_addr).unwrap() - before).abs() < 1e-4);
+    assert!((app.parameters().read_param_normalized(target_addr).unwrap() - before).abs() < 1e-4);
     assert!(pickup_out.midi_feedback.iter().any(|f| matches!(
         f,
         MidiFeedback::Display { line1, .. } if line1.contains("Pickup")
@@ -60,7 +63,7 @@ fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
 
     // 3. Move CC onto current normalized value to latch pickup, then sweep!
     let latch_cc = (before * 127.0).round() as u8;
-    app.handle_midi(MidiMessage::Control {
+    app.apply(MidiMessage::Control {
         channel: 0,
         controller: 74,
         value: latch_cc,
@@ -68,17 +71,17 @@ fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
     .unwrap();
     let sweep_cc: u8 = if before > 0.5 { 20 } else { 110 };
     let sweep_out = app
-        .handle_midi(MidiMessage::Control {
+        .apply(MidiMessage::Control {
             channel: 0,
             controller: 74,
             value: sweep_cc,
         })
         .unwrap();
     assert!(sweep_out.changed);
-    assert!((app.read_param_normalized(target_addr).unwrap() - before).abs() > 0.05);
+    assert!((app.parameters().read_param_normalized(target_addr).unwrap() - before).abs() > 0.05);
 
     // 4. Unlearn the focused parameter mapping.
-    app.unlearn_midi_target(None);
+    app.press_keys(["m", "x"]).unwrap();
     assert!(app.config().midi_mappings.is_empty());
 }
 
@@ -104,17 +107,20 @@ fn minilab3_daw_profile_macros_transport_pads_and_mmc_emit_feedback() {
         .any(|f| matches!(f, MidiFeedback::PadRgb { .. })));
 
     // Disable pickup so CC 86 immediately sweeps Focused Macro 1.
-    app.set_midi_pickup_choice(false);
-    let mac_addr = app.focused_macro_targets()[0].1;
+    app.apply(crate::Action::SetMidiPickup { enabled: false })
+        .unwrap();
+    let mac_addr = app.midi_surface().focused_macro_targets()[0].1;
     let out_knob = app
-        .handle_midi(MidiMessage::Control {
+        .apply(MidiMessage::Control {
             channel: 0,
             controller: 86,
             value: 100,
         })
         .unwrap();
     assert!(out_knob.changed);
-    assert!((app.read_param_normalized(mac_addr).unwrap() - (100.0 / 127.0)).abs() < 0.05);
+    assert!(
+        (app.parameters().read_param_normalized(mac_addr).unwrap() - (100.0 / 127.0)).abs() < 0.05
+    );
     assert!(out_knob.midi_feedback.iter().any(|f| matches!(
         f,
         MidiFeedback::Display {
@@ -124,8 +130,8 @@ fn minilab3_daw_profile_macros_transport_pads_and_mmc_emit_feedback() {
     )));
 
     // Universal MMC Play / Stop works cleanly!
-    let play_out = app.handle_midi(MidiMessage::Mmc { command: 0x02 }).unwrap();
-    assert!(app.playing());
+    let play_out = app.apply(MidiMessage::Mmc { command: 0x02 }).unwrap();
+    assert!(app.playback().playing());
     assert!(play_out.midi_feedback.iter().any(|f| matches!(
         f,
         MidiFeedback::TransportLed {
@@ -133,8 +139,8 @@ fn minilab3_daw_profile_macros_transport_pads_and_mmc_emit_feedback() {
             active: true
         }
     )));
-    let stop_out = app.handle_midi(MidiMessage::Mmc { command: 0x01 }).unwrap();
-    assert!(!app.playing());
+    let stop_out = app.apply(MidiMessage::Mmc { command: 0x01 }).unwrap();
+    assert!(!app.playback().playing());
     assert!(stop_out.midi_feedback.iter().any(|f| matches!(
         f,
         MidiFeedback::TransportLed {
@@ -149,7 +155,7 @@ fn minilab3_daw_profile_macros_transport_pads_and_mmc_emit_feedback() {
     })
     .unwrap();
     let pad_out = app
-        .handle_midi(MidiMessage::NoteOn {
+        .apply(MidiMessage::NoteOn {
             channel: 9,
             note: 37,
             velocity: 110,
@@ -163,6 +169,7 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.json")).unwrap();
     // Find a literal Notes node and select it.
     let note_node_id = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -170,32 +177,32 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
         .unwrap()
         .id;
     app.apply(StudioCommand::OpenNode(note_node_id)).unwrap();
-    app.apply(crate::Cursor::Step(0));
+    app.apply(crate::Cursor::Step(0)).unwrap();
 
     // Enable MIDI record.
-    app.toggle_midi_record();
+    app.apply(crate::StudioCommand::ToggleMidiRecord).unwrap();
     assert!(app.midi().recording());
 
     // Stopped: step entry writes step 0 and advances cursor to 1!
     let out1 = app
-        .handle_midi(MidiMessage::NoteOn {
+        .apply(MidiMessage::NoteOn {
             channel: 0,
             note: 62,
             velocity: 100,
         })
         .unwrap();
     assert!(out1.changed);
-    assert_eq!(app.cursor(), 1);
+    assert_eq!(app.editor().workspace().material_position().step(), 1);
 
     // Playing: two simultaneous notes on the same heard step stack into a real chord!
     app.apply(Action::Play { playing: true }).unwrap();
-    app.handle_midi(MidiMessage::NoteOn {
+    app.apply(MidiMessage::NoteOn {
         channel: 0,
         note: 62,
         velocity: 100,
     })
     .unwrap();
-    app.handle_midi(MidiMessage::NoteOn {
+    app.apply(MidiMessage::NoteOn {
         channel: 0,
         note: 65,
         velocity: 96,
@@ -204,11 +211,11 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
     let NodeBody::Notes {
         length_steps,
         events,
-    } = &app.node(note_node_id).unwrap().body
+    } = &app.document().project().node(note_node_id).unwrap().body
     else {
         panic!("expected notes node");
     };
-    let step_idx = (app.song_step_heard() % u64::from((*length_steps).max(1))) as u32;
+    let step_idx = (app.playback().song_step_heard() % u64::from((*length_steps).max(1))) as u32;
     let recorded = events
         .iter()
         .find(|ev| ev.step == step_idx)
@@ -268,40 +275,39 @@ fn pinned_midi_phrase(scope: MaterialEditScope) -> App {
     });
     project.instances.push(repeat);
     let mut app = App::new_in_memory(project, "/studio/verse.json".into()).unwrap();
-    app.apply_pointer_op(ScoreOp::OpenArrangePlacement {
+    app.apply(ScoreOp::OpenArrangePlacement {
         lane_id: 21,
         placement_id: 101,
         start_step: 36,
     })
     .unwrap();
     let tile = app.layout().focus();
-    app.apply_pointer_op(WorkspaceOp::ToggleTilePin(tile))
-        .unwrap();
+    app.apply(WorkspaceOp::ToggleTilePin(tile)).unwrap();
     let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
-    app.apply_pointer_op(WorkspaceOp::FocusTile(score)).unwrap();
-    app.apply_pointer_op(ScoreOp::SelectArrangePlacement {
+    app.apply(WorkspaceOp::FocusTile(score)).unwrap();
+    app.apply(ScoreOp::SelectArrangePlacement {
         lane_id: 20,
         placement_id: 100,
         start_step: 4,
     })
     .unwrap();
     if scope.local_placement().is_none() {
-        app.apply_pointer_op(MaterialOp::SelectMaterialStage {
+        app.apply(MaterialOp::SelectMaterialStage {
             tile,
             node_id: 1,
             step: None,
         })
         .unwrap();
     }
-    app.apply_pointer_op(MaterialOp::SetMaterialEditScope { tile, scope })
+    app.apply(MaterialOp::SetMaterialEditScope { tile, scope })
         .unwrap();
-    assert_eq!(app.focus_context().visit, Some(41));
-    app.toggle_midi_record();
+    assert_eq!(app.controls().focus_context().visit, Some(41));
+    app.apply(crate::StudioCommand::ToggleMidiRecord).unwrap();
     app
 }
 
 fn play_recorded_note(app: &mut App, note: u8) -> Outcome {
-    app.handle_midi(MidiMessage::NoteOn {
+    app.apply(MidiMessage::NoteOn {
         channel: 0,
         note,
         velocity: 96,
@@ -310,7 +316,8 @@ fn play_recorded_note(app: &mut App, note: u8) -> Outcome {
 }
 
 fn lead_pitches(app: &App, step: u32) -> Vec<u8> {
-    app.project()
+    app.document()
+        .project()
         .trace_step(21, step, &[])
         .unwrap()
         .sounding_notes
@@ -322,8 +329,8 @@ fn lead_pitches(app: &App, step: u32) -> Vec<u8> {
 #[test]
 fn midi_step_entry_writes_the_local_placement_clock_beyond_the_source_period() {
     let mut app = pinned_midi_phrase(MaterialEditScope::PlacementLocal(101));
-    let original = app.project().nodes.clone();
-    app.apply(crate::Cursor::Step(14));
+    let original = app.document().project().nodes.clone();
+    app.apply(crate::Cursor::Step(14)).unwrap();
     let out = play_recorded_note(&mut app, 64);
     assert!(out.changed, "{}", app.status());
     assert!(matches!(
@@ -334,9 +341,9 @@ fn midi_step_entry_writes_the_local_placement_clock_beyond_the_source_period() {
             ..
         })]
     ));
-    assert_eq!(app.cursor(), 15);
-    assert_eq!(app.project().nodes, original);
-    let block = app.project().block(101, Some(41)).unwrap();
+    assert_eq!(app.editor().workspace().material_position().step(), 15);
+    assert_eq!(app.document().project().nodes, original);
+    let block = app.document().project().block(101, Some(41)).unwrap();
     let changes = &block.as_play().unwrap().exceptions;
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].step, 14);
@@ -375,7 +382,7 @@ fn live_midi_round_trips_both_ends_of_a_transposed_phrase() {
 #[test]
 fn live_midi_chord_uses_the_pinned_visit_and_survives_the_first_private_edit() {
     let mut app = pinned_midi_phrase(MaterialEditScope::ThisVisit(41));
-    let original = app.node(1).unwrap().clone();
+    let original = app.document().project().node(1).unwrap().clone();
     app.apply(Action::CueSong {
         step: 36,
         play: true,
@@ -395,20 +402,42 @@ fn live_midi_chord_uses_the_pinned_visit_and_survives_the_first_private_edit() {
     }
     assert_eq!(lead_pitches(&app, 4), [72]);
     assert_eq!(lead_pitches(&app, 36), [76, 79]);
-    assert_eq!(app.node(1).unwrap(), &original);
-    assert_eq!(app.project().instance(41).unwrap().node_overrides.len(), 1);
-    assert!(app.project().section(30).unwrap().node_overrides.is_empty());
+    assert_eq!(app.document().project().node(1).unwrap(), &original);
+    assert_eq!(
+        app.document()
+            .project()
+            .instance(41)
+            .unwrap()
+            .node_overrides
+            .len(),
+        1
+    );
+    assert!(app
+        .document()
+        .project()
+        .section(30)
+        .unwrap()
+        .node_overrides
+        .is_empty());
 }
 
 #[test]
 fn midi_step_entry_writes_a_section_copy_in_the_pinned_key() {
     let mut app = pinned_midi_phrase(MaterialEditScope::SharedSection(30));
-    let original = app.node(1).unwrap().clone();
-    assert_eq!(app.cursor(), 1);
+    let original = app.document().project().node(1).unwrap().clone();
+    assert_eq!(app.editor().workspace().material_position().step(), 1);
     assert!(play_recorded_note(&mut app, 64).changed, "{}", app.status());
-    assert_eq!(app.cursor(), 2);
-    assert_eq!(app.node(1).unwrap(), &original);
-    assert_eq!(app.project().section(30).unwrap().node_overrides.len(), 1);
+    assert_eq!(app.editor().workspace().material_position().step(), 2);
+    assert_eq!(app.document().project().node(1).unwrap(), &original);
+    assert_eq!(
+        app.document()
+            .project()
+            .section(30)
+            .unwrap()
+            .node_overrides
+            .len(),
+        1
+    );
     assert_eq!(lead_pitches(&app, 4), [74]);
     assert_eq!(lead_pitches(&app, 36), [76]);
 }
@@ -416,15 +445,15 @@ fn midi_step_entry_writes_a_section_copy_in_the_pinned_key() {
 #[test]
 fn live_midi_skips_a_different_visit_and_an_overridden_lane() {
     let mut app = pinned_midi_phrase(MaterialEditScope::SharedSection(30));
-    let original = app.project().clone();
-    let cursor = app.cursor();
+    let original = app.document().project().clone();
+    let cursor = app.editor().workspace().material_position().step();
     app.apply(Action::CueSong {
         step: 4,
         play: true,
     })
     .unwrap();
     assert!(!play_recorded_note(&mut app, 64).changed);
-    assert_eq!(app.project(), &original);
+    assert_eq!(app.document().project(), &original);
     app.apply(Action::CueSong {
         step: 36,
         play: true,
@@ -437,10 +466,10 @@ fn live_midi_skips_a_different_visit_and_an_overridden_lane() {
     })
     .unwrap();
     app.apply(crate::Action::Advance { steps: 1 }).unwrap();
-    assert!(app.live().lane_state(21).is_some());
+    assert!(app.playback().performance().lane_state(21).is_some());
     assert!(!play_recorded_note(&mut app, 67).changed);
-    assert_eq!(app.project(), &original);
-    assert_eq!(app.cursor(), cursor);
+    assert_eq!(app.document().project(), &original);
+    assert_eq!(app.editor().workspace().material_position().step(), cursor);
 }
 
 #[test]
@@ -452,7 +481,7 @@ fn live_midi_starts_a_new_chord_after_changing_write_scope_on_the_same_step() {
     })
     .unwrap();
     assert!(play_recorded_note(&mut app, 76).changed, "{}", app.status());
-    app.apply_pointer_op(crate::pointer::MaterialOp::SetMaterialEditScope {
+    app.apply(crate::pointer::MaterialOp::SetMaterialEditScope {
         tile: app.layout().focus(),
         scope: MaterialEditScope::ThisVisit(41),
     })
@@ -465,11 +494,19 @@ fn live_midi_starts_a_new_chord_after_changing_write_scope_on_the_same_step() {
 #[test]
 fn jam_on_another_lane_plays_without_writing_into_the_pinned_phrase() {
     let mut app = pinned_midi_phrase(MaterialEditScope::SharedSource);
-    let before = app.project().clone();
-    let cursor = app.cursor();
+    let before = app.document().project().clone();
+    let cursor = app.editor().workspace().material_position().step();
     app.press_key("Ctrl+j").unwrap();
-    app.press_key(&app.lane_key_char(20).unwrap().to_string())
-        .unwrap();
+    app.press_key(
+        &crate::commands::performance::PerformanceBank::new(
+            app.document().project(),
+            app.editor().input(),
+        )
+        .lane_key(20)
+        .unwrap()
+        .to_string(),
+    )
+    .unwrap();
     let played = play_recorded_note(&mut app, 67);
     assert!(matches!(
         played.live_notes.as_slice(),
@@ -479,8 +516,8 @@ fn jam_on_another_lane_plays_without_writing_into_the_pinned_phrase() {
             ..
         })]
     ));
-    assert_eq!(app.project(), &before);
-    assert_eq!(app.cursor(), cursor);
+    assert_eq!(app.document().project(), &before);
+    assert_eq!(app.editor().workspace().material_position().step(), cursor);
 }
 
 #[test]
@@ -492,12 +529,12 @@ fn rejected_midi_fork_does_not_advance_step_entry() {
         },
     })
     .unwrap();
-    let cursor = app.cursor();
-    let before = app.project().clone();
+    let cursor = app.editor().workspace().material_position().step();
+    let before = app.document().project().clone();
     let out = play_recorded_note(&mut app, 67);
     assert!(!out.changed);
-    assert_eq!(app.project(), &before);
-    assert_eq!(app.cursor(), cursor);
+    assert_eq!(app.document().project(), &before);
+    assert_eq!(app.editor().workspace().material_position().step(), cursor);
     assert!(
         app.status().contains("identity space exhausted"),
         "{}",
@@ -528,15 +565,15 @@ fn live_midi_preserves_a_quiet_attack_without_borrowing_an_unrelated_lanes_trans
     project.lanes[1].launch.push(Launchable::new(1));
     let mut app = App::new_in_memory(project, "/studio/lead.json".into()).unwrap();
     app.apply(StudioCommand::OpenNode(1)).unwrap();
-    assert_eq!(app.selected_lane(), Some(20));
-    app.toggle_midi_record();
+    assert_eq!(app.editor().workspace().selection().lane(), Some(20));
+    app.apply(crate::StudioCommand::ToggleMidiRecord).unwrap();
     app.apply(Action::CueSong {
         step: 0,
         play: true,
     })
     .unwrap();
     let out = app
-        .handle_midi(MidiMessage::NoteOn {
+        .apply(MidiMessage::NoteOn {
             channel: 0,
             note: 60,
             velocity: 1,
@@ -547,7 +584,7 @@ fn live_midi_preserves_a_quiet_attack_without_borrowing_an_unrelated_lanes_trans
         panic!("Expected one MIDI attack");
     };
     assert_eq!(attack.rack_id, 11);
-    let NodeBody::Notes { events, .. } = &app.node(1).unwrap().body else {
+    let NodeBody::Notes { events, .. } = &app.document().project().node(1).unwrap().body else {
         panic!("Expected Notes");
     };
     assert_eq!(events[0].pitch, Pitch::degree(1));
@@ -580,8 +617,8 @@ fn midi_recording_outside_material_uses_a_playable_lane_definition() {
     let mut app = App::new_in_memory(project, "/studio/controller.json".into()).unwrap();
     app.apply(StudioCommand::OpenNode(2)).unwrap();
     app.apply(StudioCommand::GoDeck(DeckKind::Midi)).unwrap();
-    app.toggle_midi_record();
-    assert_eq!(app.selected_node(), Some(2));
+    app.apply(crate::StudioCommand::ToggleMidiRecord).unwrap();
+    assert_eq!(app.editor().workspace().selection().node(), Some(2));
     assert!(play_recorded_note(&mut app, 64).changed, "{}", app.status());
     app.apply(Action::CueSong {
         step: 11,
@@ -589,12 +626,12 @@ fn midi_recording_outside_material_uses_a_playable_lane_definition() {
     })
     .unwrap();
     assert!(play_recorded_note(&mut app, 67).changed, "{}", app.status());
-    let NodeBody::Notes { events, .. } = &app.node(1).unwrap().body else {
+    let NodeBody::Notes { events, .. } = &app.document().project().node(1).unwrap().body else {
         panic!("Expected the launchable Notes source");
     };
     assert_eq!(events.len(), 2);
     assert_eq!((events[0].step, events[1].step), (0, 3));
-    assert_eq!(app.selected_node(), Some(2));
+    assert_eq!(app.editor().workspace().selection().node(), Some(2));
 }
 
 #[test]
@@ -603,6 +640,7 @@ fn recorded_chord_survives_midi_loss_reattack_and_reconnection_on_the_same_step(
     use std::num::NonZeroU64;
     let mut app = App::new_in_memory(Project::demo(), "live-chord.json".into()).unwrap();
     let node = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -610,28 +648,30 @@ fn recorded_chord_survives_midi_loss_reattack_and_reconnection_on_the_same_step(
         .unwrap()
         .id;
     app.apply(StudioCommand::OpenNode(node)).unwrap();
-    app.toggle_midi_record();
+    app.apply(crate::StudioCommand::ToggleMidiRecord).unwrap();
     app.apply(Action::Play { playing: true }).unwrap();
     let press = |note, velocity| MidiMessage::NoteOn {
         channel: 0,
         note,
         velocity,
     };
-    app.handle_midi(press(60, 100)).unwrap();
-    app.handle_midi(MidiInputEvent::Lost(NonZeroU64::new(1).unwrap()))
+    app.apply(press(60, 100)).unwrap();
+    app.apply(MidiInputEvent::Lost(NonZeroU64::new(1).unwrap()))
         .unwrap();
-    app.handle_midi(press(64, 100)).unwrap();
+    app.apply(press(64, 100)).unwrap();
     assert_eq!(
         app.replace_midi_input(MidiPort::Connected("Keys".into()))
             .len(),
         1
     );
-    app.handle_midi(press(67, 100)).unwrap();
-    app.handle_midi(press(60, 85)).unwrap();
-    app.handle_midi(press(64, 70)).unwrap();
-    let step = app.song_step_heard() as u32;
+    app.apply(press(67, 100)).unwrap();
+    app.apply(press(60, 85)).unwrap();
+    app.apply(press(64, 70)).unwrap();
+    let step = app.playback().song_step_heard() as u32;
     let events = app
-        .material_context()
+        .editor()
+        .workspace()
+        .material_context(app.document().project())
         .authored_notes_at(node, step)
         .unwrap();
     assert_eq!(events.len(), 1);
@@ -666,7 +706,8 @@ fn armed_cc_recording(mut project: Project) -> (App, [(ParamRef, MidiMessage); 2
         param: OutParam::Pan,
     };
     let mut app = App::new_in_memory(project, "recording.json".into()).unwrap();
-    app.set_midi_pickup_choice(false);
+    app.apply(crate::Action::SetMidiPickup { enabled: false })
+        .unwrap();
     let mut config = app.config().clone();
     let controls = [(7, pan), (74, ParamRef::Macro { index: 0 })].map(|(cc, address)| {
         let target = match address {
@@ -693,7 +734,7 @@ fn armed_cc_recording(mut project: Project) -> (App, [(ParamRef, MidiMessage); 2
     app.apply_config(config).unwrap();
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     app.apply(Action::Play { playing: true }).unwrap();
-    app.toggle_midi_record();
+    app.apply(crate::StudioCommand::ToggleMidiRecord).unwrap();
     (app, controls)
 }
 
@@ -712,7 +753,8 @@ fn rejected_cc_recording_preserves_live_rides_take_and_recording_state() {
     }
     let (mut app, controls) = armed_cc_recording(project);
     let take_events = |app: &App| {
-        app.current_take()
+        app.playback()
+            .current_take()
             .unwrap()
             .events
             .iter()
@@ -720,28 +762,28 @@ fn rejected_cc_recording_preserves_live_rides_take_and_recording_state() {
             .collect::<Vec<_>>()
     };
     for (target, message) in controls {
-        assert!(app.project().driver(target).is_none());
+        assert!(app.document().project().driver(target).is_none());
         app.apply(Action::LiveValue {
             target,
             value: Some(0.25),
         })
         .unwrap();
-        let revision = app.revision();
-        let sequence = app.live().sequence;
+        let revision = app.document().revision();
+        let sequence = app.playback().performance().sequence;
         let events = take_events(&app);
         let error = app
-            .handle_midi(message)
+            .apply(message)
             .expect_err("a new automation curve would exceed the project node limit");
         assert!(error.to_string().contains("workspace bounds"), "{error:#}");
-        assert_eq!(app.live().live_value(target), Some(0.25));
-        assert_eq!(app.live().sequence, sequence);
+        assert_eq!(app.playback().performance().live_value(target), Some(0.25));
+        assert_eq!(app.playback().performance().sequence, sequence);
         assert_eq!(take_events(&app), events);
-        assert_eq!(app.revision(), revision);
+        assert_eq!(app.document().revision(), revision);
         assert!(app
             .document()
             .peek_step(document::HistoryStep::Undo)
             .is_none());
-        assert_eq!(app.midi_cc_last_recorded(), None);
+        assert_eq!(app.midi().last_recorded_target(), None);
         assert_eq!(app.midi().last_gesture_tick(), None);
     }
 }
@@ -752,20 +794,20 @@ fn rerecording_the_same_cc_point_releases_one_ride_without_an_authored_change() 
 
     let (mut app, controls) = armed_cc_recording(Project::demo());
     for (target, message) in controls {
-        assert!(app.handle_midi(message).unwrap().changed);
-        assert!(app.project().driver(target).is_some());
-        assert!(app.midi_cc_last_recorded().is_some());
-        let revision = app.revision();
+        assert!(app.apply(message).unwrap().changed);
+        assert!(app.document().project().driver(target).is_some());
+        assert!(app.midi().last_recorded_target().is_some());
+        let revision = app.document().revision();
         app.apply(Action::LiveValue {
             target,
             value: Some(0.25),
         })
         .unwrap();
-        assert!(app.handle_midi(message).unwrap().changed);
-        assert_eq!(app.live().live_value(target), None);
-        assert!(!app.handle_midi(message).unwrap().changed);
-        assert_eq!(app.revision(), revision);
-        let take = app.current_take().unwrap();
+        assert!(app.apply(message).unwrap().changed);
+        assert_eq!(app.playback().performance().live_value(target), None);
+        assert!(!app.apply(message).unwrap().changed);
+        assert_eq!(app.document().revision(), revision);
+        let take = app.playback().current_take().unwrap();
         let release = TakeChange::LiveValue {
             target,
             value: None,
@@ -786,7 +828,7 @@ fn midi_cc_rack_out_gain_uses_headroom_taper_live_and_level_scale_when_recording
     use cadence_core::mixer::{OutParam, RackRef};
 
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.json")).unwrap();
-    let rack_id = app.project().racks[0].id;
+    let rack_id = app.document().project().racks[0].id;
     let rack_ref = RackRef::Rack(rack_id);
     app.apply_config(cadence_core::config::UserConfig {
         midi_pickup: false,
@@ -815,13 +857,15 @@ fn midi_cc_rack_out_gain_uses_headroom_taper_live_and_level_scale_when_recording
 
     // 1. Live non-recording CC 127 -> norm 1.0 -> MAX_CHANNEL_GAIN (2.0 = +6.0 dB) with dB display.
     let out_max = app
-        .handle_midi(MidiMessage::Control {
+        .apply(MidiMessage::Control {
             channel: 0,
             controller: 7,
             value: 127,
         })
         .unwrap();
-    assert!((app.rack(rack_id).unwrap().out.gain - MAX_CHANNEL_GAIN).abs() < 1e-5);
+    assert!(
+        (app.document().project().rack(rack_id).unwrap().out.gain - MAX_CHANNEL_GAIN).abs() < 1e-5
+    );
     assert!(out_max.midi_feedback.iter().any(|f| matches!(
         f,
         MidiFeedback::Display { line2, .. } if line2 == "+6.0 dB"
@@ -829,26 +873,26 @@ fn midi_cc_rack_out_gain_uses_headroom_taper_live_and_level_scale_when_recording
 
     // 2. Live non-recording CC 95 -> norm 95/127 -> norm_to_channel_gain(95/127) (~1.0 / +0.0 dB).
     let expected_mid = norm_to_channel_gain(95.0 / 127.0);
-    app.handle_midi(MidiMessage::Control {
+    app.apply(MidiMessage::Control {
         channel: 0,
         controller: 7,
         value: 95,
     })
     .unwrap();
-    assert!((app.rack(rack_id).unwrap().out.gain - expected_mid).abs() < 1e-5);
+    assert!((app.document().project().rack(rack_id).unwrap().out.gain - expected_mid).abs() < 1e-5);
 
     // 3. Armed & playing live CC recording preserves the user's base out.gain trim, records 0..1 scale, and displays %.
     app.apply(Action::Play { playing: true }).unwrap();
-    app.toggle_midi_record();
+    app.apply(crate::StudioCommand::ToggleMidiRecord).unwrap();
     let out_rec = app
-        .handle_midi(MidiMessage::Control {
+        .apply(MidiMessage::Control {
             channel: 0,
             controller: 7,
             value: 64,
         })
         .unwrap();
     assert!(
-        (app.rack(rack_id).unwrap().out.gain - expected_mid).abs() < 1e-5,
+        (app.document().project().rack(rack_id).unwrap().out.gain - expected_mid).abs() < 1e-5,
         "Rack Out Gain CC recording must preserve base fader trim instead of clobbering to 1.0"
     );
     assert!(out_rec.midi_feedback.iter().any(|f| matches!(
@@ -864,6 +908,7 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
 
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.json")).unwrap();
     let saw = app
+        .document()
         .project()
         .voice_racks()
         .find(|r| r.name == "Saw")
@@ -890,6 +935,7 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
     })
     .unwrap();
     let curve_id = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -935,14 +981,17 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
         controller: 74,
         value,
     };
-    let revision = app.revision();
-    let written = app.project().macro_control(0).unwrap().value;
+    let revision = app.document().revision();
+    let written = app.document().project().macro_control(0).unwrap().value;
 
     // The knob is heard over the curve, and the song is not edited.
-    let out = app.handle_midi(knob(127)).unwrap();
-    assert_eq!(app.live().live_value(target), Some(1.0));
-    assert_eq!(app.revision(), revision);
-    assert_eq!(app.project().macro_control(0).unwrap().value, written);
+    let out = app.apply(knob(127)).unwrap();
+    assert_eq!(app.playback().performance().live_value(target), Some(1.0));
+    assert_eq!(app.document().revision(), revision);
+    assert_eq!(
+        app.document().project().macro_control(0).unwrap().value,
+        written
+    );
     assert!(out.midi_feedback.iter().any(|f| matches!(
         f,
         MidiFeedback::Display { line2, .. } if line2 == "100%"
@@ -950,16 +999,17 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
 
     // Recording the knob writes the curve, so the live value steps aside to let it be heard.
     app.apply(Action::Play { playing: true }).unwrap();
-    app.toggle_midi_record();
-    app.handle_midi(knob(64)).unwrap();
-    assert_eq!(app.live().live_value(target), None);
-    assert!(app.revision() > revision);
+    app.apply(crate::StudioCommand::ToggleMidiRecord).unwrap();
+    app.apply(knob(64)).unwrap();
+    assert_eq!(app.playback().performance().live_value(target), None);
+    assert!(app.document().revision() > revision);
 }
 
 #[test]
 fn midi_note_recording_supports_variation_and_surfaces_errors_on_non_note_nodes() {
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("midi-var-rec.json")).unwrap();
     let base_notes_id = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -981,17 +1031,17 @@ fn midi_note_recording_supports_variation_and_surfaces_errors_on_non_note_nodes(
     })
     .unwrap();
     app.apply(StudioCommand::OpenNode(var_id)).unwrap();
-    app.apply(crate::Cursor::Step(2));
-    app.toggle_midi_record();
+    app.apply(crate::Cursor::Step(2)).unwrap();
+    app.apply(crate::StudioCommand::ToggleMidiRecord).unwrap();
 
     // Recording a MIDI note into a Variation writes Edit::SetVariationStep onto step 2.
-    app.handle_midi(MidiMessage::NoteOn {
+    app.apply(MidiMessage::NoteOn {
         channel: 0,
         note: 64,
         velocity: 100,
     })
     .unwrap();
-    let var_node = app.node(var_id).unwrap();
+    let var_node = app.document().project().node(var_id).unwrap();
     let NodeBody::Variation { changes, .. } = &var_node.body else {
         panic!("expected Variation node");
     };
@@ -1003,6 +1053,7 @@ fn midi_note_recording_supports_variation_and_surfaces_errors_on_non_note_nodes(
     // Selecting a Rhythm node in Pattern deck surfaces a clear status error instead of
     // silently writing into an unrelated Notes node on the lane.
     let rhythm_id = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -1010,16 +1061,17 @@ fn midi_note_recording_supports_variation_and_surfaces_errors_on_non_note_nodes(
         .expect("demo Rhythm node")
         .id;
     app.apply(StudioCommand::OpenNode(rhythm_id)).unwrap();
-    app.show_workspace(Workspace::Pattern);
-    let rev_before = app.revision();
-    app.handle_midi(MidiMessage::NoteOn {
+    app.apply(crate::StudioCommand::GoDeck(crate::DeckKind::Pattern))
+        .unwrap();
+    let rev_before = app.document().revision();
+    app.apply(MidiMessage::NoteOn {
         channel: 0,
         note: 60,
         velocity: 100,
     })
     .unwrap();
     assert_eq!(
-        app.revision(),
+        app.document().revision(),
         rev_before,
         "must not silently record into an unrelated literal Notes node"
     );
@@ -1042,9 +1094,21 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
         kind: cadence_core::mixer::EffectKindTag::Delay,
     })
     .unwrap();
-    app.show_workspace(Workspace::Mixer);
-    app.set_selected_rack(RackRef::Rack(999_999));
-    let targets = app.focused_macro_targets();
+    app.apply(crate::StudioCommand::GoDeck(crate::DeckKind::Mixer))
+        .unwrap();
+    let rack_id = app.document().project().voice_racks().next().unwrap().id;
+    for rack in [rack_id, 999_999] {
+        app.apply(crate::pointer::MixerOp::SelectMixerRack(RackRef::Rack(
+            rack,
+        )))
+        .unwrap();
+        assert_eq!(
+            app.editor().workspace().selection().rack(),
+            RackRef::Rack(rack_id)
+        );
+    }
+    let surface = app.midi_surface();
+    let targets = surface.focused_macro_targets();
     assert!(
         !targets
             .iter()
@@ -1053,8 +1117,12 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
     );
 
     // 2. Discrete ZoneParam pins are skipped as continuous Smart Macro targets.
-    let rack_id = app.project().voice_racks().next().unwrap().id;
-    let mut voice = app.voice_patch(rack_id).unwrap().clone();
+    let mut voice = app
+        .document()
+        .project()
+        .voice_patch(rack_id)
+        .unwrap()
+        .clone();
     let zone_id = voice.zones[0].id;
     voice.panel_pins.insert(
         0,
@@ -1064,9 +1132,12 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
         edit: Edit::UpdateRackVoice { id: rack_id, voice },
     })
     .unwrap();
-    app.show_workspace(Workspace::Arrange);
-    app.set_selected_rack(RackRef::Rack(rack_id));
-    let macro_targets = app.focused_macro_targets();
+    app.apply(crate::StudioCommand::GoDeck(crate::DeckKind::Arrange))
+        .unwrap();
+    app.apply(crate::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        .unwrap();
+    let surface = app.midi_surface();
+    let macro_targets = surface.focused_macro_targets();
     assert!(
         !macro_targets.iter().any(|(_, a)| matches!(
             a,
@@ -1083,14 +1154,14 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
         .unwrap();
     app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
         .unwrap();
-    let cable_id = app.voice_patch(rack_id).unwrap().zones[0].cables[0].id;
-    app.apply_pointer_op(
+    let cable_id = app.document().project().voice_patch(rack_id).unwrap().zones[0].cables[0].id;
+    app.apply(
         crate::pointer::focused_test_source(&app)
             .sound(crate::pointer::SoundOp::SelectRackCable(cable_id)),
     )
     .unwrap();
     assert_eq!(
-        app.learn_target_from_focus().map(|(t, _)| t),
+        app.midi_surface().learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
             address: ParamRef::Cable {
                 rack: rack_id,
@@ -1101,6 +1172,7 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
     );
 
     let derived_id = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -1108,15 +1180,18 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
         .expect("demo parameterized node")
         .id;
     let expected_node_param = app
+        .document()
+        .project()
         .node(derived_id)
         .unwrap()
         .body
         .primary_node_param()
         .unwrap();
     app.apply(StudioCommand::OpenNode(derived_id)).unwrap();
-    app.show_workspace(Workspace::Pattern);
+    app.apply(crate::StudioCommand::GoDeck(crate::DeckKind::Pattern))
+        .unwrap();
     assert_eq!(
-        app.learn_target_from_focus().map(|(t, _)| t),
+        app.midi_surface().learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
             address: ParamRef::Node {
                 node: derived_id,
@@ -1125,9 +1200,13 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
         })
     );
 
-    app.open_song_properties(crate::song_props::SongPropRow::Tempo, false);
+    app.apply(crate::StudioCommand::SongProperties {
+        row: crate::SongPropRow::Tempo,
+        edit: false,
+    })
+    .unwrap();
     assert_eq!(
-        app.learn_target_from_focus().map(|(t, _)| t),
+        app.midi_surface().learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
             address: ParamRef::Song {
                 slot: ConductorSlotParam::Tempo,
@@ -1138,14 +1217,33 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
 
     // 4. ADD MIDI MAPPING picker includes all ParamRef families (Rack, Zone, Module, Cable,
     //    Channel, Send, Effect, Node, Lane, Song, Section, plus ProjectMacro).
-    app.open_midi_add_mapping_picker().unwrap();
-    let Some(picker) = app.overlays().picker() else {
-        panic!("expected ADD MIDI MAPPING picker");
-    };
-    let crate::picker::Purpose::MidiAddMapping { targets } = picker.purpose() else {
-        panic!("expected MidiAddMapping purpose");
-    };
-    let has = |pred: fn(&MidiTarget) -> bool| targets.iter().any(|(t, _)| pred(t));
+    app.apply(StudioCommand::GoDevices(DevicesTab::Midi))
+        .unwrap();
+    app.press_key("c").unwrap();
+    let count = app
+        .projection(&Default::default())
+        .picker()
+        .unwrap()
+        .items
+        .len();
+    let mut targets = Vec::new();
+    for index in 0..count {
+        if index > 0 {
+            app.press_key("c").unwrap();
+        }
+        let hit = app
+            .overlay_stamp()
+            .unwrap()
+            .respond(crate::pointer::SheetOp::ActivateRow(index));
+        app.apply(hit).unwrap();
+        targets.push(
+            app.midi()
+                .learn_target()
+                .expect("mapping row arms its target"),
+        );
+        app.press_key("Esc").unwrap();
+    }
+    let has = |pred: fn(&MidiTarget) -> bool| targets.iter().any(pred);
     assert!(has(|t| matches!(
         t,
         MidiTarget::Param {
@@ -1215,9 +1313,9 @@ fn focused_macro_targets_covers_detail_section_and_mixer_sends() {
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("midi-focus.json")).unwrap();
 
     // 1. Detail::Section exposes Section Conductor slots and Section/Instance value pins.
-    let inst = app.project().instances[0].clone();
+    let inst = app.document().project().instances[0].clone();
     let sec_id = inst.section;
-    let r0 = RackRef::Rack(app.project().racks[0].id);
+    let r0 = RackRef::Rack(app.document().project().racks[0].id);
     let r0_gain = ParamRef::Out {
         rack: r0,
         param: OutParam::Gain,
@@ -1238,8 +1336,10 @@ fn focused_macro_targets_covers_detail_section_and_mixer_sends() {
         value: Some(-0.25),
     })
     .unwrap();
-    app.open_section_detail(inst.id, true);
-    let sec_targets = app.focused_macro_targets();
+    app.apply(crate::StudioCommand::OpenSection(inst.id))
+        .unwrap();
+    let surface = app.midi_surface();
+    let sec_targets = surface.focused_macro_targets();
     assert!(
         sec_targets.iter().any(|(_, a)| matches!(
             a,
@@ -1261,22 +1361,28 @@ fn focused_macro_targets_covers_detail_section_and_mixer_sends() {
 
     // 2. Mixer focus exposes ParamRef::Send alongside Gain and Pan for racks with sends.
     let ret_id = app
+        .document()
         .project()
         .racks
         .iter()
         .find(|r| r.role() == cadence_core::mixer::RackRole::Return)
         .expect("demo Return rack")
         .id;
-    let src_id = app.project().racks[0].id;
+    let src_id = app.document().project().racks[0].id;
     app.apply(Action::SetRackSend {
         rack: src_id,
         target: ret_id,
         amount: Some(0.45),
     })
     .unwrap();
-    app.show_workspace(Workspace::Mixer);
-    app.set_selected_rack(RackRef::Rack(src_id));
-    let mix_targets = app.focused_macro_targets();
+    app.apply(crate::StudioCommand::GoDeck(crate::DeckKind::Mixer))
+        .unwrap();
+    app.apply(crate::pointer::MixerOp::SelectMixerRack(RackRef::Rack(
+        src_id,
+    )))
+    .unwrap();
+    let surface = app.midi_surface();
+    let mix_targets = surface.focused_macro_targets();
     assert!(
         mix_targets.iter().any(|(_, a)| *a
             == ParamRef::Send {
@@ -1298,7 +1404,7 @@ fn reconnect_matches_only_the_lost_port_and_releases_its_original_voices() {
         .observe_midi_ports(keys.clone(), keys.clone())
         .is_empty());
     let played = app
-        .handle_midi(MidiMessage::NoteOn {
+        .apply(MidiMessage::NoteOn {
             channel: 0,
             note: 61,
             velocity: 94,
@@ -1308,7 +1414,7 @@ fn reconnect_matches_only_the_lost_port_and_releases_its_original_voices() {
         panic!("expected a held note")
     };
     let rack = attack.rack_id;
-    app.handle_midi(MidiMessage::Control {
+    app.apply(MidiMessage::Control {
         channel: 0,
         controller: 74,
         value: 45,
@@ -1322,7 +1428,7 @@ fn reconnect_matches_only_the_lost_port_and_releases_its_original_voices() {
     let released = app.replace_midi_input(lost);
     assert_eq!(released.len(), 1);
     assert_eq!((released[0].rack_id, released[0].midi), (rack, 61));
-    assert!(app.held_midi_notes().is_empty());
+    assert!(app.held_pitches().is_empty());
     assert_eq!(app.midi().input_port(), None);
     assert_eq!(app.midi().cc_value(74), None);
     assert!(app
@@ -1346,6 +1452,7 @@ fn midi_loss_releases_the_original_notes_and_marks_the_recording_incomplete() {
 
     let mut app = App::new_in_memory(Project::demo(), "midi-input.json".into()).unwrap();
     let node = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -1356,53 +1463,53 @@ fn midi_loss_releases_the_original_notes_and_marks_the_recording_incomplete() {
     assert!(app
         .replace_midi_input(MidiPort::Connected("Keys".into()))
         .is_empty());
-    app.toggle_midi_record();
+    app.apply(crate::StudioCommand::ToggleMidiRecord).unwrap();
     let play = |note| MidiMessage::NoteOn {
         channel: 0,
         note,
         velocity: 95,
     };
-    let played = app.handle_midi(play(61)).unwrap();
+    let played = app.apply(play(61)).unwrap();
     let [LiveNoteEvent::On(attack)] = played.live_notes.as_slice() else {
         panic!("expected a held note")
     };
     let first = attack.rack_id;
-    app.handle_midi(MidiMessage::Control {
+    app.apply(MidiMessage::Control {
         channel: 0,
         controller: 77,
         value: 43,
     })
     .unwrap();
     assert_eq!(app.midi().cc_value(77), Some(43));
-    let revision = app.revision();
+    let revision = app.document().revision();
     let gap = MidiInputEvent::Lost(NonZeroU64::new(3).unwrap());
-    let recovery = app.handle_midi(gap).unwrap();
+    let recovery = app.apply(gap).unwrap();
     let [LiveNoteEvent::Off(off)] = recovery.live_notes.as_slice() else {
         panic!("expected a release")
     };
     assert_eq!((off.rack_id, off.midi), (first, 61));
-    assert!(app.held_midi_notes().is_empty());
+    assert!(app.held_pitches().is_empty());
     assert_eq!(app.midi().cc_value(77), None);
     assert_eq!(app.midi().input_port(), Some("Keys"));
     assert!(app.midi().recording());
-    assert_eq!(app.revision(), revision);
+    assert_eq!(app.document().revision(), revision);
     assert!(app.status().contains("3 events"));
-    let second = app.handle_midi(play(63)).unwrap();
+    let second = app.apply(play(63)).unwrap();
     assert!(second.changed);
-    assert!(app.held_midi_notes().contains(&63));
+    assert!(app.held_pitches().contains(&63));
     app.set_status("Next step");
     let frame = app.frame_view(&AudioSnapshot::default(), "");
     assert!(frame.chrome.status_alert);
     assert!(frame.chrome.status.contains("recording incomplete"));
     assert!(frame.chrome.status.contains("Next step"));
     assert!(matches!(
-        app.handle_midi(gap).unwrap().live_notes.as_slice(),
+        app.apply(gap).unwrap().live_notes.as_slice(),
         [LiveNoteEvent::Off(_)]
     ));
     assert!(app.midi().input_warning().unwrap().contains("6 events"));
-    app.toggle_midi_record();
+    app.apply(crate::StudioCommand::ToggleMidiRecord).unwrap();
     assert!(app.status().contains("6 events"));
-    app.toggle_midi_record();
+    app.apply(crate::StudioCommand::ToggleMidiRecord).unwrap();
     assert_eq!(app.midi().input_warning(), None);
     assert!(
         !app.frame_view(&AudioSnapshot::default(), "")
@@ -1426,7 +1533,7 @@ fn replacing_an_endpoint_between_scans_reconnects_only_the_interrupted_direction
     assert!(app
         .observe_midi_ports(names.clone(), names.clone())
         .is_empty());
-    app.handle_midi(MidiMessage::NoteOn {
+    app.apply(MidiMessage::NoteOn {
         channel: 0,
         note: 62,
         velocity: 95,
@@ -1435,12 +1542,12 @@ fn replacing_an_endpoint_between_scans_reconnects_only_the_interrupted_direction
     let change = app.observe_midi_ports(names.clone(), replacement.clone());
     assert_eq!(change.output, Some(port.clone()));
     assert_eq!(change.input, None);
-    assert!(app.held_midi_notes().contains(&62));
+    assert!(app.held_pitches().contains(&62));
     let change = app.observe_midi_ports(replacement, names.clone());
     assert_eq!(change.output, None);
     assert_eq!(change.input, Some(port.clone()));
     assert_eq!(app.replace_midi_input(change.input.unwrap()).len(), 1);
-    assert!(app.held_midi_notes().is_empty());
+    assert!(app.held_pitches().is_empty());
     assert!(app
         .observe_midi_ports(names.clone(), names.clone())
         .is_empty());
@@ -1487,21 +1594,17 @@ fn held_midi_keys_retrigger_one_gate_and_release_only_its_last_owner() {
     for (first, last) in [(0, 1), (1, 0)] {
         let mut app = performance();
         for channel in [0, 0, 1] {
-            let out = app.handle_midi(note_on(channel)).unwrap();
+            let out = app.apply(note_on(channel)).unwrap();
             assert!(
                 matches!(out.live_notes.as_slice(), [On(note)] if note.rack_id == 1 && note.midi == 60)
             );
         }
-        assert_eq!(app.held_midi_notes(), [60]);
+        assert_eq!(app.held_pitches(), [60]);
         for channel in [2, first, first] {
-            assert!(app
-                .handle_midi(note_off(channel))
-                .unwrap()
-                .live_notes
-                .is_empty());
-            assert_eq!(app.held_midi_notes(), [60]);
+            assert!(app.apply(note_off(channel)).unwrap().live_notes.is_empty());
+            assert_eq!(app.held_pitches(), [60]);
         }
-        let out = app.handle_midi(note_off(last)).unwrap();
+        let out = app.apply(note_off(last)).unwrap();
         assert_eq!(
             out.live_notes,
             [Off(RackNoteOff {
@@ -1509,7 +1612,7 @@ fn held_midi_keys_retrigger_one_gate_and_release_only_its_last_owner() {
                 midi: 60
             })]
         );
-        assert!(app.held_midi_notes().is_empty());
+        assert!(app.held_pitches().is_empty());
     }
 }
 
@@ -1517,13 +1620,13 @@ fn held_midi_keys_retrigger_one_gate_and_release_only_its_last_owner() {
 fn each_midi_channel_keeps_its_rack_until_release_or_reattack() {
     use LiveNoteEvent::{Off, On};
     let mut app = performance();
-    app.handle_midi(note_on(0)).unwrap();
+    app.apply(note_on(0)).unwrap();
     app.apply(StudioCommand::OpenRack(RackRef::Rack(2)))
         .unwrap();
-    let attack = app.handle_midi(note_on(1)).unwrap();
+    let attack = app.apply(note_on(1)).unwrap();
     assert!(matches!(attack.live_notes.as_slice(), [On(note)] if note.rack_id == 2));
     assert_eq!(
-        app.handle_midi(note_off(0)).unwrap().live_notes,
+        app.apply(note_off(0)).unwrap().live_notes,
         [Off(RackNoteOff {
             rack_id: 1,
             midi: 60
@@ -1531,24 +1634,24 @@ fn each_midi_channel_keeps_its_rack_until_release_or_reattack() {
     );
     app.apply(StudioCommand::OpenRack(RackRef::Rack(1)))
         .unwrap();
-    let moved = app.handle_midi(note_on(1)).unwrap();
+    let moved = app.apply(note_on(1)).unwrap();
     assert!(
         matches!(moved.live_notes.as_slice(), [Off(old), On(new)] if old.rack_id==2 && new.rack_id==1)
     );
-    app.handle_midi(note_on(0)).unwrap();
+    app.apply(note_on(0)).unwrap();
     app.apply(StudioCommand::OpenRack(RackRef::Rack(2)))
         .unwrap();
-    let shared = app.handle_midi(note_on(0)).unwrap();
+    let shared = app.apply(note_on(0)).unwrap();
     assert!(matches!(shared.live_notes.as_slice(), [On(note)] if note.rack_id==2));
     assert_eq!(
-        app.handle_midi(note_off(1)).unwrap().live_notes,
+        app.apply(note_off(1)).unwrap().live_notes,
         [Off(RackNoteOff {
             rack_id: 1,
             midi: 60
         })]
     );
     assert_eq!(
-        app.handle_midi(note_off(0)).unwrap().live_notes,
+        app.apply(note_off(0)).unwrap().live_notes,
         [Off(RackNoteOff {
             rack_id: 2,
             midi: 60
@@ -1563,60 +1666,58 @@ fn a_jam_key_and_midi_channels_keep_the_other_source_sounding_on_interruption() 
     use LiveNoteEvent::{Off, On};
 
     let mut app = performance();
-    app.apply(crate::SessionCommand::jam(true)).unwrap();
+    app.apply(crate::StudioCommand::ToggleJam).unwrap();
     let jam = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE);
     let release = Off(RackNoteOff {
         rack_id: 1,
         midi: 60,
     });
-    assert!(
-        matches!(app.handle_key(jam).unwrap().live_notes.as_slice(), [On(note)] if note.midi == 60)
-    );
-    app.handle_midi(note_on(0)).unwrap();
-    app.handle_midi(note_on(1)).unwrap();
+    assert!(matches!(app.apply(jam).unwrap().live_notes.as_slice(), [On(note)] if note.midi == 60));
+    app.apply(note_on(0)).unwrap();
+    app.apply(note_on(1)).unwrap();
     assert!(app.replace_midi_input(MidiPort::Off).is_empty());
-    assert!(!app.hardware.capture.midi_holds(60));
-    assert_eq!(app.held_midi_notes(), [60]);
-    assert_eq!(app.release_held().live_notes, [release]);
+    assert!(app.apply(note_off(0)).unwrap().live_notes.is_empty());
+    assert_eq!(app.held_pitches(), [60]);
+    assert_eq!(app.window_lost_focus(false).live_notes, [release]);
 
-    app.handle_midi(note_on(0)).unwrap();
-    app.handle_midi(note_on(1)).unwrap();
-    app.handle_key(jam).unwrap();
-    assert!(app.release_held().live_notes.is_empty());
-    assert_eq!(app.held_midi_notes(), [60]);
+    app.apply(note_on(0)).unwrap();
+    app.apply(note_on(1)).unwrap();
+    app.apply(jam).unwrap();
+    assert!(app.window_lost_focus(false).live_notes.is_empty());
+    assert_eq!(app.held_pitches(), [60]);
     let dropped = MidiInputEvent::Lost(NonZeroU64::new(1).unwrap());
-    assert_eq!(app.handle_midi(dropped).unwrap().live_notes, [release]);
-    assert!(app.held_midi_notes().is_empty());
+    assert_eq!(app.apply(dropped).unwrap().live_notes, [release]);
+    assert!(app.held_pitches().is_empty());
 
-    app.handle_key(jam).unwrap();
-    app.handle_midi(note_on(0)).unwrap();
-    assert!(app.handle_midi(dropped).unwrap().live_notes.is_empty());
-    assert_eq!(app.release_held().live_notes, [release]);
+    app.apply(jam).unwrap();
+    app.apply(note_on(0)).unwrap();
+    assert!(app.apply(dropped).unwrap().live_notes.is_empty());
+    assert_eq!(app.window_lost_focus(false).live_notes, [release]);
 
-    app.handle_key(jam).unwrap();
-    app.handle_midi(note_on(0)).unwrap();
-    app.handle_midi(note_on(1)).unwrap();
+    app.apply(jam).unwrap();
+    app.apply(note_on(0)).unwrap();
+    app.apply(note_on(1)).unwrap();
     assert_eq!(app.shutdown().live_notes, [release]);
-    assert!(app.held_midi_notes().is_empty());
+    assert!(app.held_pitches().is_empty());
 }
 
 #[test]
 fn merged_midi_outcomes_preserve_unrelated_attacks_and_releases() {
     use LiveNoteEvent::{Off, On};
     let mut app = performance();
-    let mut batch = app.handle_midi(note_on(0)).unwrap();
+    let mut batch = app.apply(note_on(0)).unwrap();
     batch.merge(
-        app.handle_midi(MidiMessage::NoteOn {
+        app.apply(MidiMessage::NoteOn {
             channel: 1,
             note: 67,
             velocity: 108,
         })
         .unwrap(),
     );
-    batch.merge(app.handle_midi(note_off(0)).unwrap());
-    batch.merge(app.handle_midi(note_on(0)).unwrap());
+    batch.merge(app.apply(note_off(0)).unwrap());
+    batch.merge(app.apply(note_on(0)).unwrap());
     batch.merge(
-        app.handle_midi(MidiMessage::NoteOff {
+        app.apply(MidiMessage::NoteOff {
             channel: 1,
             note: 67,
         })
@@ -1626,5 +1727,5 @@ fn merged_midi_outcomes_preserve_unrelated_attacks_and_releases() {
         matches!(batch.live_notes.as_slice(), [On(a),On(b),Off(c),On(d),Off(e)]
         if [a.midi,b.midi,c.midi,d.midi,e.midi] == [60,67,60,60,67])
     );
-    assert_eq!(app.held_midi_notes(), [60]);
+    assert_eq!(app.held_pitches(), [60]);
 }

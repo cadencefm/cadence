@@ -4,6 +4,10 @@
 
 Paths are relative to the repository root. Follow [protocols and persistence](../docs/spec/protocols.md) and [verification](../docs/verification.md). Host code mediates external effects. App owns session decisions. Explicit batch requests can carry different authority from an implicit interactive action.
 
+**Host integration based on eae129ac.** [Key dispatch](../src/host/mod.rs), [protocol sequences](../src/host/protocol/mod.rs), Unix socket and MCP tests passed. Live input rejected a stale revision, accepted the same tempo edit at the current revision and restored the clean song through keyboard Undo. Check physical note release across a window change and a failed sequence while a chord is held.
+
+[Session startup](../src/main.rs) records the interactive document only after the directory lock is acquired. The controller owns the recording directory and processes native chooser replies as typed input. Check replacement guards, save continuations, script-only sessions and host inventory updates in both feature sets.
+
 ## Build and executable surface
 
 Review workspace dependency directions, feature edges, shipped binaries and actual platform coverage. Check that minimal builds cannot advertise unavailable behavior. Review the CI procedures for real execution, isolated configuration, LFS inputs and release parity. Keep the lockfile with its manifest changes.
@@ -30,6 +34,10 @@ Review workspace dependency directions, feature edges, shipped binaries and actu
 **Dialog and write authority from 2ba2a728.** [Native replies](../crates/app/src/controller/editor/file_hub/dialog.rs#L208) check the session, initiating sheet and subject and consume the request on every result. [Host hooks](../src/host/mod.rs#L795) exercise Save and Quit, cancellation, duplicate results and an unavailable chooser. Disk checks cover aliasing through a redirected parent, refusal of redirected leaf names and reserved destinations. [Output resolution](../crates/app/src/host_io.rs#L215) cannot identify every case alias of a future file. Test on both case-sensitive and case-insensitive volumes. [Existing assets](../crates/app/src/controller/dispatch/playback/assets/publication.rs#L115) are compared before replacement. Verify a late competing change cannot be lost between comparison and rename. Include project, groove and native replacement routes.
 
 ## Audio, MIDI and export
+
+**Capture delivery open from eae129ac.** [Host recording](../src/host/recording.rs), [engine handoff](../src/host/mod.rs), [control protocol](../src/host/protocol/mod.rs) and the [recording integration cases](../tests/integration/audio_recording.rs) now submit host observations through the restricted recording input. Exercise the combined tree with delayed and failed arms, input loss and delayed publication before closing these paths.
+
+**Open from eae129ac.** Codex consolidated [preview enqueue results](../src/host/mod.rs#L424). Check both failed rack routes and a successful rack, sample and transient note. Acknowledging Stop must never arm a preview. Verify a late audio snapshot leaves a newer preview alone. The current editor is awaiting app reconstruction.
 
 **Coordinated hardware verification** for [issue 84](https://github.com/cadencefm/cadence/issues/84). With the maintainer present, record a known pulse sequence, change the system device during playback, then unplug the recording interface during a separate pass. Check the actual frame count, original clock, channel assignment, interrupted status, saved prefix and ability to rearm after reconnect. Repeat before punch-in and during the compensation tail. Keep physical latency measurements distinct from synthetic results.
 
@@ -58,7 +66,7 @@ Codex from 2ba2a728 ran the release editor in a separate session with normal aud
 
 ## Remote adapters
 
-**Publication from b6bcc292.** File Hub, native chooser and explicit session paths submit [typed operations](../crates/app/src/controller/dispatch/mod.rs#L188) with distinct replacement authority. The host receives portable bundle reports without access to a second writer. Check growing takes against delayed native choices and keep the platform-specific dialog review open.
+**Publication based on eae129ac.** [Project write authority](../crates/app/src/controller/dispatch/playback/document/persistence.rs) supplies one writer. The CLI and snapshot tests submit a typed project copy that preserves the active destination, dirty state and audible preview. Ordinary Save adopts the destination after a successful write. [Recovery](../src/host/recovery.rs) submits the project, live flags and checkpoint path together. The controller remaps media before accepting the snapshot. [Bundle export](../crates/app/src/controller/dispatch/app.rs#L2336) returns the report to the host. Recheck delayed native choices and growing takes on hardware.
 
 **Dispatch review from 61c7be39.** The [action declaration](../src/host/protocol/wire.rs#L624) defines the wire fields for both exhaustive conversions. [Field conversions](../src/host/protocol/wire.rs#L484) delegate to the domain codecs, including optional and repeated values. An unknown effect now fails on decode. The [script runner](../src/host/script.rs#L52) applies single actions, action lists and duration advances through the same outcome and browser handling. Clock advancement requires the typed action. Compare cancellation and host errors across replay, interactive keys, pointer simulation and the [control socket](../src/host/protocol/mod.rs#L1494).
 

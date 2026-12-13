@@ -161,7 +161,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
 
     // Save & load RackPreset purely in memory.
     let preset_path = Path::new("/virtual/studio/lead.preset.json");
-    let rack_id = app.project().voice_racks().next().unwrap().id;
+    let rack_id = app.document().project().voice_racks().next().unwrap().id;
     app.apply(Action::SavePreset {
         rack: rack_id,
         path: preset_path.to_path_buf(),
@@ -175,35 +175,45 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
 
     // Save & load MIDI profile purely in memory.
     let midi_path = Path::new("/virtual/studio/controller.midi.json");
-    app.apply(cadence_app::FileHubTarget::SaveMidiProfile)
-        .unwrap();
+    app.apply(cadence_app::StudioCommand::FileHub(
+        cadence_app::FileHubTarget::SaveMidiProfile,
+    ))
+    .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.finish_file_dialog(&request, Some(midi_path.to_path_buf()))
+    app.apply(request.complete(Some(midi_path.to_path_buf())))
         .unwrap();
     let midi_bytes = io
         .read_file(midi_path)
         .expect("midi profile saved into MemoryHostIo");
     let parsed_midi = cadence_formats::midi_profile::parse_midi_profile_json(&midi_bytes).unwrap();
     assert!(!parsed_midi.name.is_empty());
-    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Import))
-        .unwrap();
+    app.apply(cadence_app::StudioCommand::FileHub(
+        cadence_app::FileHubTarget::Tab(FileHubTab::Import),
+    ))
+    .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.finish_file_dialog(&request, Some(midi_path.to_path_buf()))
+    app.apply(request.complete(Some(midi_path.to_path_buf())))
         .unwrap();
 
     // Save portable bundle purely in memory.
     let report = app
-        .apply(cadence_app::SaveBundle("/virtual/studio/bundle".into()))
+        .apply(cadence_app::Action::SaveBundle {
+            dir: "/virtual/studio/bundle".into(),
+        })
+        .unwrap()
+        .bundle
         .unwrap();
     assert!(io.read_file(&report.project_path).is_some());
 
     // Save UserConfig purely in memory.
-    app.save_config().unwrap();
+    app.apply(cadence_app::StudioCommand::SaveConfig).unwrap();
     assert!(io.saved_config().is_some());
 
     // Open File Hub purely in memory and verify it lists & previews virtual files.
-    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Quick))
-        .unwrap();
+    app.apply(cadence_app::StudioCommand::FileHub(
+        cadence_app::FileHubTarget::Tab(FileHubTab::Quick),
+    ))
+    .unwrap();
     let snap = cadence_core::runtime::AudioSnapshot::default();
     let frame = app.frame_view(&snap, "mem");
     assert!(
@@ -218,8 +228,11 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
             path: rbs_path.to_path_buf(),
         })
         .unwrap();
-        assert_eq!(app.project().title.as_str(), "Synthetic RBS Test");
-        assert_eq!(app.project().voice_rack_count(), 4);
+        assert_eq!(
+            app.document().project().title.as_str(),
+            "Synthetic RBS Test"
+        );
+        assert_eq!(app.document().project().voice_rack_count(), 4);
     }
     #[cfg(not(feature = "rbs"))]
     {
@@ -278,12 +291,13 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
 
     // Sample decoded purely through MemoryHostIo with zero OS filesystem reads.
     assert!(
-        app.sample_issues().is_empty(),
+        app.assets().resolved().issues().is_empty(),
         "virtual sample must resolve cleanly via HostIo; got issues: {:?}",
-        app.sample_issues()
+        app.assets().resolved().issues()
     );
     assert!(app.ready());
     let rack = app
+        .document()
         .project()
         .voice_racks()
         .find(|r| r.name == "VirtSampler")
@@ -297,7 +311,9 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
         .map(|(z, _, m, _)| (z, m))
         .expect("VirtSampler sampler module");
     let loaded = app
-        .sample_bank()
+        .assets()
+        .resolved()
+        .bank()
         .into_iter()
         .next()
         .map(|(_, s)| s)
@@ -343,7 +359,7 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
 
     // Reload the virtual project in a brand-new App over the same MemoryHostIo:
     // the fresh instance must read back all 4 persisted RIFF slice markers purely from memory!
-    let mut project2 = app.project().clone();
+    let mut project2 = app.document().project().clone();
     if let Some(patch2) = project2.rack_mut(rack_id).and_then(|r| r.voice_patch_mut()) {
         if let Some(ModuleKind::Sampler(s)) = patch2.zones[0]
             .modules
@@ -360,9 +376,11 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
         Arc::clone(&io) as Arc<dyn HostIo>,
     )
     .unwrap();
-    assert!(app2.sample_issues().is_empty());
+    assert!(app2.assets().resolved().issues().is_empty());
     let reloaded = app2
-        .sample_bank()
+        .assets()
+        .resolved()
+        .bank()
         .into_iter()
         .next()
         .map(|(_, s)| s)
@@ -398,8 +416,10 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
         clear_mixer_meters: Some(None),
         ..Outcome::default()
     };
-    app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Quick))
-        .unwrap();
+    app.apply(cadence_app::StudioCommand::FileHub(
+        cadence_app::FileHubTarget::Tab(FileHubTab::Quick),
+    ))
+    .unwrap();
     let src = Outcome {
         changed: true,
         samples_changed: true,
@@ -464,7 +484,9 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
     let (proj, _) = build_loud_synth_project();
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
     crate::common::app_with_os_io(proj, proj_path.clone(), lib)
-        .save_project(&proj_path)
+        .apply(cadence_app::Action::Save {
+            path: (proj_path).to_owned(),
+        })
         .unwrap();
 
     let mut script = fs::File::create(&script_path).unwrap();
@@ -568,11 +590,12 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
     assert!(stems_dir.join("01-Bass.wav").is_file());
     assert!(stems_dir.join("02-Lead.wav").is_file());
     assert_eq!(
-        stem_app.last_export_summary().map(|s| s.files_written),
+        stem_app.playback().last_export().map(|s| s.files_written),
         Some(3)
     );
 
     let bass = stem_app
+        .document()
         .project()
         .voice_racks()
         .find(|rack| rack.name == "Bass")
@@ -711,7 +734,7 @@ fn listen_selects_the_requested_namespace_without_editing_the_session() {
     let path = dir.path().join("ear.wav");
     let mut app =
         App::new_in_memory(shared_voice_project(1.0), dir.path().join("song.json")).unwrap();
-    let original_bpm = app.project().bpm;
+    let original_bpm = app.document().project().bpm;
     app.apply(Action::SetTempo { bpm: 132.0 }).unwrap();
     app.apply(Action::SetLaneSolo {
         lane: 2,
@@ -724,7 +747,7 @@ fn listen_selects_the_requested_namespace_without_editing_the_session() {
     })
     .unwrap();
     let before = full_state_response_json(&app, None, None);
-    let transport = (app.playing(), app.transport_step());
+    let transport = (app.playback().playing(), app.playback().transport_step());
     let render = |app: &mut App, solo: &[&str]| {
         let mut ctx = HostRequestContext {
             audio: None,
@@ -789,13 +812,16 @@ fn listen_selects_the_requested_namespace_without_editing_the_session() {
         assert_eq!(fs::read(&path).unwrap(), saved);
     }
     assert_eq!(full_state_response_json(&app, None, None), before);
-    assert_eq!((app.playing(), app.transport_step()), transport);
+    assert_eq!(
+        (app.playback().playing(), app.playback().transport_step()),
+        transport
+    );
     app.apply(Action::SetLaneMuted {
         lane: 1,
         muted: true,
     })
     .unwrap();
-    let muted = app.flags().clone();
+    let muted = app.document().flags().clone();
     let mixed = render(&mut app, &["rack:1", "lane:1"]);
     assert_eq!(
         mixed["listen"]["resolved_solo"],
@@ -803,9 +829,9 @@ fn listen_selects_the_requested_namespace_without_editing_the_session() {
     );
     assert!(mixed["listen"]["bars"][0]["peak_db"].as_f64().unwrap() > 0.0);
     assert_eq!(mixed["listen"]["bars"][1]["peak"], json!([0.0, 0.0]));
-    assert_eq!(app.flags(), &muted);
+    assert_eq!(app.document().flags(), &muted);
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project().bpm, original_bpm);
+    assert_eq!(app.document().project().bpm, original_bpm);
 
     let mut trimmed =
         App::new_in_memory(shared_voice_project(0.02), dir.path().join("trimmed.json")).unwrap();
@@ -835,7 +861,10 @@ fn listen_scripts_socket_and_mcp_deliver_the_same_passage() {
     let library = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project));
     let mut app =
         crate::common::app_with_os_io(shared_voice_project(1.0), project.clone(), library);
-    app.save_project(&project).unwrap();
+    app.apply(cadence_app::Action::Save {
+        path: (project).to_owned(),
+    })
+    .unwrap();
     let mut args = json!({"mode":"bars","start_bar":1,"end_bar":3,"sample_rate":8000,
         "solo":["lane:2"],"out_path":wav});
     fs::write(&script, format!("{}\n", json!({"listen":args}))).unwrap();
@@ -861,9 +890,12 @@ fn listen_scripts_socket_and_mcp_deliver_the_same_passage() {
     let reference = fs::read(&wav).unwrap();
 
     let server = CtlServer::bind(sock.clone(), root.join("ear.wav"), root.join("eye.png")).unwrap();
-    let mut audio =
-        AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
-            .unwrap();
+    let mut audio = AudioRuntime::start_with_samples(
+        app.playback().audio_score().clone(),
+        app.assets().resolved().bank(),
+        true,
+    )
+    .unwrap();
     std::thread::scope(|scope| {
         let clients = scope.spawn(|| {
             let ctl = |solo: &str| {
@@ -1009,9 +1041,12 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     let host_thread = std::thread::spawn(move || {
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&live_proj_path));
         let mut app = crate::common::app_with_os_io(project, live_proj_path, lib);
-        let mut engine =
-            AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
-                .unwrap();
+        let mut engine = AudioRuntime::start_with_samples(
+            app.playback().audio_score().clone(),
+            app.assets().resolved().bank(),
+            true,
+        )
+        .unwrap();
         let mut hooks = HeadlessOutcomeHooks;
         while !host_stop.load(Ordering::Acquire) {
             let summary = server.poll_and_dispatch(&mut app, &mut engine, &mut hooks, None);
@@ -1423,7 +1458,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
                 .unwrap()
                 .decoded()
             {
-                let _ = probe_app.dispatch_decoded_key(k).unwrap();
+                let _ = probe_app.apply(k).unwrap();
             }
             let probe_snap = cadence_core::runtime::AudioSnapshot::default();
             let probe_frame = probe_app.frame_view(&probe_snap, "probe");
@@ -1908,7 +1943,7 @@ fn pointer_request_validation_rejects_invalid_payloads() {
 #[test]
 fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
     let mut app = App::new_in_memory(Project::demo(), "headless-pointer.json".into()).unwrap();
-    assert!(!app.playing());
+    assert!(!app.playback().playing());
 
     let snap = cadence_core::runtime::AudioSnapshot::default();
     let frame = app.frame_view(&snap, "headless");
@@ -1985,7 +2020,7 @@ fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
     };
     let (resp1, mutated1) = run_ptr(&mut app, &mut ctx, click_play.clone());
     assert!(mutated1);
-    assert!(app.playing());
+    assert!(app.playback().playing());
     assert_eq!(resp1["playing"], true);
     assert_eq!(resp1["pointer"]["cursor"], "pointer");
     assert_eq!(resp1["pointer"]["redraw"], true);
@@ -1994,11 +2029,11 @@ fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
         .is_some_and(|h| h.contains("PlayToggle")));
 
     let (resp2, _) = run_ptr(&mut app, &mut ctx, click_play);
-    assert!(!app.playing());
+    assert!(!app.playback().playing());
     assert_eq!(resp2["playing"], false);
 
     // 2. Ctrl+Wheel over Arrange timeline zooms Arrange horizontally.
-    let h_zoom_before = app.score_viewport().zoom;
+    let h_zoom_before = app.editor().workspace().score_state().zoom;
     let (h_resp, h_mutated) = run_ptr(
         &mut app,
         &mut ctx,
@@ -2024,14 +2059,14 @@ fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
     assert!(h_mutated);
     assert_eq!(h_resp["pointer"]["redraw"], true);
     assert!(
-        app.score_viewport().zoom > h_zoom_before,
+        app.editor().workspace().score_state().zoom > h_zoom_before,
         "Ctrl+Wheel must zoom Arrange horizontally ({} -> {})",
         h_zoom_before,
-        app.score_viewport().zoom
+        app.editor().workspace().score_state().zoom
     );
 
     // 3. Alt/Option+Wheel over Arrange timeline zooms Arrange vertically.
-    let v_zoom_before = app.score_viewport().v_zoom;
+    let v_zoom_before = app.editor().workspace().score_state().v_zoom;
     let (v_resp, v_mutated) = run_ptr(
         &mut app,
         &mut ctx,
@@ -2057,10 +2092,10 @@ fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
     assert!(v_mutated);
     assert_eq!(v_resp["pointer"]["redraw"], true);
     assert!(
-        app.score_viewport().v_zoom > v_zoom_before,
+        app.editor().workspace().score_state().v_zoom > v_zoom_before,
         "Alt+Wheel must zoom Arrange vertically ({} -> {})",
         v_zoom_before,
-        app.score_viewport().v_zoom
+        app.editor().workspace().score_state().v_zoom
     );
 
     // 4. Right-click over Arrange timeline populates radial_target metadata.

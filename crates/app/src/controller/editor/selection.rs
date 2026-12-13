@@ -1,7 +1,7 @@
 //! Multi-item marquee / box selection state and atomic multi-note, step-span, and
 //! multi-placement mutations across the Pattern and Arrange decks.
 use super::*;
-use crate::workspace::{MaterialPick, MaterialRange};
+use crate::workspace::MaterialRange;
 use std::collections::BTreeSet;
 
 /// One copied note voice relative to the selection's `(start_step, anchor_midi)`.
@@ -82,33 +82,19 @@ impl PatternSelection {
 
 pub use crate::workspace::ArrangeSelection;
 
-impl App {
-    /// Marquee and anchor belonging to the active Material Rack.
-    pub fn pattern_selection(&self) -> &PatternSelection {
-        self.editor.workspace.pattern_selection()
-    }
-
+impl crate::workspace::Workspace {
     #[inline]
     pub fn has_pattern_multi_selection(&self) -> bool {
-        self.editor
-            .workspace
-            .pattern_selection()
-            .has_multi_selection(self.selected_node(), self.scope())
+        self.pattern_selection()
+            .has_multi_selection(self.selection().node(), self.pattern_scope())
     }
 
     #[inline]
     pub fn has_pattern_notes_multi_selection(&self) -> bool {
-        self.editor
-            .workspace
-            .pattern_selection()
-            .matches_context(self.selected_node(), self.scope())
-            && (!self
-                .editor
-                .workspace
-                .pattern_selection()
-                .selected_notes
-                .is_empty()
-                || self.editor.workspace.pattern_selection().note_box.is_some())
+        self.pattern_selection()
+            .matches_context(self.selection().node(), self.pattern_scope())
+            && (!self.pattern_selection().selected_notes.is_empty()
+                || self.pattern_selection().note_box.is_some())
     }
 
     #[inline]
@@ -117,81 +103,35 @@ impl App {
     }
 
     pub fn arrange_selection(&self) -> &ArrangeSelection {
-        self.arrange_ui().selection()
-    }
-
-    pub(in crate::controller) fn clear_pattern_multi_selection(&mut self) {
-        self.editor.workspace.clear_pattern_selection();
-    }
-
-    pub(in crate::controller) fn clear_arrange_multi_selection(&mut self) {
-        self.editor.workspace.clear_score_range();
-    }
-
-    pub(crate) fn pick_material(&mut self, step: usize, pick: MaterialPick) -> Result<Outcome> {
-        self.suspend_follow();
-        self.editor
-            .workspace
-            .pick_material(self.playback.project(), step, pick);
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn select_material_range(&mut self, range: MaterialRange) {
-        if let Some(message) = self
-            .editor
-            .workspace
-            .select_material_range(self.playback.project(), range)
-        {
-            self.set_status(message);
-        }
-    }
-
-    pub(crate) fn select_score_range(&mut self, range: workspace::ScoreRange) {
-        let previous = self.selected_node();
-        if let Some(count) = self
-            .editor
-            .workspace
-            .select_score_range(self.playback.project(), range)
-        {
-            self.finish_score_selection(previous);
-            self.set_status(format!(
-                "Selected {count} placement{}",
-                if count == 1 { "" } else { "s" }
-            ));
-        }
+        self.arrange().selection()
     }
 
     /// Visually select all notes/steps in the focused Pattern node (`Cmd/Ctrl+A`).
-    pub(crate) fn select_all_pattern_visual(&mut self) -> Result<()> {
-        self.selected_node().context("Select a node")?;
-        self.select_material_range(MaterialRange::All);
+    pub(crate) fn select_all_pattern_visual(&mut self, project: &Project) -> Result<()> {
+        self.selection().node().context("Select a node")?;
+        self.select_material_range(project, MaterialRange::All);
         Ok(())
     }
 
     /// Visually select all placements in the current Arrange view (`Cmd/Ctrl+A`).
-    pub(crate) fn select_all_arrange_visual(&mut self) {
-        self.select_score_range(workspace::ScoreRange::All);
+    pub(crate) fn select_all_arrange_visual(&mut self, project: &Project) {
+        self.select_score_range(project, workspace::ScoreRange::All);
     }
 
     /// Build a 2D pitch-filtered `NotesBox` clipboard payload from the active Pattern `Notes` selection.
     pub(crate) fn build_selected_notes_box_clip(
-        &mut self,
+        &self,
+        project: &Project,
     ) -> Result<(usize, u8, Vec<CopiedNoteVoice>)> {
-        self.selected_node().context("Select a note node")?;
-        let len = self.current_length().max(1);
-        let selected = self
-            .editor
-            .workspace
-            .pattern_selection()
-            .selected_notes
-            .clone();
+        self.selection().node().context("Select a note node")?;
+        let ctx = self.material_context(project);
+        let len = ctx.length().max(1);
+        let selected = &self.pattern_selection().selected_notes;
         let (s0, s1) = self
-            .editor
-            .workspace
             .pattern_selection()
             .note_box
             .map(|(sr, _)| sr)
-            .or(self.editor.workspace.pattern_selection().step_range)
+            .or(self.pattern_selection().step_range)
             .or_else(|| {
                 let min_s = selected.iter().map(|(s, _)| *s).min()?;
                 let max_s = selected.iter().map(|(s, _)| *s).max()?;
@@ -203,9 +143,8 @@ impl App {
         let span = s1 - s0 + 1;
 
         let mut voices = Vec::new();
-        let ctx = self.material_context();
         for step in s0..=s1 {
-            for v in ctx.voices_at(step) {
+            for v in ctx.checked_voices_at(step)? {
                 if selected.contains(&(step, v.midi)) {
                     voices.push(CopiedNoteVoice {
                         rel_step: step - s0,
@@ -219,21 +158,16 @@ impl App {
             .iter()
             .map(|v| v.midi)
             .min()
-            .or_else(|| {
-                self.editor
-                    .workspace
-                    .pattern_selection()
-                    .note_box
-                    .map(|(_, (m0, _))| m0)
-            })
+            .or_else(|| self.pattern_selection().note_box.map(|(_, (m0, _))| m0))
             .unwrap_or(60);
-        self.editor.workspace.set_paste_anchor(anchor_midi);
         Ok((span, anchor_midi, voices))
     }
 
     /// Build a multi-lane `Placements` clipboard payload from the active Arrange selection.
-    pub(crate) fn build_selected_placements_clip(&self) -> Result<(u32, Vec<CopiedPlacementItem>)> {
-        let project = self.project();
+    pub(crate) fn build_selected_placements_clip(
+        &self,
+        project: &Project,
+    ) -> Result<(u32, Vec<CopiedPlacementItem>)> {
         let raw: Vec<_> = self
             .arrange_selection()
             .blocks(project)
@@ -308,42 +242,59 @@ mod tests {
             placement: Some(40),
         })
         .unwrap();
-        app.apply_pointer_op(MaterialOp::MarqueeSelectPatternNotes {
+        app.apply(MaterialOp::MarqueeSelectPatternNotes {
             start_step: 0,
             end_step: 16,
             min_midi: 0,
             max_midi: 127,
         })
         .unwrap();
-        let before = app.revision();
+        let before = app.document().revision();
         assert_eq!(
-            app.pattern_selection().selected_notes,
+            app.editor().workspace().pattern_selection().selected_notes,
             BTreeSet::from([(0, 60), (16, 67)])
         );
-        let (_, _, voices) = app.build_selected_notes_box_clip().unwrap();
+        let (_, _, voices) = app
+            .editor()
+            .workspace()
+            .build_selected_notes_box_clip(app.document().project())
+            .unwrap();
         assert_eq!(
             voices.iter().map(|v| v.midi).collect::<Vec<_>>(),
             vec![60, 67]
         );
-        assert_eq!(app.cursor(), 0);
-        assert_eq!(app.revision(), before);
-        app.apply(SelectionEdit::Notes {
+        assert_eq!(app.editor().workspace().material_position().step(), 0);
+        assert_eq!(app.document().revision(), before);
+        app.apply(crate::pointer::DragOp::MovePatternMultiNotes {
             delta_step: 1,
             delta_midi: 0,
-            operation: GroupOperation::Move,
         })
         .unwrap();
         assert_eq!(
-            app.pattern_selection().selected_notes,
+            app.editor().workspace().pattern_selection().selected_notes,
             BTreeSet::from([(1, 60), (17, 67)])
         );
-        app.apply(SelectionEdit::DeleteMaterial).unwrap();
+        app.press_key("x").unwrap();
         for step in [1, 17] {
-            assert!(app.notes_at_step_for_edit(step).unwrap().is_empty());
+            assert!(app
+                .editor()
+                .workspace()
+                .material_context(app.document().project())
+                .notes_at(step)
+                .unwrap()
+                .is_empty());
         }
         app.apply(Action::Undo).unwrap();
         for step in [1, 17] {
-            assert_eq!(app.notes_at_step_for_edit(step).unwrap().len(), 1);
+            assert_eq!(
+                app.editor()
+                    .workspace()
+                    .material_context(app.document().project())
+                    .notes_at(step)
+                    .unwrap()
+                    .len(),
+                1
+            );
         }
     }
 }

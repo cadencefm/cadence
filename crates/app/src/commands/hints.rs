@@ -1,5 +1,4 @@
 //! Mode badges, contextual bimanual left-hand + mouse hints, and interactive tutorial steps.
-use super::*;
 use crate::commands::browser::{
     self as browser_keys, FileVerb, GrooveVerb, PickerVerb, PresetVerb, SampleVerb,
 };
@@ -10,6 +9,7 @@ use crate::commands::{
     NormalScope, NormalVerb, PropertyVerb, SettingsVerb, ShortcutHint, ShortcutIndex,
     StudioCommand as Chord,
 };
+use crate::*;
 
 /// Dynamic view flags that select contextual hint labels within a [`NormalScope`].
 #[derive(Clone, Copy, Debug, Default)]
@@ -60,6 +60,7 @@ impl HintList {
     }
 
     fn workspace(&mut self, scope: NormalScope, flags: NormalHintFlags) {
+        use crate::commands::TargetVerb::*;
         use NormalVerb::*;
         match scope {
             NormalScope::ArrangePlacements => {
@@ -594,16 +595,13 @@ impl crate::state::OverlayStack {
                     },
                 );
             }
-            ActiveOverlay::SongProperties(sp) if sp.title_buf.is_some() => {
+            ActiveOverlay::SongProperties(sp) if sp.editing_title() => {
                 hints.text("song title", "rename", "cancel")
             }
-            ActiveOverlay::SongProperties(sp) => {
+            ActiveOverlay::SongProperties(_) => {
                 hints.properties();
                 hints.command(Chord::Undo, "undo");
-                hints.add(
-                    DialogAction::Cancel.label(),
-                    if sp.editing_values { "browse" } else { "close" },
-                );
+                hints.add(DialogAction::Cancel.label(), "close");
             }
             ActiveOverlay::Palette(_) => {
                 hints.add("type", "fuzzy search");
@@ -674,8 +672,8 @@ impl crate::state::OverlayStack {
     }
 }
 
-impl App {
-    pub fn mode_name(&self) -> &'static str {
+impl crate::Editor {
+    pub(crate) fn mode_name(&self, composing: bool) -> &'static str {
         use crate::state::{ActiveOverlay, WorkspaceMode};
         match self.overlays().top() {
             Some(ActiveOverlay::Confirm(_)) => "CONFIRM",
@@ -686,7 +684,6 @@ impl App {
             Some(ActiveOverlay::Browser(_)) => "SAMPLES",
             Some(ActiveOverlay::PresetBrowser(_)) => "PRESETS",
             Some(ActiveOverlay::GrooveBrowser(_)) => "FILTER GROOVES",
-            Some(ActiveOverlay::SongProperties(sp)) if sp.editing_values => "SONG PROPS · EDIT",
             Some(ActiveOverlay::SongProperties(_)) => "SONG PROPS",
             Some(ActiveOverlay::Palette(_)) => "PALETTE",
             Some(ActiveOverlay::Search { .. }) => "SEARCH",
@@ -707,19 +704,22 @@ impl App {
             }) => "ASSETS",
             Some(ActiveOverlay::ArrangementInspect) => "EVENT PROVENANCE",
             None => match self.input().mode() {
-                WorkspaceMode::Normal if self.is_compose_halo_active() => "COMPOSE",
+                WorkspaceMode::Normal if composing => "COMPOSE",
                 WorkspaceMode::Normal => "STUDIO",
                 WorkspaceMode::Jam => "JAM",
             },
         }
     }
 
-    pub fn mode_badge_tone(&self) -> crate::view::ChromeModeBadgeTone {
+    pub(crate) fn mode_badge_tone(
+        &self,
+        mode: crate::view::UiModeKind,
+    ) -> crate::view::ChromeModeBadgeTone {
         use crate::radial::RadialLeader;
         use crate::state::ActiveOverlay;
         use crate::view::{ChromeModeBadgeTone, UiModeKind};
 
-        match self.ui_mode_kind() {
+        match mode {
             UiModeKind::Jam => ChromeModeBadgeTone::Jam,
             UiModeKind::Compose => ChromeModeBadgeTone::Edit,
             UiModeKind::Normal | UiModeKind::Overlay => match self.overlays().top() {
@@ -737,29 +737,33 @@ impl App {
             },
         }
     }
+}
 
+impl super::CommandView<'_> {
     pub fn hints(&self) -> Vec<(String, String)> {
         use crate::state::WorkspaceMode;
         let mut hints = HintList::new(self.binding_hints());
-        if self.overlays().append_hints(
+        if self.editor.overlays().append_hints(
             &mut hints,
-            self.confirm_choices(),
-            self.assets().sample_query(),
+            self.editor
+                .overlays()
+                .confirm_choices(self.playback.document(), self.playback.takes()),
+            self.assets.sample_query(),
         ) {
             return hints.rows;
         }
-        match self.input().mode() {
+        match self.editor.input().mode() {
             WorkspaceMode::Jam => hints.jam(
-                self.input().lane_layer().is_some(),
-                self.session().is_staging(),
-                self.jam_bank_count(),
+                self.editor.input().lane_layer().is_some(),
+                self.playback.stage().is_active(),
+                performance::PerformanceBank::count_for(self.playback.document().project()),
             ),
-            WorkspaceMode::Normal if self.is_compose_halo_active() => {
+            WorkspaceMode::Normal if self.bindings.composing() => {
                 for (keys, label) in hints.keys.bloom_hints() {
                     hints.add(keys, label);
                 }
             }
-            WorkspaceMode::Normal if self.session().is_staging() => {
+            WorkspaceMode::Normal if self.playback.stage().is_active() => {
                 hints.add(Live::Stage.label(), "finish staging");
                 hints.command(Chord::Undo, "pop");
                 hints.add(DialogAction::Cancel.label(), "discard");
@@ -770,11 +774,11 @@ impl App {
                 hints.add(performance::sections(KeyModifiers::ALT), "stage section");
             }
             WorkspaceMode::Normal => hints.workspace(
-                self.normal_scope(),
+                self.bindings.scope,
                 NormalHintFlags {
-                    recording: self.recording().is_active(),
-                    visual_take: self.takes().visual_anchor.is_some(),
-                    take_armed: self.takes().armed,
+                    recording: self.capture.recording().is_active(),
+                    visual_take: self.playback.takes().visual_anchor.is_some(),
+                    take_armed: self.playback.takes().armed,
                 },
             ),
         }
@@ -795,16 +799,22 @@ mod tests {
         let snap = AudioSnapshot::default();
 
         let mut app = App::new_in_memory(Project::demo(), path.clone()).unwrap();
-        assert!(app.project().lanes.len() <= LANE_KEYS.len());
-        assert!(app.project().sections.len() <= SECTION_KEYS.len());
+        assert!(app.document().project().lanes.len() <= LANE_KEYS.len());
+        assert!(app.document().project().sections.len() <= SECTION_KEYS.len());
         app.press_keys(["Ctrl+j"]).unwrap();
         assert!(
-            !app.hints().iter().any(|(k, d)| k == "Tab" && d == "bank"),
+            !app.commands()
+                .hints()
+                .iter()
+                .any(|(k, d)| k == "Tab" && d == "bank"),
             "Jam hints must omit Tab bank when lanes and sections fit in one bank"
         );
         app.apply(crate::Action::Stage).unwrap();
         assert!(
-            !app.hints().iter().any(|(k, d)| k == "Tab" && d == "bank"),
+            !app.commands()
+                .hints()
+                .iter()
+                .any(|(k, d)| k == "Tab" && d == "bank"),
             "Staged Jam hints must omit Tab bank when lanes and sections fit in one bank"
         );
         app.apply(crate::Action::FinishStaging {
@@ -829,6 +839,7 @@ mod tests {
         app_lanes.press_keys(["Ctrl+j"]).unwrap();
         assert!(
             app_lanes
+                .commands()
                 .hints()
                 .iter()
                 .any(|(k, d)| k == "Tab" && d == "bank"),
@@ -837,6 +848,7 @@ mod tests {
         app_lanes.apply(crate::Action::Stage).unwrap();
         assert!(
             app_lanes
+                .commands()
                 .hints()
                 .iter()
                 .any(|(k, d)| k == "Tab" && d == "bank"),
@@ -851,7 +863,7 @@ mod tests {
         assert_eq!(hud1.bank, 0);
         assert_eq!(hud1.bank_count, 2);
         app_lanes
-            .handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .apply(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
             .unwrap();
         let hud2 = app_lanes.frame_view(&snap, "ok").jam_hud.expect("jam_hud");
         assert_eq!(hud2.bank, 1);
@@ -880,13 +892,14 @@ mod tests {
         app_secs.press_keys(["Ctrl+j"]).unwrap();
         assert!(
             app_secs
+                .commands()
                 .hints()
                 .iter()
                 .any(|(k, d)| k == "Tab" && d == "bank"),
             "Jam hints must surface Tab bank when sections exceed 10"
         );
         app_secs
-            .handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .apply(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
             .unwrap();
         let hud_sec2 = app_secs.frame_view(&snap, "ok").jam_hud.expect("jam_hud");
         assert_eq!(hud_sec2.bank, 1);
@@ -900,22 +913,30 @@ mod tests {
     fn pick_mode_audition_hint_is_gated_by_picker_purpose() {
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("/tmp/pick-hint.json")).unwrap();
-        let lane_id = app.project().lanes[0].id;
-        let pl_id = app.project().lanes[0].placements[0].id;
+        let lane_id = app.document().project().lanes[0].id;
+        let pl_id = app.document().project().lanes[0].placements[0].id;
 
-        app.open_placement_context_picker(pl_id).unwrap();
-        assert_eq!(app.mode_name(), "PICK");
+        app.apply(crate::StudioCommand::SetPlacementContext(pl_id))
+            .unwrap();
+        assert_eq!(app.bindings().mode_name(), "PICK");
         assert!(
-            !app.hints().iter().any(|(k, d)| k == "A" && d == "audition"),
+            !app.commands()
+                .hints()
+                .iter()
+                .any(|(k, d)| k == "A" && d == "audition"),
             "Placement context picker must not advertise audition"
         );
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        app.apply(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             .unwrap();
 
-        app.open_replace_lane_rack(lane_id).unwrap();
-        assert_eq!(app.mode_name(), "PICK");
+        app.apply(crate::pointer::ScoreOp::OpenLaneReplaceRack { lane_id })
+            .unwrap();
+        assert_eq!(app.bindings().mode_name(), "PICK");
         assert!(
-            app.hints().iter().any(|(k, d)| k == "A" && d == "audition"),
+            app.commands()
+                .hints()
+                .iter()
+                .any(|(k, d)| k == "A" && d == "audition"),
             "Rack picker must advertise audition"
         );
     }
@@ -924,7 +945,7 @@ mod tests {
     fn workspace_hints_advertise_modeless_studio_controls() {
         let app = App::new_in_memory(Project::demo(), "hints.json".into()).unwrap();
         for &scope in NormalScope::ALL {
-            let mut hints = HintList::new(app.binding_hints());
+            let mut hints = HintList::new(app.commands().binding_hints());
             hints.workspace(scope, NormalHintFlags::default());
             assert!(!hints.rows.is_empty());
             for (keys, desc) in hints.rows {

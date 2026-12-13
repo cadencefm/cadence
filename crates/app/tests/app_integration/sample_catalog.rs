@@ -216,8 +216,15 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
         }),
     })
     .unwrap();
-    let solo_id = app.selected_voice_rack_id().unwrap();
+    let solo_id = app
+        .editor()
+        .workspace()
+        .selection()
+        .voice_rack(app.document().project())
+        .unwrap();
     let (_, _, _, p) = app
+        .document()
+        .project()
         .voice_patch(solo_id)
         .unwrap()
         .sampler_modules()
@@ -237,13 +244,20 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
         }),
     })
     .unwrap();
-    let two_id = app.selected_voice_rack_id().unwrap();
+    let two_id = app
+        .editor()
+        .workspace()
+        .selection()
+        .voice_rack(app.document().project())
+        .unwrap();
     app.apply(Action::ZoneSetSample {
         rack: Some(two_id),
         path: "./orch/OSTR C4.wav".into(),
     })
     .unwrap();
     let (_, _, _, p2) = app
+        .document()
+        .project()
         .voice_patch(two_id)
         .unwrap()
         .sampler_modules()
@@ -260,14 +274,19 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
         sound: Some(SoundChoice::Template(RackTemplate::Kit)),
     })
     .unwrap();
-    let kit_id = app.selected_voice_rack_id().unwrap();
+    let kit_id = app
+        .editor()
+        .workspace()
+        .selection()
+        .voice_rack(app.document().project())
+        .unwrap();
     app.apply(Action::ZoneSetSample {
         rack: Some(kit_id),
         path: "./orch/OSTR C4.wav".into(),
     })
     .unwrap();
     {
-        let k = app.voice_patch(kit_id).unwrap();
+        let k = app.document().project().voice_patch(kit_id).unwrap();
         let z = &k.zones[0];
         assert_eq!((z.low_midi, z.high_midi, z.root_midi), (55, 67, 60));
         assert!((z.low_vel - (32.0 / 127.0)).abs() < 1e-3);
@@ -286,14 +305,14 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
     }
 
     // 4. ZoneImportFolder builds sorted contiguous midpoint key splits spanning 0..=127 + undo.
-    let before_import = app.project().clone();
+    let before_import = app.document().project().clone();
     app.apply(Action::ZoneImportFolder {
         rack: Some(kit_id),
         folder: "./violin".into(),
     })
     .unwrap();
     {
-        let k = app.voice_patch(kit_id).unwrap();
+        let k = app.document().project().voice_patch(kit_id).unwrap();
         assert_eq!(k.zones.len(), 3);
         assert_eq!(
             (
@@ -343,5 +362,5 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
 
     // Atomic undo restores previous zones cleanly.
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project(), &before_import);
+    assert_eq!(app.document().project(), &before_import);
 }

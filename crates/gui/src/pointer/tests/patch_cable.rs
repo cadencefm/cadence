@@ -19,10 +19,9 @@ fn patchbays() -> (App, TileId, TileId) {
         .unwrap();
     let left = app.layout().focus();
     if !app.layout().is_pinned(left) {
-        app.apply_pointer_op(WorkspaceOp::ToggleTilePin(left))
-            .unwrap();
+        app.apply(WorkspaceOp::ToggleTilePin(left)).unwrap();
     }
-    app.apply_pointer_op(WorkspaceOp::SplitTile {
+    app.apply(WorkspaceOp::SplitTile {
         tile: left,
         axis: SplitAxis::Horizontal,
         kind: Some(DeckKind::Rack),
@@ -93,7 +92,7 @@ fn motion([x, y]: [f32; 2]) -> PointerEvent {
 #[test]
 fn patchbay_twins_scope_feedback_and_resolve_the_actual_release() {
     let (mut app, left, right) = patchbays();
-    let before = app.project().clone();
+    let before = app.document().project().clone();
     let (frame, mut dl) = scene(&app, 2400.);
     let (output, input) = jacks(&dl, left);
     let (_, other) = jacks(&dl, right);
@@ -122,7 +121,7 @@ fn patchbay_twins_scope_feedback_and_resolve_the_actual_release() {
     }
     let miss = ctrl.handle_event(button(other, false), &mut app, &frame, dl.hits());
     assert!(!miss.outcome.changed);
-    assert_eq!(app.project(), &before);
+    assert_eq!(app.document().project(), &before);
 
     ctrl.handle_event(button(output, true), &mut app, &frame, dl.hits());
     ctrl.handle_event(motion(other), &mut app, &frame, dl.hits());
@@ -136,14 +135,20 @@ fn patchbay_twins_scope_feedback_and_resolve_the_actual_release() {
         resized.hits(),
     );
     assert!(hit.outcome.changed);
-    let cable = app.voice_patch(1).unwrap().zones[0].cables.last().unwrap();
+    let cable = app.document().project().voice_patch(1).unwrap().zones[0]
+        .cables
+        .last()
+        .unwrap();
     assert_eq!(
         (cable.from_module, cable.to_module, cable.to_port),
         (4, 2, InPort::Cv)
     );
-    assert_eq!(app.voice_patch(2), before.voice_patch(2));
+    assert_eq!(
+        app.document().project().voice_patch(2),
+        before.voice_patch(2)
+    );
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project(), &before);
+    assert_eq!(app.document().project(), &before);
 }
 
 #[test]
@@ -165,11 +170,11 @@ fn patchbay_switching_zones_cancels_pending_and_promoted_drags() {
         .unwrap();
         let (new_frame, new_dl) = scene(&app, 2400.);
         assert_ne!(frame.lens_source(right), new_frame.lens_source(right));
-        let revision = app.revision();
+        let revision = app.document().revision();
         ctrl.handle_event(motion(input), &mut app, &new_frame, new_dl.hits());
         assert!(!ctrl.is_dragging());
         ctrl.handle_event(button(input, false), &mut app, &new_frame, new_dl.hits());
-        assert_eq!(app.revision(), revision);
+        assert_eq!(app.document().revision(), revision);
     }
 }
 
@@ -187,9 +192,9 @@ fn patchbay_release_cannot_land_on_an_identically_numbered_replacement() {
         patch: RackPatch::default_synth(),
     })
     .unwrap();
-    let before = app.project().clone();
+    let before = app.document().project().clone();
     ctrl.handle_event(button(input, false), &mut app, &frame, dl.hits());
-    assert_eq!(app.project(), &before);
+    assert_eq!(app.document().project(), &before);
     let current = snapshot_frame(&app);
     ctrl.handle_event(button(output, true), &mut app, &current, dl.hits());
     ctrl.handle_event(motion(input), &mut app, &current, dl.hits());
@@ -198,7 +203,7 @@ fn patchbay_release_cannot_land_on_an_identically_numbered_replacement() {
         "an old map cannot authorize a new press"
     );
     ctrl.handle_event(button(input, false), &mut app, &current, dl.hits());
-    assert_eq!(app.project(), &before);
+    assert_eq!(app.document().project(), &before);
 }
 
 #[test]
@@ -211,9 +216,9 @@ fn covering_or_closing_a_patchbay_removes_stationary_cable_feedback() {
         ctrl.handle_event(button(output, true), &mut app, &frame, dl.hits());
         ctrl.handle_event(motion(input), &mut app, &frame, dl.hits());
         assert!(ctrl.is_patching());
-        let revision = app.revision();
+        let revision = app.document().revision();
         if close {
-            app.apply_pointer_op(WorkspaceOp::CloseTile(right)).unwrap();
+            app.apply(WorkspaceOp::CloseTile(right)).unwrap();
         } else {
             app.apply(cadence_app::StudioCommand::HELP).unwrap();
         }
@@ -221,6 +226,6 @@ fn covering_or_closing_a_patchbay_removes_stationary_cable_feedback() {
         assert!(ctrl.sync_hover_with_app(&mut app, &current, next.hits()));
         assert!(!ctrl.is_patching());
         ctrl.handle_event(button(input, false), &mut app, &current, next.hits());
-        assert_eq!(app.revision(), revision);
+        assert_eq!(app.document().revision(), revision);
     }
 }

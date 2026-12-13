@@ -20,7 +20,8 @@ pub(crate) mod mixer;
 pub(crate) use bloom::Bloom;
 pub use mixer::MixerUiState;
 mod material;
-pub(crate) use material::{MaterialPick, MaterialPosition, MaterialRange};
+pub use material::MaterialPosition;
+pub(crate) use material::{MaterialPick, MaterialRange};
 mod rack;
 pub use rack::RackUiState;
 pub(crate) use rack::{RackCheckpoint, ZoneChoice};
@@ -31,15 +32,20 @@ mod score;
 pub use score::{ArrangeSelection, ArrangeUiState};
 pub(crate) use score::{PlacementVisit, ScoreRange};
 mod subject;
-pub(crate) use subject::MaterialContext;
+pub use subject::MaterialContext;
 mod tiles;
+pub(in crate::controller) use tiles::{
+    ChainEdit, ConfiguredLayout, EditFocus, EditResult, MaterialBinding, RackEdit, SampleFocus,
+    SampleTrigger, TileUpdate, Visit, Visited,
+};
 mod viewport;
 mod zoom;
-use crate::{App, EditScope};
+use crate::EditScope;
 use cadence_core::material::{Id, Project};
 use cadence_core::mixer::RackRef;
 use cadence_core::params::{EntityRef, ParamRef};
-pub(crate) use focus::{Navigation, Selection};
+pub(crate) use focus::Navigation;
+pub use focus::Selection;
 use std::collections::HashSet;
 pub(crate) use viewport::ViewportAnchors;
 pub use zoom::{ListZoom, WHEEL_ZOOM_BASE_FACTOR};
@@ -50,6 +56,10 @@ pub(crate) use zoom::{Zoom, ZoomChange};
 pub enum Cursor {
     /// Select a lane at the current musical time without leaving Follow.
     Lane(Id),
+    BankSlot {
+        lane: usize,
+        slot: usize,
+    },
     /// Place the editing cursor at an explicit song position.
     Score(Option<Id>, u32),
     Step(usize),
@@ -69,76 +79,92 @@ pub enum Cursor {
     },
 }
 
-impl Cursor {
-    pub(in crate::controller) fn place(self, session: crate::controller::dispatch::Dispatch<'_>) {
-        let app = session.session();
-        match self {
-            Self::Lane(lane) => {
-                if app.lane(lane).is_none() {
-                    return;
-                }
-                app.seed_cursor_from_playhead_for_deck(DeckKind::Arrange);
-                let step = app.arrange_ui().step;
-                app.editor.workspace.anchor_score_selection(
-                    app.playback.project(),
-                    Some(lane),
-                    step,
-                );
-                app.move_score_cursor(Some(lane), step);
-            }
-            Self::Score(lane, step) => {
-                app.suspend_follow();
-                app.move_score_cursor(lane, step);
-            }
-            Self::Step(step) => app.editor.workspace.move_material_cursor(
-                app.playback.project(),
-                step,
-                app.note_voice(),
-            ),
-            Self::Voice(voice) => app.editor.workspace.move_material_cursor(
-                app.playback.project(),
-                app.cursor(),
-                voice,
-            ),
-            Self::Note { step, voice } => {
-                app.editor
-                    .workspace
-                    .move_material_cursor(app.playback.project(), step, voice)
-            }
-            Self::Source(row) => app
-                .editor
-                .workspace
-                .select_source(app.playback.project(), row),
-            Self::Control(row) => app
-                .editor
-                .workspace
-                .focus_control(&app.control_descriptors(), row),
-            Self::Panel(slot) => {
-                if let Some(rack) = app
-                    .detail_voice_rack_id()
-                    .or_else(|| app.selected_voice_rack_id())
+/// The session coordinates effects that outlive the cursor movement.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::controller) enum CursorEffect {
+    Moved,
+    LeaveFollow,
+    ResetPickup,
+    MixerSelected,
+    MacroSelected(u8),
+}
+
+impl Workspace {
+    /// Resolve the destination on the current lens. Only lane selection
+    /// consumes the heard position. Independent score edits keep their own time.
+    pub(super) fn move_cursor(
+        &mut self,
+        doc: &crate::Document,
+        target: Cursor,
+        heard: Option<u32>,
+        controls: &[crate::Control],
+    ) -> CursorEffect {
+        let project = doc.project();
+        match target {
+            Cursor::BankSlot { lane, slot } => {
+                if self
+                    .focus_bank_slot(project, BankTarget::Slot { lane, slot })
+                    .is_some()
                 {
-                    app.editor
-                        .workspace
-                        .select_panel_slot(app.playback.project(), rack, slot);
+                    self.follow_selection(project);
                 }
-                app.reset_midi_pickup();
             }
-            Self::Mixer(slot) => app
-                .editor
-                .workspace
-                .select_mixer_slot(app.playback.project(), slot),
-            Self::MacroBinding { index, binding } => {
-                app.editor
-                    .workspace
-                    .focus_macro(app.playback.project(), index.into(), binding)
+            Cursor::Lane(lane) => {
+                if project.lane(lane).is_none() {
+                    return CursorEffect::Moved;
+                }
+                let step = match heard {
+                    Some(time) if self.arrange().view == crate::ArrangeView::Placements => {
+                        project.bar_map().snap_bar_down(u64::from(time)) as u32
+                    }
+                    Some(time) => time,
+                    None => self.arrange().step,
+                };
+                self.anchor_score_selection(project, Some(lane), step);
+                self.set_score_cursor(project, Some(lane), step);
             }
-            Self::Macro(slot) => {
-                app.editor
-                    .workspace
-                    .focus_macro(app.playback.project(), slot, None);
-                app.set_status(app.macro_slot_status(app.macro_ui().slot()));
+            Cursor::Score(lane, step) => self.set_score_cursor(project, lane, step),
+            Cursor::Step(step) => {
+                self.move_material_cursor(project, step, self.pattern_state().position.voice())
             }
+            Cursor::Voice(voice) => {
+                self.move_material_cursor(project, self.pattern_state().position.step(), voice)
+            }
+            Cursor::Note { step, voice } => self.move_material_cursor(project, step, voice),
+            Cursor::Source(row) => self.select_source(project, row),
+            Cursor::Control(row) => self.focus_control(controls, row),
+            Cursor::Panel(slot) => {
+                let rack = match self.detail() {
+                    crate::Detail::Rack(RackRef::Rack(id)) if project.voice_rack(id).is_some() => {
+                        Some(id)
+                    }
+                    _ => self.selection().voice_rack(project),
+                };
+                if let Some(id) = rack {
+                    self.select_panel_slot(project, id, slot);
+                    return CursorEffect::ResetPickup;
+                }
+            }
+            Cursor::Mixer(slot) => {
+                self.select_mixer_slot(project, slot);
+                return CursorEffect::MixerSelected;
+            }
+            Cursor::MacroBinding { index, binding } => {
+                self.focus_macro(project, index.into(), binding)
+            }
+            Cursor::Macro(slot) => {
+                self.focus_macro(project, slot, None);
+                return CursorEffect::MacroSelected(self.macros().slot());
+            }
+        }
+        if matches!(target, Cursor::Lane(_) | Cursor::Score(..)) {
+            self.repair_score_event(doc);
+            self.follow_selection(project);
+        }
+        if matches!(target, Cursor::Score(..)) {
+            CursorEffect::LeaveFollow
+        } else {
+            CursorEffect::Moved
         }
     }
 }
@@ -176,7 +202,7 @@ pub struct HoverContext {
 /// Each tiled Lens leaf in `layout` directly owns its own [`DeckState`] (`RackUiState`,
 /// `MaterialRackState`, `ScoreLensState`, cursors, zoom, scroll, and local edit scope).
 /// Switching focus changes only `layout.focus` — never stashing or repacking global fields.
-pub(crate) struct Workspace {
+pub struct Workspace {
     layout: Layout,
     back: Vec<Navigation>,
     subject: focus::Subject,
@@ -223,7 +249,14 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn copy(&mut self, clip: clipboard::Clip) {
+    pub(crate) fn on_placements(&self) -> bool {
+        self.arrange_canvas_focused() && self.arrange().view == crate::ArrangeView::Placements
+    }
+
+    pub(super) fn copy(&mut self, clip: clipboard::Clip) {
+        if let clipboard::Clip::NotesBox { anchor_midi, .. } = &clip {
+            self.set_paste_anchor(*anchor_midi);
+        }
         self.clipboard = Some(clip);
     }
 
@@ -267,7 +300,11 @@ impl Workspace {
     }
 
     /// The material cursor, scope and scroll belong to the active Pattern tile.
-    pub(crate) fn pattern_state(&self) -> &DeckState {
+    pub fn material_position(&self) -> &MaterialPosition {
+        &self.pattern_state().position
+    }
+
+    pub fn pattern_state(&self) -> &DeckState {
         self.pattern_at(None)
     }
     fn pattern_state_mut(&mut self) -> &mut DeckState {
@@ -300,7 +337,7 @@ impl Workspace {
     }
 
     /// Authoritative [`EditScope`] for the active Material Rack tile.
-    pub(crate) fn pattern_scope(&self) -> EditScope {
+    pub fn pattern_scope(&self) -> EditScope {
         self.material_state().step_scope()
     }
 
@@ -318,7 +355,7 @@ impl Workspace {
     }
 
     /// Authoritative control-row cursor for the active object/rack tile.
-    pub(crate) fn control_cursor(&self) -> usize {
+    pub fn control_cursor(&self) -> usize {
         self.layout
             .active_object_tile_id()
             .and_then(|id| self.layout.deck(id))
@@ -326,8 +363,15 @@ impl Workspace {
     }
 
     /// Update the active object/rack tile's control-row cursor.
-    fn focus_control(&mut self, controls: &[crate::Control], requested: usize) {
-        let cursor = requested.min(controls.len().saturating_sub(1));
+    pub(super) fn focus_control(&mut self, controls: &[crate::Control], requested: usize) {
+        self.set_control_cursor(requested.min(controls.len().saturating_sub(1)));
+    }
+
+    fn reset_control_cursor(&mut self) {
+        self.set_control_cursor(0);
+    }
+
+    fn set_control_cursor(&mut self, cursor: usize) {
         if let Some(id) = self.layout.active_object_tile_id() {
             if let Some(deck) = self.layout.deck_mut(id) {
                 deck.state.control_cursor = cursor;
@@ -336,30 +380,17 @@ impl Workspace {
         }
         self.fallback_control_cursor = cursor;
     }
-
-    /// Keep an unpinned focused `Pattern` tile's `Target::Node` synchronized when `selected_node`
-    /// changes without touching pinned tiles.
-    pub(crate) fn sync_unpinned_focused_pattern_target(&mut self, node_id: Id) {
-        let focus = self.layout.focus();
-        if !self.layout.is_pinned(focus) {
-            if let Some(deck) = self.layout.focused_mut() {
-                if deck.kind == DeckKind::Pattern {
-                    deck.target = Target::Node(node_id);
-                }
-            }
-        }
-    }
 }
 
-impl App {
-    pub fn macro_ui(&self) -> &MacroUiState {
-        self.lenses().macros()
-    }
-
+impl Workspace {
     /// Uniform semantic focus coordinate across the active Lens.
-    pub fn focus_context(&self) -> FocusContext {
-        let tile_id = self.editor.workspace.layout.focus();
-        let tile = self.editor.workspace.layout.tile(tile_id);
+    pub(crate) fn focus_context(
+        &self,
+        project: &Project,
+        param: Option<crate::ParamRef>,
+    ) -> FocusContext {
+        let tile_id = self.layout.focus();
+        let tile = self.layout.tile(tile_id);
         let kind = tile.map(|t| t.deck.kind);
         let material = tile
             .filter(|t| t.deck.kind == DeckKind::Pattern)
@@ -370,17 +401,19 @@ impl App {
                 None => (None, None, m.edit_scope.local_placement()),
             },
             None => (
-                self.section_at_cursor().map(|s| s.instance),
-                self.selected_lane(),
-                self.selected_placement(),
+                project
+                    .instance_at(u64::from(self.arrange().step))
+                    .map(|(v, _)| v.id),
+                self.selection().lane(),
+                self.selection().placement(),
             ),
         };
         let entity = match tile.map(|t| (t.deck.kind, t.deck.target)) {
             Some((DeckKind::Pattern, Target::Node(id))) => Some(EntityRef::Node(id)),
-            Some((DeckKind::Pattern, _)) => self.selected_node().map(EntityRef::Node),
+            Some((DeckKind::Pattern, _)) => self.selection().node().map(EntityRef::Node),
             Some((DeckKind::Rack, Target::Rack(r))) => Some(EntityRef::Rack(r)),
             Some((DeckKind::Rack | DeckKind::Mixer, _)) => {
-                Some(EntityRef::Rack(self.selected_rack()))
+                Some(EntityRef::Rack(self.selection().rack()))
             }
             Some((DeckKind::Arrange, _)) => placement
                 .map(EntityRef::Placement)
@@ -388,21 +421,20 @@ impl App {
             Some((DeckKind::Orbit, Target::Orbit(inst_opt))) => {
                 placement.map(EntityRef::Placement).or_else(|| {
                     inst_opt
-                        .or_else(|| self.active_orbit_instance_id())
-                        .and_then(|id| self.resolve_placed_section_for_id(id))
+                        .or_else(|| self.active_orbit_instance_id(project))
+                        .and_then(|id| project.instance(id))
                         .map(|p| EntityRef::Section(p.section))
                 })
             }
             Some((DeckKind::Effect, Target::Effect(id))) => Some(EntityRef::Effect(id)),
-            Some((DeckKind::Macros, _)) => Some(EntityRef::Macro(self.macro_ui().slot())),
-            _ => self.selected_node().map(EntityRef::Node),
+            Some((DeckKind::Macros, _)) => Some(EntityRef::Macro(self.macros().slot())),
+            _ => self.selection().node().map(EntityRef::Node),
         };
         let step = match kind {
             Some(DeckKind::Pattern) => material.and_then(|m| m.occurrence).map(|at| at.song_step),
-            _ => Some(self.arrange_ui().step),
+            _ => Some(self.arrange().step),
         };
         let musical_scope = material.map_or_else(MaterialEditScope::default, |m| m.edit_scope);
-        let param = self.focused_automatable_control_param();
         FocusContext {
             tile: Some(tile_id),
             kind,
@@ -417,7 +449,7 @@ impl App {
     }
 
     /// Uniform semantic hover coordinate derived from the active pointer hover state.
-    pub fn hover_context(&self) -> HoverContext {
+    pub fn hover_context(&self, project: &Project) -> HoverContext {
         use crate::pointer::HoveredEntity;
         let Some(hov) = self.hovered_context() else {
             return HoverContext::default();
@@ -425,7 +457,9 @@ impl App {
         let mut ctx = HoverContext {
             tile: hov.tile,
             kind: hov.deck,
-            visit: self.section_at_cursor().map(|s| s.instance),
+            visit: project
+                .instance_at(u64::from(self.arrange().step))
+                .map(|(v, _)| v.id),
             lane: None,
             placement: None,
             entity: None,
@@ -456,8 +490,7 @@ impl App {
             }
             Some(HoveredEntity::ArrangeSection { instance_id }) => {
                 ctx.visit = Some(instance_id);
-                ctx.entity = self
-                    .project()
+                ctx.entity = project
                     .instance(instance_id)
                     .map(|i| EntityRef::Section(i.section))
                     .or(Some(EntityRef::Instance(instance_id)));
@@ -520,8 +553,10 @@ impl App {
 
     /// Count distinct uses, preserving the first audible position when a rest
     /// splits a placement inside the same visit.
-    pub(crate) fn material_uses(&self, node: Id) -> Vec<crate::layout::MaterialOccurrence> {
-        let project = self.project();
+    pub(crate) fn material_uses(
+        project: &Project,
+        node: Id,
+    ) -> Vec<crate::layout::MaterialOccurrence> {
         let sheets = project.sheets();
         let mut index = MaterialUses::new(project, node);
         let mut seen = HashSet::new();
@@ -544,20 +579,19 @@ impl App {
     }
 
     /// Active Material node whose consuming placements should cross-highlight on the Score Lens.
-    pub(crate) fn active_material_highlight_node(&self) -> Option<Id> {
-        if let Some(EntityRef::Node(id)) = self.hover_context().entity {
-            if self.node(id).is_some() {
+    pub(crate) fn active_material_highlight_node(&self, project: &Project) -> Option<Id> {
+        if let Some(EntityRef::Node(id)) = self.hover_context(project).entity {
+            if project.node(id).is_some() {
                 return Some(id);
             }
         }
-        let pat_tile = self
-            .editor
-            .workspace
-            .layout
-            .active_tile_id_for_kind(DeckKind::Pattern)?;
-        match self.editor.workspace.layout.deck(pat_tile)?.target {
-            Target::Node(id) if self.node(id).is_some() => Some(id),
-            _ => self.selected_node().filter(|&id| self.node(id).is_some()),
+        let pat_tile = self.layout.active_tile_id_for_kind(DeckKind::Pattern)?;
+        match self.layout.deck(pat_tile)?.target {
+            Target::Node(id) if project.node(id).is_some() => Some(id),
+            _ => self
+                .selection()
+                .node()
+                .filter(|&id| project.node(id).is_some()),
         }
     }
 }
@@ -653,8 +687,9 @@ impl<'a> MaterialUses<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::{Deck, SplitAxis, WorkspacePreset};
+    use crate::layout::{SplitAxis, WorkspacePreset};
     use crate::pointer::{HoveredContext, HoveredEntity};
+    use crate::App;
     use crate::RackTab;
     use crate::StudioCommand;
     use cadence_core::material::{Edit, Node, NodeBody, Project, TransformOp};
@@ -664,8 +699,7 @@ mod tests {
     #[test]
     fn same_rack_pinned_siblings_keep_independent_panel_and_patchbay_tabs() {
         let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.cadence")).unwrap();
-        let rack_id = app.project().racks[0].id;
-        app.apply_pointer_op(crate::pointer::WorkspaceOp::ApplyWorkspacePreset(
+        app.apply(crate::pointer::WorkspaceOp::ApplyWorkspacePreset(
             WorkspacePreset::SoundDesign,
         ))
         .unwrap();
@@ -673,26 +707,25 @@ mod tests {
             .layout()
             .find_kind(DeckKind::Rack)
             .expect("initial rack tile");
-        app.apply_pointer_op(crate::pointer::WorkspaceOp::FocusTile(first_tile))
+        app.apply(crate::pointer::WorkspaceOp::FocusTile(first_tile))
             .unwrap();
-        app.toggle_deck_pin().unwrap();
+        app.apply(crate::WorkspaceOp::ToggleTilePin(app.layout().focus()))
+            .unwrap();
         app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
             .unwrap();
 
         // Open a second sibling tile targeting the exact same Voice Rack.
-        let second_tile = app
-            .editor
-            .workspace
-            .layout
-            .split_tile(
-                first_tile,
-                SplitAxis::Horizontal,
-                Deck::new(DeckKind::Rack, Target::Rack(RackRef::Rack(rack_id))),
-            )
-            .expect("second rack tile");
-        app.apply_pointer_op(crate::pointer::WorkspaceOp::FocusTile(second_tile))
+        app.apply(crate::WorkspaceOp::SplitTile {
+            tile: first_tile,
+            axis: SplitAxis::Horizontal,
+            kind: Some(DeckKind::Rack),
+        })
+        .unwrap();
+        let second_tile = app.layout().focus();
+        app.apply(crate::pointer::WorkspaceOp::FocusTile(second_tile))
             .unwrap();
-        app.toggle_deck_pin().unwrap();
+        app.apply(crate::WorkspaceOp::ToggleTilePin(app.layout().focus()))
+            .unwrap();
         app.apply(StudioCommand::SetRackTab(RackTab::Panel))
             .unwrap();
 
@@ -718,10 +751,10 @@ mod tests {
     #[test]
     fn focus_hover_and_material_uses_track_upstream_dag_placements() {
         let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.cadence")).unwrap();
-        let base_id = app.project().lanes[0].placements[0].node;
+        let base_id = app.document().project().lanes[0].placements[0].node;
         let derived_id = 999_001;
-        app.apply(crate::Write::Project(
-            vec![Edit::PutNode {
+        app.apply(crate::Action::Edit {
+            edit: Edit::PutNode {
                 node: Node {
                     id: derived_id,
                     name: Some("Derived Shift".into()),
@@ -732,30 +765,45 @@ mod tests {
                         bypassed: false,
                     },
                 },
-            }],
-            "derive test transform".into(),
-        ))
+            },
+        })
         .unwrap();
 
-        assert!(app.project().derives_from(derived_id, base_id));
-        assert!(!app.project().derives_from(base_id, derived_id));
+        assert!(app.document().project().derives_from(derived_id, base_id));
+        assert!(!app.document().project().derives_from(base_id, derived_id));
 
-        let uses = app.material_uses(base_id);
-        let first_pl = app.project().lanes[0].placements[0].id;
+        let uses = crate::WorkspaceController::material_uses(app.document().project(), base_id);
+        let first_pl = app.document().project().lanes[0].placements[0].id;
         assert!(uses.iter().any(|at| at.placement == first_pl));
 
         // Hovering a Material source reports EntityRef::Node(base_id) in HoverContext.
-        app.set_hovered_context(Some(HoveredContext {
-            cursor_pos: [0.0, 0.0],
-            tile: Some(app.layout().focus()),
-            deck: Some(DeckKind::Pattern),
-            entity: Some(HoveredEntity::PatternSource { node_id: base_id }),
-            param: None,
-            radial_target: None,
-        }));
-        assert_eq!(app.hover_context().entity, Some(EntityRef::Node(base_id)));
-        assert_eq!(app.active_material_highlight_node(), Some(base_id));
-        assert_eq!(app.focus_context().tile, Some(app.layout().focus()));
+        app.observe_pointer(crate::pointer::PointerObservation::Contact(
+            HoveredContext {
+                cursor_pos: [0.0, 0.0],
+                tile: Some(app.layout().focus()),
+                deck: Some(DeckKind::Pattern),
+                entity: Some(HoveredEntity::PatternSource { node_id: base_id }),
+                param: None,
+                radial_target: None,
+            },
+        ));
+        assert_eq!(
+            app.editor()
+                .workspace()
+                .hover_context(app.document().project())
+                .entity,
+            Some(EntityRef::Node(base_id))
+        );
+        assert_eq!(
+            app.editor()
+                .workspace()
+                .active_material_highlight_node(app.document().project()),
+            Some(base_id)
+        );
+        assert_eq!(
+            app.controls().focus_context().tile,
+            Some(app.layout().focus())
+        );
     }
     #[test]
     fn song_level_material_uses_follow_the_visits_where_the_source_is_heard() {
@@ -786,20 +834,20 @@ mod tests {
         second.node_overrides.push((source, replacement));
         project.instances = vec![SectionInstance::new(9002, 9001, 0), second];
         let app = App::new_in_memory(project, "uses.json".into()).unwrap();
-        let uses = app.material_uses(replacement);
+        let uses = crate::WorkspaceController::material_uses(app.document().project(), replacement);
         assert_eq!(uses.len(), 1);
         assert_eq!(
             (uses[0].visit, uses[0].lane, uses[0].song_step),
             (Some(9003), lane, 32)
         );
-        let sheets = app.project().sheets();
+        let sheets = app.document().project().sheets();
         let span = &sheets.lane(lane)[0];
         assert_eq!(
-            MaterialUses::new(app.project(), source).ranges(span),
+            MaterialUses::new(app.document().project(), source).ranges(span),
             vec![0..32]
         );
         assert_eq!(
-            MaterialUses::new(app.project(), replacement).ranges(span),
+            MaterialUses::new(app.document().project(), replacement).ranges(span),
             vec![32..64]
         );
     }

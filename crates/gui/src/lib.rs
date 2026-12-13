@@ -21,8 +21,8 @@ pub mod widgets;
 
 use anyhow::{Context, Result};
 use cadence_app::view::{
-    AudioInputStatus, AudioSnapshot, MidiInputEvent, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
-    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+    AudioSnapshot, MidiInputEvent, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
+    MIN_WINDOW_WIDTH,
 };
 use cadence_app::{App, Outcome};
 use decks::{populate_display_list, populate_display_list_animated};
@@ -116,7 +116,7 @@ pub fn dispatch_midi_events(
 ) -> HostPollResult {
     let mut result = HostPollResult::default();
     for event in events {
-        match app.handle_midi(event) {
+        match app.apply(event) {
             Ok(out) => match apply(app, &out) {
                 Ok(true) => {
                     return HostPollResult {
@@ -720,11 +720,7 @@ struct GuiApp<'a> {
 
 impl GuiApp<'_> {
     fn evaluate_audio_activity(&mut self, snap: &AudioSnapshot) -> (bool, bool) {
-        let active_audio = snap.has_visual_activity()
-            || self.app.has_pending_or_active_audition()
-            || (snap.input.status == AudioInputStatus::Running && self.app.devices_focused())
-            || self.app.recording().is_active()
-            || self.app.browser_busy();
+        let active_audio = self.app.needs_live_redraw(snap);
         let falling_edge = self.was_active_audio && !active_audio;
         self.was_active_audio = active_audio;
         if falling_edge {
@@ -868,12 +864,15 @@ impl GuiApp<'_> {
     }
 
     fn request_quit(&mut self, event_loop: &ActiveEventLoop) {
-        let out = self.app.request_quit();
-        if !self.dispatch_input(&out, event_loop) {
-            self.redraw_needed = true;
-            if let Some(gpu) = &self.gpu {
-                gpu.window.request_redraw();
-            }
+        let result = self.app.apply(cadence_app::StudioCommand::Quit);
+        match result {
+            Ok(out) if self.dispatch_input(&out, event_loop) => return,
+            Ok(_) => {}
+            Err(error) => self.app.set_status(format!("{error:#}")),
+        }
+        self.redraw_needed = true;
+        if let Some(gpu) = &self.gpu {
+            gpu.window.request_redraw();
         }
     }
 
@@ -1151,13 +1150,12 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                     self.set_cursor_if_changed(PointerCursorKind::Default);
                 }
                 if had_key_pie {
-                    self.app.close_radial();
                     if let Some(gpu) = &mut self.gpu {
                         gpu.hits_valid = false;
                     }
                 }
                 self.pointer.reset_wheel_accum();
-                let release = self.app.release_held();
+                let release = self.app.window_lost_focus(had_key_pie);
                 let _ = self.host.apply_outcome(self.app, &release);
                 self.redraw_needed = true;
                 self.invalidate_pending_redraw_snapshot();
@@ -1411,7 +1409,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                         )
                         && self.pointer.active_pie_key().is_none()
                     {
-                        self.app.workspace_pie_for_key(lower)
+                        self.app.bindings().workspace_pie_for_key(lower)
                     } else {
                         None
                     };
@@ -1459,7 +1457,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 {
                     self.set_cursor_if_changed(PointerCursorKind::Default);
                 }
-                match self.app.handle_key(key) {
+                match self.app.apply(key) {
                     Ok(out) => {
                         if self.dispatch_input(&out, event_loop) {
                             return;
@@ -1724,7 +1722,7 @@ mod tests {
             matches!(bridge.dispatched.as_slice(), [On(first), Off(released), On(second)]
             if first == second && first.rack_id == released.rack_id && first.midi == released.midi)
         );
-        assert_eq!(app.held_midi_notes(), [64]);
+        assert_eq!(app.held_pitches(), [64]);
         assert!(!drain_midi(&mut app, &mut bridge).redraw);
     }
 
@@ -1839,7 +1837,14 @@ mod tests {
         assert!(!runner.redraw_needed);
 
         // Pending/active audition in App keeps active_audio true even while snapshot is silent.
-        let rack_id = runner.app.project().voice_racks().next().unwrap().id;
+        let rack_id = runner
+            .app
+            .document()
+            .project()
+            .voice_racks()
+            .next()
+            .unwrap()
+            .id;
         runner
             .app
             .apply(cadence_app::StudioCommand::OpenRack(
@@ -1865,7 +1870,7 @@ mod tests {
 
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("gui-live-scale.json")).unwrap();
-        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::SplitTile {
+        app.apply(cadence_app::pointer::WorkspaceOp::SplitTile {
             tile: app.layout().find_kind(DeckKind::Pattern).unwrap(),
             axis: cadence_app::layout::SplitAxis::Horizontal,
             kind: Some(DeckKind::Rack),

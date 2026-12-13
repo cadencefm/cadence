@@ -10,7 +10,7 @@ use cadence_core::timeline::Segment;
 /// Transport viewport & loop state (`step`, `loop_region`, `parked`).
 ///
 /// Authoritative playback status (`playing`) and trigger clock (`next_step`) live exclusively
-/// on [`App::live`] (`cadence_core::live::Performance`) so transport and live performance
+/// on [`cadence_core::live::Performance`] so transport and live performance
 /// never duplicate or drift out of sync.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Transport {
@@ -23,9 +23,9 @@ pub struct Transport {
     pub parked: Option<(u64, u64, Segment)>,
 }
 
-impl App {
+impl crate::Playback {
     pub fn playing(&self) -> bool {
-        self.live().playing
+        self.performance().playing
     }
 
     pub fn transport_step(&self) -> u64 {
@@ -33,7 +33,7 @@ impl App {
     }
 
     pub fn transport_next(&self) -> u64 {
-        self.live().next_step
+        self.performance().next_step
     }
 
     /// The remembered loop brackets, as a half-open range of song steps.
@@ -42,140 +42,97 @@ impl App {
     }
 
     pub fn end_rule(&self) -> EndRule {
-        self.project().end
+        self.document().project().end
     }
 
     /// The region the timeline is looping right now, if any.
     pub fn playing_loop(&self) -> Option<(u32, u32)> {
-        let (start, len) = self.live().heard_segment().region?;
+        let (start, len) = self.performance().heard_segment().region?;
         Some((start as u32, (start + len) as u32))
     }
 
-    /// Exit any active loop and play the song linearly from the current position.
-    pub(in crate::controller::dispatch) fn disable_loop(&mut self) -> Result<Outcome> {
-        let now = self.live().next_step;
-        let song = self.song_position(now);
-        let segment = Segment::new(now, song, None, self.end_rule());
-        self.playback
-            .session
-            .replace_timeline(&self.playback.doc, segment, "song")?;
-        self.set_status("Playing the song");
-        Ok(Outcome {
-            changed: true,
-            ..Outcome::default()
-        })
-    }
-
-    /// Clear remembered `[` / `]` loop brackets and return to linear song playback.
-    pub(in crate::controller::dispatch) fn clear_loop_region(&mut self) -> Result<Outcome> {
-        let out = if self.playing_loop().is_some() {
-            self.disable_loop()?
-        } else {
-            Outcome::default()
+    pub(super) fn loop_plan(&self, change: LoopChange, cursor: u32) -> Result<LoopPlan> {
+        let project = self.document().project();
+        let total = project.arrangement_steps().max(1) as u32;
+        let (start, end) = match change {
+            LoopChange::Disable => return Ok(LoopPlan::Song { clear: false }),
+            LoopChange::Clear => return Ok(LoopPlan::Song { clear: true }),
+            LoopChange::Toggle
+                if self.playing_loop().is_some()
+                    || self
+                        .performance()
+                        .pending_timeline()
+                        .is_some_and(|(_, seg)| seg.region.is_some()) =>
+            {
+                return Ok(LoopPlan::Song { clear: false });
+            }
+            LoopChange::Toggle => self.loop_region().unwrap_or_else(|| {
+                self.document()
+                    .placed_section_at(cursor)
+                    .map_or((0, total), |placed| placed.region())
+            }),
+            LoopChange::Section(id) => {
+                let section = project.section(id).context("Section missing")?;
+                self.next_instance_of(id, cursor)
+                    .with_context(|| {
+                        format!("Section '{}' is not placed on the song", section.name)
+                    })?
+                    .region()
+            }
+            LoopChange::Span { start, length } => {
+                ensure!(length > 0, "A loop is at least 1 bar long");
+                (start, start.saturating_add(length))
+            }
         };
-        self.playback.session.remember_loop(None);
-        self.set_status("Cleared loop points");
-        Ok(out)
-    }
-
-    /// Loop `region` `(start_step, end_step)` on the timeline.
-    ///
-    /// - Paused: remaps immediately at `now` (keeping position if inside `region`,
-    ///   otherwise snapping to `region.0`).
-    /// - Playing inside `region`: remaps immediately at `now` with zero discontinuity.
-    /// - Playing outside `region`: schedules `Change::Timeline` on the launch boundary
-    ///   entering at `region.0`.
-    pub(in crate::controller::dispatch) fn activate_loop(
-        &mut self,
-        region: (u32, u32),
-    ) -> Result<Outcome> {
-        let total = self.project().arrangement_steps() as u32;
-        ensure!(
-            region.0 < total,
-            "The loop region starts past the song's end"
-        );
-        let region = (region.0, region.1.min(total).max(region.0 + 1));
-        let start = u64::from(region.0);
-        let end = u64::from(region.1);
-        let len = end - start;
-        let now = self.live().next_step;
-        let cur_song = self.song_position_opt(now);
-        let bar_map = self.project().bar_map();
+        ensure!(start < total, "The loop region starts past the song's end");
+        let region = (start, end.min(total).max(start + 1));
+        let (start, end) = (u64::from(region.0), u64::from(region.1));
+        let now = self.transport_next();
+        let bar_map = project.bar_map();
         let start_bar = bar_map.bar_at_step(start).bar + 1;
         let end_bar = bar_map.bars_covering(end).max(start_bar);
         let label = format!("Looping bars {start_bar}–{end_bar}");
-
-        let inside = cur_song.filter(|song| (start..end).contains(song));
-        if !self.live().playing || inside.is_some() {
-            let segment = Segment::new(
-                now,
-                inside.unwrap_or(start),
-                Some((start, len)),
-                self.end_rule(),
-            );
-            self.playback
-                .session
-                .replace_timeline(&self.playback.doc, segment, "loop")?;
-            self.playback.session.remember_loop(Some(region));
-            self.set_status(label);
-            return Ok(Outcome {
-                changed: true,
-                ..Outcome::default()
-            });
-        }
-
-        let at = self
-            .live()
-            .boundary(self.project(), self.project().timing.launch)?;
-        let segment = Segment::new(at, start, Some((start, len)), self.end_rule());
-        let pending_id =
-            self.playback
-                .session
-                .schedule_jump(&mut self.playback.doc, segment, label.clone())?;
-        self.playback.session.remember_loop(Some(region));
-        self.set_status(self.describe_landing(&label, pending_id));
-        Ok(Outcome {
-            changed: true,
-            ..Outcome::default()
+        let inside = self
+            .song_position_opt(now)
+            .filter(|song| (start..end).contains(song));
+        let scheduled = self.playing() && inside.is_none();
+        let at = if scheduled {
+            self.performance()
+                .boundary(project, project.timing.launch)?
+        } else {
+            now
+        };
+        let segment = Segment::new(
+            at,
+            inside.unwrap_or(start),
+            Some((start, end - start)),
+            self.end_rule(),
+        );
+        Ok(LoopPlan::Region {
+            segment,
+            region,
+            label,
+            scheduled,
         })
     }
+}
 
-    /// `\`: loop the remembered region, or else the section under the Arrange
-    /// cursor, or else the full song; from a loop, return to linear song playback.
-    pub(in crate::controller::dispatch) fn toggle_song_loop(&mut self) -> Result<Outcome> {
-        if self.playing_loop().is_some()
-            || self
-                .live()
-                .pending_timeline()
-                .is_some_and(|(_, seg)| seg.region.is_some())
-        {
-            return self.disable_loop();
-        }
-        let cursor = self.arrange_ui().step;
-        let total = self.project().arrangement_steps().max(1) as u32;
-        let region = self.transport().loop_region.unwrap_or_else(|| {
-            self.placed_section_at(cursor)
-                .map_or((0, total), |placed| placed.region())
-        });
-        self.activate_loop(region)
-    }
+pub(in crate::controller::dispatch) enum LoopChange {
+    Clear,
+    Disable,
+    Toggle,
+    Span { start: u32, length: u32 },
+    Section(Id),
+}
 
-    pub(in crate::controller::dispatch) fn set_end_rule(
-        &mut self,
-        end: EndRule,
-    ) -> Result<Outcome> {
-        self.commit_edit(Edit::SetEndRule { end })?;
-        self.set_status(format!(
-            "At the end the song will {}",
-            match end {
-                EndRule::Loop => "loop to the start",
-                EndRule::Stop => "stop",
-                EndRule::Continue => "keep playing",
-            }
-        ));
-        Ok(Outcome {
-            changed: true,
-            ..Outcome::default()
-        })
-    }
+pub(super) enum LoopPlan {
+    Song {
+        clear: bool,
+    },
+    Region {
+        segment: Segment,
+        region: (u32, u32),
+        label: String,
+        scheduled: bool,
+    },
 }

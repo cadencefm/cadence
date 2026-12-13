@@ -115,7 +115,7 @@ fn validate(project: &Project, change: &StagedChange) -> Result<()> {
 }
 
 #[derive(Default)]
-pub(super) struct Staging {
+pub struct Staging {
     changes: Option<Vec<StagedChange>>,
 }
 
@@ -188,22 +188,63 @@ impl Staging {
     }
 }
 
+impl Staging {
+    pub fn is_active(&self) -> bool {
+        self.changes.is_some()
+    }
+
+    pub fn changes(&self) -> Option<&[StagedChange]> {
+        self.changes.as_deref()
+    }
+
+    pub fn summary(&self) -> Option<String> {
+        self.changes().map(summary)
+    }
+
+    pub(crate) fn staged_flag(&self, lane: Id, flag: MixFlag) -> Option<bool> {
+        match *self.for_target(Target::Flag(lane, flag))? {
+            StagedChange::Mute { muted, .. } => Some(muted),
+            StagedChange::Solo { solo, .. } => Some(solo),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn effective_lane_flag(&self, doc: &Document, lane: Id, flag: MixFlag) -> bool {
+        self.staged_flag(lane, flag)
+            .unwrap_or_else(|| flag.get(doc.flags(), lane))
+    }
+
+    pub(super) fn staged_gate(&self, lane: Id) -> Option<&StagedChange> {
+        self.for_target(Target::Gate(lane))
+    }
+
+    pub fn staged_section(&self) -> Option<Id> {
+        match *self.for_target(Target::Section)? {
+            StagedChange::JumpSection { section } => Some(section),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn staged_launch(&self, lane: Id) -> Option<Launchable> {
+        match *self.staged_gate(lane)? {
+            StagedChange::Launch { entry, .. } => Some(entry),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn staged_release(&self, lane: Id) -> bool {
+        matches!(self.staged_gate(lane), Some(StagedChange::Release { .. }))
+    }
+}
+
 impl LiveSession {
-    pub(crate) fn is_staging(&self) -> bool {
-        self.staging.changes.is_some()
-    }
-
-    pub(crate) fn staging(&self) -> Option<&[StagedChange]> {
-        self.staging.changes.as_deref()
-    }
-
-    pub(crate) fn stage_summary(&self) -> Option<String> {
-        self.staging().map(summary)
+    pub(crate) fn stage(&self) -> &Staging {
+        &self.staging
     }
 
     pub(crate) fn start_staging(&mut self) -> Result<()> {
         ensure!(
-            !self.is_staging(),
+            !self.staging.is_active(),
             "Already staging · fire or discard the staged changes first"
         );
         self.staging.changes = Some(Vec::new());
@@ -211,7 +252,7 @@ impl LiveSession {
     }
 
     pub(crate) fn review_staging(&mut self) -> Result<Review> {
-        match self.staging() {
+        match self.staging.changes() {
             None => {
                 self.start_staging()?;
                 Ok(Review::Started)
@@ -227,40 +268,5 @@ impl LiveSession {
     pub(crate) fn pop_staged(&mut self) -> Option<(StagedChange, usize)> {
         let changes = self.staging.changes.as_mut()?;
         Some((changes.pop()?, changes.len()))
-    }
-
-    pub(crate) fn staged_flag(&self, lane: Id, flag: MixFlag) -> Option<bool> {
-        match *self.staging.for_target(Target::Flag(lane, flag))? {
-            StagedChange::Mute { muted, .. } => Some(muted),
-            StagedChange::Solo { solo, .. } => Some(solo),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn effective_lane_flag(&self, doc: &Document, lane: Id, flag: MixFlag) -> bool {
-        self.staged_flag(lane, flag)
-            .unwrap_or_else(|| flag.get(doc.flags(), lane))
-    }
-
-    pub(super) fn staged_gate(&self, lane: Id) -> Option<&StagedChange> {
-        self.staging.for_target(Target::Gate(lane))
-    }
-
-    pub(crate) fn staged_section(&self) -> Option<Id> {
-        match *self.staging.for_target(Target::Section)? {
-            StagedChange::JumpSection { section } => Some(section),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn staged_launch(&self, lane: Id) -> Option<Launchable> {
-        match *self.staged_gate(lane)? {
-            StagedChange::Launch { entry, .. } => Some(entry),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn staged_release(&self, lane: Id) -> bool {
-        matches!(self.staged_gate(lane), Some(StagedChange::Release { .. }))
     }
 }

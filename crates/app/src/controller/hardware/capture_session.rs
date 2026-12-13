@@ -8,7 +8,8 @@ mod midi;
 mod notes;
 
 use crate::AudioDevicesState;
-pub use audio::{CapturedAudio, RecordingState, RecordingWrite};
+pub(in crate::controller) use audio::Arm;
+pub use audio::{CapturedAudio, RecordingInput, RecordingState, RecordingWrite};
 pub(crate) use midi::MidiRecordingStep;
 pub use midi::MidiState;
 

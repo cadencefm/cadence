@@ -4,11 +4,12 @@ use cadence_app::pointer::WorkspaceOp;
 
 fn sample_twins(tmp: &TempDirGuard) -> (App, TileId, TileId, SplitId) {
     let mut app = sample_app(tmp);
-    app.set_zoomed(false);
+    if app.layout().zoomed() {
+        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+    }
     let first = app.layout().focus();
-    app.apply_pointer_op(WorkspaceOp::ToggleTilePin(first))
-        .unwrap();
-    app.apply_pointer_op(WorkspaceOp::SplitTile {
+    app.apply(WorkspaceOp::ToggleTilePin(first)).unwrap();
+    app.apply(WorkspaceOp::SplitTile {
         tile: first,
         axis: SplitAxis::Horizontal,
         kind: Some(DeckKind::Sample),
@@ -28,10 +29,10 @@ fn sample_twins(tmp: &TempDirGuard) -> (App, TileId, TileId, SplitId) {
             _ => None,
         })
         .unwrap();
-    app.apply_pointer_op(WorkspaceOp::ResizeSplit { split, ratio: 0.35 })
+    app.apply(WorkspaceOp::ResizeSplit { split, ratio: 0.35 })
         .unwrap();
-    app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
-    app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+    app.apply(WorkspaceOp::FocusTile(first)).unwrap();
+    app.apply(ViewportOp::ZoomDeckHorizontal {
         target: ViewportTarget::tile(first, DeckKind::Sample),
         factor: 1.5,
         anchor: None,
@@ -101,7 +102,7 @@ fn crop_loop_and_slice_use_the_initiating_waveform_across_redraws() {
     ] {
         let tmp = TempDirGuard::new("sample-markers");
         let (mut app, first, second, _) = sample_twins(&tmp);
-        let before = app.project().clone();
+        let before = app.document().project().clone();
         let mut ctrl = PointerController::new();
         let (frame, dl) = render_frame(&app);
         assert_ne!(sample(&frame, first).zoom, sample(&frame, second).zoom);
@@ -132,9 +133,9 @@ fn crop_loop_and_slice_use_the_initiating_waveform_across_redraws() {
             &last,
             last_dl.hits(),
         );
-        assert!(!app.pointer_drag_session().is_active());
+        assert!(!app.editor().input().drag().is_active());
         app.apply(Action::Undo).unwrap();
-        assert_eq!(app.project(), &before);
+        assert_eq!(app.document().project(), &before);
     }
 }
 
@@ -149,14 +150,13 @@ fn pending_marker_rejects_a_resized_source_and_active_marker_stops_at_focus_loss
         ctrl.handle_event(button([x, y], true), &mut app, &frame, dl.hits());
         if active {
             ctrl.handle_event(move_to([x + 12.0, y]), &mut app, &frame, dl.hits());
-            assert!(app.pointer_drag_session().is_active());
-            app.apply_pointer_op(WorkspaceOp::FocusTile(second))
-                .unwrap();
+            assert!(app.editor().input().drag().is_active());
+            app.apply(WorkspaceOp::FocusTile(second)).unwrap();
         } else {
-            app.apply_pointer_op(WorkspaceOp::ResizeSplit { split, ratio: 0.52 })
+            app.apply(WorkspaceOp::ResizeSplit { split, ratio: 0.52 })
                 .unwrap();
         }
-        let before = app.revision();
+        let before = app.document().revision();
         let (current, current_dl) = render_frame(&app);
         ctrl.handle_event(
             move_to([x + 30.0, y]),
@@ -164,9 +164,9 @@ fn pending_marker_rejects_a_resized_source_and_active_marker_stops_at_focus_loss
             &current,
             current_dl.hits(),
         );
-        assert_eq!(app.revision(), before);
+        assert_eq!(app.document().revision(), before);
         assert!(!ctrl.is_dragging());
-        assert!(!app.pointer_drag_session().is_active());
+        assert!(!app.editor().input().drag().is_active());
     }
 }
 
@@ -181,7 +181,7 @@ fn replaced_slice_list_rejects_retained_and_refreshed_motion() {
         let [x, y] = visible_hit_point(&dl, HitTarget::Sample(SampleHit::SliceFlag(1)));
         ctrl.handle_event(button([x, y], true), &mut app, &frame, dl.hits());
         ctrl.handle_event(move_to([x + 12.0, y]), &mut app, &frame, dl.hits());
-        assert!(app.pointer_drag_session().is_active());
+        assert!(app.editor().input().drag().is_active());
         app.apply(Action::SetSamplerSlices {
             rack: smp.rack_id,
             zone: smp.zone_id,
@@ -189,7 +189,7 @@ fn replaced_slice_list_rejects_retained_and_refreshed_motion() {
             slices: vec![SampleSlice::new(6000, None), SampleSlice::new(24000, None)],
         })
         .unwrap();
-        let before = app.revision();
+        let before = app.document().revision();
         let (current, current_dl) = render_frame(&app);
         let (next, hits) = if refresh {
             (&current, current_dl.hits())
@@ -197,12 +197,12 @@ fn replaced_slice_list_rejects_retained_and_refreshed_motion() {
             (&frame, dl.hits())
         };
         ctrl.handle_event(move_to([x + 35.0, y]), &mut app, next, hits);
-        assert_eq!(app.revision(), before);
+        assert_eq!(app.document().revision(), before);
         if refresh {
             assert!(!ctrl.is_dragging());
         }
         ctrl.handle_event(button([x + 35.0, y], false), &mut app, next, hits);
-        assert!(!app.pointer_drag_session().is_active());
+        assert!(!app.editor().input().drag().is_active());
     }
 }
 
@@ -232,7 +232,10 @@ fn first_visible_slice_edits_its_authored_marker_and_preserves_hidden_cues() {
     let mut ctrl = PointerController::new();
     let marker = HitTarget::Sample(SampleHit::SliceFlag(1));
     click_target(&mut ctrl, &mut app, &frame, &dl, marker);
-    assert_eq!(app.sample_ui().cursor_frame(), view.slices[1].frame);
+    assert_eq!(
+        app.editor().workspace().sample().cursor_frame(),
+        view.slices[1].frame
+    );
     drag_target(
         &mut ctrl,
         &mut app,
@@ -245,6 +248,8 @@ fn first_visible_slice_edits_its_authored_marker_and_preserves_hidden_cues() {
     let (after, _) = render_frame(&app);
     assert!(find_sample_view(&after).slices[0].frame > view.slices[1].frame);
     let zone = app
+        .document()
+        .project()
         .voice_patch(view.rack_id)
         .unwrap()
         .zone(view.zone_id)

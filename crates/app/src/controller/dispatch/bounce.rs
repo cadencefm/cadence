@@ -1,14 +1,10 @@
-//! Pure resampling / bounce-to-sampler orchestration (`tb` / `BounceRequest`).
-//!
-//! `cadence-app` stays strictly pure (no `cadence-engine` dependency): `prepare_bounce`
-//! compiles the isolated or range `ScoreWindow` into a `BounceRequest` on `Outcome`,
-//! the host renders WAV audio via `cadence_engine::audio::render::render_bounce_wav`,
-//! and `App::complete_bounce` ingests the rendered file as a playable `Sampler`.
-use super::*;
+//! Assemble a render from the authored project and publish a completed WAV as one musical edit.
 use crate::document::ZoneIdentity;
 use crate::generation::Generation;
+use crate::*;
 use cadence_core::assets::ensure_sample_bank_ready;
 use cadence_core::domain::{NoteGate, Velocity};
+use cadence_core::material;
 use cadence_core::material::{ContextMode, Launchable, Node, NodeBody, NodeType, VoiceSlots};
 use cadence_core::music::{note_name, EndRule, NoteEvent};
 use cadence_core::params::{parse_midi_note, ParamRef};
@@ -200,8 +196,13 @@ impl BounceRequest {
     /// Check the output location immediately before rendering. The musical
     /// target is checked separately at landing so an expired target leaves a WAV.
     pub fn render_inputs(&self, app: &App) -> Result<(&ScoreWindow, SampleBank)> {
-        app.check_generated_output(&self.output_path)?;
+        app.durable_document()
+            .check_generated_output(&self.output_path)?;
         Ok((&self.audio.score, self.audio.samples.clone()))
+    }
+
+    pub(super) fn message(&self) -> String {
+        format!("Bouncing {} → {}…", self.rack_name, self.relative_path)
     }
 
     pub fn scope(&self) -> BounceScope {
@@ -299,13 +300,28 @@ fn configure_recorded_zone(zone: &mut RackZone, module: u16) {
     }
 }
 
-impl App {
+impl Playback {
+    /// Inclusive, one-based bar range intersected by the playing loop.
+    pub(in crate::controller) fn loop_bars(&self) -> Option<(usize, usize)> {
+        let (start, end) = self.playing_loop().filter(|(s, e)| e > s)?;
+        let project = self.document().project();
+        let map = project.bar_map();
+        let first = map.bar_at_step(start.into()).bar + 1;
+        let last = map
+            .bars_covering(end.into())
+            .max(first)
+            .min(project.bars.get());
+        (first <= last).then_some((first, last))
+    }
+}
+
+impl workspace::Workspace {
     /// Default bounce/record destination for the current focus: active Sample deck zone when
     /// focused on `DeckKind::Sample`, active Rack zone when focused on a multi-zone Rack or
     /// the Rack `Zones` tab, otherwise a brand-new Sampler Rack.
-    pub(crate) fn default_bounce_target(&self) -> Option<BounceTarget> {
+    pub(crate) fn default_bounce_target(&self, project: &Project) -> Option<BounceTarget> {
         if self.sample_deck_focused() {
-            if let Some((rack, zone_id, _)) = self.focused_sample_target() {
+            if let Some((rack, zone_id, _)) = self.sample_target_at(project, None) {
                 return Some(BounceTarget::ReplaceZone {
                     rack,
                     zone_id,
@@ -313,14 +329,14 @@ impl App {
                 });
             }
         }
-        if !self.deck_focused() {
+        if self.focus() != Focus::Inspector {
             return None;
         }
         let Detail::Rack(RackRef::Rack(rack_id)) = self.detail() else {
             return None;
         };
-        let patch = self.voice_patch(rack_id)?;
-        if patch.zones.len() > 1 || self.rack_ui_for(rack_id).tab == RackTab::Zones {
+        let patch = project.voice_patch(rack_id)?;
+        if patch.zones.len() > 1 || self.rack_ui_for_rack(rack_id).tab == RackTab::Zones {
             Some(BounceTarget::ReplaceZone {
                 rack: rack_id,
                 zone_id: patch.zones.get(self.active_zone_index(rack_id, patch))?.id,
@@ -331,57 +347,26 @@ impl App {
         }
     }
 
-    /// Open the pre-filled `WorkflowKind::Bounce` dialog (`tb`). Pressing `Enter` immediately
-    /// commits with the smart defaults (`tb → Enter` = 2 keys).
-    pub(crate) fn open_bounce_dialog(&mut self) -> Result<Outcome> {
-        let scope = self.default_bounce_scope()?;
-        let target = self.default_bounce_target().unwrap_or_default();
-        self.clear_entry_state();
-        let origin = Some(self.navigation());
-        let ctx = self.workflow_context();
-        let draft =
-            drafts::WorkflowDraft::bounce(self.project(), ctx, scope, target, self.presets());
-        self.open_workflow_draft(draft, origin);
-        Ok(self.release_held())
+    fn focused_lane_id(&self, project: &Project) -> Option<Id> {
+        self.selection()
+            .lane()
+            .filter(|id| project.lane(*id).is_some())
     }
 
-    /// Intelligently bounce the currently focused Lane, Node, or Arrangement loop/bar range.
-    /// When a multi-zone Rack or the Rack Zones tab has focus, targets its active zone directly.
-    pub fn bounce_selection(&mut self) -> Result<Outcome> {
-        let res = self.on_authored_song(|app| {
-            app.build_bounce(None, None, false, app.default_bounce_target())
-        });
-        self.sync_viewports();
-        res
-    }
-
-    fn focused_lane_id(&self) -> Option<Id> {
-        self.selected_lane().filter(|id| self.lane(*id).is_some())
-    }
-
-    pub(crate) fn default_bounce_scope(&self) -> Result<BounceScope> {
-        let project = self.project();
-        // Always honor an active Arrange loop range before focused deck/lane context so
-        // bouncing from `gi → Zones` (or any other deck) respects the user's loop selection.
-        let bar_map = project.bar_map();
-        if let Some((start_step, end_step)) = self.playing_loop() {
-            if end_step > start_step {
-                let start_bar = bar_map.bar_at_step(u64::from(start_step)).bar + 1;
-                let end_bar = bar_map
-                    .bars_covering(u64::from(end_step))
-                    .max(start_bar)
-                    .min(project.bars.get());
-                return Ok(BounceScope::Range { start_bar, end_bar });
-            }
+    pub(crate) fn default_bounce_scope(&self, playback: &Playback) -> Result<BounceScope> {
+        let project = playback.document().project();
+        if let Some((start_bar, end_bar)) = playback.loop_bars() {
+            return Ok(BounceScope::Range { start_bar, end_bar });
         }
-        if self.deck_focused() {
-            if let Some(lane_id) = self.focused_lane_id() {
+        let bar_map = project.bar_map();
+        if self.focus() == Focus::Inspector {
+            if let Some(lane_id) = self.focused_lane_id(project) {
                 return Ok(BounceScope::Lane(lane_id));
             }
         }
         match self.workspace() {
             Workspace::Pattern => {
-                if let Some(node_id) = self.selected_node() {
+                if let Some(node_id) = self.selection().node() {
                     if project
                         .node_type(node_id)
                         .is_ok_and(|t| t == NodeType::Notes)
@@ -391,10 +376,10 @@ impl App {
                 }
             }
             Workspace::Arrange => {
-                if let Some(lane_id) = self.focused_lane_id() {
+                if let Some(lane_id) = self.focused_lane_id(project) {
                     return Ok(BounceScope::Lane(lane_id));
                 }
-                let bar = (bar_map.bar_at_step(u64::from(self.arrange_ui().step)).bar + 1)
+                let bar = (bar_map.bar_at_step(u64::from(self.arrange().step)).bar + 1)
                     .clamp(1, project.bars.get());
                 return Ok(BounceScope::Range {
                     start_bar: bar,
@@ -403,10 +388,10 @@ impl App {
             }
             Workspace::Mixer => {}
         }
-        if let Some(lane_id) = self.focused_lane_id() {
+        if let Some(lane_id) = self.focused_lane_id(project) {
             return Ok(BounceScope::Lane(lane_id));
         }
-        if let Some(node_id) = self.selected_node() {
+        if let Some(node_id) = self.selection().node() {
             if project
                 .node_type(node_id)
                 .is_ok_and(|t| t == NodeType::Notes)
@@ -420,9 +405,8 @@ impl App {
         })
     }
 
-    fn lane_for_node(&self, node_id: Id) -> Option<Id> {
-        let project = self.project();
-        if let Some(sel) = self.selected_lane() {
+    fn lane_for_node(&self, project: &Project, node_id: Id) -> Option<Id> {
+        if let Some(sel) = self.selection().lane() {
             if project
                 .lanes
                 .iter()
@@ -436,13 +420,15 @@ impl App {
             .iter()
             .find(|l| project.lane_nodes(l).any(|n| n == node_id))
             .map(|l| l.id)
-            .or(self.selected_lane())
+            .or(self.selection().lane())
     }
+}
 
+impl Document {
     /// Collect every existing top-level entity name in `project` so newly bounced/recorded
     /// racks, nodes, and lanes get collision-free names via `crate::unique_name_in`.
     pub(crate) fn existing_entity_names(&self) -> Vec<&str> {
-        let project = self.project();
+        let project = self.authored_project();
         project
             .racks
             .iter()
@@ -452,40 +438,17 @@ impl App {
             .collect()
     }
 
-    pub(crate) fn unique_sample_paths(
-        &self,
-        subdir: &str,
-        rack_name: &str,
-        fallback_slug: &str,
-    ) -> Result<(String, PathBuf)> {
-        let slug = crate::slugify(rack_name, fallback_slug, Some(48));
-        let base = self.document().asset_base();
-        let project = self.project();
-        for suffix in 0usize..10_000 {
-            let rel = if suffix == 0 {
-                format!("{subdir}/{slug}.wav")
-            } else {
-                format!("{subdir}/{slug}-{}.wav", suffix + 1)
-            };
-            let abs = base.join(&rel);
-            if !self.host_io().exists(&abs) && !project.references_sample(&rel) {
-                self.check_generated_output(&abs)?;
-                return Ok((rel, abs));
-            }
-        }
-        bail!("No unused WAV filename for {slug} in {subdir}")
-    }
-
     pub(crate) fn sample_destination_names(
         &self,
         target: &BounceTarget,
         requested: &str,
     ) -> Result<(String, String)> {
-        let Some(zone) = target.resolve(self.project())? else {
+        let Some(zone) = target.resolve(self.authored_project())? else {
             let unique = crate::unique_name_in(requested, self.existing_entity_names());
             return Ok((unique.clone(), unique));
         };
         let rack = self
+            .authored_project()
             .voice_rack(zone.rack)
             .context("Target Sound Rack missing")?;
         let label = match zone.slot {
@@ -502,30 +465,33 @@ impl App {
             format!("{}-{label}-{requested}", rack.name),
         ))
     }
+}
+pub(super) struct BouncePlan {
+    pub(super) scope: Option<BounceScope>,
+    pub(super) name: Option<String>,
+    pub(super) create_lane: bool,
+    pub(super) target: Option<BounceTarget>,
+}
 
-    /// Build a pure `BounceRequest` on `Outcome` without touching audio rendering crates.
+impl DurableDocument<'_> {
     pub(super) fn prepare_bounce(
-        &mut self,
-        scope: Option<BounceScope>,
-        name: Option<String>,
-        create_lane: bool,
-        target: Option<BounceTarget>,
-    ) -> Result<Outcome> {
-        self.on_authored_song(|app| app.build_bounce(scope, name, create_lane, target))
-    }
-
-    fn build_bounce(
-        &mut self,
-        scope: Option<BounceScope>,
-        name: Option<String>,
-        create_lane: bool,
-        target: Option<BounceTarget>,
-    ) -> Result<Outcome> {
+        &self,
+        plan: BouncePlan,
+        playback: &Playback,
+        workspace: &workspace::Workspace,
+        sample_rate: u32,
+    ) -> Result<BounceRequest> {
+        let BouncePlan {
+            scope,
+            name,
+            create_lane,
+            target,
+        } = plan;
         let project = self.project();
         let target = target.unwrap_or_default();
         let scope = match scope {
             Some(s) => s,
-            None => self.default_bounce_scope()?,
+            None => workspace.default_bounce_scope(playback)?,
         };
         let (score, start_step, steps, default_name) = match scope {
             BounceScope::Lane(lane_id) => {
@@ -567,7 +533,7 @@ impl App {
                     let score = isolated.compile_with_grooves(
                         &LiveFlags::default(),
                         &[],
-                        self.filter_grooves().compiled_bank(),
+                        self.document().filter_grooves_bank(),
                     )?;
                     (
                         score,
@@ -610,7 +576,7 @@ impl App {
                     let score = isolated.compile_with_grooves(
                         &LiveFlags::default(),
                         &[],
-                        self.filter_grooves().compiled_bank(),
+                        self.document().filter_grooves_bank(),
                     )?;
                     (
                         score,
@@ -638,15 +604,15 @@ impl App {
                     as u32;
                 let mut isolated = project.clone();
                 let mut ids = self.document().transaction_ids();
-                let matching_lane = self
-                    .lane_for_node(node_id)
+                let matching_lane = workspace
+                    .lane_for_node(project, node_id)
                     .and_then(|id| project.lane(id))
                     .filter(|l| project.lane_nodes(l).any(|n| n == node_id));
                 let (rack_id, voice) = if let Some(lane) = matching_lane {
                     (lane.rack, lane.voice)
                 } else {
-                    let rack_id = self
-                        .active_voice_rack_id()
+                    let rack_id = workspace
+                        .active_voice_rack(project)
                         .filter(|id| project.voice_rack(*id).is_some())
                         .or_else(|| project.voice_racks().next().map(|r| r.id));
                     let rack_id = if let Some(id) = rack_id {
@@ -656,7 +622,7 @@ impl App {
                         isolated.racks.push(Rack::voice(
                             synth_id,
                             "Bounce Preview",
-                            self.session().preview_patch(),
+                            playback.preview_patch(),
                         ));
                         synth_id
                     };
@@ -694,7 +660,7 @@ impl App {
                 let score = isolated.compile_with_grooves(
                     &LiveFlags::default(),
                     &[],
-                    self.filter_grooves().compiled_bank(),
+                    self.document().filter_grooves_bank(),
                 )?;
                 (
                     score,
@@ -721,12 +687,7 @@ impl App {
                 } else {
                     format!("Bars {start_bar}-{end_bar} Bounce")
                 };
-                (
-                    self.document().compiled().clone(),
-                    start_step,
-                    steps,
-                    default_name,
-                )
+                (self.score().clone(), start_step, steps, default_name)
             }
         };
 
@@ -737,81 +698,67 @@ impl App {
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
             .unwrap_or(default_name);
-        let (rack_name, file_slug_base) =
-            self.sample_destination_names(&target, &requested_name)?;
+        let (rack_name, file_slug_base) = self
+            .document()
+            .sample_destination_names(&target, &requested_name)?;
         let (relative_path, output_path) =
             self.unique_sample_paths("samples", &file_slug_base, "bounce")?;
 
-        let request = BounceRequest {
+        Ok(BounceRequest {
             scope,
             destination: SampleDestination::bind(target, self.document())?,
             audio: Arc::new(BounceAudio { score, samples }),
             start_step,
             steps,
-            sample_rate: self.effective_audio_sample_rate(0),
+            sample_rate,
             relative_path,
             output_path,
             rack_name,
             create_lane,
-        };
-        self.set_status(format!(
-            "Bouncing {} → {}…",
-            request.rack_name, request.relative_path
-        ));
-        Ok(Outcome {
-            bounce: Some(request),
-            ..Outcome::default()
         })
     }
+}
 
-    /// Complete a rendered bounce: incrementally register ONLY the newly written WAV (no full
-    /// library rescan), create a playable `Sampler` OR load directly into the target
-    /// Rack zone (pushing onto Undo), open it in the Instrument deck, and signal audio sync.
-    pub fn complete_bounce(
-        &mut self,
-        request: &BounceRequest,
-        duration_sec: f64,
-    ) -> Result<Outcome> {
-        let status_summary = match request.target() {
+impl BounceRequest {
+    pub(super) fn landing(&self, duration_sec: f64) -> SampleLandingSpec {
+        let status_summary = match self.target() {
             BounceTarget::ReplaceZone { .. } | BounceTarget::NewZone { .. } => format!(
                 "Bounced → {} ({}, {duration_sec:.2}s)",
-                request.rack_name, request.relative_path
+                self.rack_name, self.relative_path
             ),
             BounceTarget::NewSampler => format!(
                 "Bounced {} → {} ({duration_sec:.2}s)",
-                request.rack_name, request.relative_path
+                self.rack_name, self.relative_path
             ),
         };
-        self.land_recorded_sample(SampleLandingSpec {
-            destination: request.destination.clone(),
-            relative_path: request.relative_path.clone(),
-            output_path: request.output_path.clone(),
-            rack_name: request.rack_name.clone(),
-            steps: request.steps,
-            create_lane: request.create_lane,
+        SampleLandingSpec {
+            destination: self.destination.clone(),
+            relative_path: self.relative_path.clone(),
+            output_path: self.output_path.clone(),
+            rack_name: self.rack_name.clone(),
+            steps: self.steps,
+            create_lane: self.create_lane,
             place_in_arrange_at: None,
             status_summary,
-        })
+        }
     }
+}
 
-    /// Single Point of Truth for landing a newly written stereo WAV (from bounce or live
-    /// audio recording) into a target `RackZone` or a brand-new `Sampler` Rack + optional
-    /// trigger `Node`/`Lane` + optional arranged `Placement` in ONE atomic undoable commit.
-    pub(crate) fn land_recorded_sample(&mut self, spec: SampleLandingSpec) -> Result<Outcome> {
+impl DurableDocument<'_> {
+    pub(super) fn plan_landing(&self, spec: SampleLandingSpec) -> Result<document::SongEdit> {
         spec.destination.check(self.document())?;
         ensure!(
             self.document().asset_base().join(&spec.relative_path) == spec.output_path,
             "Project directory changed. WAV saved at {}",
             spec.output_path.display()
         );
-        self.on_authored_song(|app| app.install_recorded_sample(spec))
-    }
-
-    fn install_recorded_sample(&mut self, spec: SampleLandingSpec) -> Result<Outcome> {
-        let landing = spec.destination.target().resolve(self.project())?;
-        let stay_on_sample_deck = self.sample_deck_focused();
+        let landing = spec
+            .destination
+            .target()
+            .resolve(self.document().project())?;
         let generated = self.prepare_generated_wav(&spec.output_path, &spec.relative_path)?;
         let sample = generated.decoded();
+        let frames = sample.frames;
 
         if let Some(ZoneLanding {
             rack: rack_id,
@@ -820,6 +767,8 @@ impl App {
         }) = landing
         {
             let r = self
+                .document()
+                .project()
                 .voice_rack(rack_id)
                 .context("Target Sound Rack missing")?;
             let mut voice = r
@@ -828,7 +777,8 @@ impl App {
                 .clone();
             let (z_idx, mod_id) = match slot {
                 ZoneSlot::Existing(idx) => {
-                    let mid = Self::ensure_zone_sampler_module(&mut voice.zones[idx], None)?;
+                    let mid =
+                        AssetCatalogs::ensure_zone_sampler_module(&mut voice.zones[idx], None)?;
                     let fallback = voice.zones[idx].root_midi;
                     voice.zones[idx].apply_sample_metadata(
                         Some(mid),
@@ -857,7 +807,7 @@ impl App {
                     zone.low_midi = note;
                     zone.high_midi = note;
                     zone.root_midi = note;
-                    let mid = Self::ensure_zone_sampler_module(&mut zone, None)?;
+                    let mid = AssetCatalogs::ensure_zone_sampler_module(&mut zone, None)?;
                     voice.zones.push(zone);
                     (voice.zones.len() - 1, mid)
                 }
@@ -865,21 +815,17 @@ impl App {
             let zone = &mut voice.zones[z_idx];
             configure_recorded_zone(zone, mod_id);
             let z_id = zone.id;
-            let out = self.apply(Write::Generated(
+            let focus = workspace::SampleFocus {
+                key: module_sample_key(rack_id, z_id, mod_id),
+                frames,
+                trigger: None,
+            };
+            return Ok(document::SongEdit::new(
                 vec![Edit::UpdateRackVoice { id: rack_id, voice }],
-                spec.status_summary.clone(),
-                generated,
-            ))?;
-
-            self.reveal_landing(
-                rack_id,
-                z_id,
-                mod_id,
-                stay_on_sample_deck,
-                Some(z_idx),
                 spec.status_summary,
-            );
-            return Ok(out);
+            )
+            .generated(generated)
+            .focus(workspace::EditFocus::Sample(focus)));
         }
 
         let mut voice = RackPatch::default_sampler();
@@ -889,7 +835,7 @@ impl App {
                 .first_mut()
                 .context("Sampler rack has no zone")?;
             zone.root_midi = 60;
-            let mid = Self::ensure_zone_sampler_module(zone, None)?;
+            let mid = AssetCatalogs::ensure_zone_sampler_module(zone, None)?;
             if let Some(m) = zone.module_mut(mid) {
                 if let ModuleKind::Sampler(s) = &mut m.kind {
                     s.path = Some(spec.relative_path.clone());
@@ -904,24 +850,25 @@ impl App {
             (zone.id, mid)
         };
 
-        let want_lane = (spec.create_lane || spec.place_in_arrange_at.is_some())
-            && self.project().lanes.len() < material::MAX_LANES;
+        let want_lane = spec.create_lane || spec.place_in_arrange_at.is_some();
+        ensure!(
+            !want_lane || self.project().lanes.len() < material::MAX_LANES,
+            "No free lane for the generated sample"
+        );
         let want_placement = want_lane && spec.place_in_arrange_at.is_some();
-        let id_count = 1
-            + if want_lane { 2 } else { 0 } // trigger node + dedicated lane
-            + usize::from(want_placement);
-        let ids = self.document().fresh_ids(id_count)?;
-        let rack_id = ids[0];
+        let mut ids = self.document().transaction_ids();
+        let rack_id = ids.allocate()?;
 
         let mut edits = Vec::new();
         let length_steps = (spec.steps.max(1)).min(material::MAX_LITERAL_STEPS as u64) as u32;
         if let Some(start_step) = spec.place_in_arrange_at.filter(|_| want_placement) {
             let needed_bars = self
+                .document()
                 .project()
                 .bar_map()
                 .bars_covering(u64::from(start_step) + u64::from(length_steps))
                 .min(material::MAX_BARS);
-            if needed_bars > self.project().bars.get() {
+            if needed_bars > self.document().project().bars.get() {
                 edits.push(Edit::SetBars { bars: needed_bars });
             }
         }
@@ -930,15 +877,10 @@ impl App {
             rack: Rack::voice(rack_id, spec.rack_name.clone(), voice),
         });
 
-        let mut created_node: Option<Id> = None;
-        let mut created_lane: Option<Id> = None;
-        let mut created_placement: Option<Id> = None;
-        if want_lane {
-            let mut cursor = 1usize;
-            let node_id = ids[cursor];
-            cursor += 1;
-            let lane_id = ids[cursor];
-            cursor += 1;
+        let trigger = if want_lane {
+            let node_id = ids.allocate()?;
+            let lane_id = ids.allocate()?;
+            let placement_id = want_placement.then(|| ids.allocate()).transpose()?;
             // The bounce plays back at its recorded pitch whatever the key becomes.
             let mut trig = NoteEvent::midi(0, 60);
             trig.velocity = Velocity::MAX;
@@ -958,21 +900,20 @@ impl App {
                 phase: PhaseMode::Restart,
                 offset_steps: 0,
             };
-            let placement = spec.place_in_arrange_at.map(|start_step| {
-                let placement_id = ids[cursor];
-                created_placement = Some(placement_id);
-                Placement {
-                    id: placement_id,
-                    node: node_id,
-                    start_step: start_step as i32,
-                    length_steps,
-                    phase: PhaseMode::Restart,
-                    offset_steps: 0,
-                    context: ContextMode::Follow,
-                    voice: VoiceSlots::default(),
-                    exceptions: Vec::new(),
-                }
-            });
+            let placement =
+                spec.place_in_arrange_at
+                    .zip(placement_id)
+                    .map(|(start_step, placement_id)| Placement {
+                        id: placement_id,
+                        node: node_id,
+                        start_step: start_step as i32,
+                        length_steps,
+                        phase: PhaseMode::Restart,
+                        offset_steps: 0,
+                        context: ContextMode::Follow,
+                        voice: VoiceSlots::default(),
+                        exceptions: Vec::new(),
+                    });
             edits.push(Edit::PutLane {
                 lane: Lane {
                     id: lane_id,
@@ -983,58 +924,22 @@ impl App {
                     placements: placement.into_iter().collect(),
                 },
             });
-            created_node = Some(node_id);
-            created_lane = Some(lane_id);
-        }
-
-        let out = self.apply(Write::Generated(
-            edits,
-            spec.status_summary.clone(),
-            generated,
-        ))?;
-        if let Some(node_id) = created_node {
-            self.choose_node(Some(node_id));
-        }
-        if let Some(lane_id) = created_lane {
-            self.select_lane(Some(lane_id));
-        }
-        if let Some(placement_id) = created_placement {
-            self.set_selected_placement(Some(placement_id));
-        }
-        self.reveal_landing(
-            rack_id,
-            z_id,
-            mod_id,
-            stay_on_sample_deck,
-            None,
-            spec.status_summary,
-        );
-        Ok(out)
-    }
-
-    fn reveal_landing(
-        &mut self,
-        rack: Id,
-        zone: u16,
-        module: u16,
-        sample: bool,
-        zone_index: Option<usize>,
-        summary: String,
-    ) {
-        if sample {
-            if let Err(error) = self.open_sample_deck_for(rack, zone, module) {
-                self.set_status(format!("{summary} · could not open lens · {error:#}"));
-                return;
-            }
-            self.restart_sample_viewport();
-        } else if self.reveal_after_edit(StudioCommand::OpenRack(RackRef::Rack(rack))) {
-            if let Some(index) = zone_index {
-                self.select_zone_index(rack, index, None);
-            }
+            Some(workspace::SampleTrigger {
+                node: node_id,
+                lane: lane_id,
+                placement: placement_id,
+            })
         } else {
-            return;
-        }
-        self.set_status(summary);
+            None
+        };
+        let focus = workspace::SampleFocus {
+            key: module_sample_key(rack_id, z_id, mod_id),
+            frames,
+            trigger,
+        };
+        Ok(document::SongEdit::new(edits, spec.status_summary)
+            .generated(generated)
+            .focus(workspace::EditFocus::Sample(focus)))
     }
 }
 

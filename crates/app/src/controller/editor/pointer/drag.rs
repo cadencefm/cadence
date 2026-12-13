@@ -1,6 +1,7 @@
 use super::*;
+use crate::controller::dispatch::SelectionEdit;
 
-/// Drag commands dispatched through [`App::apply_pointer_op`].
+/// Drag commands dispatched through [`App::apply`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum DragOp {
     MoveArrangePlacement {
@@ -82,61 +83,62 @@ pub enum DragOp {
 }
 
 impl DragOp {
-    pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
-        match self {
+    pub(in crate::controller::editor) fn resolve(
+        self,
+        document: &Document,
+        workspace: &mut crate::workspace::Workspace,
+        drag: PointerDragSession,
+        stamp: Option<OverlayStamp>,
+    ) -> Result<Reply> {
+        let project = document.project();
+        Ok(match self {
             Self::MoveArrangePlacement {
                 lane_id,
                 placement_id,
                 new_start_step,
             } => {
-                let block = app.block(placement_id).context("Placement missing")?;
-                let key = app
-                    .input()
-                    .drag()
-                    .key(CoalesceKey::PlacementShape(placement_id));
-                app.set_placement_span_with_lane_and_key(
-                    placement_id,
-                    Some(lane_id),
-                    i64::from(new_start_step),
-                    i64::from(block.length_steps()),
-                    true,
-                    false,
-                    key,
-                    true,
-                )
+                let block = workspace
+                    .arrange()
+                    .block(project, placement_id)
+                    .context("Placement missing")?;
+                Reply::command(ScoreGesture::Span {
+                    placement: placement_id,
+                    lane: Some(lane_id),
+                    start: new_start_step.into(),
+                    length: block.length_steps().into(),
+                    edge: SpanEdge::Move,
+                })
             }
             Self::ResizeArrangePlacement {
                 lane_id,
                 placement_id,
                 new_length_steps,
             } => {
-                let block = app.block(placement_id).context("Placement missing")?;
-                let min_len = block
+                let block = workspace
+                    .arrange()
+                    .block(project, placement_id)
+                    .context("Placement missing")?;
+                let length = block
                     .as_play()
-                    .and_then(|p| p.exceptions.iter().map(|e| e.step.saturating_add(1)).max())
-                    .unwrap_or(4)
-                    .max(4);
-                let length = new_length_steps.max(min_len);
-                let key = app
-                    .input()
-                    .drag()
-                    .key(CoalesceKey::PlacementShape(placement_id));
-                app.set_placement_span_with_lane_and_key(
-                    placement_id,
-                    Some(lane_id),
-                    i64::from(block.start_step()),
-                    i64::from(length),
-                    false,
-                    false,
-                    key,
-                    true,
-                )
+                    .into_iter()
+                    .flat_map(|p| &p.exceptions)
+                    .map(|exception| exception.step.saturating_add(1))
+                    .fold(new_length_steps, u32::max);
+                Reply::command(ScoreGesture::Span {
+                    placement: placement_id,
+                    lane: Some(lane_id),
+                    start: block.start_step().into(),
+                    length: length
+                        .max(crate::controller::dispatch::MIN_PLACEMENT_STEPS)
+                        .into(),
+                    edge: SpanEdge::Resize,
+                })
             }
             Self::MoveArrangePlacementsGroup {
                 items,
                 delta_lane,
                 delta_steps,
-            } => app.apply(SelectionEdit::Placements {
+            } => Reply::Select(SelectionEdit::Placements {
                 items,
                 delta_lane,
                 delta_steps,
@@ -145,160 +147,83 @@ impl DragOp {
             Self::MovePatternMultiNotes {
                 delta_step,
                 delta_midi,
-            } => {
-                app.lock_pattern_pitch_viewport_for_edit(None);
-                app.apply(SelectionEdit::Notes {
-                    delta_step,
-                    delta_midi,
-                    operation: GroupOperation::Move,
-                })
-            }
+            } => Reply::Select(SelectionEdit::Notes {
+                delta_step,
+                delta_midi,
+                operation: GroupOperation::Move,
+            }),
             Self::PaintPatternNote { step, midi, gate } => {
-                app.lock_pattern_pitch_viewport_for_edit(Some(midi));
-                let node = app.selected_node().unwrap_or(0);
-                let max_step = app.current_length().saturating_sub(1);
-                let key = app.input().drag().key(CoalesceKey::NodeStep {
-                    node,
-                    scope: app.scope(),
-                    step: step.min(max_step),
-                });
-                app.paint_step_note_with_gate_and_key(step, midi, gate, key)
+                Reply::Select(SelectionEdit::PaintNote {
+                    step,
+                    midi,
+                    gate: Some(gate),
+                })
             }
             Self::MovePatternNote {
                 from,
                 to_step,
                 to_midi,
-            } => {
-                app.lock_pattern_pitch_viewport_for_edit(Some(to_midi));
-                let node = app.selected_node().unwrap_or(0);
-                let key = app.input().drag().key(CoalesceKey::NodeStep {
-                    node,
-                    scope: app.scope(),
-                    step: to_step,
-                });
-                app.move_or_duplicate_step_note(from, to_step, to_midi, false, Some(key))
-            }
-            Self::SetPatternNoteGate { step, voice, gate } => Self::adjust_voice(
-                app,
+            } => Reply::Select(SelectionEdit::MoveNote {
+                operation: GroupOperation::Move,
+                from,
+                to_step,
+                to_midi,
+            }),
+            Self::SetPatternNoteGate { step, voice, gate } => Reply::Select(SelectionEdit::Voice {
                 step,
                 voice,
-                crate::editing::VoiceAdjustment::Gate(gate),
-            ),
+                change: editing::VoiceAdjustment::Gate(gate),
+            }),
             Self::SetPatternNoteVelocity {
                 step,
                 voice,
                 velocity,
-            } => Self::adjust_voice(
-                app,
+            } => Reply::Select(SelectionEdit::Voice {
                 step,
                 voice,
-                crate::editing::VoiceAdjustment::Velocity(velocity),
-            ),
-            Self::SetValuePoint { index, value } => Self::set_value_point(app, index, value),
+                change: editing::VoiceAdjustment::Velocity(velocity),
+            }),
+            Self::SetValuePoint { index, value } => {
+                Reply::Select(SelectionEdit::ValuePoint { index, value })
+            }
             Self::NudgeControlRow { row, delta } => {
-                app.apply(crate::Cursor::Control(row));
-                app.nudge_control(delta, false, app.input().drag().is_active())
+                Reply::Control(row, super::super::RowAction::Drag(delta))
             }
             Self::SetParamNormalized { address, norm } => {
-                app.pointer_set_param_normalized(address, norm)
+                Reply::command(HandGesture::Position(address, norm))
             }
-            Self::SetParamPairNormalized { a, b } => Self::set_param_pair_normalized(app, a, b),
-            Self::SetRackFader { rack, norm } => {
-                app.editor
-                    .workspace
-                    .select_mixer_strip(app.playback.project(), rack);
-                app.pointer_set_param_normalized(
-                    ParamRef::Out {
-                        rack,
-                        param: OutParam::Gain,
-                    },
-                    norm,
-                )
-            }
-            Self::SetRackPan { rack, norm } => {
-                app.editor
-                    .workspace
-                    .select_mixer_strip(app.playback.project(), rack);
-                app.pointer_set_param_normalized(
-                    ParamRef::Out {
-                        rack,
-                        param: OutParam::Pan,
-                    },
-                    norm,
-                )
-            }
-            Self::SetMacroValue { index, value } => {
-                app.apply(crate::Cursor::MacroBinding {
-                    index,
-                    binding: None,
-                });
-                let target = ParamRef::Macro { index };
-                let key = app.input().drag().param_key(target);
-                app.apply(Request::MacroPosition(index, value, Some(key)))
-            }
-            Self::ScrubRadialPetal { stamp, index, norm } => {
-                if !app.overlay_stamp().is_some_and(|current| {
-                    stamp.accepts_scrub(&current, app.pointer_drag_session())
-                }) {
-                    return Ok(Outcome::default());
+            Self::SetParamPairNormalized { a, b } => Reply::command(HandGesture::Pair(a, b)),
+            Self::SetRackFader { rack, norm } | Self::SetRackPan { rack, norm } => {
+                let param = if matches!(self, Self::SetRackFader { .. }) {
+                    OutParam::Gain
+                } else {
+                    OutParam::Pan
+                };
+                if !workspace.select_mixer_strip(project, rack) {
+                    return Ok(Reply::Done);
                 }
-                app.scrub_radial_petal_norm(index, norm)
+                workspace.follow_selection(project);
+                Reply::command(HandGesture::Position(ParamRef::Out { rack, param }, norm))
+            }
+            Self::SetMacroValue { index, value } => Reply::MacroPosition { index, value },
+            Self::ScrubRadialPetal {
+                stamp: source,
+                index,
+                norm,
+            } => {
+                if stamp.is_some_and(|current| source.accepts_scrub(&current, drag)) {
+                    Reply::Scrub { index, norm }
+                } else {
+                    Reply::Done
+                }
             }
             Self::SetPlacementOffset {
                 placement_id,
                 offset_steps,
-            } => {
-                let key = app
-                    .input()
-                    .drag()
-                    .key(CoalesceKey::PlacementOffset(placement_id));
-                app.set_score_offset(placement_id, offset_steps, Some((key, true)))
-            }
-        }
-    }
-    fn adjust_voice(
-        app: &mut App,
-        step: usize,
-        voice: usize,
-        adjustment: crate::editing::VoiceAdjustment,
-    ) -> Result<Outcome> {
-        let Some(node) = app.selected_node() else {
-            return Ok(Outcome::default());
-        };
-        let key = app.input().drag().key(CoalesceKey::NodeStep {
-            node,
-            scope: app.scope(),
-            step,
-        });
-        app.adjust_pattern_voices(step, voice, adjustment, key)
-    }
-
-    fn set_value_point(app: &mut App, index: usize, value: f32) -> Result<Outcome> {
-        let Some(node_id) = app.selected_node() else {
-            ensure!(value.is_finite(), "Value must be finite");
-            return Ok(Outcome::default());
-        };
-        let period = app
-            .node(node_id)
-            .and_then(|n| match &n.body {
-                NodeBody::Values { period, .. } => Some(*period as usize),
-                _ => None,
-            })
-            .unwrap_or(1);
-        let step = index.min(period.saturating_sub(1));
-        let key = app.input().drag().key(CoalesceKey::NodeValue {
-            node: node_id,
-            step,
-        });
-        app.set_value_point_with_key(index, value, key)
-    }
-
-    fn set_param_pair_normalized(
-        app: &mut App,
-        a: (ParamRef, f32),
-        b: (ParamRef, f32),
-    ) -> Result<Outcome> {
-        let key = app.input().drag().pair_key(a.0, b.0);
-        app.set_param_pair_normalized_with_key(a, b, key)
+            } => Reply::command(ScoreGesture::Offset {
+                placement: placement_id,
+                steps: offset_steps,
+            }),
+        })
     }
 }

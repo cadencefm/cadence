@@ -2,7 +2,7 @@
 use super::*;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct MaterialQuery(String);
+pub struct MaterialQuery(String);
 
 pub(crate) enum SearchInput {
     Accept,
@@ -12,7 +12,18 @@ pub(crate) enum SearchInput {
 }
 
 impl MaterialQuery {
-    pub(crate) fn as_str(&self) -> &str {
+    pub(crate) fn visible_nodes<'a>(
+        &'a self,
+        project: &'a Project,
+    ) -> impl Iterator<Item = &'a Node> {
+        let counts = project.pointer_counts();
+        project
+            .nodes
+            .iter()
+            .filter(move |node| workspace::is_bank_material(node, &counts) && self.matches(node))
+    }
+
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 
@@ -56,35 +67,44 @@ impl From<String> for MaterialQuery {
     }
 }
 
-impl App {
-    pub(crate) fn cancel_material_search(&mut self) {
-        if let Some((_, origin)) = self.editor.overlays.take_search() {
-            self.restore_navigation(origin);
-        }
-    }
-
-    pub(super) fn handle_search_overlay(&mut self, key: KeyEvent) -> Result<Outcome> {
-        match self.editor.overlays.edit_search(key) {
+impl OverlayStack {
+    pub(in crate::controller::editor) fn search_key(
+        &mut self,
+        workspace: &mut workspace::Workspace,
+        project: &Project,
+        key: KeyEvent,
+    ) -> Reply {
+        match self.edit_search(key) {
             SearchInput::Accept => {
-                if let Some((accepted, origin)) = self.editor.overlays.take_search() {
-                    self.editor.workspace.accept_material_query(accepted);
-                    self.editor.workspace.push_navigation(origin);
+                if let Some((accepted, origin)) = self.take_search() {
+                    workspace.accept_material_query(accepted);
+                    workspace.push_navigation(origin);
                 }
             }
-            SearchInput::Move(delta) => self.move_selection(delta),
+            SearchInput::Move(delta) => {
+                if let Some(query) = self.search_query() {
+                    let nodes = query
+                        .visible_nodes(project)
+                        .map(|node| node.id)
+                        .collect::<Vec<_>>();
+                    let selected = workspace.step_bank_material(&nodes, delta);
+                    workspace.select_library_material(selected);
+                }
+            }
             SearchInput::Filter => {
-                self.editor.workspace.reset_bank_filter();
-                let visible = self.visible_nodes();
-                if !visible
-                    .iter()
-                    .any(|node| Some(node.id) == self.selected_node())
-                {
-                    self.select_library_node(visible.first().map(|node| node.id));
+                workspace.reset_bank_filter();
+                if let Some(query) = self.search_query() {
+                    let mut visible = query.visible_nodes(project).map(|node| node.id);
+                    let first = visible.next();
+                    let selection = workspace.selection().node();
+                    if first != selection && !visible.any(|id| Some(id) == selection) {
+                        workspace.select_library_material(first);
+                    }
                 }
             }
             SearchInput::Ignore => {}
         }
-        Ok(Outcome::default())
+        Reply::Done
     }
 }
 
@@ -98,24 +118,27 @@ mod tests {
         app.press_keys(["/", "m", "o", "t", "i", "f", "Enter"])
             .unwrap();
         app.press_keys(["/", "b", "a", "s", "s"]).unwrap();
-        assert_eq!(app.search_line(), Some("bass"));
-        assert_eq!(app.query(), "motif");
+        assert_eq!(
+            app.editor().overlays().search_query().map(|q| q.as_str()),
+            Some("bass")
+        );
+        assert_eq!(app.editor().workspace().bank().query().as_str(), "motif");
         assert!(app
-            .visible_nodes()
-            .iter()
+            .editor()
+            .visible_nodes(app.document().project())
             .any(|node| node.display_name().contains("Bass")));
-        app.apply_pointer_op(
+        app.apply(
             app.overlay_stamp()
                 .unwrap()
                 .respond(crate::pointer::SheetOp::Dismiss),
         )
         .unwrap();
-        assert!(app.search_line().is_none());
-        assert_eq!(app.query(), "motif");
+        assert!(app.editor().overlays().search_query().is_none());
+        assert_eq!(app.editor().workspace().bank().query().as_str(), "motif");
         app.press_keys(["/", "b", "a", "s", "s", "Enter"]).unwrap();
-        assert!(app.search_line().is_none());
-        assert_eq!(app.query(), "bass");
+        assert!(app.editor().overlays().search_query().is_none());
+        assert_eq!(app.editor().workspace().bank().query().as_str(), "bass");
         app.press_keys(["Backspace"]).unwrap();
-        assert_eq!(app.query(), "motif");
+        assert_eq!(app.editor().workspace().bank().query().as_str(), "motif");
     }
 }

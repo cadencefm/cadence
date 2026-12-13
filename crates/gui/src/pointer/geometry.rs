@@ -1294,7 +1294,7 @@ mod orbit_tests {
         let project = Project::demo();
         let instance_id = project.instances[0].id;
         let mut app = App::new_in_memory(project, "orbit.json".into()).unwrap();
-        app.apply_pointer_op(ScoreOp::OpenArrangeSection { instance_id })
+        app.apply(ScoreOp::OpenArrangeSection { instance_id })
             .unwrap();
         let frame = app.frame_view(&AudioSnapshot::default(), "");
         let (tile, ring) = frame

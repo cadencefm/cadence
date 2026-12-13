@@ -1,6 +1,6 @@
 //! Coordinate typed preference changes with the live session, workspace and host.
 mod store;
-use crate::{Action, App, Outcome, SettingsDirKind, TimingChange, TimingField as Timing};
+use crate::{HostIo, SettingsCoreRow, SettingsDirKind, TimingField as Timing};
 use anyhow::Result;
 use cadence_core::follow::FollowMode;
 pub(crate) use store::{InputEdit, OutputEdit, Preferences};
@@ -14,18 +14,21 @@ pub(crate) enum DirectoryEdit {
 pub(in crate::controller) struct PresetRootsChanged(());
 
 #[derive(Clone, Copy)]
-enum Adjustment {
+pub(in crate::controller) enum Adjustment {
     Move { direction: i32, coarse: bool },
     Reset,
 }
 
-enum Effect {
+pub(in crate::controller) enum Effect {
+    Unchanged,
+    SampleDirectory(String),
+    PresetDirectory(String, PresetRootsChanged),
     Message(String),
     Preset(u8),
     Monitor(bool),
     Follow(FollowMode),
     RecordTakes(bool),
-    ProjectTiming(Timing),
+    ProjectTiming(crate::TimingChange),
 }
 
 pub(crate) enum SongDefault {
@@ -33,212 +36,67 @@ pub(crate) enum SongDefault {
     Root(u8),
 }
 
-impl App {
-    pub(crate) fn edit_song_default(&mut self, value: SongDefault) -> Result<Outcome> {
-        let message = match value {
-            SongDefault::Tempo(bpm) => self.hardware.preferences.default_bpm(bpm)?,
-            SongDefault::Root(midi) => self.hardware.preferences.default_root(midi)?,
-        };
-        self.set_status(message);
-        Ok(Outcome::default())
-    }
+pub(in crate::controller) enum Change {
+    Row(SettingsCoreRow, Adjustment),
+    Theme(cadence_core::config::ThemeId),
+    Song(SongDefault),
+    Directory(SettingsDirKind, DirectoryEdit),
+    Save,
+}
 
-    pub(crate) fn choose_theme(&mut self, theme: cadence_core::config::ThemeId) -> Outcome {
-        self.hardware.preferences.theme(theme);
-        self.maybe_persist_config();
-        self.set_status(format!("Theme → {}", theme.label()));
-        Outcome::default()
-    }
-
-    pub(in crate::controller) fn edit_config_directory(
-        &mut self,
-        kind: SettingsDirKind,
-        edit: DirectoryEdit,
-    ) -> Result<Outcome> {
-        let Some((verb, path)) = self.hardware.preferences.edit_directory(kind, edit)? else {
-            return Ok(Outcome::default());
-        };
-        self.maybe_persist_config();
-        self.repair_settings();
-        let mut out = Outcome::default();
-        match kind {
-            SettingsDirKind::SampleDirs => {
-                self.reload_sample_library_from_config();
-                out.samples_changed = true;
-                self.set_status(format!(
-                    "{verb} sample dir '{path}' · {} samples indexed",
-                    self.assets.sample_count()
-                ));
-            }
-            SettingsDirKind::PresetDirs => {
-                self.preset_roots_changed(PresetRootsChanged(()));
-                self.set_status(format!(
-                    "{verb} preset dir '{path}' · {} presets discovered",
-                    self.presets().entries().len()
-                ));
-            }
-        }
-        Ok(out)
-    }
-
-    /// Apply persisted global user preferences (called on startup and after Settings edits).
-    pub fn apply_config(&mut self, cfg: cadence_core::config::UserConfig) -> Result<()> {
-        self.activate_config(Preferences::try_from(cfg)?)
-    }
-
-    fn activate_config(&mut self, preferences: Preferences) -> Result<()> {
-        let cfg = preferences.get();
-        self.hardware
-            .preferences
-            .check_replacement(cfg, self.recording())?;
-        let layout = self.prepare_config_layout(cfg.default_preset, cfg.show_output_monitor)?;
-        self.apply_device_preferences(
-            cfg.auto_record_takes,
-            cfg.default_follow == FollowMode::Active,
-        )?;
-        let preset_dirs_changed = self.config().preset_dirs != cfg.preset_dirs;
-        let prev_status = self.feedback.suspend();
-        self.apply_config_layout(layout);
-        self.hardware.preferences = preferences;
-        let profile = self
-            .config()
-            .midi_profile_path
-            .as_deref()
-            .and_then(|path| self.io.load_midi_profile(path).ok());
-        self.activate_midi_profile(profile);
-        if preset_dirs_changed {
-            self.preset_roots_changed(PresetRootsChanged(()));
-        }
-        self.feedback.restore(prev_status);
-        Ok(())
-    }
-
-    /// Control whether routine Settings/window updates auto-save `config.json`.
-    /// Disabled by the host when an existing `config.json` failed to parse on startup so
-    /// background state persistence never overwrites a user's recoverable file until explicit save.
-    pub fn set_config_persist_on_change(&mut self, persist: bool) {
-        self.hardware.preferences.automatic(persist);
-    }
-
-    pub(crate) fn cycle_top_bar_meter(&mut self, delta: i32) {
-        self.hardware.preferences.cycle_meter(delta);
-        self.maybe_persist_config();
-        self.set_status(format!(
-            "Top-bar stereo meter → {}",
-            self.config().top_bar_meter.label()
-        ));
-    }
-
-    pub(crate) fn set_arrange_lane_meters_visible(&mut self, visible: bool) {
-        self.hardware.preferences.show_lane_meters(visible);
-        self.maybe_persist_config();
-        self.set_status(format!(
-            "Score lane meters → {}",
-            if visible { "On" } else { "Off" }
-        ));
-    }
-
-    pub(crate) fn maybe_persist_config(&mut self) {
-        // Unsuccessful background saves keep the sheet dirty for explicit retry.
-        let _ = self
-            .hardware
-            .preferences
-            .persist_if_enabled(self.io.as_ref());
-    }
-
-    /// Record and persist GUI window dimensions & maximized/fullscreen state cleanly on shutdown.
-    pub fn persist_window_state(
-        &mut self,
-        width: u32,
-        height: u32,
-        maximized: bool,
-        fullscreen: bool,
-    ) {
-        if self
-            .hardware
-            .preferences
-            .remember_window(width, height, maximized, fullscreen)
-        {
-            self.maybe_persist_config();
-        }
-    }
-
-    pub(crate) fn adjust_setting(&mut self, dir: isize, coarse: bool) -> Result<Outcome> {
-        self.edit_setting(Adjustment::Move {
+impl Adjustment {
+    pub(in crate::controller) fn step(dir: isize, coarse: bool) -> Self {
+        Self::Move {
             direction: if dir >= 0 { 1 } else { -1 },
             coarse,
-        })
+        }
     }
+}
 
-    pub(crate) fn reset_focused_setting(&mut self) -> Result<Outcome> {
-        self.edit_setting(Adjustment::Reset)
-    }
-
-    fn edit_setting(&mut self, edit: Adjustment) -> Result<Outcome> {
-        let Some(row) = self.overlays().settings().selected_core() else {
-            return Ok(Outcome::default());
+impl Preferences {
+    pub(super) fn change(
+        &mut self,
+        io: &dyn HostIo,
+        change: Change,
+        monitor: bool,
+    ) -> Result<Effect> {
+        use Effect::*;
+        let persist = matches!(change, Change::Theme(_) | Change::Directory(_, _));
+        let effect = match change {
+            Change::Save => Message(format!("Saved settings to {}", self.save(io)?.display())),
+            Change::Row(row, edit) => self.edit(row, edit, monitor)?,
+            Change::Theme(theme) => {
+                self.theme(theme);
+                Message(format!("Theme → {}", theme.label()))
+            }
+            Change::Song(value) => Message(match value {
+                SongDefault::Tempo(bpm) => self.default_bpm(bpm)?,
+                SongDefault::Root(midi) => self.default_root(midi)?,
+            }),
+            Change::Directory(kind, edit) => {
+                let Some((verb, path)) = self.edit_directory(kind, edit)? else {
+                    return Ok(Unchanged);
+                };
+                match kind {
+                    SettingsDirKind::SampleDirs => {
+                        SampleDirectory(format!("{verb} sample dir '{path}'"))
+                    }
+                    SettingsDirKind::PresetDirs => PresetDirectory(
+                        format!("{verb} preset dir '{path}'"),
+                        PresetRootsChanged(()),
+                    ),
+                }
+            }
         };
-        let mut out = Outcome::default();
-        match self
-            .hardware
-            .preferences
-            .edit(row, edit, self.monitor_visible())?
-        {
-            Effect::ProjectTiming(field) => {
-                return self.apply(match edit {
-                    Adjustment::Move { direction, .. } => {
-                        TimingChange::Nudge(field, direction, false)
-                    }
-                    Adjustment::Reset => TimingChange::Reset(field),
-                })
-            }
-            Effect::Message(label) => self.set_status(label),
-            Effect::Preset(index) => self.apply_layout_preset(index),
-            Effect::Monitor(visible) => {
-                out = self.apply(Action::SetMonitor { visible })?;
-                self.hardware.preferences.show_output(visible);
-            }
-            Effect::Follow(mode) => {
-                out = self.apply(Action::SetFollow {
-                    enabled: mode == FollowMode::Active,
-                })?;
-                self.set_status(format!("Default follow: {}", mode.label()));
-            }
-            Effect::RecordTakes(armed) => {
-                out = self.apply(Action::SetTakeArmed { armed })?;
-                self.hardware.preferences.record_takes(armed);
-                self.set_status(format!(
-                    "Auto-record takes: {} (live take {})",
-                    if armed { "on" } else { "off" },
-                    if self.takes().armed {
-                        "armed"
-                    } else {
-                        "disarmed"
-                    }
-                ));
-            }
+        if persist {
+            self.persist_if_enabled(io)?
         }
-        Ok(out)
+        Ok(effect)
     }
 
-    pub(crate) fn reset_config(&mut self) -> Result<()> {
-        self.activate_config(self.hardware.preferences.defaults_for_reset())?;
-        self.reload_sample_library_from_config();
-        self.repair_settings();
-        self.set_status("Settings reset to defaults");
-        if let Some(key) = self.shortcut_hint(crate::commands::StudioCommand::SaveConfig) {
-            self.feedback.append(&format!(" · {key} saves config.json"));
-        }
-        Ok(())
-    }
-
-    pub fn config_dirty(&self) -> bool {
-        self.hardware.preferences.dirty()
-    }
-
-    pub fn save_config(&mut self) -> Result<()> {
-        let path = self.hardware.preferences.save(self.io.as_ref())?;
-        self.set_status(format!("Saved settings to {}", path.display()));
-        Ok(())
+    pub(super) fn replace(&mut self, next: Self) -> Option<PresetRootsChanged> {
+        let changed = self.get().preset_dirs != next.get().preset_dirs;
+        *self = next;
+        changed.then_some(PresetRootsChanged(()))
     }
 }

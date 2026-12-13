@@ -514,7 +514,8 @@ pub fn degree_events(degrees: &[Option<i16>]) -> Vec<NoteEvent> {
 }
 
 pub fn rack_id_named(app: &App, name: &str) -> Id {
-    app.project()
+    app.document()
+        .project()
         .racks
         .iter()
         .find(|r| r.name.eq_ignore_ascii_case(name))
@@ -523,7 +524,8 @@ pub fn rack_id_named(app: &App, name: &str) -> Id {
 }
 
 pub fn node_id_named(app: &App, name: &str) -> Id {
-    app.project()
+    app.document()
+        .project()
         .nodes
         .iter()
         .find(|n| {
@@ -536,7 +538,8 @@ pub fn node_id_named(app: &App, name: &str) -> Id {
 }
 
 pub fn lane_id_named(app: &App, name: &str) -> Id {
-    app.project()
+    app.document()
+        .project()
         .lanes
         .iter()
         .find(|l| l.name.eq_ignore_ascii_case(name))
@@ -545,7 +548,8 @@ pub fn lane_id_named(app: &App, name: &str) -> Id {
 }
 
 pub fn section_id_named(app: &App, name: &str) -> Id {
-    app.project()
+    app.document()
+        .project()
         .sections
         .iter()
         .find(|s| s.name.eq_ignore_ascii_case(name))
@@ -556,6 +560,7 @@ pub fn section_id_named(app: &App, name: &str) -> Id {
 /// Resolve an automatable Voice Rack parameter address by rack and parameter name.
 pub fn voice_param_addr(app: &App, rack_name: &str, param_name: &str) -> ParamRef {
     let rack = app
+        .document()
         .project()
         .voice_racks()
         .find(|r| r.name.eq_ignore_ascii_case(rack_name))

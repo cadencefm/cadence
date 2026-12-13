@@ -38,17 +38,13 @@ const MIN_CHIP_H: f32 = 14.0;
 const MIN_CONTROL_W: f32 = 64.0;
 const CONSOLE_TELEMETRY_H: f32 = 22.0;
 
-pub(crate) fn update_mixer_viewport(
-    app: &mut cadence_app::App,
-    tile: cadence_app::layout::TileId,
+pub(crate) fn mixer_capacity(
     width: f32,
     height: f32,
-) {
-    let Some((zoom, strips)) = app.mixer_viewport_context(tile) else {
-        return;
-    };
-    let geometry = MixerGeometry::new(Rect::new(0.0, 0.0, width, height), strips, true, zoom);
-    app.set_mixer_viewport(tile, geometry.capacity());
+    zoom: ListZoom,
+    strips: usize,
+) -> cadence_app::view::MixerCapacity {
+    MixerGeometry::new(Rect::new(0., 0., width, height), strips, true, zoom).capacity()
 }
 
 #[derive(Clone, Copy)]

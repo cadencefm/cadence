@@ -2,6 +2,7 @@ use super::*;
 use crate::drafts::WorkflowKind;
 use crate::file_hub::SaveRow;
 use crate::pointer::SheetOp;
+use crate::FileLookup;
 use crate::StudioCommand;
 use crate::{
     Action, DocumentPath, KeyStep, LiveFlags, MemoryHostIo, Project, RackRef, SampleLibrary,
@@ -42,13 +43,16 @@ fn edit_path(app: &mut App, path: &str) {
 #[test]
 fn file_hub_preset_confirmation_is_bound_to_the_authorized_file_and_durable_rack() {
     let (mut app, io, rack) = session();
-    let original = app.project().clone();
+    let original = app.document().project().clone();
     io.insert_file(PRESET, b"existing file");
     app.press_keys(["Ctrl+Shift+S", "Down", "Down", "Down"])
         .unwrap();
     edit_path(&mut app, PRESET);
     app.press_keys(["Enter"]).unwrap();
-    let (title, prompt) = app.confirm_prompt().unwrap();
+    let (title, prompt) = app
+        .projection(&Default::default())
+        .confirm_prompt()
+        .unwrap();
     assert!(title.contains("RACK PRESET"));
     assert!(prompt.contains("night.preset.json") && prompt.contains("/studio/presets"));
     assert!(prompt.contains(&original.rack(rack).unwrap().name));
@@ -58,7 +62,8 @@ fn file_hub_preset_confirmation_is_bound_to_the_authorized_file_and_durable_rack
         .respond(SheetOp::ActivateButton(0));
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(
-        app.overlays()
+        app.editor()
+            .overlays()
             .file_hub()
             .unwrap()
             .path_for(SaveRow::Preset, app.document()),
@@ -66,8 +71,8 @@ fn file_hub_preset_confirmation_is_bound_to_the_authorized_file_and_durable_rack
     );
     assert_eq!(io.read_file(PRESET).unwrap(), b"existing file");
     app.press_keys(["Enter"]).unwrap();
-    app.apply_pointer_op(stale).unwrap();
-    assert!(app.in_confirm_mode());
+    app.apply(stale).unwrap();
+    assert!(app.bindings().confirming());
     io.insert_file(PRESET, b"changed outside editor");
     assert!(app.press_keys(["y"]).is_err());
     assert_eq!(io.read_file(PRESET).unwrap(), b"changed outside editor");
@@ -75,7 +80,7 @@ fn file_hub_preset_confirmation_is_bound_to_the_authorized_file_and_durable_rack
     app.press_keys(["Enter"]).unwrap();
     app.apply(Action::SetTempo { bpm: 146.0 }).unwrap();
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project(), &original);
+    assert_eq!(app.document().project(), &original);
     assert!(app.press_keys(["y"]).is_err());
     assert_eq!(io.read_file(PRESET).unwrap(), b"changed outside editor");
 
@@ -84,57 +89,79 @@ fn file_hub_preset_confirmation_is_bound_to_the_authorized_file_and_durable_rack
         .overlay_stamp()
         .unwrap()
         .respond(SheetOp::ActivateButton(0));
-    app.apply_pointer_op(current).unwrap();
+    app.apply(current).unwrap();
     assert_eq!(
         io.saved_preset(PRESET).unwrap().name,
         original.rack(rack).unwrap().name
     );
-    assert_eq!(app.project(), &original);
-    assert_eq!(app.mode_name(), "FILES");
+    assert_eq!(app.document().project(), &original);
+    assert_eq!(app.bindings().mode_name(), "FILES");
 }
 
 #[test]
 fn save_preset_keeps_draft_and_origin_on_cancel_or_failed_replacement() {
     let (mut app, io, rack) = session();
-    let graph = app.project().clone();
+    let graph = app.document().project().clone();
     let prior = RackPreset::new("Old", None, cadence_core::rack::RackPatch::default_synth());
     io.insert_preset(PRESET, prior.clone());
-    app.begin_workflow(WorkflowKind::SavePreset(rack)).unwrap();
+    app.apply(crate::StudioCommand::Workflow(WorkflowKind::SavePreset(
+        rack,
+    )))
+    .unwrap();
     app.press_keys([KeyStep::text("Night"), KeyStep::stroke("Ctrl+Enter")])
         .unwrap();
-    assert!(app.in_confirm_mode());
+    assert!(app.bindings().confirming());
     app.press_keys(["Esc"]).unwrap();
-    let draft = app.overlays().workflow().unwrap().clone();
-    assert!(app.overlays().properties().unwrap().origin.is_some());
+    let draft = app.editor().overlays().workflow().unwrap().clone();
+    assert!(app
+        .editor()
+        .overlays()
+        .properties()
+        .unwrap()
+        .origin
+        .is_some());
     assert_eq!(io.saved_preset(PRESET).unwrap(), prior);
 
     app.press_keys(["Ctrl+Enter"]).unwrap();
     io.insert_file(PRESET, b"other writer");
     assert!(app.press_keys(["y"]).is_err());
     assert_eq!(io.read_file(PRESET).unwrap(), b"other writer");
-    assert_eq!(app.overlays().workflow(), Some(&draft));
-    assert!(app.overlays().properties().unwrap().origin.is_some());
+    assert_eq!(app.editor().overlays().workflow(), Some(&draft));
+    assert!(app
+        .editor()
+        .overlays()
+        .properties()
+        .unwrap()
+        .origin
+        .is_some());
     app.press_keys(["Ctrl+Enter", "y"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
     assert_eq!(io.saved_preset(PRESET).unwrap().name, "Night");
-    assert_eq!(app.project(), &graph);
-    assert!(!app.dirty());
+    assert_eq!(app.document().project(), &graph);
+    assert!(!app.document().dirty());
 }
 
 #[test]
 fn midi_confirmation_expires_on_profile_switch_even_when_the_original_is_restored() {
     let (mut app, io, _) = session();
-    let original = app.active_midi_profile();
+    let original = app.midi_surface().profile();
     let previous = MidiProfile::by_id("minilab3_daw");
     io.insert_midi_profile(PROFILE, previous.clone());
-    app.apply(crate::FileHubTarget::SaveMidiProfile).unwrap();
+    app.apply(crate::StudioCommand::FileHub(
+        crate::FileHubTarget::SaveMidiProfile,
+    ))
+    .unwrap();
     edit_path(&mut app, PROFILE);
     app.press_keys(["Enter"]).unwrap();
-    let (title, message) = app.confirm_prompt().unwrap();
+    let (title, message) = app
+        .projection(&Default::default())
+        .confirm_prompt()
+        .unwrap();
     assert!(title.contains("MIDI PROFILE") && message.contains("my-rig.midi.json"));
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(
-        app.overlays()
+        app.editor()
+            .overlays()
             .file_hub()
             .unwrap()
             .path_for(SaveRow::MidiProfile, app.document()),
@@ -143,9 +170,15 @@ fn midi_confirmation_expires_on_profile_switch_even_when_the_original_is_restore
     assert!(app.config().midi_profile_path.is_none());
     assert_eq!(io.saved_midi_profile(PROFILE).unwrap(), previous);
     app.press_keys(["Enter"]).unwrap();
-    app.apply_builtin_midi_profile(&previous.id, false);
-    app.apply_builtin_midi_profile(&original.id, false);
-    assert_eq!(app.active_midi_profile(), original);
+    app.apply(crate::Action::SetMidiProfile {
+        profile: previous.id.clone(),
+    })
+    .unwrap();
+    app.apply(crate::Action::SetMidiProfile {
+        profile: original.id.clone(),
+    })
+    .unwrap();
+    assert_eq!(app.midi_surface().profile(), original);
     assert!(app.press_keys(["y"]).is_err());
     assert_eq!(io.saved_midi_profile(PROFILE).unwrap(), previous);
     assert!(app.config().midi_profile_path.is_none());
@@ -155,22 +188,25 @@ fn midi_confirmation_expires_on_profile_switch_even_when_the_original_is_restore
         app.config().midi_profile_path.as_deref(),
         Some(Path::new(PROFILE))
     );
-    assert!(!app.dirty());
+    assert!(!app.document().dirty());
 }
 
 #[test]
 fn blocked_profile_write_preserves_preferences_and_can_be_retried() {
     let (mut app, io, _) = session();
-    let before = app.active_midi_profile();
+    let before = app.midi_surface().profile();
     let config = app.config().clone();
     io.insert_file("/studio/blocked", b"not a directory");
-    app.apply(crate::FileHubTarget::SaveMidiProfile).unwrap();
+    app.apply(crate::StudioCommand::FileHub(
+        crate::FileHubTarget::SaveMidiProfile,
+    ))
+    .unwrap();
     edit_path(&mut app, "/studio/blocked/new.midi.json");
     assert!(app.press_keys(["Enter"]).is_err());
     assert_eq!(app.config(), &config);
-    assert_eq!(app.active_midi_profile(), before);
+    assert_eq!(app.midi_surface().profile(), before);
     assert!(io.saved_config().is_none());
-    assert_eq!(app.mode_name(), "FILES");
+    assert_eq!(app.bindings().mode_name(), "FILES");
 
     edit_path(&mut app, "/studio/config.json");
     assert!(app.press_keys(["Enter"]).is_err());
@@ -201,7 +237,7 @@ fn explicit_preset_destination_does_not_grant_authority_over_project_config_or_f
     io.insert_file(PRESET, b"prior voice");
     save(&mut app, PRESET).unwrap();
     assert!(io.saved_preset(PRESET).is_some());
-    assert!(!app.in_confirm_mode());
+    assert!(!app.bindings().confirming());
     save(&mut app, "/install/examples/song/presets/voice.json").unwrap();
 }
 
@@ -224,7 +260,7 @@ fn take_export_rejects_session_files_and_preserves_the_recording_for_retry() {
     app.apply(Action::Play { playing: true }).unwrap();
     app.apply(crate::Action::Advance { steps: 16 }).unwrap();
     app.apply(Action::Stop).unwrap();
-    let before = app.current_take().unwrap();
+    let before = app.playback().current_take().unwrap();
     for path in [SONG, "/studio/config.json"] {
         io.insert_file(path, b"protected");
         assert!(app

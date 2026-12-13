@@ -14,7 +14,7 @@ mod sheet;
 mod song_props;
 mod split_browser;
 
-pub(crate) use hud::update_inspection_viewport;
+pub(crate) use hud::inspection_viewport;
 pub use hud::{draw_jam_hud, draw_lane_layer_hud};
 
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};

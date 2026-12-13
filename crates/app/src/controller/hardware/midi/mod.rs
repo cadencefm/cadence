@@ -5,17 +5,63 @@ mod deck_ui;
 mod dispatch;
 mod feedback;
 mod learn;
-mod record;
 #[cfg(test)]
 mod tests;
 
 use crate::live_session::MixFlag;
 use crate::*;
-use cadence_core::midi_map::{
-    FeedbackProtocol, MidiFeedback, MidiMapping, MidiPadMode, MidiProfile,
-};
+use cadence_core::midi_map::{FeedbackProtocol, MidiMapping, MidiPadMode, MidiProfile};
 use cadence_core::music::note_name;
-use cadence_core::runtime::{MidiInputEvent, MidiMessage, MidiPortScan};
+use cadence_core::runtime::{MidiMessage, MidiPortScan};
+
+pub(in crate::controller) use feedback::Feedback;
+use std::cell::OnceCell;
+
+pub struct Surface<'a> {
+    editor: &'a Editor,
+    workspace: &'a workspace::Workspace,
+    playback: &'a Playback,
+    project: &'a Project,
+    parameters: Parameters<'a>,
+    hardware: &'a Hardware,
+    mappings: OnceCell<Vec<(MidiMapping, bool)>>,
+    focused: OnceCell<Vec<(String, ParamRef)>>,
+}
+
+impl<'a> Surface<'a> {
+    pub(crate) fn new(
+        editor: &'a Editor,
+        playback: &'a Playback,
+        hardware: &'a Hardware,
+        parameters: Parameters<'a>,
+    ) -> Self {
+        Self {
+            editor,
+            workspace: editor.workspace(),
+            playback,
+            project: playback.document().project(),
+            parameters,
+            hardware,
+            mappings: OnceCell::new(),
+            focused: OnceCell::new(),
+        }
+    }
+    fn controls(&self) -> Controls<'a> {
+        Controls::new(
+            self.workspace,
+            self.parameters,
+            self.playback.document().flags(),
+        )
+    }
+    pub fn profile(&self) -> MidiProfile {
+        self.hardware.active_midi_profile()
+    }
+
+    pub(crate) fn mappings(&self) -> &[(MidiMapping, bool)] {
+        self.mappings
+            .get_or_init(|| self.hardware.effective_midi_mappings())
+    }
+}
 
 pub(crate) const RELATIVE_STEP: f32 = 0.015;
 
@@ -119,15 +165,10 @@ impl MidiConnectRequest {
     }
 }
 
-impl App {
-    /// Whether the Devices lens currently has focus.
-    pub fn devices_focused(&self) -> bool {
-        self.focused_deck_kind() == Some(DeckKind::Midi)
-    }
-
+impl crate::Hardware {
     /// Active device profile (custom loaded JSON overrides built-in ID).
     pub fn active_midi_profile(&self) -> MidiProfile {
-        if let Some(custom) = self.midi().custom_profile() {
+        if let Some(custom) = self.capture().midi().custom_profile() {
             return custom.clone();
         }
         MidiProfile::by_id(&self.config().midi_profile)
@@ -141,276 +182,140 @@ impl App {
     /// Merged effective MIDI mappings: user-learned mappings take precedence over profile defaults.
     /// Returns `(mapping, is_user_mapping)`.
     pub fn effective_midi_mappings(&self) -> Vec<(MidiMapping, bool)> {
-        self.hardware
-            .preferences
+        self.preferences()
             .effective_mappings(self.active_midi_profile())
     }
+}
+pub(super) use dispatch::tapped_tempo;
+pub(in crate::controller) use dispatch::{ControlMove, Operation, Turn};
+pub(super) use learn::mode as learning_mode;
 
-    /// Update the discovered OS MIDI input/output port lists from the host bridge.
-    #[must_use = "apply the connection changes on the host"]
-    pub fn observe_midi_ports(
-        &mut self,
-        inputs: impl Into<MidiPortScan>,
-        outputs: impl Into<MidiPortScan>,
-    ) -> MidiConnectRequest {
-        self.hardware
-            .capture
-            .discover_midi_ports(inputs.into(), outputs.into())
-    }
-
-    pub fn reset_midi_pickup(&mut self) {
-        self.hardware.capture.reset_midi_pickup();
-    }
-
-    pub(crate) fn activate_midi_profile(&mut self, profile: Option<MidiProfile>) {
-        self.hardware.capture.activate_midi_profile(profile);
-        self.hardware
-            .capture
-            .constrain_midi_rows(self.effective_midi_mappings().len());
-    }
-
-    fn midi_bindings_changed(&mut self) {
-        self.hardware.capture.reset_midi_pickup();
-        self.hardware
-            .capture
-            .constrain_midi_rows(self.effective_midi_mappings().len());
-        self.maybe_persist_config();
-    }
-
-    /// Dispatch an incoming MIDI message through Learn, live recording, profile bindings, or note playback.
-    pub fn handle_midi(&mut self, event: impl Into<MidiInputEvent>) -> Result<Outcome> {
-        let res = match event.into() {
-            MidiInputEvent::Message(message) => self.handle_midi_event_inner(message),
-            MidiInputEvent::Lost(count) => {
-                let mut out = Outcome::releasing(self.hardware.capture.lost_midi_events(count));
-                self.finish_gesture();
-                if let Some(warning) = self.midi().input_warning() {
-                    self.set_status(warning.to_owned());
-                }
-                self.sync_midi_feedback(&mut out);
-                Ok(out)
-            }
-        };
-        self.sync_viewports();
-        res
-    }
-
-    fn handle_midi_event_inner(&mut self, message: MidiMessage) -> Result<Outcome> {
-        let (src_text, val_text) = match message {
-            MidiMessage::NoteOn {
-                channel,
-                note,
-                velocity,
-            } => (
-                format!("{} ch{}", note_name(note), channel + 1),
-                format!("vel {velocity}"),
-            ),
-            MidiMessage::NoteOff { channel, note } => (
-                format!("{} ch{}", note_name(note), channel + 1),
-                "off".into(),
-            ),
-            MidiMessage::ProgramChange { channel, program } => {
-                (format!("PC ch{}", channel + 1), format!("#{}", program + 1))
-            }
-            MidiMessage::Control {
-                channel,
-                controller,
-                value,
-            } => (
-                format!("CC {controller:3} ch{}", channel + 1),
-                format!("{value:3}"),
-            ),
-            MidiMessage::PitchBend { channel, value } => {
-                (format!("Bend ch{}", channel + 1), format!("{value:+5}"))
-            }
-            MidiMessage::Mmc { command } => (
-                "MMC".into(),
-                match command {
-                    0x01 => "Stop".into(),
-                    0x02 | 0x03 => "Play".into(),
-                    0x06 => "Rec".into(),
-                    0x09 => "Pause".into(),
-                    other => format!("0x{other:02X}"),
-                },
-            ),
-        };
-        if let Some((target, source)) = self
-            .hardware
-            .capture
-            .observe_midi_message(message, &src_text, &val_text)
-        {
-            return Ok(self.complete_midi_learn(target, source));
+pub(super) fn describe(message: MidiMessage) -> (String, String) {
+    match message {
+        MidiMessage::NoteOn {
+            channel,
+            note,
+            velocity,
+        } => (
+            format!("{} ch{}", note_name(note), channel + 1),
+            format!("vel {velocity}"),
+        ),
+        MidiMessage::NoteOff { channel, note } => (
+            format!("{} ch{}", note_name(note), channel + 1),
+            "off".into(),
+        ),
+        MidiMessage::ProgramChange { channel, program } => (
+            format!("PC ch{}", channel + 1),
+            format!("#{}", usize::from(program) + 1),
+        ),
+        MidiMessage::Control {
+            channel,
+            controller,
+            value,
+        } => (
+            format!("CC {controller:3} ch{}", channel + 1),
+            format!("{value:3}"),
+        ),
+        MidiMessage::PitchBend { channel, value } => {
+            (format!("Bend ch{}", channel + 1), format!("{value:+5}"))
         }
+        MidiMessage::Mmc { command } => (
+            "MMC".into(),
+            match command {
+                0x01 => "Stop".into(),
+                0x02 | 0x03 => "Play".into(),
+                0x06 => "Rec".into(),
+                0x09 => "Pause".into(),
+                other => format!("0x{other:02X}"),
+            },
+        ),
+    }
+}
 
-        // A key already sounding belongs to the rack that received its attack,
-        // even if a mapping has since been installed for that note.
-        if let MidiMessage::NoteOff { channel, note } = message {
-            if let Some(mut out) = self.hardware.capture.release_midi_note(channel, note) {
-                self.sync_midi_feedback(&mut out);
-                return Ok(out);
-            }
-        }
+pub(in crate::controller) enum Incoming {
+    Lost(Outcome),
+    Released(Outcome),
+    Learned(devices::DeviceUpdate),
+    Message {
+        source: String,
+        value: String,
+        message: MidiMessage,
+    },
+}
 
+impl Surface<'_> {
+    pub(in crate::controller) fn routes(&self, message: MidiMessage) -> Vec<Operation> {
+        let mut operations = Vec::new();
         if let MidiMessage::Mmc { command } = message {
-            let mut out = match command {
-                0x01 => self.apply(Action::Stop)?,
-                0x02 | 0x03 => self.apply(Action::Play { playing: true })?,
-                0x06 => self.toggle_midi_record(),
-                0x09 => self.apply(Request::TogglePlay)?,
-                _ => Outcome::default(),
+            let op = match command {
+                0x01 => Operation::command(Action::Stop),
+                0x02 | 0x03 => Operation::command(Action::Play { playing: true }),
+                0x06 => Operation::command(StudioCommand::ToggleMidiRecord),
+                0x09 => Operation::command(StudioCommand::PlayOrStopPreview),
+                _ => return operations,
             };
-            self.hardware
-                .capture
-                .push_midi_log(src_text, val_text, self.status().to_owned());
-            self.sync_midi_feedback(&mut out);
-            return Ok(out);
+            operations.push(op);
+            return operations;
         }
-
-        let mappings = self.effective_midi_mappings();
-        let matched: Vec<MidiMapping> = mappings
-            .into_iter()
-            .filter_map(|(m, _)| {
-                let hit = match message {
-                    MidiMessage::Control {
-                        channel,
-                        controller,
-                        ..
-                    } => m.source.matches_cc(channel, controller),
-                    MidiMessage::NoteOn { channel, note, .. }
-                    | MidiMessage::NoteOff { channel, note } => {
-                        m.source.matches_note(channel, note)
-                    }
-                    MidiMessage::PitchBend { channel, .. } => m.source.matches_pitch_bend(channel),
-                    _ => false,
-                };
-                hit.then_some(m)
-            })
-            .collect();
-
-        if !matched.is_empty() {
-            let mut total_out = Outcome::default();
-            let mut action_desc = String::new();
-            for mapping in matched {
-                let res = self.dispatch_midi_mapping(&mapping, message)?;
-                if !res.1.is_empty() {
-                    action_desc = res.1;
+        let mut matched = false;
+        for (mapping, _) in self.mappings() {
+            let hit = match message {
+                MidiMessage::Control {
+                    channel,
+                    controller,
+                    ..
+                } => mapping.source.matches_cc(channel, controller),
+                MidiMessage::NoteOn { channel, note, .. }
+                | MidiMessage::NoteOff { channel, note } => {
+                    mapping.source.matches_note(channel, note)
                 }
-                total_out.merge(res.0);
+                MidiMessage::PitchBend { channel, .. } => {
+                    mapping.source.matches_pitch_bend(channel)
+                }
+                _ => false,
+            };
+            if hit {
+                matched = true;
+                operations.extend(self.mapping(mapping, message))
             }
-            self.hardware
-                .capture
-                .push_midi_log(src_text, val_text, action_desc);
-            self.sync_midi_feedback(&mut total_out);
-            return Ok(total_out);
         }
-
-        let profile = self.active_midi_profile();
-        if let MidiMessage::NoteOn { channel, note, .. } = message {
-            let channel_ok = profile.pad_channel.is_none_or(|pc| pc == channel);
-            if channel_ok {
-                if let Some(pad_idx) = profile.pad_notes.iter().position(|&n| n == note) {
-                    match self.config().midi_pad_mode {
-                        MidiPadMode::Sections => {
-                            let mut out = self.apply(Request::SongSection(pad_idx))?;
-                            let sec_name = self
-                                .project()
-                                .sections
-                                .get(pad_idx)
-                                .map_or("Section", |s| s.name.as_str())
-                                .to_string();
-                            self.hardware.capture.push_midi_log(
-                                src_text,
-                                val_text,
-                                format!("Pad {} → {sec_name}", pad_idx + 1),
-                            );
-                            out.midi_feedback.push(MidiFeedback::Display {
-                                line1: format!("Section {}", pad_idx + 1),
-                                line2: sec_name,
-                                value_bar: None,
-                            });
-                            self.sync_midi_feedback(&mut out);
-                            return Ok(out);
-                        }
-                        MidiPadMode::Mutes => {
-                            if let Some(lane) = self.project().lanes.get(pad_idx) {
-                                let lane_id = lane.id;
-                                let lane_name = lane.name.clone();
-                                let mut out =
-                                    self.apply(MixTarget::Lane(lane_id).toggle(MixFlag::Mute))?;
-                                let state = if self.effective_lane_muted(lane_id) {
-                                    "MUTED"
-                                } else {
-                                    "ACTIVE"
-                                };
-                                self.hardware.capture.push_midi_log(
-                                    src_text,
-                                    val_text,
-                                    format!("{lane_name} {state}"),
-                                );
-                                out.midi_feedback.push(MidiFeedback::Display {
-                                    line1: lane_name,
-                                    line2: state.into(),
-                                    value_bar: None,
-                                });
-                                self.sync_midi_feedback(&mut out);
-                                return Ok(out);
+        if !matched {
+            let op = match message {
+                MidiMessage::NoteOn {
+                    channel,
+                    note,
+                    velocity,
+                } => {
+                    let profile = self.hardware.active_midi_profile();
+                    let pad = profile
+                        .pad_channel
+                        .is_none_or(|c| c == channel)
+                        .then(|| profile.pad_notes.iter().position(|&n| n == note))
+                        .flatten();
+                    match (pad, self.hardware.config().midi_pad_mode) {
+                        (Some(index), MidiPadMode::Sections) => Operation::Section(index),
+                        (Some(index), MidiPadMode::Mutes) if index < self.project.lanes.len() => {
+                            Operation::Switch {
+                                lane: self.project.lanes[index].id,
+                                flag: MixFlag::Mute,
+                                intent: crate::live_session::SwitchIntent::Toggle,
                             }
                         }
-                        MidiPadMode::Notes => {}
+                        _ => Operation::Note {
+                            channel,
+                            note,
+                            velocity: cadence_core::domain::Velocity::from_midi_u7(velocity),
+                        },
                     }
                 }
-            }
+                MidiMessage::ProgramChange { program, .. } => {
+                    Operation::Section(usize::from(program))
+                }
+                MidiMessage::Control { .. } | MidiMessage::PitchBend { .. } => Operation::Unmapped,
+                _ => return operations,
+            };
+            operations.push(op);
         }
-
-        let mut out = match message {
-            MidiMessage::NoteOn {
-                channel,
-                note,
-                velocity,
-            } => {
-                let velocity = cadence_core::domain::Velocity::from_midi_u7(velocity);
-                let attack = self
-                    .jam_attack(note, velocity.as_f32(), true)?
-                    .context("MIDI note: select a lane or Voice Rack to play")?;
-                let mut out = self.hardware.capture.press_midi_note(channel, attack);
-                let mut action = format!("Play {}", note_name(note));
-                if self.midi().recording() {
-                    match self.record_midi_note(note, velocity, attack.lane_id) {
-                        Ok((rec_out, rec_label)) => {
-                            out.merge(rec_out);
-                            action = rec_label;
-                        }
-                        Err(err) => {
-                            let msg = format!("MIDI Rec skipped: {err:#}");
-                            self.set_status(msg.clone());
-                            action = msg;
-                        }
-                    }
-                }
-                self.hardware
-                    .capture
-                    .push_midi_log(src_text, val_text, action);
-                out
-            }
-            MidiMessage::NoteOff { .. } => return Ok(Outcome::default()),
-            MidiMessage::ProgramChange { program, .. } => {
-                let out = self.apply(Request::SongSection(usize::from(program)))?;
-                self.hardware.capture.push_midi_log(
-                    src_text,
-                    val_text,
-                    format!("Section {}", program + 1),
-                );
-                out
-            }
-            MidiMessage::Control { .. } | MidiMessage::PitchBend { .. } => {
-                self.hardware
-                    .capture
-                    .push_midi_log(src_text, val_text, "unmapped".into());
-                Outcome::default()
-            }
-            MidiMessage::Mmc { .. } => Outcome::default(),
-        };
-        self.sync_midi_feedback(&mut out);
-        Ok(out)
+        operations
     }
 }

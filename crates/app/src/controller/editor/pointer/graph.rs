@@ -1,6 +1,6 @@
 use super::*;
 
-/// Graph commands dispatched through [`App::apply_pointer_op`].
+/// Graph commands dispatched through [`App::apply`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum GraphOp {
     SelectNode { col: usize, row: usize, open: bool },
@@ -9,41 +9,31 @@ pub enum GraphOp {
 }
 
 impl GraphOp {
-    pub(super) fn dispatch(self, app: &mut App, mode: GraphMode) -> Result<Outcome> {
-        match self {
-            Self::SelectNode { col, row, open } => Self::pick(app, mode, col, row, open),
-            Self::SelectSignalCable { index } => {
-                if mode == GraphMode::Signal {
-                    app.select_signal_graph_cable(None, index);
-                }
-                Ok(Outcome::default())
-            }
-            Self::SetGraphMode(mode) => app.apply(StudioCommand::SetGraphMode(mode)),
-        }
-    }
-
-    fn pick(app: &mut App, mode: GraphMode, col: usize, row: usize, open: bool) -> Result<Outcome> {
+    pub(super) fn resolve(
+        self,
+        document: &Document,
+        workspace: &mut crate::workspace::Workspace,
+        mode: GraphMode,
+    ) -> Reply {
         use crate::workspace::GraphPick;
-        let intent = if open {
-            GraphPick::Open
-        } else {
-            GraphPick::Select
-        };
-        let Some(target) = app.editor.workspace.pick_graph_node(
-            app.playback.project(),
-            None,
-            mode,
-            col,
-            row,
-            intent,
-        ) else {
-            return Ok(Outcome::default());
-        };
-        if open {
-            return app.apply(StudioCommand::from(target));
+        match self {
+            Self::SelectSignalCable { index } if mode == GraphMode::Signal => workspace
+                .select_signal_graph_cable(document, None, index)
+                .map_or(Reply::Done, Reply::Message),
+            Self::SelectSignalCable { .. } => Reply::Done,
+            Self::SetGraphMode(mode) => Reply::command(StudioCommand::SetGraphMode(mode)),
+            Self::SelectNode { col, row, open } => {
+                let pick = if open {
+                    GraphPick::Open
+                } else {
+                    GraphPick::Select
+                };
+                let target =
+                    workspace.pick_graph_node(document.project(), None, mode, col, row, pick);
+                target
+                    .filter(|_| open)
+                    .map_or(Reply::Done, |t| Reply::command(StudioCommand::from(t)))
+            }
         }
-        app.sync_mixer_scroll();
-        app.sync_view();
-        Ok(Outcome::default())
     }
 }

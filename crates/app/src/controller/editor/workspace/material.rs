@@ -126,7 +126,7 @@ impl crate::layout::MaterialRackState {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct MaterialPosition {
+pub struct MaterialPosition {
     step: usize,
     voice: usize,
     source: usize,
@@ -135,13 +135,34 @@ pub(crate) struct MaterialPosition {
 }
 
 impl MaterialPosition {
-    pub(crate) fn step(&self) -> usize {
+    /// The selected voice is an index into pitch order at this musical step.
+    fn move_to(
+        &mut self,
+        context: &super::MaterialContext<'_>,
+        step: usize,
+        voice: usize,
+        resolve_pitch: bool,
+    ) -> Option<u8> {
+        self.step = context.clamped_step(step);
+        if voice == 0 && !resolve_pitch {
+            self.voice = 0;
+            return None;
+        }
+        let voices = context.voices_at(self.step);
+        self.voice = voice.min(voices.len().saturating_sub(1));
+        voices
+            .get(self.voice)
+            .filter(|_| resolve_pitch)
+            .map(|v| v.midi)
+    }
+
+    pub fn step(&self) -> usize {
         self.step
     }
-    pub(crate) fn voice(&self) -> usize {
+    pub fn voice(&self) -> usize {
         self.voice
     }
-    pub(crate) fn source(&self) -> usize {
+    pub fn source(&self) -> usize {
         self.source
     }
     pub(crate) fn selection(&self) -> &PatternSelection {
@@ -224,6 +245,16 @@ impl DeckState {
 }
 
 impl Workspace {
+    pub(in crate::controller) fn next_pattern_scope(&self, project: &Project) -> Option<EditScope> {
+        match self.pattern_scope() {
+            EditScope::Placement(_) => Some(EditScope::Definition),
+            EditScope::Definition => self
+                .material_context(project)
+                .available_placement()
+                .map(EditScope::Placement),
+        }
+    }
+
     fn material_deck_mut(&mut self, tile: TileId) -> Result<&mut Deck> {
         self.layout
             .deck_mut(tile)
@@ -231,7 +262,7 @@ impl Workspace {
             .context("Material Rack closed")
     }
 
-    pub(super) fn change_material_scope(
+    pub(in crate::controller::editor) fn change_material_scope(
         &mut self,
         project: &Project,
         tile: TileId,
@@ -305,7 +336,7 @@ impl Workspace {
         Ok(())
     }
 
-    pub(crate) fn pattern_selection(&self) -> &PatternSelection {
+    pub fn pattern_selection(&self) -> &PatternSelection {
         self.pattern_state().position.selection()
     }
 
@@ -354,19 +385,9 @@ impl Workspace {
         resolve_pitch: bool,
     ) -> Option<u8> {
         let ctx = self.material_context(project);
-        let step = ctx.clamped_step(step);
-        let position = &mut self.pattern_state_mut().position;
-        position.step = step;
-        if voice == 0 && !resolve_pitch {
-            position.voice = 0;
-            return None;
-        }
-        let voices = ctx.voices_at(step);
-        position.voice = voice.min(voices.len().saturating_sub(1));
-        voices
-            .get(position.voice)
-            .filter(|_| resolve_pitch)
-            .map(|v| v.midi)
+        self.pattern_state_mut()
+            .position
+            .move_to(&ctx, step, voice, resolve_pitch)
     }
 
     pub(super) fn select_source(&mut self, project: &Project, source: usize) {
@@ -398,7 +419,18 @@ impl Workspace {
         self.reset_pitch_viewport();
     }
 
-    pub(crate) fn select_library_material(&mut self, node: Option<Id>) {
+    /// Browsing away from local edits must keep a way back to the original occurrence.
+    pub(in crate::controller::editor) fn browse_material(&mut self, node: Option<Id>) {
+        if self.selection().node() == node {
+            return;
+        }
+        if matches!(self.pattern_scope(), EditScope::Placement(_)) {
+            self.push_navigation(self.navigation(false));
+        }
+        self.select_library_material(node);
+    }
+
+    pub(in crate::controller::editor) fn select_library_material(&mut self, node: Option<Id>) {
         self.select_node(node);
         if self
             .layout
@@ -630,5 +662,96 @@ impl Workspace {
         selection.note_box = Some((steps, bounds));
         selection.step_range = Some(steps);
         self.move_material_cursor(project, steps.0, self.pattern_state().position.voice);
+    }
+}
+
+impl Workspace {
+    pub(in crate::controller::editor) fn focus_material(
+        &mut self,
+        project: &Project,
+        tile: TileId,
+    ) -> Result<()> {
+        self.material_deck_mut(tile)?;
+        self.layout.set_focus(tile);
+        self.activate_focused_lens(project);
+        Ok(())
+    }
+
+    pub(in crate::controller::editor) fn toggle_material_monitor(
+        &mut self,
+        project: &Project,
+        node_id: Id,
+    ) -> Result<String> {
+        let current = self
+            .selection()
+            .node()
+            .context("Material Rack has no source")?;
+        Ok(self
+            .material_state_mut()
+            .toggle_monitor(node_id, current, project)
+            .into())
+    }
+
+    /// Snapshot and freeze the active Pattern Notes vertical pitch viewport before a pointer
+    /// note edit so consecutive note placements stay pinned under the pointer without jumping.
+    pub(in crate::controller::editor) fn lock_pattern_pitch_viewport_for_edit(
+        &mut self,
+        playback: &crate::Playback,
+        midi: Option<u8>,
+    ) {
+        let Some(node_id) = self.selection().node() else {
+            return;
+        };
+        let scope = self.pattern_scope();
+        if let Some(bounds) = self.pattern_state().position.locked_range(node_id, scope) {
+            self.lock_pitch_range(node_id, scope, bounds, midi);
+            return;
+        }
+        let project = playback.document().project();
+        let context = self.material_context(project);
+        let (key_root, _) = context.key_at(self.pattern_state().position.step());
+        let length = context.length().max(1);
+        let meter = context.meter_at(self.pattern_state().position.step());
+        let (visible_steps, _) = Self::pattern_window(
+            length,
+            meter.steps_per_bar(),
+            self.pattern_state().pattern_zoom(),
+        );
+        let page_start = if self.pattern_state().pattern_free_pan {
+            self.pattern_state()
+                .pattern_step_scroll
+                .min(length.saturating_sub(visible_steps))
+        } else {
+            ((self.pattern_state().position.step() / visible_steps) * visible_steps)
+                .min(length.saturating_sub(1))
+        };
+        let page_steps = visible_steps.min(length.saturating_sub(page_start)).max(1);
+        let mut min_midi = 127u8;
+        let mut max_midi = 0u8;
+        for step_index in page_start..page_start + page_steps {
+            for voice in context.voices_at(step_index) {
+                min_midi = min_midi.min(voice.midi);
+                max_midi = max_midi.max(voice.midi);
+            }
+        }
+        let node_rack = context.destination().ok().flatten();
+        let kit_layout = node_rack.and_then(|id| crate::navigation::kit_zone_layout(project, id));
+        if kit_layout.is_none() && self.bloom().ghosts_visible() {
+            let _ = self.collect_sibling_ghost_notes(
+                playback,
+                node_id,
+                scope,
+                self.material_state().occurrence,
+                page_start..page_start + page_steps,
+                (&mut min_midi, &mut max_midi),
+            );
+        }
+        let (lo, hi) = crate::view::resolve_notes_pitch_range(
+            min_midi,
+            max_midi,
+            kit_layout.as_ref(),
+            key_root,
+        );
+        self.lock_pitch_range(node_id, scope, (lo, hi), midi);
     }
 }

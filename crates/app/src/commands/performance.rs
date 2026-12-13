@@ -2,7 +2,12 @@
 //! are shared by Jam and the momentary Alt layer.
 use super::bindings::ubind;
 use super::{dialog, resolve_scoped_binding, ScopedBinding, Unscoped};
-use crate::{KeyCode, KeyModifiers, LANE_KEYS, SECTION_KEYS};
+use crate::{Id, KeyCode, KeyModifiers};
+
+/// Keys that open each lane's layer in Jam and on Alt, in lane order.
+pub const LANE_KEYS: [char; 10] = ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'];
+/// Keys that move the song to a section in Jam and on Alt, in section order.
+pub const SECTION_KEYS: [char; 10] = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum JamVerb {
@@ -116,4 +121,79 @@ pub(crate) fn lanes(mods: KeyModifiers) -> String {
 }
 pub(crate) fn notes() -> String {
     span(crate::input::NOTE_KEYS, KeyModifiers::NONE)
+}
+/// The active bank can be longer on one row than on the other. A wholly empty
+/// row plays its first bank. The unused tail of a partial row stays empty.
+#[derive(Clone, Copy)]
+pub(crate) struct PerformanceBank<'a> {
+    index: usize,
+    count: usize,
+    lanes: &'a [crate::Lane],
+    sections: &'a [crate::Section],
+}
+
+impl<'a> PerformanceBank<'a> {
+    pub(crate) fn count_for(project: &crate::Project) -> usize {
+        project
+            .lanes
+            .len()
+            .div_ceil(LANE_KEYS.len())
+            .max(project.sections.len().div_ceil(SECTION_KEYS.len()))
+            .max(1)
+    }
+
+    pub(crate) fn new(project: &'a crate::Project, input: &crate::Input) -> Self {
+        let count = Self::count_for(project);
+        let index = input.bank(count);
+        Self {
+            index,
+            count,
+            lanes: &project.lanes,
+            sections: &project.sections,
+        }
+    }
+
+    pub(crate) fn index(self) -> usize {
+        self.index
+    }
+    pub(crate) fn count(self) -> usize {
+        self.count
+    }
+    pub(crate) fn section_count(self) -> usize {
+        self.sections.len().div_ceil(SECTION_KEYS.len()).max(1)
+    }
+    pub(crate) fn section_index(self) -> usize {
+        if self.index < self.section_count() {
+            self.index
+        } else {
+            0
+        }
+    }
+
+    fn row<'b, T>(items: &'b [T], index: usize, keys: &[char]) -> &'b [T] {
+        let first = index * keys.len();
+        let start = if first < items.len() { first } else { 0 };
+        &items[start..(start + keys.len()).min(items.len())]
+    }
+
+    pub(crate) fn lanes(self) -> impl ExactSizeIterator<Item = Id> + 'a {
+        Self::row(self.lanes, self.index, &LANE_KEYS)
+            .iter()
+            .map(|l| l.id)
+    }
+    pub(crate) fn sections(self) -> impl ExactSizeIterator<Item = Id> + 'a {
+        Self::row(self.sections, self.index, &SECTION_KEYS)
+            .iter()
+            .map(|s| s.id)
+    }
+    pub(crate) fn lane_key(self, id: Id) -> Option<char> {
+        self.lanes()
+            .position(|lane| lane == id)
+            .and_then(|slot| LANE_KEYS.get(slot).copied())
+    }
+    pub(crate) fn section_key(self, id: Id) -> Option<char> {
+        self.sections()
+            .position(|section| section == id)
+            .and_then(|slot| SECTION_KEYS.get(slot).copied())
+    }
 }

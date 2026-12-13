@@ -1,39 +1,82 @@
-//! Execute the selected operation with its captured musical subject.
-use crate::radial::{PatternNoteTweak, PlacementQuickWrap, RadialCommand};
+//! Menu choices resolve to the same document, workspace and performance operations as direct input.
+use crate::controller::dispatch::SelectionEdit;
+use crate::controller::editor::{verbs, Reply};
+use crate::editing::{NoteEdit, RhythmChange, StageEdit, StepEdit, VoiceEdit};
+use crate::phrase_bloom::PhraseEdit;
+use crate::radial::{NoteSculptField, PatternNoteTweak, PlacementQuickWrap, RadialCommand};
 use crate::*;
 use cadence_core::material::{Launchable, TransformOp};
 
+impl PatternNoteTweak {
+    fn edit(self) -> VoiceEdit {
+        use PatternNoteTweak::*;
+        let step = |field, delta| {
+            VoiceEdit::Sculpt(
+                field,
+                NoteEdit::Step {
+                    delta,
+                    repeat: false,
+                },
+            )
+        };
+        match self {
+            VelocityUp => step(NoteSculptField::Velocity, 0.10),
+            VelocityDown => step(NoteSculptField::Velocity, -0.10),
+            GateUp => step(NoteSculptField::Gate, 0.25),
+            CycleCondition => VoiceEdit::Condition(1),
+            CycleConditionPrev => VoiceEdit::Condition(-1),
+            ProbabilityDown => step(NoteSculptField::Probability, -0.25),
+            RetriggerUp => VoiceEdit::Retrigger(1),
+            OffsetFineUp => VoiceEdit::Offset {
+                direction: 1,
+                grid: false,
+                repeat: false,
+            },
+        }
+    }
+}
+
 impl RadialCommand {
-    pub(super) fn execute(self, app: &mut App) -> Result<Outcome> {
-        // A nested input retains its parent. A stage review closes on acceptance.
-        if !matches!(
+    pub(super) fn retain_menu(&self) -> bool {
+        matches!(
             self,
             Self::ResetParamDefault { .. } | Self::ExactParamInput { .. } | Self::FinishStaging(_)
-        ) {
-            app.close_radial();
-        }
-        match self {
-            RadialCommand::Studio(command) => command.execute(app),
-            // ── Shared Entity Verbs ──
-            RadialCommand::ToggleBypass(target) => app.apply(target.toggle()),
-            RadialCommand::ToggleMute(target) => {
-                app.apply(target.toggle(crate::live_session::MixFlag::Mute))
-            }
-            RadialCommand::ToggleSolo(target) => {
-                app.apply(target.toggle(crate::live_session::MixFlag::Solo))
-            }
+        )
+    }
 
-            // ── Arrange Placement ──
-            RadialCommand::OpenArrangePlacement {
+    pub(super) fn resolve(
+        self,
+        editor: &mut Editor,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+    ) -> Result<Reply> {
+        use RadialCommand::*;
+        let doc = playback.document();
+        let project = doc.project();
+        let w = editor.workspace();
+        let selection = w.selection();
+        let node = || selection.node().context("Select material");
+        let step = w.arrange().step;
+        let tile = w.layout().focus();
+        let parameters = Parameters::for_edit(playback, assets, step);
+        let stage = |op| Reply::Select(SelectionEdit::Stage(op));
+        let phrase = |op| Reply::Select(SelectionEdit::Phrase(op));
+        let note = |node, step, change| Reply::Select(SelectionEdit::Step { node, step, change });
+        Ok(match self {
+            Studio(command) => Reply::command(command),
+            ToggleBypass(target) => Reply::command(Command::ToggleBypass(target)),
+            ToggleMute(target) => Reply::command(Command::ToggleMute(target)),
+            ToggleSolo(target) => Reply::command(Command::ToggleSolo(target)),
+            OpenArrangePlacement {
                 lane_id,
                 placement_id,
                 start_step,
-            } => app.apply_pointer_op(crate::pointer::ScoreOp::OpenArrangePlacement {
+            } => Reply::command(pointer::ScoreOp::OpenArrangePlacement {
                 lane_id,
                 placement_id,
                 start_step,
             }),
-            RadialCommand::WrapPlacement { placement_id, wrap } => {
+            WrapPlacement { placement_id, wrap } => {
                 let op = match wrap {
                     PlacementQuickWrap::TransposeUpOctave => {
                         TransformOp::Transpose { semitones: 12 }
@@ -49,435 +92,302 @@ impl RadialCommand {
                     },
                     PlacementQuickWrap::RatchetDouble => TransformOp::Ratchet { count: 2 },
                 };
-                app.apply(Action::Wrap {
+                Reply::command(Action::Wrap {
                     site: ChainSite::Placement(placement_id),
                     transform: op,
                     side: Vec::new(),
                     name: None,
                 })
             }
-            RadialCommand::OpenWrapPlacementForm { placement_id } => {
-                app.begin_wrap(ChainSite::Placement(placement_id))
+
+            OpenWrapPlacementForm { placement_id } => {
+                editor.wrap_site(doc, ChainSite::Placement(placement_id), verbs::Wrap::Choose)?
             }
-            RadialCommand::ForkPlacement { placement_id } => app.fork_for_placement(placement_id),
-            RadialCommand::OwnSectionBlock {
+            ForkPlacement { placement_id } => {
+                Reply::Select(SelectionEdit::ForkPlacement(placement_id))
+            }
+            OwnSectionBlock {
                 placement_id,
                 start_step,
             } => {
-                app.focus_score_block(placement_id, start_step)?;
-                app.apply(Action::OwnSectionBlock {
-                    placement: Some(placement_id),
-                })
+                editor.select_score_block(project, placement_id, start_step)?;
+                Reply::command(StudioCommand::OwnSectionBlock(placement_id))
             }
-            RadialCommand::ClearPlacementExceptions { placement_id } => {
-                app.clear_all_placement_exceptions(placement_id)
+            ClearPlacementExceptions { placement_id } => {
+                Reply::Select(SelectionEdit::ClearExceptions(placement_id))
             }
-            RadialCommand::DuplicatePlacement {
+            DuplicatePlacement {
                 lane_id,
                 placement_id,
                 start_step,
             } => {
                 ensure!(
-                    app.lenses()
-                        .score_hit(app.project(), lane_id, placement_id, start_step),
+                    w.score_hit(project, lane_id, placement_id, start_step),
                     "Placement changed"
                 );
-                app.focus_score_block(placement_id, start_step)?;
-                app.duplicate_selected_placement()
+                editor.select_score_block(project, placement_id, start_step)?;
+                Reply::Select(SelectionEdit::DuplicatePlacement {
+                    placement: placement_id,
+                    lane: None,
+                    step: None,
+                })
             }
-            RadialCommand::BounceLane { lane_id } => {
-                app.prepare_bounce(Some(BounceScope::Lane(lane_id)), None, true, None)
+            BounceLane { lane_id } => Reply::command(Action::Bounce {
+                scope: Some(BounceScope::Lane(lane_id)),
+                name: None,
+                create_lane: true,
+                target: None,
+            }),
+            CreateAndPlacePatternOnLane { lane_id } => {
+                Reply::Select(SelectionEdit::CreatePlacement {
+                    lane: lane_id,
+                    step,
+                })
             }
-
-            // ── Arrange Lane ──
-            RadialCommand::CreateAndPlacePatternOnLane { lane_id } => {
-                app.create_and_place_pattern_on_lane(lane_id, app.arrange_ui().step)
+            PlaceExistingOnLane { lane_id } => {
+                editor.open_place_existing_on_lane_picker(doc, lane_id, step)?
             }
-            RadialCommand::PlaceExistingOnLane { lane_id } => {
-                app.open_place_existing_on_lane_picker(lane_id, app.arrange_ui().step)
+            AuditionLane { lane_id } => Reply::Audition(AuditionRequest::Lane(lane_id)),
+            EditSection { section_id } => Reply::command(StudioCommand::Workflow(
+                WorkflowKind::EditSection(section_id),
+            )),
+            AppendSectionPass { section_id } => {
+                Reply::command(ScoreGesture::AppendPass(section_id))
             }
-            RadialCommand::AuditionLane { lane_id } => app.apply(AuditionRequest::Lane(lane_id)),
-
-            // ── Arrange Section ──
-            RadialCommand::EditSection { section_id } => {
-                app.begin_workflow(WorkflowKind::EditSection(section_id))
-            }
-            RadialCommand::AppendSectionPass { section_id } => app.append_section_pass(section_id),
-
-            // ── Pattern ──
-            RadialCommand::CreateRootMaterial { tile, kind } => {
-                app.create_root_material_in_tile(tile, kind)
-            }
-
-            RadialCommand::QuantizePatternNotes {
+            CreateRootMaterial { tile, kind } => stage(StageEdit::Root { tile, kind }),
+            QuantizePatternNotes {
                 node_id,
                 step,
                 mode,
-            } => app.quantize_pattern_notes(node_id, step, mode),
-            RadialCommand::PlaceMaterialOnSelectedLane { node_id } => {
-                let lane_id = app
-                    .selected_lane()
-                    .or_else(|| app.project().lanes.first().map(|l| l.id))
+            } => stage(StageEdit::Quantize {
+                node: node_id,
+                step,
+                mode,
+            }),
+            PlaceMaterialOnSelectedLane { node_id } => {
+                let lane = selection
+                    .lane()
+                    .or_else(|| project.lanes.first().map(|l| l.id))
                     .context("No lane available to place material")?;
-                app.place_existing_node_on_lane(lane_id, node_id, app.arrange_ui().step)
+                Reply::Select(SelectionEdit::PlaceNode {
+                    lane,
+                    node: node_id,
+                    step,
+                })
             }
-            RadialCommand::AddMaterialToLaunch { node_id } => {
-                let lane = app
-                    .bank_slot()
-                    .map(|slot| slot.lane)
-                    .context("No lane available for launch slot")?;
-                app.apply(Action::AddLaunchable {
+            AddMaterialToLaunch { node_id } => {
+                let lane = w
+                    .bank_slot(project)
+                    .context("No lane available for launch slot")?
+                    .lane;
+                Reply::command(Action::AddLaunchable {
                     lane,
                     entry: Launchable::new(node_id),
                 })
             }
-            RadialCommand::EditNodeDefinition { node_id } => {
-                Draft::edit(app.project(), node_id).and_then(|d| app.begin_authoring(d))
+            EditNodeDefinition { node_id } => {
+                editor.begin_authoring(Draft::edit(project, node_id)?)?
             }
-            RadialCommand::PatternTransform { node_id, op } => {
-                app.apply_pattern_quick_transform(node_id, op)
-            }
-            RadialCommand::DerivePattern { node_id } => {
-                app.begin_authoring(Draft::derive(Some(node_id)))
-            }
-            RadialCommand::ForkNode { node_id } => app.apply(Action::ForkNode {
+            PatternTransform { node_id, op } => stage(StageEdit::Transform { node: node_id, op }),
+            DerivePattern { node_id } => editor.begin_authoring(Draft::derive(Some(node_id)))?,
+            ForkNode { node_id } => Reply::command(Action::ForkNode {
                 source: node_id,
                 name: None,
             }),
-            RadialCommand::AuditionNode { node_id } => app.apply(AuditionRequest::ToggleNode {
+            AuditionNode { node_id } => Reply::Audition(AuditionRequest::ToggleNode {
                 node: node_id,
                 rack: None,
             }),
-            RadialCommand::TogglePatternGhosts => Ok(app.toggle_pattern_ghosts()),
-            RadialCommand::PatternVoicing { op } => app.apply_phrase_voicing_op(op),
-            RadialCommand::PatternStackVoice => app.stack_chord_voice(),
-            RadialCommand::PatternTonnetz { op } => app.apply_phrase_plr(op),
-            RadialCommand::PatternTieMerge => app.apply_phrase_tie_merge(),
-            RadialCommand::PatternTupletSplit { divisor } => app.apply_phrase_tuplet_split(divisor),
-            RadialCommand::PatternNoteTweak { step, tweak } => {
-                app.apply(crate::Cursor::Step(step));
-                match tweak {
-                    PatternNoteTweak::VelocityUp => app.edit_selected_voice_velocity(0.10, false),
-                    PatternNoteTweak::VelocityDown => {
-                        app.edit_selected_voice_velocity(-0.10, false)
-                    }
-                    PatternNoteTweak::GateUp => app.edit_selected_voice_gate(0.25, false),
-                    PatternNoteTweak::CycleCondition => app.cycle_step_condition(1),
-                    PatternNoteTweak::CycleConditionPrev => app.cycle_step_condition(-1),
-                    PatternNoteTweak::ProbabilityDown => {
-                        app.edit_selected_voice_probability(-0.25, false)
-                    }
-                    PatternNoteTweak::RetriggerUp => app.edit_selected_voice_retrigger(1),
-                    PatternNoteTweak::OffsetFineUp => {
-                        app.edit_selected_voice_offset(1, false, false)
-                    }
-                }
+            TogglePatternGhosts => Reply::command(pointer::MaterialOp::TogglePatternGhosts),
+            PatternVoicing { op } => phrase(PhraseEdit::Voicing(Some(op))),
+            PatternStackVoice => note(node()?, w.pattern_state().position.step(), StepEdit::Stack),
+            PatternTonnetz { op } => phrase(PhraseEdit::Triad(op)),
+            PatternTieMerge => phrase(PhraseEdit::Tie),
+            PatternTupletSplit { divisor } => phrase(PhraseEdit::Split(divisor)),
+            PatternNoteTweak { step, tweak } => note(node()?, step, StepEdit::Voice(tweak.edit())),
+            InsertPatternNote { step } => note(node()?, step, StepEdit::Stack),
+            DeletePatternNote { step } => Reply::Select(SelectionEdit::DeleteVoice {
+                step,
+                voice: w.pattern_state().position.voice(),
+                midi: None,
+            }),
+            ToggleRhythmStep { node_id, step } => {
+                note(node_id, step, StepEdit::Rhythm(RhythmChange::Toggle))
             }
-            RadialCommand::InsertPatternNote { step } => {
-                app.apply(crate::Cursor::Step(step));
-                app.stack_chord_voice()
+            ClearRhythmStep { node_id, step } => {
+                note(node_id, step, StepEdit::Rhythm(RhythmChange::Clear))
             }
-            RadialCommand::DeletePatternNote { step } => {
-                app.apply(crate::Cursor::Step(step));
-                app.delete_selected_voice()
+            NewEuclideanNode => editor.begin_authoring(Draft::new_source(
+                crate::drafts::pattern::NewKind::Euclidean,
+                project,
+            ))?,
+            SetNodeValueMode { node_id, mode } => {
+                stage(StageEdit::Interpolation(node_id, Some(mode)))
             }
-            RadialCommand::ToggleRhythmStep { node_id, step } => {
-                app.edit_rhythm_step(node_id, step, crate::editing::RhythmChange::Toggle)
+            DeleteValuePoint { node_id, step } => w.delete_value_at(project, node_id, step)?,
+            AssignValueToParam { node_id } => {
+                editor.modulation_form(playback, assets, Some(node_id), None)?
             }
-            RadialCommand::ClearRhythmStep { node_id, step } => {
-                app.edit_rhythm_step(node_id, step, crate::editing::RhythmChange::Clear)
-            }
-            RadialCommand::NewEuclideanNode => {
-                use crate::drafts::pattern::NewKind;
-                app.begin_authoring(Draft::new_source(NewKind::Euclidean, app.project()))
-            }
-            RadialCommand::SetNodeValueMode { node_id, mode } => {
-                app.set_value_mode(node_id, Some(mode))
-            }
-            RadialCommand::DeleteValuePoint { node_id, step } => {
-                app.choose_node(Some(node_id));
-                app.apply(crate::Cursor::Step(step));
-                app.delete_value_point()
-            }
-            RadialCommand::AssignValueToParam { node_id } => {
-                let mut ctx = app.workflow_context();
-                ctx.node = Some(node_id);
-                app.begin_workflow_with_context(WorkflowKind::Modulation, ctx)
-            }
-            RadialCommand::InspectNode { node_id } => {
-                app.choose_node(Some(node_id));
-                app.open_card_overlay(OverlayCard::Inspect, 0);
-                Ok(Outcome::default())
-            }
-
-            // ── Rack Module / Cable / Zone ──
-            RadialCommand::RackAddModule {
+            InspectNode { node_id } => editor.inspect_node_card(project, node_id)?,
+            RackAddModule {
                 rack_id,
                 zone_id,
                 kind,
-            } => app.apply(Action::RackAddModule {
+            } => Reply::command(Action::RackAddModule {
                 rack: rack_id,
                 zone: zone_id,
                 kind,
                 name: None,
             }),
-            RadialCommand::RackTogglePinModule {
+            RackTogglePinModule {
                 rack_id,
                 zone_id,
                 module_id,
-            } => Self::toggle_pin_module(app, rack_id, zone_id, module_id),
-            RadialCommand::AuditionRack { rack_id } => app.apply(AuditionRequest::Rack(rack_id)),
-            RadialCommand::RackAddZone { rack_id } => app.open_rack_add_zone_picker(rack_id),
-
-            RadialCommand::RackOpenWaveform { rack_id } => app.rack_open_waveform(rack_id),
-            RadialCommand::RouteRack { rack_id } => app.open_graph_route_rack_picker(rack_id),
-
-            // ── Effect ──
-            RadialCommand::ForkGroove { device_id } => app.fork_filter_groove_to_pattern(device_id),
-            RadialCommand::MoveEffect { device_id, delta } => {
-                app.reorder_effect_in_rack(device_id, delta)
+            } => Reply::command(rack::toggle_module_pin(
+                project, rack_id, zone_id, module_id,
+            )?),
+            AuditionRack { rack_id } => Reply::Audition(AuditionRequest::Rack(rack_id)),
+            RackAddZone { rack_id } => editor.open_rack_add_zone_picker(project, rack_id)?,
+            RackOpenWaveform { rack_id } => w.waveform(project, assets, rack_id),
+            RouteRack { rack_id } => editor.open_graph_route_rack_picker(doc, rack_id)?,
+            ForkGroove { device_id } => editor.fork_filter_groove(doc, assets, device_id)?,
+            MoveEffect { device_id, delta } => {
+                crate::controller::editor::control::reorder_effect(project, device_id, delta)?
             }
-            RadialCommand::MoveEffectRack { device_id } => {
-                app.open_move_effect_rack_picker(device_id)
-            }
-            RadialCommand::ShowModLinks => app.open_focused_links_menu(),
-            RadialCommand::AddRackModulator { rack, kind } => app.apply(Action::RackAddModulator {
+            MoveEffectRack { device_id } => editor.open_move_effect_rack_picker(doc, device_id)?,
+            ShowModLinks | OpenLinksMenu => editor.open_focused_links_menu(playback, assets)?,
+            AddRackModulator { rack, kind } => Reply::command(Action::RackAddModulator {
                 rack,
                 kind,
                 name: None,
             }),
-            RadialCommand::CycleRackModulatorTriggerLane { rack, modulator } => app
-                .apply_pointer_op(crate::pointer::ChainOp::CycleRackModulatorTriggerLane {
-                    rack,
-                    modulator,
-                }),
-            RadialCommand::AddRackModLink {
+            CycleRackModulatorTriggerLane { rack, modulator } => {
+                Reply::command(pointer::ChainOp::CycleRackModulatorTriggerLane { rack, modulator })
+            }
+            AddRackModLink {
                 rack,
                 from_mod,
                 target,
-            } => app.apply(Action::RackAddModLink {
+            } => Reply::command(Action::RackAddModLink {
                 rack,
                 from_mod,
                 target,
                 amount: 0.5,
             }),
-            RadialCommand::FocusRackChain { rack, focus } => {
-                app.apply_pointer_op(crate::pointer::ChainOp::FocusRackChain { rack, focus })
+            FocusRackChain { rack, focus } => {
+                Reply::command(pointer::ChainOp::FocusRackChain { rack, focus })
             }
-
-            // ── Mixer Rack ──
-            RadialCommand::WrapChainStage { site } => app.begin_wrap(site),
-            RadialCommand::UnwrapChainStage { site, node_id } => app.apply(Action::Unwrap {
+            WrapChainStage { site } => editor.wrap_site(doc, site, verbs::Wrap::Choose)?,
+            UnwrapChainStage { site, node_id } => Reply::command(Action::Unwrap {
                 site,
                 stage: node_id,
             }),
-            RadialCommand::AddBusRack => app.begin_workflow(WorkflowKind::BusRack),
-            RadialCommand::AddDuck { target } => {
-                app.set_selected_rack(target);
-                app.begin_workflow(WorkflowKind::Duck)
+            AddBusRack => Reply::command(StudioCommand::Workflow(WorkflowKind::BusRack)),
+            AddDuck { target } => {
+                editor.rack_workflow(playback, assets, target, WorkflowKind::Duck)?
             }
-            RadialCommand::CreateSend { rack } => {
-                app.set_selected_rack(rack);
-                app.begin_workflow(WorkflowKind::Send)
+            CreateSend { rack } => {
+                editor.rack_workflow(playback, assets, rack, WorkflowKind::Send)?
             }
-            RadialCommand::ClearRackMeters { rack } => {
-                app.apply(Action::ClearMeters { rack: Some(rack) })
-            }
-
-            // ── Bank ──
-            RadialCommand::BankOpenPattern { lane_idx, slot_idx } => {
-                let Some(lane) = app.project().lanes.get(lane_idx) else {
-                    return Ok(Outcome::default());
+            ClearRackMeters { rack } => Reply::command(Action::ClearMeters { rack: Some(rack) }),
+            BankOpenPattern { lane_idx, slot_idx } => {
+                let Some(lane) = project.lanes.get(lane_idx) else {
+                    return Ok(Reply::Done);
                 };
-                let node_id = slot_idx
-                    .and_then(|s| lane.launch.get(s))
+                let node = slot_idx
+                    .and_then(|i| lane.launch.get(i))
                     .or_else(|| lane.launch.first())
-                    .map(|l| l.node)
+                    .map(|e| e.node)
                     .or_else(|| lane.placements.first().map(|p| p.node));
-                if let Some(id) = node_id {
-                    return StudioCommand::OpenNode(id).execute(app);
-                }
-                Ok(Outcome::default())
+                node.map_or(Reply::Done, |id| {
+                    Reply::command(StudioCommand::OpenNode(id))
+                })
             }
-            RadialCommand::BankAudition { lane_idx, slot_idx } => {
-                let slot = slot_idx.unwrap_or_else(|| app.bank_ui().slot_index());
-                if app
-                    .focus_bank_part(crate::workspace::BankTarget::Slot {
-                        lane: lane_idx,
-                        slot,
-                    })
-                    .is_none()
-                {
-                    return Ok(Outcome::default());
-                }
-                app.bank_parts_audition_part()
+            BankAudition { lane_idx, slot_idx } => {
+                let slot = slot_idx.unwrap_or_else(|| w.bank().slot_index());
+                editor.bank_audition(doc, lane_idx, slot)?
             }
-
-            // ── Graph ──
-
-            // ── Macros & Per-Parameter Bindings ──
-            RadialCommand::MacroAddBinding { index } => app.open_macro_bind_picker(index),
-            RadialCommand::ClearMacro { index } => app.apply(Action::ClearMacro { index }),
-            RadialCommand::MidiLearnParam { address } => app.arm_midi_learn_param(address),
-            RadialCommand::BindParamToMacro { address, slot } => app.apply(Action::BindMacro {
+            MacroAddBinding { index } => editor.open_macro_bind_picker(parameters, index)?,
+            ClearMacro { index } => Reply::command(Action::ClearMacro { index }),
+            MidiLearnParam { address } => Reply::Learn(Some(address)),
+            BindParamToMacro { address, slot } => Reply::command(Action::BindMacro {
                 index: slot,
                 target: address,
-                min: 0.0,
-                max: 1.0,
+                min: 0.,
+                max: 1.,
             }),
-            RadialCommand::AttachModulation { address, node } => {
-                let mut ctx = app.workflow_context();
-                ctx.mod_target = Some(address);
-                if let Some(nid) = node {
-                    ctx.node = Some(nid);
-                }
-                if let ParamRef::Macro { index } = address {
-                    ctx.macro_slot = Some(index);
-                }
-                app.begin_workflow_with_context(WorkflowKind::Modulation, ctx)
+            AttachModulation { address, node } => {
+                editor.modulation_form(playback, assets, node, Some(address))?
             }
-            RadialCommand::UnlinkAllModulations { address } => {
-                let ids: Vec<Id> = app
-                    .project()
+            UnlinkAllModulations { address } => {
+                let cables = project
                     .modulations
                     .iter()
                     .filter(|m| m.target == address)
-                    .map(|m| m.id)
-                    .collect();
-                let mut out = Outcome::default();
-                for id in ids {
-                    out.merge(app.apply(Action::DeleteModulation { modulation: id })?);
+                    .map(|m| view::GraphCable::Modulation(m.id))
+                    .collect::<Vec<_>>();
+                if cables.is_empty() {
+                    Reply::Done
+                } else {
+                    Reply::Select(SelectionEdit::Unlink(cables))
                 }
-                Ok(out)
             }
-            RadialCommand::ResetParamDefault { address } => app.reset_param_default(address),
-            RadialCommand::ExactParamInput { address } => {
-                app.begin_param_value_input(address, String::new())
+            ResetParamDefault { address } => Reply::command(HandGesture::Reset(address)),
+            ExactParamInput { address } => Reply::OpenParameter(address),
+            EnterJam => Reply::Jam(true),
+            FollowSource => editor.follow_source(doc, parameters)?,
+            NavigateEdge { end } => editor.navigate(doc, assets, navigation::Motion::Edge(end)),
+            WindowCycleFocus => Reply::command(WorkspaceOp::NextTile(true)),
+            WindowTogglePin => Reply::command(WorkspaceOp::ToggleTilePin(tile)),
+            WindowCloseDeck => Reply::command(WorkspaceOp::CloseTile(tile)),
+            WindowOnlyDeck => Reply::command(WorkspaceOp::OnlyFocused),
+            WindowFocusDir(dir) => Reply::command(WorkspaceOp::MoveFocus(dir)),
+            SetArrangeView(view) => Reply::command(Action::SetArrangeView { view }),
+            TogglePhraseBloom => {
+                Reply::command(pointer::MaterialOp::TogglePhraseBloom { tile: None })
             }
-
-            // ── Global Leader Commands ──
-            RadialCommand::EnterJam => app.set_performance_mode(true),
-            RadialCommand::OpenLinksMenu => app.open_focused_links_menu(),
-            RadialCommand::FollowSource => app.execute_go_follow_source(),
-            RadialCommand::NavigateEdge { end } => {
-                app.navigate_edge(end);
-                app.normalize_focus();
-                Ok(Outcome::default())
-            }
-
-            RadialCommand::WindowCycleFocus => {
-                app.cycle_focus();
-                Ok(Outcome::default())
-            }
-            RadialCommand::WindowTogglePin => {
-                app.toggle_deck_pin()?;
-                Ok(Outcome::default())
-            }
-            RadialCommand::WindowCloseDeck => {
-                app.close_deck()?;
-                Ok(Outcome::default())
-            }
-            RadialCommand::WindowOnlyDeck => {
-                app.only_deck();
-                Ok(Outcome::default())
-            }
-            RadialCommand::WindowFocusDir(dir) => {
-                app.move_deck_focus(dir);
-                Ok(Outcome::default())
-            }
-            RadialCommand::SetArrangeView(view) => app.set_arrange_view(view),
-            RadialCommand::TogglePhraseBloom => app.toggle_phrase_bloom_halo(None),
-            RadialCommand::TogglePatternEditScope => match app.next_pattern_scope() {
-                Some(crate::EditScope::Definition) => {
-                    app.set_scope(crate::EditScope::Definition);
-                    app.set_status("Scope · Node Definition");
-                    Ok(Outcome::default())
+            TogglePatternEditScope => match w.next_pattern_scope(project) {
+                Some(EditScope::Definition) => {
+                    Reply::command(pointer::MaterialOp::SetMaterialEditScope {
+                        tile,
+                        scope: layout::MaterialEditScope::SharedSource,
+                    })
                 }
-                Some(crate::EditScope::Placement(id)) => app.apply(Action::OpenLocalScope {
+                Some(EditScope::Placement(id)) => Reply::command(Action::OpenLocalScope {
                     placement: Some(id),
                 }),
-                None => Ok(Outcome::default()),
+                None => Reply::Done,
             },
-            RadialCommand::FinishStaging(choice) => app.apply(Action::FinishStaging { choice }),
-            RadialCommand::SetValueInterpolation(mode) => {
-                let id = app.selected_node().context("Select a value source")?;
-                app.set_value_mode(id, mode)
+            FinishStaging(choice) => Reply::command(Action::FinishStaging { choice }),
+            SetValueInterpolation(mode) => stage(StageEdit::Interpolation(node()?, mode)),
+            ResetDeckZoom { target } => {
+                Reply::command(pointer::ViewportOp::ResetDeckZoom { target })
             }
-
-            // ── Shared / Generic ──
-            RadialCommand::ResetDeckZoom { target } => {
-                app.apply_pointer_op(crate::pointer::ViewportOp::ResetDeckZoom { target })
+            ToggleRackPin { address } => Reply::command(rack::toggle_pin(project, address)?),
+            InvertMacroBinding { index, binding } => {
+                parameters.macro_range(index, binding, false)?
             }
-            RadialCommand::ToggleRackPin { address } => app.rack_toggle_pin_address(address),
-            RadialCommand::InvertMacroBinding { index, binding } => {
-                app.invert_macro_binding(index, binding)
-            }
-            RadialCommand::SetTileKind { tile, kind } => {
-                app.set_tile_kind(tile, kind);
-                Ok(Outcome::default())
-            }
-            RadialCommand::AddTileKind(kind) => {
-                app.split_tile(
-                    app.layout().focus(),
-                    crate::layout::SplitAxis::Horizontal,
-                    Some(kind),
-                )?;
-                Ok(Outcome::default())
-            }
-            RadialCommand::BranchPattern {
+            SetTileKind { tile, kind } => Reply::command(WorkspaceOp::SetTileKind { tile, kind }),
+            AddTileKind(kind) => Reply::command(WorkspaceOp::SplitTile {
+                tile,
+                axis: layout::SplitAxis::Horizontal,
+                kind: Some(kind),
+            }),
+            BranchPattern {
                 tile,
                 node_id,
                 preset,
-            } => app.branch_pattern_node(tile, node_id, preset),
-            RadialCommand::ClearPattern { node_id } => app.clear_pattern_node(node_id),
-            RadialCommand::ClearPatternPitchRow { node_id, midi } => {
-                app.clear_pattern_pitch_row(node_id, midi)
-            }
-            RadialCommand::KeepTakeSelection => app.keep_take_selection(),
-        }
-    }
-
-    fn toggle_pin_module(
-        app: &mut App,
-        rack_id: Id,
-        zone_id: u16,
-        module_id: u16,
-    ) -> Result<Outcome> {
-        let patch = app.voice_patch(rack_id).context("Voice Rack missing")?;
-        if let Some(pin_idx) = patch.panel_pins.iter().position(|pin| {
-            matches!(
-                pin.target,
-                InstrumentParam::Module {
-                    zone: z,
-                    module: m,
-                    ..
-                } if z == zone_id && m == module_id
-            )
-        }) {
-            return app.apply(Action::RackUnpinControl {
-                rack: rack_id,
-                index: pin_idx,
-            });
-        }
-        let zone = patch.zone(zone_id).context("Zone missing")?;
-        let module = zone.module(module_id).context("Module missing")?;
-        let param = module
-            .kind
-            .tag()
-            .params()
-            .iter()
-            .copied()
-            .find(|p| p.is_automatable())
-            .context("Module has no pinnable parameters")?;
-        let target = InstrumentParam::Module {
-            zone: zone_id,
-            module: module_id,
-            param,
-        };
-        let label = app.default_pin_label(patch, target);
-        app.apply(Action::RackPinControl {
-            rack: rack_id,
-            pin: PanelPin { label, target },
+            } => stage(StageEdit::Branch {
+                tile,
+                node: node_id,
+                preset,
+            }),
+            ClearPattern { node_id } => stage(StageEdit::Clear(node_id)),
+            ClearPatternPitchRow { node_id, midi } => stage(StageEdit::ClearPitch {
+                node: node_id,
+                midi,
+            }),
+            KeepTakeSelection => Reply::KeepMarkedTake,
         })
     }
 }

@@ -1,16 +1,27 @@
 //! Material, arrangement, modulation, and ducking action handlers.
 use crate::*;
+use crate::{
+    document::SongEdit,
+    workspace::{ChainEdit, EditFocus, PlacementVisit, Visit},
+};
+use cadence_core::filter_patterns::{strip_groove_id_prefix, FilterEnvPreset};
 use cadence_core::material::{
     Boundary, ConductorSlots, ContextMode, EditTiming, Item, LiveTiming, Node, NodeBody,
     TransformOp, VoiceSlots, MAX_LATE_TOLERANCE, MAX_NAME_LEN,
 };
+use cadence_core::mixer::EffectKind;
 use cadence_core::music::{NoteEvent, StepChange};
 use cadence_core::params::{ConductorSlotParam, ParamRef, VoiceSlotParam};
 use std::collections::HashSet;
 
-pub(crate) struct PlacedLaneSpec {
+pub(super) enum LaneSound {
+    Rack(Id),
+    Voice(RackPatch),
+}
+
+pub(super) struct PlacedLaneSpec {
     pub name: String,
-    pub sound: PlacedSound,
+    pub sound: LaneSound,
     pub length_steps: u32,
     pub events: Vec<NoteEvent>,
     pub start_step: i32,
@@ -19,7 +30,7 @@ pub(crate) struct PlacedLaneSpec {
     pub voice: VoiceSlots,
 }
 
-pub(crate) struct PlaceNodeSpec {
+pub(super) struct PlaceNodeSpec {
     pub lane: Id,
     pub node: Id,
     pub start_step: i32,
@@ -30,7 +41,7 @@ pub(crate) struct PlaceNodeSpec {
     pub voice: VoiceSlots,
 }
 
-pub(crate) struct UpdatePlacementSpec {
+pub(super) struct UpdatePlacementSpec {
     pub placement: Id,
     pub node: Option<Id>,
     pub start_step: Option<i32>,
@@ -141,56 +152,268 @@ fn flatten_literal_variation(project: &Project, id: Id) -> Option<(u32, Vec<Note
     }
 }
 
-impl App {
-    pub(super) fn apply_inspect_arrangement_event(
+pub(crate) fn block_label(project: &Project, home: Home, node: Option<Id>) -> String {
+    let Some(section) = home.instance().and_then(|at| project.section(at.section)) else {
+        return if node.is_some() {
+            "placement"
+        } else {
+            "silence"
+        }
+        .into();
+    };
+    let whose = if matches!(home, Home::Instance(_)) {
+        "this"
+    } else {
+        "every"
+    };
+    let name = node.map_or_else(
+        || "Silence".into(),
+        |id| {
+            project
+                .node(id)
+                .map_or_else(|| format!("node {id}"), Node::display_name)
+        },
+    );
+    format!("{name} in {whose} {}", section.name)
+}
+
+fn new_lane(id: Id, name: String, rack: Id) -> Edit {
+    Edit::PutLane {
+        lane: Lane {
+            id,
+            name,
+            rack,
+            voice: VoiceSlots::default(),
+            launch: Vec::new(),
+            placements: Vec::new(),
+        },
+    }
+}
+
+impl Document {
+    /// Where a transform can be added above `node`, or the transform removed: the one
+    /// placement, launch slot, or node that reads it as its main input. `Err` says why there
+    /// is no single place.
+    pub(crate) fn sole_reader_site(&self, node: Id) -> std::result::Result<ChainSite, String> {
+        let project = self.project();
+        let name = project
+            .node(node)
+            .map_or_else(|| format!("node {node}"), Node::display_name);
+        let mut sites: Vec<ChainSite> = Vec::new();
+        for lane in &project.lanes {
+            for placement in &lane.placements {
+                if placement.node == node {
+                    sites.push(ChainSite::Placement(placement.id));
+                }
+            }
+            for (slot, entry) in lane.launch.iter().enumerate() {
+                if entry.node == node {
+                    sites.push(ChainSite::Launch {
+                        lane: lane.id,
+                        slot,
+                    });
+                }
+            }
+        }
+        for item in project.sheet_items() {
+            if let Some(placement) = item.as_play() {
+                if placement.node == node {
+                    sites.push(ChainSite::Placement(placement.id));
+                }
+            }
+        }
+        for reader in &project.nodes {
+            if reader.body.main_source() == Some(node) {
+                sites.push(ChainSite::Node(reader.id));
+            }
+        }
+        match sites.as_slice() {
+            [site] => Ok(*site),
+            [] if project.consumers(node).is_empty() => Err(format!("Nothing reads {name} yet")),
+            [] => Err(format!(
+                "{name} is only a side input; change it from the transform that reads it"
+            )),
+            many => Err(format!(
+                "{} things read {name}; do this from the placement, launch slot, or node that should change",
+                many.len()
+            )),
+        }
+    }
+}
+
+impl Document {
+    pub(super) fn value_mode_edit(&self, node: Id, mode: Option<ValueMode>) -> Result<SongEdit> {
+        let mut node = self
+            .authored_project()
+            .node(node)
+            .context("Select a value source")?
+            .clone();
+        let name = node.display_name();
+        let NodeBody::Values {
+            unit: cadence_core::material::ValueUnit::Normalized,
+            mode: interpolation,
+            ..
+        } = &mut node.body
+        else {
+            bail!("Degree offsets use Hold; normalized Values support Hold and Ramp")
+        };
+        *interpolation = mode.unwrap_or_else(|| interpolation.toggle());
+        let label = format!("Value mode for '{name}' → {}", interpolation.label());
+        Ok(SongEdit::new(vec![Edit::PutNode { node }], label))
+    }
+
+    pub(super) fn author_material(
         &self,
-        event: Option<EventKey>,
-    ) -> Result<Outcome> {
-        let key = event
-            .or_else(|| self.selected_arrangement_event().map(|n| n.key))
-            .context("Select an evaluated note event")?;
-        Ok(Outcome {
-            inspection: Some(InspectionReport::ArrangementEvent(Box::new(
-                self.inspect_arrangement_key(key)?,
-            ))),
-            ..Outcome::default()
-        })
+        submission: crate::drafts::DraftSubmission,
+    ) -> Result<SongEdit> {
+        let crate::drafts::DraftSubmission {
+            target,
+            wrap,
+            name,
+            mut body,
+            inline_sides,
+        } = submission;
+        let project = self.authored_project();
+        ensure!(
+            target.is_none() || wrap.is_none(),
+            "A node update cannot also insert a stage"
+        );
+        let mut ids = self.transaction_ids();
+        let mut edits = Vec::with_capacity(inline_sides.len() + 2);
+        let mut slots = HashSet::new();
+        for (index, side_body) in inline_sides {
+            let NodeBody::Apply { side, .. } = &mut body else {
+                bail!("Only a transform accepts side inputs");
+            };
+            let slot = side
+                .get_mut(index)
+                .context("Inline side-input index out of range")?;
+            ensure!(slots.insert(index), "Duplicate inline side input");
+            *slot = ids.allocate()?;
+            edits.push(Edit::PutNode {
+                node: Node::new(*slot, side_body),
+            });
+        }
+        if let Some(site) = wrap {
+            let (input, reader) = self.chain_site_reads(site)?;
+            let body = body
+                .with_main_source(input)
+                .context("Wrap needs a transform or variation")?;
+            return self.insert_wrap(site, reader, body, name, ids.allocate()?, edits);
+        }
+        if let Some(id) = target {
+            let existing = project
+                .node(id)
+                .context("The edited node no longer exists")?;
+            let label = if existing.name == name && existing.body == body {
+                "Material unchanged".into()
+            } else {
+                format!(
+                    "Updated node '{}'",
+                    name.clone().unwrap_or_else(|| body.summary())
+                )
+            };
+            edits.push(Edit::PutNode {
+                node: Node { id, name, body },
+            });
+            return Ok(SongEdit::new(edits, label).material());
+        }
+        self.create_material(name, body, None, ids.allocate()?, edits)
+    }
+
+    pub(super) fn fork_groove(&self, device_id: Id, preset: &FilterEnvPreset) -> Result<SongEdit> {
+        let needs_wrapper = matches!(preset.resolution, 8 | 32);
+        let ids = self.fresh_ids(if needs_wrapper { 2 } else { 1 })?;
+        let base_id = ids[0];
+        let wrapper_id = if needs_wrapper { ids[1] } else { base_id };
+
+        let stem = strip_groove_id_prefix(&preset.name).trim();
+        let base_stem = if stem.is_empty() {
+            "Filter Groove"
+        } else {
+            stem
+        };
+        let base_name = crate::unique_name_in(
+            base_stem,
+            self.authored_project()
+                .nodes
+                .iter()
+                .filter_map(Node::name_str),
+        );
+        let wrapper_name = needs_wrapper.then(|| {
+            let suffix = if preset.resolution == 32 {
+                "1/32"
+            } else {
+                "1/8"
+            };
+            crate::unique_name_in(
+                &format!("{base_name} {suffix}"),
+                self.authored_project()
+                    .nodes
+                    .iter()
+                    .filter_map(Node::name_str)
+                    .chain(std::iter::once(base_name.as_str())),
+            )
+        });
+        let (nodes, bound_id) =
+            preset.to_project_nodes(base_id, wrapper_id, base_name.clone(), wrapper_name);
+
+        let mut edits: Vec<Edit> = nodes
+            .into_iter()
+            .map(|node| Edit::PutNode { node })
+            .collect();
+        edits.push(self.effect_edit(device_id, |device| {
+            let EffectKind::Filter(filter) = &mut device.kind else {
+                bail!("Select a Filter effect");
+            };
+            filter.env_node_id = Some(bound_id);
+            Ok(())
+        })?);
+        let label = format!("Forked '{}' → editable node '{base_name}'", preset.name);
+
+        Ok(SongEdit::new(edits, label).focus(EditFocus::LibraryNode(base_id)))
     }
 
     pub(super) fn apply_create_node(
-        &mut self,
+        &self,
         name: Option<String>,
         body: NodeBody,
         tile: Option<crate::layout::TileId>,
-    ) -> Result<Outcome> {
-        let project = self.project();
-        // Standalone newly created nodes have 0 incoming pointers, so ensure a non-empty name
-        // to keep them visible in the Bank rather than being collected as unused unnamed nodes.
-        let default_base = match &body {
+    ) -> Result<SongEdit> {
+        self.create_material(
+            name,
+            body,
+            tile,
+            self.transaction_ids().allocate()?,
+            Vec::new(),
+        )
+    }
+
+    fn create_material(
+        &self,
+        name: Option<String>,
+        body: NodeBody,
+        tile: Option<crate::layout::TileId>,
+        id: Id,
+        mut edits: Vec<Edit>,
+    ) -> Result<SongEdit> {
+        let project = self.authored_project();
+        let base = match &body {
             NodeBody::Apply { op, main, .. } => crate::derivation_name(project, op, *main),
             _ => body.label().to_string(),
         };
-        let resolved_name = resolve_named_node(project, name, &default_base)?;
-        let id = self.document().fresh_ids(1)?[0];
-        let out = self.commit(
-            vec![Edit::PutNode {
-                node: Node::named(id, resolved_name.clone(), body),
-            }],
-            format!("Created node '{resolved_name}'"),
-        )?;
-        if let Err(error) = self.focus_new_material(id, tile) {
-            self.set_status(format!("Edit committed · could not open lens · {error:#}"));
-        }
-        Ok(out)
+        let name = resolve_named_node(project, name, &base)?;
+        let label = format!("Created node '{name}'");
+        edits.push(Edit::PutNode {
+            node: Node::named(id, name, body),
+        });
+        Ok(SongEdit::new(edits, label)
+            .focus(EditFocus::Visit(Visit::NewMaterial { node: id, tile })))
     }
 
-    pub(super) fn apply_rename_node(
-        &mut self,
-        node_id: Id,
-        name: Option<String>,
-    ) -> Result<Outcome> {
+    pub(super) fn apply_rename_node(&self, node_id: Id, name: Option<String>) -> Result<SongEdit> {
         let (edit, label) = self.plan_node_rename(node_id, name.as_deref())?;
-        self.commit(vec![edit], label)
+        Ok(SongEdit::new(vec![edit], label))
     }
 
     pub(crate) fn plan_node_rename(
@@ -198,7 +421,7 @@ impl App {
         node_id: Id,
         name: Option<&str>,
     ) -> Result<(Edit, String)> {
-        let project = self.project();
+        let project = self.authored_project();
         let existing = project.node(node_id).context("Node missing")?;
         let old_label = existing.display_name();
         let next_name = match name {
@@ -224,83 +447,81 @@ impl App {
         ))
     }
 
-    pub(super) fn apply_resize_node(&mut self, node: Id, length: usize) -> Result<Outcome> {
-        let name = self.node(node).context("Node missing")?.display_name();
-        self.commit(
+    pub(super) fn apply_resize_node(&self, node: Id, length: usize) -> Result<SongEdit> {
+        let name = self
+            .authored_project()
+            .node(node)
+            .context("Node missing")?
+            .display_name();
+        Ok(SongEdit::new(
             vec![Edit::ResizeNode { node, length }],
             format!("Resized '{name}' → {length} steps"),
-        )
-    }
-
-    pub(super) fn apply_set_node_bypass(
-        &mut self,
-        node: Id,
-        intent: crate::live_session::SwitchIntent,
-    ) -> Result<Outcome> {
-        let target = self.node(node).context("Node missing")?;
-        let name = target.display_name();
-        let NodeBody::Apply { op, bypassed, .. } = &target.body else {
-            bail!("'{name}' is not a transform stage");
-        };
-        ensure!(op.can_bypass(), "{} cannot be bypassed", op.label());
-        let bypassed = intent.resolve(|| *bypassed);
-        let state = if bypassed { "bypassed" } else { "active" };
-        self.commit_material(
-            vec![Edit::SetNodeBypass { node, bypassed }],
-            format!("Node '{name}' {state}"),
-        )
+        ))
     }
 
     pub(super) fn apply_set_note(
-        &mut self,
+        &self,
         node: Id,
         step: u32,
         events: Vec<NoteEvent>,
-    ) -> Result<Outcome> {
-        let name = self.node(node).context("Node missing")?.display_name();
+    ) -> Result<SongEdit> {
+        let name = self
+            .authored_project()
+            .node(node)
+            .context("Node missing")?
+            .display_name();
         let label = if events.is_empty() {
             format!("Cleared step {} on '{name}'", step + 1)
         } else {
             format!("Updated step {} on '{name}'", step + 1)
         };
-        self.commit(vec![Edit::SetNote { node, step, events }], label)
+        Ok(SongEdit::new(
+            vec![Edit::SetNote { node, step, events }],
+            label,
+        ))
     }
 
-    pub(super) fn apply_set_rhythm(
-        &mut self,
-        node: Id,
-        step: usize,
-        active: bool,
-    ) -> Result<Outcome> {
-        let name = self.node(node).context("Node missing")?.display_name();
+    pub(super) fn apply_set_rhythm(&self, node: Id, step: usize, active: bool) -> Result<SongEdit> {
+        let name = self
+            .authored_project()
+            .node(node)
+            .context("Node missing")?
+            .display_name();
         let verb = if active { "Set" } else { "Cleared" };
-        self.commit(
+        Ok(SongEdit::new(
             vec![Edit::SetRhythm { node, step, active }],
             format!("{verb} rhythm step {} on '{name}'", step + 1),
-        )
+        ))
     }
 
     pub(super) fn apply_set_value(
-        &mut self,
+        &self,
         node: Id,
         step: u32,
         value: Option<f32>,
-    ) -> Result<Outcome> {
-        let name = self.node(node).context("Node missing")?.display_name();
+    ) -> Result<SongEdit> {
+        let name = self
+            .authored_project()
+            .node(node)
+            .context("Node missing")?
+            .display_name();
         let label = match value {
             Some(v) => format!("Set step {} on '{name}' → {v:.2}", step + 1),
             None => format!("Cleared breakpoint at step {} on '{name}'", step + 1),
         };
-        self.commit(vec![Edit::SetValue { node, step, value }], label)
+        Ok(SongEdit::new(
+            vec![Edit::SetValue { node, step, value }],
+            label,
+        ))
     }
 
-    pub(super) fn apply_vary_node(&mut self, base: Id, name: Option<String>) -> Result<Outcome> {
-        let project = self.project();
+    pub(super) fn apply_vary_node(&self, base: Id, name: Option<String>) -> Result<SongEdit> {
+        let project = self.authored_project();
         let base_node = project.node(base).context("Base node missing")?;
         let base_name = base_node.display_name();
         let resolved_name = resolve_named_node(project, name, &format!("{base_name} var"))?;
-        let id = self.document().fresh_ids(1)?[0];
-        let out = self.commit(
+        let id = self.fresh_ids(1)?[0];
+        Ok(SongEdit::new(
             vec![Edit::PutNode {
                 node: Node::named(
                     id,
@@ -312,21 +533,16 @@ impl App {
                 ),
             }],
             format!("Created variation '{resolved_name}' over '{base_name}'"),
-        )?;
-        self.reveal_after_edit(StudioCommand::OpenNode(id));
-        Ok(out)
+        )
+        .focus(EditFocus::Visit(Visit::Node(id))))
     }
 
-    pub(super) fn apply_detach_node(
-        &mut self,
-        node_id: Id,
-        name: Option<String>,
-    ) -> Result<Outcome> {
-        let project = self.project();
+    pub(super) fn apply_detach_node(&self, node_id: Id, name: Option<String>) -> Result<SongEdit> {
+        let project = self.authored_project();
         let source = project.node(node_id).context("Node missing")?;
         let source_name = source.display_name();
         let resolved_name = resolve_named_node(project, name, &format!("{source_name} copy"))?;
-        let id = self.document().fresh_ids(1)?[0];
+        let id = self.fresh_ids(1)?[0];
         let edit = if let Some((length_steps, events)) = flatten_literal_variation(project, node_id)
         {
             Edit::PutNode {
@@ -360,66 +576,105 @@ impl App {
                 length: period as usize,
             }
         };
-        let out = self.commit(
+        Ok(SongEdit::new(
             vec![edit],
             format!("Detached '{source_name}' → '{resolved_name}'"),
-        )?;
-        self.reveal_after_edit(StudioCommand::OpenNode(id));
-        Ok(out)
+        )
+        .focus(EditFocus::Visit(Visit::Node(id))))
     }
 
     pub(super) fn apply_set_variation_step(
-        &mut self,
+        &self,
         node: Id,
         step: u32,
         events: Option<Vec<NoteEvent>>,
-    ) -> Result<Outcome> {
-        let name = self.node(node).context("Node missing")?.display_name();
+    ) -> Result<SongEdit> {
+        let name = self
+            .authored_project()
+            .node(node)
+            .context("Node missing")?
+            .display_name();
         let label = match &events {
             Some(_) => format!("Overrode variation step {} on '{name}'", step + 1),
             None => format!("Reverted variation step {} on '{name}'", step + 1),
         };
-        self.commit(vec![Edit::SetVariationStep { node, step, events }], label)
+        Ok(SongEdit::new(
+            vec![Edit::SetVariationStep { node, step, events }],
+            label,
+        ))
     }
 
-    pub(super) fn apply_create_lane(&mut self, name: String, rack: Id) -> Result<Outcome> {
+    pub(super) fn quick_add_lane(&self) -> Result<SongEdit> {
+        let project = self.authored_project();
+        ensure!(
+            project.lanes.len() < cadence_core::material::MAX_LANES,
+            "Lane limit reached ({})",
+            cadence_core::material::MAX_LANES
+        );
+        ensure!(
+            project.voice_rack_count() < cadence_core::mixer::MAX_VOICE_RACKS,
+            "Voice Rack limit reached ({})",
+            cadence_core::mixer::MAX_VOICE_RACKS
+        );
+        let base_idx = project.lanes.len() + 1;
+        let lane_name = crate::unique_name_in(
+            &format!("Track {base_idx}"),
+            project.lanes.iter().map(|l| l.name.as_str()),
+        );
+        let rack_name = crate::unique_name_in(
+            &format!("{lane_name} Synth"),
+            project.racks.iter().map(|r| r.name.as_str()),
+        );
+        let ids = self.fresh_ids(2)?;
+        let (rack_id, lane_id) = (ids[0], ids[1]);
+        let voice =
+            cadence_core::rack::RackPatch::from_template(cadence_core::rack::RackTemplate::Synth);
+        let edits = vec![
+            Edit::CreateRack {
+                rack: cadence_core::mixer::Rack::voice(rack_id, rack_name, voice),
+            },
+            new_lane(lane_id, lane_name.clone(), rack_id),
+        ];
+        Ok(SongEdit::new(
+            edits,
+            format!("Added '{lane_name}' · Double-click lane to create a pattern"),
+        )
+        .focus(EditFocus::NewLane(lane_id)))
+    }
+
+    pub(super) fn apply_create_lane(&self, name: String, rack: Id) -> Result<SongEdit> {
         let clean = crate::drafts::form::validate_printable_name("Lane", &name, MAX_NAME_LEN)?;
         ensure!(
-            self.voice_rack(rack).is_some(),
+            self.authored_project().voice_rack(rack).is_some(),
             "Voice Rack {rack} is missing"
         );
-        let id = self.document().fresh_ids(1)?[0];
-        let out = self.commit(
-            vec![Edit::PutLane {
-                lane: Lane {
-                    id,
-                    name: clean.clone(),
-                    rack,
-                    voice: VoiceSlots::default(),
-                    launch: Vec::new(),
-                    placements: Vec::new(),
-                },
-            }],
+        let id = self.fresh_ids(1)?[0];
+        Ok(SongEdit::new(
+            vec![new_lane(id, clean.clone(), rack)],
             format!("Created lane '{clean}'"),
-        )?;
-        self.select_lane(Some(id));
-        self.show_workspace(Workspace::Arrange);
-        self.select_at_cursor();
-        Ok(out)
+        )
+        .focus(EditFocus::Visit(Visit::ScoreLane(id))))
     }
 
     pub(super) fn apply_update_lane(
-        &mut self,
+        &self,
         lane_id: Id,
         rack: Option<Id>,
         voice: Option<VoiceSlots>,
-    ) -> Result<Outcome> {
-        let mut lane = self.lane(lane_id).context("Lane missing")?.clone();
+    ) -> Result<Option<SongEdit>> {
+        let mut lane = self
+            .authored_project()
+            .lane(lane_id)
+            .context("Lane missing")?
+            .clone();
         if rack.is_none() && voice.is_none() {
-            return Ok(Outcome::default());
+            return Ok(None);
         }
         if let Some(rid) = rack {
-            ensure!(self.voice_rack(rid).is_some(), "Voice Rack missing");
+            ensure!(
+                self.authored_project().voice_rack(rid).is_some(),
+                "Voice Rack missing"
+            );
             lane.rack = rid;
         }
         if let Some(next_voice) = voice {
@@ -427,10 +682,10 @@ impl App {
             lane.voice = next_voice;
         }
         let label = format!("Updated lane '{}'", lane.name);
-        self.commit(vec![Edit::PutLane { lane }], label)
+        Ok(Some(SongEdit::new(vec![Edit::PutLane { lane }], label)))
     }
 
-    pub(super) fn apply_place_node(&mut self, spec: PlaceNodeSpec) -> Result<Outcome> {
+    pub(super) fn apply_place_node(&self, spec: PlaceNodeSpec) -> Result<SongEdit> {
         let PlaceNodeSpec {
             lane,
             node,
@@ -441,12 +696,12 @@ impl App {
             context,
             voice,
         } = spec;
-        ensure!(self.lane(lane).is_some(), "Lane missing");
-        ensure!(self.node(node).is_some(), "Node missing");
+        ensure!(self.authored_project().lane(lane).is_some(), "Lane missing");
+        ensure!(self.authored_project().node(node).is_some(), "Node missing");
         ensure!(start_step >= 0, "Song placement start_step must be >= 0");
         validate_voice_slots(&voice)?;
-        let id = self.document().fresh_ids(1)?[0];
-        let out = self.commit(
+        let id = self.fresh_ids(1)?[0];
+        Ok(SongEdit::new(
             vec![Edit::PutPlacement {
                 lane,
                 placement: Placement {
@@ -463,40 +718,43 @@ impl App {
             }],
             format!(
                 "Placed node at bar {}",
-                self.project()
+                self.authored_project()
                     .bar_map()
                     .bar_at_step(u64::from(start_step.max(0) as u32))
                     .bar
                     + 1
             ),
-        )?;
-        self.show_workspace(Workspace::Arrange);
-        self.reveal_after_edit(StudioCommand::OpenPlacement(id));
-        Ok(out)
+        )
+        .focus(EditFocus::Visit(Visit::Placement(PlacementVisit::Named(
+            id,
+        )))))
     }
 
     pub(super) fn apply_set_exception(
-        &mut self,
+        &self,
         placement: Id,
         step: u32,
         events: Option<Vec<NoteEvent>>,
-    ) -> Result<Outcome> {
-        ensure!(self.block(placement).is_some(), "Placement missing");
+    ) -> Result<SongEdit> {
+        ensure!(
+            self.authored_project().any_placement(placement).is_some(),
+            "Placement missing"
+        );
         let label = match &events {
             Some(_) => format!("Set local exception at step {}", step + 1),
             None => format!("Cleared local exception at step {}", step + 1),
         };
-        self.commit(
+        Ok(SongEdit::new(
             vec![Edit::SetException {
                 placement,
                 step,
                 events,
             }],
             label,
-        )
+        ))
     }
 
-    pub(super) fn apply_placed_lane(&mut self, spec: PlacedLaneSpec) -> Result<Outcome> {
+    pub(super) fn apply_placed_lane(&self, spec: PlacedLaneSpec) -> Result<SongEdit> {
         let PlacedLaneSpec {
             name,
             sound,
@@ -509,29 +767,26 @@ impl App {
         } = spec;
         ensure!(start_step >= 0, "Song placement start_step must be >= 0");
         validate_voice_slots(&voice)?;
-        let new_voice = match &sound {
-            PlacedSound::New(choice) => Some(self.materialize_sound_choice(choice, false)?),
-            PlacedSound::Rack(id) => {
-                ensure!(self.voice_rack(*id).is_some(), "Voice Rack {id} is missing");
-                None
-            }
-        };
-        let song_steps = self.project().arrangement_steps() as u32;
+        let song_steps = self.authored_project().arrangement_steps() as u32;
         let remaining = song_steps
             .checked_sub(start_step as u32)
             .context("Placement starts beyond the song")?;
         let duration_steps = duration_steps.unwrap_or(remaining);
-        let (node_id, lane_id, rack_id, placement_id) = match &sound {
-            PlacedSound::Rack(id) => {
-                let ids = self.document().fresh_ids(3)?;
-                (ids[0], ids[1], *id, ids[2])
+        let mut ids = self.transaction_ids();
+        let node_id = ids.allocate()?;
+        let lane_id = ids.allocate()?;
+        let (rack_id, new_voice) = match sound {
+            LaneSound::Rack(id) => {
+                ensure!(
+                    self.authored_project().voice_rack(id).is_some(),
+                    "Voice Rack {id} is missing"
+                );
+                (id, None)
             }
-            PlacedSound::New(_) => {
-                let ids = self.document().fresh_ids(4)?;
-                (ids[0], ids[1], ids[2], ids[3])
-            }
+            LaneSound::Voice(patch) => (ids.allocate()?, Some(patch)),
         };
-        // Inline unnamed 1-pointer Notes node owned by the new placement (spec §3.1).
+        let placement_id = ids.allocate()?;
+        // The new placement is the only reader of its unnamed source.
         let mut edits = vec![Edit::PutNode {
             node: Node::new(
                 node_id,
@@ -544,7 +799,7 @@ impl App {
         if let Some(voice_patch) = new_voice {
             let rack_name = crate::unique_name_in(
                 &name,
-                self.project()
+                self.authored_project()
                     .racks
                     .iter()
                     .map(|r| r.name.as_str())
@@ -581,7 +836,7 @@ impl App {
             },
         ]);
         // A lane on a Voice Rack that other lanes play goes directly below the last of them.
-        let project = self.project();
+        let project = self.authored_project();
         if let Some(last) = project
             .lanes
             .iter()
@@ -592,15 +847,16 @@ impl App {
                 target_index: last + 1,
             });
         }
-        let out = self.commit(edits, format!("Created lane {name}"))?;
-        self.show_workspace(Workspace::Arrange);
-        self.reveal_after_edit(StudioCommand::OpenPlacement(placement_id));
-        Ok(out)
+        Ok(
+            SongEdit::new(edits, format!("Created lane {name}")).focus(EditFocus::Visit(
+                Visit::Placement(PlacementVisit::Named(placement_id)),
+            )),
+        )
     }
 
     /// The node `site` reads, and a human-readable label for the reader.
     pub(crate) fn chain_site_reads(&self, site: ChainSite) -> Result<(Id, String)> {
-        let project = self.project();
+        let project = self.authored_project();
         match site {
             ChainSite::Placement(id) => {
                 for lane in &project.lanes {
@@ -650,7 +906,7 @@ impl App {
 
     /// The edit that redirects `site` to read `node`.
     pub(crate) fn chain_site_edit(&self, site: ChainSite, node: Id) -> Result<Edit> {
-        let project = self.project();
+        let project = self.authored_project();
         match site {
             ChainSite::Placement(id) => {
                 for lane in &project.lanes {
@@ -712,71 +968,109 @@ impl App {
         }
     }
 
-    /// Keep the detail deck's cursor on the chain row for `node` after the chain changed.
-    pub(crate) fn focus_chain_row(&mut self, node: Id) {
-        if let Some(row) = self
-            .control_descriptors()
-            .iter()
-            .position(|c| matches!(c.target, ControlTarget::Chain { node: n, .. } if n == node))
-        {
-            self.apply(crate::Cursor::Control(row));
+    pub(super) fn add_control(
+        &self,
+        site: ChainSite,
+        rack: Id,
+        target: InstrumentParam,
+        curve: Option<Id>,
+    ) -> Result<SongEdit> {
+        let project = self.authored_project();
+        let patch = project.voice_patch(rack).context("Voice Rack missing")?;
+        ensure!(
+            patch.supports_automatable_param(target),
+            "Control parameter missing"
+        );
+        let target = crate::links_ui::canonical_control_target_name(patch, target);
+        let transform = TransformOp::Control { target };
+        if let Some(id) = curve {
+            return self.apply_wrap(site, transform, vec![id], None);
         }
+        let (main, reader) = self.chain_site_reads(site)?;
+        let mut ids = self.transaction_ids();
+        let id = ids.allocate()?;
+        let curve = Node::new(
+            id,
+            NodeBody::Values {
+                unit: ValueUnit::Normalized,
+                period: 16,
+                mode: ValueMode::Ramp,
+                points: vec![ValuePoint {
+                    step: 0,
+                    value: 0.5,
+                }],
+            },
+        );
+        let body = NodeBody::Apply {
+            op: transform,
+            bypassed: false,
+            main,
+            side: vec![id],
+        };
+        Ok(self
+            .insert_wrap(
+                site,
+                reader,
+                body,
+                None,
+                ids.allocate()?,
+                vec![Edit::PutNode { node: curve }],
+            )?
+            .focus(EditFocus::Visit(workspace::Visit::Node(id))))
     }
 
     pub(super) fn apply_wrap(
-        &mut self,
+        &self,
         site: ChainSite,
         transform: TransformOp,
         side: Vec<Id>,
         name: Option<String>,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         let (input, reader) = self.chain_site_reads(site)?;
-        let validated_name = name
-            .as_deref()
-            .filter(|raw| !raw.trim().is_empty())
-            .map(|raw| node_name(self.project(), raw, None))
-            .transpose()?;
         let body = NodeBody::Apply {
             op: transform,
             bypassed: false,
             main: input,
             side,
         };
-        let id = self.document().fresh_ids(1)?[0];
-        let display = validated_name.clone().unwrap_or_else(|| body.summary());
-        let label = format!("{reader} now plays {display}");
-        let redirect = self.chain_site_edit(site, id)?;
-        let out = self.commit(
-            vec![
-                Edit::PutNode {
-                    node: Node {
-                        id,
-                        name: validated_name,
-                        body,
-                    },
-                },
-                redirect,
-            ],
-            label,
-        )?;
-        if matches!(site, ChainSite::Placement(_) | ChainSite::Launch { .. }) {
-            self.choose_node(Some(id));
-        }
-        self.sync_view();
-        self.focus_chain_row(id);
-        if self.graph_focused() && self.lenses().graph().mode() == GraphMode::Composition {
-            self.focus_composition_target(crate::view::CompositionTarget::Node(id));
-        }
-        Ok(out)
+        self.insert_wrap(
+            site,
+            reader,
+            body,
+            name,
+            self.transaction_ids().allocate()?,
+            Vec::new(),
+        )
     }
 
-    pub(super) fn apply_unwrap(&mut self, site: ChainSite, stage: Id) -> Result<Outcome> {
-        let prev_comp_target = (self.graph_focused()
-            && self.lenses().graph().mode() == GraphMode::Composition)
-            .then(|| self.selected_composition_target())
-            .flatten();
+    fn insert_wrap(
+        &self,
+        site: ChainSite,
+        reader: String,
+        body: NodeBody,
+        name: Option<String>,
+        id: Id,
+        mut edits: Vec<Edit>,
+    ) -> Result<SongEdit> {
+        let name = name
+            .as_deref()
+            .filter(|raw| !raw.trim().is_empty())
+            .map(|raw| node_name(self.authored_project(), raw, None))
+            .transpose()?;
+        let display = name.clone().unwrap_or_else(|| body.summary());
+        edits.push(Edit::PutNode {
+            node: Node { id, name, body },
+        });
+        edits.push(self.chain_site_edit(site, id)?);
+        Ok(
+            SongEdit::new(edits, format!("{reader} now plays {display}"))
+                .focus(EditFocus::Chain(ChainEdit::Wrap(site, id))),
+        )
+    }
+
+    pub(super) fn apply_unwrap(&self, site: ChainSite, stage: Id) -> Result<SongEdit> {
         let (top, reader_name) = self.chain_site_reads(site)?;
-        let project = self.project();
+        let project = self.authored_project();
         let chain = project.chain(top);
         let pos = chain
             .iter()
@@ -816,35 +1110,21 @@ impl App {
         };
         // Unnamed stages with 0 remaining pointers are collected automatically by transaction GC;
         // named stages remain unused in the Bank per spec §3.1.
-        let out = self.commit(vec![redirect], label)?;
-        if self.selected_node() == Some(stage) {
-            self.choose_node(Some(input));
-        }
-        self.sync_view();
-        self.focus_chain_row(input);
-        if let Some(prev) = prev_comp_target {
-            let next = match prev {
-                crate::view::CompositionTarget::Node(n) if n == stage => {
-                    crate::view::CompositionTarget::Node(input)
-                }
-                other => other,
-            };
-            self.focus_composition_target(next);
-        }
-        Ok(out)
+        Ok(SongEdit::new(vec![redirect], label)
+            .focus(EditFocus::Chain(ChainEdit::Unwrap { stage, input })))
     }
 
     pub(super) fn apply_reorder_chain(
-        &mut self,
+        &self,
         site: ChainSite,
         stage: Id,
         direction: i32,
-    ) -> Result<Outcome> {
+    ) -> Result<Option<SongEdit>> {
         if direction == 0 {
-            return Ok(Outcome::default());
+            return Ok(None);
         }
         let (top, reader_name) = self.chain_site_reads(site)?;
-        let project = self.project();
+        let project = self.authored_project();
         let chain = project.chain(top);
         ensure!(
             chain.len() >= 3,
@@ -873,7 +1153,6 @@ impl App {
         let input_id = chain[lo - 1];
         let first_id = chain[lo];
         let second_id = chain[hi];
-        let moved_id = chain[index];
         let consumer_site = if hi + 1 < chain.len() {
             ChainSite::Node(chain[hi + 1])
         } else {
@@ -940,103 +1219,86 @@ impl App {
             first.display_name(),
             second.display_name()
         );
-        let out = self.commit(edits, label)?;
-        if matches!(
-            consumer_site,
-            ChainSite::Placement(_) | ChainSite::Launch { .. }
-        ) && self.selected_node() == Some(second_id)
-        {
-            self.choose_node(Some(first_id));
-        }
-        self.sync_view();
-        self.focus_chain_row(moved_id);
-        Ok(out)
+        Ok(Some(SongEdit::new(edits, label).focus(EditFocus::Chain(
+            ChainEdit::Reorder {
+                consumer: consumer_site,
+                before: second_id,
+                after: first_id,
+            },
+        ))))
     }
 
     pub(super) fn apply_extract_rhythm(
-        &mut self,
+        &self,
         source: Id,
         name: Option<String>,
-    ) -> Result<Outcome> {
-        let project = self.project();
+    ) -> Result<SongEdit> {
+        let project = self.authored_project();
         let source_name = project.node(source).context("Node missing")?.display_name();
         let resolved_name = resolve_named_node(project, name, &format!("{source_name} rhythm"))?;
-        let id = self.document().fresh_ids(1)?[0];
-        let extracted = self
-            .project()
-            .extract_rhythm(source, id, Some(resolved_name.clone()))?;
+        let id = self.fresh_ids(1)?[0];
+        let extracted =
+            self.authored_project()
+                .extract_rhythm(source, id, Some(resolved_name.clone()))?;
         let label = format!("Extracted rhythm '{resolved_name}' from '{source_name}'");
-        let out = self.commit(vec![Edit::PutNode { node: extracted }], label)?;
-        self.reveal_after_edit(StudioCommand::OpenNode(id));
-        Ok(out)
+        Ok(
+            SongEdit::new(vec![Edit::PutNode { node: extracted }], label)
+                .focus(EditFocus::Visit(Visit::Node(id))),
+        )
     }
 
     pub(super) fn apply_extract_contour(
-        &mut self,
+        &self,
         source: Id,
         name: Option<String>,
-    ) -> Result<Outcome> {
-        let project = self.project();
+    ) -> Result<SongEdit> {
+        let project = self.authored_project();
         let source_name = project.node(source).context("Node missing")?.display_name();
         let resolved_name = resolve_named_node(project, name, &format!("{source_name} contour"))?;
-        let id = self.document().fresh_ids(1)?[0];
-        let extracted = self
-            .project()
-            .extract_contour(source, id, Some(resolved_name.clone()))?;
+        let id = self.fresh_ids(1)?[0];
+        let extracted =
+            self.authored_project()
+                .extract_contour(source, id, Some(resolved_name.clone()))?;
         let label = format!("Extracted contour '{resolved_name}' from '{source_name}'");
-        let out = self.commit(vec![Edit::PutNode { node: extracted }], label)?;
-        self.reveal_after_edit(StudioCommand::OpenNode(id));
-        Ok(out)
+        Ok(
+            SongEdit::new(vec![Edit::PutNode { node: extracted }], label)
+                .focus(EditFocus::Visit(Visit::Node(id))),
+        )
     }
 
     pub(super) fn apply_fork_node(
-        &mut self,
+        &self,
         source: Id,
         name: Option<String>,
         tile: Option<crate::layout::TileId>,
-    ) -> Result<Outcome> {
-        let project = self.project();
+    ) -> Result<SongEdit> {
+        let project = self.authored_project();
         let source_name = project.node(source).context("Node missing")?.display_name();
         let resolved_name = resolve_named_node(project, name, &format!("{source_name} fork"))?;
-        let id = self.document().fresh_ids(1)?[0];
-        let out = self.commit(
+        let id = self.fresh_ids(1)?[0];
+        Ok(SongEdit::new(
             vec![Edit::ForkNode {
                 source,
                 id,
                 name: Some(resolved_name),
             }],
             "Forked definition; referenced inputs remain shared".into(),
-        )?;
-        if let Err(error) = self.focus_new_material(id, tile) {
-            self.set_status(format!("Edit committed · could not open lens · {error:#}"));
-        }
-        Ok(out)
-    }
-
-    pub(crate) fn begin_freeze(&mut self, id: Id) -> Result<Outcome> {
-        let node = self.node(id).context("Node missing")?;
-        if matches!(
-            node.body,
-            NodeBody::Notes { .. } | NodeBody::Rhythm { .. } | NodeBody::Values { .. }
-        ) {
-            self.set_status(format!("Node '{}' is already literal", node.display_name()));
-            return Ok(Outcome::default());
-        }
-        self.begin_workflow(WorkflowKind::FreezeNode(id))
+        )
+        .focus(EditFocus::Visit(Visit::NewMaterial { node: id, tile })))
     }
 
     pub(super) fn apply_freeze_node(
-        &mut self,
+        &self,
         source: Id,
         name: Option<String>,
         start: i64,
         length: usize,
-    ) -> Result<Outcome> {
-        let project = self.project();
+    ) -> Result<SongEdit> {
+        let project = self.authored_project();
         let source_name = project.node(source).context("Node missing")?.display_name();
         let resolved_name = resolve_named_node(project, name, &format!("{source_name} frozen"))?;
-        let id = self.document().fresh_ids(1)?[0];
-        let out = self.commit(
+        let id = self.fresh_ids(1)?[0];
+        Ok(SongEdit::new(
             vec![Edit::FreezeNode {
                 source,
                 id,
@@ -1045,15 +1307,17 @@ impl App {
                 length,
             }],
             "Froze finite range; generating dependencies removed".into(),
-        )?;
-        self.reveal_after_edit(StudioCommand::OpenNode(id));
-        Ok(out)
+        )
+        .focus(EditFocus::Visit(Visit::Node(id))))
     }
 
     /// The edit that makes the song long enough to hold `end_step`, if it is not already.
     pub(crate) fn grow_song_to(&self, end_step: u32) -> Vec<Edit> {
-        let bars = self.project().bar_map().bars_covering(u64::from(end_step));
-        if bars > self.project().bars.get() {
+        let bars = self
+            .authored_project()
+            .bar_map()
+            .bars_covering(u64::from(end_step));
+        if bars > self.authored_project().bars.get() {
             vec![Edit::SetBars { bars }]
         } else {
             Vec::new()
@@ -1061,21 +1325,21 @@ impl App {
     }
 
     pub(super) fn apply_create_section(
-        &mut self,
+        &self,
         name: String,
         start_step: u32,
         length_steps: u32,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         let clean = crate::drafts::form::validate_printable_name("Section", &name, MAX_NAME_LEN)?;
         ensure!(
             !self
-                .project()
+                .authored_project()
                 .sections
                 .iter()
                 .any(|s| s.name.eq_ignore_ascii_case(&clean)),
             "Section '{clean}' exists"
         );
-        let ids = self.document().fresh_ids(2)?;
+        let ids = self.fresh_ids(2)?;
         let label = format!("Created section {clean} and placed it");
         let mut edits = self.grow_song_to(start_step.saturating_add(length_steps));
         edits.push(Edit::PutSection {
@@ -1084,25 +1348,21 @@ impl App {
         edits.push(Edit::PutInstance {
             instance: SectionInstance::new(ids[1], ids[0], start_step),
         });
-        self.commit(edits, label)
+        Ok(SongEdit::new(edits, label))
     }
 
-    pub(super) fn apply_place_section(
-        &mut self,
-        section_id: Id,
-        start_step: u32,
-    ) -> Result<Outcome> {
+    pub(super) fn apply_place_section(&self, section_id: Id, start_step: u32) -> Result<SongEdit> {
         let section = self
-            .project()
+            .authored_project()
             .section(section_id)
             .context("Section missing")?
             .clone();
-        let id = self.document().fresh_ids(1)?[0];
+        let id = self.fresh_ids(1)?[0];
         let instance = SectionInstance::new(id, section.id, start_step);
         let label = format!(
             "Placed {} at bar {}",
             section.name,
-            self.project()
+            self.authored_project()
                 .bar_map()
                 .bar_at_step(u64::from(start_step))
                 .bar
@@ -1110,15 +1370,11 @@ impl App {
         );
         let mut edits = self.grow_song_to(start_step.saturating_add(section.length_steps));
         edits.push(Edit::PutInstance { instance });
-        let out = self.commit(edits, label)?;
-        if self.arrange_canvas_focused() && self.selected_lane().is_some() {
-            self.select_at_cursor();
-        }
-        Ok(out)
+        Ok(SongEdit::new(edits, label).focus(EditFocus::Score))
     }
 
-    pub(super) fn apply_unplace_section(&mut self, instance_id: Id) -> Result<Outcome> {
-        let project = self.project();
+    pub(super) fn apply_unplace_section(&self, instance_id: Id) -> Result<SongEdit> {
+        let project = self.authored_project();
         let instance = project
             .instances
             .iter()
@@ -1146,19 +1402,18 @@ impl App {
                 ""
             }
         );
-        let out = self.commit(vec![Edit::RemoveInstance { id: instance_id }], label)?;
-        if self.arrange_canvas_focused() && self.selected_lane().is_some() {
-            self.select_at_cursor();
-        }
-        Ok(out)
+        Ok(
+            SongEdit::new(vec![Edit::RemoveInstance { id: instance_id }], label)
+                .focus(EditFocus::Score),
+        )
     }
 
     pub(super) fn apply_move_section_instance(
-        &mut self,
+        &self,
         instance_id: Id,
         start_step: u32,
-    ) -> Result<Outcome> {
-        let project = self.project();
+    ) -> Result<SongEdit> {
+        let project = self.authored_project();
         let instance = project
             .instances
             .iter()
@@ -1180,25 +1435,21 @@ impl App {
         );
         let mut edits = self.grow_song_to(start_step.saturating_add(section.length_steps));
         edits.push(Edit::PutInstance { instance: moved });
-        let out = self.commit(edits, label)?;
-        if self.arrange_canvas_focused() && self.selected_lane().is_some() {
-            self.select_at_cursor();
-        }
-        Ok(out)
+        Ok(SongEdit::new(edits, label).focus(EditFocus::Score))
     }
 
-    fn commit_section_update(&mut self, section: Section, label: String) -> Result<Outcome> {
-        self.commit_section_update_coalesced(section, label, None)
+    fn plan_section_update(&self, section: Section, label: String) -> Result<SongEdit> {
+        self.plan_section_update_coalesced(section, label, None)
     }
 
-    fn commit_section_update_coalesced(
-        &mut self,
+    fn plan_section_update_coalesced(
+        &self,
         section: Section,
         label: String,
         coalesce: Option<(document::CoalesceKey, bool)>,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         let last_end = self
-            .project()
+            .authored_project()
             .instances_of(section.id)
             .last()
             .map_or(0, |instance| {
@@ -1206,56 +1457,57 @@ impl App {
             });
         let mut edits = self.grow_song_to(last_end);
         edits.push(Edit::PutSection { section });
-        match coalesce {
-            Some((key, merge)) => self.commit_coalesced(edits, label, key, merge),
-            None => self.commit(edits, label),
-        }
+        let plan = SongEdit::new(edits, label);
+        Ok(match coalesce {
+            Some((key, merge)) => plan.gesture(key, merge),
+            None => plan,
+        })
     }
 
-    pub(super) fn apply_rename_section(&mut self, section_id: Id, name: String) -> Result<Outcome> {
+    pub(super) fn apply_rename_section(&self, section_id: Id, name: String) -> Result<SongEdit> {
         let trimmed = crate::drafts::form::validate_printable_name("Section", &name, MAX_NAME_LEN)?;
         ensure!(
             !self
-                .project()
+                .authored_project()
                 .sections
                 .iter()
                 .any(|s| s.id != section_id && s.name.eq_ignore_ascii_case(&trimmed)),
             "Section '{trimmed}' exists"
         );
         let mut section = self
-            .project()
+            .authored_project()
             .section(section_id)
             .context("Section missing")?
             .clone();
         let old = section.name.clone();
         section.name = trimmed.clone();
-        self.commit_section_update(section, format!("Renamed section {old} → {trimmed}"))
+        self.plan_section_update(section, format!("Renamed section {old} → {trimmed}"))
     }
 
     pub(super) fn apply_resize_section(
-        &mut self,
+        &self,
         section_id: Id,
         length_steps: u32,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         self.apply_resize_section_with_coalesce(section_id, length_steps, None)
     }
 
     pub(super) fn apply_resize_section_with_coalesce(
-        &mut self,
+        &self,
         section_id: Id,
         length_steps: u32,
         coalesce: Option<bool>,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         ensure!(length_steps > 0, "Section length must be at least 1 bar");
         let mut section = self
-            .project()
+            .authored_project()
             .section(section_id)
             .context("Section missing")?
             .clone();
         let sec_spb = section
             .conductor
             .time_signature
-            .unwrap_or(self.project().time_signature)
+            .unwrap_or(self.authored_project().time_signature)
             .steps_per_bar() as u32;
         section.length_steps = length_steps;
         let label = format!(
@@ -1263,33 +1515,30 @@ impl App {
             section.name,
             length_steps.div_ceil(sec_spb)
         );
-        let out = self.commit_section_update_coalesced(
+        let out = self.plan_section_update_coalesced(
             section,
             label,
             coalesce.map(|merge| (document::CoalesceKey::SectionLength(section_id), merge)),
         )?;
-        if self.arrange_canvas_focused() && self.selected_lane().is_some() {
-            self.select_at_cursor();
-        }
-        Ok(out)
+        Ok(out.focus(EditFocus::Score))
     }
 
     pub(super) fn apply_set_section_key(
-        &mut self,
+        &self,
         section_id: Id,
         key: Option<cadence_core::material::Key>,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         self.apply_set_section_key_with_coalesce(section_id, key, None)
     }
 
     pub(super) fn apply_set_section_key_with_coalesce(
-        &mut self,
+        &self,
         section_id: Id,
         key: Option<cadence_core::material::Key>,
         coalesce: Option<bool>,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         let mut section = self
-            .project()
+            .authored_project()
             .section(section_id)
             .context("Section missing")?
             .clone();
@@ -1303,7 +1552,7 @@ impl App {
             ),
             None => format!("{} key → Song", section.name),
         };
-        self.commit_section_update_coalesced(
+        self.plan_section_update_coalesced(
             section,
             label,
             coalesce.map(|merge| (document::CoalesceKey::SectionKey(section_id), merge)),
@@ -1311,37 +1560,37 @@ impl App {
     }
 
     pub(super) fn apply_set_section_harmony(
-        &mut self,
+        &self,
         section_id: Id,
         harmony: Option<Id>,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         if let Some(nid) = harmony {
-            ensure!(self.node(nid).is_some(), "Node missing");
+            ensure!(self.authored_project().node(nid).is_some(), "Node missing");
         }
         let mut section = self
-            .project()
+            .authored_project()
             .section(section_id)
             .context("Section missing")?
             .clone();
         section.conductor.harmony = harmony;
-        let label = match harmony.and_then(|nid| self.node(nid)) {
+        let label = match harmony.and_then(|nid| self.authored_project().node(nid)) {
             Some(node) => format!("{} harmony → {}", section.name, node.display_name()),
             None => format!("{} harmony → Song", section.name),
         };
-        self.commit_section_update(section, label)
+        self.plan_section_update(section, label)
     }
 
     pub(super) fn apply_set_section_tempo(
-        &mut self,
+        &self,
         section_id: Id,
         bpm: Option<f64>,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         if let Some(v) = bpm {
             ensure!(v.is_finite(), "Section tempo must be finite");
             ConductorSlotParam::Tempo.validate_native(v as f32)?;
         }
         let mut section = self
-            .project()
+            .authored_project()
             .section(section_id)
             .context("Section missing")?
             .clone();
@@ -1350,27 +1599,27 @@ impl App {
             Some(v) => format!("{} tempo → {v:.1} BPM", section.name),
             None => format!("{} tempo → Song", section.name),
         };
-        self.commit_section_update(section, label)
+        self.plan_section_update(section, label)
     }
 
     pub(super) fn apply_set_section_time_signature(
-        &mut self,
+        &self,
         section_id: Id,
         time_signature: Option<cadence_core::music::TimeSignature>,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         self.apply_set_section_time_signature_coalesced(section_id, time_signature, false)
     }
 
     pub(super) fn apply_set_section_time_signature_coalesced(
-        &mut self,
+        &self,
         section_id: Id,
         time_signature: Option<cadence_core::music::TimeSignature>,
         coalesce: bool,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         if let Some(ts) = time_signature {
             ts.validate()?;
         }
-        let project = self.project();
+        let project = self.authored_project();
         let mut section = project
             .section(section_id)
             .context("Section missing")?
@@ -1394,24 +1643,22 @@ impl App {
         if needed_bars > project.bars.get() {
             edits.push(Edit::SetBars { bars: needed_bars });
         }
-        self.commit_coalesced(
-            edits,
-            label,
+        Ok(SongEdit::new(edits, label).gesture(
             document::CoalesceKey::SectionTimeSignature(section_id),
             coalesce,
-        )
+        ))
     }
 
     pub(super) fn apply_set_section_feel(
-        &mut self,
+        &self,
         section_id: Id,
         amount: Option<f32>,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         if let Some(v) = amount {
             ConductorSlotParam::Feel.validate_native(v)?;
         }
         let mut section = self
-            .project()
+            .authored_project()
             .section(section_id)
             .context("Section missing")?
             .clone();
@@ -1422,15 +1669,15 @@ impl App {
             Some(v) => format!("{} feel → {:.0}%", section.name, v * 100.0),
             None => format!("{} feel → Song", section.name),
         };
-        self.commit_section_update(section, label)
+        self.plan_section_update(section, label)
     }
 
     pub(super) fn apply_set_instance_conductor(
-        &mut self,
+        &self,
         instance_id: Id,
         conductor: ConductorSlots,
-    ) -> Result<Outcome> {
-        let project = self.project();
+    ) -> Result<SongEdit> {
+        let project = self.authored_project();
         validate_conductor_slots(project, &conductor)?;
         let mut instance = project
             .instances
@@ -1443,19 +1690,19 @@ impl App {
             .map_or("Section", |s| s.name.as_str())
             .to_string();
         instance.conductor = conductor;
-        self.commit(
+        Ok(SongEdit::new(
             vec![Edit::PutInstance { instance }],
             format!("Updated conductor overrides on {sec_name}"),
-        )
+        ))
     }
 
     pub(super) fn apply_set_section_node_override(
-        &mut self,
+        &self,
         section_id: Id,
         target: Id,
         replacement: Option<Id>,
-    ) -> Result<Outcome> {
-        let project = self.project();
+    ) -> Result<SongEdit> {
+        let project = self.authored_project();
         let sec_name = project
             .section(section_id)
             .context("Section missing")?
@@ -1475,23 +1722,23 @@ impl App {
             }
             None => format!("Cleared {sec_name} · {target_name} override"),
         };
-        self.commit(
+        Ok(SongEdit::new(
             vec![Edit::SetSectionNodeOverride {
                 section: section_id,
                 target,
                 replacement,
             }],
             label,
-        )
+        ))
     }
 
     pub(super) fn apply_set_instance_node_override(
-        &mut self,
+        &self,
         instance_id: Id,
         target: Id,
         replacement: Option<Id>,
-    ) -> Result<Outcome> {
-        let project = self.project();
+    ) -> Result<SongEdit> {
+        let project = self.authored_project();
         let instance = project
             .instances
             .iter()
@@ -1515,38 +1762,29 @@ impl App {
             }
             None => format!("Cleared this {sec_name} · {target_name} override"),
         };
-        self.commit(
+        Ok(SongEdit::new(
             vec![Edit::SetInstanceNodeOverride {
                 instance: instance_id,
                 target,
                 replacement,
             }],
             label,
-        )
-    }
-
-    pub(super) fn apply_loop_section(&mut self, section_id: Id) -> Result<Outcome> {
-        let name = self
-            .project()
-            .section(section_id)
-            .context("Section missing")?
-            .name
-            .clone();
-        let placed = self
-            .next_instance_of(section_id)
-            .with_context(|| format!("Section '{name}' is not placed on the song"))?;
-        self.activate_loop(placed.region())
+        ))
     }
 
     pub(super) fn apply_silence_lane(
-        &mut self,
+        &self,
         lane: Id,
         start_step: u32,
         length_steps: u32,
         section: Option<Id>,
         instance: Option<Id>,
-    ) -> Result<Outcome> {
-        let lane_obj = self.lane(lane).context("Lane missing")?.clone();
+    ) -> Result<SongEdit> {
+        let lane_obj = self
+            .authored_project()
+            .lane(lane)
+            .context("Lane missing")?
+            .clone();
         ensure!(length_steps > 0, "Silence length must be at least 1 step");
         ensure!(
             !(section.is_some() && instance.is_some()),
@@ -1559,8 +1797,8 @@ impl App {
             end_step <= cadence_core::material::MAX_SONG_STEPS as u32,
             "Silence range exceeds arrangement bounds"
         );
-        let mut ids = self.document().transaction_ids();
-        let project = self.project();
+        let mut ids = self.transaction_ids();
+        let project = self.authored_project();
         let silence_at = |rel_start: i32| {
             move |item: &Item| {
                 item.is_silence()
@@ -1689,12 +1927,14 @@ impl App {
             )
         };
 
-        let out = self.commit(vec![edit], label)?;
-        self.select_at_cursor();
-        Ok(out)
+        Ok(SongEdit::new(vec![edit], label).focus(EditFocus::Reselect))
     }
 
-    pub(super) fn apply_update_placement(&mut self, spec: UpdatePlacementSpec) -> Result<Outcome> {
+    pub(super) fn apply_update_placement(
+        &self,
+        score: &ArrangeUiState,
+        spec: UpdatePlacementSpec,
+    ) -> Result<Option<SongEdit>> {
         let UpdatePlacementSpec {
             placement: placement_id,
             node,
@@ -1705,7 +1945,9 @@ impl App {
             context,
             voice,
         } = spec;
-        let block = self.block(placement_id).context("Placement missing")?;
+        let block = score
+            .block(self.authored_project(), placement_id)
+            .context("Placement missing")?;
         let has_props = start_step.is_some()
             || length_steps.is_some()
             || node.is_some()
@@ -1713,7 +1955,7 @@ impl App {
             || voice.is_some();
         let has_clock = phase.is_some() || offset_steps.is_some();
         if !has_props && !has_clock {
-            return Ok(Outcome::default());
+            return Ok(None);
         }
         let edit = match &block.kind {
             cadence_core::material::BlockKind::Silence {
@@ -1727,7 +1969,7 @@ impl App {
                 );
                 let next_start = start_step.unwrap_or(*cur_start);
                 let next_len = length_steps.unwrap_or(*cur_len);
-                self.project()
+                self.authored_project()
                     .put_silence(block.home, *id, block.lane, next_start, next_len)
                     .context("The section this silence block belongs to is gone")?
             }
@@ -1739,7 +1981,9 @@ impl App {
                 let next_phase = phase.unwrap_or(*cur_phase);
                 let next_offset = offset_steps.unwrap_or(*cur_offset);
                 if !has_props {
-                    self.put_placement_clock(placement_id, next_phase, next_offset)?
+                    self.authored_project()
+                        .put_block_clock(&block, next_phase, next_offset)
+                        .context("This placement cannot use that clock")?
                 } else {
                     let mut p = placement.clone();
                     if let Some(s) = start_step {
@@ -1749,7 +1993,7 @@ impl App {
                         p.length_steps = len;
                     }
                     if let Some(nid) = node {
-                        ensure!(self.node(nid).is_some(), "Node missing");
+                        ensure!(self.authored_project().node(nid).is_some(), "Node missing");
                         p.node = nid;
                     }
                     if let Some(ctx) = context {
@@ -1759,7 +2003,10 @@ impl App {
                         validate_voice_slots(&v)?;
                         p.voice = v;
                     }
-                    let mut edit = self.put_placement(block.lane, p)?;
+                    let mut edit = self
+                        .authored_project()
+                        .put_block(block.home, block.lane, p)
+                        .context("Placement owner missing")?;
                     if has_clock {
                         ensure!(
                             block.home.phases().contains(&next_phase),
@@ -1803,26 +2050,37 @@ impl App {
             cadence_core::material::BlockKind::Play { placement, .. } => {
                 format!(
                     "Updated {}",
-                    self.block_name(block.home, node.unwrap_or(placement.node))
+                    block_label(
+                        self.authored_project(),
+                        block.home,
+                        Some(node.unwrap_or(placement.node))
+                    )
                 )
             }
             cadence_core::material::BlockKind::Silence { .. } => {
-                format!("Updated {}", self.block_label(&block))
+                format!(
+                    "Updated {}",
+                    block_label(
+                        self.authored_project(),
+                        block.home,
+                        block.as_play().map(|place| place.node)
+                    )
+                )
             }
         };
-        self.commit(vec![edit], label)
+        Ok(Some(SongEdit::new(vec![edit], label)))
     }
 
     pub(super) fn apply_add_modulation(
-        &mut self,
+        &self,
         name: String,
         target: ParamRef,
         node: Id,
-    ) -> Result<Outcome> {
-        let id = self.document().fresh_ids(1)?[0];
+    ) -> Result<SongEdit> {
+        let id = self.fresh_ids(1)?[0];
         let mut edits = Vec::new();
         push_modulation(
-            self.project(),
+            self.authored_project(),
             Modulation {
                 id,
                 name,
@@ -1831,19 +2089,22 @@ impl App {
             },
             &mut edits,
         );
-        self.commit(edits, "Created retained control relationship".into())
+        Ok(SongEdit::new(
+            edits,
+            "Created retained control relationship".into(),
+        ))
     }
 
     pub(super) fn apply_add_duck(
-        &mut self,
+        &self,
         name: String,
         source_lane: Id,
         target: RackRef,
         depth: f32,
         recovery_ms: f32,
-    ) -> Result<Outcome> {
-        let id = self.document().fresh_ids(1)?[0];
-        self.commit(
+    ) -> Result<SongEdit> {
+        let id = self.fresh_ids(1)?[0];
+        Ok(SongEdit::new(
             vec![Edit::PutDuck {
                 duck: Duck {
                     id,
@@ -1855,12 +2116,12 @@ impl App {
                 },
             }],
             "Created duck; Rack out gain remains independent".into(),
-        )
+        ))
     }
 
-    pub(super) fn apply_rename_lane(&mut self, lane: Id, name: String) -> Result<Outcome> {
+    pub(super) fn apply_rename_lane(&self, lane: Id, name: String) -> Result<SongEdit> {
         let clean = crate::drafts::form::validate_printable_name("Lane", &name, MAX_NAME_LEN)?;
-        let project = self.project();
+        let project = self.authored_project();
         let mut target = project.lane(lane).context("Lane missing")?.clone();
         ensure!(
             !project
@@ -1912,22 +2173,25 @@ impl App {
             }
         }
 
-        self.commit(edits, format!("Renamed lane to '{clean}'"))
+        Ok(SongEdit::new(edits, format!("Renamed lane to '{clean}'")))
     }
 
-    pub(super) fn apply_reorder_lane(&mut self, lane: Id, target_index: usize) -> Result<Outcome> {
-        let lane_name = self.lane(lane).context("Lane missing")?.name.clone();
-        let out = self.commit(
+    pub(super) fn apply_reorder_lane(&self, lane: Id, target_index: usize) -> Result<SongEdit> {
+        let lane_name = self
+            .authored_project()
+            .lane(lane)
+            .context("Lane missing")?
+            .name
+            .clone();
+        Ok(SongEdit::new(
             vec![Edit::ReorderLane { lane, target_index }],
             format!("Moved lane '{lane_name}' to row {}", target_index + 1),
-        )?;
-        self.editor
-            .follow_lane_edit(self.playback.project(), lane, target_index);
-        Ok(out)
+        )
+        .focus(EditFocus::LaneRow(lane, target_index)))
     }
 
     pub(crate) fn node_delete_summary(&self, id: Id) -> Result<String> {
-        let project = self.project();
+        let project = self.authored_project();
         let node = project.node(id).context("Node missing")?;
         let impact = collect_node_delete_impact(project, id);
         let derived = impact.ordered_nodes.len().saturating_sub(1);
@@ -1984,15 +2248,8 @@ impl App {
         }
     }
 
-    pub(crate) fn request_delete_node(&mut self, id: Id) -> Result<Outcome> {
-        let msg = self.node_delete_summary(id)?;
-        self.open_confirm_overlay(ConfirmAction::DeleteNode(id));
-        self.set_status(msg);
-        Ok(Outcome::default())
-    }
-
-    pub(super) fn delete_node_safe(&mut self, id: Id) -> Result<Outcome> {
-        let project = self.project();
+    pub(super) fn delete_node_safe(&self, id: Id) -> Result<SongEdit> {
+        let project = self.authored_project();
         let node_name = project.node(id).context("Node missing")?.display_name();
         let impact = collect_node_delete_impact(project, id);
         let del_nodes: HashSet<Id> = impact.ordered_nodes.iter().copied().collect();
@@ -2080,19 +2337,11 @@ impl App {
         } else {
             format!("Deleted node '{node_name}'")
         };
-        let out = self.commit(edits, label)?;
-        if self
-            .selected_node()
-            .is_some_and(|sid| del_nodes.contains(&sid))
-        {
-            self.choose_node(self.project().nodes.first().map(|n| n.id));
-        }
-        self.normalize_focus();
-        Ok(out)
+        Ok(SongEdit::new(edits, label))
     }
 
     pub(crate) fn lane_delete_summary(&self, id: Id) -> Result<String> {
-        let project = self.project();
+        let project = self.authored_project();
         let lane = project.lane(id).context("Lane missing")?;
         let placements = project.placements_on(lane);
         let launch_slots = lane.launch.len();
@@ -2124,15 +2373,8 @@ impl App {
         }
     }
 
-    pub(crate) fn request_delete_lane(&mut self, id: Id) -> Result<Outcome> {
-        let msg = self.lane_delete_summary(id)?;
-        self.open_confirm_overlay(ConfirmAction::DeleteLane(id));
-        self.set_status(msg);
-        Ok(Outcome::default())
-    }
-
-    pub(super) fn delete_lane_safe(&mut self, id: Id) -> Result<Outcome> {
-        let project = self.project();
+    pub(super) fn delete_lane_safe(&self, id: Id) -> Result<SongEdit> {
+        let project = self.authored_project();
         let lane_name = project.lane(id).context("Lane missing")?.name.clone();
         let old_idx = project.lanes.iter().position(|l| l.id == id).unwrap_or(0);
         let mut edits = Vec::new();
@@ -2142,66 +2384,76 @@ impl App {
             }
         }
         edits.push(Edit::RemoveLane { id });
-        let out = self.commit(edits, format!("Deleted lane '{lane_name}'"))?;
-        self.editor
-            .follow_lane_edit(self.playback.project(), id, old_idx);
-        self.normalize_focus();
-        self.select_at_cursor();
-        Ok(out)
+        Ok(SongEdit::new(edits, format!("Deleted lane '{lane_name}'"))
+            .focus(EditFocus::LaneRow(id, old_idx)))
     }
 
-    pub(super) fn apply_delete_placement(&mut self, id: Id) -> Result<Outcome> {
-        let label = match self.block(id) {
-            Some(block) => format!("Removed {}", self.block_label(&block)),
-            None => "Removed placement".into(),
+    pub(super) fn apply_delete_placement(
+        &self,
+        score: &ArrangeUiState,
+        id: Id,
+    ) -> Result<SongEdit> {
+        let block = score
+            .block(self.authored_project(), id)
+            .context("Placement missing")?;
+        let label = match self.placed_section_of(block.home) {
+            Some(section) => {
+                let subject = block
+                    .as_play()
+                    .map_or_else(|| "Silence".to_string(), |item| self.node_name(item.node));
+                let name = section.name;
+                if matches!(block.home, Home::Instance(_)) {
+                    format!("Removed this {name}'s own {subject} · the section's plays here again")
+                } else {
+                    format!("Removed {subject} from every {name}")
+                }
+            }
+            None => "Deleted the placement".into(),
         };
-        let out = self.commit(vec![Edit::RemovePlacement { id }], label)?;
-        self.normalize_focus();
-        self.select_at_cursor();
-        Ok(out)
+        Ok(SongEdit::new(vec![Edit::RemovePlacement { id }], label).focus(EditFocus::Reselect))
     }
 
-    pub(super) fn apply_delete_modulation(&mut self, id: Id) -> Result<Outcome> {
+    pub(super) fn apply_delete_modulation(&self, id: Id) -> Result<SongEdit> {
         let name = self
-            .project()
+            .authored_project()
             .modulations
             .iter()
             .find(|m| m.id == id)
             .context("Modulation missing")?
             .name
             .clone();
-        self.commit(
+        Ok(SongEdit::new(
             vec![Edit::RemoveModulation { id }],
             format!("Deleted modulation '{name}'"),
-        )
+        ))
     }
 
-    pub(super) fn apply_delete_duck(&mut self, id: Id) -> Result<Outcome> {
+    pub(super) fn apply_delete_duck(&self, id: Id) -> Result<SongEdit> {
         let name = self
-            .project()
+            .authored_project()
             .ducks
             .iter()
             .find(|d| d.id == id)
             .context("Duck missing")?
             .name
             .clone();
-        self.commit(
+        Ok(SongEdit::new(
             vec![Edit::RemoveDuck { id }],
             format!("Deleted duck '{name}'"),
-        )
+        ))
     }
 
     pub(super) fn apply_update_duck(
-        &mut self,
+        &self,
         duck_id: Id,
         name: Option<String>,
         source_lane: Option<Id>,
         target: Option<RackRef>,
         depth: Option<f32>,
         recovery_ms: Option<f32>,
-    ) -> Result<Outcome> {
+    ) -> Result<Option<SongEdit>> {
         let mut duck = self
-            .project()
+            .authored_project()
             .ducks
             .iter()
             .find(|d| d.id == duck_id)
@@ -2213,17 +2465,20 @@ impl App {
             && depth.is_none()
             && recovery_ms.is_none()
         {
-            return Ok(Outcome::default());
+            return Ok(None);
         }
         if let Some(new_name) = name {
             duck.name = new_name;
         }
         if let Some(sl) = source_lane {
-            ensure!(self.lane(sl).is_some(), "Lane missing");
+            ensure!(self.authored_project().lane(sl).is_some(), "Lane missing");
             duck.source_lane = sl;
         }
         if let Some(r) = target {
-            ensure!(self.rack_ref(r).is_some(), "Rack missing");
+            ensure!(
+                self.authored_project().rack_ref(r).is_some(),
+                "Rack missing"
+            );
             duck.target = r;
         }
         if let Some(d) = depth {
@@ -2233,35 +2488,34 @@ impl App {
             duck.recovery_ms = r;
         }
         let label = format!("Updated duck '{}'", duck.name);
-        self.commit(vec![Edit::PutDuck { duck }], label)
+        Ok(Some(SongEdit::new(vec![Edit::PutDuck { duck }], label)))
     }
 
     /// Set or clear the harmony every lane follows.
-    pub(super) fn set_song_harmony(&mut self, node: Option<Id>) -> Result<Outcome> {
-        let label = match node.and_then(|id| self.node(id)) {
+    pub(super) fn set_song_harmony(&self, node: Option<Id>) -> Result<SongEdit> {
+        let label = match node.and_then(|id| self.authored_project().node(id)) {
             Some(curve) => format!("Every lane follows {}", curve.display_name()),
             None => "No song harmony".into(),
         };
-        self.commit(vec![Edit::SetHarmony { node }], label)
+        Ok(SongEdit::new(vec![Edit::SetHarmony { node }], label))
     }
 
     /// Set or clear the feel every lane plays with. Zero is straight.
-    pub(super) fn set_song_feel(&mut self, amount: Option<f32>, coalesce: bool) -> Result<Outcome> {
+    pub(super) fn set_song_feel(&self, amount: Option<f32>, coalesce: bool) -> Result<SongEdit> {
         let amount = amount.filter(|swing| *swing > 0.0);
         let label = match amount {
             Some(swing) => format!("Every lane swings {:.0}%", swing * 100.0),
             None => "Song feel is straight".into(),
         };
-        self.commit_coalesced(
-            vec![Edit::SetFeel { amount }],
-            label,
-            document::CoalesceKey::SongFeel,
-            coalesce,
-        )
+        Ok(SongEdit::new(vec![Edit::SetFeel { amount }], label)
+            .gesture(document::CoalesceKey::SongFeel, coalesce))
     }
 
-    pub(super) fn apply_set_tempo(&mut self, bpm: f64) -> Result<Outcome> {
-        self.commit(vec![Edit::SetTempo { bpm }], format!("Tempo {bpm:.1} BPM"))
+    pub(super) fn apply_set_tempo(&self, bpm: f64) -> Result<SongEdit> {
+        Ok(SongEdit::new(
+            vec![Edit::SetTempo { bpm }],
+            format!("Tempo {bpm:.1} BPM"),
+        ))
     }
 
     /// Build atomic edits for changing the song time signature, expanding `bars` in the same
@@ -2270,7 +2524,7 @@ impl App {
         &self,
         time_signature: cadence_core::music::TimeSignature,
     ) -> Vec<Edit> {
-        let project = self.project();
+        let project = self.authored_project();
         let mut candidate = project.clone();
         candidate.time_signature = time_signature;
         let min_steps = candidate.minimum_occupied_steps();
@@ -2287,35 +2541,41 @@ impl App {
     }
 
     pub(super) fn apply_set_time_signature(
-        &mut self,
+        &self,
         time_signature: cadence_core::music::TimeSignature,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         time_signature.validate()?;
         let edits = self.song_time_signature_edits(time_signature);
-        self.commit(edits, format!("Time signature {time_signature}"))
+        Ok(SongEdit::new(
+            edits,
+            format!("Time signature {time_signature}"),
+        ))
     }
 
-    pub(super) fn apply_set_bars(&mut self, bars: u32) -> Result<Outcome> {
-        self.commit(
+    pub(super) fn apply_set_bars(&self, bars: u32) -> Result<SongEdit> {
+        Ok(SongEdit::new(
             vec![Edit::SetBars {
                 bars: bars as usize,
             }],
             format!("Song length {bars} bars"),
-        )
+        ))
     }
 
-    pub(super) fn apply_set_key(&mut self, root_midi: u8, scale: Vec<i8>) -> Result<Outcome> {
+    pub(super) fn apply_set_key(&self, root_midi: u8, scale: Vec<i8>) -> Result<SongEdit> {
         let label = format!(
             "Key {} {}",
             cadence_core::music::note_name(root_midi),
             cadence_core::music::scale_label(&scale)
         );
-        self.commit(vec![Edit::SetKey { root_midi, scale }], label)
+        Ok(SongEdit::new(
+            vec![Edit::SetKey { root_midi, scale }],
+            label,
+        ))
     }
 
-    pub(super) fn apply_set_title(&mut self, title: String) -> Result<Outcome> {
+    pub(super) fn apply_set_title(&self, title: String) -> Result<SongEdit> {
         let label = format!("Song title {title}");
-        self.commit(vec![Edit::RenameProject { title }], label)
+        Ok(SongEdit::new(vec![Edit::RenameProject { title }], label))
     }
 }
 
@@ -2338,8 +2598,8 @@ pub(crate) enum TimingChange {
 }
 
 impl TimingChange {
-    pub(super) fn execute(self, app: &mut App) -> Result<Outcome> {
-        let mut timing = app.project().timing;
+    pub(super) fn plan(self, project: &Project) -> Result<Option<SongEdit>> {
+        let mut timing = project.timing;
         let defaults = LiveTiming::default();
         let mut gesture = None;
         match self {
@@ -2349,7 +2609,7 @@ impl TimingChange {
                 late_tolerance_steps,
             } => {
                 if launch.is_none() && edits.is_none() && late_tolerance_steps.is_none() {
-                    return Ok(Outcome::default());
+                    return Ok(None);
                 }
                 timing.launch = launch.unwrap_or(timing.launch);
                 timing.edits = edits.unwrap_or(timing.edits);
@@ -2367,7 +2627,7 @@ impl TimingChange {
                 gesture = Some((document::CoalesceKey::SongTiming(field), repeat));
                 match field {
                     TimingField::Launch => {
-                        let choices = Self::launch_choices(app.project());
+                        let choices = Self::launch_choices(project);
                         let index = choices
                             .iter()
                             .position(|&b| b == timing.launch)
@@ -2393,7 +2653,7 @@ impl TimingChange {
         }
         let label = format!(
             "Live timing · launch {} · edits {} · late tolerance {} steps",
-            timing.launch.label(app.project()),
+            timing.launch.label(project),
             match timing.edits {
                 EditTiming::Now => "now",
                 EditTiming::Launch => "follow launch",
@@ -2401,10 +2661,11 @@ impl TimingChange {
             timing.late_tolerance_steps
         );
         let edits = vec![Edit::SetLiveTiming { timing }];
-        match gesture {
-            Some((key, repeat)) => app.commit_coalesced(edits, label, key, repeat),
-            None => app.commit(edits, label),
-        }
+        let plan = SongEdit::new(edits, label);
+        Ok(Some(match gesture {
+            Some((key, repeat)) => plan.gesture(key, repeat),
+            None => plan,
+        }))
     }
     /// Ordered live-launch quantization choices: standard musical grid boundaries plus
     /// `Boundary::Cycle { node }` for every named/shared node in the current project.
@@ -2553,7 +2814,7 @@ mod tests {
             voice: VoiceSlots::default(),
         })
         .unwrap();
-        let placement_id = app.project().lanes[0].placements[0].id;
+        let placement_id = app.document().project().lanes[0].placements[0].id;
         app.apply(Action::Wrap {
             site: ChainSite::Placement(placement_id),
             transform: TransformOp::Swing { amount: 0.20 },
@@ -2562,6 +2823,7 @@ mod tests {
         })
         .unwrap();
         let swing_id = app
+            .document()
             .project()
             .nodes
             .iter()
@@ -2573,9 +2835,11 @@ mod tests {
             .unwrap();
         app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
             .unwrap();
-        app.focus_composition_target(CompositionTarget::Node(swing_id));
+        crate::pointer::choose_graph(&mut app, CompositionTarget::Node(swing_id));
         assert_eq!(
-            app.selected_composition_target(),
+            app.editor()
+                .workspace()
+                .selected_composition_target(app.document().project()),
             Some(CompositionTarget::Node(swing_id))
         );
 
@@ -2588,11 +2852,11 @@ mod tests {
             KeyStep::stroke("Enter"),
         ])
         .unwrap();
-        let inline_id = app.project().lanes[0].placements[0].node;
+        let inline_id = app.document().project().lanes[0].placements[0].node;
         assert_ne!(inline_id, swing_id);
-        assert_eq!(app.node(inline_id).unwrap().name, None);
+        assert_eq!(app.document().project().node(inline_id).unwrap().name, None);
         assert_eq!(
-            app.selected_composition_target(),
+            app.editor().workspace().selected_composition_target(app.document().project()),
             Some(CompositionTarget::Node(swing_id)),
             "Unnamed single-pointer transform folds inline without stealing Composition Graph box focus"
         );
@@ -2601,8 +2865,11 @@ mod tests {
             stage: inline_id,
         })
         .unwrap();
-        assert!(app.node(inline_id).is_none());
-        assert_eq!(app.project().lanes[0].placements[0].node, swing_id);
+        assert!(app.document().project().node(inline_id).is_none());
+        assert_eq!(
+            app.document().project().lanes[0].placements[0].node,
+            swing_id
+        );
 
         // Adding a named transform above `LeadSwing`: Composition Graph cursor follows onto the new box,
         // and immediately pressing `x` unwraps it (keeping the named node unused in Bank) and returns focus.
@@ -2616,20 +2883,27 @@ mod tests {
             name: Some("LeadChance".into()),
         })
         .unwrap();
-        let named_id = app.project().lanes[0].placements[0].node;
+        let named_id = app.document().project().lanes[0].placements[0].node;
         assert_ne!(named_id, swing_id);
         assert_eq!(
-            app.selected_composition_target(),
+            app.editor()
+                .workspace()
+                .selected_composition_target(app.document().project()),
             Some(CompositionTarget::Node(named_id)),
             "Composition Graph cursor must follow onto a newly added named transform"
         );
 
         app.press_keys(["x"]).unwrap();
-        assert!(app.node(named_id).is_some());
-        assert!(app.node(swing_id).is_some());
-        assert_eq!(app.project().lanes[0].placements[0].node, swing_id);
+        assert!(app.document().project().node(named_id).is_some());
+        assert!(app.document().project().node(swing_id).is_some());
         assert_eq!(
-            app.selected_composition_target(),
+            app.document().project().lanes[0].placements[0].node,
+            swing_id
+        );
+        assert_eq!(
+            app.editor()
+                .workspace()
+                .selected_composition_target(app.document().project()),
             Some(CompositionTarget::Node(swing_id)),
             "Unwrapping a transform returns Composition Graph focus to its input stage"
         );

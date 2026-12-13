@@ -1313,39 +1313,6 @@ impl WorkflowPlan {
         );
         Ok(())
     }
-
-    pub fn new_object_count(&self) -> usize {
-        fn lane(l: &LaneSpec) -> usize {
-            1 + usize::from(matches!(l.rack, RackChoice::New(_)))
-        }
-        match self {
-            Self::Rack(_) | Self::BusRack { .. } => 1,
-            Self::Lane(l) => lane(l),
-            Self::EditLaunchable { .. }
-            | Self::FreezeNode { .. }
-            | Self::Effect { .. }
-            | Self::ZoneImportFolder { .. }
-            | Self::SavePreset { .. }
-            | Self::Bounce { .. }
-            | Self::Record { .. } => 0,
-            Self::Section { id, instance, .. } => {
-                usize::from(id.is_none()) + usize::from(instance.is_none())
-            }
-            Self::Duck { id, .. } => usize::from(id.is_none()),
-            Self::Modulation { id, node, .. } => {
-                usize::from(id.is_none())
-                    + usize::from(matches!(node, ModNodeChoice::NewValues { .. }))
-            }
-            Self::Send { target, .. } => usize::from(matches!(target, ReturnChoice::New { .. })),
-            Self::Place(p) | Self::PlacedLane(p) => {
-                1 + usize::from(matches!(p.node, NodeChoice::NewNotes { .. }))
-                    + match &p.lane {
-                        LaneChoice::Existing(_) => 0,
-                        LaneChoice::New(l) => lane(l),
-                    }
-            }
-        }
-    }
 }
 
 fn validate_rack(project: &Project, rack: &RackSpec, counts: &mut [usize; 3]) -> Result<()> {

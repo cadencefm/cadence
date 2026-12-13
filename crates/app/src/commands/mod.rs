@@ -30,10 +30,67 @@ pub(crate) use bindings::{
 };
 pub use catalog::{Replacement, StudioCommand};
 
-use crate::{App, KeyCode, KeyEvent, KeyModifiers, Workspace};
+use crate::{KeyCode, Workspace};
+mod hints;
 
-pub(crate) fn open_palette(app: &App) -> palette::PaletteState {
-    palette::PaletteState::new(available::Catalog::entries(app))
+/// Read-only keyboard, menu and palette projection for one session observation.
+pub struct CommandView<'a> {
+    editor: &'a crate::Editor,
+    playback: &'a crate::Playback,
+    parameters: crate::param_ops::Parameters<'a>,
+    config: &'a cadence_core::config::UserConfig,
+    assets: &'a crate::AssetCatalogs,
+    capture: &'a crate::CaptureSession,
+    bindings: crate::Bindings,
+}
+
+impl<'a> CommandView<'a> {
+    pub(crate) fn new(
+        editor: &'a crate::Editor,
+        playback: &'a crate::Playback,
+        hardware: &'a crate::Hardware,
+        assets: &'a crate::AssetCatalogs,
+    ) -> Self {
+        let capture = hardware.capture();
+        let parameters = crate::param_ops::Parameters::for_edit(
+            playback,
+            assets,
+            editor.workspace().arrange().step,
+        );
+        Self {
+            editor,
+            playback,
+            parameters,
+            assets,
+            capture,
+            config: hardware.config(),
+            bindings: editor.bindings(playback.document().project(), capture),
+        }
+    }
+
+    pub fn menu(&self) -> crate::radial::Menu<'a> {
+        crate::radial::Menu::new(self.playback, self.editor, self.parameters, self.capture)
+    }
+
+    pub(crate) fn palette(&self) -> palette::PaletteState {
+        palette::PaletteState::new(available::Catalog::entries(self))
+    }
+
+    fn controls(&self) -> crate::Controls<'a> {
+        crate::Controls::new(
+            self.editor.workspace(),
+            self.parameters,
+            self.playback.document().flags(),
+        )
+    }
+
+    fn at_cursor(&self) -> Option<crate::Block> {
+        let w = self.editor.workspace();
+        w.arrange().block(
+            self.playback.document().project(),
+            w.selection().placement()?,
+        )
+    }
 }
 
 /// Musical transport intents shared by the palette and the marking menus.
@@ -396,7 +453,14 @@ pub(crate) enum NormalVerb {
     OpenTargetPie,
     OpenLeader(crate::RadialLeader),
 
-    // ── Hover-First Left-Hand Studio Verbs (`WASD` Cluster + `0` / `=`) ──
+    Target(TargetVerb),
+    FitFrameZoom,
+    GoBack,
+}
+
+/// Only these operations may reveal a pointed subject before acting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum TargetVerb {
     MuteOrBypass,
     SoloTarget,
     ExactValueEntry,
@@ -406,14 +470,10 @@ pub(crate) enum NormalVerb {
     AuditionTarget,
     DuplicateOrDerive,
     DeriveTransform,
-    FitFrameZoom,
     DeleteOrClear,
     DeleteContainer,
     ComposeOrCreate,
     ActivateOrOpen,
-    GoBack,
-
-    // ── Transport ──
     PlayFromTarget,
 }
 
@@ -463,7 +523,7 @@ pub(crate) enum PropertyVerb {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum ConfirmVerb {
+pub enum ConfirmVerb {
     AcceptDefault,
     SaveAndContinue,
     Confirm,
@@ -503,34 +563,12 @@ pub(crate) enum FileHubExportVerb {
     ActivateOrRender,
 }
 
-impl NormalVerb {
+impl TargetVerb {
     pub(crate) fn suspends_follow(self, canvas: Workspace) -> bool {
         canvas == Workspace::Pattern
             && matches!(
                 self,
                 Self::DeleteOrClear | Self::DuplicateOrDerive | Self::DeriveTransform
             )
-    }
-}
-
-impl App {
-    /// Resolve ordinary workspace keys only after the active field, music
-    /// entry and armed controller learning have had first refusal.
-    pub(crate) fn studio_binding(
-        &self,
-        key: KeyEvent,
-    ) -> Option<&'static ScopedBinding<NormalSpec, NormalVerb>> {
-        if key
-            .modifiers
-            .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)
-            || !self.is_normal()
-            || unlearns_midi(self.midi().learn_target().is_some(), key)
-            || self
-                .bloom_input()
-                .is_some_and(|mode| mode.action(key).is_some())
-        {
-            return None;
-        }
-        resolve_normal_binding(self.normal_scope(), key)
     }
 }

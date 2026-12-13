@@ -10,7 +10,7 @@ use cadence_core::material::Project;
 const MAX_BACK_ENTRIES: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Selection {
+pub struct Selection {
     node: Option<Id>,
     lane: Option<Id>,
     placement: Option<Id>,
@@ -58,21 +58,21 @@ impl Selection {
         }
     }
 
-    pub(crate) fn node(self) -> Option<Id> {
+    pub fn node(self) -> Option<Id> {
         self.node
     }
-    pub(crate) fn lane(self) -> Option<Id> {
+    pub fn lane(self) -> Option<Id> {
         self.lane
     }
-    pub(crate) fn placement(self) -> Option<Id> {
+    pub fn placement(self) -> Option<Id> {
         self.placement
     }
-    pub(crate) fn rack(self) -> RackRef {
+    pub fn rack(self) -> RackRef {
         self.rack
     }
 
     /// The selected voice takes precedence over the lane and project defaults.
-    pub(crate) fn voice_rack(self, project: &Project) -> Option<Id> {
+    pub fn voice_rack(self, project: &Project) -> Option<Id> {
         if let RackRef::Rack(id) = self.rack {
             if project.voice_rack(id).is_some() {
                 return Some(id);
@@ -127,6 +127,17 @@ pub(crate) struct RestoredNavigation {
 }
 
 impl Workspace {
+    pub fn active_voice_rack(&self, project: &Project) -> Option<Id> {
+        if self.focus() == crate::Focus::Inspector {
+            if let crate::Detail::Rack(RackRef::Rack(id)) = self.detail() {
+                if project.voice_rack(id).is_some() {
+                    return Some(id);
+                }
+            }
+        }
+        self.selection().voice_rack(project)
+    }
+
     /// Preserve the musical subject of a surviving lens when the user
     /// changes the geometry. A focused upstream stage and its downstream
     /// output are different identities, even if the stage is also playable.
@@ -175,7 +186,7 @@ impl Workspace {
         self.clear_back();
     }
 
-    pub(crate) fn selection(&self) -> Selection {
+    pub fn selection(&self) -> Selection {
         let score = self.arrange();
         Selection {
             node: self.subject.node,
@@ -330,7 +341,7 @@ impl Workspace {
     }
 
     /// The inspector target is always derived from the currently active object tile.
-    pub(crate) fn detail(&self) -> Detail {
+    pub fn detail(&self) -> Detail {
         let target = self
             .layout
             .active_object_tile_id()
@@ -421,6 +432,7 @@ mod tests {
     use super::*;
     use crate::layout::SplitAxis;
     use crate::view::{AudioSnapshot, DeckView};
+    use crate::App;
     use crate::StudioCommand;
     use crate::{Action, NodeBody, NoteEvent};
 
@@ -435,17 +447,24 @@ mod tests {
             },
         })
         .unwrap();
-        let node = app.selected_node().unwrap();
+        let node = app.editor().workspace().selection().node().unwrap();
         app.apply(Action::SelectNode { node }).unwrap();
         app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         let first = app.layout().focus();
-        app.toggle_tile_pin(first).unwrap();
-        app.apply(crate::Cursor::Voice(usize::MAX));
-        app.lock_pattern_pitch_viewport_for_edit(Some(84));
-        app.split_tile(first, SplitAxis::Horizontal, Some(DeckKind::Pattern))
+        app.apply(crate::WorkspaceOp::ToggleTilePin(first)).unwrap();
+        app.apply(crate::Cursor::Voice(usize::MAX)).unwrap();
+        app.apply(crate::pointer::MaterialOp::TogglePatternNote { step: 3, midi: 84 })
             .unwrap();
+        app.apply(crate::Cursor::Note { step: 0, voice: 1 })
+            .unwrap();
+        app.apply(crate::WorkspaceOp::SplitTile {
+            tile: first,
+            axis: SplitAxis::Horizontal,
+            kind: Some(DeckKind::Pattern),
+        })
+        .unwrap();
         let second = app.layout().focus();
-        app.apply(crate::Cursor::Voice(0));
+        app.apply(crate::Cursor::Voice(0)).unwrap();
         let frame = app.frame_view(&AudioSnapshot::default(), "");
         let voice = |id| {
             let deck = frame.decks.iter().find(|deck| deck.id == id).unwrap();
@@ -457,8 +476,14 @@ mod tests {
         };
         assert_eq!(voice(first), (1, true));
         assert_eq!(voice(second), (0, false));
-        app.apply(crate::Cursor::Step(usize::MAX));
-        assert_eq!((app.cursor(), app.note_voice()), (3, 0));
+        app.apply(crate::Cursor::Step(usize::MAX)).unwrap();
+        assert_eq!(
+            (
+                app.editor().workspace().material_position().step(),
+                app.editor().workspace().material_position().voice()
+            ),
+            (3, 0)
+        );
     }
 
     #[test]
@@ -501,14 +526,13 @@ mod tile_selection_tests {
             },
         })
         .unwrap();
-        let node = app.selected_node().unwrap();
+        let node = app.editor().workspace().selection().node().unwrap();
         app.apply(Action::SelectNode { node }).unwrap();
         app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
         let first = app.layout().focus();
-        app.apply_pointer_op(WorkspaceOp::ToggleTilePin(first))
-            .unwrap();
+        app.apply(WorkspaceOp::ToggleTilePin(first)).unwrap();
         let select = |app: &mut App, step| {
-            app.apply_pointer_op(MaterialOp::MarqueeSelectPatternNotes {
+            app.apply(MaterialOp::MarqueeSelectPatternNotes {
                 start_step: step,
                 end_step: step,
                 min_midi: 0,
@@ -517,7 +541,7 @@ mod tile_selection_tests {
             .unwrap();
         };
         select(&mut app, 0);
-        app.apply_pointer_op(WorkspaceOp::SplitTile {
+        app.apply(WorkspaceOp::SplitTile {
             tile: first,
             axis: SplitAxis::Horizontal,
             kind: Some(DeckKind::Pattern),
@@ -525,9 +549,8 @@ mod tile_selection_tests {
         .unwrap();
         let second = app.layout().focus();
         assert_ne!(first, second);
-        assert!(!app.has_pattern_multi_selection());
-        app.apply_pointer_op(WorkspaceOp::ToggleTilePin(second))
-            .unwrap();
+        assert!(!app.editor().workspace().has_pattern_multi_selection());
+        app.apply(WorkspaceOp::ToggleTilePin(second)).unwrap();
         select(&mut app, 4);
         let projected = |app: &App, tile| {
             let frame = app.frame_view(&AudioSnapshot::default(), "");
@@ -540,15 +563,25 @@ mod tile_selection_tests {
         };
         assert_eq!(projected(&app, first), vec![(0, 60)]);
         assert_eq!(projected(&app, second), vec![(4, 64)]);
-        app.apply_pointer_op(WorkspaceOp::FocusTile(first)).unwrap();
-        assert_eq!(app.pattern_selection().step_range, Some((0, 0)));
-        let checkpoint = app.navigation();
-        app.clear_pattern_multi_selection();
-        assert!(projected(&app, first).is_empty());
+        app.apply(WorkspaceOp::FocusTile(first)).unwrap();
+        assert_eq!(
+            app.editor().workspace().pattern_selection().step_range,
+            Some((0, 0))
+        );
+        let saved = app.editor().workspace().navigation(false);
+        let project = app.document().project();
+        let mut workspace = crate::WorkspaceController::new(project);
+        workspace.restore_navigation(saved, project);
+        let checkpoint = workspace.navigation(false);
+        workspace.clear_pattern_selection();
+        assert!(!workspace.has_pattern_multi_selection());
+        workspace.restore_navigation(checkpoint, project);
+        assert_eq!(
+            workspace.pattern_selection(),
+            app.editor().workspace().pattern_selection()
+        );
         assert_eq!(projected(&app, second), vec![(4, 64)]);
-        app.restore_navigation(checkpoint);
-        assert_eq!(projected(&app, first), vec![(0, 60)]);
-        app.apply_pointer_op(WorkspaceOp::DockTile {
+        app.apply(WorkspaceOp::DockTile {
             src: first,
             dst: second,
             zone: DropZone::Swap,
@@ -556,12 +589,12 @@ mod tile_selection_tests {
         .unwrap();
         assert_eq!(projected(&app, first), vec![(4, 64)]);
         assert_eq!(projected(&app, second), vec![(0, 60)]);
-        app.apply_pointer_op(WorkspaceOp::SetTileKind {
+        app.apply(WorkspaceOp::SetTileKind {
             tile: second,
             kind: DeckKind::Mixer,
         })
         .unwrap();
-        app.apply_pointer_op(WorkspaceOp::SetTileKind {
+        app.apply(WorkspaceOp::SetTileKind {
             tile: second,
             kind: DeckKind::Pattern,
         })

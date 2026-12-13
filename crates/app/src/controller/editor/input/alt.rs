@@ -1,70 +1,65 @@
-//! Momentary live performance controls, routed after text and modal capture.
+//! Momentary performance operations after modal and text capture.
 use super::*;
 use crate::live_session::MixFlag;
 
-impl App {
-    /// Handle an Alt live-performance chord, or return `None` for keys outside the live layer.
-    pub(crate) fn handle_alt(&mut self, key: KeyEvent) -> Option<Result<Outcome>> {
+impl Input {
+    pub(in crate::controller::editor) fn live_key(
+        &mut self,
+        project: &Project,
+        workspace: &workspace::Workspace,
+        key: KeyEvent,
+    ) -> Result<Reply> {
         use crate::commands::performance::LiveVerb as Live;
-        let repeat = key.kind == KeyEventKind::Repeat;
+        if key.kind == KeyEventKind::Repeat {
+            return Ok(Reply::Done);
+        }
         let code = match key.code {
             KeyCode::Char(c) => KeyCode::Char(c.to_ascii_lowercase()),
             other => other,
         };
         let Some(verb) = Live::resolve(code) else {
-            let KeyCode::Char(c) = code else {
-                return None;
+            return match code {
+                KeyCode::Char(c) => Ok(self.performance_key(project, c)?.unwrap_or(Reply::Done)),
+                _ => Ok(Reply::Done),
             };
-            if !SECTION_KEYS.contains(&c) && !LANE_KEYS.contains(&c) {
-                return None;
-            }
-            if repeat {
-                return Some(Ok(Outcome::default()));
-            }
-
-            return Some(if SECTION_KEYS.contains(&c) {
-                self.number_key(c)
-            } else {
-                self.open_lane_layer(c)
-            });
         };
-        if repeat {
-            return Some(Ok(Outcome::default()));
-        }
-        let every = matches!(key.code,KeyCode::Char(letter) if letter.is_ascii_uppercase())
+        let every = matches!(key.code,KeyCode::Char(c) if c.is_ascii_uppercase())
             || key.modifiers.contains(KeyModifiers::SHIFT);
-        let result = match verb {
-            Live::Mute if every => self.apply(Request::ClearLaneSwitches(MixFlag::Mute)),
-            Live::Solo if every => self.apply(Request::ClearLaneSwitches(MixFlag::Solo)),
-            Live::Release if every => self.apply(Action::ReleaseAll { at: None }),
-            Live::Keep if every => self.apply(Action::KeepOverride { lane: None }),
-            Live::Keep if self.take_focused() => self.apply(Request::KeepSelectedTake),
-            Live::Keep => self
-                .focused_lane()
-                .context("Name a lane to keep")
-                .and_then(|lane| self.apply(Action::KeepOverride { lane: Some(lane) })),
-            Live::Mute => self.toggle_focused_flag(MixFlag::Mute),
-            Live::Solo => self.toggle_focused_flag(MixFlag::Solo),
-            Live::Release => self
-                .focused_lane()
-                .context("Name a lane to release")
-                .and_then(|lane| self.apply(Action::Release { lane, at: None })),
-            Live::Stage => self.apply(Request::ReviewStage),
-        };
-        Some(result)
-    }
-
-    /// In the Mixer, switches act on the selected Rack until a lane is named.
-    fn toggle_focused_flag(&mut self, flag: MixFlag) -> Result<Outcome> {
-        if self.mixer_canvas_focused() && self.input().focused_lane().is_none() {
-            let rack = self.selected_rack();
-            ensure!(self.out_strip(rack).is_some(), "Select a Rack");
-            return self.apply(MixTarget::Rack(rack).toggle(flag));
-        }
-        let lane = self.focused_lane().context(match flag {
-            MixFlag::Mute => "Name a lane to mute",
-            MixFlag::Solo => "Name a lane to solo",
-        })?;
-        self.apply(MixTarget::Lane(lane).toggle(flag))
+        let lane = self.focused_lane().or(workspace.selection().lane());
+        Ok(match verb {
+            Live::Mute | Live::Solo => {
+                let flag = if verb == Live::Mute {
+                    MixFlag::Mute
+                } else {
+                    MixFlag::Solo
+                };
+                if every {
+                    Reply::ClearLaneFlag(flag)
+                } else if workspace.mixer_canvas_focused() && self.focused_lane().is_none() {
+                    Reply::command(MixTarget::Rack(workspace.selection().rack()).toggle(flag))
+                } else {
+                    Reply::command(
+                        MixTarget::Lane(lane.context(match flag {
+                            MixFlag::Mute => "Name a lane to mute",
+                            MixFlag::Solo => "Name a lane to solo",
+                        })?)
+                        .toggle(flag),
+                    )
+                }
+            }
+            Live::Release if every => Reply::command(Action::ReleaseAll { at: None }),
+            Live::Keep if every => Reply::command(Action::KeepOverride { lane: None }),
+            Live::Keep if workspace.focused_deck_kind() == Some(DeckKind::Take) => {
+                Reply::KeepMarkedTake
+            }
+            Live::Keep => Reply::command(Action::KeepOverride {
+                lane: Some(lane.context("Name a lane to keep")?),
+            }),
+            Live::Release => Reply::command(Action::Release {
+                lane: lane.context("Name a lane to release")?,
+                at: None,
+            }),
+            Live::Stage => Reply::ReviewStage,
+        })
     }
 }

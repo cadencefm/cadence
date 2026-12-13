@@ -47,19 +47,19 @@ impl crate::view::FrameProjection<'_> {
             })
             .sum();
         let mut controls = HashMap::with_capacity(capacity);
-        let project = self.app.project();
+        let project = self.playback.document().project();
         // Gesture starts are authored values. Live controls and pinned monitors
         // may display a different effective value at this point in playback.
         let mut expose = |address: ParamRef, authored: Option<f32>| {
             if let std::collections::hash_map::Entry::Vacant(e) = controls.entry(address) {
                 if let Some(normalized) =
-                    authored.or_else(|| self.app.read_param_normalized(address))
+                    authored.or_else(|| self.parameters.read_param_normalized(address))
                 {
                     e.insert(ControlValue {
                         normalized,
-                        binding: self.app.binding_target(address),
+                        binding: self.parameters.binding_target(address),
                         // The short dial label is ambiguous across racks and zones.
-                        label: self.app.param_label(address),
+                        label: self.parameters.param_label(address),
                     });
                 }
             }
@@ -148,14 +148,14 @@ impl crate::view::FrameProjection<'_> {
             .collect();
         InteractionView {
             timeline: TimelineStamp {
-                document: self.app.document().generation(),
-                revision: self.app.revision(),
+                document: self.playback.document().generation(),
+                revision: self.playback.document().revision(),
             },
-            drag: self.app.pointer_drag_session(),
-            hover_suppressed: self.app.is_hover_suppressed_until_move(),
-            blocking_overlay: self.app.has_blocking_overlay(),
-            focus: self.app.radial_target_from_focus(),
-            selected_node: self.app.selected_node(),
+            drag: self.input.drag(),
+            hover_suppressed: self.workspace.hover_suppressed(),
+            blocking_overlay: !self.overlays.is_empty(),
+            focus: self.menu.radial_target_from_focus(),
+            selected_node: self.workspace.selection().node(),
             lanes,
             bar_map: project.bar_map(),
             effect_ids,
@@ -227,10 +227,17 @@ mod tests {
                 .map(|(_, fx)| Deck::new(DeckKind::Effect, Target::Effect(fx.id))),
         );
         let mut app = App::new_in_memory(project, "afterglow.json".into()).unwrap();
-        app.apply_workspace_preset(WorkspacePreset::Compose);
+        app.apply(crate::WorkspaceOp::ApplyWorkspacePreset(
+            WorkspacePreset::Compose,
+        ))
+        .unwrap();
         for deck in targets {
-            app.split_tile(app.layout().focus(), SplitAxis::Horizontal, Some(deck.kind))
-                .unwrap();
+            app.apply(crate::WorkspaceOp::SplitTile {
+                tile: app.layout().focus(),
+                axis: SplitAxis::Horizontal,
+                kind: Some(deck.kind),
+            })
+            .unwrap();
             match deck.target {
                 Target::Rack(rack) => {
                     app.apply(StudioCommand::OpenRack(rack)).unwrap();
@@ -240,7 +247,8 @@ mod tests {
                 }
                 _ => {}
             }
-            app.toggle_tile_pin(app.layout().focus()).unwrap();
+            app.apply(crate::WorkspaceOp::ToggleTilePin(app.layout().focus()))
+                .unwrap();
         }
         app.apply(Action::Play { playing: true }).unwrap();
         (
@@ -259,13 +267,13 @@ mod tests {
     #[test]
     fn hover_and_projection_preserve_the_document_and_expose_authored_gesture_values() {
         let (mut app, snapshot) = playing_multi_lens_session();
-        let original = app.project().clone();
-        let revision = app.revision();
+        let original = app.document().project().clone();
+        let revision = app.document().revision();
         let hovered = ParamRef::Out {
             rack: RackRef::Master,
             param: OutParam::Pan,
         };
-        let written = app.read_param_normalized(hovered).unwrap();
+        let written = app.parameters().read_param_normalized(hovered).unwrap();
         let live = if written > 0.5 { 0.1 } else { 0.9 };
         app.apply(Action::LiveValue {
             target: hovered,
@@ -279,14 +287,16 @@ mod tests {
             .find(|deck| deck.kind == DeckKind::Mixer)
             .unwrap();
         assert_eq!(before.control_norm(hovered), Some(written));
-        app.set_hovered_context(Some(crate::pointer::HoveredContext {
-            cursor_pos: [0., 0.],
-            tile: Some(mixer.id),
-            deck: Some(DeckKind::Mixer),
-            entity: None,
-            param: Some(hovered),
-            radial_target: None,
-        }));
+        app.observe_pointer(crate::pointer::PointerObservation::Contact(
+            crate::pointer::HoveredContext {
+                cursor_pos: [0., 0.],
+                tile: Some(mixer.id),
+                deck: Some(DeckKind::Mixer),
+                entity: None,
+                param: Some(hovered),
+                radial_target: None,
+            },
+        ));
         let after = app.frame_view(&snapshot, "48 kHz");
         assert_eq!(
             before.interaction.controls.len(),
@@ -295,16 +305,16 @@ mod tests {
         assert_eq!(after.control_norm(hovered), Some(written));
         for (&address, control) in &after.interaction.controls {
             assert_eq!(
-                app.read_param_normalized(address),
+                app.parameters().read_param_normalized(address),
                 Some(control.normalized),
                 "{address:?}"
             );
-            assert_eq!(app.param_label(address), control.label);
-            assert_eq!(app.binding_target(address), control.binding);
+            assert_eq!(app.parameters().param_label(address), control.label);
+            assert_eq!(app.parameters().binding_target(address), control.binding);
         }
-        assert_eq!(app.revision(), revision);
-        assert_eq!(app.project(), &original);
-        assert!(!app.dirty());
+        assert_eq!(app.document().revision(), revision);
+        assert_eq!(app.document().project(), &original);
+        assert!(!app.document().dirty());
     }
 
     fn playing_patchbay_twins() -> (App, AudioSnapshot) {
@@ -384,22 +394,26 @@ mod tests {
             .push(Rack::voice(3, "Voice", RackPatch::default_synth()));
         let mut app = App::new_in_memory(project, "shared-branches.json".into()).unwrap();
         let first = app.layout().find_kind(DeckKind::Pattern).unwrap();
-        app.split_tile(first, SplitAxis::Horizontal, Some(DeckKind::Pattern))
-            .unwrap();
+        app.apply(crate::WorkspaceOp::SplitTile {
+            tile: first,
+            axis: SplitAxis::Horizontal,
+            kind: Some(DeckKind::Pattern),
+        })
+        .unwrap();
         let second = app.layout().focus();
         for tile in [first, second] {
-            app.apply_pointer_op(MaterialOp::SelectMaterialStage {
+            app.apply(MaterialOp::SelectMaterialStage {
                 tile,
                 node_id: OUTPUT,
                 step: None,
             })
             .unwrap();
-            app.apply_pointer_op(MaterialOp::SetMaterialRackTab {
+            app.apply(MaterialOp::SetMaterialRackTab {
                 tile,
                 tab: MaterialRackTab::Patchbay,
             })
             .unwrap();
-            app.toggle_tile_pin(tile).unwrap();
+            app.apply(crate::WorkspaceOp::ToggleTilePin(tile)).unwrap();
         }
         app.apply(Action::Play { playing: true }).unwrap();
         (
@@ -435,8 +449,8 @@ mod tests {
         use cadence_core::material::MAX_COMBINE_INPUTS;
 
         let (app, mut snapshot) = playing_patchbay_twins();
-        let original = app.project().clone();
-        let revision = app.revision();
+        let original = app.document().project().clone();
+        let revision = app.document().revision();
         let focus = app.layout().focus();
         for observed in [3_u64, 0, 14, 31, 35, 63] {
             snapshot.absolute_step = observed;
@@ -471,15 +485,16 @@ mod tests {
             }
             assert_eq!(activity(1) > 0.0, any_hit);
             let output = app
+                .document()
                 .project()
                 .evaluate_node(graph.output_node_id, (observed + 3) as i64)
                 .unwrap();
             assert_eq!(activity(graph.output_node_id) > 0.0, output.active());
         }
         assert_eq!(app.layout().focus(), focus);
-        assert_eq!(app.revision(), revision);
-        assert_eq!(app.project(), &original);
-        assert!(!app.dirty());
+        assert_eq!(app.document().revision(), revision);
+        assert_eq!(app.document().project(), &original);
+        assert!(!app.document().dirty());
     }
 
     #[test]
@@ -507,7 +522,7 @@ mod tests {
         interaction_ns.sort_unstable();
         eprintln!("tiles={} pinned={} controls={} frame_ns={} interaction_ns={} frames={frame_ns:?} interactions={interaction_ns:?}",frame.decks.len(),frame.decks.iter().filter(|d| d.pinned).count(),frame.interaction.controls.len(),frame_ns[5],interaction_ns[5]);
         let (app, mut snapshot) = playing_patchbay_twins();
-        let revision = app.revision();
+        let revision = app.document().revision();
         let first = app.frame_view(&snapshot, "48 kHz");
         let nodes: Vec<_> = pinned_patchbays(&first)
             .map(|graph| graph.nodes.len())
@@ -527,6 +542,6 @@ mod tests {
             nodes.len(),
             times[5]
         );
-        assert_eq!(app.revision(), revision);
+        assert_eq!(app.document().revision(), revision);
     }
 }

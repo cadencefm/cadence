@@ -44,7 +44,7 @@ pub struct ImportedProject {
 }
 
 /// Look up an enabled external import format by file extension (case-insensitive, without leading dot).
-pub fn find_import_format_by_ext(io: &dyn HostIo, ext: &str) -> Option<ImportFormatSpec> {
+pub fn find_import_format_by_ext(io: &dyn FileLookup, ext: &str) -> Option<ImportFormatSpec> {
     let trimmed = ext.trim_start_matches('.');
     io.supported_import_formats().into_iter().find(|spec| {
         spec.extensions
@@ -54,7 +54,7 @@ pub fn find_import_format_by_ext(io: &dyn HostIo, ext: &str) -> Option<ImportFor
 }
 
 /// Look up an enabled external import format for `path` from its file extension.
-pub fn find_import_format_for_path(io: &dyn HostIo, path: &Path) -> Option<ImportFormatSpec> {
+pub fn find_import_format_for_path(io: &dyn FileLookup, path: &Path) -> Option<ImportFormatSpec> {
     path.extension()
         .and_then(|e| e.to_str())
         .and_then(|ext| find_import_format_by_ext(io, ext))
@@ -81,8 +81,8 @@ impl cadence_core::sampler::SampleFolders for SampleFolders<'_> {
     }
 }
 
-/// Narrow host I/O trait injected into [`crate::App`].
-pub trait HostIo: Send + Sync {
+/// Read-only path discovery, bounded file reads and format identification.
+pub trait FileLookup: Send + Sync {
     fn current_dir(&self) -> Result<PathBuf>;
     /// Installed data root, independent of the open document and launch directory.
     fn bundled_root(&self) -> Option<PathBuf> {
@@ -96,6 +96,37 @@ pub trait HostIo: Send + Sync {
     fn canonicalize(&self, path: &Path) -> Result<PathBuf>;
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntryInfo>>;
     fn read_bounded(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>>;
+    fn load_take(&self, path: &Path, recover: bool) -> Result<Take>;
+    /// Summarize a persisted JSON file for File Hub previews without exposing raw JSON to `cadence-app`.
+    fn peek_file_summary(&self, _path: &Path) -> Option<FileMetadataSummary> {
+        None
+    }
+
+    /// External song import formats enabled by the host shell.
+    fn supported_import_formats(&self) -> Vec<ImportFormatSpec> {
+        Vec::new()
+    }
+
+    /// True if `path` has a file extension belonging to a known external song format
+    /// (even if its feature is disabled in this build).
+    fn is_known_import_path(&self, _path: &Path) -> bool {
+        false
+    }
+
+    /// Format a concise human-readable header preview line for an external format payload.
+    fn peek_import_header_bytes(
+        &self,
+        ext: &str,
+        _bytes: &[u8],
+        _fallback_title: &str,
+    ) -> Result<String> {
+        let ext_lower = ext.trim_start_matches('.').to_ascii_lowercase();
+        bail!("Unsupported import format '.{ext_lower}'")
+    }
+}
+
+/// Host services for operations that own publication or loading.
+pub trait HostIo: FileLookup {
     fn write_atomic(
         &self,
         path: &Path,
@@ -154,38 +185,10 @@ pub trait HostIo: Send + Sync {
     ) -> Result<BundleReport>;
 
     fn create_take_sink(&self, takes_dir: &Path) -> Result<(PathBuf, Box<dyn TakeJournalSink>)>;
-    fn load_take(&self, path: &Path, recover: bool) -> Result<Take>;
     fn save_take(&self, path: &Path, take: &Take, mode: WriteMode) -> Result<()>;
     fn prune_take_journals(&self, latest: &Path, max_keep: usize) -> Result<usize>;
 
     fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>>;
-
-    /// Summarize a persisted JSON file for File Hub previews without exposing raw JSON to `cadence-app`.
-    fn peek_file_summary(&self, _path: &Path) -> Option<FileMetadataSummary> {
-        None
-    }
-
-    /// External song import formats enabled by the host shell.
-    fn supported_import_formats(&self) -> Vec<ImportFormatSpec> {
-        Vec::new()
-    }
-
-    /// True if `path` has a file extension belonging to a known external song format
-    /// (even if its feature is disabled in this build).
-    fn is_known_import_path(&self, _path: &Path) -> bool {
-        false
-    }
-
-    /// Format a concise human-readable header preview line for an external format payload.
-    fn peek_import_header_bytes(
-        &self,
-        ext: &str,
-        _bytes: &[u8],
-        _fallback_title: &str,
-    ) -> Result<String> {
-        let ext_lower = ext.trim_start_matches('.').to_ascii_lowercase();
-        bail!("Unsupported import format '.{ext_lower}'")
-    }
 
     /// Import an in-memory external song payload into a validated Cadence [`Project`].
     fn import_bytes_with_presets(
@@ -197,6 +200,12 @@ pub trait HostIo: Send + Sync {
     ) -> Result<ImportedProject> {
         let ext_lower = ext.trim_start_matches('.').to_ascii_lowercase();
         bail!("Unsupported import format '.{ext_lower}'")
+    }
+}
+
+impl dyn FileLookup + '_ {
+    pub(crate) fn bundled_examples_dir(&self) -> Option<PathBuf> {
+        self.bundled_root().map(|root| root.join("examples"))
     }
 }
 
@@ -260,10 +269,6 @@ impl dyn HostIo + '_ {
         self.is_known_import_path(path) || find_import_format_for_path(self, path).is_some()
     }
 
-    pub(crate) fn bundled_examples_dir(&self) -> Option<PathBuf> {
-        self.bundled_root().map(|root| root.join("examples"))
-    }
-
     pub(crate) fn bundled_presets_dir(&self) -> Option<PathBuf> {
         self.bundled_root().map(|root| root.join("presets"))
     }
@@ -287,6 +292,8 @@ struct MemoryFs {
     presets: PresetCatalog,
     filter_grooves: FilterGrooveCatalog,
     take_seq: u64,
+    #[cfg(test)]
+    take_seal_error: Option<std::io::ErrorKind>,
 }
 
 impl MemoryFs {
@@ -375,6 +382,10 @@ impl Default for MemoryHostIo {
 }
 
 impl MemoryHostIo {
+    #[cfg(test)]
+    pub(crate) fn fail_next_take_seal(&self, kind: std::io::ErrorKind) {
+        self.state.write().unwrap().take_seal_error = Some(kind);
+    }
     /// The edge host supplies its serializer for the same prepared document.
     pub fn publish_encoded_bundle(
         &self,
@@ -578,7 +589,7 @@ impl MemoryHostIo {
     }
 }
 
-impl HostIo for MemoryHostIo {
+impl FileLookup for MemoryHostIo {
     fn current_dir(&self) -> Result<PathBuf> {
         let fs = self.state.read().expect("MemoryHostIo lock");
         Ok(fs.cwd.clone())
@@ -686,6 +697,48 @@ impl HostIo for MemoryHostIo {
         Ok(bytes.clone())
     }
 
+    fn load_take(&self, path: &Path, _recover: bool) -> Result<Take> {
+        let fs = self.state.read().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path);
+        fs.takes
+            .get(&norm)
+            .cloned()
+            .with_context(|| format!("Opening take {}", path.display()))
+    }
+
+    fn peek_file_summary(&self, path: &Path) -> Option<FileMetadataSummary> {
+        let fs = self.state.read().expect("MemoryHostIo lock");
+        let norm = normalize_path(&fs.cwd, path);
+        if let Some((proj, _)) = fs.documents.get(&norm) {
+            return Some(FileMetadataSummary::Project {
+                title: proj.title.to_string(),
+                bars: proj.bars.get(),
+                bpm: proj.bpm.as_f64(),
+                racks: proj.racks.len(),
+                nodes: proj.nodes.len(),
+            });
+        }
+        if let Some(prof) = fs.midi_profiles.get(&norm) {
+            return Some(FileMetadataSummary::MidiProfile {
+                name: prof.name.clone(),
+                mappings: prof.mappings.len(),
+            });
+        }
+        if let Some(cat) = fs.filter_grooves_by_path.get(&norm) {
+            return Some(FileMetadataSummary::FilterGrooveBank { grooves: cat.len() });
+        }
+        if let Some(preset) = fs.presets_by_path.get(&norm) {
+            return Some(FileMetadataSummary::RackPreset {
+                name: preset.name.clone(),
+                category: preset.category.clone(),
+                zones: preset.patch.zones.len(),
+            });
+        }
+        None
+    }
+}
+
+impl HostIo for MemoryHostIo {
     fn write_atomic(
         &self,
         path: &Path,
@@ -999,21 +1052,16 @@ impl HostIo for MemoryHostIo {
         let state = Arc::clone(&self.state);
         let sink = MemoryJournalSink::with_on_seal(move |take| {
             let mut fs = state.write().expect("MemoryHostIo lock");
+            #[cfg(test)]
+            if let Some(kind) = fs.take_seal_error.take() {
+                return Err(std::io::Error::from(kind).into());
+            }
             fs.prepare_write(&target, WriteMode::CreateNew)?;
             fs.journals.insert(target.clone());
             fs.takes.insert(target, take);
             Ok(())
         });
         Ok((path, Box::new(sink)))
-    }
-
-    fn load_take(&self, path: &Path, _recover: bool) -> Result<Take> {
-        let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
-        fs.takes
-            .get(&norm)
-            .cloned()
-            .with_context(|| format!("Opening take {}", path.display()))
     }
 
     fn save_take(&self, path: &Path, take: &Take, mode: WriteMode) -> Result<()> {
@@ -1058,37 +1106,6 @@ impl HostIo for MemoryHostIo {
             return cadence_core::sampler::decode_sample_bytes(bytes, name, path_label, norm);
         }
         bail!("Virtual sample not found: {}", path.display())
-    }
-
-    fn peek_file_summary(&self, path: &Path) -> Option<FileMetadataSummary> {
-        let fs = self.state.read().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
-        if let Some((proj, _)) = fs.documents.get(&norm) {
-            return Some(FileMetadataSummary::Project {
-                title: proj.title.to_string(),
-                bars: proj.bars.get(),
-                bpm: proj.bpm.as_f64(),
-                racks: proj.racks.len(),
-                nodes: proj.nodes.len(),
-            });
-        }
-        if let Some(prof) = fs.midi_profiles.get(&norm) {
-            return Some(FileMetadataSummary::MidiProfile {
-                name: prof.name.clone(),
-                mappings: prof.mappings.len(),
-            });
-        }
-        if let Some(cat) = fs.filter_grooves_by_path.get(&norm) {
-            return Some(FileMetadataSummary::FilterGrooveBank { grooves: cat.len() });
-        }
-        if let Some(preset) = fs.presets_by_path.get(&norm) {
-            return Some(FileMetadataSummary::RackPreset {
-                name: preset.name.clone(),
-                category: preset.category.clone(),
-                zones: preset.patch.zones.len(),
-            });
-        }
-        None
     }
 }
 

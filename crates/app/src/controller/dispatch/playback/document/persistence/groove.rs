@@ -1,10 +1,9 @@
 //! A named groove is exported from the durable Filter binding. Publication
 //! cannot edit the graph or install the resulting bank in the running mixer.
-use super::summarize_groove_brief;
 use crate::confirmation::ApprovedGrooveExport;
 use crate::generation::Generation;
-use crate::value_editor::ValueInput;
-use crate::{AssetCatalogs, DurableDocument, HostIo, Id, PersistenceStamp};
+use crate::groove_browser::summarize_groove_brief;
+use crate::{DurableDocument, Id, PersistenceStamp};
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::filter_patterns::{
     format_groove_name_with_id, next_available_id, strip_groove_id_prefix, upsert_groove,
@@ -140,32 +139,28 @@ impl GrooveExport {
     }
 }
 
-pub(super) struct GroovePrompt {
-    pub(super) save: Arc<GrooveSave>,
-    pub(super) current: String,
-    pub(super) initial: String,
+pub(in crate::controller::dispatch) struct GroovePrompt {
+    pub(in crate::controller::dispatch) save: Arc<GrooveSave>,
+    pub(in crate::controller::dispatch) current: String,
+    pub(in crate::controller::dispatch) initial: String,
 }
 
-pub(super) enum GrooveRequest {
+pub(in crate::controller::dispatch) enum GrooveRequest {
     Submit(Arc<GrooveExport>),
     Replace(ApprovedGrooveExport),
 }
 
-pub(super) enum GrooveResult {
+pub(in crate::controller::dispatch) enum GrooveResult {
     Confirm(Arc<GrooveExport>),
     Published(String),
 }
 
-pub(super) struct GrooveContext<'a> {
-    pub(super) document: DurableDocument<'a>,
-    pub(super) project_file: Option<&'a Path>,
-    pub(super) assets: &'a AssetCatalogs,
-    pub(super) io: &'a dyn HostIo,
-}
-
-impl GrooveContext<'_> {
-    pub(super) fn prepare(&self, device_id: Id) -> Result<GroovePrompt> {
-        let project = self.document.project();
+impl DurableDocument<'_> {
+    pub(in crate::controller::dispatch) fn prepare_groove_export(
+        &self,
+        device_id: Id,
+    ) -> Result<GroovePrompt> {
+        let project = self.project();
         let (_, dev) = project.device(device_id).context("Filter effect missing")?;
         let EffectKind::Filter(fp) = dev.kind else {
             bail!("{} is not a Filter effect", dev.name);
@@ -210,7 +205,7 @@ impl GrooveContext<'_> {
             None
         };
         let save = GrooveSave {
-            stamp: self.document.stamp(),
+            stamp: self.stamp(),
             bank: self.assets.groove_generation(),
             compiled,
             destination,
@@ -227,7 +222,7 @@ impl GrooveContext<'_> {
     /// An existing default is editable only when this project owns and uses it.
     fn destination(&self) -> Result<Destination> {
         let io = self.io;
-        let base = io.canonicalize(self.document.asset_base())?;
+        let base = io.canonicalize(self.asset_base())?;
         let presets = Path::new("presets");
         let dir = base.join(presets);
         if io.exists(&dir) {
@@ -237,7 +232,7 @@ impl GrooveContext<'_> {
             );
         }
         let standard = dir.join(DEFAULT_GROOVE_BANK_FILE);
-        let local = self.project_file.is_some()
+        let local = self.document.current_save_path().is_some()
             && io.is_file(&standard)
             && self
                 .assets
@@ -258,7 +253,7 @@ impl GrooveContext<'_> {
         };
         let path = destination.path();
         ensure!(
-            io.resolve_output_path(&path, self.project_file)? == path
+            io.resolve_output_path(&path, self.document.current_save_path())? == path
                 && (!io.exists(&path) || io.is_file(&path)),
             "Choose a regular project groove bank at {}",
             path.display()
@@ -266,9 +261,9 @@ impl GrooveContext<'_> {
         Ok(destination)
     }
 
-    pub(super) fn submit(
+    pub(in crate::controller::dispatch) fn publish_groove(
         &self,
-        input: &ValueInput,
+        owner: &Arc<GrooveSave>,
         request: GrooveRequest,
     ) -> Result<GrooveResult> {
         let plan = match &request {
@@ -277,8 +272,8 @@ impl GrooveContext<'_> {
         };
         let source = &plan.source;
         ensure!(
-            input.owns_groove_save(source)
-                && self.document.stamp() == source.stamp
+            Arc::ptr_eq(owner, source)
+                && self.stamp() == source.stamp
                 && self.assets.groove_generation() == source.bank
                 && self.destination()? == source.destination,
             "Groove source or destination changed. Reopen Save Filter Groove."

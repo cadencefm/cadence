@@ -755,7 +755,7 @@ impl WorkflowDraft {
             WorkflowKind::SavePreset(id) => project
                 .voice_rack(id)
                 .and_then(|r| r.voice_patch())
-                .map(crate::App::default_preset_category)
+                .map(crate::Document::default_preset_category)
                 .unwrap_or("Synth"),
             _ => "Synth",
         };
@@ -999,6 +999,10 @@ impl WorkflowDraft {
         for &field in initial_fields {
             self.initialize_selection(project, field);
         }
+    }
+
+    pub(crate) fn audition_template(&self) -> Option<crate::RackTemplate> {
+        Some(self.sound()?.rack_template)
     }
 
     pub(super) fn sound(&self) -> Option<&SoundForm> {
@@ -1453,7 +1457,7 @@ impl WorkflowDraft {
         self.input.replace_on_type = self.text().is_some_and(|s| !s.is_empty());
     }
 
-    fn commit_defaults(&mut self, project: &Project) -> WorkflowOutcome {
+    pub(super) fn commit_defaults(&mut self, project: &Project) -> WorkflowOutcome {
         // Advancing can reveal new fields, so track actual visits instead of a fixed form length.
         let mut visited = std::collections::HashSet::new();
         while visited.insert(self.field) {
@@ -1476,7 +1480,7 @@ impl WorkflowDraft {
         }
     }
 
-    fn advance(&mut self, project: &Project) -> WorkflowOutcome {
+    pub(super) fn advance(&mut self, project: &Project) -> WorkflowOutcome {
         // A filtered-out action must not open another field or the sample browser.
         if let Err(e) = self.validate_field(project, self.field) {
             self.input.error = Some(e.to_string());

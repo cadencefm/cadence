@@ -84,7 +84,7 @@ pub(crate) enum ActiveOverlay {
     ValueInput(Box<value_editor::ValueInput>),
     Radial(Box<radial::RadialMenuState>),
     Picker(Box<picker::Picker>),
-    Properties(PropertySheet),
+    Properties(Box<PropertySheet>),
     Browser(Box<browser::BrowserState>),
     PresetBrowser(Box<preset_browser::PresetBrowserState>),
     GrooveBrowser(Box<groove_browser::GrooveBrowserState>),
@@ -93,7 +93,7 @@ pub(crate) enum ActiveOverlay {
     FileHub(Box<file_hub::FileHubState>),
     Search {
         query: crate::input::MaterialQuery,
-        origin: Navigation,
+        origin: Box<Navigation>,
     },
     ArrangementInspect,
     Card {
@@ -152,7 +152,7 @@ impl SuspendedBrowser {
 /// Hierarchical stack of open overlays (`Radial -> ValueInput`, `Workflow -> Browser`,
 /// `SongProperties -> Picker`, `FileHub -> Confirm`, `Tutorial -> Palette -> Inspect`, etc.).
 #[derive(Default)]
-pub(crate) struct OverlayStack {
+pub struct OverlayStack {
     pending_dialog: Option<Generation>,
     stack: Vec<ActiveOverlay>,
     rows: Generation,
@@ -246,7 +246,7 @@ impl OverlayStack {
     pub(crate) fn follow_cursor(&mut self) {
         match self.top_mut() {
             Some(ActiveOverlay::Settings) => self.settings.follow_cursor(),
-            Some(ActiveOverlay::SongProperties(sheet)) => sheet.scroll_offset = None,
+            Some(ActiveOverlay::SongProperties(sheet)) => sheet.follow_cursor(),
             Some(ActiveOverlay::FileHub(hub)) => hub.scroll_offset = None,
             Some(ActiveOverlay::Palette(palette)) => palette.reset_scroll(),
             _ => {}
@@ -264,10 +264,6 @@ impl OverlayStack {
         self.pop_if(|sheet| matches!(sheet, ActiveOverlay::Properties(_)));
     }
 
-    pub(crate) fn close_song_properties(&mut self) {
-        self.pop_if(|sheet| matches!(sheet, ActiveOverlay::SongProperties(_)));
-    }
-
     pub(crate) fn close_inspection(&mut self) {
         self.pop_if(|sheet| matches!(sheet, ActiveOverlay::ArrangementInspect));
     }
@@ -276,7 +272,7 @@ impl OverlayStack {
         self.take_file_hub();
     }
 
-    pub(crate) fn help(&self) -> &HelpUiState {
+    pub fn help(&self) -> &HelpUiState {
         &self.help
     }
 
@@ -353,7 +349,7 @@ impl OverlayStack {
         }
     }
 
-    pub(crate) fn card_scroll(&self) -> Option<usize> {
+    pub fn card_scroll(&self) -> Option<usize> {
         match self.top()? {
             ActiveOverlay::Card { scroll, .. } => Some(*scroll),
             _ => None,
@@ -367,7 +363,7 @@ impl OverlayStack {
     }
 
     #[inline]
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.stack.is_empty()
     }
 
@@ -494,7 +490,7 @@ impl OverlayStack {
             .find_map(|(index, frame)| Some((index, frame.project_browser()?)))
     }
 
-    pub(crate) fn is_preview_browser(&self) -> bool {
+    pub fn is_preview_browser(&self) -> bool {
         self.project_browser().is_some()
     }
 
@@ -549,7 +545,7 @@ impl OverlayStack {
     }
 
     /// Return the active `RadialMenuState` when `Radial` is on top OR directly beneath `ValueInput` (`=`).
-    pub(crate) fn radial(&self) -> Option<&radial::RadialMenuState> {
+    pub fn radial(&self) -> Option<&radial::RadialMenuState> {
         match self.stack.as_slice() {
             [.., ActiveOverlay::Radial(r)] => Some(r),
             [.., ActiveOverlay::Radial(r), ActiveOverlay::ValueInput(_)] => Some(r),
@@ -613,14 +609,6 @@ impl OverlayStack {
         }
     }
 
-    pub(crate) fn finish_file_hub(&mut self, dispatch: file_hub::FileHubDispatch) {
-        self.rows.invalidate();
-        dispatch.restore(self.stack.iter_mut().filter_map(|frame| match frame {
-            ActiveOverlay::FileHub(hub) => Some(hub.as_mut()),
-            _ => None,
-        }));
-    }
-
     pub(crate) fn song_props(&self) -> Option<&song_props::SongPropertiesState> {
         match self.top() {
             Some(ActiveOverlay::SongProperties(sp)) => Some(sp),
@@ -635,7 +623,7 @@ impl OverlayStack {
         }
     }
 
-    pub(crate) fn search_query(&self) -> Option<&crate::input::MaterialQuery> {
+    pub fn search_query(&self) -> Option<&crate::input::MaterialQuery> {
         match self.top()? {
             ActiveOverlay::Search { query, .. } => Some(query),
             _ => None,
@@ -644,7 +632,7 @@ impl OverlayStack {
 
     pub(crate) fn take_search(&mut self) -> Option<(crate::input::MaterialQuery, Navigation)> {
         match self.pop_if(|top| matches!(top, ActiveOverlay::Search { .. }))? {
-            ActiveOverlay::Search { query, origin } => Some((query, origin)),
+            ActiveOverlay::Search { query, origin } => Some((query, *origin)),
             _ => None,
         }
     }

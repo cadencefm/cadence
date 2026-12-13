@@ -1,37 +1,12 @@
 //! Indexed samples and decoded buffers are updated through one catalog.
 use super::AssetCatalogs;
-use crate::{App, HostIo};
-use anyhow::{ensure, Context, Result};
+use crate::HostIo;
+use anyhow::Result;
 use cadence_core::sampler::{GeneratedSample, SampleData, SampleEntry, SampleLibrary};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-
-impl App {
-    pub(crate) fn check_generated_output(&self, path: &Path) -> Result<()> {
-        self.host_io()
-            .check_generated_output(path, self.document().current_save_path())
-    }
-
-    pub(crate) fn prepare_generated_wav(
-        &self,
-        path: &Path,
-        locator: &str,
-    ) -> Result<GeneratedSample> {
-        self.check_generated_output(path)?;
-        let sample = self
-            .host_io()
-            .load_sample_file(path, Some(locator.to_owned()))
-            .with_context(|| format!("Loading generated WAV {}", path.display()))?;
-        ensure!(
-            sample.resolved_path == path && sample.path_label == locator,
-            "Decoded sample does not match {}",
-            path.display()
-        );
-        GeneratedSample::new(self.document().asset_base(), sample)
-    }
-}
 
 impl AssetCatalogs {
     pub fn visible_samples(&self) -> impl Iterator<Item = (usize, &SampleEntry)> {

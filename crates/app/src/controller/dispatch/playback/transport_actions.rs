@@ -1,154 +1,82 @@
-//! Transport playback, stop, loop-restart, and bar-cueing action handlers.
-use crate::*;
+//! Plan the playhead movement before changing an audible window.
+use super::Playback;
+use cadence_core::timeline::Segment;
 
-impl App {
-    pub(in crate::controller::dispatch) fn apply_play(&mut self, playing: bool) -> Result<Outcome> {
-        let mut out = Outcome::default();
-        if playing && !self.is_solo_auditioning() {
-            let song_len = self.project().arrangement_steps() as u64;
-            let now = self.live().next_step;
-            if self
-                .live()
-                .timeline()
-                .stop_at(now, song_len)
-                .is_some_and(|stop| now >= stop)
-            {
-                let seg = cadence_core::timeline::Segment::new(now, 0, None, self.end_rule());
-                self.playback.session.cue_for_playback(
-                    &self.playback.doc,
-                    seg,
-                    "restart",
-                    self.io.as_ref(),
-                )?;
-                out.changed = true;
-                out.transport.push(TransportIntent::Seek { step: now });
-            } else {
-                self.ensure_take_open()?;
-            }
-        }
-        if !playing {
-            self.handle_recording_on_transport_stop(&mut out);
-        }
-        self.playback.session.set_playing(playing);
-        out.transport.push(TransportIntent::Play { playing });
-        Ok(out)
-    }
-
-    pub(in crate::controller::dispatch) fn apply_stop(&mut self) -> Result<Outcome> {
-        self.stop_pending_browser_audition();
-        self.dismiss_transport_menu();
-        let mut out = self.release_held();
-        self.handle_recording_on_transport_stop(&mut out);
-        if self.is_any_auditioning() {
-            let stopped = self.stop_audition()?;
-            out.merge(stopped);
-        }
-        out.merge(self.stop_preview_audition_silent());
-        let loop_region = self.playing_loop();
-        let cur_song = self.song_position_opt(self.transport().step);
-        if let Some((start, end)) = loop_region.filter(|(start, _)| {
-            self.live().playing
-                || cur_song != Some(u64::from(*start))
-                || self.live().pending_timeline().is_some()
-        }) {
-            // First Home inside a loop pauses at loop start, preserving loop + overrides.
-            let now = self.live().next_step;
-            let seg = cadence_core::timeline::Segment::new(
-                now,
-                u64::from(start),
-                Some((u64::from(start), u64::from(end - start))),
-                self.end_rule(),
-            );
-            self.playback
-                .session
-                .replace_timeline(&self.playback.doc, seg, "loop start")?;
-            self.playback.session.set_clock(now, now, false);
-            let start_bar = self.project().bar_map().bar_at_step(u64::from(start)).bar + 1;
-            self.set_status(format!(
-                "Paused at loop start (bar {start_bar}) · stop again to return to song start"
-            ));
-            out.changed = true;
-            out.transport.push(TransportIntent::Play { playing: false });
-            out.transport.push(TransportIntent::Seek { step: now });
-        } else {
-            // Second Home (or first Home with no loop): seal take, clear overrides/loop,
-            // return to song start 0 without cutting ringing voices/tails.
-            if self
-                .radial()
-                .is_some_and(|r| r.leader() == Some(crate::RadialLeader::Stage))
-            {
-                self.close_radial();
-            }
-            let warning = self
-                .playback
-                .session
-                .rewind_song(&mut self.playback.doc, self.io.as_ref())?;
-            self.set_status(match warning {
-                None => self
-                    .takes()
-                    .cleanup_warning()
-                    .unwrap_or("Stopped · song start")
-                    .into(),
-                Some(error) => format!("Stopped · {error:#}"),
-            });
-            out.changed = true;
-            out.transport.push(TransportIntent::Play { playing: false });
-            out.transport.push(TransportIntent::Seek { step: 0 });
-        }
-        Ok(out)
-    }
-
-    pub(in crate::controller::dispatch) fn apply_restart_loop(&mut self) -> Result<Outcome> {
-        let mut out = self.release_held();
-        if self.is_solo_auditioning() {
-            self.playback.session.seek(0);
-            self.refresh_audio()?;
-            self.set_status("Restarted audition · play/pause preserved");
-            out.changed = true;
-            out.transport.push(TransportIntent::Seek { step: 0 });
-            return Ok(out);
-        }
-        let loop_region = self.playing_loop();
-        let target = loop_region.map_or(0, |(start, _)| u64::from(start));
-        let region = loop_region.map(|(s, e)| (u64::from(s), u64::from(e - s)));
-        let now = self.live().next_step;
-        let seg = cadence_core::timeline::Segment::new(now, target, region, self.end_rule());
-        self.playback
-            .session
-            .replace_timeline(&self.playback.doc, seg, "restart")?;
-        self.playback.session.seek(now);
-        self.set_status("Restarted active loop · play/pause preserved");
-        out.changed = true;
-        out.transport.push(TransportIntent::Seek { step: now });
-        Ok(out)
-    }
-
-    pub(in crate::controller::dispatch) fn apply_cue_bar(&mut self, bar: usize) -> Result<Outcome> {
-        ensure!(bar < self.project().bars.get(), "Bar out of range");
-        let bar_map = self.project().bar_map();
-        let target_step = bar_map.bar_start(bar);
-        if !self.live().playing || self.is_solo_auditioning() {
-            return self.cue_song(target_step as usize, false);
-        }
-        let now = self.live().next_step;
-        let at = bar_map.snap_bar_up(now);
-        let seg = cadence_core::timeline::Segment::new(at, target_step, None, self.end_rule());
-        let label = format!("Cue bar {}", bar + 1);
-        let pending_id =
-            self.playback
-                .session
-                .schedule_jump(&mut self.playback.doc, seg, label.clone())?;
-        self.set_status(self.describe_landing(&label, pending_id));
-        Ok(Outcome {
-            changed: true,
-            ..Outcome::default()
-        })
-    }
+/// The clock reported by the engine and the clock advanced by a script
+/// trigger the same landing and journal logic.
+#[derive(Clone, Copy)]
+pub(in crate::controller::dispatch) struct Observation {
+    pub(in crate::controller::dispatch) step: u64,
+    pub(in crate::controller::dispatch) next: u64,
+    pub(in crate::controller::dispatch) playing: bool,
 }
 
+impl Playback {
+    /// Advance by the requested sixteenths, respecting a stopping end rule.
+    pub(in crate::controller::dispatch) fn advance(&self, steps: u64) -> Option<Observation> {
+        let performance = self.performance();
+        if !performance.playing || steps == 0 {
+            return None;
+        }
+        let target = performance.next_step.saturating_add(steps);
+        let stop = self.stop_step().filter(|&stop| target >= stop);
+        Some(match stop {
+            Some(step) => Observation {
+                step,
+                next: step,
+                playing: false,
+            },
+            None => Observation {
+                step: target.saturating_sub(1),
+                next: target,
+                playing: true,
+            },
+        })
+    }
+
+    pub(super) fn stop_step(&self) -> Option<u64> {
+        if self.is_solo_auditioning() {
+            return None;
+        }
+        self.performance().timeline().stop_at(
+            self.performance().next_step,
+            self.document().project().arrangement_steps() as u64,
+        )
+    }
+
+    /// The first Stop inside a loop parks at its start. A second Stop seals
+    /// the take and returns to the start of the song.
+    pub(super) fn loop_stop(&self) -> Option<Segment> {
+        let (start, end) = self.playing_loop()?;
+        if !self.playing()
+            && self.song_position_opt(self.transport().step) == Some(u64::from(start))
+            && self.performance().pending_timeline().is_none()
+        {
+            return None;
+        }
+        Some(Segment::new(
+            self.transport_next(),
+            start.into(),
+            Some((start.into(), (end - start).into())),
+            self.end_rule(),
+        ))
+    }
+
+    pub(super) fn restart_segment(&self) -> Segment {
+        let region = self
+            .playing_loop()
+            .map(|(start, end)| (u64::from(start), u64::from(end - start)));
+        Segment::new(
+            self.transport_next(),
+            region.map_or(0, |(start, _)| start),
+            region,
+            self.end_rule(),
+        )
+    }
+}
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::{Action, App, TransportIntent};
     use cadence_core::material::{NodeType, Project};
 
     #[test]
@@ -169,18 +97,18 @@ mod tests {
                 length: None,
             })
             .unwrap();
-        assert!(via_cue_bar.is_solo_auditioning());
-        assert!(via_cue_bar.playing());
+        assert!(via_cue_bar.playback().is_solo_auditioning());
+        assert!(via_cue_bar.playback().playing());
         via_cue_bar
             .apply(crate::Action::Advance { steps: 4 })
             .unwrap();
 
         let bar_out = via_cue_bar.apply(Action::CueBar { bar: 2 }).unwrap();
-        assert!(!via_cue_bar.is_solo_auditioning());
-        assert!(!via_cue_bar.is_auditioning());
-        assert!(!via_cue_bar.playing());
-        assert_eq!(via_cue_bar.song_step_heard(), 32);
-        assert!(via_cue_bar.live().pending().is_empty());
+        assert!(!via_cue_bar.playback().is_solo_auditioning());
+        assert!(!via_cue_bar.playback().is_any_auditioning());
+        assert!(!via_cue_bar.playback().playing());
+        assert_eq!(via_cue_bar.playback().song_step_heard(), 32);
+        assert!(via_cue_bar.playback().performance().pending().is_empty());
         assert!(bar_out.changed);
         assert!(bar_out
             .transport
@@ -214,13 +142,16 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            via_cue_bar.is_solo_auditioning(),
-            via_cue_song.is_solo_auditioning()
+            via_cue_bar.playback().is_solo_auditioning(),
+            via_cue_song.playback().is_solo_auditioning()
         );
-        assert_eq!(via_cue_bar.playing(), via_cue_song.playing());
         assert_eq!(
-            via_cue_bar.song_step_heard(),
-            via_cue_song.song_step_heard()
+            via_cue_bar.playback().playing(),
+            via_cue_song.playback().playing()
+        );
+        assert_eq!(
+            via_cue_bar.playback().song_step_heard(),
+            via_cue_song.playback().song_step_heard()
         );
         assert_eq!(via_cue_bar.status(), via_cue_song.status());
         assert_eq!(bar_out.transport, song_out.transport);

@@ -1,9 +1,7 @@
 //! Immediate-mode pointer controller (`PointerController`), synthetic gesture runner,
 //! and live hover & drag-to-patch GPU overlay renderer over co-emitted [`HitMap`] geometry.
 //!
-//! All state mutations flow strictly through [`App::apply_pointer_op`],
-//! [`App::begin_pointer_drag`], and [`App::end_pointer_drag`] so live `winit` events,
-//! control-socket pointer gestures, and tests share one authoritative state machine.
+//! Live and simulated gestures submit the same typed commands through [`App::apply`].
 
 use crate::decks::build_display_list;
 use crate::display::{DisplayList, QuadStyle, Rect};
@@ -23,7 +21,7 @@ use cadence_app::pointer::{
     PatternNoteSource, PerformanceOp, PointerOp, SampleOp, ScoreOp, SoundOp, ViewportOp,
     ViewportTarget, WorkspaceOp,
 };
-use cadence_app::pointer::{OverlayStamp, RingOp, SheetOp};
+use cadence_app::pointer::{OverlayStamp, PointerObservation, RingOp, SheetOp};
 use cadence_app::view::{
     ArrangeDeckView, ControlView, DeckView, EffectDeckView, EffectVisualView, FrameView,
     MacrosDeckView, MixerDeckView, MixerSlot, ModuleVisualView, OverlayView, PatternContentView,
@@ -343,8 +341,16 @@ impl RadialRayGesture {
         trigger: RayTrigger,
         center: [f32; 2],
     ) -> Option<Self> {
-        let (opened, stamp) = app.begin_pointer_radial(target, center).ok()?;
-        outcome.merge(opened);
+        let [anchor_x, anchor_y] = center;
+        outcome.merge(
+            app.apply(OverlayOp::OpenRadial {
+                target,
+                anchor_x,
+                anchor_y,
+            })
+            .ok()?,
+        );
+        let stamp = app.overlay_stamp()?;
         Some(Self {
             stamp,
             trigger,
@@ -725,7 +731,9 @@ impl PointerController {
         if let Some(drag) = self.active_drag.take() {
             self.drag_highlight_target = None;
             if drag.uses_undo_drag_session() {
-                app.end_pointer_drag();
+                if let Err(error) = app.apply(cadence_app::Command::EndDrag) {
+                    app.set_status(error.to_string());
+                }
             }
             cancelled = true;
         }
@@ -919,9 +927,9 @@ impl PointerController {
         match self.cursor_pos {
             Some(pos) if pos[0].is_finite() && pos[1].is_finite() => {
                 let ctx = build_hovered_context(pos, self.hovered, frame, hits);
-                app.set_hovered_context(Some(ctx));
+                app.observe_pointer(PointerObservation::Refresh(Some(ctx)));
             }
-            _ => app.set_hovered_context(None),
+            _ => app.observe_pointer(PointerObservation::Refresh(None)),
         }
         changed
     }
@@ -1268,7 +1276,7 @@ impl PointerController {
                     .take()
                     .is_some_and(|h| should_highlight_hover(h.target));
                 self.cursor_pos = None;
-                app.set_hovered_context(None);
+                app.observe_pointer(PointerObservation::Leave);
                 PointerResult {
                     outcome: Outcome::default(),
                     redraw: had_hover,
@@ -1285,9 +1293,6 @@ impl PointerController {
                     .cursor_pos
                     .is_none_or(|prev| (prev[0] - x).hypot(prev[1] - y) > 0.01);
                 self.cursor_pos = Some([x, y]);
-                if physically_moved {
-                    app.clear_hover_suppression();
-                }
                 if let Some(origin) = self.radial_open_cursor {
                     if (x - origin[0]).hypot(y - origin[1])
                         >= DOUBLE_CLICK_MAX_DIST_PX * frame.chrome.ui_scale
@@ -1305,12 +1310,12 @@ impl PointerController {
                     return self.idle_result(frame, cleared);
                 }
                 let hover_changed = self.update_hover(x, y, hits);
-                app.set_hovered_context(Some(build_hovered_context(
-                    [x, y],
-                    self.hovered,
-                    frame,
-                    hits,
-                )));
+                let hit = build_hovered_context([x, y], self.hovered, frame, hits);
+                app.observe_pointer(if physically_moved {
+                    PointerObservation::Contact(hit)
+                } else {
+                    PointerObservation::Refresh(Some(hit))
+                });
 
                 if self.right_ray.is_some() {
                     return self.handle_right_ray_move(x, y, app, frame, hits);
@@ -1370,7 +1375,7 @@ impl PointerController {
                 }
                 self.cursor_pos = Some([x, y]);
                 let hover_changed = self.update_hover(x, y, hits);
-                app.set_hovered_context(Some(build_hovered_context(
+                app.observe_pointer(PointerObservation::Contact(build_hovered_context(
                     [x, y],
                     self.hovered,
                     frame,
@@ -1396,7 +1401,7 @@ impl PointerController {
                 }
                 self.cursor_pos = Some([x, y]);
                 let hover_changed = self.update_hover(x, y, hits);
-                app.set_hovered_context(Some(build_hovered_context(
+                app.observe_pointer(PointerObservation::Contact(build_hovered_context(
                     [x, y],
                     self.hovered,
                     frame,
@@ -1695,8 +1700,13 @@ pub fn dispatch_pointer_gesture_on_frame(
 
 // ── Internal Routing & Resolution Helpers ─────────────────────────────────────
 
-fn apply_op(app: &mut App, op: impl Into<PointerOp>, outcome: &mut Outcome, redraw: &mut bool) {
-    if let Ok(out) = app.apply_pointer_op(op) {
+fn apply_op(
+    app: &mut App,
+    op: impl Into<cadence_app::Command>,
+    outcome: &mut Outcome,
+    redraw: &mut bool,
+) {
+    if let Ok(out) = app.apply(op) {
         outcome.merge(out);
     }
     *redraw = true;

@@ -3,13 +3,14 @@
 mod changes;
 pub(crate) use changes::{LiveUpdate, SectionRequest, StagedLanding};
 mod staging;
+pub use staging::Staging;
 pub(crate) use staging::{MixFlag, Review, SwitchIntent};
 mod clock;
 mod song;
-pub(crate) use song::{PreparedPlayback, Ride};
+pub(crate) use song::{PreparedPlayback, Ride, SuspendedPlayback};
 mod takes;
 pub(crate) use takes::{PendingTake, TakeStamp};
-pub use takes::{TakeEventMarker, TakeSession};
+pub use takes::{TakeEventMarker, TakeGesture, TakeSession};
 #[cfg(test)]
 mod tests;
 
@@ -275,7 +276,7 @@ mod document_context_tests {
     #[test]
     fn export_feedback_and_pending_from_here_end_at_a_document_boundary() {
         let mut app = App::new_in_memory(Project::demo(), "first.json".into()).unwrap();
-        app.record_export_summary(ExportSummary {
+        app.record_export(ExportSummary {
             target: "first.wav".into(),
             files_written: 1,
             duration_sec: 12.0,
@@ -286,15 +287,15 @@ mod document_context_tests {
             sample_rate: 48000,
         });
         assert!(app.status().contains("first.wav"));
-        assert_eq!(app.last_export_summary().unwrap().files_written, 1);
-        app.set_from_here(true);
+        assert_eq!(app.playback().last_export().unwrap().files_written, 1);
+        app.apply(crate::Command::ArmFromHere).unwrap();
         app.apply(Action::New {
             title: Some("Second".into()),
         })
         .unwrap();
-        assert!(!app.from_here());
-        assert!(app.last_export_summary().is_none());
+        assert!(!app.playback().is_from_here_armed());
+        assert!(app.playback().last_export().is_none());
         app.apply(Action::Undo).unwrap();
-        assert!(app.last_export_summary().is_none());
+        assert!(app.playback().last_export().is_none());
     }
 }

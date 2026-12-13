@@ -87,19 +87,6 @@ impl OverlayStack {
         self.help.prepare(entries, tab, scroll)
     }
 
-    pub(crate) fn close_help(&mut self) {
-        if matches!(
-            self.top(),
-            Some(super::ActiveOverlay::Card {
-                kind: super::OverlayCard::Help,
-                ..
-            })
-        ) {
-            self.help.clear_search();
-            self.pop();
-        }
-    }
-
     pub(crate) fn begin_help_search(&mut self) {
         self.rows.invalidate();
         self.help.filter.begin_search(&self.help.query);
@@ -112,12 +99,12 @@ impl OverlayStack {
         self.scroll_card_to(0);
     }
 
-    pub(crate) fn escape_help(&mut self) {
-        if self.help.clear_search() {
+    pub(crate) fn cancel_help_search(&mut self) -> bool {
+        let cleared = self.help.clear_search();
+        if cleared {
             self.scroll_card_to(0);
-        } else {
-            self.pop();
         }
+        cleared
     }
 
     pub(crate) fn handle_help_key(&mut self, key: KeyEvent) -> HelpAction {

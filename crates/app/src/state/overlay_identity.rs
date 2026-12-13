@@ -2,7 +2,6 @@
 //! A retained generation cannot become current again after replacement.
 use super::{ActiveOverlay, OverlayStack};
 use crate::generation::Generation;
-use crate::App;
 use cadence_core::arrangement_view::EventKey;
 use std::sync::Arc;
 
@@ -33,22 +32,28 @@ enum RowSource {
     Directories(Arc<[Vec<String>; 2]>),
 }
 
-impl App {
-    pub fn overlay_stamp(&self) -> Option<OverlayStamp> {
+impl OverlayStack {
+    pub(crate) fn stamp(
+        &self,
+        document: &crate::Document,
+        assets: &crate::AssetCatalogs,
+        config: &cadence_core::config::UserConfig,
+        event: Option<EventKey>,
+    ) -> Option<OverlayStamp> {
         use ActiveOverlay::*;
-        let (source, selection) = match self.overlays().top()? {
+        let (source, selection) = match self.top()? {
             Browser(_) => (
-                RowSource::Samples(self.assets().sample_rows()),
-                Some(self.assets().sample_cursor()),
+                RowSource::Samples(assets.sample_rows()),
+                Some(assets.sample_cursor()),
             ),
             PresetBrowser(state) => (RowSource::Sheet, Some(state.list.cursor)),
             GrooveBrowser(state) => (RowSource::Sheet, Some(state.list.cursor)),
             FileHub(state) => (RowSource::Sheet, Some(state.cursor)),
-            ArrangementInspect => (RowSource::Inspection(self.arrange_ui().event), None),
+            ArrangementInspect => (RowSource::Inspection(event), None),
             Settings => (
                 RowSource::Directories(Arc::new([
-                    self.config().sample_dirs.clone(),
-                    self.config().preset_dirs.clone(),
+                    config.sample_dirs.clone(),
+                    config.preset_dirs.clone(),
                 ])),
                 None,
             ),
@@ -64,10 +69,10 @@ impl App {
         };
         Some(OverlayStamp {
             mapping: RowMapping {
-                rows: self.overlays().rows.clone(),
-                keyboard_session: self.overlays().keyboard_session.clone(),
-                document: self.document().generation(),
-                revision: self.revision(),
+                rows: self.rows.clone(),
+                keyboard_session: self.keyboard_session.clone(),
+                document: document.generation(),
+                revision: document.revision(),
                 source,
             },
             selection,
@@ -131,12 +136,6 @@ impl OverlayStack {
 
     // All unscoped mutation invalidates row identity. These operations touch
     // only selection or preview feedback, leaving the row mapping intact.
-    pub(crate) fn sample_selection_changed(&mut self) {
-        if let Some(ActiveOverlay::Browser(browser)) = self.stack.last_mut() {
-            browser.selection_changed();
-        }
-    }
-
     pub(crate) fn select_preview_row(&mut self, row: usize) -> bool {
         match self.stack.last_mut() {
             Some(ActiveOverlay::PresetBrowser(browser)) => {

@@ -45,7 +45,7 @@ impl JsonIndex {
     /// Bound seeks for small files independently of the total byte budget.
     const MAX_PROBES: usize = 128;
 
-    fn entry_kind(&mut self, io: &dyn HostIo, path: &Path) -> FileEntryKind {
+    fn entry_kind(&mut self, io: &dyn FileLookup, path: &Path) -> FileEntryKind {
         if let Some(summary) = self.summaries.get(path) {
             return classify_json(path, summary.as_ref());
         }
@@ -73,7 +73,7 @@ impl FileHubState {
 }
 
 fn scan_dir_entries(
-    io: &dyn HostIo,
+    io: &dyn FileLookup,
     dir: &Path,
     json: &mut JsonIndex,
     detect_bundles: bool,
@@ -133,7 +133,7 @@ fn push_scanned_entries(
     entries: &mut Vec<FileHubEntry>,
     section: &'static str,
     scanned: ScannedDir,
-    io: &dyn HostIo,
+    io: &dyn FileLookup,
     skip_seen: Option<&mut HashSet<PathBuf>>,
 ) {
     let mut skip_seen = skip_seen;
@@ -189,7 +189,7 @@ pub(super) fn is_take_jsonl_path(path: &Path) -> bool {
         .is_some_and(|n| n.to_ascii_lowercase().ends_with(".take.jsonl"))
 }
 
-fn is_portable_bundle_dir(io: &dyn HostIo, dir: &Path) -> bool {
+fn is_portable_bundle_dir(io: &dyn FileLookup, dir: &Path) -> bool {
     io.is_file(&PortableBundle::project_path(dir)) && io.is_dir(&PortableBundle::samples_dir(dir))
 }
 
@@ -222,7 +222,7 @@ pub(super) fn classify_json(path: &Path, summary: Option<&FileMetadataSummary>) 
     FileEntryKind::Json
 }
 
-pub(super) fn peek_file_preview(io: &dyn HostIo, path: &Path, kind: FileEntryKind) -> String {
+pub(super) fn peek_file_preview(io: &dyn FileLookup, path: &Path, kind: FileEntryKind) -> String {
     match kind {
         FileEntryKind::NewProject => {
             "Start a blank Cadence project using your Settings defaults (prompts if unsaved)".into()
@@ -326,7 +326,7 @@ fn json_preview(path: &Path, summary: Option<&FileMetadataSummary>) -> String {
     }
 }
 
-fn discover_bundled_examples(io: &dyn HostIo, project_dir: &Path) -> Vec<FileHubEntry> {
+fn discover_bundled_examples(io: &dyn FileLookup, project_dir: &Path) -> Vec<FileHubEntry> {
     let mut found = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut roots = Vec::new();
@@ -418,9 +418,9 @@ fn recent_project_label(path: &Path) -> String {
     file_name.to_string()
 }
 
-impl App {
+impl super::Listing<'_> {
     pub(super) fn refresh_file_hub_entries(&self, hub: &mut FileHubState) {
-        let io = self.io.as_ref();
+        let io = self.io;
         let mut entries = Vec::new();
         let query = hub.query.trim().to_ascii_lowercase();
         let matches = |label: &str, detail: &str| {
@@ -446,7 +446,7 @@ impl App {
             }
 
             let mut recent_added = 0usize;
-            for recent in &self.config().recent_projects {
+            for recent in &self.config.recent_projects {
                 if query.is_empty() && recent_added >= MAX_QUICK_RECENT {
                     break;
                 }
@@ -478,7 +478,7 @@ impl App {
                 }
             }
 
-            for ex in discover_bundled_examples(io, self.document().asset_base()) {
+            for ex in discover_bundled_examples(io, self.doc.asset_base()) {
                 if matches(&ex.label, &ex.detail) {
                     let canon = io
                         .canonicalize(&ex.path)
@@ -489,7 +489,7 @@ impl App {
             }
 
             // Named performances take priority over automatic journals in a shared session.
-            let project_dir = self.document().asset_base();
+            let project_dir = self.doc.asset_base();
             let take_dirs = [
                 (project_dir.join("takes"), "takes/ · .take.jsonl"),
                 (project_dir.clone(), ".take.jsonl"),
@@ -573,7 +573,7 @@ impl App {
                 let detail = if active {
                     format!(
                         "Active bank ({} grooves) · {parent}",
-                        self.filter_grooves().len()
+                        self.assets.filter_grooves().len()
                     )
                 } else {
                     parent
@@ -589,10 +589,10 @@ impl App {
                     });
                 }
             };
-            if let Some(active_src) = self.filter_grooves().source_path() {
+            if let Some(active_src) = self.assets.filter_grooves().source_path() {
                 push_bank(active_src.to_path_buf(), true);
             }
-            for root in self.filter_groove_search_roots() {
+            for root in self.assets.filter_groove_search_roots() {
                 if let Ok(mut found) = io.read_dir(&root) {
                     found.sort_by(|a, b| a.file_name.cmp(&b.file_name));
                     for entry in found {
@@ -610,7 +610,7 @@ impl App {
                 }
             }
 
-            for preset in self.presets().entries() {
+            for preset in self.assets.presets().entries() {
                 let cat = preset.category.as_deref().unwrap_or(&preset.id);
                 let detail = format!("Rack ({}z) · {cat}", preset.patch.zones.len());
                 if matches(&preset.name, &detail) || matches(&preset.id, &detail) {
@@ -660,7 +660,7 @@ impl App {
 
     /// Navigate into `target` directory, clearing any filter and landing the cursor on the
     /// first real entry inside the directory section (or `..` if the folder is empty).
-    fn navigate_file_hub_dir(&self, hub: &mut FileHubState, target: PathBuf) {
+    pub(super) fn navigate_file_hub_dir(&self, hub: &mut FileHubState, target: PathBuf) {
         hub.invalidate_listing();
         hub.dir = target;
         hub.query.clear();
@@ -671,13 +671,13 @@ impl App {
     }
 
     /// Navigate up to the parent directory and restore focus onto the subdirectory just exited.
-    fn navigate_file_hub_parent(&self, hub: &mut FileHubState) {
+    pub(super) fn navigate_file_hub_parent(&self, hub: &mut FileHubState) {
         let Some(parent) = hub.dir.parent().map(Path::to_path_buf) else {
             return;
         };
         let exited_dir = hub.dir.clone();
         let exited_canon = self
-            .host_io()
+            .io
             .canonicalize(&exited_dir)
             .unwrap_or_else(|_| exited_dir.clone());
         hub.invalidate_listing();
@@ -689,7 +689,7 @@ impl App {
             matches!(e.kind, FileEntryKind::Dir | FileEntryKind::Bundle)
                 && (e.path == exited_dir
                     || self
-                        .host_io()
+                        .io
                         .canonicalize(&e.path)
                         .is_ok_and(|c| c == exited_canon))
         });
@@ -710,7 +710,7 @@ impl App {
 
     fn preview_file_hub_entry(&self, entry: &FileHubEntry, index: &JsonIndex) -> String {
         if let Some(id) = entry.preset_id.as_deref() {
-            if let Some(p) = self.presets().find(id) {
+            if let Some(p) = self.assets.presets().find(id) {
                 let cat = p.category.as_deref().unwrap_or(&p.id);
                 return format!(
                     "Rack Preset ({}z) · \"{}\" [{}] · {}",
@@ -724,91 +724,52 @@ impl App {
         if let Some(summary) = index.summaries.get(&entry.path) {
             return json_preview(&entry.path, summary.as_ref());
         }
-        peek_file_preview(self.io.as_ref(), &entry.path, entry.kind)
+        peek_file_preview(self.io, &entry.path, entry.kind)
+    }
+}
+
+impl FileHubState {
+    pub(super) fn browse_key(&mut self, doc: &Document, key: KeyEvent) -> Result<super::Reply> {
+        use super::{Navigation, Reply};
+        use crate::commands::browser::FileVerb;
+        Ok(match FileVerb::resolve(self.tab, key) {
+            Some(FileVerb::PreviousTab) => Reply::Files(Navigation::Tab(self.tab.cycle(-1))),
+            Some(FileVerb::NextTab) => Reply::Files(Navigation::Tab(self.tab.cycle(1))),
+            Some(FileVerb::Reload) => Reply::Files(Navigation::Reload),
+            Some(FileVerb::Home) => Reply::Files(Navigation::Home),
+            Some(FileVerb::Project) => Reply::Files(Navigation::Folder(doc.asset_base().clone())),
+            Some(FileVerb::Parent) => Reply::Files(Navigation::Parent),
+            Some(FileVerb::Open) => return self.activate(doc),
+            None => Reply::Done,
+        })
     }
 
-    pub(super) fn handle_file_hub_browse_key(
-        &mut self,
-        hub: &mut FileHubState,
-        key: KeyEvent,
-    ) -> Result<Outcome> {
-        use crate::commands::browser::FileVerb;
-        match FileVerb::resolve(hub.tab, key) {
-            Some(FileVerb::PreviousTab) => {
-                let prev = hub.tab.cycle(-1);
-                self.switch_file_hub_tab(hub, prev);
-            }
-            Some(FileVerb::NextTab) => {
-                let next = hub.tab.cycle(1);
-                self.switch_file_hub_tab(hub, next);
-            }
-            Some(FileVerb::Reload) => {
-                let out = self.apply(Action::ReloadPresets)?;
-                hub.invalidate_listing();
-                self.refresh_file_hub_entries(hub);
-                return Ok(out);
-            }
-            Some(FileVerb::Home) => {
-                if let Some(home) = self.io.home_dir().filter(|p| self.io.is_dir(p)) {
-                    self.set_status(format!("Browsing home · {}", home.display()));
-                    self.navigate_file_hub_dir(hub, home);
-                } else {
-                    self.set_status("Home directory unavailable");
-                }
-            }
-            Some(FileVerb::Project) => {
-                let root = self.document().asset_base().clone();
-                self.set_status(format!("Browsing project folder · {}", root.display()));
-                self.navigate_file_hub_dir(hub, root);
-            }
-            Some(FileVerb::Parent) => {
-                self.navigate_file_hub_parent(hub);
-            }
-            Some(FileVerb::Open) => {
-                if let Some(entry) = hub.entries.get(hub.cursor).cloned() {
-                    match entry.kind {
-                        FileEntryKind::NewProject => return self.request_new_project(),
-                        FileEntryKind::ParentDir => {
-                            self.navigate_file_hub_parent(hub);
-                        }
-                        FileEntryKind::Dir => {
-                            if hub.tab == FileHubTab::Quick {
-                                hub.tab = FileHubTab::Browse;
-                            }
-                            self.navigate_file_hub_dir(hub, entry.path);
-                        }
-                        FileEntryKind::Bundle => {
-                            return self
-                                .request_open_project(PortableBundle::project_path(&entry.path));
-                        }
-                        FileEntryKind::Take => {
-                            return self.apply(Action::LoadTake { path: entry.path });
-                        }
-                        FileEntryKind::RackPreset => {
-                            if let Some(preset_id) = entry.preset_id.as_deref() {
-                                if let Some(catalog_entry) = self.presets().find(preset_id) {
-                                    let preset = catalog_entry.to_preset();
-                                    return self.load_file_hub_preset(preset);
-                                }
-                            }
-                            return self.import_file_hub_asset(&entry.path);
-                        }
-                        FileEntryKind::ExternalImport(_) => {
-                            return self.request_open_project(entry.path);
-                        }
-                        FileEntryKind::Project
-                        | FileEntryKind::Example
-                        | FileEntryKind::FilterGrooveBank
-                        | FileEntryKind::MidiProfile
-                        | FileEntryKind::Json => {
-                            return self.import_file_hub_asset(&entry.path);
-                        }
-                    }
-                }
-            }
-            None => {}
+    pub(super) fn open_entry(&self) -> super::Reply {
+        use super::{Navigation, Operation, Reply};
+        let Some(entry) = self.entries.get(self.cursor) else {
+            return Reply::Done;
+        };
+        match entry.kind {
+            FileEntryKind::NewProject => Reply::NewProject,
+            FileEntryKind::ParentDir => Reply::Files(Navigation::Parent),
+            FileEntryKind::Dir => Reply::Files(Navigation::Folder(entry.path.clone())),
+            FileEntryKind::Bundle => Reply::File(Operation::Project(PortableBundle::project_path(
+                &entry.path,
+            ))),
+            FileEntryKind::Take => Reply::command(Action::LoadTake {
+                path: entry.path.clone(),
+            }),
+            FileEntryKind::ExternalImport(_) => Reply::File(Operation::Project(entry.path.clone())),
+            FileEntryKind::RackPreset => Reply::File(match &entry.preset_id {
+                Some(id) => Operation::PresetId(id.clone()),
+                None => Operation::Import(entry.path.clone()),
+            }),
+            FileEntryKind::Project
+            | FileEntryKind::Example
+            | FileEntryKind::FilterGrooveBank
+            | FileEntryKind::MidiProfile
+            | FileEntryKind::Json => Reply::File(Operation::Import(entry.path.clone())),
         }
-        Ok(Outcome::default())
     }
 }
 
@@ -837,17 +798,21 @@ mod tests {
         );
         let mut app =
             App::new_with_host_io(Project::demo(), "/studio/song.json".into(), io).unwrap();
-        app.apply(crate::FileHubTarget::Tab(FileHubTab::Browse))
-            .unwrap();
+        app.apply(crate::StudioCommand::FileHub(crate::FileHubTarget::Tab(
+            FileHubTab::Browse,
+        )))
+        .unwrap();
         app.press_key("End").unwrap();
-        let hub = app.overlays().file_hub().unwrap();
+        let hub = app.editor().overlays().file_hub().unwrap();
         assert_eq!(hub.entries[hub.cursor].label, "pulse.json");
         assert_eq!(hub.entries[hub.cursor].kind, FileEntryKind::Json);
         app.press_key("Enter").unwrap();
-        assert_eq!(app.filter_grooves().grooves(), &[groove]);
-        app.apply(crate::FileHubTarget::Tab(FileHubTab::Import))
-            .unwrap();
-        let hub = app.overlays().file_hub().unwrap();
+        assert_eq!(app.assets().filter_grooves().grooves(), &[groove]);
+        app.apply(crate::StudioCommand::FileHub(crate::FileHubTarget::Tab(
+            FileHubTab::Import,
+        )))
+        .unwrap();
+        let hub = app.editor().overlays().file_hub().unwrap();
         assert!(hub.entries.iter().any(|entry| {
             entry.label == "extra.grooves.json" && entry.kind == FileEntryKind::FilterGrooveBank
         }));
@@ -863,9 +828,12 @@ mod tests {
         let mut app =
             App::new_with_host_io(Project::empty(), PathBuf::from("/music/session.json"), io)
                 .unwrap();
-        app.apply(crate::FileHubTarget::Tab(FileHubTab::Quick))
-            .unwrap();
+        app.apply(crate::StudioCommand::FileHub(crate::FileHubTarget::Tab(
+            FileHubTab::Quick,
+        )))
+        .unwrap();
         let paths = app
+            .editor()
             .overlays()
             .file_hub()
             .unwrap()
@@ -911,10 +879,13 @@ mod tests {
             ..app.config().clone()
         })
         .unwrap();
-        app.apply(crate::FileHubTarget::Tab(FileHubTab::Quick))
-            .unwrap();
+        app.apply(crate::StudioCommand::FileHub(crate::FileHubTarget::Tab(
+            FileHubTab::Quick,
+        )))
+        .unwrap();
 
         let recent_labels: Vec<String> = app
+            .editor()
             .overlays()
             .file_hub()
             .expect("file hub")

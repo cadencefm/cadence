@@ -230,12 +230,12 @@ pub(super) fn inspection_rect(viewport: Rect, theme: &Theme) -> Rect {
     super::centered(viewport, 820.0, 540.0, theme)
 }
 
-pub(crate) fn update_inspection_viewport(app: &mut cadence_app::App, viewport: Rect) {
+pub(crate) fn inspection_viewport(app: &cadence_app::App, viewport: Rect) -> InspectionViewport {
     let config = app.config();
     let ui = crate::metrics::UiMetrics::for_family(viewport, config.ui_scale, config.font_family);
     let theme = Theme::from_id(config.theme).with_font_tokens(ui.font);
     let sheet = OverlaySheet::measure(inspection_rect(viewport, &theme), &theme);
-    app.set_inspection_viewport(InspectGeometry::new(sheet.body, &theme).viewport);
+    InspectGeometry::new(sheet.body, &theme).viewport
 }
 
 pub(super) fn draw_inspect(
@@ -875,7 +875,8 @@ mod tests {
             .unwrap();
             app.apply(Action::SelectNode { node: 4 }).unwrap();
             app.apply(cadence_app::StudioCommand::OpenPalette).unwrap();
-            app.type_text("Inspect Node Dependencies").unwrap();
+            app.press_keys([cadence_app::KeyStep::text("Inspect Node Dependencies")])
+                .unwrap();
             app.press_keys(["Enter"]).unwrap();
             let frame = |app: &App| app.frame_view(&Default::default(), "test").overlay.unwrap();
             let offset = |app: &App| {
@@ -919,12 +920,12 @@ mod tests {
             assert_eq!(offset(&app), end);
             app.press_keys(["Up"]).unwrap();
             assert_eq!(offset(&app), end - 1);
-            app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(1)))
+            app.apply(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(1)))
                 .unwrap();
             assert_eq!(offset(&app), end);
             app.press_keys(["0"]).unwrap();
             assert_eq!(offset(&app), 0);
-            app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(1000)))
+            app.apply(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(1000)))
                 .unwrap();
             assert_eq!(offset(&app), end);
             apply_pane_metrics(&mut app, wide);

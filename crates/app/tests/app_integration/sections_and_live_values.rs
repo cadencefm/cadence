@@ -38,26 +38,26 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let rack_id = app.project().voice_racks().next().unwrap().id;
+    let rack_id = app.document().project().voice_racks().next().unwrap().id;
 
     app.apply(Action::CreateLane {
         name: "FollowLane".into(),
         rack: rack_id,
     })
     .unwrap();
-    let follow_lane = app.project().lanes[0].id;
+    let follow_lane = app.document().project().lanes[0].id;
     app.apply(Action::CreateLane {
         name: "OwnLane".into(),
         rack: rack_id,
     })
     .unwrap();
-    let own_lane = app.project().lanes[1].id;
+    let own_lane = app.document().project().lanes[1].id;
     app.apply(Action::CreateLane {
         name: "AnchorLane".into(),
         rack: rack_id,
     })
     .unwrap();
-    let anchor_lane = app.project().lanes[2].id;
+    let anchor_lane = app.document().project().lanes[2].id;
 
     app.apply(Action::CreateNode {
         name: Some("RootHit".into()),
@@ -67,7 +67,7 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
         },
     })
     .unwrap();
-    let root_node = app.selected_node().unwrap();
+    let root_node = app.editor().workspace().selection().node().unwrap();
 
     // Section A: 4 bars (64 steps), placed at bar 1 (step 0) and bar 9 (step 128).
     // Key = E major (root 64), tempo = 148 BPM, feel = 0.25.
@@ -77,14 +77,14 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
         length_steps: 64,
     })
     .unwrap();
-    let sec_a = app.project().sections[0].id;
-    let inst_a1 = app.project().instances[0].id;
+    let sec_a = app.document().project().sections[0].id;
+    let inst_a1 = app.document().project().instances[0].id;
     app.apply(Action::PlaceSection {
         section: sec_a,
         start_step: 128,
     })
     .unwrap();
-    let inst_a2 = app.project().instances[1].id;
+    let inst_a2 = app.document().project().instances[1].id;
 
     app.apply(Action::SetSectionKey {
         section: sec_a,
@@ -112,8 +112,8 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
         length_steps: 64,
     })
     .unwrap();
-    let sec_b = app.project().sections[1].id;
-    let inst_b = app.project().instances[2].id;
+    let sec_b = app.document().project().sections[1].id;
+    let inst_b = app.document().project().instances[2].id;
     app.apply(Action::SetSectionKey {
         section: sec_b,
         key: Some(Key {
@@ -137,7 +137,7 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
     .unwrap();
 
     // 2. `ContextMode::Own` inside SecA with a tail extending into SecB (steps 0..80 relative to SecA).
-    let mut sec_a_updated = app.project().section(sec_a).unwrap().clone();
+    let mut sec_a_updated = app.document().project().section(sec_a).unwrap().clone();
     let mut own_pl = Placement::new(9001, root_node, 0, 80);
     own_pl.context = ContextMode::Own;
     sec_a_updated.items.push(Item::Play {
@@ -192,7 +192,7 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
     })
     .unwrap();
 
-    let compiled = app.compiled_project();
+    let compiled = app.document().compiled();
     let lane_event_midi = |lane: u64, step: u64| {
         compiled
             .step_events(step)
@@ -255,7 +255,8 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
         .expect("compiled rack gain automation lane from section/instance values");
     let norm_40 = OutParam::Gain.normalize(0.40);
     let norm_90 = OutParam::Gain.normalize(0.90);
-    let norm_song = OutParam::Gain.normalize(app.rack(rack_id).unwrap().out.gain);
+    let norm_song =
+        OutParam::Gain.normalize(app.document().project().rack(rack_id).unwrap().out.gain);
     let gain_at = |auto: &cadence_core::mixer::MixerAutomation, step: u32| {
         auto.points
             .iter()
@@ -275,7 +276,8 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
     })
     .unwrap();
     let gain_lane_after = app
-        .compiled_project()
+        .document()
+        .compiled()
         .mixer
         .automations
         .iter()
@@ -288,7 +290,7 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
         })
         .unwrap();
     assert!((gain_at(gain_lane_after, 128) - norm_40).abs() < 1e-3);
-    assert!(app.project().instance(inst_a1).is_some());
+    assert!(app.document().project().instance(inst_a1).is_some());
 }
 
 #[test]
@@ -301,19 +303,19 @@ fn from_here_rewrites_song_section_and_instance_sheets_and_undoes_atomically() {
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let rack_id = app.project().voice_racks().next().unwrap().id;
+    let rack_id = app.document().project().voice_racks().next().unwrap().id;
     app.apply(Action::CreateLane {
         name: "SongLane".into(),
         rack: rack_id,
     })
     .unwrap();
-    let song_lane = app.project().lanes[0].id;
+    let song_lane = app.document().project().lanes[0].id;
     app.apply(Action::CreateLane {
         name: "SecLane".into(),
         rack: rack_id,
     })
     .unwrap();
-    let sec_lane = app.project().lanes[1].id;
+    let sec_lane = app.document().project().lanes[1].id;
 
     // Shared motif playing degree 1 on step 0 of every bar.
     app.apply(Action::CreateNode {
@@ -324,7 +326,7 @@ fn from_here_rewrites_song_section_and_instance_sheets_and_undoes_atomically() {
         },
     })
     .unwrap();
-    let motif_id = app.selected_node().unwrap();
+    let motif_id = app.editor().workspace().selection().node().unwrap();
 
     // 1. Song-sheet placement on SongLane straddling bar 3 (bars 1..5 -> steps 0..64).
     app.apply(Action::PlaceNode {
@@ -346,16 +348,16 @@ fn from_here_rewrites_song_section_and_instance_sheets_and_undoes_atomically() {
         length_steps: 32,
     })
     .unwrap();
-    let hook_sec = app.project().sections[0].id;
+    let hook_sec = app.document().project().sections[0].id;
     app.apply(Action::PlaceSection {
         section: hook_sec,
         start_step: 96,
     })
     .unwrap();
-    let hook_inst_late = app.project().instances[1].id;
+    let hook_inst_late = app.document().project().instances[1].id;
 
     // Put SharedMotif inside Hook on SecLane.
-    let mut hook = app.project().section(hook_sec).unwrap().clone();
+    let mut hook = app.document().project().section(hook_sec).unwrap().clone();
     hook.items.push(Item::Play {
         lane: sec_lane,
         placement: Placement::new(9101, motif_id, 0, 32),
@@ -372,8 +374,8 @@ fn from_here_rewrites_song_section_and_instance_sheets_and_undoes_atomically() {
         length_steps: 32,
     })
     .unwrap();
-    let outro_sec = app.project().sections[1].id;
-    let mut outro = app.project().section(outro_sec).unwrap().clone();
+    let outro_sec = app.document().project().sections[1].id;
+    let mut outro = app.document().project().section(outro_sec).unwrap().clone();
     outro.items.push(Item::Play {
         lane: sec_lane,
         placement: Placement::new(9102, motif_id, 0, 32),
@@ -383,13 +385,25 @@ fn from_here_rewrites_song_section_and_instance_sheets_and_undoes_atomically() {
     })
     .unwrap();
 
-    let snapshot_before = app.project().clone();
-    let orig_midi = pitch_midi(app.project().root_midi, &app.project().scale, 1, 0, 0);
-    let edited_midi = pitch_midi(app.project().root_midi, &app.project().scale, 5, 0, 0);
+    let snapshot_before = app.document().project().clone();
+    let orig_midi = pitch_midi(
+        app.document().project().root_midi,
+        &app.document().project().scale,
+        1,
+        0,
+        0,
+    );
+    let edited_midi = pitch_midi(
+        app.document().project().root_midi,
+        &app.document().project().scale,
+        5,
+        0,
+        0,
+    );
 
     // Position Arrange cursor at bar 3 (step 32), arm `from_here`, and edit SharedMotif step 0 -> degree 5.
-    app.apply(cadence_app::Cursor::Score(None, 32));
-    app.set_from_here(true);
+    app.apply(cadence_app::Cursor::Score(None, 32)).unwrap();
+    app.apply(cadence_app::Command::ArmFromHere).unwrap();
     app.apply(Action::SetNote {
         node: motif_id,
         step: 0,
@@ -397,13 +411,19 @@ fn from_here_rewrites_song_section_and_instance_sheets_and_undoes_atomically() {
     })
     .unwrap();
 
-    assert!(!app.from_here(), "from_here must disarm after commit");
-    let forked_id = app.selected_node().unwrap();
+    assert!(
+        !app.playback().is_from_here_armed(),
+        "from_here must disarm after commit"
+    );
+    let forked_id = app.editor().workspace().selection().node().unwrap();
     assert_ne!(forked_id, motif_id);
 
     // Original node is untouched; forked node carries degree 5.
     assert_eq!(
-        app.value_of(Some(motif_id), cadence_app::EditScope::Definition, 0)
+        app.editor()
+            .workspace()
+            .material_context(app.document().project())
+            .value_of(Some(motif_id), cadence_app::EditScope::Definition, 0)
             .unwrap()
             .notes()
             .unwrap()[0]
@@ -411,7 +431,10 @@ fn from_here_rewrites_song_section_and_instance_sheets_and_undoes_atomically() {
         cadence_core::music::Pitch::degree(1)
     );
     assert_eq!(
-        app.value_of(Some(forked_id), cadence_app::EditScope::Definition, 0)
+        app.editor()
+            .workspace()
+            .material_context(app.document().project())
+            .value_of(Some(forked_id), cadence_app::EditScope::Definition, 0)
             .unwrap()
             .notes()
             .unwrap()[0]
@@ -420,7 +443,7 @@ fn from_here_rewrites_song_section_and_instance_sheets_and_undoes_atomically() {
     );
 
     // SongLane straddling placement was split at step 32: head keeps motif_id, tail plays forked_id.
-    let song_placements = &app.lane(song_lane).unwrap().placements;
+    let song_placements = &app.document().project().lane(song_lane).unwrap().placements;
     assert_eq!(song_placements.len(), 2);
     assert_eq!(song_placements[0].start_step, 0);
     assert_eq!(song_placements[0].length_steps, 32);
@@ -431,7 +454,7 @@ fn from_here_rewrites_song_section_and_instance_sheets_and_undoes_atomically() {
 
     // Outro (placed solely after bar 3) updated its Section.items directly to forked_id.
     assert_eq!(
-        app.project().section(outro_sec).unwrap().items[0]
+        app.document().project().section(outro_sec).unwrap().items[0]
             .as_play()
             .unwrap()
             .node,
@@ -440,13 +463,14 @@ fn from_here_rewrites_song_section_and_instance_sheets_and_undoes_atomically() {
     // Hook (which has an instance BEFORE bar 3) kept its Section.items on motif_id and created an
     // Instance override on hook_inst_late!
     assert_eq!(
-        app.project().section(hook_sec).unwrap().items[0]
+        app.document().project().section(hook_sec).unwrap().items[0]
             .as_play()
             .unwrap()
             .node,
         motif_id
     );
     assert!(app
+        .document()
         .project()
         .instance(hook_inst_late)
         .unwrap()
@@ -455,7 +479,7 @@ fn from_here_rewrites_song_section_and_instance_sheets_and_undoes_atomically() {
         .any(|item| item.as_play().is_some_and(|p| p.node == forked_id)));
 
     // Verify compiled MIDI pitches before vs from bar 3 onward across ALL sheets!
-    let compiled = app.compiled_project();
+    let compiled = app.document().compiled();
     let midi_at = |lane: u64, step: u64| {
         compiled
             .step_events(step)
@@ -472,7 +496,7 @@ fn from_here_rewrites_song_section_and_instance_sheets_and_undoes_atomically() {
 
     // Single atomic Undo restores all sheets and removes the forked node.
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project(), &snapshot_before);
+    assert_eq!(app.document().project(), &snapshot_before);
 }
 
 #[test]
@@ -480,18 +504,18 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
     let mut app = demo_app();
 
     // Prepare a Sound address (Synth Cutoff) + Score addresses (Node Transpose, Lane Dynamics, Song Tempo).
-    let rack_id = app.project().voice_racks().next().unwrap().id;
+    let rack_id = app.document().project().voice_racks().next().unwrap().id;
     let cutoff_param = InstrumentParam::parse_for_rack(
         "cutoff",
-        app.project().voice_patch(rack_id).unwrap(),
+        app.document().project().voice_patch(rack_id).unwrap(),
         true,
     )
     .unwrap();
     let cutoff_addr = ParamRef::from_voice(rack_id, cutoff_param);
 
     // Add a Transpose stage onto lane 0's first placement so we have a `ParamRef::Node`.
-    let pl0_id = app.project().lanes[0].placements[0].id;
-    let lane0_id = app.project().lanes[0].id;
+    let pl0_id = app.document().project().lanes[0].placements[0].id;
+    let lane0_id = app.document().project().lanes[0].id;
     app.apply(Action::Wrap {
         site: ChainSite::Placement(pl0_id),
         transform: TransformOp::Transpose { semitones: 0 },
@@ -499,7 +523,7 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
         name: Some("LeadTranspose".into()),
     })
     .unwrap();
-    let transpose_node = app.placement(pl0_id).unwrap().1.node;
+    let transpose_node = app.document().project().placement(pl0_id).unwrap().1.node;
     let node_tr_addr = ParamRef::Node {
         node: transpose_node,
         param: NodeParam::Transpose,
@@ -532,7 +556,7 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
         },
     })
     .unwrap();
-    let cut_curve_id = app.selected_node().unwrap();
+    let cut_curve_id = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::AddModulation {
         name: "CutMod".into(),
         target: cutoff_addr,
@@ -554,7 +578,7 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
         },
     })
     .unwrap();
-    let tr_curve_id = app.selected_node().unwrap();
+    let tr_curve_id = app.editor().workspace().selection().node().unwrap();
     app.apply(Action::AddModulation {
         name: "TrMod".into(),
         target: node_tr_addr,
@@ -563,8 +587,8 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
     .unwrap();
 
     // 1. Live values riding on Sound & Score addresses stay ephemeral (revision & Project untouched).
-    let rev_before = app.revision();
-    let proj_before = app.project().clone();
+    let rev_before = app.document().revision();
+    let proj_before = app.document().project().clone();
     let tempo_norm_150 = ConductorSlotParam::Tempo.normalize(150.0);
 
     app.apply(Action::LiveValue {
@@ -578,32 +602,43 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
     })
     .unwrap();
     assert_eq!(
-        app.revision(),
+        app.document().revision(),
         rev_before,
         "LiveValue must not bump revision"
     );
     assert_eq!(
-        app.project(),
+        app.document().project(),
         &proj_before,
         "LiveValue must not mutate Project"
     );
-    assert_eq!(app.live().live_value(cutoff_addr), Some(0.85));
-    assert_eq!(app.live().live_value(tempo_addr), Some(tempo_norm_150));
+    assert_eq!(
+        app.playback().performance().live_value(cutoff_addr),
+        Some(0.85)
+    );
+    assert_eq!(
+        app.playback().performance().live_value(tempo_addr),
+        Some(tempo_norm_150)
+    );
     assert_eq!(snap_view(&app).chrome.live_values, 2);
     assert!(
-        (app.project().tempo_at(0, app.live().live_values()) - 150.0).abs() < 0.05,
+        (app.document()
+            .project()
+            .tempo_at(0, app.playback().performance().live_values())
+            - 150.0)
+            .abs()
+            < 0.05,
         "live tempo must be reflected immediately"
     );
 
     // ReleaseLiveValues restores everything cleanly with zero revision change.
     app.apply(Action::ReleaseLiveValues).unwrap();
-    assert!(app.live().live_values().is_empty());
-    assert_eq!(app.revision(), rev_before);
+    assert!(app.playback().performance().live_values().is_empty());
+    assert_eq!(app.document().revision(), rev_before);
     assert_eq!(snap_view(&app).chrome.live_values, 0);
 
     // 2. `KeepLiveValue { flatten: false }` on a driven curve inserts/updates a breakpoint at the
     //    current song step non-destructively (modulation stays intact) and releases the live value.
-    app.apply(cadence_app::Cursor::Score(None, 4));
+    app.apply(cadence_app::Cursor::Score(None, 4)).unwrap();
     app.apply(Action::LiveValue {
         target: cutoff_addr,
         value: Some(0.77),
@@ -614,12 +649,12 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
         flatten: false,
     })
     .unwrap();
-    assert_eq!(app.live().live_value(cutoff_addr), None);
+    assert_eq!(app.playback().performance().live_value(cutoff_addr), None);
     assert!(
-        app.project().driver(cutoff_addr).is_some(),
+        app.document().project().driver(cutoff_addr).is_some(),
         "flatten: false must keep the driving Modulation intact"
     );
-    match &app.node(cut_curve_id).unwrap().body {
+    match &app.document().project().node(cut_curve_id).unwrap().body {
         NodeBody::Values { points, .. } => {
             let pt = points
                 .iter()
@@ -631,7 +666,7 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
     }
     // Single Undo removes the inserted breakpoint cleanly.
     app.apply(Action::Undo).unwrap();
-    match &app.node(cut_curve_id).unwrap().body {
+    match &app.document().project().node(cut_curve_id).unwrap().body {
         NodeBody::Values { points, .. } => {
             assert!(!points.iter().any(|p| p.step == 4));
         }
@@ -649,12 +684,13 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
         flatten: true,
     })
     .unwrap();
-    assert_eq!(app.live().live_value(cutoff_addr), None);
+    assert_eq!(app.playback().performance().live_value(cutoff_addr), None);
     assert!(
-        app.project().driver(cutoff_addr).is_none(),
+        app.document().project().driver(cutoff_addr).is_none(),
         "flatten: true must remove the driving Modulation"
     );
     let written_cutoff_norm = app
+        .document()
         .project()
         .voice_patch(rack_id)
         .unwrap()
@@ -664,13 +700,13 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
 
     // Single Undo restores both the Modulation and original base cutoff!
     app.apply(Action::Undo).unwrap();
-    assert!(app.project().driver(cutoff_addr).is_some());
+    assert!(app.document().project().driver(cutoff_addr).is_some());
 
     // 4. `KeepAllLiveValues { flatten: false }` commits mixed Sound (driven) + Score (undriven
     //    Lane Dynamics & Song Tempo) live values in ONE atomic undoable transaction.
-    let pre_keep_all = app.project().clone();
+    let pre_keep_all = app.document().project().clone();
     let dyn_norm = VoiceSlotParam::Dynamics.normalize(0.50);
-    app.apply(cadence_app::Cursor::Score(None, 12));
+    app.apply(cadence_app::Cursor::Score(None, 12)).unwrap();
     app.apply(Action::LiveValue {
         target: cutoff_addr,
         value: Some(0.91),
@@ -686,15 +722,26 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
         value: Some(tempo_norm_150),
     })
     .unwrap();
-    assert_eq!(app.live().live_values().len(), 3);
+    assert_eq!(app.playback().performance().live_values().len(), 3);
 
     app.apply(Action::KeepAllLiveValues { flatten: false })
         .unwrap();
-    assert!(app.live().live_values().is_empty());
-    assert!(app.project().driver(cutoff_addr).is_some());
-    assert!((app.project().bpm.as_f64() - 150.0).abs() < 0.05);
-    assert!((app.lane(lane0_id).unwrap().voice.dynamics.unwrap() - 0.50).abs() < 0.02);
-    match &app.node(cut_curve_id).unwrap().body {
+    assert!(app.playback().performance().live_values().is_empty());
+    assert!(app.document().project().driver(cutoff_addr).is_some());
+    assert!((app.document().project().bpm.as_f64() - 150.0).abs() < 0.05);
+    assert!(
+        (app.document()
+            .project()
+            .lane(lane0_id)
+            .unwrap()
+            .voice
+            .dynamics
+            .unwrap()
+            - 0.50)
+            .abs()
+            < 0.02
+    );
+    match &app.document().project().node(cut_curve_id).unwrap().body {
         NodeBody::Values { points, .. } => {
             let pt = points
                 .iter()
@@ -707,7 +754,7 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
 
     // Single Undo reverts all 3 kept live values together!
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project(), &pre_keep_all);
+    assert_eq!(app.document().project(), &pre_keep_all);
 
     // 5. `KeepAllLiveValues { flatten: true }` flattens BOTH driven Sound (cutoff) AND driven
     //    Score (NodeParam::Transpose) in ONE transaction.
@@ -724,19 +771,21 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
     .unwrap();
     app.apply(Action::KeepAllLiveValues { flatten: true })
         .unwrap();
-    assert!(app.live().live_values().is_empty());
-    assert!(app.project().driver(cutoff_addr).is_none());
-    assert!(app.project().driver(node_tr_addr).is_none());
+    assert!(app.playback().performance().live_values().is_empty());
+    assert!(app.document().project().driver(cutoff_addr).is_none());
+    assert!(app.document().project().driver(node_tr_addr).is_none());
     assert_eq!(
-        app.node(transpose_node)
+        app.document()
+            .project()
+            .node(transpose_node)
             .unwrap()
             .body
             .read_param(NodeParam::Transpose),
         Some(12.0)
     );
     app.apply(Action::Undo).unwrap();
-    assert!(app.project().driver(cutoff_addr).is_some());
-    assert!(app.project().driver(node_tr_addr).is_some());
+    assert!(app.document().project().driver(cutoff_addr).is_some());
+    assert!(app.document().project().driver(node_tr_addr).is_some());
 }
 
 #[test]
@@ -748,13 +797,13 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let rack_id = app.project().voice_racks().next().unwrap().id;
+    let rack_id = app.document().project().voice_racks().next().unwrap().id;
     app.apply(Action::CreateLane {
         name: "Lead".into(),
         rack: rack_id,
     })
     .unwrap();
-    let lane_id = app.project().lanes[0].id;
+    let lane_id = app.document().project().lanes[0].id;
 
     app.apply(Action::CreateNode {
         name: Some("Motif".into()),
@@ -764,7 +813,7 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
         },
     })
     .unwrap();
-    let motif = app.selected_node().unwrap();
+    let motif = app.editor().workspace().selection().node().unwrap();
 
     app.apply(Action::CreateNode {
         name: Some("Answer".into()),
@@ -774,14 +823,14 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
         },
     })
     .unwrap();
-    let answer = app.selected_node().unwrap();
+    let answer = app.editor().workspace().selection().node().unwrap();
 
     app.apply(Action::VaryNode {
         base: motif,
         name: Some("ChorusHook".into()),
     })
     .unwrap();
-    let hook = app.selected_node().unwrap();
+    let hook = app.editor().workspace().selection().node().unwrap();
 
     app.apply(Action::CreateNode {
         name: Some("FilterContour".into()),
@@ -796,7 +845,7 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
         },
     })
     .unwrap();
-    let curve = app.selected_node().unwrap();
+    let curve = app.editor().workspace().selection().node().unwrap();
 
     // Place Motif in bar 1..5 wrapped in Every(4, Answer) -> Control(Cutoff, FilterContour),
     // and ChorusHook in bar 5..9 wrapped in Control(Cutoff, FilterContour).
@@ -811,7 +860,7 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let p1 = app.selected_placement().unwrap();
+    let p1 = app.editor().workspace().selection().placement().unwrap();
     app.apply(Action::Wrap {
         site: ChainSite::Placement(p1),
         transform: TransformOp::Every { interval: 4 },
@@ -840,7 +889,7 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    let p2 = app.selected_placement().unwrap();
+    let p2 = app.editor().workspace().selection().placement().unwrap();
     app.apply(Action::Wrap {
         site: ChainSite::Placement(p2),
         transform: TransformOp::Control {
@@ -889,7 +938,7 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
         .find(|d| d.kind == cadence_app::DeckKind::Pattern)
         .expect("Material Rack tile")
         .id;
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectMaterialStage {
+    app.apply(cadence_app::pointer::MaterialOp::SelectMaterialStage {
         tile: pat_tile,
         node_id: every_stage_id,
         step: None,
@@ -927,28 +976,28 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
     // Open ChorusHook in the Pattern deck and jump to Section 2 (`Alt+2`) while stopped.
     app.apply(Action::SelectNode { node: hook }).unwrap();
     assert_eq!(
-        app.focused_deck_kind(),
+        app.editor().workspace().focused_deck_kind(),
         Some(cadence_app::DeckKind::Pattern)
     );
-    assert_eq!(app.selected_node(), Some(hook));
+    assert_eq!(app.editor().workspace().selection().node(), Some(hook));
     let _ = app
-        .handle_key(cadence_app::KeyEvent::new(
+        .apply(cadence_app::KeyEvent::new(
             cadence_app::KeyCode::Char('2'),
             cadence_app::KeyModifiers::ALT,
         ))
         .unwrap();
     assert_eq!(
-        app.selected_node(),
+        app.editor().workspace().selection().node(),
         Some(hook),
         "jumping sections while focused on Pattern deck must not overwrite selected_node with outer wrapper"
     );
-    assert_eq!(app.arrange_ui().step, 64);
+    assert_eq!(app.editor().workspace().arrange().step, 64);
 
     // Inspecting a lane updates the status line cleanly.
     app.set_status("Stale status");
     app.apply(StudioCommand::InspectLane(lane_id)).unwrap();
-    let lane_name = app.lane(lane_id).unwrap().name.clone();
-    let rack_name = app.rack(rack_id).unwrap().name.clone();
+    let lane_name = app.document().project().lane(lane_id).unwrap().name.clone();
+    let rack_name = app.document().project().rack(rack_id).unwrap().name.clone();
     assert!(
         app.status().contains(&lane_name) && app.status().contains(&rack_name),
         "open_lane must report lane and rack in status, got: {}",
@@ -973,19 +1022,19 @@ fn section_and_instance_node_overrides_apply_trace_and_undo_atomically() {
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let rack_id = app.project().racks[0].id;
+    let rack_id = app.document().project().racks[0].id;
     app.apply(Action::CreateLane {
         name: "Pad".into(),
         rack: rack_id,
     })
     .unwrap();
-    let lane_pad = app.project().lanes[0].id;
+    let lane_pad = app.document().project().lanes[0].id;
     app.apply(Action::CreateLane {
         name: "Arp".into(),
         rack: rack_id,
     })
     .unwrap();
-    let lane_arp = app.project().lanes[1].id;
+    let lane_arp = app.document().project().lanes[1].id;
 
     // Shared Chord Cell (degree 1) and alternative (degree 5), plus Transpose(+0) wrapper for Arp.
     app.apply(Action::CreateNode {
@@ -998,7 +1047,7 @@ fn section_and_instance_node_overrides_apply_trace_and_undo_atomically() {
         },
     })
     .unwrap();
-    let chord_id = app.project().nodes.last().unwrap().id;
+    let chord_id = app.document().project().nodes.last().unwrap().id;
 
     app.apply(Action::CreateNode {
         name: Some("ChordAlt".into()),
@@ -1010,7 +1059,7 @@ fn section_and_instance_node_overrides_apply_trace_and_undo_atomically() {
         },
     })
     .unwrap();
-    let chord_alt_id = app.project().nodes.last().unwrap().id;
+    let chord_alt_id = app.document().project().nodes.last().unwrap().id;
 
     app.apply(Action::CreateNode {
         name: Some("ChordOct".into()),
@@ -1022,7 +1071,7 @@ fn section_and_instance_node_overrides_apply_trace_and_undo_atomically() {
         },
     })
     .unwrap();
-    let arp_id = app.project().nodes.last().unwrap().id;
+    let arp_id = app.document().project().nodes.last().unwrap().id;
 
     app.apply(Action::CreateSection {
         name: "Build".into(),
@@ -1030,13 +1079,13 @@ fn section_and_instance_node_overrides_apply_trace_and_undo_atomically() {
         length_steps: 32,
     })
     .unwrap();
-    let sec_id = app.project().sections[0].id;
+    let sec_id = app.document().project().sections[0].id;
     app.apply(Action::PlaceSection {
         section: sec_id,
         start_step: 32,
     })
     .unwrap();
-    let inst_2 = app.project().instances[1].id;
+    let inst_2 = app.document().project().instances[1].id;
 
     app.apply(Action::PlaceNode {
         lane: lane_pad,
@@ -1069,9 +1118,21 @@ fn section_and_instance_node_overrides_apply_trace_and_undo_atomically() {
     })
     .unwrap();
 
-    let pad_b1 = app.project().trace_step(lane_pad, 0, &[]).unwrap();
-    let pad_b2 = app.project().trace_step(lane_pad, 32, &[]).unwrap();
-    let arp_b2 = app.project().trace_step(lane_arp, 32, &[]).unwrap();
+    let pad_b1 = app
+        .document()
+        .project()
+        .trace_step(lane_pad, 0, &[])
+        .unwrap();
+    let pad_b2 = app
+        .document()
+        .project()
+        .trace_step(lane_pad, 32, &[])
+        .unwrap();
+    let arp_b2 = app
+        .document()
+        .project()
+        .trace_step(lane_arp, 32, &[])
+        .unwrap();
     assert_eq!(pad_b1.resolution, StepResolution::Sounded);
     assert_eq!(pad_b2.resolution, StepResolution::Sounded);
     assert_eq!(arp_b2.resolution, StepResolution::Sounded);
@@ -1085,7 +1146,11 @@ fn section_and_instance_node_overrides_apply_trace_and_undo_atomically() {
 
     // Undo restores Build II back to shared ChordCell cleanly.
     app.apply(Action::Undo).unwrap();
-    let pad_b2_undone = app.project().trace_step(lane_pad, 32, &[]).unwrap();
+    let pad_b2_undone = app
+        .document()
+        .project()
+        .trace_step(lane_pad, 32, &[])
+        .unwrap();
     assert_eq!(pad_b2_undone.sounding_notes[0].midi, 60);
     assert_eq!(pad_b2_undone.stages[0].override_scope, None);
 
@@ -1097,7 +1162,8 @@ fn section_and_instance_node_overrides_apply_trace_and_undo_atomically() {
     })
     .unwrap();
     assert_eq!(
-        app.project()
+        app.document()
+            .project()
             .trace_step(lane_pad, 0, &[])
             .unwrap()
             .sounding_notes[0]
@@ -1105,7 +1171,8 @@ fn section_and_instance_node_overrides_apply_trace_and_undo_atomically() {
         67
     );
     assert_eq!(
-        app.project()
+        app.document()
+            .project()
             .trace_step(lane_arp, 32, &[])
             .unwrap()
             .sounding_notes[0]

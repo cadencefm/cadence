@@ -1,11 +1,46 @@
-//! Unified tethered Capsule Radial engine (`OverlayView::Radial`) uniting element Sculpt
-//! parameter sliders + contextual Actions (`;` / `Right-Click`), per-parameter `;` bind
-//! sub-rings (`Assign Macro ▸`, `MIDI Learn`, `Modulation Curve ▸`), and global leader
-//! radials (`g`, `t`, `z`, `v`, `Alt+Enter` Stage, `m` Interpolation).
-
+//! Radial menus project typed targets and commands from the current lens.
 mod builders;
 mod exec;
 mod leaders;
+
+/// Input-independent data needed to describe the available musical operations.
+pub struct Menu<'a> {
+    workspace: &'a crate::workspace::Workspace,
+    playback: &'a crate::Playback,
+    project: &'a crate::Project,
+    parameters: crate::param_ops::Parameters<'a>,
+    capture: &'a crate::CaptureSession,
+    bank: crate::commands::performance::PerformanceBank<'a>,
+    bindings: crate::Bindings,
+}
+
+impl<'a> Menu<'a> {
+    pub(crate) fn new(
+        playback: &'a crate::Playback,
+        editor: &'a crate::Editor,
+        parameters: crate::param_ops::Parameters<'a>,
+        capture: &'a crate::CaptureSession,
+    ) -> Self {
+        let project = playback.document().project();
+        Self {
+            workspace: editor.workspace(),
+            playback,
+            project,
+            parameters,
+            capture,
+            bank: crate::commands::performance::PerformanceBank::new(project, editor.input()),
+            bindings: editor.bindings(project, capture),
+        }
+    }
+
+    fn controls(&self) -> crate::Controls<'a> {
+        crate::Controls::new(
+            self.workspace,
+            self.parameters,
+            self.playback.document().flags(),
+        )
+    }
+}
 
 use crate::layout::{DeckKind, TileId};
 use crate::StudioCommand;
@@ -980,7 +1015,7 @@ impl RadialMenuState {
         self.ring.clone()
     }
 
-    fn push(&mut self, mut ring: RadialRing) {
+    pub(in crate::controller::editor) fn push(&mut self, mut ring: RadialRing) {
         ring.hover_active = matches!(self.origin, RadialOrigin::Keyboard);
         self.ring.invalidate();
         self.stack.push(ring);
@@ -1020,9 +1055,9 @@ impl RadialMenuState {
         self.leader() == Some(RadialLeader::Stage)
     }
 
-    pub(crate) fn crown_subtitle(&self, live: &crate::LiveSession) -> Option<String> {
+    pub(crate) fn crown_subtitle(&self, stage: &crate::Staging) -> Option<String> {
         if self.reviewing_stage() {
-            live.stage_summary()
+            stage.summary()
         } else {
             self.active_ring()?.subtitle.clone()
         }

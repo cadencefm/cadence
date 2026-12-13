@@ -90,9 +90,12 @@ fn input_session(root: &std::path::Path) -> (App, AudioRuntime, RecordingTestHoo
     let path = root.join("capture.json");
     let lib = cadence_core::sampler::SampleLibrary::from_roots_only(&[], Some(&path));
     let mut app = crate::common::app_with_os_io(Project::empty(), path, lib);
-    let mut engine =
-        AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
-            .unwrap();
+    let mut engine = AudioRuntime::start_with_samples(
+        app.playback().audio_score().clone(),
+        app.assets().resolved().bank(),
+        true,
+    )
+    .unwrap();
     let mut hooks = RecordingTestHooks::default();
     let input = app
         .apply(Action::ConfigureAudioInput {
@@ -150,9 +153,9 @@ fn stop_and_drain(
 fn recording_collision_retry_writes_the_original_frames_once() {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, mut engine, mut hooks) = input_session(dir.path());
-    let before = app.project().clone();
+    let before = app.document().project().clone();
     let path = capture_phrase(&mut app, &mut engine, &mut hooks);
-    assert!(!app.request_quit().quit);
+    assert!(!app.apply(cadence_app::StudioCommand::Quit).unwrap().quit);
     assert!(app.apply(Action::New { title: None }).is_err());
     assert!(app.recording().is_active());
     let sealed = stop_and_drain(&mut app, &mut engine, &mut hooks);
@@ -164,8 +167,8 @@ fn recording_collision_retry_writes_the_original_frames_once() {
     let frame = app.frame_view(&engine.snapshot(), "");
     assert!(frame.chrome.status.contains("held in memory"));
     assert_eq!(frame.chrome.status.matches("phrase.wav").count(), 1);
-    assert!(app.in_confirm_mode());
-    assert_eq!(app.revision(), 0);
+    assert!(app.bindings().confirming());
+    assert_eq!(app.document().revision(), 0);
     assert_eq!(app.assets().sample_count(), 0);
     app.press_key("Esc").unwrap();
     assert!(app.apply(free_arm()).is_err());
@@ -180,8 +183,8 @@ fn recording_collision_retry_writes_the_original_frames_once() {
         .unwrap()
         .recording_command
         .is_none());
-    assert!(!app.request_quit().quit);
-    assert!(app.in_confirm_mode());
+    assert!(!app.apply(cadence_app::StudioCommand::Quit).unwrap().quit);
+    assert!(app.bindings().confirming());
     let retry = app.press_key("Enter").unwrap();
     assert!(retry.recording_write.is_some());
     assert!(apply_outcome_with_hooks(&mut app, Some(&mut engine), &sealed, &mut hooks).is_err());
@@ -191,8 +194,8 @@ fn recording_collision_retry_writes_the_original_frames_once() {
     assert!(!app.recording().needs_recovery());
     assert!(apply_outcome_with_hooks(&mut app, Some(&mut engine), &retry, &mut hooks).is_err());
     assert_eq!(std::fs::read(path).unwrap(), b"prior recording");
-    assert_eq!(app.revision(), 1);
-    let bank = app.sample_bank();
+    assert_eq!(app.document().revision(), 1);
+    let bank = app.assets().resolved().bank();
     assert_eq!(bank.len(), 1);
     let expected = dir.path().join("expected.wav");
     cadence_engine::audio::finalize_recording_wav(
@@ -207,7 +210,7 @@ fn recording_collision_retry_writes_the_original_frames_once() {
         std::fs::read(expected).unwrap()
     );
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project(), &before);
+    assert_eq!(app.document().project(), &before);
     engine.shutdown();
 }
 
@@ -224,11 +227,11 @@ fn failed_folder_keeps_audio_through_multiple_attempts_until_confirmed_discard()
     assert!(apply_outcome_with_hooks(&mut app, Some(&mut engine), &retry, &mut hooks).is_err());
     app.press_key("Esc").unwrap();
     app.apply(Action::CancelAudioRecord).unwrap();
-    assert!(app.in_confirm_mode());
+    assert!(app.bindings().confirming());
     assert!(app.recording().needs_recovery());
     app.press_key("y").unwrap();
     assert!(!app.recording().needs_recovery());
-    assert!(app.request_quit().quit);
+    assert!(app.apply(cadence_app::StudioCommand::Quit).unwrap().quit);
     assert_eq!(std::fs::read(blocked).unwrap(), b"occupied");
     assert!(!path.exists());
     assert!(apply_outcome_with_hooks(&mut app, Some(&mut engine), &retry, &mut hooks).is_err());
@@ -263,7 +266,8 @@ fn stale_commands_cannot_stop_another_recording_and_panic_preserves_audio() {
     let Some(RecordingHostCommand::Arm { request }) = &prior.recording_command else {
         panic!("expected an arm request")
     };
-    app.set_recording_preview_peaks(request, vec![(0.2, 0.4)]);
+    app.recording_input()
+        .update_peaks(request, vec![(0.2, 0.4)]);
     assert!(app.recording().live_peaks().is_empty());
     for old in [prior, stop, cancel] {
         assert!(apply_outcome_with_hooks(&mut app, Some(&mut engine), &old, &mut hooks).is_err());
@@ -275,7 +279,7 @@ fn stale_commands_cannot_stop_another_recording_and_panic_preserves_audio() {
     }
     let panic = app.apply(Action::AudioPanic).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, panic);
-    assert!(!app.request_quit().quit);
+    assert!(!app.apply(cadence_app::StudioCommand::Quit).unwrap().quit);
     let (_, sealed) = hooks.recorder.poll(&mut app, &mut engine);
     dispatch(&mut app, &mut engine, &mut hooks, sealed.unwrap());
     assert_eq!(hound::WavReader::open(path).unwrap().duration(), 4_410);
@@ -292,7 +296,7 @@ fn abrupt_window_exit_flushes_a_recording_before_project_recovery() {
         .finish_on_exit(&mut app, &mut engine)
         .unwrap();
     assert_eq!(hound::WavReader::open(path).unwrap().duration(), 4_410);
-    assert!(app.dirty());
+    assert!(app.document().dirty());
     assert!(!app.recording().needs_recovery());
     engine.shutdown();
 }
@@ -307,9 +311,12 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
 
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project_path));
     let mut app = crate::common::app_with_os_io(project, project_path, lib);
-    let mut engine =
-        AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
-            .unwrap();
+    let mut engine = AudioRuntime::start_with_samples(
+        app.playback().audio_score().clone(),
+        app.assets().resolved().bank(),
+        true,
+    )
+    .unwrap();
     let mut hooks = RecordingTestHooks::default();
 
     // 1. Toggling audio recording before selecting an audio input device gives actionable guidance.
@@ -417,6 +424,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     assert_eq!(wav_reader.spec().sample_format, hound::SampleFormat::Int);
 
     let rack = app
+        .document()
         .project()
         .voice_racks()
         .find(|r| r.name == "LeadTake")
@@ -431,12 +439,13 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
         .expect("LeadTake zone must hold Sampler module with sample path");
     assert!(sampler_path.contains("samples/recordings/"));
     assert!(
-        !app.sample_bank().is_empty(),
+        !app.assets().resolved().bank().is_empty(),
         "recorded WAV must be loaded into live SampleBank"
     );
 
     // Verify arranged Placement landed on bar 1 (step 0) on LeadTake's lane.
     let lane = app
+        .document()
         .project()
         .lanes
         .iter()
@@ -447,14 +456,15 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
         .first()
         .expect("arranged Placement must exist for LeadTake");
     assert!(
-        app.project().node(placement.node).is_some(),
+        app.document().project().node(placement.node).is_some(),
         "trigger Node must exist for LeadTake placement"
     );
     assert_eq!(placement.start_step, 0);
 
     // 5. Offline-render the project and confirm the recorded clip plays back audibly!
-    let compiled = app.project().compile().unwrap();
-    let report = render_measure_report(&compiled, app.sample_bank(), 1, 24_000).unwrap();
+    let compiled = app.document().project().compile().unwrap();
+    let report =
+        render_measure_report(&compiled, app.assets().resolved().bank(), 1, 24_000).unwrap();
     assert!(
         report.output.peak[0] > 0.05 && report.output.peak[1] > 0.05,
         "recorded 24-bit clip must play back audibly through Sampler Rack: peak={:?}",
@@ -465,13 +475,19 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     let undo_out = app.apply(Action::Undo).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, undo_out);
     assert!(
-        app.project().voice_racks().all(|r| r.name != "LeadTake"),
+        app.document()
+            .project()
+            .voice_racks()
+            .all(|r| r.name != "LeadTake"),
         "Undo must cleanly remove recorded LeadTake Voice Rack"
     );
     let redo_out = app.apply(Action::Redo).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, redo_out);
     assert!(
-        app.project().voice_racks().any(|r| r.name == "LeadTake"),
+        app.document()
+            .project()
+            .voice_racks()
+            .any(|r| r.name == "LeadTake"),
         "Redo must cleanly restore recorded LeadTake Voice Rack"
     );
 
@@ -522,9 +538,12 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
 
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project_path));
     let mut app = crate::common::app_with_os_io(project, project_path, lib);
-    let mut engine =
-        AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
-            .unwrap();
+    let mut engine = AudioRuntime::start_with_samples(
+        app.playback().audio_score().clone(),
+        app.assets().resolved().bank(),
+        true,
+    )
+    .unwrap();
     let mut hooks = RecordingTestHooks::default();
 
     let out = app
@@ -542,7 +561,7 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
     app.observe_snapshot(&engine.snapshot());
 
     // 1. Free-time recording does NOT start transport and preserves exact frames.
-    assert!(!app.playing());
+    assert!(!app.playback().playing());
     let out = app
         .apply(Action::StartAudioRecord {
             mode: Some(RecordingMode::Free),
@@ -554,7 +573,7 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
         .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, out);
     assert!(
-        !app.playing(),
+        !app.playback().playing(),
         "free-time recording must not force transport play"
     );
     assert_eq!(
@@ -585,6 +604,7 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
     }
     assert!(!hooks.recorder.is_active());
     let free_rack = app
+        .document()
         .project()
         .voice_racks()
         .find(|r| r.name == "FreeClip")
@@ -634,20 +654,29 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
         Duration::from_secs(8),
     );
     assert!(
-        app.project().voice_racks().any(|r| r.name == "CountTake"),
+        app.document()
+            .project()
+            .voice_racks()
+            .any(|r| r.name == "CountTake"),
         "CountTake must land after 1-bar count-in + 1-bar capture"
     );
     let stop_transport = app.apply(Action::Play { playing: false }).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_transport);
 
     // 3. Target RackZone recording replaces the existing zone sample in place.
-    let rack_count_before = app.project().voice_rack_count();
+    let rack_count_before = app.document().project().voice_rack_count();
     let zone_out = app
         .apply(Action::StartAudioRecord {
             mode: None,
             target: Some(BounceTarget::ReplaceZone {
                 rack: free_rack_id,
-                zone_id: app.voice_patch(free_rack_id).unwrap().zones[0].id,
+                zone_id: app
+                    .document()
+                    .project()
+                    .voice_patch(free_rack_id)
+                    .unwrap()
+                    .zones[0]
+                    .id,
                 zone_name: None,
             }),
             place_in_arrange: Some(false),
@@ -675,7 +704,7 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
     }
     assert!(!hooks.recorder.is_active());
     assert_eq!(
-        app.project().voice_rack_count(),
+        app.document().project().voice_rack_count(),
         rack_count_before,
         "recording into an existing RackZone must update in place without spawning a new Voice Rack"
     );
@@ -685,7 +714,7 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
     // 4. `t r e` opens the Record workflow dialog (`WorkflowKind::Record`) and Enter arms cleanly!
     let dlg_out = press_merged(&mut app, ["t", "r", "e"]);
     assert!(dlg_out.recording_command.is_none());
-    assert_eq!(app.mode_name(), "WORKFLOW");
+    assert_eq!(app.bindings().mode_name(), "WORKFLOW");
     let commit_out = press_merged(&mut app, ["Enter"]);
     assert!(matches!(
         commit_out.recording_command,
@@ -710,9 +739,12 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
 
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project_path));
     let mut app = crate::common::app_with_os_io(project, project_path, lib);
-    let mut engine =
-        AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
-            .unwrap();
+    let mut engine = AudioRuntime::start_with_samples(
+        app.playback().audio_score().clone(),
+        app.assets().resolved().bank(),
+        true,
+    )
+    .unwrap();
     let mut hooks = RecordingTestHooks::default();
 
     let out = app
@@ -736,8 +768,8 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
         })
         .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, loop_out);
-    assert_eq!(app.playing_loop(), Some((16, 32)));
-    assert!(!app.playing());
+    assert_eq!(app.playback().playing_loop(), Some((16, 32)));
+    assert!(!app.playback().playing());
 
     let arm_out = app.apply(Action::ToggleAudioRecord).unwrap();
     let req = match &arm_out.recording_command {
@@ -747,7 +779,7 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
     assert_eq!(req.punch_in_song_step, 16);
     assert_eq!(req.punch_out_abs_step, Some(req.punch_in_abs_step + 16));
     assert_eq!(
-        app.playing_loop(),
+        app.playback().playing_loop(),
         Some((16, 32)),
         "starting quantized recording from stopped transport must preserve active loop region"
     );
@@ -761,11 +793,12 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
         Duration::from_secs(8),
     );
     assert_eq!(
-        app.playing_loop(),
+        app.playback().playing_loop(),
         Some((16, 32)),
         "active loop region must remain intact after quantized loop recording finishes"
     );
     let landed_placement = app
+        .document()
         .project()
         .lanes
         .iter()
@@ -777,8 +810,8 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
     // Stop transport cleanly before testing 1-bar count-in on bar 2.
     let stop_out = app.apply(Action::Play { playing: false }).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_out);
-    assert!(!app.playing());
-    assert_eq!(app.playing_loop(), Some((16, 32)));
+    assert!(!app.playback().playing());
+    assert_eq!(app.playback().playing_loop(), Some((16, 32)));
 
     // 2. Count-in recording on bar 2 leads in from bar 1 (step 0), preserves loop [16, 32),
     //    and punches in right at bar 2 (step 16).
@@ -800,9 +833,9 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
         ci_req.punch_out_abs_step,
         Some(ci_req.punch_in_abs_step + 16)
     );
-    assert_eq!(app.playing_loop(), Some((16, 32)));
+    assert_eq!(app.playback().playing_loop(), Some((16, 32)));
     assert_eq!(
-        app.song_step_heard(),
+        app.playback().song_step_heard(),
         0,
         "count-in before bar 2 loop must cue bar 1 (step 0) as lead-in"
     );
@@ -820,8 +853,8 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
         })
         .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, loop_bar1);
-    assert_eq!(app.playing_loop(), Some((0, 32)));
-    assert!(!app.playing());
+    assert_eq!(app.playback().playing_loop(), Some((0, 32)));
+    assert!(!app.playback().playing());
 
     let bar1_ci = app
         .apply(Action::StartAudioRecord {
@@ -836,9 +869,9 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
         Some(RecordingHostCommand::Arm { request }) => (**request).clone(),
         other => panic!("expected RecordingHostCommand::Arm, got {other:?}"),
     };
-    assert_eq!(app.playing_loop(), Some((0, 32)));
+    assert_eq!(app.playback().playing_loop(), Some((0, 32)));
     assert_eq!(
-        app.song_step_heard(),
+        app.playback().song_step_heard(),
         16,
         "count-in into bar 1–2 loop must cue bar 2 (step 16) to wrap onto bar 1"
     );
@@ -886,7 +919,10 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
     );
     // `Ctrl+b` on the opened Sampler Rack opens Sample Browser positioned on the recorded WAV!
     let _ = press_merged(&mut app, ["Ctrl+b"]);
-    let bv = app.browser_view().expect("Sample Browser must open");
+    let bv = app
+        .projection(&Default::default())
+        .sample_browser()
+        .expect("Sample Browser must open");
     let selected_label = bv
         .entries
         .iter()

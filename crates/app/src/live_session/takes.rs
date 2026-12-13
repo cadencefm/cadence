@@ -13,6 +13,17 @@ use cadence_core::take::{Take, TakeJournal};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TakeGesture {
+    Select { bar: usize, extend: bool },
+    Range { start: usize, end: usize },
+    All,
+    Move(usize),
+    Scroll(isize),
+    Clear,
+    Finish,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TakeRetention {
     /// A rolling capture or an automatically kept session journal.
@@ -122,11 +133,11 @@ impl TakeSession {
         self.active.as_ref().is_some_and(TakeJournal::is_capped)
     }
 
-    pub(crate) fn active_path(&self) -> Option<&Path> {
+    pub fn active_path(&self) -> Option<&Path> {
         self.active.as_ref()?.path.as_deref()
     }
 
-    pub(crate) fn last_sealed_path(&self) -> Option<&Path> {
+    pub fn last_sealed_path(&self) -> Option<&Path> {
         self.last_sealed_path.as_deref()
     }
 
@@ -197,7 +208,7 @@ impl TakeSession {
         self.active.is_some() || self.last.is_some()
     }
 
-    fn snapshot(&self, next_step: u64) -> Option<Take> {
+    pub(crate) fn snapshot(&self, next_step: u64) -> Option<Take> {
         match &self.active {
             Some(journal) => Some(journal.snapshot(next_step)),
             None => self.last.clone(),
@@ -373,10 +384,6 @@ impl LiveSession {
     pub(crate) fn set_takes_dir(&mut self, dir: PathBuf) {
         self.takes.session_dir = Some(dir);
     }
-    pub(crate) fn current_take(&self) -> Option<Take> {
-        self.takes.snapshot(self.perf.next_step)
-    }
-
     pub(super) fn record_changes(&mut self, landed: &[Landed]) {
         self.takes.record(landed);
     }
@@ -416,31 +423,43 @@ impl LiveSession {
         Ok(landed)
     }
 
-    pub(crate) fn select_take_range(
-        &mut self,
-        start: usize,
-        end: usize,
-        total: usize,
-    ) -> Option<(usize, usize)> {
-        self.takes.select_range(start, end, total)
+    pub(crate) fn navigate_take(&mut self, gesture: TakeGesture, count: usize) -> Option<String> {
+        use TakeGesture::*;
+        let take = &mut self.takes;
+        match gesture {
+            Select { bar, extend } => take.select_bar(bar, extend, count),
+            Range { start, end } => {
+                let (first, last) = take.select_range(start, end, count)?;
+                let length = last - first + 1;
+                return Some(format!(
+                    "Selected {length} take bar{} ({}–{})",
+                    if length == 1 { "" } else { "s" },
+                    first + 1,
+                    last + 1
+                ));
+            }
+            All => {
+                take.select_range(0, count.checked_sub(1)?, count)?;
+                return Some(format!("Selected all {count} take bars"));
+            }
+            Move(bar) => take.move_cursor(bar.min(count.saturating_sub(1))),
+            Scroll(delta) => {
+                let last = count.checked_sub(1)?;
+                let current = take.bar_scroll_offset.unwrap_or(take.cursor_bar);
+                take.bar_scroll_offset = Some(current.saturating_add_signed(delta).min(last));
+            }
+            Clear => {
+                take.clear_marks();
+                return Some("Cleared take range marks".to_owned());
+            }
+            Finish => take.visual_anchor = None,
+        }
+        if !matches!(gesture, Scroll(_)) {
+            take.bar_scroll_offset = None;
+        }
+        None
     }
 
-    pub(crate) fn select_take_bar(&mut self, bar: usize, extend: bool, total: usize) {
-        self.takes.select_bar(bar, extend, total);
-    }
-
-    pub(crate) fn clear_take_marks(&mut self) {
-        self.takes.clear_marks();
-    }
-    pub(crate) fn finish_take_selection(&mut self) {
-        self.takes.visual_anchor = None;
-    }
-    pub(crate) fn move_take_cursor(&mut self, bar: usize) {
-        self.takes.move_cursor(bar);
-    }
-    pub(crate) fn set_take_scroll(&mut self, start: Option<usize>) {
-        self.takes.bar_scroll_offset = start;
-    }
     pub(crate) fn begin_growth(&mut self, passage: GrowingKeeps) {
         self.takes.growing_keeps = passage;
     }
@@ -458,60 +477,48 @@ impl LiveSession {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Action, App, RadialCommand};
+    use crate::{Action, App};
     use cadence_core::config::UserConfig;
     use cadence_core::material::{Boundary, Launchable, Project};
-    use cadence_core::take::{MemoryJournalSink, TakeJournal};
     use std::io::ErrorKind;
     use std::path::Path;
 
-    impl super::LiveSession {
-        pub(crate) fn install_test_journal(&mut self, journal: TakeJournal) {
-            self.takes.start_recording(journal);
-        }
-    }
-
-    fn recording_on_full_disk() -> App {
-        let mut app = App::new_in_memory(Project::demo(), "song.json".into()).unwrap();
+    fn recording_on_full_disk() -> (App, std::sync::Arc<crate::MemoryHostIo>) {
+        let io = std::sync::Arc::new(crate::MemoryHostIo::new("/virtual"));
+        let mut app =
+            App::new_with_host_io(Project::demo(), "song.json".into(), io.clone()).unwrap();
+        app.attach_session("/virtual/session".into(), None).unwrap();
         app.apply_config(UserConfig {
             auto_record_takes: true,
             ..UserConfig::default()
         })
         .unwrap();
-        let sink = MemoryJournalSink::with_on_seal(|_| {
-            Err(std::io::Error::from(ErrorKind::StorageFull).into())
-        });
-        let journal = TakeJournal::open_with_sink(
-            Some("session/rolling.take.jsonl".into()),
-            Some(Box::new(sink)),
-            app.project(),
-            app.flags(),
-            &[],
-            0,
-            Some(app.live().heard_segment()),
-        )
-        .unwrap();
-        app.install_test_journal(journal);
+        io.fail_next_take_seal(ErrorKind::StorageFull);
         app.apply(Action::Play { playing: true }).unwrap();
         app.apply(crate::Action::Advance { steps: 8 }).unwrap();
-        app
+        (app, io)
     }
 
     #[test]
     fn failed_seal_keeps_every_landed_event_once_until_save_and_rearm() {
-        let mut app = recording_on_full_disk();
-        let lane = &app.project().lanes[0];
+        let (mut app, io) = recording_on_full_disk();
+        let lane = &app.document().project().lanes[0];
         let entry = Launchable::new(lane.placements[0].node);
-        let label = app.lane_launch_label(lane.id, entry.node);
+        let label = app.playback().lane_launch_label(lane.id, entry.node);
         app.apply(Action::Launch {
             lane: lane.id,
             entry,
             at: Some(Boundary::Now),
         })
         .unwrap();
-        app.set_unpolled_transport(12, 12, true);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: 12,
+            next_step: 12,
+            playing: true,
+            ..Default::default()
+        });
         let before = app.config().clone();
-        let visible = app.monitor_visible();
+        let visible = app.editor().workspace().monitor_visible();
         let error = app
             .apply_config(UserConfig {
                 auto_record_takes: false,
@@ -526,34 +533,31 @@ mod tests {
         );
         assert!(error.to_string().contains("Save Take"));
         assert_eq!(app.config(), &before);
-        assert_eq!(app.monitor_visible(), visible);
-        assert!(app.takes().armed);
-        assert!(app.active_take_path().is_none());
-        assert!(app.last_sealed_take_path().is_none());
-        assert!(app.take_recording().is_none());
-        assert!(app.takes().require_saved_recovery().is_err());
+        assert_eq!(app.editor().workspace().monitor_visible(), visible);
+        assert!(app.playback().takes().armed);
+        assert!(app.playback().takes().active_path().is_none());
+        assert!(app.playback().takes().last_sealed_path().is_none());
+        assert!(app.playback().take_recording().is_none());
+        assert!(app.playback().takes().require_saved_recovery().is_err());
         app.apply(Action::Stop).unwrap();
         assert!(app.apply(Action::Play { playing: true }).is_err());
-        assert!(!app.playing());
-        assert!(!app.request_quit().quit);
-        app.apply(crate::Request::Radial(RadialCommand::Studio(
-            crate::StudioCommand::DiscardTake,
-        )))
-        .unwrap();
-        assert!(app.in_confirm_mode());
+        assert!(!app.playback().playing());
+        assert!(!app.apply(crate::StudioCommand::Quit).unwrap().quit);
+        app.apply(crate::StudioCommand::DiscardTake).unwrap();
+        assert!(app.bindings().confirming());
         app.press_keys(["Esc"]).unwrap();
         app.apply(Action::LoadTake {
             path: "other.take.jsonl".into(),
         })
         .unwrap();
-        assert!(app.in_confirm_mode());
+        assert!(app.bindings().confirming());
         app.press_keys(["Esc"]).unwrap();
         let path = Path::new("rescued.take.jsonl");
         app.apply(Action::SaveTake {
             path: Some(path.into()),
         })
         .unwrap();
-        let saved = app.host_io().load_take(path, false).unwrap();
+        let saved = io.saved_take(path).unwrap();
         assert_eq!(saved.end_step, 12);
         assert_eq!(saved.events.len(), 1);
         assert_eq!(
@@ -561,52 +565,52 @@ mod tests {
             (8, label.as_str())
         );
         app.apply(Action::Play { playing: true }).unwrap();
-        assert_eq!(app.take_recording(), Some((0, 0)));
+        assert_eq!(app.playback().take_recording(), Some((0, 0)));
     }
 
     #[test]
     fn stop_still_halts_playback_when_the_take_cannot_be_written() {
-        let mut app = recording_on_full_disk();
+        let (mut app, _) = recording_on_full_disk();
         let outcome = app.apply(Action::Stop).unwrap();
-        assert!(!app.playing());
+        assert!(!app.playback().playing());
         assert!(outcome
             .transport
             .contains(&crate::TransportIntent::Play { playing: false }));
         assert!(app.status().contains("Save Take"));
-        assert_eq!(app.current_take().unwrap().end_step, 8);
+        assert_eq!(app.playback().current_take().unwrap().end_step, 8);
         assert!(app.apply(Action::Play { playing: true }).is_err());
         app.apply(Action::SaveTake { path: None }).unwrap();
         app.apply(Action::Play { playing: true }).unwrap();
-        assert_eq!(app.take_recording(), Some((0, 0)));
+        assert_eq!(app.playback().take_recording(), Some((0, 0)));
     }
 
     #[test]
     fn quit_never_drops_a_failed_take_even_without_events() {
-        let mut app = recording_on_full_disk();
-        assert!(!app.request_quit().quit);
+        let (mut app, _) = recording_on_full_disk();
+        assert!(!app.apply(crate::StudioCommand::Quit).unwrap().quit);
         assert!(app.status().contains("Save Take"));
-        assert!(app.current_take().unwrap().events.is_empty());
-        assert!(!app.request_quit().quit);
+        assert!(app.playback().current_take().unwrap().events.is_empty());
+        assert!(!app.apply(crate::StudioCommand::Quit).unwrap().quit);
         app.apply(crate::Action::DiscardTake).unwrap();
-        assert!(app.in_confirm_mode());
+        assert!(app.bindings().confirming());
         app.press_keys(["y"]).unwrap();
-        assert!(app.current_take().is_none());
-        assert!(app.request_quit().quit);
+        assert!(app.playback().current_take().is_none());
+        assert!(app.apply(crate::StudioCommand::Quit).unwrap().quit);
     }
 
     #[test]
     fn confirming_project_discard_still_protects_the_take() {
-        let mut app = recording_on_full_disk();
+        let (mut app, _) = recording_on_full_disk();
         app.apply(Action::SetTempo { bpm: 137.0 }).unwrap();
-        assert!(!app.request_quit().quit);
-        assert!(app.in_confirm_mode());
+        assert!(!app.apply(crate::StudioCommand::Quit).unwrap().quit);
+        assert!(app.bindings().confirming());
         assert!(app.press_keys(["y"]).is_err());
-        assert!(app.takes().require_saved_recovery().is_err());
-        assert!(app.dirty());
-        assert!(!app.request_quit().quit);
+        assert!(app.playback().takes().require_saved_recovery().is_err());
+        assert!(app.document().dirty());
+        assert!(!app.apply(crate::StudioCommand::Quit).unwrap().quit);
         app.apply(Action::SaveTake { path: None }).unwrap();
-        assert!(app.takes().require_saved_recovery().is_ok());
-        app.request_quit();
+        assert!(app.playback().takes().require_saved_recovery().is_ok());
+        app.apply(crate::StudioCommand::Quit).unwrap();
         assert!(app.press_keys(["y"]).unwrap()[0].quit);
     }
 }

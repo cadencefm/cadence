@@ -30,7 +30,7 @@ fn temp_demo_app(name: &str) -> (tempfile::TempDir, App) {
 }
 
 fn filter_param_addr(app: &App, rack_id: Id, param: ModuleParam) -> ParamRef {
-    let rack = app.project().voice_patch(rack_id).unwrap();
+    let rack = app.document().project().voice_patch(rack_id).unwrap();
     let zone = rack.zones[0].id;
     let module = rack.zones[0]
         .modules
@@ -49,15 +49,21 @@ fn filter_param_addr(app: &App, rack_id: Id, param: ModuleParam) -> ParamRef {
 #[test]
 fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallback() {
     let (_dir, mut app) = temp_demo_app("hover_first.json");
-    assert_eq!(app.mode_name(), "STUDIO");
-    assert_eq!(app.ui_mode_kind(), UiModeKind::Normal);
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
+    assert_eq!(
+        app.frame_view(&Default::default(), "").chrome.mode_kind,
+        UiModeKind::Normal
+    );
 
     // Split layout: Arrange focused on top while hovering Mixer rack 1 in the Mix preset.
     app.press_keys(["z", "d", "3"]).unwrap();
     app.press_keys(["1"]).unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Arrange));
+    assert_eq!(
+        app.editor().workspace().focused_deck_kind(),
+        Some(DeckKind::Arrange)
+    );
 
-    let r1_id = app.project().racks[1].id;
+    let r1_id = app.document().project().racks[1].id;
     let r1 = RackRef::Rack(r1_id);
     let r1_gain = ParamRef::Out {
         rack: r1,
@@ -67,27 +73,29 @@ fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallba
     // 1. Hovering rack 1's fader while Arrange owns focus:
     //    `W` mutes rack 1, `S` solos rack 1, `E` opens exact ValueInput on rack 1 gain,
     //    `0` resets rack 1 gain to unity (0.0 dB = 1.0 linear), and `Q` opens `FocusedParam` Bind Pie!
-    app.set_hovered_context(Some(HoveredContext {
-        cursor_pos: [640.0, 620.0],
-        deck: Some(DeckKind::Mixer),
-        tile: None,
-        param: Some(r1_gain),
-        entity: Some(HoveredEntity::MixerRack {
-            rack: r1,
-            slot: None,
-        }),
-        radial_target: Some(RadialTarget::MixerRack { rack: r1 }),
-    }));
+    app.observe_pointer(cadence_app::pointer::PointerObservation::Contact(
+        HoveredContext {
+            cursor_pos: [640.0, 620.0],
+            deck: Some(DeckKind::Mixer),
+            tile: None,
+            param: Some(r1_gain),
+            entity: Some(HoveredEntity::MixerRack {
+                rack: r1,
+                slot: None,
+            }),
+            radial_target: Some(RadialTarget::MixerRack { rack: r1 }),
+        },
+    ));
 
-    assert!(!app.flags().rack_muted(r1));
+    assert!(!app.document().flags().rack_muted(r1));
     app.press_keys(["w"]).unwrap();
     assert!(
-        app.flags().rack_muted(r1),
+        app.document().flags().rack_muted(r1),
         "`W` must mute the hovered Mixer rack even while Arrange owns focus"
     );
     app.press_keys(["s"]).unwrap();
     assert!(
-        app.flags().rack_solo(r1),
+        app.document().flags().rack_solo(r1),
         "`S` must solo the hovered Mixer rack"
     );
 
@@ -96,32 +104,33 @@ fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallba
         value: 0.42,
     })
     .unwrap();
-    assert!((app.read_param_native(r1_gain).unwrap() - 0.42).abs() < 1e-5);
+    assert!((app.parameters().read_param_native(r1_gain).unwrap() - 0.42).abs() < 1e-5);
 
     app.press_keys(["e", "-", "6", "Enter"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
     assert!(
-        app.read_param_native(r1_gain).unwrap() < 0.60,
+        app.parameters().read_param_native(r1_gain).unwrap() < 0.60,
         "`E` must edit the hovered parameter directly"
     );
 
     app.press_keys(["0"]).unwrap();
     assert!(
-        (app.read_param_native(r1_gain).unwrap() - 1.0).abs() < 1e-5,
+        (app.parameters().read_param_native(r1_gain).unwrap() - 1.0).abs() < 1e-5,
         "`0` must reset the hovered parameter to unity default"
     );
 
     app.press_keys(["q"]).unwrap();
     assert_eq!(
-        app.radial().map(|r| r.target),
+        app.editor().overlays().radial().map(|r| r.target),
         Some(RadialTarget::FocusedParam { address: r1_gain }),
         "`Q` over a parameter control must summon its Parameter Bind Pie"
     );
     app.press_keys(["Esc"]).unwrap();
 
     // 2. Hovering an Arrange placement and pressing `Shift+Space` cues playback from that placement's bar/step!
-    let lane0 = app.project().lanes[0].id;
+    let lane0 = app.document().project().lanes[0].id;
     let pl_on_later_step = app
+        .document()
         .project()
         .lanes
         .iter()
@@ -129,22 +138,24 @@ fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallba
         .find(|(_, p)| p.start_step > 0)
         .map(|(lid, p)| (lid, p.id, p.start_step as u32));
     if let Some((lid, pid, start_step)) = pl_on_later_step {
-        app.set_hovered_context(Some(HoveredContext {
-            cursor_pos: [480.0, 210.0],
-            deck: Some(DeckKind::Arrange),
-            tile: None,
-            param: None,
-            entity: Some(HoveredEntity::ArrangePlacement {
-                lane_id: lid,
-                placement_id: pid,
-                start_step,
-            }),
-            radial_target: Some(RadialTarget::ArrangePlacement {
-                lane_id: lid,
-                placement_id: pid,
-                start_step,
-            }),
-        }));
+        app.observe_pointer(cadence_app::pointer::PointerObservation::Contact(
+            HoveredContext {
+                cursor_pos: [480.0, 210.0],
+                deck: Some(DeckKind::Arrange),
+                tile: None,
+                param: None,
+                entity: Some(HoveredEntity::ArrangePlacement {
+                    lane_id: lid,
+                    placement_id: pid,
+                    start_step,
+                }),
+                radial_target: Some(RadialTarget::ArrangePlacement {
+                    lane_id: lid,
+                    placement_id: pid,
+                    start_step,
+                }),
+            },
+        ));
         let out = app.press_keys(["Shift+Space"]).unwrap().pop().unwrap();
         assert!(
             !out.transport.is_empty(),
@@ -155,17 +166,24 @@ fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallba
 
     // 3. Clearing `HoveredContext` falls back cleanly to focused deck selection (`W` mutes lane 0 on Arrange,
     //    `V` opens `LENS · SCORE`).
-    app.set_hovered_context(None);
-    app.apply(cadence_app::Cursor::Score(Some(lane0), 0));
-    let muted_before = app.flags().lane_muted(lane0);
+    app.observe_pointer(cadence_app::pointer::PointerObservation::Leave);
+    app.apply(cadence_app::Cursor::Score(Some(lane0), 0))
+        .unwrap();
+    let muted_before = app.document().flags().lane_muted(lane0);
     app.press_keys(["w"]).unwrap();
-    assert_ne!(app.flags().lane_muted(lane0), muted_before);
+    assert_ne!(app.document().flags().lane_muted(lane0), muted_before);
     app.press_keys(["w"]).unwrap();
 
     app.press_keys(["v", "e"]).unwrap();
-    assert_eq!(app.arrange_ui().view, ArrangeView::Overview);
+    assert_eq!(
+        app.editor().workspace().arrange().view,
+        ArrangeView::Overview
+    );
     app.press_keys(["v", "w"]).unwrap();
-    assert_eq!(app.arrange_ui().view, ArrangeView::Placements);
+    assert_eq!(
+        app.editor().workspace().arrange().view,
+        ArrangeView::Placements
+    );
 }
 
 #[test]
@@ -182,6 +200,7 @@ fn left_hand_phrase_bloom_halo_composes_intervals_durations_voicings_and_rests()
     })
     .unwrap();
     let bloom_id = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -190,13 +209,16 @@ fn left_hand_phrase_bloom_halo_composes_intervals_durations_voicings_and_rests()
         .id;
     app.apply(Action::SelectNode { node: bloom_id }).unwrap();
     app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
+    app.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap();
 
     // Toggle `Phrase Bloom` ON with `C`: mode badge reports `COMPOSE` and `PatternComposeView` projects 9 petals.
     app.press_keys(["c"]).unwrap();
-    assert_eq!(app.mode_name(), "COMPOSE");
-    assert_eq!(app.ui_mode_kind(), UiModeKind::Compose);
+    assert_eq!(app.bindings().mode_name(), "COMPOSE");
+    assert_eq!(
+        app.frame_view(&Default::default(), "").chrome.mode_kind,
+        UiModeKind::Compose
+    );
     {
         let fv = snap_view(&app);
         let pat = fv
@@ -221,7 +243,7 @@ fn left_hand_phrase_bloom_halo_composes_intervals_durations_voicings_and_rests()
 
     // `W` (Step ↑), `E` (Skip ↑), `R` (5th ↑), `T` (Oct ↑), `S` (Step ↓), `A` (Repeat), `X` (Rest).
     app.press_keys(["w", "e", "r", "t", "s", "a", "x"]).unwrap();
-    let events = match &app.project().node(bloom_id).unwrap().body {
+    let events = match &app.document().project().node(bloom_id).unwrap().body {
         NodeBody::Notes { events, .. } => events.clone(),
         other => panic!("expected Notes body, got {other:?}"),
     };
@@ -232,12 +254,12 @@ fn left_hand_phrase_bloom_halo_composes_intervals_durations_voicings_and_rests()
     );
 
     // `Z` cycles Chord/Triad voicing on the active note!
-    let count_before_chord = match &app.project().node(bloom_id).unwrap().body {
+    let count_before_chord = match &app.document().project().node(bloom_id).unwrap().body {
         NodeBody::Notes { events, .. } => events.len(),
         _ => 0,
     };
     app.press_keys(["z"]).unwrap();
-    let count_after_chord = match &app.project().node(bloom_id).unwrap().body {
+    let count_after_chord = match &app.document().project().node(bloom_id).unwrap().body {
         NodeBody::Notes { events, .. } => events.len(),
         _ => 0,
     };
@@ -248,7 +270,7 @@ fn left_hand_phrase_bloom_halo_composes_intervals_durations_voicings_and_rests()
 
     // `C` toggles Phrase Bloom OFF cleanly back to `STUDIO`.
     app.press_keys(["c"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 }
 
 #[test]
@@ -257,10 +279,13 @@ fn conductor_orbit_lens_phase_rotation_hero_highlight_and_material_rack_hop() {
 
     // 1. Opening a Section via Arrange section header (`OpenArrangeSection`) opens the standalone
     //    `Orbit` Lens (`DeckKind::Orbit`, `DeckView::Orbit`) with concentric polyrhythmic rings.
-    let instance_id = app.project().instances[0].id;
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangeSection { instance_id })
+    let instance_id = app.document().project().instances[0].id;
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangeSection { instance_id })
         .unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Orbit));
+    assert_eq!(
+        app.editor().workspace().focused_deck_kind(),
+        Some(DeckKind::Orbit)
+    );
 
     let (target_lane, target_placement, target_start_step) = {
         let fv = snap_view(&app);
@@ -299,15 +324,15 @@ fn conductor_orbit_lens_phase_rotation_hero_highlight_and_material_rack_hop() {
             .offset_steps
     };
     let orig_offset = read_ring_offset(&app, target_placement);
-    app.begin_pointer_drag();
+    app.apply(cadence_app::Command::BeginDrag).unwrap();
     for step_offset in [1, 2, 3, -2, 4] {
-        app.apply_pointer_op(cadence_app::pointer::DragOp::SetPlacementOffset {
+        app.apply(cadence_app::pointer::DragOp::SetPlacementOffset {
             placement_id: target_placement,
             offset_steps: step_offset,
         })
         .unwrap();
     }
-    app.end_pointer_drag();
+    app.apply(cadence_app::Command::EndDrag).unwrap();
     assert_eq!(read_ring_offset(&app, target_placement), 4);
     app.press_keys(["Ctrl+z"]).unwrap();
     assert_eq!(
@@ -318,7 +343,7 @@ fn conductor_orbit_lens_phase_rotation_hero_highlight_and_material_rack_hop() {
 
     // 3. `SelectOrbitPlacement { open: false }` highlights that placement as hero ring in Orbit,
     //    and `open: true` focuses its Material Rack while keeping Orbit live!
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectOrbitPlacement {
+    app.apply(cadence_app::pointer::ScoreOp::SelectOrbitPlacement {
         lane_id: target_lane,
         placement_id: target_placement,
         start_step: target_start_step,
@@ -343,25 +368,31 @@ fn conductor_orbit_lens_phase_rotation_hero_highlight_and_material_rack_hop() {
             "selecting an Orbit ring must highlight that placement as hero ring"
         );
     }
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectOrbitPlacement {
+    app.apply(cadence_app::pointer::ScoreOp::SelectOrbitPlacement {
         lane_id: target_lane,
         placement_id: target_placement,
         start_step: target_start_step,
         open: true,
     })
     .unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
+    assert_eq!(
+        app.editor().workspace().focused_deck_kind(),
+        Some(DeckKind::Pattern)
+    );
 
     // 4. `OpenBankSectionDetail` also opens standalone `Orbit` Lens cleanly.
-    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::OpenBankSectionDetail { index: 0 })
+    app.apply(cadence_app::pointer::PerformanceOp::OpenBankSectionDetail { index: 0 })
         .unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Orbit));
+    assert_eq!(
+        app.editor().workspace().focused_deck_kind(),
+        Some(DeckKind::Orbit)
+    );
 }
 
 #[test]
 fn always_live_pointer_controls_coalesce_drags_and_bind_macros_and_links_cleanly() {
     let (_dir, mut app) = temp_demo_app("always_live_controls.json");
-    let rack_id = app.project().voice_racks().next().unwrap().id;
+    let rack_id = app.document().project().voice_racks().next().unwrap().id;
     let cutoff_addr = filter_param_addr(&app, rack_id, ModuleParam::Cutoff);
 
     // 1. Modeless rotary knob drag (`SetParamNormalized`) coalesces into a single Undo step,
@@ -370,34 +401,44 @@ fn always_live_pointer_controls_coalesce_drags_and_bind_macros_and_links_cleanly
         .unwrap();
     app.apply(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
-    let orig_cutoff = app.read_param_native(cutoff_addr).unwrap();
-    let rev0 = app.revision();
+    let orig_cutoff = app.parameters().read_param_native(cutoff_addr).unwrap();
+    let rev0 = app.document().revision();
 
-    app.begin_pointer_drag();
+    app.apply(cadence_app::Command::BeginDrag).unwrap();
     for i in 1..=6 {
-        app.apply_pointer_op(cadence_app::pointer::DragOp::SetParamNormalized {
+        app.apply(cadence_app::pointer::DragOp::SetParamNormalized {
             address: cutoff_addr,
             norm: 0.20 + i as f32 * 0.08,
         })
         .unwrap();
     }
-    app.end_pointer_drag();
-    assert!(app.revision() > rev0);
-    assert_ne!(app.read_param_native(cutoff_addr).unwrap(), orig_cutoff);
+    app.apply(cadence_app::Command::EndDrag).unwrap();
+    assert!(app.document().revision() > rev0);
+    assert_ne!(
+        app.parameters().read_param_native(cutoff_addr).unwrap(),
+        orig_cutoff
+    );
 
     // A single `Ctrl+Z` reverts all 6 drag steps back to `orig_cutoff`!
     app.press_keys(["Ctrl+z"]).unwrap();
-    assert!((app.read_param_native(cutoff_addr).unwrap() - orig_cutoff).abs() < 1e-4);
+    assert!((app.parameters().read_param_native(cutoff_addr).unwrap() - orig_cutoff).abs() < 1e-4);
 
     // 2. Parameter Bind Pie (`FocusedParam`) binds Cutoff to Macro 2 in 2 taps (`m -> 2`)
     //    and `G -> F -> D` opens the Links & Modulation sheet cleanly without mutating on cancel.
-    app.open_radial(
+    app.apply(cadence_app::Command::OpenMenu(
         RadialTarget::FocusedParam {
             address: cutoff_addr,
         },
         cadence_app::RadialOrigin::Keyboard,
-    );
-    let bind_ring = app.radial().unwrap().active_ring().unwrap();
+    ))
+    .unwrap();
+    let bind_ring = app
+        .editor()
+        .overlays()
+        .radial()
+        .unwrap()
+        .active_ring()
+        .unwrap();
     let assign_macro_tag = bind_ring
         .petals
         .iter()
@@ -406,20 +447,21 @@ fn always_live_pointer_controls_coalesce_drags_and_bind_macros_and_links_cleanly
         .expect("Assign Macro sub-ring tag");
     app.press_keys([&assign_macro_tag.to_string(), "2"])
         .unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
     assert!(
-        app.project()
+        app.document()
+            .project()
             .macro_control(1)
             .is_some_and(|m| m.bindings.iter().any(|b| b.target == cutoff_addr)),
         "Parameter Bind Pie must bind Cutoff to M2"
     );
 
-    let rev_before_links = app.revision();
+    let rev_before_links = app.document().revision();
     app.press_keys(["g", "f", "d"]).unwrap();
-    assert_eq!(app.mode_name(), "PICK");
+    assert_eq!(app.bindings().mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
-    assert_eq!(app.revision(), rev_before_links);
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
+    assert_eq!(app.document().revision(), rev_before_links);
 }
 
 #[test]
@@ -430,15 +472,18 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
     // 1. Out-of-section `selected_placement` isolation:
     //    Select placement 3 (`Bass` at steps 64..256 in section `Motion`, instance 2),
     //    then open standalone `Orbit` Lens for `Seed` (instance 1, steps 0..64).
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectArrangePlacement {
+    app.apply(cadence_app::pointer::ScoreOp::SelectArrangePlacement {
         lane_id: 2,
         placement_id: 3,
         start_step: 64,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangeSection { instance_id: 1 })
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangeSection { instance_id: 1 })
         .unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Orbit));
+    assert_eq!(
+        app.editor().workspace().focused_deck_kind(),
+        Some(DeckKind::Orbit)
+    );
     {
         let fv = snap_view(&app);
         let orbit = fv
@@ -463,12 +508,12 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
     // 2. Negative pickup note inclusion & section phase-frame alignment:
     //    Slide placement 2 (`Lead` at start_step = 64 in section `Motion`) to `offset_steps = -2`
     //    so its pickup begins at step 62 (before section start 64), then inspect `Motion` (instance 2).
-    app.apply_pointer_op(cadence_app::pointer::DragOp::SetPlacementOffset {
+    app.apply(cadence_app::pointer::DragOp::SetPlacementOffset {
         placement_id: 2,
         offset_steps: -2,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangeSection { instance_id: 2 })
+    app.apply(cadence_app::pointer::ScoreOp::OpenArrangeSection { instance_id: 2 })
         .unwrap();
     {
         let fv = snap_view(&app);
@@ -502,7 +547,10 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
     // 3. Opening placement 2 focuses Material Rack on its derived chain with stage chips,
     //    Score `Compare` overlay, and `ChainStage` radial still offering `Open Material` & `Bypass`.
     app.apply(StudioCommand::OpenPlacement(2)).unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
+    assert_eq!(
+        app.editor().workspace().focused_deck_kind(),
+        Some(DeckKind::Pattern)
+    );
     let (stage_node_id, pat_tile_id) = {
         let fv = snap_view(&app);
         let slot = fv
@@ -524,13 +572,13 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
             .expect("transform stage chip on placement 2");
         (stage.id, slot.id)
     };
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectMaterialStage {
+    app.apply(cadence_app::pointer::MaterialOp::SelectMaterialStage {
         tile: pat_tile_id,
         node_id: stage_node_id,
         step: None,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::ToggleScoreCompare)
+    app.apply(cadence_app::pointer::ScoreOp::ToggleScoreCompare)
         .unwrap();
     {
         let fv_cmp = snap_view(&app);
@@ -547,15 +595,22 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
             "Compare toggle must activate on transform stage"
         );
     }
-    app.open_radial(
+    app.apply(cadence_app::Command::OpenMenu(
         RadialTarget::ChainStage {
             node_id: stage_node_id,
             site: cadence_app::ChainSite::Placement(2),
             curve_id: None,
         },
         cadence_app::RadialOrigin::Keyboard,
-    );
-    let stage_ring = app.radial().unwrap().active_ring().unwrap();
+    ))
+    .unwrap();
+    let stage_ring = app
+        .editor()
+        .overlays()
+        .radial()
+        .unwrap()
+        .active_ring()
+        .unwrap();
     assert!(
         stage_ring
             .petals
@@ -578,7 +633,10 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
     let panes_before = snap_view(&app).decks.len();
     assert!(panes_before >= 2, "Mix preset must show split panes");
     app.press_keys(["4"]).unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Mixer));
+    assert_eq!(
+        app.editor().workspace().focused_deck_kind(),
+        Some(DeckKind::Mixer)
+    );
     app.press_keys(["f"]).unwrap();
     assert_eq!(
         snap_view(&app).decks.len(),
@@ -598,6 +656,7 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
         panic!("expected Palette overlay");
     };
     let all_node_titles: Vec<String> = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -635,5 +694,8 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
         "Palette must index `Open Section: ~Seed`"
     );
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Orbit));
+    assert_eq!(
+        app.editor().workspace().focused_deck_kind(),
+        Some(DeckKind::Orbit)
+    );
 }

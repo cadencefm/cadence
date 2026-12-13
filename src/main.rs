@@ -695,7 +695,7 @@ fn run() -> Result<()> {
             library,
             host::FormatsHostIo::default_os(),
         )?
-        .save_project(path)?;
+        .apply(cadence_app::Command::WriteProjectCopy(path.to_owned()))?;
         println!("Wrote demo project to {}", path.display());
         return Ok(());
     }
@@ -816,15 +816,6 @@ fn run() -> Result<()> {
         app.apply_config(user_config)?;
         app.set_config_persist_on_change(!config_corrupt_on_disk);
     }
-    if interactive {
-        if let Some(opened) = args.project.as_ref().or(args.import.as_ref()) {
-            if let Err(err) = app.record_recent_project(opened) {
-                let msg = format!("{err:#}");
-                eprintln!("cadence: warning: {msg}");
-                startup_warning.get_or_insert(msg);
-            }
-        }
-    }
     let mut session_lock = None;
     let mut session_dir = None;
     if interactive || args.recover || args.session_dir.is_some() {
@@ -833,7 +824,13 @@ fn run() -> Result<()> {
             None => cadence_core::store::SessionDir::for_project(&save_path)?,
         };
         session_lock = Some(dir.acquire_lock()?);
-        app.set_session_takes_dir(dir.takes_dir());
+        let recent = interactive
+            .then(|| args.project.as_deref().or(args.import.as_deref()))
+            .flatten();
+        if let Some(msg) = app.attach_session(dir.takes_dir(), recent)? {
+            eprintln!("cadence: warning: {msg}");
+            startup_warning.get_or_insert(msg);
+        }
         if !args.recover && dir.has_recovery() {
             app.set_status("Crash-recovery snapshot found · restart with --recover to restore");
             has_custom_status = true;
@@ -920,14 +917,14 @@ fn run() -> Result<()> {
             reserved.push(if source.exists() {
                 source.canonicalize()?
             } else {
-                app.resolve_output_path(source)?
+                app.durable_document().resolve_output_path(source)?
             });
         }
         for path in [&mut args.render, &mut args.render_report, &mut args.stems]
             .into_iter()
             .flatten()
         {
-            let target = app.resolve_output_path(path)?;
+            let target = app.durable_document().resolve_output_path(path)?;
             ensure!(
                 reserved
                     .iter()
@@ -942,7 +939,7 @@ fn run() -> Result<()> {
     let wav_mode = render_write_mode(args.render.as_deref())?;
     let report_mode = render_write_mode(args.render_report.as_deref())?;
     if let Some(path) = &args.output {
-        app.save_project(path)?;
+        app.apply(cadence_app::Command::WriteProjectCopy(path.to_owned()))?;
     }
     if let (Some(path), Some(take_path)) = (&args.render, &args.take) {
         let take = cadence_formats::take::load_take(take_path)?;
@@ -1013,11 +1010,11 @@ fn run() -> Result<()> {
         return Ok(());
     }
 
-    if !app.sample_issues().is_empty() {
-        eprintln!("{} sampler instrument(s) unavailable; affected instruments are silent. Open Sample Assets from the action palette (` / Cmd+K) to inspect or repair.", app.sample_issues().len());
+    if !app.assets().resolved().issues().is_empty() {
+        eprintln!("{} sampler instrument(s) unavailable; affected instruments are silent. Open Sample Assets from the action palette (` / Cmd+K) to inspect or repair.", app.assets().resolved().issues().len());
     }
     let (mut engine, warning) = host::start_audio_with_config(&app, args.silent, stream_request)?;
-    app.set_audio_inventory(engine.enumerate_inventory());
+    app.observe_audio_inventory(engine.enumerate_inventory());
     if args.stdio {
         if let Some(warning) = warning {
             eprintln!("{warning}");

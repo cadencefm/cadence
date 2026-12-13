@@ -37,11 +37,13 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             view: ArrangeView::Overview,
         })
         .unwrap();
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
         let set_score_zoom = |app: &mut App, zoom: f32| {
-            app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
+            app.apply(ViewportOp::ZoomDeckHorizontal {
                 target: ViewportTarget::active(DeckKind::Arrange),
-                factor: zoom / app.score_viewport().zoom,
+                factor: zoom / app.editor().workspace().score_state().zoom,
                 anchor: None,
             })
             .unwrap();
@@ -56,15 +58,27 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         );
 
         set_score_zoom(&mut app, 0.5);
-        app.observe_transport(128, 129, true, false);
-        if let Some(lane0) = app.project().lanes.first().cloned() {
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: 128,
+            next_step: 129,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
+        if let Some(lane0) = app.document().project().lanes.first().cloned() {
             if let Some(&entry) = lane0.launch.last() {
                 let _ = app.apply(Action::Launch {
                     lane: lane0.id,
                     entry,
                     at: Some(Boundary::Now),
                 });
-                app.observe_transport(324, 325, true, false);
+                app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+                    absolute_step: 324,
+                    next_step: 325,
+                    playing: true,
+                    pending: false,
+                    ..Default::default()
+                });
             }
         }
         let px_over_50 = render_checked(
@@ -170,15 +184,27 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         roll_project.lanes[0].placements = vec![Placement::new(place_id, swung_node, 0, 128)];
 
         let mut roll_app = App::new_in_memory(roll_project, demo_path.clone()).unwrap();
-        roll_app.apply(cadence_app::Cursor::Score(Some(lane_id), 0));
+        roll_app
+            .apply(cadence_app::Cursor::Score(Some(lane_id), 0))
+            .unwrap();
         roll_app
             .apply(Action::SetArrangeView {
                 view: ArrangeView::Roll,
             })
             .unwrap();
         set_score_zoom(&mut roll_app, 4.0);
-        roll_app.set_zoomed(true);
-        roll_app.observe_transport(32, 33, true, false);
+        if !roll_app.layout().zoomed() {
+            roll_app
+                .apply(cadence_app::StudioCommand::ToggleZoom)
+                .unwrap();
+        }
+        roll_app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: 32,
+            next_step: 33,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         roll_app
             .apply(Action::Launch {
                 lane: lane_id,
@@ -186,7 +212,13 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
                 at: Some(Boundary::Now),
             })
             .unwrap();
-        roll_app.observe_transport(36, 37, true, false);
+        roll_app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: 36,
+            next_step: 37,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         let roll_snap = AudioSnapshot {
             playing: true,
             absolute_step: 36,
@@ -206,14 +238,22 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         cur_app
             .apply(StudioCommand::GoDeck(DeckKind::Arrange))
             .unwrap();
-        cur_app.apply(cadence_app::Cursor::Score(None, 14 * 16));
+        cur_app
+            .apply(cadence_app::Cursor::Score(None, 14 * 16))
+            .unwrap();
         let snap_split = AudioSnapshot {
             playing: true,
             absolute_step: 150,
             step_fraction: 0.35,
             ..AudioSnapshot::default()
         };
-        cur_app.observe_transport(150, 151, true, false);
+        cur_app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: 150,
+            next_step: 151,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         let fv_split = cur_app.frame_view(&snap_split, STATUS);
         let arr_split = fv_split
             .decks
@@ -265,7 +305,13 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             step_fraction: 0.0,
             ..AudioSnapshot::default()
         };
-        cur_app.observe_transport(224, 225, true, false);
+        cur_app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: 224,
+            next_step: 225,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
         let px_overlap = render_checked(
             gpu,
             "arrange-07-cursor-playhead-overlap.png",
@@ -317,7 +363,11 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         graph_app
             .apply(StudioCommand::GoDeck(DeckKind::Graph))
             .unwrap();
-        graph_app.set_zoomed(true);
+        if !graph_app.layout().zoomed() {
+            graph_app
+                .apply(cadence_app::StudioCommand::ToggleZoom)
+                .unwrap();
+        }
         let (inst_col, lanes_col, lanes_count) = {
             let fv_init = graph_app.frame_view(&snap, STATUS);
             let gv = fv_init
@@ -341,7 +391,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             (inst_col, lanes_col, gv.columns[lanes_col].nodes.len())
         };
         graph_app
-            .apply_pointer_op(crate::common::focused_source(&graph_app).graph(
+            .apply(crate::common::focused_source(&graph_app).graph(
                 cadence_app::pointer::GraphOp::SelectNode {
                     col: inst_col,
                     row: 0,
@@ -357,7 +407,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             0.20,
         );
         graph_app
-            .apply_pointer_op(crate::common::focused_source(&graph_app).graph(
+            .apply(crate::common::focused_source(&graph_app).graph(
                 cadence_app::pointer::GraphOp::SelectNode {
                     col: lanes_col,
                     row: lanes_count / 2,
@@ -376,7 +426,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
 
         // 5. Signal Graph: indented FX inserts (active + bypassed), Send, Duck, Macro fan-out cables
         let mut fx_app = App::new_in_memory(Project::demo(), "graph-fx.json".into()).unwrap();
-        let lead_rack = fx_app.project().racks[0].id;
+        let lead_rack = fx_app.document().project().racks[0].id;
         fx_app
             .apply(Action::CreateRack {
                 name: "VerbRet".into(),
@@ -385,6 +435,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             })
             .unwrap();
         let ret_id = fx_app
+            .document()
             .project()
             .racks
             .iter()
@@ -410,14 +461,22 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
                 kind: cadence_core::mixer::EffectKindTag::Delay,
             })
             .unwrap();
-        let delay_id = fx_app.rack(lead_rack).unwrap().chain.last().unwrap().id;
+        let delay_id = fx_app
+            .document()
+            .project()
+            .rack(lead_rack)
+            .unwrap()
+            .chain
+            .last()
+            .unwrap()
+            .id;
         fx_app
             .apply(Action::SetEffectBypass {
                 device: delay_id,
                 bypassed: true,
             })
             .unwrap();
-        let src_lane = fx_app.project().lanes[0].id;
+        let src_lane = fx_app.document().project().lanes[0].id;
         fx_app
             .apply(Action::AddDuck {
                 name: "LeadPump".into(),
@@ -455,11 +514,15 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             })
             .unwrap();
 
-        let fx_snap = build_snapshot(fx_app.project(), 8);
+        let fx_snap = build_snapshot(fx_app.document().project(), 8);
         fx_app
             .apply(StudioCommand::GoDeck(DeckKind::Graph))
             .unwrap();
-        fx_app.set_zoomed(true);
+        if !fx_app.layout().zoomed() {
+            fx_app
+                .apply(cadence_app::StudioCommand::ToggleZoom)
+                .unwrap();
+        }
         let (ch_pos, macro_col) = {
             let probe = fx_app.frame_view(&fx_snap, STATUS);
             let g = probe
@@ -486,7 +549,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             (ch_pos, macro_col)
         };
         fx_app
-            .apply_pointer_op(crate::common::focused_source(&fx_app).graph(
+            .apply(crate::common::focused_source(&fx_app).graph(
                 cadence_app::pointer::GraphOp::SelectNode {
                     col: ch_pos.0,
                     row: ch_pos.1,
@@ -503,7 +566,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         );
 
         fx_app
-            .apply_pointer_op(crate::common::focused_source(&fx_app).graph(
+            .apply(crate::common::focused_source(&fx_app).graph(
                 cadence_app::pointer::GraphOp::SelectNode {
                     col: macro_col,
                     row: 0,
@@ -578,7 +641,7 @@ fn gpu_renders_a_bracket_joining_lanes_that_share_a_rack() {
             voice: VoiceSlots::default(),
         })
         .unwrap();
-        let snap = build_snapshot(app.project(), 4);
+        let snap = build_snapshot(app.document().project(), 4);
         app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
         let frame = app.frame_view(&snap, STATUS);
         let lanes: Vec<_> = frame
@@ -716,9 +779,27 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
         })
         .unwrap();
 
-        let lead_pl = app.lane(lane_id_named(&app, "Lead")).unwrap().placements[0].id;
-        let bass_pl = app.lane(lane_id_named(&app, "Bass")).unwrap().placements[0].id;
-        let answer_pl = app.lane(lane_id_named(&app, "Answer")).unwrap().placements[0].id;
+        let lead_pl = app
+            .document()
+            .project()
+            .lane(lane_id_named(&app, "Lead"))
+            .unwrap()
+            .placements[0]
+            .id;
+        let bass_pl = app
+            .document()
+            .project()
+            .lane(lane_id_named(&app, "Bass"))
+            .unwrap()
+            .placements[0]
+            .id;
+        let answer_pl = app
+            .document()
+            .project()
+            .lane(lane_id_named(&app, "Answer"))
+            .unwrap()
+            .placements[0]
+            .id;
 
         // Named multi-stage Lead chain: Follow -> Swing (occupying STAGE 1 & STAGE 2).
         app.apply(Action::Wrap {
@@ -778,11 +859,13 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
         })
         .unwrap();
 
-        let snap = build_snapshot(app.project(), 4);
+        let snap = build_snapshot(app.document().project(), 4);
         app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
         app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
             .unwrap();
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
 
         let view = |app: &mut App| {
             let frame = app.frame_view(&snap, STATUS);
@@ -840,7 +923,7 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
             .iter()
             .position(|n| n.name == "Harmony")
             .unwrap();
-        app.apply_pointer_op(crate::common::focused_source(&app).graph(
+        app.apply(crate::common::focused_source(&app).graph(
             cadence_app::pointer::GraphOp::SelectNode {
                 col: 0,
                 row: harmony,
@@ -880,7 +963,7 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
             .iter()
             .position(|n| n.name == "Lead Swing")
             .expect("Lead Swing in STAGE 2");
-        app.apply_pointer_op(crate::common::focused_source(&app).graph(
+        app.apply(crate::common::focused_source(&app).graph(
             cadence_app::pointer::GraphOp::SelectNode {
                 col: 2,
                 row: swing_row,
@@ -891,7 +974,7 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
         let before = view(&mut app);
         assert!(before.columns[2].nodes[swing_row].detail.contains("18%"));
         let swing_id = node_id_named(&app, "Lead Swing");
-        let mut swing_node = app.node(swing_id).unwrap().clone();
+        let mut swing_node = app.document().project().node(swing_id).unwrap().clone();
         if let NodeBody::Apply {
             op: TransformOp::Swing { ref mut amount },
             ..
@@ -921,7 +1004,9 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
         song.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
         song.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
             .unwrap();
-        song.set_zoomed(true);
+        if !song.layout().zoomed() {
+            song.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
         let song_snap = build_snapshot(&project, 324);
         render_checked(
             gpu,
@@ -981,7 +1066,7 @@ fn gpu_renders_a_section_placed_twice_as_two_bands_with_conductor_badges() {
         })
         .unwrap();
 
-        let snap = build_snapshot(app.project(), 9 * 16 + 2);
+        let snap = build_snapshot(app.document().project(), 9 * 16 + 2);
         app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
         let frame = app.frame_view(&snap, STATUS);
         let arrange = frame
@@ -1039,7 +1124,7 @@ fn gpu_renders_a_section_placed_twice_as_two_bands_with_conductor_badges() {
             at_step: Some(4 * 16),
         })
         .unwrap();
-        app.apply(cadence_app::Cursor::Score(None, 8 * 16));
+        app.apply(cadence_app::Cursor::Score(None, 8 * 16)).unwrap();
         app.apply(Action::OwnSectionBlock { placement: None })
             .unwrap();
         let frame = app.frame_view(&snap, STATUS);
@@ -1349,12 +1434,20 @@ fn gpu_renders_shared_ground_form_in_arrange_and_the_composition_graph() {
 
         let mut app = App::new_in_memory(project.clone(), "shared_ground.json".into()).unwrap();
         let snap = build_snapshot(&project, 8 * 16 + 4);
-        app.observe_transport(8 * 16 + 4, 8 * 16 + 5, true, false);
+        app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
+            absolute_step: 8 * 16 + 4,
+            next_step: 8 * 16 + 5,
+            playing: true,
+            pending: false,
+            ..Default::default()
+        });
 
         // Arrange: bracketed kit lanes, Chorus Conductor badges, linked Verse blocks, voice hints.
         app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-        app.set_zoomed(true);
-        app.zoom_view(-1);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
+        app.apply(cadence_app::StudioCommand::ZoomViewOut).unwrap();
         let frame = app.frame_view(&snap, STATUS);
         let arrange = frame
             .decks
@@ -1399,11 +1492,15 @@ fn gpu_renders_shared_ground_form_in_arrange_and_the_composition_graph() {
         );
 
         // Composition Graph: song & chorus harmonies reach pitched lanes, 3 lanes meet at the Kit.
-        app.set_zoomed(false);
+        if app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
         app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
         app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
             .unwrap();
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
         let frame = app.frame_view(&snap, STATUS);
         let graph = frame
             .decks
@@ -1487,7 +1584,7 @@ fn gpu_renders_arrange_vertical_scroll_cue_and_single_line_trail() {
             .into_iter()
             .enumerate()
         {
-            let node_id = app.project().nodes[idx].id;
+            let node_id = app.document().project().nodes[idx].id;
             app.apply(Action::RenameNode {
                 node: node_id,
                 name: Some(label.into()),
@@ -1496,7 +1593,7 @@ fn gpu_renders_arrange_vertical_scroll_cue_and_single_line_trail() {
             app.apply(Action::SelectNode { node: node_id }).unwrap();
         }
 
-        let snap = build_snapshot(app.project(), 8);
+        let snap = build_snapshot(app.document().project(), 8);
         let frame = app.frame_view(&snap, STATUS);
         assert!(
             frame.chrome.trail.len() >= 4,
@@ -1693,10 +1790,12 @@ fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
             std::path::PathBuf::from("mixed_meter.json"),
         )
         .expect("mixed meter app");
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
 
         // Playhead inside 7/8 Bridge section (step 34 -> bar 3, beat 2, step 1 -> "7/8").
-        let snap_bridge = build_snapshot(app.project(), 34);
+        let snap_bridge = build_snapshot(app.document().project(), 34);
         let fv_arr = app.frame_view(&snap_bridge, STATUS);
         assert_eq!(fv_arr.chrome.time_signature, "7/8");
         let arrange = fv_arr
@@ -1737,7 +1836,7 @@ fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
         // Open Bridge7 pattern focused on the 2nd sub-step triplet pill (offset 1/3).
         app.apply(Action::SelectNode { node: 2 }).unwrap();
         app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
-        app.apply(cadence_app::Cursor::Voice(1));
+        app.apply(cadence_app::Cursor::Voice(1)).unwrap();
         let fv_pat = app.frame_view(&snap_bridge, STATUS);
         assert_eq!(fv_pat.chrome.mode_kind, UiModeKind::Normal);
         let pat_ok = fv_pat.decks.iter().any(|d| match &d.view {
@@ -1802,7 +1901,7 @@ fn gpu_renders_bsp_workspace_presets_and_tile_snap_overlay() {
         let light = Theme::studio_light();
         let (project, path) = build_showcase_project();
         let mut app = App::new_in_memory(project, path).unwrap();
-        let snap = build_snapshot(app.project(), 24);
+        let snap = build_snapshot(app.document().project(), 24);
 
         let f_compose = app.frame_view(&snap, STATUS);
         assert_eq!(f_compose.active_preset, Some(WorkspacePreset::Compose));
@@ -1832,7 +1931,7 @@ fn gpu_renders_bsp_workspace_presets_and_tile_snap_overlay() {
         assert_ne!(px_85, px_dark);
         assert_ne!(px_150, px_dark);
 
-        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::SplitTile {
+        app.apply(cadence_app::pointer::WorkspaceOp::SplitTile {
             tile: app.layout().find_kind(DeckKind::Pattern).unwrap(),
             axis: cadence_app::layout::SplitAxis::Horizontal,
             kind: Some(DeckKind::Rack),
@@ -1912,7 +2011,7 @@ fn gpu_renders_bsp_workspace_presets_and_tile_snap_overlay() {
             (WorkspacePreset::Mix, "bsp-03-mix-dark.png"),
             (WorkspacePreset::SongMap, "bsp-04-song-map-dark.png"),
         ] {
-            app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+            app.apply(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
                 preset,
             ))
             .unwrap();
@@ -1933,7 +2032,7 @@ fn gpu_renders_pattern_material_tree_transform_split_and_pinned_parent_child() {
         let light = Theme::studio_light();
         let (project, path) = build_showcase_project();
         let mut app = App::new_in_memory(project, path).unwrap();
-        let snap = build_snapshot(app.project(), 24);
+        let snap = build_snapshot(app.document().project(), 24);
 
         // 1. Default Compose workspace showing Motif's live Material Tree (downstream branches + fan-out).
         let f_compose = app.frame_view(&snap, STATUS);
@@ -1946,6 +2045,7 @@ fn gpu_renders_pattern_material_tree_transform_split_and_pinned_parent_child() {
         );
 
         let motif_id = app
+            .document()
             .project()
             .nodes
             .iter()
@@ -1960,14 +2060,21 @@ fn gpu_renders_pattern_material_tree_transform_split_and_pinned_parent_child() {
             .id;
 
         // 2. Branch an Arp child from Motif and render the full Transform Split View (Dark & Light).
-        app.apply_pointer_op(cadence_app::pointer::MaterialOp::BranchPatternNode {
+        app.apply(cadence_app::pointer::MaterialOp::BranchPatternNode {
             tile: Some(pat_tile),
             node_id: motif_id,
             preset: BranchPatternPreset::Arp,
         })
         .unwrap();
-        let arp_id = app.selected_node().expect("branched Arp node");
-        app.set_zoomed(true);
+        let arp_id = app
+            .editor()
+            .workspace()
+            .selection()
+            .node()
+            .expect("branched Arp node");
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
         let f_xform = app.frame_view(&snap, STATUS);
         let px_dark = render_checked(
             gpu,
@@ -1986,13 +2093,15 @@ fn gpu_renders_pattern_material_tree_transform_split_and_pinned_parent_child() {
         assert_ne!(px_dark, px_light);
 
         // 3. Side-by-side Parent (Pinned, Tree visible) + Branched Child (Pinned, Tree collapsed, Transform Split).
-        app.set_zoomed(false);
-        app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternNodeInTile {
+        if app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
+        app.apply(cadence_app::pointer::MaterialOp::SelectPatternNodeInTile {
             tile: pat_tile,
             node_id: motif_id,
         })
         .unwrap();
-        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ToggleTilePin(pat_tile))
+        app.apply(cadence_app::pointer::WorkspaceOp::ToggleTilePin(pat_tile))
             .unwrap();
         if let Some(rack_tile) = app
             .layout()
@@ -2001,22 +2110,22 @@ fn gpu_renders_pattern_material_tree_transform_split_and_pinned_parent_child() {
             .find(|t| t.deck.kind == DeckKind::Rack)
             .map(|t| t.id)
         {
-            app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::CloseTile(rack_tile))
+            app.apply(cadence_app::pointer::WorkspaceOp::CloseTile(rack_tile))
                 .unwrap();
         }
-        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::SplitTile {
+        app.apply(cadence_app::pointer::WorkspaceOp::SplitTile {
             tile: pat_tile,
             axis: SplitAxis::Horizontal,
             kind: Some(DeckKind::Pattern),
         })
         .unwrap();
         let child_tile = app.layout().focus();
-        app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternNodeInTile {
+        app.apply(cadence_app::pointer::MaterialOp::SelectPatternNodeInTile {
             tile: child_tile,
             node_id: arp_id,
         })
         .unwrap();
-        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ToggleTilePin(child_tile))
+        app.apply(cadence_app::pointer::WorkspaceOp::ToggleTilePin(child_tile))
             .unwrap();
         let f_dual = app.frame_view(&snap, STATUS);
         render_checked(
@@ -2067,11 +2176,11 @@ fn gpu_renders_arrange_form_rail_and_return_arcs_dark_and_light() {
 
         let mut app = App::new_in_memory(project, path).unwrap();
         app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-        app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectFormSection {
+        app.apply(cadence_app::pointer::ScoreOp::SelectFormSection {
             section_id: s_chorus,
         })
         .unwrap();
-        let snap = build_snapshot(app.project(), 72);
+        let snap = build_snapshot(app.document().project(), 72);
         let fv = app.frame_view(&snap, STATUS);
         let px_dark = render_checked(gpu, "arrange-form-rail-dark.png", &fv, &dark, 0.12);
         let px_light = render_checked(gpu, "arrange-form-rail-light.png", &fv, &light, 0.12);
@@ -2092,17 +2201,17 @@ fn gpu_renders_song_map_follow_sync_and_cross_tile_macro_assign_wire() {
         let light = Theme::studio_light();
         let (project, path) = build_showcase_project();
         let mut app = App::new_in_memory(project, path).unwrap();
-        let snap = build_snapshot(app.project(), 24);
+        let snap = build_snapshot(app.document().project(), 24);
 
         // 1. Song Map with `[Signal | Composition]` pills + synchronized Follow optical highlight.
-        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+        app.apply(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
             WorkspacePreset::SongMap,
         ))
         .unwrap();
         let f_sig = app.frame_view(&snap, STATUS);
         render_checked(gpu, "song-map-follow-signal-dark.png", &f_sig, &dark, 0.12);
 
-        app.apply_pointer_op(crate::common::focused_source(&app).graph(
+        app.apply(crate::common::focused_source(&app).graph(
             cadence_app::pointer::GraphOp::SetGraphMode(GraphMode::Composition),
         ))
         .unwrap();
@@ -2116,7 +2225,7 @@ fn gpu_renders_song_map_follow_sync_and_cross_tile_macro_assign_wire() {
         );
 
         // 2. Cross-tile Macro `⊕` drag-to-bind wire locked onto a sibling Rack dial (Dark & Light).
-        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+        app.apply(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
             WorkspacePreset::SoundDesign,
         ))
         .unwrap();
@@ -2127,7 +2236,7 @@ fn gpu_renders_song_map_follow_sync_and_cross_tile_macro_assign_wire() {
             .find(|t| t.deck.kind == DeckKind::Rack)
             .expect("Rack tile")
             .id;
-        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::SplitTile {
+        app.apply(cadence_app::pointer::WorkspaceOp::SplitTile {
             tile: rack_tile,
             axis: SplitAxis::Horizontal,
             kind: Some(DeckKind::Macros),

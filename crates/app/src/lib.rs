@@ -1,6 +1,6 @@
 //! Session/controller for the retained material workspace.
 //! Musical edits pass through one validated transaction; key input is an adapter.
-use crate::drafts::{Draft, DraftOutcome, DraftView, PropertySheet, WorkflowDraft, WorkflowKind};
+use crate::drafts::{Draft, DraftOutcome, PropertySheet, WorkflowDraft, WorkflowKind};
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::assets::SampleIssue;
 use cadence_core::material::{self, Audition, Block, BlockKind, Home, AUDITION_RACK_ID};
@@ -39,7 +39,6 @@ pub use cadence_core::params::{
 };
 
 mod action;
-mod bounce;
 pub(crate) mod commands;
 mod confirmation;
 mod controller;
@@ -47,7 +46,6 @@ mod controls;
 pub mod drafts;
 mod feedback;
 mod generation;
-mod hints;
 pub mod host_io;
 pub mod keys;
 pub mod layout;
@@ -56,36 +54,38 @@ mod live_session;
 mod param_ops;
 mod preview_browser;
 mod state;
-mod verbs;
 pub mod view;
 
-use controller::dispatch::{Request, TimingChange, TimingField};
+pub use controller::dispatch::playback::Playback;
+pub use controller::dispatch::{BypassTarget, HandGesture, MixTarget, ScoreGesture, SpanEdge};
+use controller::dispatch::{TimingChange, TimingField};
+pub use controller::editor::Editor;
 pub use controller::editor::{phrase_bloom, pointer, rack, radial, selection};
+use controller::hardware::Hardware;
+pub use controller::App;
 pub(crate) use controller::{
     dispatch::playback::{document, follow, overrides, perform, preview, sections, transport},
-    dispatch::{clipboard, recording, GroupOperation, SelectionEdit},
+    dispatch::{bounce, clipboard, recording, GroupOperation},
     editor::{
         arrangement, browser, editing, file_hub, groove_browser, input, navigation, picker,
         preset_browser, sample_deck, song_props, value_editor, workspace, zones,
     },
     hardware::{capture_session, devices, midi, preferences},
 };
-pub use controller::{
-    dispatch::{BypassTarget, Command, MixTarget, SaveBundle, SessionCommand},
-    App,
-};
+
 pub use workspace::{ArrangeUiState, BankUiState, Cursor, MixerUiState};
 
-pub use action::{Action, ChainSite, PlacedSound, SampleEditOp};
+pub use action::{Action, ChainSite, Command, PlacedSound, SampleEditOp};
 pub use arrangement::{ArrangeView, EventInspectionView, EventSourceView};
 pub use bounce::{BounceRequest, BounceScope, BounceTarget};
 pub use browser::{BrowserAction, BrowserEntryView, BrowserView};
 pub use capture_session::MidiState;
-pub use capture_session::{CapturedAudio, RecordingState, RecordingWrite};
+pub use capture_session::{CapturedAudio, RecordingInput, RecordingState, RecordingWrite};
 use commands::palette;
-pub use commands::{Replacement, StudioCommand, TransportCommand};
+pub use commands::performance::{LANE_KEYS, SECTION_KEYS};
+pub use commands::{CommandView, ConfirmVerb, Replacement, StudioCommand, TransportCommand};
 pub use controller::dispatch::playback::assets::{AssetCatalogs, SampleRoots};
-pub use controls::{Control, ControlTarget, DuckField};
+pub use controls::{Control, ControlTarget, Controls, DuckField};
 pub use devices::{
     format_buffer_latency, format_sample_rate, AudioDeckRow, AudioDevicesState, DevicesTab,
 };
@@ -100,25 +100,24 @@ pub use file_hub::{
 };
 pub use groove_browser::{GrooveBrowserItemView, GrooveBrowserPreview, GrooveBrowserView};
 pub use host_io::{
-    find_import_format_by_ext, find_import_format_for_path, DirEntryInfo, FileMetadataSummary,
-    HostIo, ImportFormatSpec, ImportedProject, MemoryHostIo,
+    find_import_format_by_ext, find_import_format_for_path, DirEntryInfo, FileLookup,
+    FileMetadataSummary, HostIo, ImportFormatSpec, ImportedProject, MemoryHostIo,
 };
-pub use input::responder::PieBinding;
-pub use input::{format_key_stroke, normalize_shifted_key, parse_key_stroke};
+pub use input::responder::{Bindings, PieBinding, ResponderId};
+pub use input::{format_key_stroke, normalize_shifted_key, parse_key_stroke, Input, MaterialQuery};
 pub use keys::{DecodedKey, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeySequence, KeyStep};
 pub use layout::{
     DeckKind, MaterialEditScope, MaterialRackState, MaterialRackTab, ScoreInlineFocus,
     ScoreLensState,
 };
-pub use midi::{MidiConnectRequest, MidiLogEntry, MidiPort};
+pub use midi::{MidiConnectRequest, MidiLogEntry, MidiPort, Surface as MidiSurface};
 pub use palette::{PaletteCategoryTone, PaletteItemView, PaletteView};
-pub use param_ops::{PinScope, ScoreControl, ScorePin};
+pub use param_ops::{Parameters, PinScope, ScoreControl, ScorePin};
 pub use perform::{
     LiveAuditionSummary, LivePendingItem, LiveStateSnapshot, LiveTakeSummary, StageChoice,
-    LANE_KEYS, SECTION_KEYS,
 };
 pub use picker::PickerView;
-pub use pointer::{BankPane, PointerDragSession, PointerOp};
+pub use pointer::{BankPane, PointerDragSession, PointerOp, WorkspaceOp};
 pub use preset_browser::{PresetBrowserItemView, PresetBrowserView};
 use preview::AuditionRequest;
 pub use preview::{AssetsInspection, InspectionReport, NodeInspection};
@@ -139,18 +138,17 @@ pub use view::HelpTab;
 pub use workspace::{FocusContext, HoverContext, MacroUiState, RackUiState, SampleDeckUiState};
 pub use zones::ZoneControl;
 
-use browser::BrowserTarget;
 use cadence_core::arrangement_view::EventKey;
 use capture_session::CaptureSession;
 use confirmation::ConfirmAction;
-use document::{absolute_parent_with_io, HistoryStep, Write};
+use document::{absolute_parent_with_io, HistoryStep};
 pub use document::{Document, DocumentPath, DurableDocument, PersistenceStamp};
-use input::Input;
 use live_session::LiveSession;
-pub use live_session::TakeSession;
-use state::{ActiveOverlay, OverlayCard, OverlayStack, WorkspaceMode};
+pub use live_session::{Staging, TakeGesture, TakeSession};
+pub use state::OverlayStack;
+use state::{ActiveOverlay, OverlayCard, WorkspaceMode};
 use workspace::Navigation;
-use workspace::Workspace as WorkspaceController;
+pub use workspace::{MaterialPosition, Selection, Workspace as WorkspaceController};
 
 /// Which graph the Graph deck shows: sound from parts to the master, or music from where
 /// it is written to where it is played.
@@ -276,6 +274,7 @@ pub struct Outcome {
     pub live_notes: Vec<LiveNoteEvent>,
     pub clear_mixer_meters: Option<Option<RackRef>>,
     pub export: Option<ExportRequest>,
+    pub bundle: Option<cadence_core::store::BundleReport>,
     pub bounce: Option<BounceRequest>,
     pub inspection: Option<InspectionReport>,
     pub quit: bool,
@@ -325,6 +324,7 @@ impl Outcome {
             live_notes,
             clear_mixer_meters,
             export,
+            bundle,
             bounce,
             inspection,
             quit,
@@ -355,6 +355,9 @@ impl Outcome {
         }
         if export.is_some() {
             self.export = export;
+        }
+        if bundle.is_some() {
+            self.bundle = bundle;
         }
         if bounce.is_some() {
             self.bounce = bounce;

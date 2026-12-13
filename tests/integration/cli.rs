@@ -28,7 +28,9 @@ fn exported_demo() -> Project {
 fn save(project: &Project, path: &Path) {
     let lib = cadence_core::sampler::SampleLibrary::from_roots_only(&[], Some(path));
     common::app_with_os_io(project.clone(), path.to_path_buf(), lib)
-        .save_project(path)
+        .apply(cadence_app::Action::Save {
+            path: (path).to_owned(),
+        })
         .unwrap();
 }
 
@@ -1719,9 +1721,12 @@ fn script_rebuilds_deterministically_and_matches_saved_document() {
     assert_eq!(rebuilt, load_project(&second).unwrap());
 
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&first));
-    let app = common::app_with_os_io(rebuilt.clone(), first, lib);
+    let mut app = common::app_with_os_io(rebuilt.clone(), first, lib);
     let comparison = temp.path().join("resaved.json");
-    app.save_project(&comparison).unwrap();
+    app.apply(cadence_app::Action::Save {
+        path: (comparison).to_owned(),
+    })
+    .unwrap();
     assert_eq!(rebuilt, load_project(&comparison).unwrap());
     assert!(!temp.path().join("samples").exists());
 }

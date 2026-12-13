@@ -6,21 +6,24 @@ Paths are relative to [crates/app](../crates/app/). Start with the [session cont
 
 ## Session boundary
 
-**Ownership review from 41339bb7.** Defining `App` at the crate root let every module reach its fields. [The session facade](../crates/app/src/controller.rs) now composes three controllers and coordinates the asset catalog, feedback and injected `HostIo`. The crate root re-exports the public entry points. Views and drafts can read session projections and request operations without receiving a mutable controller.
+**Integrated, responsibility review open.** Codex, `codex/ownership-review`, base `eae129ac`. The [composition module](../crates/app/src/controller/dispatch/app.rs) owns the only `impl App`. The [public export](../crates/app/src/controller.rs) exposes the type. The session coordinates editor, playback, hardware, asset catalogs, feedback and injected I/O. Private state remains in the declaring module even when the type is re-exported.
 
 | Owner | Private state | What to verify |
 |---|---|---|
-| [Editor](../crates/app/src/controller/editor.rs) | Workspace, overlays and input | A change of focus, sheet or gesture cannot redirect the next edit. |
-| [Playback](../crates/app/src/controller/dispatch/playback.rs) | Document and live session | Accepting or rejecting an edit keeps the authored project, performed score, history and take consistent. |
-| [Hardware](../crates/app/src/controller/hardware.rs) | Preferences and capture | Reconfiguration preserves the identity and lifetime of active inputs and held notes. |
+| [Editor](../crates/app/src/controller/editor/owner.rs) | Workspace, overlays and input | The gesture's tile and subject survive focus changes or the gesture cancels. |
+| [Playback](../crates/app/src/controller/dispatch/playback/owner.rs) | Document and live session | A rejected edit preserves the project, performed score, history and take together. |
+| [Hardware](../crates/app/src/controller/hardware/owner.rs) | Preferences and capture | Device changes preserve active capture and correctly release held notes. |
 
-**Still open.** Rust privacy also grants access to descendants of the owning module. Check which operations inside each controller still reach across its children, which should accept a narrower receiver and which genuinely coordinate multiple owners. Trace the callers of every newly exposed operation. Verify failure and cancellation across the editor, playback and device handoffs.
-
-The [facade](../crates/app/src/controller.rs#L9) retains injected I/O, assets and feedback. Browser and playback paths both use the catalog. Trace preview, decode completion, cancellation and project replacement into one publication decision. Confirm a stale decode cannot replace the bank of a different project. The host trait is implemented by concrete hosts. Shared ownership of a host no longer requires a parallel implementation forwarding every method.
+**Reconstruction rule.** A method moved onto a prospective owner still needs review. For each failure, determine who has the facts and who is authorized to act. Give read-only projections to readers, typed choices to input and complete operations to owners. Remove parallel decisions. Do not restore direct field visibility, blanket mutable access, general execution callbacks or copies of the former session methods. A broad private coordinator can still duplicate policy. Audit its decisions after narrowing each owner.
 
 - [ ] [`Cargo.toml`](../crates/app/Cargo.toml)
 - [ ] [`src/lib.rs`](../crates/app/src/lib.rs)
 - [ ] [`src/controller.rs`](../crates/app/src/controller.rs)
+- [ ] [`src/controller/dispatch/app.rs`](../crates/app/src/controller/dispatch/app.rs)
+- [ ] [`src/controller/dispatch/app/material_tests.rs`](../crates/app/src/controller/dispatch/app/material_tests.rs)
+- [ ] [`src/controller/dispatch/playback/owner.rs`](../crates/app/src/controller/dispatch/playback/owner.rs)
+- [ ] [`src/controller/editor/owner.rs`](../crates/app/src/controller/editor/owner.rs)
+- [ ] [`src/controller/hardware/owner.rs`](../crates/app/src/controller/hardware/owner.rs)
 - [ ] [`src/controller/editor.rs`](../crates/app/src/controller/editor.rs)
 - [ ] [`src/controller/dispatch/playback.rs`](../crates/app/src/controller/dispatch/playback.rs)
 - [ ] [`src/controller/hardware.rs`](../crates/app/src/controller/hardware.rs)
@@ -36,6 +39,7 @@ The [facade](../crates/app/src/controller.rs#L9) retains injected I/O, assets an
 **Remaining checks.** Trace every public constructor and project publication through undo, replacement, growth of kept ranges and a queued performance. Check the save acknowledgement after locator rebasing against live playback and take replay. Verify media paths when a volume disappears or a locator cannot be expressed relative to the destination. Check all delayed approvals against the originating document and sheet. File Hub, sample, preset, bundle, groove and export destinations each need an explicit write policy. Keep the section open until every caller routes through its owner.
 
 - [ ] [`src/controller/dispatch/playback/document.rs`](../crates/app/src/controller/dispatch/playback/document.rs)
+- [ ] [`src/controller/dispatch/playback/document/change.rs`](../crates/app/src/controller/dispatch/playback/document/change.rs)
 - [ ] [`src/controller/dispatch/playback/document/identity.rs`](../crates/app/src/controller/dispatch/playback/document/identity.rs)
 - [ ] [`src/controller/dispatch/playback/document/persistence.rs`](../crates/app/src/controller/dispatch/playback/document/persistence.rs)
 - [ ] [`src/controller/dispatch/playback/document/preview.rs`](../crates/app/src/controller/dispatch/playback/document/preview.rs)
@@ -50,33 +54,95 @@ The [facade](../crates/app/src/controller.rs#L9) retains injected I/O, assets an
 
 ## Typed actions
 
-**Dispatch boundary from 61c7be39.** Codex started by making command implementations inaccessible to their former callers. [App::apply](../crates/app/src/controller/dispatch/mod.rs#L332) accepts a closed command whose contents can be constructed from a public action or an internal request. Only the dispatch subtree can execute [Studio commands](../crates/app/src/controller/dispatch/studio.rs), [radial commands](../crates/app/src/controller/dispatch/menu.rs), [document writes](../crates/app/src/controller/dispatch/playback/document.rs#L785), [history](../crates/app/src/controller/dispatch/playback/document.rs#L1721) or [headless advance](../crates/app/src/controller/dispatch/playback/perform.rs#L560). The editor owns post-edit selection. Receipt of a device observation remains distinct from a request to change playback.
+### Rebuilding publication
 
-**Combined verification from 61c7be39.** Both strict Clippy configurations, formatting, the release build and 1,827 workspace tests passed. The projection timing case passed separately. Debug engine passed 140, minimal CLI passed 12, release audio passed 11 and both selected Metal suites passed. Inspected a dark live stage and light mixer radial. In the release editor, keyboard, palette and typed Undo all kept a tempo edit when removing a staged mute. Pointer, key and typed Discard dismissed review without publishing the mute. Unstaging preserved the Reese trial. Playback queued Bass and Motion at step 16 and landed both at bar 5. Palette and socket Drive patches matched. An unknown kind left the revision unchanged. The clean project and flags matched after Undo and Stop.
+**Integrated on the ownership branch.** The [combined checks](../REFACTOR.md#resolve-the-initiating-subject-and-command) exercise these paths. Remaining verification is recorded per owner.
 
-**Navigation review from c64ec17e.** Codex removed the public deck entry points. [Dispatch](../crates/app/src/controller/dispatch/navigation.rs) resolves a lens against its current context. An explicitly named object uses the same [selection action](../crates/app/src/controller/dispatch/mod.rs#L436) from the host, Palette, graph or menu. Opening a lane in Score and inspecting its Sound Rack remain distinct. [Workspace](../crates/app/src/controller/editor/workspace/tiles.rs#L588) admits a named deck before applying its selection and recording one return point. Macro links, graph visits and controls share the addressed macro command. [Public workflows](../crates/app/src/controller/dispatch/tests.rs#L607) use typed commands and real text input.
+- [SongEdit](../crates/app/src/controller/dispatch/playback/document/change.rs) plans authored transactions including inherited material, From Here, continuous gestures, rides and generated samples. [Playback](../crates/app/src/controller/dispatch/playback/owner.rs) publishes the document and performance after preparation. The application reconciles decoded media, auditions and the editor only after acceptance. Recheck rejected gestures, undo after local forks, post-edit presentation failure, and retained takes across project boundaries.
+- [Material](../crates/app/src/controller/dispatch/material.rs), [rack](../crates/app/src/controller/dispatch/rack.rs) and [mix](../crates/app/src/controller/dispatch/mixer.rs) planning use immutable document data. [Workspace](../crates/app/src/controller/editor/workspace/tiles.rs) resolves the resulting selection and follows the addressed rack. Compare the named operations from each adapter. Verify pinned twins, removal of a viewed object, coalescing and no-op changes. Check state restoration after an effect or module is deleted.
+- [Parameters](../crates/app/src/param_ops.rs) binds descriptors to the performance, media and time. [Gestures](../crates/app/src/controller/dispatch/parameters.rs) and [macros](../crates/app/src/controller/dispatch/macros.rs) resolve intent before any write. Verify explicit versus manual entry, sample loop companions, reset, paired axes, retained send focus, driven base edits, live release and CC coalescing.
+- [Score gestures](../crates/app/src/controller/dispatch/score.rs) plan pins, repeats, section changes, placement clocks and shared versus local ownership. Compare keyboard, drag, exact entry and preset callers. Verify the same occurrence in pinned and following tiles and preserve pickup, tail, mixed meter and coalescing behavior.
+- [Transport](../crates/app/src/controller/dispatch/playback/transport_actions.rs) maps scripted advances into the engine observation path. Verify loop Stop, audition exit, delayed launches, staged changes and take transitions. The staging read API changed, reopening its file check. Test kept playback extension at the undo head and review failure on stopped playback.
+- [Save authority](../crates/app/src/controller/dispatch/playback/document/persistence.rs) and [confirmation](../crates/app/src/confirmation.rs) separate approved replacement from suggestions. Check the continuation stays tied to the active File Hub, and rejected save or export leaves a preview intact. Confirm takes against the recorded generation and event count.
+- [Audition resolution](../crates/app/src/controller/dispatch/playback/preview.rs) separates the material reader, the preview voice and the active performance. Verify held visits, a failed enqueue, completion across a seek, repeated commands and a successful edit followed by an unavailable audition. Keep [host publication](host.md#audio-midi-and-export) open.
+- [Capture gate](../crates/app/src/controller/hardware/capture_session/audio/recording.rs) exposes claim, metering and sealing separately from user-initiated actions. [Punch planning](../crates/app/src/controller/dispatch/recording.rs) derives a single absolute window before transport starts. Check a failed cue, mixed meter, a stale arm or retry, project relocation during a punch, device loss and an unsaved take at exit.
+- [Bounce and recording](../crates/app/src/controller/dispatch/bounce.rs) use one generated-sample plan. Verify a failed write retains the buffer. A completed file remains on disk if its intended destination disappears or cannot admit the requested trigger lane. Verify loop ends, metadata, undo, sample focus and unavailable target behavior through [the public capture cases](../tests/integration/audio_recording.rs).
+- [App](../crates/app/src/controller/dispatch/app.rs) still has a large routing match. Review the paths from [reply resolution](../crates/app/src/controller/dispatch/app.rs#L1482) and [action execution](../crates/app/src/controller/dispatch/app.rs#L3680) to [authored transactions](../crates/app/src/controller/dispatch/app.rs#L3600). Check that preview suspension, errors and subsequent effects follow the same rules for equivalent operations.
 
-**Commands from b6bcc292.** Codex migrated cursor, group, clipboard, confirmation, browser and host callers. [App::apply](../crates/app/src/controller/dispatch/mod.rs#L332) admits typed commands. Only the dispatcher can construct their execution context. A sealed command family allows an infallible cursor move, a portable bundle report and an ordinary session outcome to share dispatch. A caller cannot execute a cursor or note field on a bare mutable session.
+### Input reconstruction
 
-- [Workspace cursor](../crates/app/src/controller/editor/workspace.rs#L50) resolves the addressed lens. Lane selection preserves horizontal Follow. Deliberate time movement suspends it. Reconciliation after playback or a committed edit keeps its own position. GUI, app, tool and host fixtures use typed commands.
-- [Placement visits](../crates/app/src/controller/editor/workspace/tiles.rs#L437) resolve the requested visit, lane and step and admit the destination before publishing cursor, history or Follow changes. A pointer hit must still name the winning block. Explicit Silence can reveal the material underneath. [Post-edit presentation](../crates/app/src/controller/editor/navigation.rs#L9) reports an unavailable lens without asking the caller to repeat a committed edit.
-- [Group edits](../crates/app/src/controller/dispatch/group.rs#L37) and [clipboard writes](../crates/app/src/controller/dispatch/clipboard.rs) plan against the authored song. The [Score gesture](../crates/app/src/controller/dispatch/playback/document.rs#L958) and the Material gesture use their respective document scopes. Selection follows a successful edit. [Exact notes](../crates/app/src/controller/editor/editing.rs#L411) retain the originating document, lens, scope, occurrence, node, step and voice.
-- [Take publication](../crates/app/src/controller/dispatch/playback/perform/take_files.rs#L34) distinguishes a suggested filename, native selection and explicit host destination. [TakeStamp](../crates/app/src/live_session/takes/files.rs#L19) binds approval and outstanding native file choices to both the performance and its event count. An already prepared render retains its immutable snapshot. [Asset publication](../crates/app/src/controller/dispatch/playback/assets/publication.rs#L115) owns replacement approval. [MIDI profile imports](../crates/app/src/controller/dispatch/session.rs#L219) share the File Hub and native request path. [Bundle saving](../crates/app/src/controller/dispatch/session.rs#L196) returns the actual report through the same operation used by the wire command.
+**Combined tests based on eae129ac.** The all-target check and both strict Clippy runs pass. All 777 active app tests passed, followed by the manual projection timing case. Test fixtures exercise commands, immutable views and in-memory storage. The [material submission unit cases](../crates/app/src/controller/dispatch/app/material_tests.rs) exercise the private sheet decision with typed inline bodies. They do not verify entry of those drafts through the UI.
+
+- [Navigation](../crates/app/src/controller/editor/workspace/tiles.rs) resolves a placement in the current visit. Back dismisses a cable or zoom before consuming a trail entry. Browsing away from a local occurrence retains its origin. The visibility switch preserves focus on opening Output. Explicit tile focus selects it. [Mixer](../crates/app/src/controller/editor/workspace/mixer.rs) follows insert, send and duck identities as slots change. [Rack control rebinding](../crates/app/src/controller/editor/workspace/tiles.rs#L1166) reconstructs control rows on chain and send edits. Check this cost on large projects and preserve target identity across pinned siblings and history.
+- A named value-mode edit addresses the source. A rack gesture starts with the effective stage before localizing the change. [Publication](../crates/app/src/controller/dispatch/playback/document/change.rs) resolves one transaction including the inherited override. Scope, undo and preservation of existing points pass for both section and visit overrides.
+- [Capture forms](../crates/app/src/controller/editor/authoring.rs) resolve the current loop and zone once when opening Bounce or Record. [Macro gestures](../crates/app/src/controller/dispatch/macros.rs) use the same parameter identity at the beginning and continuation of a CC sweep. Staging rejection preserves queued changes at an unaddressable live window. The transport fixture schedules beyond that window so the reported clock cannot land the changes first.
+
+- [MIDI mapping](../crates/app/src/controller/hardware/midi/dispatch.rs) resolves gestures into typed operations. [Controller recording](../crates/app/src/controller/dispatch/midi_recording.rs) plans points and notes separately from device capture. Verify pickup, feedback, active notes at disconnect, transport commands, chord scope after a fork, coalescing and rejection of a point over a live ride.
+- [File Hub](../crates/app/src/controller/editor/file_hub/mod.rs) keeps its state while the selected row emits a typed operation. A native [dialog](../crates/app/src/controller/editor/file_hub/dialog.rs) completion goes through command submission. Verify replacement, cancellation, dirty guards, stale responses and current selection through all tabs. [FileLookup](../crates/app/src/host_io.rs) restricts listing and preview code to read-only host operations.
+- [Link navigation](../crates/app/src/controller/editor/links.rs) uses typed parameter targets. Verify a link into each module, effect, rack, macro or chain selects its subject, returns through history and survives renaming. Validate the control target against the actual reader on commit. Review the fallback for unavailable or stale controls. Check shared and private edits and rendered control names in the core model.
+- [Session integration](../crates/app/src/controller/dispatch/app.rs) now uses typed recovery and quit requests. Review startup preference replacement, input loss, capture completion and post-edit navigation. The retired chain and score control rows had no production constructors. Their unreachable scalar prompts and structure nudge branches were removed. Audit active Score and Material Rack commands for any missing exact-entry routes against the interaction specification.
+
+
+**In progress.** The [keyboard responder](../crates/app/src/controller/editor/input/responder.rs) projects live focus, chord, composition and learning state. [Workspace commands](../crates/app/src/controller/editor/input/normal.rs) get explicit pointed targets. Verify scope and identity across tile changes and review the remaining split between focused commands and menu commands. Compare one and many disconnects in the [mixer planner](../crates/app/src/controller/dispatch/mixer.rs) for shared sends, modulation, routing and multiple bindings on one macro. One gesture must publish exactly once. Exercise [rack selection](../crates/app/src/controller/editor/workspace/rack.rs) after zone reorder and replacement. Check kit construction with a modified default zone retaining the factory name, an unmodified sampler and a blank modular patch. Verify that pending sample acceptance still checks the exact decoded asset after reselection.
+
+[Selected material](../crates/app/src/controller/dispatch/group.rs) reads the authored project and the addressed musical context. [Voice edits](../crates/app/src/controller/dispatch/group/notes.rs), [phrase edits](../crates/app/src/controller/dispatch/group/phrase.rs) and [stage operations](../crates/app/src/controller/dispatch/group/stage.rs) return typed plans. Rebinding a fork or replacement and restoring a selection have separate effects. [Clipboard](../crates/app/src/controller/dispatch/clipboard.rs) shares range writers with duplication. Verify the keyboard route, a rejected cut leaving the clipboard intact, paste anchoring after a key change, and cue or audition failure after a write. Check [marquee workflows](../crates/app/tests/app_integration/marquee_selection_and_pods.rs) with chords, sub-step repeats, mixed meter and local replacements. Verify that moving or resizing the selected notes retains the selection, a single undo restores the whole group, and quantizing only a chord tone leaves the root gate unchanged. Compare a selected voice and a whole-step selection before accepting the exact scope of Cut.
+
+[Pointer](../crates/app/src/controller/editor/pointer/mod.rs) and [workspace](../crates/app/src/controller/editor/workspace/tiles.rs) requests now enter the same typed command surface as direct actions. The combined pointer suites pass. Verify real pinch and held drags during layout changes. Editor replies should name a requested action or a local interaction result. An input handler cannot execute a document write, take operation, transport change or host call. Resolve the remaining mismatches across the pointer domains, studio, key handling, MIDI and host. Verify matched gestures preserve click or drag identity and that editing a selection produces one undo entry. Check failed commands and stale targets leave the previous subject intact.
+
+[Provenance](../crates/app/src/controller/editor/arrangement.rs) uses the compiled event and held passage. Check source, exception and rack visits with two occurrences of the same definition, including a rejected visit into a full layout. [Viewport operations](../crates/app/src/controller/editor/workspace/zoom.rs) address a specific tile or the focused keyboard target. The focused Fit check passed in the editor. A pointer event must check the displayed tile even if two tiles show the same rack.
+
+[Sampler plans](../crates/app/src/controller/dispatch/sample.rs) use the authored module, resolved buffer and explicit gesture. Verify crop, loop, transient and grid slicing, name and position edits, kit conversion, metadata and destructive processing. Include a cluster of slices near the last beat. Check the new trigger notes are in marker order and use the actual generated zone keys. Recheck duration, sample rate, processing or installation failure, associated WAV metadata, original-file preservation, undo and sample selection in another tile. Check RIFF write authorization and label handling under an audible browser trial.
+
+[Studio commands](../crates/app/src/controller/dispatch/studio.rs) resolve typed operations at invocation. The [authoring planner](../crates/app/src/controller/dispatch/authoring.rs) allocates transaction identities as objects are added. The [material planner](../crates/app/src/controller/dispatch/material.rs) handles both direct creation and drafts with inline side inputs. Compare their validation, labels, history, selected destination and failure recovery. Check that successful creation returns to the intended lens and that rejected drafts retain their inputs. Check requested New, explicit New, authorized discard, recording recovery and quit independently.
+
+[Picker rows](../crates/app/src/controller/editor/picker.rs) now own their typed choices, including device, routing, stage and placement targets. Compare Links, audio and MIDI device operations, launch slots, zone templates and sheet activation. Verify active-row annotations when an ID is absent, repeated filtering and scrolling, digit shortcuts, audition of a replacement and cancellation. Migrate the MIDI target coverage case to exercise the displayed row and selected mapping. Compare the effect picker with cycling a full destination rack, check replacement labels and reject stale rows without changing focus.
+
+[Song properties](../crates/app/src/controller/editor/song_props.rs) now keeps editing state with its sheet. Check the shared exact entry, nudge, tempo and Feel reset paths. Verify the focused control remains stable after editing, title cancellation, pin changes, switching the device and deleting the target in a second input.
+
+[Preset](../crates/app/src/controller/editor/preset_browser.rs) and [groove](../crates/app/src/controller/editor/groove_browser.rs) trials use the same preview owner and typed browser actions. [Sample acceptance](../crates/app/src/controller/dispatch/playback/assets/decoder.rs) checks the selected file and its canonical identity against the decode. The host drains completed decodes, with pending Load or Audition returning through the same typed browser command. Verify same-path reloads, aliases, a changed file or zone, missing destinations, cancellation and failed imports. Keep choice activation, staged previews and scoped branch focus open for keyboard, pointer and control-socket verification.
+
+### Initial compiler evidence
+
+**Compiler inventory at the cut.** `cargo check --offline --locked -p cadence-app --lib --message-format=json` reports 4,702 errors in 127 files and 29 warnings. Of the errors, 401 are private-field access failures (157 playback, 145 editor, 99 hardware) and 3,744 name unavailable methods or associated items. The earliest check after removing the session methods reported 4,240 errors. Further cuts exposed more dependencies. Diagnostics include cascades. They establish neither a defect count nor a completion percentage. The later combined run above supersedes these build results.
+
+| Area, counted by primary diagnostic location | Errors | First decision and evidence required |
+|---|---:|---|
+| Editor excluding Workspace | 2,214 | [Keyboard](../crates/app/src/controller/editor/input/normal.rs#L101), [picker](../crates/app/src/controller/editor/picker.rs) and [pointer](../crates/app/src/controller/editor/owner.rs#L467) must resolve local input into typed intent. Prove equivalent activation, cancellation and drag lifetime. |
+| Dispatch excluding Playback | 648 | [Studio](../crates/app/src/controller/dispatch/studio.rs#L6) and [radial](../crates/app/src/controller/dispatch/menu.rs#L7) still try to run unrelated commands on Editor. Resolve each named operation once. Keep I/O, transport and document authority out of these input paths. |
+| Playback | 448 | [Publication](../crates/app/src/controller/dispatch/playback/document/change.rs), [history](../crates/app/src/controller/dispatch/playback/owner.rs) and takes still reach private state. Reject before publication. Verify undo, staged undo, performance landing and retained media. |
+| Hardware | 391 | Separate preference decisions, capture and MIDI feedback. Reconnect device inventory, health observation, recording and profile approvals. Verify interrupted recording and release of held input. |
+| Views | 227 | Finish [frame projections](../crates/app/src/view/mod.rs#L550) against immutable inputs. Verify a pinned reader never borrows another occurrence's playback position. |
+| Workspace | 84 | Cover selection, focus, scroll and pin transitions. An unavailable lens must preserve history, cursor, Follow and MIDI pickup. |
+| Drafts and commands | 136 | Finish the catalog, eligibility and [hint review](bindings.md). Check a stale gesture cannot act on a new candidate. |
+| Other app modules | 554 | Trace linked entities, parameters, confirmations, sample publication and editing. Eliminate the remaining uses of `Request`, `Write` and `SessionCommand` at their producers. |
+
+**Verification at the initial cut.** The three library checks for core, engine and formats passed, along with 140 debug engine tests. Strict workspace Clippy failed to compile the app library and its test target (4,731 and 8,226 diagnostics respectively). Minimal Clippy failed at the app library (4,731). Workspace testing stopped at compilation (4,702 library errors and 8,208 test-target errors). These builds overlap. Run both Clippy configurations, the full test suite and the live control-socket workflows on the rebuilt editor. A release binary from the base revision cannot verify this change.
+
+**Integrated command surface.** [Command](../crates/app/src/action.rs#L7) carries data to [App::apply](../crates/app/src/controller/dispatch/app.rs#L591). [Cursor movement](../crates/app/src/controller/editor/workspace.rs#L84) and [visits](../crates/app/src/controller/editor/workspace/tiles.rs#L583) resolve targets inside Workspace. [Trail entries](../crates/app/src/controller/editor/workspace/tiles.rs#L1677) compare typed subjects before labeling. Check every public operation against the same owner before retiring the list.
+
+**Trials and publication.** [The coordinator](../crates/app/src/controller/dispatch/app.rs#L3600) runs a closed operation against the authored song. [Editor](../crates/app/src/controller/editor/owner.rs#L62) retains the suspended browser and rack cursor, [Playback](../crates/app/src/controller/dispatch/playback/owner.rs#L225) retains the performance window and [Document](../crates/app/src/controller/dispatch/playback/document/preview.rs#L86) retains the trial and its decoded samples. [Groove selection](../crates/app/src/controller/dispatch/playback/assets.rs#L444) resolves the candidate before cancellation. Check rejection during nested Help, sampler replacement, kept passage growth and an unavailable audio window. Reconnect preset directory changes, explicit supply and relocation to the same publication decision.
+
+**Remaining publication checks.** Typed Undo tries [unstaging](../crates/app/src/controller/dispatch/playback/owner.rs#L766) before suspending a trial. Confirm parity for all inputs. Check delayed approval for [asset publication](../crates/app/src/controller/dispatch/playback/assets/publication.rs), [native choices](../crates/app/src/controller/editor/file_hub/dialog.rs), [bundle reports](../crates/app/src/controller/dispatch/app.rs#L2336) and [profile imports](../crates/app/src/controller/dispatch/app.rs#L2361).
 
 **Remaining authority review.** Keep the file entries open until all adjacent responsibilities are checked.
 
-- [Hover selection](../crates/app/src/controller/editor/input/normal.rs#L115) and [picker completion](../crates/app/src/controller/editor/picker.rs#L2154) can still reach other workspace state. Check that an unchanged pointer cannot redirect an unrelated action after a focus change. Follow stale gestures under the [deferred interaction decision](bindings.md#live-projection-and-stable-identity).
-- [Document writes](../crates/app/src/controller/dispatch/playback/document.rs#L785) still allow internal callers to assemble edits before dispatch. In particular, review [workflow assembly](../crates/app/src/drafts/commit.rs#L779), [quick placement](../crates/app/src/controller/editor/arrangement.rs#L622) and [paired controls](../crates/app/src/param_ops.rs#L481). Require one planner per named intent and compare scope, preview rejection, coalescing and undo across callers.
+- [Hover selection](../crates/app/src/controller/editor/input/normal.rs#L115) and [picker completion](../crates/app/src/controller/editor/picker.rs#L2098) can still reach other workspace state. Check that an unchanged pointer cannot redirect an unrelated action after a focus change. Follow stale gestures under the [deferred interaction decision](bindings.md#live-projection-and-stable-identity).
+- [Document writes](../crates/app/src/controller/dispatch/playback/document/change.rs) still allow internal callers to assemble edits before dispatch. In particular, review [workflow assembly](../crates/app/src/controller/dispatch/authoring.rs), [quick placement](../crates/app/src/controller/dispatch/group.rs) and [paired controls](../crates/app/src/param_ops.rs#L481). Require one planner per named intent and compare scope, preview rejection, coalescing and undo across callers.
 
-Keep serialization at the host. Codex from 2ba2a728 consolidated preview routing in [the exhaustive dispatch](../crates/app/src/controller/dispatch/mod.rs#L436). The shared [authored operation](../crates/app/src/controller/dispatch/playback/document/preview.rs#L118) also covers direct commits, history, browser acceptance, sample landing and automatic growth. [Rejection](../crates/app/src/preview_browser.rs#L304) preserves the trial and its decoded media. [Rewind](../crates/app/src/live_session/clock.rs#L61) keeps the next take free of the trial. **Open** — split the remaining broad command surface by actual owners. Review edits created before commit outside typed dispatch, particularly [parameter plans](../crates/app/src/controller/dispatch/playback/document.rs#L1355) that inspect sampler controls. Verify rejected plans cannot copy a control from a temporary voice or publish a stale selection.
+Keep serialization at the host. Check every caller of the [authored operation](../crates/app/src/controller/dispatch/app.rs#L3600), particularly input paths that derive edits from a temporary voice. A rejected plan must preserve the original browser and decoded media.
+
 - [ ] [`src/action.rs`](../crates/app/src/action.rs)
 - [ ] [`src/controller/dispatch/macros.rs`](../crates/app/src/controller/dispatch/macros.rs)
 - [ ] [`src/controller/dispatch/group.rs`](../crates/app/src/controller/dispatch/group.rs)
+- [ ] [`src/controller/dispatch/group/notes.rs`](../crates/app/src/controller/dispatch/group/notes.rs)
+- [ ] [`src/controller/dispatch/group/phrase.rs`](../crates/app/src/controller/dispatch/group/phrase.rs)
+- [ ] [`src/controller/dispatch/group/stage.rs`](../crates/app/src/controller/dispatch/group/stage.rs)
 - [ ] [`src/controller/dispatch/material.rs`](../crates/app/src/controller/dispatch/material.rs)
+- [ ] [`src/controller/dispatch/parameters.rs`](../crates/app/src/controller/dispatch/parameters.rs)
+- [ ] [`src/controller/dispatch/score.rs`](../crates/app/src/controller/dispatch/score.rs)
 - [ ] [`src/controller/dispatch/menu.rs`](../crates/app/src/controller/dispatch/menu.rs)
 - [ ] [`src/controller/dispatch/mixer.rs`](../crates/app/src/controller/dispatch/mixer.rs)
 - [ ] [`src/controller/dispatch/mod.rs`](../crates/app/src/controller/dispatch/mod.rs)
-- [ ] [`src/controller/dispatch/navigation.rs`](../crates/app/src/controller/dispatch/navigation.rs)
 - [ ] [`src/controller/dispatch/rack.rs`](../crates/app/src/controller/dispatch/rack.rs)
 - [ ] [`src/controller/dispatch/sample.rs`](../crates/app/src/controller/dispatch/sample.rs)
 - [ ] [`src/controller/dispatch/session.rs`](../crates/app/src/controller/dispatch/session.rs)
@@ -101,7 +167,7 @@ Journal mutation, retention, allocation, growth and summary caching live under [
 - [ ] [`src/live_session/changes.rs`](../crates/app/src/live_session/changes.rs)
 - [ ] [`src/live_session/clock.rs`](../crates/app/src/live_session/clock.rs)
 - [ ] [`src/live_session/song.rs`](../crates/app/src/live_session/song.rs)
-- [x] [`src/live_session/staging.rs`](../crates/app/src/live_session/staging.rs)
+- [ ] [`src/live_session/staging.rs`](../crates/app/src/live_session/staging.rs)
 - [ ] [`src/live_session/takes.rs`](../crates/app/src/live_session/takes.rs)
 - [ ] [`src/live_session/takes/files.rs`](../crates/app/src/live_session/takes/files.rs)
 - [ ] [`src/live_session/takes/summary.rs`](../crates/app/src/live_session/takes/summary.rs)
@@ -111,14 +177,14 @@ Journal mutation, retention, allocation, growth and summary caching live under [
 - [ ] [`src/controller/dispatch/playback/perform/take_files.rs`](../crates/app/src/controller/dispatch/playback/perform/take_files.rs)
 - [ ] [`src/controller/dispatch/playback/overrides.rs`](../crates/app/src/controller/dispatch/playback/overrides.rs)
 - [ ] [`src/controller/dispatch/playback/overrides/keep.rs`](../crates/app/src/controller/dispatch/playback/overrides/keep.rs)
-- [ ] [`src/bounce.rs`](../crates/app/src/bounce.rs)
-- [ ] [`src/bounce/tests.rs`](../crates/app/src/bounce/tests.rs)
+- [ ] [`src/controller/dispatch/bounce.rs`](../crates/app/src/controller/dispatch/bounce.rs)
+- [ ] [`src/controller/dispatch/bounce/tests.rs`](../crates/app/src/controller/dispatch/bounce/tests.rs)
 
 ## MIDI and capture
 
-**Open profile policy.** File-backed MIDI imports now submit one request. [Built-in profile selection](../crates/app/src/controller/hardware/midi/deck_ui.rs#L73) still exposes a direct operation taking a flag for clearing learned mappings. The [typed profile command](../crates/app/src/controller/dispatch/session.rs#L233) and the guarded picker have different mapping policies. Preserve explicit selection and require the exact approved profile when clearing user data.
+**Profile authority based on eae129ac.** The picker, reset and named action use [device choice](../crates/app/src/controller/hardware/owner.rs#L631). Hardware validates the profile and decides whether any mappings or a custom profile would be lost. [Review](../crates/app/src/controller/hardware/owner.rs#L568) retains the proposed change and mapping generation. [Confirmation](../crates/app/src/confirmation.rs) issues a single-use approval. Hardware rejects a changed generation before applying it. The integrated MIDI suite covers unknown profiles, cancellation, persistence, mapping removal and clearing. Still verify a changed mapping while a confirmation is open and the physical controller's feedback after approval.
 
-**Note entry from 8d877384.** [Jam and MIDI](../crates/app/src/controller/editor/input/jam.rs#L200) address the attack together. [Recording](../crates/app/src/controller/hardware/midi/record.rs#L277) writes at the requested scope. [Source reads](../crates/app/src/controller/editor/workspace/subject.rs#L337) use the same trace as navigation and require an unambiguous clock. A [recorded chord](../crates/app/src/controller/hardware/capture_session/midi.rs#L29) follows the private copy made by its first note. Tests include delayed inputs, local exceptions longer than the period, wrong visits, live overrides, a different Jam lane, rejected writes, a scope change and a [quiet note](../crates/app/src/controller/hardware/midi/tests.rs#L508). Exercise simultaneous controllers, changed routing between attacks and loop reentry with physical MIDI.
+**Note entry from 8d877384.** [Jam and MIDI](../crates/app/src/controller/editor/input/jam.rs#L200) address the attack together. [Recording](../crates/app/src/controller/dispatch/midi_recording.rs#L277) writes at the requested scope. [Source reads](../crates/app/src/controller/editor/workspace/subject.rs#L337) use the same trace as navigation and require an unambiguous clock. A [recorded chord](../crates/app/src/controller/hardware/capture_session/midi.rs#L29) follows the private copy made by its first note. Tests include delayed inputs, local exceptions longer than the period, wrong visits, live overrides, a different Jam lane, rejected writes, a scope change and a [quiet note](../crates/app/src/controller/hardware/midi/tests.rs#L508). Exercise simultaneous controllers, changed routing between attacks and loop reentry with physical MIDI.
 
 Capture owns source identity, note lifetimes, recording requests and the input clock. Resolve profile and learned mapping precedence per incoming event before dispatch. Exercise CC28 neutral, CC107 overlaps, loop region restoration, disconnect and keyboard overlap.
 
@@ -137,24 +203,24 @@ The full progress module review covers the [three frame consumers](../crates/app
 - [ ] [`src/controller/hardware/midi/feedback.rs`](../crates/app/src/controller/hardware/midi/feedback.rs)
 - [ ] [`src/controller/hardware/midi/learn.rs`](../crates/app/src/controller/hardware/midi/learn.rs)
 - [ ] [`src/controller/hardware/midi/mod.rs`](../crates/app/src/controller/hardware/midi/mod.rs)
-- [ ] [`src/controller/hardware/midi/record.rs`](../crates/app/src/controller/hardware/midi/record.rs)
+- [ ] [`src/controller/dispatch/midi_recording.rs`](../crates/app/src/controller/dispatch/midi_recording.rs)
 - [ ] [`src/controller/hardware/midi/tests.rs`](../crates/app/src/controller/hardware/midi/tests.rs)
 - [ ] [`src/controller/hardware/devices.rs`](../crates/app/src/controller/hardware/devices.rs)
 - [ ] [`src/controller/dispatch/recording.rs`](../crates/app/src/controller/dispatch/recording.rs)
 
 ## Resources and trials
 
-**Catalog ownership from 68db54ec.** Codex removed mutable public catalog setters. [Explicit preset supply](../crates/app/src/controller/dispatch/mod.rs#L179) and [rescan](../crates/app/src/controller/dispatch/playback/assets.rs#L443) enter dispatch. [Preset browser](../crates/app/src/controller/editor/preset_browser.rs#L146) rebuilds its rows and retains the selected ID when available. Project relocation and directory changes preserve explicit sources. The [File Hub](../crates/app/src/controller/editor/file_hub/actions.rs#L44) submits the same groove load action as a remote command. [Bank activation](../crates/app/src/controller/dispatch/playback/assets.rs#L483) rejects unreadable or corrupt input before dismissing a trial. [Playback](../crates/app/src/controller/dispatch/playback.rs#L31) shares a single compiled bank between the document and mixer.
+**Catalog ownership.** [Explicit supply](../crates/app/src/controller/dispatch/playback/assets.rs#L430), [rescan](../crates/app/src/controller/dispatch/app.rs#L615) and [directory changes](../crates/app/src/controller/dispatch/playback/assets.rs#L404) need an integrated publication review. Verify selected preset identity, retained explicit roots, browser reconciliation and invalidation of obsolete decodes on reload and project relocation.
 
 **Catalog completion from b6bcc292.** The [save notification](../crates/app/src/controller/dispatch/playback/assets.rs#L430) is private to catalog publication. Only the successful preset writer can reach it. The [directory transition](../crates/app/src/controller/hardware/preferences.rs#L53) issues the preset root change needed to refresh search results. Duplicates, invalid paths and missing removals cannot request a refresh. Native and typed directory entry return the same change effects.
 
 **Still open.** Review selection when a rescan removes a preset, including under nested sheets, with the [deferred identity work](bindings.md#live-projection-and-stable-identity). Check that no hidden browser can accept an outdated item and that changing the library never transfers a held gesture to another item.
 
-**Generated samples from 8f84dd66.** A [prepared file](../crates/app/src/controller/dispatch/playback/assets/library.rs#L21) accompanies a new sampler assignment through the [ordinary edit transaction](../crates/app/src/controller/dispatch/playback/document.rs#L1525). The [bounce and recording cases](../crates/app/src/bounce/tests.rs#L100) both published an extra row before the fix. They now preserve rows, dirty state, audio, Redo and the failed WAV on a decode or live preparation failure. Successful retry publishes one assignment and one additional row. Review the separate [RIFF metadata write](../crates/app/src/controller/editor/sample_deck.rs#L1354), late replacement of file bytes and repeated completion of the same bounce request.
+**Generated samples from 8f84dd66.** A [prepared file](../crates/app/src/controller/dispatch/playback/assets/library.rs#L21) accompanies a new sampler assignment through the [ordinary edit transaction](../crates/app/src/controller/dispatch/playback/document.rs#L1525). The [bounce and recording cases](../crates/app/src/controller/dispatch/bounce/tests.rs#L100) both published an extra row before the fix. They now preserve rows, dirty state, audio, Redo and the failed WAV on a decode or live preparation failure. Successful retry publishes one assignment and one additional row. Review the separate [RIFF metadata write](../crates/app/src/controller/editor/sample_deck.rs#L1354), late replacement of file bytes and repeated completion of the same bounce request.
 
 `AssetCatalogs` owns searches, generations and decoded buffers. [SessionSource](../crates/app/src/controller/dispatch/session.rs#L17) prepares the incoming catalog before conversion and [ProjectCatalogs](../crates/app/src/controller/dispatch/playback/assets.rs#L90) supplies the bank for both scores. Check rejected publication and late decode across Open, Undo and Save As. Verify all remaining callers preserve configured, explicit-only and injected catalog semantics.
 
-[Groove export authorization](../crates/app/src/controller/editor/groove_browser/export.rs#L281) checks input, document, bank generation, canonical destination and existing bank contents. Verify file identity between the last read and replacement when another process writes concurrently. Reconcile the [value entry limit](../crates/app/src/controller/editor/value_editor.rs#L1933) with [groove name validation](../crates/core/src/filter_patterns.rs#L175). Verify playback after reopening a song or take whose external slot definitions changed. The file stores slot numbers without bank identity.
+[Groove export authorization](../crates/app/src/controller/dispatch/playback/document/persistence/groove.rs#L281) checks input, document, bank generation, canonical destination and existing bank contents. Verify file identity between the last read and replacement when another process writes concurrently. Reconcile the [value entry limit](../crates/app/src/controller/editor/value_editor.rs#L1933) with [groove name validation](../crates/core/src/filter_patterns.rs#L175). Verify playback after reopening a song or take whose external slot definitions changed. The file stores slot numbers without bank identity.
 
 - [ ] [`src/controller/dispatch/playback/assets.rs`](../crates/app/src/controller/dispatch/playback/assets.rs)
 - [ ] [`src/controller/dispatch/playback/assets/decoder.rs`](../crates/app/src/controller/dispatch/playback/assets/decoder.rs)
@@ -165,7 +231,7 @@ The full progress module review covers the [three frame consumers](../crates/app
 - [ ] [`src/controller/editor/browser.rs`](../crates/app/src/controller/editor/browser.rs)
 - [ ] [`src/controller/editor/preset_browser.rs`](../crates/app/src/controller/editor/preset_browser.rs)
 - [ ] [`src/controller/editor/groove_browser.rs`](../crates/app/src/controller/editor/groove_browser.rs)
-- [ ] [`src/controller/editor/groove_browser/export.rs`](../crates/app/src/controller/editor/groove_browser/export.rs)
+- [ ] [`src/controller/dispatch/playback/document/persistence/groove.rs`](../crates/app/src/controller/dispatch/playback/document/persistence/groove.rs)
 - [ ] [`src/controller/editor/groove_browser/tests.rs`](../crates/app/src/controller/editor/groove_browser/tests.rs)
 - [ ] [`src/controller/editor/sample_deck.rs`](../crates/app/src/controller/editor/sample_deck.rs)
 
@@ -219,6 +285,10 @@ The initiating lens supplies context and the document validates one edit. Trace 
 
 ## Parameter and relationship operations
 
+[Controls](../crates/app/src/controls.rs) is a read-only projection of the active workspace, parameters and flags. The [row action](../crates/app/src/controller/editor/control.rs) supplies typed intent. [Exact entry](../crates/app/src/controller/editor/value_editor.rs) validates input for preview and returns typed replies directly. Test zone selection changes, removal with ID reuse, stale modules, held note voices, placement spans, MIDI Learn, pin edits and failed writes retaining the input. Check that opening a field releases held notes and leaves preview ownership intact. Verify keyboard, picker and Studio entry after integration. Confirm that all Score controls still have direct typed routes after removing unused rack row cases.
+
+- [ ] [`src/controller/editor/control.rs`](../crates/app/src/controller/editor/control.rs)
+
 Control focus resolves a typed target. The descriptor and edit owner decide supported operations, limits, formatting, nudges and commit. Compare graph reachability in `src/controls.rs:305` with scoped core traversal. Check every parameter family with automation, manual gesture, exact entry, reset, MIDI and playback. Keep trim and effective level distinct.
 
 **Parameter review from 41339bb7.** [Parameter operations](../crates/app/src/param_ops.rs#L80) bind the domain descriptor to the active sampler bounds and use the same conversion for normalized input, native values, paired gestures and MIDI pickup. [Duck fields](../crates/app/src/controls.rs#L67) own their control metadata and edit identity. Check the remaining per-family capability matches, especially availability during an audible trial. A rejected edit must preserve the trial and the next controller position.
@@ -228,6 +298,7 @@ Control focus resolves a typed target. The descriptor and edit owner decide supp
 - [ ] [`src/param_ops.rs`](../crates/app/src/param_ops.rs)
 - [ ] [`src/param_ops/score.rs`](../crates/app/src/param_ops/score.rs)
 - [ ] [`src/controller/editor/macros.rs`](../crates/app/src/controller/editor/macros.rs)
+- [ ] [`src/controller/editor/links.rs`](../crates/app/src/controller/editor/links.rs)
 - [ ] [`src/links_ui.rs`](../crates/app/src/links_ui.rs)
 - [ ] [`src/controller/editor/value_editor.rs`](../crates/app/src/controller/editor/value_editor.rs)
 
@@ -263,8 +334,8 @@ Verify every context in the [interaction matrix](bindings.md). One resolution su
 - [ ] [`src/controller/editor/input/search.rs`](../crates/app/src/controller/editor/input/search.rs)
 - [ ] [`src/controller/editor/input/session.rs`](../crates/app/src/controller/editor/input/session.rs)
 - [ ] [`src/keys.rs`](../crates/app/src/keys.rs)
-- [ ] [`src/verbs.rs`](../crates/app/src/verbs.rs)
-- [ ] [`src/hints.rs`](../crates/app/src/hints.rs)
+- [ ] [`src/controller/editor/verbs.rs`](../crates/app/src/controller/editor/verbs.rs)
+- [ ] [`src/commands/hints.rs`](../crates/app/src/commands/hints.rs)
 - [ ] [`src/controller/editor/radial/builders.rs`](../crates/app/src/controller/editor/radial/builders.rs)
 - [ ] [`src/controller/editor/radial/exec.rs`](../crates/app/src/controller/editor/radial/exec.rs)
 - [ ] [`src/controller/editor/radial/leaders.rs`](../crates/app/src/controller/editor/radial/leaders.rs)
@@ -286,7 +357,7 @@ The placement picker advertised Audition on the New row even though it had no pl
 - [ ] [`src/state/overlay_identity.rs`](../crates/app/src/state/overlay_identity.rs)
 - [ ] [`src/controller/editor/authoring.rs`](../crates/app/src/controller/editor/authoring.rs)
 - [ ] [`src/controller/editor/picker.rs`](../crates/app/src/controller/editor/picker.rs)
-- [ ] [`src/drafts/commit.rs`](../crates/app/src/drafts/commit.rs)
+- [ ] [`src/controller/dispatch/authoring.rs`](../crates/app/src/controller/dispatch/authoring.rs)
 - [ ] [`src/drafts/form.rs`](../crates/app/src/drafts/form.rs)
 - [ ] [`src/drafts/mod.rs`](../crates/app/src/drafts/mod.rs)
 - [ ] [`src/drafts/pattern.rs`](../crates/app/src/drafts/pattern.rs)
@@ -323,7 +394,6 @@ A gesture carries its source and target across begin, update, release and cancel
 - [ ] [`src/controller/editor/pointer/material.rs`](../crates/app/src/controller/editor/pointer/material.rs)
 - [ ] [`src/controller/editor/pointer/mixer.rs`](../crates/app/src/controller/editor/pointer/mixer.rs)
 - [ ] [`src/controller/editor/pointer/mod.rs`](../crates/app/src/controller/editor/pointer/mod.rs)
-- [ ] [`src/controller/editor/pointer/ops.rs`](../crates/app/src/controller/editor/pointer/ops.rs)
 - [ ] [`src/controller/editor/pointer/overlay.rs`](../crates/app/src/controller/editor/pointer/overlay.rs)
 - [ ] [`src/controller/editor/pointer/performance.rs`](../crates/app/src/controller/editor/pointer/performance.rs)
 - [ ] [`src/controller/editor/pointer/sample.rs`](../crates/app/src/controller/editor/pointer/sample.rs)
@@ -336,7 +406,7 @@ A gesture carries its source and target across begin, update, release and cancel
 
 ## Frame and lens projections
 
-**Read boundary from 61c7be39.** [FrameProjection](../crates/app/src/view/mod.rs#L550) binds the read-only session, live snapshot and parameter query time once per frame. The lens builders use this context throughout nested modules and effects. Review remaining shared graph traversal, live parameter calculations and overlay queries for domain policy that belongs outside presentation.
+**Read boundary.** [FrameProjection](../crates/app/src/view/mod.rs#L550) binds immutable inputs, the live snapshot and query time for a frame. Migrate the remaining readers of session helpers. Check graph traversal, parameter calculations and overlay queries against the domain owners.
 
 Views borrow resolved state. Reuse core evaluation, device clocks and stable IDs. Compare live phase and trim in `src/view/live_params.rs:179,408` with compile and playback. Compare duration at `src/view/mod.rs:820` and `src/view/midi.rs:949`. Verify all overlay actions and hints reach the frame. Review nested Sound Rack, patchbay, graph and Mixer projections for repeated data or policy.
 

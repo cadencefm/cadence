@@ -1,23 +1,15 @@
-//! `Phrase Bloom` Piano Roll & Modeless Left-Hand Compose Halo operations on `NoteEvent` patterns:
-//! - 10-petal left-hand continuation ring (`W E R T` Step/Skip/5th/Oct ↑, `S D F G` Step/Skip/5th/Oct ↓,
-//!   `A` Repeat, `X` Rest)
-//! - Rational `960 PPQ` (`240` ticks/step) duration presets (`1..4` = `1/16..1/2`) & `.` dotted multiplier
-//! - `/` rational tuplet span subdivision (`÷2`, `÷3`, `÷4`, `÷5`)
-//! - `=` true span-merging tie
-//! - `Z` extended diatonic chord voicings (`Single -> Triad -> 7th -> 9th -> Invert ↑ -> Single`)
-//! - `P`/`L`/`R` Neo-Riemannian parsimonious Tonnetz involutions
-//! - Sibling-lane pitched ghost note projection
-
+//! Phrase Bloom durations, pitch choices and lens-local interaction.
 mod ghosts;
+use super::Reply;
+use crate::controller::dispatch::SelectionEdit;
 use crate::view::{ComposeContinuationView, ComposePetalView};
-use crate::{App, EditScope, Outcome, Write};
-use anyhow::{bail, ensure, Context, Result};
-use cadence_core::domain::{NoteGate, Velocity};
-use cadence_core::material::{Edit, Id, NodeBody, NodeValue};
+use crate::{commands::BloomAction, workspace::MaterialContext, Id};
+
+use cadence_core::domain::NoteGate;
+
 use cadence_core::music::{
     analyze_chord, format_tick_duration, key_prefers_flats, note_name_in_key, step_midi_in_scale,
-    transform_midi_chord_plr, ChordTone, NeoRiemannianOp, NoteEvent, StepCondition, DEFAULT_GATE,
-    DEFAULT_VELOCITY, MAX_CHORD_TONES, MAX_GATE_STEPS, MIN_GATE_STEPS, TICKS_PER_BEAT,
+    NeoRiemannianOp, NoteEvent, MAX_CHORD_TONES, MAX_GATE_STEPS, MIN_GATE_STEPS, TICKS_PER_BEAT,
     TICKS_PER_STEP,
 };
 
@@ -275,7 +267,7 @@ pub fn carve_event_window(events: &[NoteEvent], win_start: u32, win_end: u32) ->
     out
 }
 
-fn resolve_voicing_root_midi(pitches: &[u8], fallback_midi: u8) -> u8 {
+pub(in crate::controller) fn resolve_voicing_root_midi(pitches: &[u8], fallback_midi: u8) -> u8 {
     let Some(&lowest) = pitches.first() else {
         return fallback_midi;
     };
@@ -293,7 +285,7 @@ fn resolve_voicing_root_midi(pitches: &[u8], fallback_midi: u8) -> u8 {
     lowest
 }
 
-fn build_voiced_pitches(
+pub(in crate::controller) fn build_voiced_pitches(
     cur_pitches: &[u8],
     root_midi: u8,
     key_root_midi: u8,
@@ -328,751 +320,120 @@ fn build_voiced_pitches(
     out
 }
 
-impl App {
+pub(crate) enum PhraseEdit {
+    Continue(usize),
+    Split(u8),
+    Tie,
+    Voicing(Option<PhraseVoicingOp>),
+    Triad(NeoRiemannianOp),
+}
+
+impl MaterialContext<'_> {
     /// Sorted list of MIDI zone keys when the active Voice Rack is a drum/pad kit.
     pub(crate) fn active_kit_zone_keys(&self) -> Option<Vec<u8>> {
-        let voice = self.editing_kit()?;
+        let voice = self.kit()?;
         let mut keys: Vec<u8> = voice.zones.iter().map(|z| z.low_midi).collect();
         keys.sort_unstable();
         keys.dedup();
         (!keys.is_empty()).then_some(keys)
     }
+}
 
-    /// Build a polyphonic [`NoteEvent`] at `(step, offset)` from sorted MIDI pitches (`pitches[0]`
-    /// as root `pitch` and `pitches[1..]` as `ChordTone`s).
-    fn build_note_event_from_midis(
-        &self,
-        step: u32,
-        offset: f32,
-        pitches: &[u8],
-        velocity: f32,
-        gate: f32,
-    ) -> NoteEvent {
-        let primary_midi = pitches.first().copied().unwrap_or(60);
-        let mut ev = NoteEvent::note(step, self.pitch_for_midi(primary_midi))
-            .with_offset(offset)
-            .with_velocity(Velocity::clamped(velocity.max(0.05)))
-            .with_gate(NoteGate::clamped(gate));
-        ev.chord = pitches
-            .iter()
-            .skip(1)
-            .take(MAX_CHORD_TONES)
-            .map(|&m| ChordTone {
-                pitch: self.pitch_for_midi(m),
-                velocity: ev.velocity,
-                gate: ev.gate,
-            })
-            .collect();
-        ev
-    }
-
-    /// Collect all editable [`NoteEvent`]s across `0..period` for the current `selected_node` and `scope`.
-    pub(crate) fn collect_editable_phrase_events(&self) -> Result<(usize, Vec<NoteEvent>)> {
-        ensure!(
-            self.can_edit_current_node_notes(),
-            "Open a note source, variation or local placement"
-        );
-        let node_id = self.selected_node().context("Select a note pattern")?;
-        let period = self.current_length().max(1);
-        let mut all = Vec::new();
-
-        match self.scope() {
-            EditScope::Definition => {
-                for s in 0..period {
-                    let step_u32 = s as u32;
-                    let mut evs = self
-                        .material_context()
-                        .authored_notes_at(node_id, step_u32)?;
-                    for ev in &mut evs {
-                        ev.step = step_u32;
-                    }
-                    all.extend(evs);
-                }
-            }
-            EditScope::Placement(pid) => {
-                for s in 0..period {
-                    let step_u32 = s as u32;
-                    let mut evs =
-                        match self.value_of(Some(node_id), EditScope::Placement(pid), s)? {
-                            NodeValue::Notes(evs) => evs,
-                            _ => bail!("Select note material"),
-                        };
-                    for ev in &mut evs {
-                        ev.step = step_u32;
-                        ev.condition = StepCondition::ALWAYS;
-                    }
-                    all.extend(evs);
-                }
-            }
-        }
-
-        all.sort_by_key(|ev| (event_start_tick(ev), event_dur_ticks(ev)));
-        Ok((period, all))
-    }
-
-    /// Commit modified multi-step [`NoteEvent`]s across `0..period` in a single atomic Undo entry.
-    fn commit_editable_phrase_events(
-        &mut self,
-        period: usize,
-        before: &[NoteEvent],
-        after: Vec<NoteEvent>,
-        label: String,
-    ) -> Result<Outcome> {
-        let node_id = self.selected_node().context("Select a note pattern")?;
-        let mut before_by_step: Vec<Vec<NoteEvent>> = vec![Vec::new(); period];
-        let mut after_by_step: Vec<Vec<NoteEvent>> = vec![Vec::new(); period];
-        for ev in before {
-            let s = (ev.step as usize) % period;
-            let mut c = ev.clone();
-            c.step = s as u32;
-            before_by_step[s].push(c);
-        }
-        for ev in after {
-            let s = (ev.step as usize) % period;
-            let mut c = ev;
-            c.step = s as u32;
-            after_by_step[s].push(c);
-        }
-
-        let mut edits = Vec::new();
-        for s in 0..period {
-            if before_by_step[s] == after_by_step[s] {
-                continue;
-            }
-            let step_u32 = s as u32;
-            let events = std::mem::take(&mut after_by_step[s]);
-            let edit = match self.scope() {
-                EditScope::Definition => match self.node(node_id).map(|n| &n.body) {
-                    Some(NodeBody::Notes { .. }) => Edit::SetNote {
-                        node: node_id,
-                        step: step_u32,
-                        events,
-                    },
-                    Some(NodeBody::Variation { .. }) => Edit::SetVariationStep {
-                        node: node_id,
-                        step: step_u32,
-                        events: Some(events),
-                    },
-                    _ => bail!("Pattern is not directly editable"),
-                },
-                EditScope::Placement(placement) => Edit::SetException {
-                    placement,
-                    step: step_u32,
-                    events: Some(events),
-                },
-            };
-            edits.push(edit);
-        }
-
-        if edits.is_empty() {
-            self.set_status(label);
-            return Ok(Outcome::default());
-        }
-        self.apply(Write::Material(edits, label))
-    }
-
+impl crate::workspace::Workspace {
     #[inline]
     pub(crate) fn current_compose_cursor_tick(&self, period: usize) -> u32 {
-        let step = (self.cursor() % period.max(1)) as u32;
-        let sub = self
-            .lenses()
-            .bloom()
-            .sub_ticks_for(self.selected_node(), self.cursor());
+        let step = (self.pattern_state().position.step() % period.max(1)) as u32;
+        let sub = self.bloom().sub_ticks_for(
+            self.selection().node(),
+            self.pattern_state().position.step(),
+        );
         step.saturating_mul(TICKS_PER_STEP).saturating_add(sub)
     }
 
-    /// Toggle sibling-lane Ghost Notes (`G` or toolbar `[G] Ghosts` pill).
-    pub fn toggle_pattern_ghosts(&mut self) -> Outcome {
-        let enabled = self.editor.workspace.toggle_ghosts();
-        self.set_status(if enabled {
-            "Sibling Ghost Notes: ON"
-        } else {
-            "Sibling Ghost Notes: OFF"
-        });
-        Outcome::default()
-    }
-
-    /// Toggle the `/` Tuplet Subdivision Prompt inside `Phrase Bloom` Compose Mode.
-    pub fn toggle_tuplet_split_prompt(&mut self) -> Outcome {
-        let enabled = self.editor.workspace.toggle_tuplet();
-        self.set_status(if enabled {
-            "Choose a tuplet subdivision"
-        } else {
-            "Cancelled tuplet split"
-        });
-        Outcome::default()
-    }
-
-    /// Toggle (or force set) the modeless `Phrase Bloom` Left-Hand Compose Halo on Pattern `Notes`.
-    pub(crate) fn toggle_phrase_bloom_halo(&mut self, force: Option<bool>) -> Result<Outcome> {
-        let can_compose = self.normal_scope() == crate::commands::NormalScope::PatternNotes
-            && self.can_edit_current_node_notes();
-        if !can_compose {
-            self.editor.workspace.set_bloom_active(false);
-            self.set_status("Select an editable Notes pattern to toggle Phrase Bloom");
-            return Ok(Outcome::default());
-        }
-        let next = force.unwrap_or(!self.lenses().bloom().active());
-        self.editor.workspace.set_bloom_active(next);
-        if next {
-            self.set_status("Phrase Bloom · Choose a continuation");
-        } else {
-            self.set_status("Phrase Bloom halo closed");
-        }
-        Ok(Outcome::default())
-    }
-
-    /// The binding owner resolves the same input priority used by shortcut labels.
-    pub(crate) fn handle_phrase_bloom_key(
+    pub(in crate::controller::editor) fn toggle_phrase_bloom(
         &mut self,
-        key: crate::KeyEvent,
-    ) -> Option<Result<Outcome>> {
-        use crate::commands::BloomAction as Action;
-        let action = self.bloom_input()?.action(key)?;
-        if key.kind == crate::KeyEventKind::Repeat && !matches!(action, Action::Petal(_)) {
-            return Some(Ok(Outcome::default()));
-        }
-        Some(match action {
-            Action::Duration(ticks) => {
-                self.editor.workspace.set_bloom_duration(ticks);
-                self.report_compose_duration();
-                Ok(Outcome::default())
-            }
-            Action::Dotted => {
-                self.editor.workspace.toggle_bloom_dot();
-                self.report_compose_duration();
-                Ok(Outcome::default())
-            }
-            Action::BeginTuplet => Ok(self.toggle_tuplet_split_prompt()),
-            Action::CancelTuplet => {
-                self.editor.workspace.cancel_tuplet();
-                self.set_status("Cancelled tuplet split");
-                Ok(Outcome::default())
-            }
-            Action::Close => self.toggle_phrase_bloom_halo(Some(false)),
-            Action::Petal(index) => {
-                self.suspend_follow();
-                self.apply_compose_petal_by_index(index)
-            }
-            Action::Split(divisor) => {
-                self.suspend_follow();
-                self.apply_phrase_tuplet_split(divisor)
-            }
-            Action::Tie => {
-                self.suspend_follow();
-                self.apply_phrase_tie_merge()
-            }
-            Action::Voicing => {
-                self.suspend_follow();
-                self.cycle_phrase_chord_voicing()
-            }
-            Action::Triad(op) => {
-                self.suspend_follow();
-                self.apply_phrase_plr(op)
-            }
-        })
-    }
-
-    fn report_compose_duration(&mut self) {
-        let eff = self.lenses().bloom().effective_dur_ticks();
-        let lbl = format_tick_duration(eff);
-        let dot = if self.lenses().bloom().dotted() {
-            " (dotted)"
-        } else {
-            ""
-        };
-        self.set_status(format!("Compose Duration: {lbl}{dot} ({eff}t)"));
-    }
-
-    /// Execute one of the polar continuation petals inside `Phrase Bloom` Compose Mode.
-    pub fn apply_compose_petal_by_index(&mut self, idx: usize) -> Result<Outcome> {
-        let Some(spec) = COMPOSE_PETAL_SPECS.get(idx).copied() else {
-            return Ok(Outcome::default());
-        };
-        let (period, events) = self.collect_editable_phrase_events()?;
-        let total_ticks = (period.max(1) as u32).saturating_mul(TICKS_PER_STEP);
-        let cursor_tick = self.current_compose_cursor_tick(period) % total_ticks;
-        let anchor_idx = find_focused_event_index(&events, cursor_tick);
-        let (root_midi, scale) = self.editing_key();
-        let scale_vec = scale.to_vec();
-        let kit_keys = self.active_kit_zone_keys();
-
-        let fallback_midi = self
-            .lenses()
-            .bloom()
-            .anchor_pitch(root_midi, kit_keys.as_deref());
-
-        let (write_start, anchor_pitches, anchor_vel) = if let Some(idx) = anchor_idx {
-            let ev = &events[idx];
-            let st = event_start_tick(ev);
-            let same_step_count = events.iter().filter(|e| e.step == ev.step).count();
-            // Default 16th-note steps (`offset == 0, gate == 0.75`) occupy one full 16th-note slot (240t)
-            // when chaining forward so `u` from step 0 writes cleanly onto step 1.
-            let slot_advance = if same_step_count == 1
-                && st.is_multiple_of(TICKS_PER_STEP)
-                && (ev.gate.as_f32() - DEFAULT_GATE).abs() < 0.02
-            {
-                TICKS_PER_STEP
-            } else {
-                event_dur_ticks(ev)
-            };
-            let next_tick = st.saturating_add(slot_advance) % total_ticks;
-            let mut p = expand_note_event_midi_pitches(ev, root_midi, &scale_vec);
-            if p.is_empty() {
-                p.push(fallback_midi);
-            }
-            (next_tick, p, ev.velocity.as_f32())
-        } else {
-            (cursor_tick, vec![fallback_midi], DEFAULT_VELOCITY)
-        };
-
-        let dur = self.lenses().bloom().effective_dur_ticks().clamp(
-            MIN_PHRASE_DUR_TICKS,
-            total_ticks
-                .saturating_sub(write_start)
-                .max(MIN_PHRASE_DUR_TICKS),
-        );
-        let dur_lbl = format_tick_duration(dur);
-
-        let Some(degree_delta) = spec.degree_delta else {
-            let rest_end = write_start.saturating_add(dur);
-            let mut updated = carve_event_window(&events, write_start, rest_end);
-            updated.sort_by_key(|e| (event_start_tick(e), event_dur_ticks(e)));
-            let next_tick = rest_end % total_ticks;
-            let (next_step, _) = tick_to_step_offset(next_tick, period);
-            self.apply(crate::Cursor::Note {
-                step: next_step as usize,
-                voice: 0,
-            });
-            self.editor
-                .workspace
-                .set_sub_ticks(next_tick % TICKS_PER_STEP);
-            return self.commit_editable_phrase_events(
-                period,
-                &events,
-                updated,
-                format!("Compose Rest ({dur_lbl})"),
-            );
-        };
-
-        let prefers_flats = key_prefers_flats(root_midi, &scale_vec);
-        let stepped = step_voicing_pitches(
-            &anchor_pitches,
-            degree_delta,
-            root_midi,
-            &scale_vec,
-            kit_keys.as_deref(),
-        );
-        let primary_midi = stepped.first().copied().unwrap_or(fallback_midi);
-        let preview = format_pitches_preview_in_key(&stepped, prefers_flats);
-        let (write_step, write_offset) = tick_to_step_offset(write_start, period);
-        let new_gate = ticks_to_gate(dur);
-        let new_ev = self.build_note_event_from_midis(
-            write_step,
-            write_offset,
-            &stepped,
-            anchor_vel,
-            new_gate,
-        );
-
-        let mut updated = carve_event_window(&events, write_start, write_start.saturating_add(dur));
-        updated.push(new_ev);
-        updated.sort_by_key(|e| (event_start_tick(e), event_dur_ticks(e)));
-
-        self.apply(crate::Cursor::Note {
-            step: write_step as usize,
-            voice: 0,
-        });
-        self.editor.workspace.remember_bloom_pitch(primary_midi);
-        self.editor
-            .workspace
-            .set_sub_ticks(write_start % TICKS_PER_STEP);
-
-        let mut out = self.commit_editable_phrase_events(
-            period,
-            &events,
-            updated,
-            format!("Compose {} → {preview} ({dur_lbl})", spec.label),
-        )?;
-        out.merge(self.apply(crate::AuditionRequest::EditedNote {
-            midi: primary_midi,
-            velocity: anchor_vel,
-        })?);
-        Ok(out)
-    }
-
-    /// Subdivide the focused note/chord span into `divisor` (`2..=5`) equal rational sub-spans,
-    /// stepping single-note pitches diatonically in scale (or repeating chord voicings).
-    pub fn apply_phrase_tuplet_split(&mut self, divisor: u8) -> Result<Outcome> {
-        self.editor.workspace.cancel_tuplet();
-        if !(2..=5).contains(&divisor) {
-            return Ok(Outcome::default());
-        }
-        let (period, events) = self.collect_editable_phrase_events()?;
-        let total_ticks = (period.max(1) as u32).saturating_mul(TICKS_PER_STEP);
-        let cursor_tick = self.current_compose_cursor_tick(period) % total_ticks;
-        let Some(idx) = find_focused_event_index(&events, cursor_tick) else {
-            self.set_status("No note at cursor to split into tuplet");
-            return Ok(Outcome::default());
-        };
-
-        let target = events[idx].clone();
-        let target_start = event_start_tick(&target);
-        let raw_dur = event_dur_ticks(&target);
-        let same_step_count = events.iter().filter(|e| e.step == target.step).count();
-        let span_ticks = if same_step_count == 1
-            && target_start.is_multiple_of(TICKS_PER_STEP)
-            && raw_dur <= TICKS_PER_STEP
+        project: &crate::Project,
+    ) -> Reply {
+        if !self.pattern_canvas_focused()
+            || !self.material_context(project).can_edit_current_node_notes()
         {
-            TICKS_PER_STEP
-        } else {
-            raw_dur
-        };
-        let n = u32::from(divisor);
-        if span_ticks < MIN_PHRASE_DUR_TICKS.saturating_mul(n) {
-            self.set_status(format!(
-                "Span too short ({span_ticks}t) to split into ÷{divisor}"
-            ));
-            return Ok(Outcome::default());
-        }
-
-        let (root_midi, scale) = self.editing_key();
-        let scale_vec = scale.to_vec();
-        let kit_keys = self.active_kit_zone_keys();
-        let orig_pitches = expand_note_event_midi_pitches(&target, root_midi, &scale_vec);
-        let is_chord = orig_pitches.len() >= 2;
-        let melodic_contour: &[i16] = match divisor {
-            2 => &[0, 1],
-            3 => &[0, 1, 2],
-            4 => &[0, 1, 2, 1],
-            _ => &[0, 1, 2, 3, 2],
-        };
-
-        let base_dur = span_ticks / n;
-        let mut updated = events.clone();
-        updated.remove(idx);
-        updated = carve_event_window(
-            &updated,
-            target_start,
-            target_start.saturating_add(span_ticks),
-        );
-
-        for k in 0..divisor {
-            let ku = u32::from(k);
-            let sub_start = target_start.saturating_add(ku * base_dur);
-            if sub_start >= total_ticks {
-                break;
-            }
-            let sub_dur = if k + 1 == divisor {
-                target_start
-                    .saturating_add(span_ticks)
-                    .saturating_sub(sub_start)
-            } else {
-                base_dur
-            }
-            .max(MIN_PHRASE_DUR_TICKS);
-
-            let sub_pitches = if is_chord {
-                orig_pitches.clone()
-            } else {
-                let base_m = orig_pitches.first().copied().unwrap_or(root_midi);
-                let deg_step = melodic_contour.get(usize::from(k)).copied().unwrap_or(0);
-                step_voicing_pitches(
-                    &[base_m],
-                    deg_step,
-                    root_midi,
-                    &scale_vec,
-                    kit_keys.as_deref(),
-                )
-            };
-
-            let (sub_step, sub_offset) = tick_to_step_offset(sub_start, period);
-            let mut sub_ev = self.build_note_event_from_midis(
-                sub_step,
-                sub_offset,
-                &sub_pitches,
-                target.velocity.as_f32(),
-                ticks_to_gate(sub_dur),
+            self.set_bloom_active(false);
+            return Reply::Message(
+                "Select an editable Notes pattern to toggle Phrase Bloom".into(),
             );
-            sub_ev.probability = target.probability;
-            sub_ev.condition = target.condition;
-            updated.push(sub_ev);
         }
-
-        updated.sort_by_key(|e| (event_start_tick(e), event_dur_ticks(e)));
-        let (focus_step, _) = tick_to_step_offset(target_start, period);
-        self.apply(crate::Cursor::Note {
-            step: focus_step as usize,
-            voice: 0,
-        });
-        self.editor
-            .workspace
-            .set_sub_ticks(target_start % TICKS_PER_STEP);
-
-        let mut out = self.commit_editable_phrase_events(
-            period,
-            &events,
-            updated,
-            format!("Split span into ÷{divisor} tuplet"),
-        )?;
-        if let Some(&first_m) = orig_pitches.first() {
-            out.merge(self.apply(crate::AuditionRequest::EditedNote {
-                midi: first_m,
-                velocity: target.velocity.as_f32(),
-            })?);
+        if self.bloom().active() {
+            self.bloom_action(BloomAction::Close)
+        } else {
+            self.set_bloom_active(true);
+            Reply::Message("Phrase Bloom · Choose a continuation".into())
         }
-        Ok(out)
     }
 
-    /// True span-merging tie (`=`): absorbs the next subsequent note event's duration into the
-    /// focused note event (`gate = next_end - cur_start`) as a single atomic Undo action.
-    pub fn apply_phrase_tie_merge(&mut self) -> Result<Outcome> {
-        let (period, events) = self.collect_editable_phrase_events()?;
-        let total_ticks = (period.max(1) as u32).saturating_mul(TICKS_PER_STEP);
-        let cursor_tick = self.current_compose_cursor_tick(period) % total_ticks;
-        let Some(idx) = find_focused_event_index(&events, cursor_tick) else {
-            self.set_status("No note at cursor to tie");
-            return Ok(Outcome::default());
-        };
-        if idx + 1 >= events.len() {
-            self.set_status("At end of phrase — nothing right to tie");
-            return Ok(Outcome::default());
-        }
-
-        let mut updated = events.clone();
-        let next = updated.remove(idx + 1);
-        let cur = &mut updated[idx];
-        let cur_start = event_start_tick(cur);
-        let next_end = event_start_tick(&next).saturating_add(event_dur_ticks(&next));
-        let merged_ticks = next_end
-            .saturating_sub(cur_start)
-            .clamp(MIN_PHRASE_DUR_TICKS, total_ticks);
-        let merged_gate = ticks_to_gate(merged_ticks);
-        cur.gate = NoteGate::new(merged_gate)?;
-        for tone in &mut cur.chord {
-            tone.gate = cur.gate;
-        }
-        let cur_step = cur.step as usize;
-
-        self.apply(crate::Cursor::Note {
-            step: cur_step,
-            voice: 0,
-        });
-        self.editor
-            .workspace
-            .set_sub_ticks(cur_start % TICKS_PER_STEP);
-        self.commit_editable_phrase_events(
-            period,
-            &events,
-            updated,
-            format!(
-                "Tied note at step {} → len {:.2}",
-                cur_step + 1,
-                merged_gate
-            ),
-        )
-    }
-
-    /// Cycle `c` chord voicing on the focused event (`Single -> Triad -> 7th -> 9th -> Invert ↑ -> Single`),
-    /// or create a diatonic triad at cursor when empty.
-    pub fn cycle_phrase_chord_voicing(&mut self) -> Result<Outcome> {
-        let (period, events) = self.collect_editable_phrase_events()?;
-        let total_ticks = (period.max(1) as u32).saturating_mul(TICKS_PER_STEP);
-        let cursor_tick = self.current_compose_cursor_tick(period) % total_ticks;
-        let (root_midi, scale) = self.editing_key();
-        let scale_vec = scale.to_vec();
-
-        let op = if let Some(idx) = find_focused_event_index(&events, cursor_tick) {
-            let cur_pitches = expand_note_event_midi_pitches(&events[idx], root_midi, &scale_vec);
-            match cur_pitches.len() {
-                0 | 1 => PhraseVoicingOp::Triad,
-                2 | 3 => PhraseVoicingOp::Seventh,
-                4 => PhraseVoicingOp::Ninth,
-                _ => {
-                    let inverted =
-                        analyze_chord(&cur_pitches).is_some_and(|ca| ca.bass_pc.is_some());
-                    if inverted {
-                        PhraseVoicingOp::Single
-                    } else {
-                        PhraseVoicingOp::InvertUp
-                    }
+    pub(in crate::controller::editor) fn bloom_action(&mut self, action: BloomAction) -> Reply {
+        let edit = match action {
+            BloomAction::Duration(_) | BloomAction::Dotted => {
+                if let BloomAction::Duration(ticks) = action {
+                    self.set_bloom_duration(ticks);
+                } else {
+                    self.toggle_bloom_dot();
                 }
+                let length = format_tick_duration(self.bloom().effective_dur_ticks());
+                let dot = if self.bloom().dotted() && !length.ends_with('.') {
+                    "."
+                } else {
+                    ""
+                };
+                return Reply::Message(format!("Compose duration → {length}{dot}"));
             }
-        } else {
-            PhraseVoicingOp::Triad
+            BloomAction::BeginTuplet => {
+                let active = self.toggle_tuplet();
+                return Reply::Message(
+                    if active {
+                        "Choose a tuplet subdivision"
+                    } else {
+                        "Cancelled tuplet split"
+                    }
+                    .into(),
+                );
+            }
+            BloomAction::CancelTuplet => {
+                self.cancel_tuplet();
+                return Reply::Message("Cancelled tuplet split".into());
+            }
+            BloomAction::Close => {
+                self.set_bloom_active(false);
+                return Reply::Message("Phrase Bloom halo closed".into());
+            }
+            BloomAction::Petal(index) => PhraseEdit::Continue(index),
+            BloomAction::Split(divisor) => {
+                self.cancel_tuplet();
+                PhraseEdit::Split(divisor)
+            }
+            BloomAction::Tie => PhraseEdit::Tie,
+            BloomAction::Voicing => PhraseEdit::Voicing(None),
+            BloomAction::Triad(op) => PhraseEdit::Triad(op),
         };
-        self.apply_phrase_voicing_op(op)
-    }
-
-    /// Apply an explicit [`PhraseVoicingOp`] to the focused note event (or create one at cursor).
-    pub fn apply_phrase_voicing_op(&mut self, op: PhraseVoicingOp) -> Result<Outcome> {
-        let (period, mut events) = self.collect_editable_phrase_events()?;
-        let before = events.clone();
-        let total_ticks = (period.max(1) as u32).saturating_mul(TICKS_PER_STEP);
-        let cursor_tick = self.current_compose_cursor_tick(period) % total_ticks;
-        let (key_root, scale) = self.editing_key();
-        let scale_vec = scale.to_vec();
-        let fallback_midi = self.lenses().bloom().anchor_pitch(key_root, None);
-        let (voiced_pitches, vel) = if let Some(idx) =
-            find_focused_event_index(&events, cursor_tick)
-        {
-            let cur_pitches = expand_note_event_midi_pitches(&events[idx], key_root, &scale_vec);
-            let root_midi = resolve_voicing_root_midi(&cur_pitches, fallback_midi);
-            let next_pitches =
-                build_voiced_pitches(&cur_pitches, root_midi, key_root, &scale_vec, op);
-            let vel = events[idx].velocity.as_f32();
-            let gate = events[idx].gate.as_f32();
-            let mut replacement = self.build_note_event_from_midis(
-                events[idx].step,
-                events[idx].offset,
-                &next_pitches,
-                vel,
-                gate,
-            );
-            replacement.condition = events[idx].condition;
-            replacement.probability = events[idx].probability;
-            replacement.retrigger = events[idx].retrigger;
-            events[idx] = replacement;
-            (next_pitches, vel)
-        } else {
-            let next_pitches =
-                build_voiced_pitches(&[fallback_midi], fallback_midi, key_root, &scale_vec, op);
-            let (step, offset) = tick_to_step_offset(cursor_tick, period);
-            let gate = ticks_to_gate(self.lenses().bloom().effective_dur_ticks());
-            let new_ev = self.build_note_event_from_midis(
-                step,
-                offset,
-                &next_pitches,
-                DEFAULT_VELOCITY,
-                gate,
-            );
-            events.push(new_ev);
-            events.sort_by_key(|e| (event_start_tick(e), event_dur_ticks(e)));
-            (next_pitches, DEFAULT_VELOCITY)
-        };
-
-        let (v_root, v_scale) = self.editing_key();
-        let preview =
-            format_pitches_preview_in_key(&voiced_pitches, key_prefers_flats(v_root, v_scale));
-        if let Some(&first_m) = voiced_pitches.first() {
-            self.editor.workspace.remember_bloom_pitch(first_m);
-        }
-        self.clamp_note_voice();
-        let mut out = self.commit_editable_phrase_events(
-            period,
-            &before,
-            events,
-            format!("Voicing {} → {preview}", op.label()),
-        )?;
-        if let Some(&first_m) = voiced_pitches.first() {
-            out.merge(self.apply(crate::AuditionRequest::EditedNote {
-                midi: first_m,
-                velocity: vel,
-            })?);
-        }
-        Ok(out)
-    }
-
-    /// Apply a Neo-Riemannian `P`/`L`/`R` transformation across 1-note, 3-note, and 4+ note chords.
-    pub fn apply_phrase_plr(&mut self, op: NeoRiemannianOp) -> Result<Outcome> {
-        let (period, mut events) = self.collect_editable_phrase_events()?;
-        let before = events.clone();
-        let total_ticks = (period.max(1) as u32).saturating_mul(TICKS_PER_STEP);
-        let cursor_tick = self.current_compose_cursor_tick(period) % total_ticks;
-        let Some(idx) = find_focused_event_index(&events, cursor_tick) else {
-            self.set_status(format!(
-                "No note or chord at cursor for Tonnetz {}",
-                op.short_label()
-            ));
-            return Ok(Outcome::default());
-        };
-
-        let (key_root, scale) = self.editing_key();
-        let scale_vec = scale.to_vec();
-        let prefers_flats = key_prefers_flats(key_root, &scale_vec);
-        let cur_pitches = expand_note_event_midi_pitches(&events[idx], key_root, &scale_vec);
-        let before_lbl = format_pitches_preview_in_key(&cur_pitches, prefers_flats);
-        let Some(transformed) = transform_midi_chord_plr(&cur_pitches, op) else {
-            self.set_status("This pitch set cannot take a triad transformation");
-            return Ok(Outcome::default());
-        };
-        let after_lbl = format_pitches_preview_in_key(&transformed, prefers_flats);
-        let vel = events[idx].velocity.as_f32();
-        let gate = events[idx].gate.as_f32();
-        let mut replacement = self.build_note_event_from_midis(
-            events[idx].step,
-            events[idx].offset,
-            &transformed,
-            vel,
-            gate,
-        );
-        replacement.condition = events[idx].condition;
-        replacement.probability = events[idx].probability;
-        replacement.retrigger = events[idx].retrigger;
-        events[idx] = replacement;
-
-        if let Some(&first_m) = transformed.first() {
-            self.editor.workspace.remember_bloom_pitch(first_m);
-        }
-        self.clamp_note_voice();
-        let mut out = self.commit_editable_phrase_events(
-            period,
-            &before,
-            events,
-            format!("Tonnetz {}: {before_lbl} → {after_lbl}", op.short_label()),
-        )?;
-        if let Some(&first_m) = transformed.first() {
-            out.merge(self.apply(crate::AuditionRequest::EditedNote {
-                midi: first_m,
-                velocity: vel,
-            })?);
-        }
-        Ok(out)
+        Reply::Select(SelectionEdit::Phrase(edit))
     }
 
     /// Project the 10-petal `ComposeContinuationView` for Pattern `Notes` when Compose Halo is active.
     pub(crate) fn build_pattern_compose_halo(
         &self,
         node_id: Id,
-        scope: EditScope,
+        context: &MaterialContext<'_>,
         page_start: usize,
         page_steps: usize,
         cursor: usize,
         period: usize,
     ) -> Option<ComposeContinuationView> {
-        if !self.is_compose_halo_active() {
+        if !self.bloom().active() || !context.can_edit_current_node_notes() {
             return None;
         }
-        let editable = match scope {
-            EditScope::Definition => self.node(node_id).is_some_and(|n| {
-                matches!(n.body, NodeBody::Notes { .. } | NodeBody::Variation { .. })
-            }),
-            EditScope::Placement(_) => true,
-        };
-        if !editable {
-            return None;
-        }
-
-        let (root_midi, scale) = self.editing_key();
-        let scale_vec = scale.to_vec();
-        let kit_keys = self.active_kit_zone_keys();
-
-        let step_events = match scope {
-            EditScope::Definition => self
-                .material_context()
-                .authored_notes_at(node_id, cursor as u32)
-                .ok(),
-            EditScope::Placement(pid) => self
-                .value_of(Some(node_id), EditScope::Placement(pid), cursor)
-                .ok()
-                .and_then(|v| match v {
-                    NodeValue::Notes(evs) => Some(evs),
-                    _ => None,
-                }),
-        }
-        .unwrap_or_default();
-
-        let sub_ticks = self.lenses().bloom().sub_ticks_for(Some(node_id), cursor);
+        let (root_midi, scale) = context.key_at(cursor);
+        let kit_keys = context.active_kit_zone_keys();
+        let step_events = context.notes_at(cursor).ok()?;
+        let sub_ticks = self.bloom().sub_ticks_for(Some(node_id), cursor);
         let target_offset = sub_ticks as f32 / TICKS_PER_STEP as f32;
         let focused_ev = step_events.iter().min_by(|a, b| {
             (a.offset - target_offset)
@@ -1080,13 +441,10 @@ impl App {
                 .total_cmp(&(b.offset - target_offset).abs())
         });
 
-        let fallback_midi = self
-            .lenses()
-            .bloom()
-            .anchor_pitch(root_midi, kit_keys.as_deref());
+        let fallback_midi = self.bloom().anchor_pitch(root_midi, kit_keys.as_deref());
 
         let (anchor_offset, anchor_pitches) = if let Some(ev) = focused_ev {
-            let mut p = expand_note_event_midi_pitches(ev, root_midi, &scale_vec);
+            let mut p = expand_note_event_midi_pitches(ev, root_midi, scale);
             if p.is_empty() {
                 p.push(fallback_midi);
             }
@@ -1100,16 +458,15 @@ impl App {
 
         let total_ticks = (period.max(1) as u32).saturating_mul(TICKS_PER_STEP);
         let dur_ticks = self
-            .lenses()
             .bloom()
             .effective_dur_ticks()
             .clamp(MIN_PHRASE_DUR_TICKS, total_ticks.max(MIN_PHRASE_DUR_TICKS));
         let mut dur_label = format_tick_duration(dur_ticks);
-        if self.lenses().bloom().dotted() && !dur_label.ends_with('.') {
+        if self.bloom().dotted() && !dur_label.ends_with('.') {
             dur_label.push('.');
         }
 
-        let prefers_flats = key_prefers_flats(root_midi, &scale_vec);
+        let prefers_flats = key_prefers_flats(root_midi, scale);
         let petals = COMPOSE_PETAL_SPECS
             .into_iter()
             .map(|spec| {
@@ -1119,7 +476,7 @@ impl App {
                             &anchor_pitches,
                             delta,
                             root_midi,
-                            &scale_vec,
+                            scale,
                             kit_keys.as_deref(),
                         );
                         let preview = format_pitches_preview_in_key(&stepped, prefers_flats);
@@ -1144,7 +501,7 @@ impl App {
             anchor_midi,
             dur_ticks,
             dur_label,
-            dotted: self.lenses().bloom().dotted(),
+            dotted: self.bloom().dotted(),
             petals,
         })
     }

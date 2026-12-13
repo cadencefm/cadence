@@ -4,6 +4,7 @@ mod edit;
 pub(crate) use crate::controller::dispatch::zones::{next_free_midi, AddZoneTemplate};
 pub(crate) use edit::ParsedZoneField;
 
+pub(in crate::controller) use crate::controller::dispatch::zones::{ZoneAddition, ZoneEdit};
 use crate::*;
 use cadence_core::music::note_name;
 use cadence_core::params::{ParamRef, ZoneParam};
@@ -90,17 +91,20 @@ pub(crate) fn format_midi_note(midi: u8) -> String {
     format!("{} ({midi})", note_name(midi))
 }
 
-impl App {
-    /// Resolve the active Voice Sound Rack ID.
-    pub(crate) fn resolve_voice_rack_id(&self, explicit: Option<Id>) -> Result<Id> {
-        let id = explicit
-            .or_else(|| self.active_voice_rack_id())
-            .or_else(|| self.selected_voice_rack_id())
+impl crate::workspace::Workspace {
+    pub(crate) fn resolve_voice_rack_id(
+        &self,
+        project: &Project,
+        explicit: Option<Id>,
+    ) -> Result<Id> {
+        let rack = explicit
+            .or_else(|| self.active_voice_rack(project))
             .context("Select a Sound Rack first")?;
-        ensure!(self.voice_rack(id).is_some(), "Sound Rack missing");
-        Ok(id)
+        ensure!(project.voice_patch(rack).is_some(), "Sound Rack missing");
+        Ok(rack)
     }
-
+}
+impl Parameters<'_> {
     /// Build interactive controls for the focused zone on the `Zones` tab of a Sound Rack.
     pub(crate) fn zone_control_descriptors(&self, id: Id, zone: &RackZone) -> Vec<Control> {
         let zone_id = zone.id;
@@ -114,7 +118,11 @@ impl App {
             label: label.into(),
             display,
             normalized,
-            target: ControlTarget::Zone { rack: id, field },
+            target: ControlTarget::Zone {
+                rack: id,
+                zone: zone_id,
+                field,
+            },
             controlled: false,
         };
         let make_zone_param = |group: &'static str, label: &str, param: ZoneParam| {
@@ -123,16 +131,7 @@ impl App {
                 zone: zone_id,
                 param,
             };
-            let norm = param.read_normalized(zone);
-            let display = param.format_native(param.read_native(zone));
-            Control {
-                group,
-                label: label.into(),
-                display,
-                normalized: Some(norm),
-                target: ControlTarget::Param(addr),
-                controlled: self.param_is_controlled(addr),
-            }
+            Control::parameter(self, addr, group, label)
         };
 
         out.push(make_struct(
@@ -212,49 +211,5 @@ impl App {
         }
 
         out
-    }
-
-    /// Step `zone_cursor` across the active Sound Rack's zones (wrapping cleanly).
-    pub fn step_zone_cursor(&mut self, delta: isize) {
-        let Some(id) = self
-            .detail_voice_rack_id()
-            .or_else(|| self.selected_voice_rack_id())
-        else {
-            return;
-        };
-        self.step_zone_cursor_for(id, delta);
-    }
-
-    pub(crate) fn step_zone_cursor_for(&mut self, id: Id, delta: isize) {
-        if self
-            .editor
-            .workspace
-            .select_zone(
-                self.playback.project(),
-                id,
-                crate::workspace::ZoneChoice::Step(delta),
-                None,
-            )
-            .is_some()
-        {
-            self.reconcile_zone_controls(id);
-            self.update_zone_tab_status(id);
-        }
-    }
-
-    pub(crate) fn select_zone_index(&mut self, id: Id, index: usize, tab: Option<RackTab>) {
-        self.editor.workspace.select_zone(
-            self.playback.project(),
-            id,
-            crate::workspace::ZoneChoice::Index(index),
-            tab,
-        );
-        self.reconcile_zone_controls(id);
-    }
-
-    fn reconcile_zone_controls(&mut self, id: Id) {
-        if self.detail_voice_rack_id() == Some(id) {
-            self.apply(crate::Cursor::Control(self.control_cursor()));
-        }
     }
 }

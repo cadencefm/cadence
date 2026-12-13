@@ -5,7 +5,7 @@ use crate::input::MaterialQuery;
 use crate::layout::{DeckKind, TileId};
 use crate::pointer::{BankPane, HoveredEntity};
 use crate::view::BankCapacity;
-use crate::{App, EditScope, Id, Launchable, Project, RackRef};
+use crate::{EditScope, Id, Launchable, Project, RackRef};
 use cadence_core::material::Node;
 use std::collections::HashMap;
 
@@ -97,7 +97,6 @@ pub(crate) enum BankTarget {
     Click { lane: usize, slot: usize },
     Added { lane: Id, node: Id },
     Edge { end: bool },
-    Current,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -128,7 +127,7 @@ impl BankUiState {
         self.zoom
     }
 
-    pub(crate) fn query(&self) -> &MaterialQuery {
+    pub fn query(&self) -> &MaterialQuery {
         &self.query
     }
 
@@ -189,7 +188,6 @@ impl BankUiState {
                 },
                 slot: self.launch.slot,
             },
-            BankTarget::Current => self.launch.bounded(project),
             BankTarget::Added { lane, node } => {
                 let (index, lane) = project
                     .lanes
@@ -214,7 +212,7 @@ impl BankUiState {
                 self.lanes
                     .edge(end, project.lanes.len(), self.capacity.map(|c| c.lanes))
             }
-            BankTarget::Current | BankTarget::Added { .. } => {}
+            BankTarget::Added { .. } => {}
         }
         self.set_position(resolved.position(), Some(resolved.lane));
         Some(resolved)
@@ -258,17 +256,13 @@ impl BankUiState {
     }
 }
 
-impl App {
-    pub fn bank_ui(&self) -> &BankUiState {
-        self.lenses().bank()
-    }
-    pub fn bank_viewport_context(&self, tile: TileId) -> Option<crate::view::BankViewportContext> {
-        let bank = &self
-            .lenses()
-            .lens_at(DeckKind::Bank, Some(tile))?
-            .state
-            .bank;
-        let project = self.project();
+impl crate::workspace::Workspace {
+    pub(in crate::controller) fn bank_viewport_context(
+        &self,
+        project: &Project,
+        tile: TileId,
+    ) -> Option<crate::view::BankViewportContext> {
+        let bank = &self.lens_at(DeckKind::Bank, Some(tile))?.state.bank;
         Some(crate::view::BankViewportContext {
             zoom: bank.zoom(),
             lanes: project.lanes.len(),
@@ -289,22 +283,24 @@ impl App {
         })
     }
 
-    pub fn set_bank_viewport(&mut self, tile: TileId, capacity: BankCapacity) {
-        self.editor
-            .workspace
-            .update_bank_viewport(Some(tile), capacity);
+    pub(in crate::controller::editor) fn set_bank_viewport(
+        &mut self,
+        tile: TileId,
+        capacity: BankCapacity,
+    ) {
+        self.update_bank_viewport(Some(tile), capacity);
     }
 
-    pub(crate) fn bank_slot(&self) -> Option<BankSlot> {
-        self.bank_ui().current(self.project())
+    pub(crate) fn bank_slot(&self, project: &Project) -> Option<BankSlot> {
+        self.bank().current(project)
     }
     pub(crate) fn bank_target_is_material(&self) -> bool {
-        self.lenses().bank_pane() == BankPane::Material
+        self.bank_pane() == BankPane::Material
     }
 }
 
 impl Workspace {
-    pub(super) fn bank(&self) -> &BankUiState {
+    pub fn bank(&self) -> &BankUiState {
         self.lens_at(DeckKind::Bank, None)
             .map_or(&self.fallback_bank, |d| &d.state.bank)
     }
@@ -542,19 +538,21 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::App;
 
     #[test]
     fn a_missing_launch_card_preserves_the_selected_lane_and_material() {
         let mut app = App::new_in_memory(Project::demo(), "launch.json".into()).unwrap();
-        app.select_bank_slot(0, 0);
+        app.apply(crate::Cursor::BankSlot { lane: 0, slot: 0 })
+            .unwrap();
         let before = (
-            app.selected_lane(),
-            app.selected_node(),
-            app.bank_ui().lane_index(),
-            app.bank_ui().slot_index(),
+            app.editor().workspace().selection().lane(),
+            app.editor().workspace().selection().node(),
+            app.editor().workspace().bank().lane_index(),
+            app.editor().workspace().bank().slot_index(),
         );
         let result = app
-            .apply_pointer_op(crate::pointer::PerformanceOp::LaunchBankSlot {
+            .apply(crate::pointer::PerformanceOp::LaunchBankSlot {
                 lane_idx: 1,
                 slot_idx: usize::MAX,
             })
@@ -563,10 +561,10 @@ mod tests {
         assert_eq!(
             before,
             (
-                app.selected_lane(),
-                app.selected_node(),
-                app.bank_ui().lane_index(),
-                app.bank_ui().slot_index()
+                app.editor().workspace().selection().lane(),
+                app.editor().workspace().selection().node(),
+                app.editor().workspace().bank().lane_index(),
+                app.editor().workspace().bank().slot_index()
             )
         );
     }

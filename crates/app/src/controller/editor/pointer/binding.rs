@@ -40,7 +40,7 @@ impl BindingTarget {
     }
 }
 
-impl App {
+impl Parameters<'_> {
     fn control_port(&self, address: ParamRef) -> Option<InPort> {
         let ParamRef::Module {
             rack,
@@ -51,7 +51,12 @@ impl App {
         else {
             return None;
         };
-        let kind = &self.voice_patch(rack)?.zone(zone)?.module(module)?.kind;
+        let kind = &self
+            .project()
+            .voice_patch(rack)?
+            .zone(zone)?
+            .module(module)?
+            .kind;
         // A filter's Drive knob and the Drive processor share the same
         // parameter key. Only the latter has a drive CV input.
         let port = match (kind.tag(), param) {
@@ -81,18 +86,18 @@ impl App {
             ParamRef::Out { rack, param } => Some((rack, RackModTarget::Out { param })),
             ParamRef::Send { rack, target } => Some((rack, RackModTarget::Send { target })),
             ParamRef::Effect { device, param } => Some((
-                self.effect(device)?.0,
+                self.project().device(device)?.0,
                 RackModTarget::Effect { device, param },
             )),
             _ => None,
         }
     }
 
-    pub(super) fn bind_control(
-        &mut self,
+    pub(super) fn binding_action(
+        &self,
         source: BindingSource,
         address: ParamRef,
-    ) -> Result<Outcome> {
+    ) -> Result<Action> {
         let target = self.binding_target(address);
         ensure!(
             target.accepts(source),
@@ -105,17 +110,12 @@ impl App {
                     usize::from(index) < MAX_PROJECT_MACROS,
                     "Macro index out of range"
                 );
-                let outcome = self.apply(Action::BindMacro {
+                Ok(Action::BindMacro {
                     index,
                     target: address,
                     min: 0.0,
                     max: 1.0,
-                })?;
-                self.apply(crate::Cursor::MacroBinding {
-                    index,
-                    binding: None,
-                });
-                Ok(outcome)
+                })
             }
             BindingSource::Values(node) => {
                 let p = self.project();
@@ -127,7 +127,7 @@ impl App {
                     &self.param_label(address),
                     p.modulations.iter().map(|m| m.name.as_str()),
                 );
-                self.apply(Action::AddModulation {
+                Ok(Action::AddModulation {
                     name,
                     target: address,
                     node,
@@ -137,7 +137,7 @@ impl App {
                 let (_, target) = self
                     .rack_mod_target(address)
                     .context("Missing rack parameter")?;
-                self.apply(Action::RackAddModLink {
+                Ok(Action::RackAddModLink {
                     rack,
                     from_mod: id,
                     target,
@@ -149,6 +149,7 @@ impl App {
                     bail!("Select a voice module control")
                 };
                 let patch = self
+                    .project()
                     .voice_patch(rack)
                     .and_then(|p| p.zone(zone))
                     .context("Voice zone missing")?;
@@ -165,7 +166,7 @@ impl App {
                         && c.to_port == port),
                     "These ports are already connected"
                 );
-                self.apply(Action::RackConnectCable {
+                Ok(Action::RackConnectCable {
                     rack,
                     zone,
                     from_module: module,

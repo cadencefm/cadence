@@ -115,7 +115,7 @@ impl ViewportTarget {
     }
 }
 
-/// Viewport commands dispatched through [`App::apply_pointer_op`].
+/// Viewport commands dispatched through [`App::apply`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewportOp {
     ScrollDeck {
@@ -144,34 +144,53 @@ pub enum ViewportOp {
 }
 
 impl ViewportOp {
-    pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
-        if app.has_blocking_overlay() {
-            return Ok(Outcome::default());
-        }
-        match self {
+    pub(in crate::controller::editor) fn resolve(
+        self,
+        workspace: &mut crate::workspace::Workspace,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+        input: &Input,
+    ) -> Reply {
+        let (target, change) = match self {
             Self::ScrollDeck {
                 target,
                 delta_x,
                 delta_y,
-            } => app.scroll_at(target, delta_x, delta_y, None),
+            } => {
+                return workspace.scroll_at(
+                    playback,
+                    assets,
+                    input,
+                    target,
+                    (delta_x, delta_y),
+                    None,
+                )
+            }
             Self::ScrollGraph {
                 target,
                 window,
                 delta_x,
                 delta_y,
-            } => app.scroll_at(target, delta_x, delta_y, Some(window)),
+            } => {
+                return workspace.scroll_at(
+                    playback,
+                    assets,
+                    input,
+                    target,
+                    (delta_x, delta_y),
+                    Some(window),
+                )
+            }
             Self::ZoomDeckHorizontal {
                 target,
                 factor,
                 anchor,
-            } => app.zoom_at(target, ZoomChange::Horizontal(Zoom::Scale(factor, anchor))),
-            Self::ZoomDeckVertical { target, factor } => {
-                app.zoom_at(target, ZoomChange::Vertical(factor))
-            }
-            Self::ResetDeckZoom { target } => {
-                app.zoom_at(target, ZoomChange::Horizontal(Zoom::Reset))
-            }
-        }
-        Ok(Outcome::default())
+            } => (target, ZoomChange::Horizontal(Zoom::Scale(factor, anchor))),
+            Self::ZoomDeckVertical { target, factor } => (target, ZoomChange::Vertical(factor)),
+            Self::ResetDeckZoom { target } => (target, ZoomChange::Horizontal(Zoom::Reset)),
+        };
+        workspace
+            .zoom_at(playback, assets, target, change)
+            .map_or(Reply::Done, Reply::Message)
     }
 }

@@ -30,11 +30,11 @@ fn app() -> App {
 }
 
 fn hold_note(a: &mut App) {
-    if !a.is_jam() {
-        a.apply(cadence_app::SessionCommand::jam(true)).unwrap();
+    if !a.bindings().jamming() {
+        a.apply(cadence_app::StudioCommand::ToggleJam).unwrap();
     }
     let out = a
-        .handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
+        .apply(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
         .unwrap();
     assert!(matches!(
         out.live_notes.as_slice(),
@@ -56,10 +56,10 @@ fn create_node() -> Action {
 fn ids_are_never_reused_after_undo_or_loaded_project_history() {
     let mut a = app();
     a.apply(create_node()).unwrap();
-    let id = a.project().nodes.last().unwrap().id;
+    let id = a.document().project().nodes.last().unwrap().id;
     a.apply(Action::Undo).unwrap();
     a.apply(create_node()).unwrap();
-    assert!(a.project().nodes.last().unwrap().id > id);
+    assert!(a.document().project().nodes.last().unwrap().id > id);
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("other.json");
     let mut other = Project::empty();
@@ -87,7 +87,7 @@ fn ids_are_never_reused_after_undo_or_loaded_project_history() {
         },
     })
     .unwrap();
-    assert!(a.project().nodes.last().unwrap().id > 1000);
+    assert!(a.document().project().nodes.last().unwrap().id > 1000);
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn document_boundaries_release_input_and_reset_but_ordinary_edits_preserve_trans
     let mut a = app();
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("same-ids.json");
-    let mut other = a.project().clone();
+    let mut other = a.document().project().clone();
     other.title = cadence_core::domain::SongName::parse("Other project").unwrap();
     cadence_formats::project::save_document(
         &path,
@@ -110,7 +110,7 @@ fn document_boundaries_release_input_and_reset_but_ordinary_edits_preserve_trans
         load.live_notes.as_slice(),
         [cadence_app::LiveNoteEvent::Off(_)]
     ));
-    assert!(a.release_held().live_notes.is_empty());
+    assert!(a.window_lost_focus(false).live_notes.is_empty());
     assert!(load
         .transport
         .contains(&cadence_core::runtime::TransportIntent::Reset { step: 0 }));
@@ -135,16 +135,16 @@ fn document_boundaries_release_input_and_reset_but_ordinary_edits_preserve_trans
 fn rejected_load_and_exhausted_ids_leave_score_and_input_unchanged() {
     let mut a = app();
     hold_note(&mut a);
-    let before = a.project().clone();
-    let revision = a.revision();
+    let before = a.document().project().clone();
+    let revision = a.document().revision();
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("bad.json");
     std::fs::write(&path, b"{invalid}").unwrap();
     assert!(a.apply(Action::Load { path }).is_err());
-    assert_eq!(a.project(), &before);
-    assert_eq!(a.revision(), revision);
+    assert_eq!(a.document().project(), &before);
+    assert_eq!(a.document().revision(), revision);
     assert!(matches!(
-        a.release_held().live_notes.as_slice(),
+        a.window_lost_focus(false).live_notes.as_slice(),
         [cadence_app::LiveNoteEvent::Off(_)]
     ));
     let mut p = Project::empty();
@@ -158,5 +158,5 @@ fn rejected_load_and_exhausted_ids_leave_score_and_input_unchanged() {
     ));
     let mut exhausted = App::new_in_memory(p.clone(), "unused.json".into()).unwrap();
     assert!(exhausted.apply(create_node()).is_err());
-    assert_eq!(exhausted.project(), &p);
+    assert_eq!(exhausted.document().project(), &p);
 }

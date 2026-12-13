@@ -1,52 +1,21 @@
 //! Authored sampler edits and media publication.
 use super::*;
 use crate::document::CoalesceKey;
-use crate::sample_deck::{
-    compute_fade_frames_for_cursor, format_sample_time, is_wav_locator, MIN_REGION_FRAMES,
-};
+use crate::sample_deck::{active_slice_at_cursor, SampleEdit};
+use crate::sample_deck::{compute_fade_frames_for_cursor, format_sample_time, MIN_REGION_FRAMES};
 use cadence_core::domain::{NoteGate, Velocity};
+use cadence_core::dsp::{detect_grid_slices, detect_transient_slices};
 use cadence_core::dsp::{
     fade_sample_buffers, normalize_sample_buffers, reverse_sample_buffers, slice_regions,
     trim_sample_buffers, MAX_NORMALIZE_TARGET_DBFS, MIN_NORMALIZE_TARGET_DBFS,
 };
-use cadence_core::rack::{ModuleParam, SampleLoopMode, SamplerModule, MAX_ZONES};
-use cadence_core::sampler::{
-    encode_wav_with_metadata_bytes, normalize_slices, update_wav_riff_metadata_bytes,
-    SampleMetadata, SampleSlice, MAX_SAMPLE_FILE_BYTES,
-};
+use cadence_core::rack::{ModuleParam, ModuleSampleKey, SampleLoopMode, SamplerModule, MAX_ZONES};
+use cadence_core::sampler::MAX_SAMPLE_SLICES;
+use cadence_core::sampler::{encode_wav_with_metadata_bytes, normalize_slices, SampleSlice};
 
-impl SampleCommand {
-    pub(super) fn execute(self, app: &mut App, target: ModuleSampleKey) -> Result<Outcome> {
-        let ModuleSampleKey {
-            rack_id: rack,
-            zone_id: zone,
-            module_id: module,
-        } = target;
-        if matches!(self, Self::DetectHits | Self::Grid | Self::Process(_))
-            && (!app.sample_deck_focused()
-                || app.focused_sample_target() != Some((rack, zone, module)))
-        {
-            app.open_sample_deck_for(rack, zone, module)?;
-        }
-        match self {
-            Self::Audition => app.apply(AuditionRequest::Slice(target)),
-            Self::DetectHits => app.auto_slice_transients(rack, zone, module),
-            Self::Grid => app.auto_slice_grid(rack, zone, module),
-            Self::RenameSlice(index) => app.begin_rename_sample_slice(rack, zone, module, index),
-            Self::ClearSlices => app.clear_sample_slices(rack, zone, module),
-            Self::Process(edit) => app.apply(Action::ProcessSample {
-                rack,
-                zone,
-                module,
-                edit,
-            }),
-            Self::BuildKit => app.open_slice_to_kit_picker(rack, zone, module),
-            Self::WriteMetadata => {
-                app.apply(Action::WriteSampleRiffMetadata { rack, zone, module })
-            }
-        }
-    }
-}
+use crate::document::SongEdit;
+use crate::workspace::EditFocus;
+use cadence_core::rack::module_sample_key;
 
 #[derive(Default)]
 pub(crate) struct RegionChange {
@@ -63,14 +32,136 @@ pub(crate) enum SliceGesture {
     Nudge { repeat: bool },
 }
 
-impl App {
-    pub(super) fn move_slice(
-        &mut self,
+impl DurableDocument<'_> {
+    pub(super) fn plan_sample(
+        &self,
+        workspace: &workspace::Workspace,
+        drag: PointerDragSession,
+        edit: SampleEdit,
+    ) -> Result<EditDecision> {
+        let ui = workspace.sample();
+        use crate::sample_deck::SliceEdit;
+        let (key, slicing) = match edit {
+            SampleEdit::Region { target, change } => {
+                let key = drag.key(CoalesceKey::SampleRegion {
+                    rack: target.rack_id,
+                    zone: target.zone_id,
+                    module: target.module_id,
+                });
+                return self
+                    .edit_sample_region(target, change, Some((key, drag.is_active())))
+                    .map(EditDecision::Write);
+            }
+            SampleEdit::Marker {
+                target,
+                index,
+                frame,
+                gesture,
+            } => {
+                return Ok(self
+                    .move_slice(target, index, frame, gesture, drag, workspace)?
+                    .map_or(EditDecision::Unchanged, EditDecision::Write));
+            }
+            SampleEdit::Slices(key, slicing) => (key, slicing),
+        };
+        let sampler = crate::param_ops::sampler_module(self.project(), key)
+            .context("Sampler module missing")?;
+        let sample = self
+            .samples()
+            .sample(key)
+            .context("Load a sample in the Sample Browser first")?;
+        let frames = sample.frames;
+        let (start, end) = sampler.crop_bounds(frames);
+        let mut landing = None;
+        let slices = match slicing {
+            SliceEdit::Clear => Vec::new(),
+            SliceEdit::Split => {
+                const INTRO_FRAMES: usize = 64;
+                const MARKER_RADIUS: usize = 8;
+                ensure!(
+                    end.saturating_sub(start) > MIN_REGION_FRAMES,
+                    "Sample is too short to slice"
+                );
+                let frame = workspace.maybe_snap_frame(sample, ui.cursor_frame(), start, end - 1);
+                let mut markers = sampler.slices.clone();
+                if markers.is_empty() && frame > start.saturating_add(INTRO_FRAMES) {
+                    markers.push(SampleSlice::new(start, None));
+                }
+                if markers
+                    .iter()
+                    .any(|m| m.frame.abs_diff(frame) <= MARKER_RADIUS)
+                {
+                    return Ok(EditDecision::Notice(
+                        "A slice marker already sits at the cursor".into(),
+                    ));
+                }
+                ensure!(
+                    markers.len() < MAX_SAMPLE_SLICES,
+                    "Maximum of {MAX_SAMPLE_SLICES} slice markers reached"
+                );
+                markers.push(SampleSlice::new(frame, None));
+                landing = Some(frame);
+                markers
+            }
+            SliceEdit::Remove => {
+                let Some((_, current)) =
+                    active_slice_at_cursor(sampler.visible_markers(frames), ui.cursor_frame())
+                else {
+                    return Ok(EditDecision::Notice(
+                        "No slice markers in the crop to delete".into(),
+                    ));
+                };
+                let mut markers = sampler.slices.clone();
+                markers.remove(current.index);
+                markers
+            }
+            SliceEdit::Grid => detect_grid_slices(
+                start,
+                end,
+                ui.grid_divisions(),
+                &sample.left,
+                sample.right.as_deref(),
+                sample.sample_rate,
+                ui.snap_zero(),
+            )
+            .into_iter()
+            .map(|frame| SampleSlice::new(frame, None))
+            .collect(),
+            SliceEdit::Detect => detect_transient_slices(
+                &sample.left,
+                sample.right.as_deref(),
+                sample.sample_rate,
+                start,
+                end,
+                ui.sensitivity(),
+                ui.min_gap_ms(),
+                MAX_SAMPLE_SLICES,
+            )
+            .into_iter()
+            .map(|frame| SampleSlice::new(frame, None))
+            .collect(),
+        };
+        let plan =
+            self.apply_set_sampler_slices(key.rack_id, key.zone_id, key.module_id, slices)?;
+        Ok(EditDecision::Write(match landing {
+            Some(frame) => plan.focus(EditFocus::Slice {
+                target: key,
+                frame,
+                frames,
+            }),
+            None => plan,
+        }))
+    }
+
+    fn move_slice(
+        &self,
         target: cadence_core::rack::ModuleSampleKey,
         index: usize,
         frame: usize,
         gesture: SliceGesture,
-    ) -> Result<Outcome> {
+        drag: PointerDragSession,
+        workspace: &workspace::Workspace,
+    ) -> Result<Option<SongEdit>> {
         let cadence_core::rack::ModuleSampleKey {
             rack_id: inst,
             zone_id: zone,
@@ -83,21 +174,19 @@ impl App {
             index,
         };
         let (snap_zero, skip_noop, coalesce) = match gesture {
-            SliceGesture::Pointer => {
-                let drag = self.input().drag();
-                (!drag.is_active(), false, (drag.key(key), true))
-            }
-            SliceGesture::Nudge { repeat } => {
-                (self.sample_ui().snap_zero() && !repeat, true, (key, repeat))
-            }
+            SliceGesture::Pointer => (!drag.is_active(), false, (drag.key(key), true)),
+            SliceGesture::Nudge { repeat } => (
+                workspace.sample().snap_zero() && !repeat,
+                true,
+                (key, repeat),
+            ),
         };
-        let smp = self
-            .sampler_module_at(inst, zone, module)
+        let smp = crate::param_ops::sampler_module(self.project(), target)
             .context("Sampler module missing")?;
         let Some(marker) = smp.slices.get(index) else {
-            return Ok(Outcome::default());
+            return Ok(None);
         };
-        let sample = self.loaded_sample_for(inst, zone, module);
+        let sample = self.samples().sample(target);
         let frames = sample.as_ref().map_or(0, |s| s.frames);
         let sr = sample.as_ref().map_or(0, |s| s.sample_rate);
         let (start, end) = if frames > 0 {
@@ -106,7 +195,7 @@ impl App {
             (smp.sample_start, usize::MAX)
         };
         if !(start..end).contains(&marker.frame) {
-            return Ok(Outcome::default());
+            return Ok(None);
         }
         let min_f = index.checked_sub(1).map_or(start, |i| {
             smp.slices[i]
@@ -120,20 +209,20 @@ impl App {
             .map_or(end, |next| next.frame.min(end))
             .saturating_sub(MIN_REGION_FRAMES);
         if min_f > max_f {
-            return Ok(Outcome::default());
+            return Ok(None);
         }
         let raw_next = frame.clamp(min_f, max_f);
         let next_frame = if snap_zero {
             sample.as_ref().map_or(raw_next, |buf| {
-                self.maybe_snap_frame(buf, raw_next, min_f, max_f)
+                workspace.maybe_snap_frame(buf, raw_next, min_f, max_f)
             })
         } else {
             raw_next
         };
         if skip_noop && next_frame == marker.frame {
-            return Ok(Outcome::default());
+            return Ok(None);
         }
-        let out = self.commit_sampler_edit(
+        let out = self.plan_sampler_edit(
             inst,
             zone,
             module,
@@ -148,26 +237,28 @@ impl App {
             ),
             Some(coalesce),
         )?;
-        self.editor.follow_slice(next_frame, frames);
-        Ok(out)
+        Ok(Some(out.focus(EditFocus::Slice {
+            target,
+            frame: next_frame,
+            frames,
+        })))
     }
 
-    /// Helper mutating a single `SamplerModule` inside a Voice Rack's `RackPatch`
-    /// through the validated `Document::commit` pipeline.
-    fn commit_sampler_edit(
-        &mut self,
-        rack_id: Id,
+    fn plan_sampler_edit(
+        &self,
+        rack: Id,
         zone: u16,
         module: u16,
         mutate: impl FnOnce(&mut SamplerModule),
         label: String,
         coalesce: Option<(CoalesceKey, bool)>,
-    ) -> Result<Outcome> {
-        let edits = vec![self.sampler_edit(rack_id, zone, module, mutate)?];
-        match coalesce {
-            Some((key, merge)) => self.commit_coalesced(edits, label, key, merge),
-            None => self.commit(edits, label),
-        }
+    ) -> Result<SongEdit> {
+        let edit = self.sampler_edit(rack, zone, module, mutate)?;
+        let plan = SongEdit::new(vec![edit], label);
+        Ok(match coalesce {
+            Some((key, merge)) => plan.gesture(key, merge),
+            None => plan,
+        })
     }
 
     fn sampler_edit(
@@ -178,6 +269,7 @@ impl App {
         mutate: impl FnOnce(&mut SamplerModule),
     ) -> Result<Edit> {
         let mut voice = self
+            .project()
             .voice_patch(rack_id)
             .context("Sound Rack missing")?
             .clone();
@@ -191,11 +283,11 @@ impl App {
     }
 
     pub(super) fn edit_sample_region(
-        &mut self,
+        &self,
         target: cadence_core::rack::ModuleSampleKey,
         change: RegionChange,
         coalesce: Option<(CoalesceKey, bool)>,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         let cadence_core::rack::ModuleSampleKey {
             rack_id: instrument,
             zone_id: zone,
@@ -213,7 +305,8 @@ impl App {
             ModuleParam::LoopXfade.validate_native(ms)?;
         }
         let (frames, sr) = self
-            .loaded_sample_for(instrument, zone, module)
+            .samples()
+            .sample(module_sample_key(instrument, zone, module))
             .map_or((0, 0), |s| (s.frames, s.sample_rate));
         let mut summary = Vec::new();
         if let Some(s) = sample_start {
@@ -243,7 +336,7 @@ impl App {
         } else {
             format!("Sampler region: {}", summary.join(" · "))
         };
-        self.commit_sampler_edit(
+        self.plan_sampler_edit(
             instrument,
             zone,
             module,
@@ -298,14 +391,15 @@ impl App {
 
     /// Execute `Action::SetSamplerSlices`.
     pub(super) fn apply_set_sampler_slices(
-        &mut self,
+        &self,
         instrument: Id,
         zone: u16,
         module: u16,
         slices: Vec<SampleSlice>,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
         let frames = self
-            .loaded_sample_for(instrument, zone, module)
+            .samples()
+            .sample(module_sample_key(instrument, zone, module))
             .map(|s| s.frames);
         let mut normalized = slices;
         normalize_slices(&mut normalized, frames);
@@ -318,7 +412,7 @@ impl App {
                 if count == 1 { "" } else { "s" }
             )
         };
-        self.commit_sampler_edit(
+        self.plan_sampler_edit(
             instrument,
             zone,
             module,
@@ -328,28 +422,27 @@ impl App {
         )
     }
 
-    /// Execute `Action::SliceToRackKit` in a single atomic undoable transaction.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn apply_slice_to_rack_kit(
-        &mut self,
-        rack_id: Id,
-        zone: u16,
-        module: u16,
+    pub(super) fn slice_to_kit(
+        &self,
+        key: ModuleSampleKey,
+        at_step: u32,
         replace_existing: bool,
         create_node: bool,
         choke_group: Option<u8>,
         kit_name: Option<String>,
-    ) -> Result<Outcome> {
+    ) -> Result<SongEdit> {
+        let rack_id = key.rack_id;
         let source_rack = self
+            .project()
             .voice_rack(rack_id)
             .context("Source Sound Rack missing")?
             .clone();
-        let source_smp = self
-            .sampler_module_at(rack_id, zone, module)
+        let source_smp = crate::param_ops::sampler_module(self.project(), key)
             .context("Source Sampler module missing")?
             .clone();
         let sample = self
-            .loaded_sample_for(rack_id, zone, module)
+            .samples()
+            .sample(key)
             .context("Load a sample before slicing to a Rack kit")?;
         let frames = sample.frames;
         let (crop_start, crop_end) = source_smp.crop_bounds(frames);
@@ -375,6 +468,16 @@ impl App {
             choke_group.or(Some(1)),
         )?;
 
+        let keys: Vec<_> = kit_patch.zones.iter().map(|z| z.low_midi).collect();
+        let first_zone = kit_patch
+            .zones
+            .first()
+            .context("No zones in sliced kit")?
+            .id;
+        ensure!(
+            keys.len() == pad_count,
+            "Each playable slice needs a destination zone"
+        );
         let mut edits = Vec::new();
         let project = self.project();
         let mut id_count = 0usize;
@@ -418,12 +521,14 @@ impl App {
             let lane_id = ids[id_cursor + 1];
             let placement_id = ids[id_cursor + 2];
 
-            // Build a musically timed sequential chromatic slice node (C2 = MIDI 36 + i).
             let crop_span = crop_end.saturating_sub(crop_start).max(1);
             let step_secs = project.bpm.step_seconds();
             let crop_secs = crop_span as f64 / f64::from(sample.sample_rate.max(1));
             let raw_steps = (crop_secs / step_secs).round() as usize;
-            let spb = project.time_signature.steps_per_bar().max(1);
+            let spb = project
+                .time_signature_at(u64::from(at_step))
+                .steps_per_bar()
+                .max(1);
             let half_bar = (spb / 2).max(1);
             let musical_len = if raw_steps <= half_bar {
                 half_bar
@@ -437,31 +542,17 @@ impl App {
             let pat_len = musical_len
                 .max(pad_count)
                 .clamp(1, cadence_core::material::MAX_LITERAL_STEPS);
-            let mut occupied = vec![false; pat_len];
-
-            // Place each slice at its proportional musical step (resolving collisions forward).
-            let mut last_step: Option<usize> = None;
-            let mut placed_steps: Vec<(usize, usize)> = Vec::with_capacity(pad_count);
+            // Reserve one slot for each remaining slice so collisions near
+            // the end cannot send a later trigger back to the first beat.
+            let mut placed_steps = Vec::with_capacity(pad_count);
+            let mut next = 0;
             for (i, marker) in regions.enumerate() {
-                let r_start = marker.start_frame;
-                let rel = (r_start.saturating_sub(crop_start)) as f64 / crop_span as f64;
-                let ideal = (rel * pat_len as f64).round() as usize;
-                let step_idx = match last_step {
-                    None => ideal.min(pat_len - 1),
-                    Some(prev) => ideal.max(prev + 1).min(pat_len - 1),
-                };
-                if occupied[step_idx] {
-                    // Fallback: tightly pack remaining slices if crowded near the end.
-                    if let Some(free) = occupied.iter().position(|&used| !used) {
-                        placed_steps.push((free, i));
-                        occupied[free] = true;
-                        last_step = Some(free);
-                    }
-                } else {
-                    placed_steps.push((step_idx, i));
-                    occupied[step_idx] = true;
-                    last_step = Some(step_idx);
-                }
+                let fraction =
+                    marker.start_frame.saturating_sub(crop_start) as f64 / crop_span as f64;
+                let ideal = (fraction * pat_len as f64).round() as usize;
+                let step = ideal.clamp(next, pat_len - (pad_count - i));
+                placed_steps.push((step, i));
+                next = step + 1;
             }
             let mut events = Vec::with_capacity(placed_steps.len());
             for idx_pos in 0..placed_steps.len() {
@@ -472,7 +563,7 @@ impl App {
                     .unwrap_or(pat_len);
                 let gate = (next_step.saturating_sub(step_idx).max(1) as f32).clamp(0.5, 16.0);
                 // A slice is triggered by its own key whatever the song key becomes.
-                let midi = (36usize + slice_i).min(127) as u8;
+                let midi = keys[slice_i];
                 let mut ev = cadence_core::music::NoteEvent::midi(step_idx as u32, midi);
                 ev.velocity = Velocity::new(0.9)?;
                 ev.gate = NoteGate::new(gate)?;
@@ -490,11 +581,15 @@ impl App {
                 None,
             );
             let bar_map = project.bar_map();
-            let start_step = bar_map.snap_bar_down(u64::from(self.arrange_ui().step)) as u32;
+            let start_step = bar_map.snap_bar_down(u64::from(at_step)) as u32;
             let bar_spb = bar_map.bar_at_step(u64::from(start_step)).length_steps;
             let length_steps = (pat_len as u32).max(bar_spb).div_ceil(bar_spb) * bar_spb;
             let needed_bars = bar_map.bars_covering(u64::from(start_step + length_steps));
-            if needed_bars > project.bars.get() && needed_bars <= cadence_core::material::MAX_BARS {
+            ensure!(
+                needed_bars <= cadence_core::material::MAX_BARS,
+                "Slice pattern exceeds the arrangement limit"
+            );
+            if needed_bars > project.bars.get() {
                 edits.push(Edit::SetBars { bars: needed_bars });
             }
 
@@ -548,116 +643,29 @@ impl App {
             None => format!("Sliced {pad_count} regions → '{rack_display_name}' ({pad_count} zones){truncation}"),
         };
 
-        let mut out = self.commit(edits, label)?;
-        self.sync_loaded_samples();
-        out.samples_changed = true;
-        if let Some((node_id, lane_id, placement_id, _)) = created_node {
-            self.editor
-                .focus_sliced_block(lane_id, placement_id, node_id);
-        }
-        self.set_selected_rack(RackRef::Rack(target_rack_id));
-        if self.reveal_after_edit(StudioCommand::OpenRack(RackRef::Rack(target_rack_id))) {
-            self.select_zone_index(target_rack_id, 0, Some(RackTab::Zones));
-        }
-        Ok(out)
+        Ok(SongEdit::new(edits, label).focus(EditFocus::Kit {
+            rack: target_rack_id,
+            zone: first_zone,
+            trigger: created_node.map(|(node, lane, placement, _)| workspace::SampleTrigger {
+                node,
+                lane,
+                placement: Some(placement),
+            }),
+        }))
     }
 
-    /// Execute `Action::WriteSampleRiffMetadata`: losslessly rewrite RIFF `inst`/`smpl`/`cue `/`LIST/adtl/labl`
-    /// chunks inside the source WAV file via `HostIo` without touching audio PCM/compressed frames.
-    pub(super) fn apply_write_sample_riff_metadata(
-        &mut self,
-        instrument: Id,
-        zone: u16,
-        module: u16,
-    ) -> Result<Outcome> {
-        let smp = self
-            .sampler_module_at(instrument, zone, module)
-            .context("Sampler module missing")?
-            .clone();
-        let locator = smp
-            .path
-            .as_deref()
-            .context("Sampler has no audio file assigned")?;
-        let sample = self
-            .loaded_sample_for(instrument, zone, module)
-            .context("Sample is not loaded")?;
-        let resolved = sample.resolved_path.clone();
-        ensure!(
-            is_wav_locator(Some(locator))
-                || resolved
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("wav")),
-            "RIFF cue/loop metadata can only be written to WAV files (not '{}')",
-            resolved
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(locator)
-        );
-        let existing = self
-            .host_io()
-            .read_bounded(&resolved, MAX_SAMPLE_FILE_BYTES)
-            .with_context(|| format!("Failed reading WAV '{}'", resolved.display()))?;
-        let base_meta = Some(&sample.meta);
-        let meta: SampleMetadata = smp.to_riff_metadata(sample.frames, base_meta);
-        let updated =
-            update_wav_riff_metadata_bytes(&existing, sample.sample_rate, sample.frames, &meta)?;
-        self.io
-            .write_atomic(
-                &resolved,
-                MAX_SAMPLE_FILE_BYTES,
-                &updated,
-                cadence_core::store::WriteMode::Replace,
-            )
-            .with_context(|| format!("Failed writing WAV metadata to '{}'", resolved.display()))?;
-
-        // Invalidate cached decode and refresh sample bank so `sample.metadata` reflects the written chunks.
-        self.assets.invalidate_samples();
-        self.sync_loaded_samples();
-        let fname = resolved
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(locator);
-        self.set_status(format!(
-            "Wrote RIFF metadata to '{fname}' ({} slice{} · loop {})",
-            meta.slices.len(),
-            if meta.slices.len() == 1 { "" } else { "s" },
-            meta.loop_mode.label()
-        ));
-        Ok(Outcome {
-            samples_changed: true,
-            ..Outcome::default()
-        })
-    }
-
-    /// Execute `Action::ProcessSample`: apply an offline WAV transform (`Trim`, `Normalize`,
-    /// `Reverse`, `FadeIn`, `FadeOut`), write a brand-new portable WAV under `samples/` via
-    /// `HostIo::write_atomic`, and switch the `SamplerModule` in ONE atomic undoable commit
-    /// so `u` (Undo) instantaneously restores the original source WAV, crop, loop, and slices.
-    pub(super) fn apply_process_sample(
-        &mut self,
-        instrument: Id,
-        zone: u16,
-        module: u16,
+    pub(super) fn process_sample(
+        &self,
+        key: ModuleSampleKey,
         op: SampleEditOp,
-    ) -> Result<Outcome> {
-        self.on_authored_song(|app| app.process_authored_sample(instrument, zone, module, op))
-    }
-
-    fn process_authored_sample(
-        &mut self,
-        instrument: Id,
-        zone: u16,
-        module: u16,
-        op: SampleEditOp,
-    ) -> Result<Outcome> {
-        let smp = self
-            .sampler_module_at(instrument, zone, module)
-            .context("Sampler module missing")?
-            .clone();
+        cursor: usize,
+    ) -> Result<SongEdit> {
+        let smp = crate::param_ops::sampler_module(self.project(), key)
+            .context("Sampler module missing")?;
         let sample = self
-            .loaded_sample_for(instrument, zone, module)
-            .with_context(|| self.sample_required())?;
+            .samples()
+            .sample(key)
+            .context("Load a sample in the Sample Browser first")?;
         let total_frames = sample.frames;
         ensure!(total_frames > 0, "Sample has zero audio frames");
         let (crop_start, crop_end) = smp.crop_bounds(total_frames);
@@ -777,7 +785,7 @@ impl App {
                 let fade_frames = compute_fade_frames_for_cursor(
                     crop_start,
                     crop_end,
-                    self.sample_ui().cursor_frame(),
+                    cursor,
                     sr,
                     duration_ms,
                     true,
@@ -797,7 +805,7 @@ impl App {
                 let fade_frames = compute_fade_frames_for_cursor(
                     crop_start,
                     crop_end,
-                    self.sample_ui().cursor_frame(),
+                    cursor,
                     sr,
                     duration_ms,
                     false,
@@ -826,36 +834,19 @@ impl App {
             .and_then(|s| s.to_str())
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&sample.name);
-        let (rel_path, abs_path) =
-            self.unique_sample_paths("samples", &format!("{source_stem}-{suffix}"), suffix)?;
-        self.io
-            .write_atomic(
-                &abs_path,
-                MAX_SAMPLE_FILE_BYTES,
-                &wav_bytes,
-                cadence_core::store::WriteMode::CreateNew,
-            )
-            .with_context(|| format!("Writing processed WAV '{}'", abs_path.display()))?;
-
-        let generated = self.prepare_generated_wav(&abs_path, &rel_path)?;
-        updated_smp.path = Some(rel_path.clone());
-        let label = format!("{summary_detail} → {rel_path}");
-        let edit = self.sampler_edit(instrument, zone, module, |s| *s = updated_smp)?;
-        let out = self
-            .commit_generated_sample(vec![edit], label, generated)
-            .with_context(|| {
-                format!(
-                    "Could not apply processing · WAV saved at {}",
-                    abs_path.display()
-                )
-            })?;
-        if self.focused_sample_target() == Some((instrument, zone, module)) {
-            if reset_viewport {
-                self.restart_sample_viewport();
-            } else {
-                self.editor.reconcile_sample_length(new_frames);
-            }
-        }
-        Ok(out)
+        let generated = self.write_processed_wav(source_stem, suffix, &wav_bytes)?;
+        let path = generated.decoded().path_label.clone();
+        updated_smp.path = Some(path.clone());
+        let label = format!("{summary_detail} → {path}");
+        let edit = self.sampler_edit(key.rack_id, key.zone_id, key.module_id, |s| {
+            *s = updated_smp
+        })?;
+        Ok(SongEdit::new(vec![edit], label)
+            .generated(generated)
+            .focus(EditFocus::Processed {
+                key,
+                frames: new_frames,
+                reset: reset_viewport,
+            }))
     }
 }

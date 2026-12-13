@@ -1,12 +1,13 @@
 //! Catalog discovery, decoded sample readiness and waveform projections.
 mod decoder;
+pub(in crate::controller::dispatch) use decoder::ChosenSample;
 mod library;
 pub(crate) mod publication;
 mod waveforms;
 pub(crate) use decoder::{SampleIntent, SampleRequest};
 
-use crate::{App, HostIo, Outcome};
-use anyhow::{bail, Result};
+use crate::{Document, HostIo, Id, Project};
+use anyhow::{bail, ensure, Result};
 use cadence_core::assets::{
     load_project_samples_with, SampleIssue, SampleLoadReport, ScheduleSampleLoadReport,
 };
@@ -179,7 +180,7 @@ pub struct AssetCatalogs {
 /// Decoded buffers and diagnostics for one score. Retaining these shares the
 /// sample data without keeping the library or background decoder alive.
 #[derive(Clone, Default)]
-pub(crate) struct ResolvedSamples {
+pub struct ResolvedSamples {
     samples: HashMap<ModuleSampleKey, Arc<SampleData>>,
     issues: Vec<SampleIssue>,
     generation: crate::generation::Generation,
@@ -190,7 +191,7 @@ impl ResolvedSamples {
         self.generation.clone()
     }
 
-    pub(crate) fn bank(&self) -> SampleBank {
+    pub fn bank(&self) -> SampleBank {
         let mut bank: SampleBank = self
             .samples
             .iter()
@@ -200,11 +201,11 @@ impl ResolvedSamples {
         bank
     }
 
-    pub(crate) fn sample(&self, key: ModuleSampleKey) -> Option<&Arc<SampleData>> {
+    pub fn sample(&self, key: ModuleSampleKey) -> Option<&Arc<SampleData>> {
         self.samples.get(&key)
     }
 
-    pub(crate) fn issues(&self) -> &[SampleIssue] {
+    pub fn issues(&self) -> &[SampleIssue] {
         &self.issues
     }
 
@@ -226,11 +227,11 @@ impl AssetCatalogs {
         self.sample_rows.clone()
     }
 
-    pub(crate) fn resolved(&self) -> &ResolvedSamples {
+    pub fn resolved(&self) -> &ResolvedSamples {
         &self.resolved
     }
 
-    pub(crate) fn swap_resolved(&mut self, other: &mut ResolvedSamples) {
+    pub(super) fn swap_resolved(&mut self, other: &mut ResolvedSamples) {
         std::mem::swap(&mut self.resolved, other);
     }
 
@@ -263,7 +264,7 @@ impl AssetCatalogs {
         &self.catalogs
     }
 
-    pub(crate) fn filter_grooves(&self) -> &FilterGrooveCatalog {
+    pub fn filter_grooves(&self) -> &FilterGrooveCatalog {
         &self.catalogs.grooves
     }
 
@@ -271,7 +272,11 @@ impl AssetCatalogs {
         self.catalogs.groove_generation.clone()
     }
 
-    pub(super) fn install_project(&mut self, io: &dyn HostIo, catalogs: ProjectCatalogs) {
+    pub(in crate::controller::dispatch) fn install_project(
+        &mut self,
+        io: &dyn HostIo,
+        catalogs: ProjectCatalogs,
+    ) {
         self.invalidate_samples();
         self.sample_rows.invalidate();
         self.library
@@ -330,13 +335,6 @@ impl AssetCatalogs {
             .collect()
     }
 
-    #[cfg(test)]
-    pub(crate) fn install_decoded(&mut self, key: ModuleSampleKey, sample: Arc<SampleData>) {
-        self.resolved.generation.invalidate();
-        self.resolved.samples.insert(key, sample);
-        self.resolved.issues.retain(|issue| issue.key != key);
-    }
-
     pub(crate) fn zone_samples(&self, rack: u64, zone: &RackZone) -> ZoneSamples {
         let mut samplers = zone
             .modules
@@ -361,6 +359,39 @@ impl AssetCatalogs {
         }
     }
 
+    pub(crate) fn rack_samples_ready(&self, project: &Project, rack_id: Id) -> Result<()> {
+        let Some(rack) = project.rack(rack_id) else {
+            return Ok(());
+        };
+        let Some(voice) = rack.voice_patch() else {
+            return Ok(());
+        };
+        let zone_count = voice.zones.len();
+        for (zone_id, zone, mod_id, smp) in voice.sampler_modules() {
+            if smp.path.is_none() {
+                if zone_count <= 1 {
+                    bail!(
+                        "Rack '{}' has no sample assigned · choose a WAV in the Sample Browser",
+                        rack.name
+                    );
+                }
+                bail!(
+                    "Rack '{}' zone '{}' has no sample assigned · choose a WAV in the Sample Browser",
+                    rack.name,
+                    zone.name
+                );
+            }
+            let key = module_sample_key(rack_id, zone_id, mod_id);
+            ensure!(
+                self.resolved().sample(key).is_some(),
+                "Rack '{}' zone '{}' sample is unavailable",
+                rack.name,
+                zone.name
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) fn missing_in_rack(&self, rack: u64) -> usize {
         self.resolved
             .issues()
@@ -370,121 +401,97 @@ impl AssetCatalogs {
     }
 }
 
-impl App {
+impl crate::AssetCatalogs {
     pub fn presets(&self) -> &PresetCatalog {
-        self.assets().current().presets()
-    }
-
-    pub fn filter_grooves(&self) -> &FilterGrooveCatalog {
-        self.assets().filter_grooves()
+        self.catalogs.presets()
     }
 
     pub(crate) fn filter_groove_search_roots(&self) -> Vec<PathBuf> {
-        self.assets()
-            .catalogs
-            .presets
-            .groove_roots(self.document().asset_base())
+        self.catalogs.presets.groove_roots(self.catalogs.base())
     }
 
-    fn discover_project_catalogs(&self) -> ProjectCatalogs {
-        self.assets.preset_search().discover(
-            self.host_io(),
-            self.document().save_path(),
-            self.document().asset_base(),
-            self.config(),
+    fn scan_presets(&self, io: &dyn HostIo, document: &Document, config: &UserConfig) -> Presets {
+        PresetSearch::Directories(&self.extra_presets).instruments(
+            io,
+            document.save_path(),
+            document.asset_base(),
+            config,
         )
     }
 
-    fn scan_presets(&self) -> Presets {
-        PresetSearch::Directories(&self.assets.extra_presets).instruments(
-            self.host_io(),
-            self.document().save_path(),
-            self.document().asset_base(),
-            self.config(),
-        )
+    pub(super) fn relocate_catalogs(
+        &mut self,
+        io: &dyn HostIo,
+        document: &Document,
+        config: &UserConfig,
+    ) {
+        let next =
+            self.preset_search()
+                .discover(io, document.save_path(), document.asset_base(), config);
+        self.install_project(io, next);
     }
 
-    pub(super) fn relocate_catalogs(&mut self) {
-        let next = self.discover_project_catalogs();
-        self.assets.install_project(self.io.as_ref(), next);
-        self.playback.publish_grooves(&self.assets.catalogs);
-    }
-
-    pub(in crate::controller) fn preset_roots_changed(
+    /// A failed discovery on the same song must preserve the sounding bank.
+    pub(in crate::controller::dispatch) fn preset_roots_changed(
         &mut self,
         _: crate::preferences::PresetRootsChanged,
+        io: &dyn HostIo,
+        document: &Document,
+        config: &UserConfig,
     ) {
-        if matches!(self.assets.catalogs.presets, Presets::Explicit(_)) {
+        if matches!(self.catalogs.presets, Presets::Explicit(_)) {
             return;
         }
-        let next = self.discover_project_catalogs();
-        // A failed discovery on the same song must preserve the sounding bank.
+        let next =
+            self.preset_search()
+                .discover(io, document.save_path(), document.asset_base(), config);
         if next.grooves.warnings().is_empty() {
-            self.assets.catalogs = next;
-            self.playback.publish_grooves(&self.assets.catalogs);
+            self.catalogs = next;
         } else {
-            self.assets.catalogs.presets = next.presets;
+            self.catalogs.presets = next.presets;
         }
     }
 
-    fn preset_saved(&mut self) {
-        if matches!(self.assets.catalogs.presets, Presets::Discovered(_)) {
-            self.assets.catalogs.presets = self.scan_presets();
+    pub(in crate::controller::dispatch) fn preset_saved(
+        &mut self,
+        io: &dyn HostIo,
+        document: &Document,
+        config: &UserConfig,
+    ) {
+        if matches!(self.catalogs.presets, Presets::Discovered(_)) {
+            self.reload_presets(io, document, config);
         }
     }
 
-    pub(in crate::controller::dispatch) fn supply_presets(
+    pub(in crate::controller::dispatch) fn supply_presets(&mut self, presets: PresetCatalog) {
+        self.catalogs.presets = Presets::Explicit(Arc::new(presets));
+    }
+
+    pub(in crate::controller::dispatch) fn reload_presets(
         &mut self,
-        presets: PresetCatalog,
-    ) -> Result<Outcome> {
-        self.replace_presets(Presets::Explicit(Arc::new(presets)))
+        io: &dyn HostIo,
+        document: &Document,
+        config: &UserConfig,
+    ) {
+        self.catalogs.presets = self.scan_presets(io, document, config);
     }
 
-    pub(in crate::controller::dispatch) fn apply_reload_presets(&mut self) -> Result<Outcome> {
-        let out = self.replace_presets(self.scan_presets())?;
-        let total = self.presets().entries().len();
-        self.set_status(format!(
-            "Reloaded {total} Rack preset{}",
-            if total == 1 { "" } else { "s" }
-        ));
-        Ok(out)
-    }
-
-    fn replace_presets(&mut self, presets: Presets) -> Result<Outcome> {
-        self.assets.catalogs.presets = presets;
-        let mut out = self.reconcile_preset_browser()?;
-        out.changed = true;
-        Ok(out)
-    }
-
-    /// Resolve a file before publishing any change to the live bank.
-    pub(in crate::controller::dispatch) fn load_filter_groove_bank_from_path(
-        &mut self,
-        path: &Path,
-    ) -> Result<Outcome> {
-        let resolved = self.assets.resolve_groove_bank_path(
-            self.io.as_ref(),
-            self.document().asset_base(),
-            path,
-        );
-        let catalog = self.io.load_filter_grooves_file(&resolved)?;
-        self.activate_groove_bank(catalog, "Loaded")
-    }
-
-    /// Explicit reload restores the configured priority order. If a higher
-    /// priority file is corrupt, leave the musician's active bank in place.
-    pub(in crate::controller::dispatch) fn reload_filter_groove_bank(&mut self) -> Result<Outcome> {
-        let catalog = self
-            .host_io()
-            .load_filter_grooves(&self.filter_groove_search_roots());
-        self.activate_groove_bank(catalog, "Reloaded")
-    }
-
-    fn activate_groove_bank(
-        &mut self,
-        catalog: FilterGrooveCatalog,
-        verb: &str,
-    ) -> Result<Outcome> {
+    /// Resolve and validate a candidate while the current audition stays intact.
+    pub(in crate::controller::dispatch) fn prepare_grooves(
+        &self,
+        io: &dyn HostIo,
+        path: Option<&Path>,
+    ) -> Result<PreparedGrooves> {
+        let (catalog, verb) = match path {
+            Some(path) => {
+                let resolved = self.resolve_groove_bank_path(io, self.catalogs.base(), path);
+                (io.load_filter_grooves_file(&resolved)?, "Loaded")
+            }
+            None => (
+                io.load_filter_grooves(&self.filter_groove_search_roots()),
+                "Reloaded",
+            ),
+        };
         if let Some(error) = catalog.warnings().first() {
             bail!("Filter groove bank unchanged: {error}");
         }
@@ -502,21 +509,27 @@ impl App {
                 if count == 1 { "" } else { "s" }
             )
         };
-        let mut outcome = self.cancel_active_preview_browser()?;
-        // The mixer reads this table directly. Replacing the bank leaves the
-        // prepared transport window and its event timing intact.
-        self.assets.catalogs.groove_generation.invalidate();
-        self.assets.catalogs.grooves = catalog;
-        self.playback.publish_grooves(&self.assets.catalogs);
-        self.set_status(status);
-        outcome.changed = true;
-        Ok(outcome)
+        Ok(PreparedGrooves { catalog, status })
+    }
+}
+
+pub(in crate::controller::dispatch) struct PreparedGrooves {
+    catalog: FilterGrooveCatalog,
+    status: String,
+}
+
+impl PreparedGrooves {
+    pub(super) fn install(self, assets: &mut AssetCatalogs) -> String {
+        assets.catalogs.groove_generation.invalidate();
+        assets.catalogs.grooves = self.catalog;
+        self.status
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::App;
     use crate::{Action, MemoryHostIo, Project};
     use cadence_core::filter_patterns::FilterEnvPreset;
 
@@ -533,23 +546,28 @@ mod tests {
             App::new_with_host_io(Project::empty(), "/studio/a/demo.json".into(), io.clone())
                 .unwrap();
         let external = PathBuf::from("/external");
-        app.apply(crate::SessionCommand::supply_presets(
-            PresetCatalog::from_entries(vec![external.clone()], Vec::new(), Vec::new()),
-        ))
+        app.apply(crate::Command::SupplyPresets(PresetCatalog::from_entries(
+            vec![external.clone()],
+            Vec::new(),
+            Vec::new(),
+        )))
         .unwrap();
         app.apply_config(UserConfig::default()).unwrap();
 
         let check = |app: &App, slot| {
-            assert_eq!(app.presets().roots(), std::slice::from_ref(&external));
-            assert!(app.filter_grooves().contains(slot));
-            let bank = app.filter_grooves().compiled_bank();
+            assert_eq!(
+                app.assets().presets().roots(),
+                std::slice::from_ref(&external)
+            );
+            assert!(app.assets().filter_grooves().contains(slot));
+            let bank = app.assets().filter_grooves().compiled_bank();
             assert!(Arc::ptr_eq(
                 &bank,
-                &app.compiled_project().mixer.filter_grooves
+                &app.document().compiled().mixer.filter_grooves
             ));
             assert!(Arc::ptr_eq(
                 &bank,
-                &app.audio_project().mixer.filter_grooves
+                &app.playback().audio_score().mixer.filter_grooves
             ));
         };
         check(&app, 1);
@@ -564,6 +582,9 @@ mod tests {
         assert!(app.apply(Action::Redo).unwrap().samples_changed);
         check(&app, 2);
         app.apply(Action::ReloadPresets).unwrap();
-        assert_eq!(app.presets().roots(), &[PathBuf::from("/studio/b/presets")]);
+        assert_eq!(
+            app.assets().presets().roots(),
+            &[PathBuf::from("/studio/b/presets")]
+        );
     }
 }

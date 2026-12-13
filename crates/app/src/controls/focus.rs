@@ -57,17 +57,60 @@ impl Parameter {
     }
 }
 
-impl App {
+impl Controls<'_> {
+    pub fn mixer_racks(&self) -> impl Iterator<Item = RackRef> + '_ {
+        crate::workspace::mixer::strips(self.parameters.project()).map(|rack| rack.rack_ref())
+    }
+
+    pub fn mixer_slots(&self, rack: RackRef) -> Vec<MixerSlot> {
+        crate::workspace::mixer::slots(self.parameters.project(), rack)
+    }
+
+    pub fn visible_patchbay(&self) -> Option<(Id, u16)> {
+        self.workspace.visible_patchbay(self.parameters.project())
+    }
+
     pub(crate) fn focused_patchbay(&self) -> Option<PatchbaySelection> {
-        let id = self.detail_voice_rack_id()?;
-        let ui = self.rack_ui_for(id);
+        let Detail::Rack(RackRef::Rack(id)) = self.workspace.detail() else {
+            return None;
+        };
+        self.parameters.project().voice_rack(id)?;
+        let ui = self.workspace.rack_ui_for_rack(id);
         (ui.tab == RackTab::Patchbay && ui.chain_focus() == RackChainFocus::Overview)
-            .then(|| PatchbaySelection::resolve(self.project(), id, ui))
+            .then(|| PatchbaySelection::resolve(self.parameters.project(), id, ui))
     }
 
     pub(crate) fn primary_node_address(&self, id: Id) -> Option<ParamRef> {
-        let param = self.node(id)?.body.primary_node_param()?;
+        let param = self
+            .parameters
+            .project()
+            .node(id)?
+            .body
+            .primary_node_param()?;
         Some(ParamRef::Node { node: id, param })
+    }
+
+    /// Resolve discrete and continuous slots once for all mixer commands.
+    pub(crate) fn selected_target(&self) -> Option<ControlTarget> {
+        let w = self.workspace;
+        if !w.mixer_canvas_focused() {
+            return self.selected().map(|c| c.target);
+        }
+        let project = self.parameters.project();
+        Some(match w.mixer().slot() {
+            MixerSlot::Insert(i) => ControlTarget::Effect(w.mixer_focused_insert(project, i)?),
+            MixerSlot::Duck(i) => ControlTarget::Duck {
+                id: w.mixer_focused_duck(project, i)?,
+                field: None,
+            },
+            MixerSlot::Output => {
+                let RackRef::Rack(rack) = w.selection().rack() else {
+                    return None;
+                };
+                ControlTarget::RackOutput(rack)
+            }
+            _ => ControlTarget::Param(self.focused_mixer_parameter()?),
+        })
     }
 
     pub(crate) fn focused_mixer_parameter(&self) -> Option<ParamRef> {
@@ -75,9 +118,9 @@ impl App {
     }
 
     fn mixer_parameter(&self, intent: Intent) -> Option<ParamRef> {
-        let rack = self.selected_rack();
-        self.rack_ref(rack)?;
-        match self.mixer_ui().slot() {
+        let rack = self.workspace.selection().rack();
+        self.parameters.project().rack_ref(rack)?;
+        match self.workspace.mixer().slot() {
             MixerSlot::Fader => Some(ParamRef::Out {
                 rack,
                 param: OutParam::Gain,
@@ -87,7 +130,9 @@ impl App {
                 param: OutParam::Pan,
             }),
             MixerSlot::Send(index) => {
-                let (_, target) = self.mixer_focused_send(index)?;
+                let (_, target) = self
+                    .workspace
+                    .mixer_focused_send(self.parameters.project(), index)?;
                 Some(ParamRef::Send { rack, target })
             }
             MixerSlot::Insert(_) | MixerSlot::Duck(_) | MixerSlot::Output => {
@@ -111,21 +156,26 @@ impl App {
 
     pub(crate) fn focused_learn_param(&self) -> Option<(ParamRef, String)> {
         let Parameter { address, label } = self.resolve_parameter(Intent::Learn)?;
-        if !address.is_automatable() || self.project().validate_address(address).is_err() {
+        if !address.is_automatable() || self.parameters.project().validate_address(address).is_err()
+        {
             return None;
         }
         Some((
             address,
             label.unwrap_or_else(|| match address {
                 ParamRef::Out { rack, param } => {
-                    format!("{} {}", self.rack_name(rack), param.label())
+                    format!(
+                        "{} {}",
+                        workspace::mixer::label(self.parameters.project(), rack),
+                        param.label()
+                    )
                 }
                 ParamRef::Send { rack, target } => format!(
                     "{} → {}",
-                    self.rack_name(rack),
-                    self.rack_name(RackRef::Rack(target))
+                    workspace::mixer::label(self.parameters.project(), rack),
+                    workspace::mixer::label(self.parameters.project(), RackRef::Rack(target))
                 ),
-                _ => self.param_label(address),
+                _ => self.parameters.param_label(address),
             }),
         ))
     }
@@ -133,16 +183,17 @@ impl App {
     /// A missing addressed target ends resolution. Only an unbound musical
     /// context can use the voice rack's default Learn destination.
     fn resolve_parameter(&self, intent: Intent) -> Option<Parameter> {
-        match self.focused_deck_kind()? {
+        match self.workspace.focused_deck_kind()? {
             DeckKind::Mixer => return self.mixer_parameter(intent).map(Parameter::direct),
             DeckKind::Macros => {
                 if intent != Intent::Inspect {
                     return None;
                 }
-                let index = self.macro_ui().slot();
-                let address = match self.macro_ui().binding() {
+                let index = self.workspace.macros().slot();
+                let address = match self.workspace.macros().binding() {
                     Some(row) => {
-                        self.project()
+                        self.parameters
+                            .project()
                             .macro_control(index)?
                             .bindings
                             .get(row)?
@@ -158,7 +209,7 @@ impl App {
                     Some(selection) => return selection.cable().map(Parameter::direct),
                     None => {}
                 }
-                if let Some(row) = self.selected_control() {
+                if let Some(row) = self.selected() {
                     if let Some(address) = row.target.parameter() {
                         return Some(Parameter {
                             address,
@@ -166,33 +217,40 @@ impl App {
                                 .then(|| format!("{} · {}", row.group, row.label)),
                         });
                     }
-                    if let ControlTarget::Chain { node, .. } = row.target {
-                        if intent != Intent::Automate {
-                            if let Some(address) = self.primary_node_address(node) {
-                                return Some(Parameter::direct(address));
-                            }
-                        }
-                    }
                 }
             }
             DeckKind::Pattern => {
                 if intent == Intent::Automate
-                    && (self.scope() != EditScope::Definition
-                        || self.value_canvas()
-                        || self.can_edit_current_node_notes())
+                    && (self.workspace.pattern_scope() != EditScope::Definition
+                        || self.workspace.selection().node().is_some_and(|node| {
+                            matches!(
+                                self.parameters.project().node_type(node),
+                                Ok(NodeType::Values(_))
+                            )
+                        })
+                        || self
+                            .workspace
+                            .material_context(self.parameters.project())
+                            .can_edit_current_node_notes())
                 {
                     return None;
                 }
                 if let Some(address) = self
-                    .selected_node()
+                    .workspace
+                    .selection()
+                    .node()
                     .and_then(|node| self.primary_node_address(node))
                 {
                     return Some(Parameter::direct(address));
                 }
             }
             DeckKind::Graph => {
-                if intent != Intent::Inspect && self.graph_mode() == GraphMode::Composition {
-                    if let Some(CompositionTarget::Node(node)) = self.selected_composition_target()
+                if intent != Intent::Inspect
+                    && self.workspace.graph().mode() == GraphMode::Composition
+                {
+                    if let Some(CompositionTarget::Node(node)) = self
+                        .workspace
+                        .selected_composition_target(self.parameters.project())
                     {
                         if let Some(address) = self.primary_node_address(node) {
                             return Some(Parameter::direct(address));
@@ -204,14 +262,17 @@ impl App {
                 if intent == Intent::Inspect {
                     return None;
                 }
-                let (rack, zone, module) = self.focused_sample_target()?;
-                let param = if self.sample_ui().toolbar_field() == SampleToolbarField::LoopXfade {
-                    ModuleParam::LoopXfade
-                } else if intent == Intent::Learn {
-                    ModuleParam::SampleStart
-                } else {
-                    return None;
-                };
+                let (rack, zone, module) = self
+                    .workspace
+                    .sample_target_at(self.parameters.project(), None)?;
+                let param =
+                    if self.workspace.sample().toolbar_field() == SampleToolbarField::LoopXfade {
+                        ModuleParam::LoopXfade
+                    } else if intent == Intent::Learn {
+                        ModuleParam::SampleStart
+                    } else {
+                        return None;
+                    };
                 return Some(Parameter::direct(ParamRef::Module {
                     rack,
                     zone,
@@ -230,10 +291,13 @@ impl App {
 
     /// A pinned material occurrence can feed a different rack than the selected lane.
     fn default_learn_parameter(&self) -> Option<Parameter> {
-        let RackRef::Rack(id) = self.active_track_rack()? else {
+        let RackRef::Rack(id) = self
+            .workspace
+            .active_track_rack(self.parameters.project())?
+        else {
             return None;
         };
-        let rack = self.rack(id)?;
+        let rack = self.parameters.project().rack(id)?;
         let voice = rack.voice_patch()?;
         let (address, name) = match voice
             .panel_pins
@@ -269,9 +333,15 @@ mod tests {
             .push(Rack::voice(7, "Sampler", RackPatch::default_sampler()));
         let mut app = App::new_in_memory(project, "sample-focus.json".into()).unwrap();
         app.apply(StudioCommand::GoDeck(DeckKind::Sample)).unwrap();
-        let (rack, zone, module) = app.focused_sample_target().unwrap();
+        let (rack, zone, module) = app
+            .editor()
+            .workspace()
+            .resolve_sample_deck_target(app.document().project())
+            .unwrap();
         assert_eq!(
-            app.learn_target_from_focus().map(|(target, _)| target),
+            app.midi_surface()
+                .learn_target_from_focus()
+                .map(|(target, _)| target),
             Some(MidiTarget::Param {
                 address: ParamRef::Module {
                     rack,
@@ -281,12 +351,12 @@ mod tests {
                 }
             })
         );
-        app.apply_pointer_op(crate::pointer::focused_test_source(&app).sample(
+        app.apply(crate::pointer::focused_test_source(&app).sample(
             crate::pointer::SampleOp::SelectSampleToolbar(SampleToolbarField::LoopXfade.index()),
         ))
         .unwrap();
-        assert!(app.learn_target_from_focus().is_none());
-        assert!(app.focused_automatable_control_param().is_none());
+        assert!(app.midi_surface().learn_target_from_focus().is_none());
+        assert!(app.controls().focused_automatable_control_param().is_none());
     }
 
     #[test]

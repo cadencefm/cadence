@@ -113,7 +113,7 @@ pub fn live_state_snapshot_json(live: &LiveStateSnapshot) -> Value {
 
 /// Live performance state JSON for structured clients and script expectations.
 pub fn live_state_json(app: &App) -> Value {
-    live_state_snapshot_json(&app.live_state())
+    live_state_snapshot_json(&app.playback().live_state())
 }
 
 /// Document fields describe what Save would write. Selection, inspection,
@@ -134,7 +134,9 @@ pub fn full_state_response_json(
     inspection: Option<&InspectionReport>,
 ) -> Value {
     let issues: Vec<SampleIssueDto> = app
-        .sample_issues()
+        .assets()
+        .resolved()
+        .issues()
         .iter()
         .map(SampleIssueDto::from)
         .collect();
@@ -147,34 +149,34 @@ pub fn full_state_response_json(
     let mut reply = json!({
         "id": id,
         "ok": true,
-        "mode": app.mode_name(),
+        "mode": app.bindings().mode_name(),
         "message": app.status(),
         "status": app.status(),
         "project": ProjectDto::from(document.project()),
         "flags": LiveFlagsDto::from(document.flags()),
         "selection": {
-            "workspace": WorkspaceDto::from(app.workspace()),
-            "arrange_view": ArrangeViewDto::from(app.arrange_ui().view),
-            "arrange_step": app.arrange_ui().step,
-            "event": app.selected_arrangement_event().map(|n| EventKeyDto::from(n.key)),
-            "node": app.selected_node(),
-            "lane": app.selected_lane(),
-            "placement": app.selected_placement(),
-            "rack": RackRefDto::from(app.selected_rack()),
-            "scope": EditScopeDto::from(app.scope()),
+            "workspace": WorkspaceDto::from(app.editor().workspace().workspace()),
+            "arrange_view": ArrangeViewDto::from(app.editor().workspace().arrange().view),
+            "arrange_step": app.editor().workspace().arrange().step,
+            "event": app.editor().workspace().arrange().selected_event(app.document()).map(|n| EventKeyDto::from(n.key)),
+            "node": app.editor().workspace().selection().node(),
+            "lane": app.editor().workspace().selection().lane(),
+            "placement": app.editor().workspace().selection().placement(),
+            "rack": RackRefDto::from(app.editor().workspace().selection().rack()),
+            "scope": EditScopeDto::from(app.editor().workspace().pattern_scope()),
             "deck": {
-                "target": DetailDto::from(app.detail()),
-                "visible": app.deck_visible(),
-                "pinned": app.deck_pinned(),
-                "zoomed": app.deck_zoomed(),
+                "target": DetailDto::from(app.editor().workspace().detail()),
+                "visible": app.editor().workspace().deck_visible(),
+                "pinned": app.editor().workspace().deck_pinned(),
+                "zoomed": app.editor().workspace().deck_zoomed(),
             }
         },
         "inspection": inspection.map(inspection_to_json),
         "ready": app.ready(),
         "sample_issues": issues,
         "required_sample_issues": required_issues,
-        "audition": app.audition_node(),
-        "follow": ChoiceDto(app.follow_mode()),
+        "audition": app.playback().performance().audition.map(|a|a.node),
+        "follow": ChoiceDto(app.playback().follow_mode()),
         "live": live_state_json(app),
     });
     add_document_fields(&mut reply, &document);
@@ -190,9 +192,9 @@ pub fn compact_state_response_json(
     let mut reply = json!({
         "id": id,
         "ok": true,
-        "mode": app.mode_name(),
-        "playing": app.playing(),
-        "step": app.transport_step(),
+        "mode": app.bindings().mode_name(),
+        "playing": app.playback().playing(),
+        "step": app.playback().transport_step(),
         "status": app.status(),
         "message": app.status(),
         "ready": app.ready(),

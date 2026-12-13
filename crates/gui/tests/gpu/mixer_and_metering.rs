@@ -205,7 +205,9 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
 
         // 1. Zoomed Mixer HOT vs Unzoomed Master !CLIP
         app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
-        app.set_zoomed(true);
+        if !app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
         let px_zoom_hot = render_checked(
             gpu,
             "mixer-01-zoomed-hot-dark.png",
@@ -213,7 +215,9 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             &dark,
             0.25,
         );
-        app.set_zoomed(false);
+        if app.layout().zoomed() {
+            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        }
         let px_clip = render_checked(
             gpu,
             "mixer-02-master-clip-dark.png",
@@ -224,7 +228,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         assert_ne!(px_zoom_hot, px_clip);
 
         // 2. Smooth console scroll with `<` and `>` rails beside pinned Master + 3-row detail (Dark & Light)
-        let mid_rack = app.all_racks()[5];
+        let mid_rack = app.controls().mixer_racks().nth(5).unwrap();
         use cadence_core::mixer::EffectKindTag::{Chorus, Drive, Eq, Filter};
         for kind in [Eq, Filter, Drive, Chorus] {
             app.apply(Action::AddEffect {
@@ -234,14 +238,14 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             .unwrap();
         }
         app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
-        app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(mid_rack))
+        app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(mid_rack))
             .unwrap();
         gpu.resize(1100, 660);
         cadence_gui::layout::apply_pane_metrics(
             &mut app,
             cadence_gui::display::Rect::new(0.0, 0.0, gpu.width() as f32, gpu.height() as f32),
         );
-        app.apply_pointer_op(ViewportOp::ScrollDeck {
+        app.apply(ViewportOp::ScrollDeck {
             target: ViewportTarget::active(DeckKind::Mixer),
             delta_x: 2.0,
             delta_y: 0.0,
@@ -275,7 +279,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         app.apply(Action::SetMonitor { visible: false }).unwrap();
         app.apply_config(cadence_core::config::UserConfig {
             show_arrange_lane_meters: true,
-            show_output_monitor: app.monitor_visible(),
+            show_output_monitor: app.editor().workspace().monitor_visible(),
             ..app.config().clone()
         })
         .unwrap();
@@ -416,21 +420,25 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             });
         }
         let mut auto_app = App::new_in_memory(auto_proj, "mixer-auto.json".into()).unwrap();
-        let audio_id = auto_app.project().racks[0].id;
+        let audio_id = auto_app.document().project().racks[0].id;
         auto_app
             .apply(Action::AddEffect {
                 rack: RackRef::Rack(audio_id),
                 kind: cadence_core::mixer::EffectKindTag::Filter,
             })
             .unwrap();
-        let auto_snap = build_snapshot(auto_app.project(), 12);
+        let auto_snap = build_snapshot(auto_app.document().project(), 12);
 
         auto_app
             .apply(StudioCommand::GoDeck(DeckKind::Mixer))
             .unwrap();
-        auto_app.set_zoomed(true);
+        if !auto_app.layout().zoomed() {
+            auto_app
+                .apply(cadence_app::StudioCommand::ToggleZoom)
+                .unwrap();
+        }
         auto_app
-            .apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+            .apply(cadence_app::pointer::MixerOp::SelectMixerRack(
                 RackRef::Rack(rack_ids[0]),
             ))
             .unwrap();
@@ -459,7 +467,9 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             0.25,
         );
 
-        auto_app.apply(cadence_app::Cursor::Mixer(MixerSlot::Pan));
+        auto_app
+            .apply(cadence_app::Cursor::Mixer(MixerSlot::Pan))
+            .unwrap();
         auto_app
             .apply(Action::SetParam {
                 address: ParamRef::Out {
@@ -478,7 +488,9 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         assert!(frame_diff_ratio(&px_fader, &px_pan) > 0.002);
         render_checked(gpu, "mixer-10-focused-pan-light.png", &fv_pan, &light, 0.20);
 
-        auto_app.apply(cadence_app::Cursor::Mixer(MixerSlot::Insert(0)));
+        auto_app
+            .apply(cadence_app::Cursor::Mixer(MixerSlot::Insert(0)))
+            .unwrap();
         let fv_ins = auto_app.frame_view(&auto_snap, STATUS);
         assert!(fv_ins.decks.iter().any(|d| matches!(
             &d.view,
@@ -498,7 +510,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             .unwrap();
         let fv_out = auto_app.frame_view(&auto_snap, STATUS);
         render_checked(gpu, "output-compact-strip-dark.png", &fv_out, &dark, 0.20);
-        let _ = auto_app.request_quit();
+        let _ = auto_app.apply(cadence_app::StudioCommand::Quit).unwrap();
         let fv_confirm = auto_app.frame_view(&auto_snap, STATUS);
         assert!(matches!(
             fv_confirm.overlay,
@@ -549,17 +561,21 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         });
         let mut route_app = App::new_in_memory(route_proj, route_path).unwrap();
         route_app
-            .apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+            .apply(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
                 cadence_app::layout::WorkspacePreset::Mix,
             ))
             .unwrap();
         route_app
-            .apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(
+            .apply(cadence_app::pointer::MixerOp::SelectMixerRack(
                 RackRef::Rack(ch0_id),
             ))
             .unwrap();
-        route_app.set_zoomed(true);
-        let route_snap = build_snapshot(route_app.project(), 24);
+        if !route_app.layout().zoomed() {
+            route_app
+                .apply(cadence_app::StudioCommand::ToggleZoom)
+                .unwrap();
+        }
+        let route_snap = build_snapshot(route_app.document().project(), 24);
         let fv_route = route_app.frame_view(&route_snap, STATUS);
         let px_rd = render_checked(gpu, "mixer-routing-gutter-dark.png", &fv_route, &dark, 0.18);
         let px_rl = render_checked(
@@ -588,9 +604,10 @@ fn mixer_hover_and_focus_share_one_control_frame() {
     let snapshot = build_snapshot(&project, 24);
     let mut app = App::new_in_memory(project, path).unwrap();
     app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
-    app.set_zoomed(true);
-    app.apply_pointer_op(MixerOp::SelectMixerRack(rack))
-        .unwrap();
+    if !app.layout().zoomed() {
+        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+    }
+    app.apply(MixerOp::SelectMixerRack(rack)).unwrap();
 
     with_gpu(WIDTH, HEIGHT, |gpu| {
         let mut dl = DisplayList::new(WIDTH as f32, HEIGHT as f32, 1.0);
@@ -610,7 +627,7 @@ fn mixer_hover_and_focus_share_one_control_frame() {
                 ] {
                     let mut halo = None;
                     for active in [other, slot] {
-                        app.apply(cadence_app::Cursor::Mixer(active));
+                        app.apply(cadence_app::Cursor::Mixer(active)).unwrap();
                         let mut frame = app.frame_view(&snapshot, STATUS);
                         frame.chrome.ui_scale = percent as f32 / 100.0;
                         let scaled = populate_display_list(

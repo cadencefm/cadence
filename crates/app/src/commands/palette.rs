@@ -303,12 +303,14 @@ mod ranking_tests {
     #[test]
     fn distortion_search_inserts_drive_on_the_advertised_rack() {
         let mut app = App::new_in_memory(Project::demo(), "palette.json".into()).unwrap();
-        let rack = app.selected_rack();
-        let before = app.project().clone();
+        let rack = app.editor().workspace().selection().rack();
+        let before = app.document().project().clone();
         app.apply(crate::StudioCommand::OpenPalette).unwrap();
-        app.type_text("distortion").unwrap();
+        app.press_keys([crate::KeyStep::text("distortion")])
+            .unwrap();
         let row = app
-            .palette_view()
+            .projection(&Default::default())
+            .palette()
             .unwrap()
             .items
             .iter()
@@ -319,17 +321,24 @@ mod ranking_tests {
         }
         app.press_key("Enter").unwrap();
         assert_eq!(
-            app.rack_chain(rack).last().unwrap().kind.tag(),
+            app.document()
+                .project()
+                .rack_chain(rack)
+                .unwrap()
+                .last()
+                .unwrap()
+                .kind
+                .tag(),
             EffectKindTag::Drive
         );
         app.apply(Action::Undo).unwrap();
-        assert_eq!(app.project(), &before);
+        assert_eq!(app.document().project(), &before);
     }
 
     #[test]
     fn title_match_bands_dominate_other_metadata() {
         let app = App::new_in_memory(Project::demo(), "palette.json".into()).unwrap();
-        let mut entry = Catalog::entries(&app).remove(0);
+        let mut entry = Catalog::entries(&app.commands()).remove(0);
         let mut previous = None;
         for (label, shortcut, detail) in [
             ("bass note", "", ""),

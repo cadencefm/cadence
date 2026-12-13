@@ -17,7 +17,7 @@ fn write_test_wav(path: &Path, frames: usize, sample_rate: u32) {
 
 fn wait_browser_close(app: &mut App) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while app.mode_name() == "SAMPLES" && std::time::Instant::now() < deadline {
+    while app.bindings().mode_name() == "SAMPLES" && std::time::Instant::now() < deadline {
         app.poll_browser_updates().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -34,15 +34,19 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
     // Seed two project JSON files in `dir` for FileHub filtering.
     let mut p_alpha = Project::demo();
     p_alpha.title = cadence_core::domain::SongName::parse("Alpha Project").unwrap();
-    let app_a = hermetic_app_with_roots(p_alpha, dir.path().join("alpha-song.json"), &[]);
+    let mut app_a = hermetic_app_with_roots(p_alpha, dir.path().join("alpha-song.json"), &[]);
     app_a
-        .save_project(&dir.path().join("alpha-song.json"))
+        .apply(cadence_app::Action::Save {
+            path: (dir.path().join("alpha-song.json")).to_owned(),
+        })
         .unwrap();
     let mut p_beta = Project::demo();
     p_beta.title = cadence_core::domain::SongName::parse("Beta Project").unwrap();
-    let app_b = hermetic_app_with_roots(p_beta, dir.path().join("beta-song.json"), &[]);
+    let mut app_b = hermetic_app_with_roots(p_beta, dir.path().join("beta-song.json"), &[]);
     app_b
-        .save_project(&dir.path().join("beta-song.json"))
+        .apply(cadence_app::Action::Save {
+            path: (dir.path().join("beta-song.json")).to_owned(),
+        })
         .unwrap();
 
     let mut app = hermetic_app_with_roots(
@@ -58,9 +62,14 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
         sound: Some(SoundChoice::Template(RackTemplate::Sampler)),
     })
     .unwrap();
-    let samp_id = app.selected_voice_rack_id().unwrap();
+    let samp_id = app
+        .editor()
+        .workspace()
+        .selection()
+        .voice_rack(app.document().project())
+        .unwrap();
     app.press_keys(["Ctrl+b"]).unwrap();
-    assert_eq!(app.mode_name(), "SAMPLES");
+    assert_eq!(app.bindings().mode_name(), "SAMPLES");
 
     // `/` enters search; typing filters; `Enter` exits search keeping filter active.
     app.press_keys([
@@ -68,7 +77,7 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "SAMPLES");
+    assert_eq!(app.bindings().mode_name(), "SAMPLES");
     let fv = snap_view(&app);
     match &fv.overlay {
         Some(OverlayView::Browser(bv)) => {
@@ -91,7 +100,7 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
     }
     // First `Esc` while not searching clears non-empty query without closing Browser.
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "SAMPLES");
+    assert_eq!(app.bindings().mode_name(), "SAMPLES");
     let fv3 = snap_view(&app);
     match &fv3.overlay {
         Some(OverlayView::Browser(bv)) => assert!(bv.query.is_empty()),
@@ -103,7 +112,7 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
         cadence_app::KeyStep::stroke("Esc"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "SAMPLES");
+    assert_eq!(app.bindings().mode_name(), "SAMPLES");
     let fv4 = snap_view(&app);
     match &fv4.overlay {
         Some(OverlayView::Browser(bv)) => {
@@ -114,7 +123,7 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
     }
     // Second `Esc` with empty query closes Browser.
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 
     // Reopen, search `/beta<Enter>` (commits filter) then `<Enter>` (accepts & assigns).
     app.press_keys([
@@ -125,8 +134,10 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
     ])
     .unwrap();
     wait_browser_close(&mut app);
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
     let (_, _, _, smp) = app
+        .document()
+        .project()
         .voice_patch(samp_id)
         .unwrap()
         .sampler_modules()
@@ -140,13 +151,13 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
 
     // --- (b) File Hub ---
     app.press_keys(["Ctrl+f"]).unwrap();
-    assert_eq!(app.mode_name(), "FILES");
+    assert_eq!(app.bindings().mode_name(), "FILES");
     app.press_keys([
         cadence_app::KeyStep::text("/beta-song"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "FILES");
+    assert_eq!(app.bindings().mode_name(), "FILES");
     match &snap_view(&app).overlay {
         Some(OverlayView::FileHub(hv)) => {
             assert!(
@@ -164,7 +175,7 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
         other => panic!("expected FileHub overlay, got {other:?}"),
     }
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "FILES");
+    assert_eq!(app.bindings().mode_name(), "FILES");
     match &snap_view(&app).overlay {
         Some(OverlayView::FileHub(hv)) => assert!(hv.query.is_empty()),
         other => panic!("expected FileHub overlay, got {other:?}"),
@@ -174,7 +185,7 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
         cadence_app::KeyStep::stroke("Esc"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "FILES");
+    assert_eq!(app.bindings().mode_name(), "FILES");
     match &snap_view(&app).overlay {
         Some(OverlayView::FileHub(hv)) => {
             assert!(!hv.searching);
@@ -183,39 +194,88 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
         other => panic!("expected FileHub overlay, got {other:?}"),
     }
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 
     // --- (c) Picker (`T → s → q` Launch Cycle Boundary) ---
     app.press_keys(["t", "s", "q"]).unwrap();
-    assert_eq!(app.mode_name(), "PICK");
-    assert!(!app.picker_searching());
-    let first_node_name = app.project().nodes[0].display_name();
+    assert_eq!(app.bindings().mode_name(), "PICK");
+    assert!(
+        !app.projection(&Default::default())
+            .picker()
+            .unwrap()
+            .searching
+    );
+    let first_node_name = app.document().project().nodes[0].display_name();
     let needle: String = first_node_name.chars().take(3).collect();
-    app.type_text(&format!("/{needle}")).unwrap();
-    assert!(app.picker_searching());
-    assert_eq!(app.picker_query(), needle.as_str());
+    app.press_keys([cadence_app::KeyStep::text(format!("/{needle}"))])
+        .unwrap();
+    assert!(
+        app.projection(&Default::default())
+            .picker()
+            .unwrap()
+            .searching
+    );
+    assert_eq!(
+        app.projection(&Default::default())
+            .picker()
+            .unwrap()
+            .filter
+            .unwrap_or_default(),
+        needle.as_str()
+    );
 
     // `Enter` while searching commits filter to list nav (stays in PICK).
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.mode_name(), "PICK");
-    assert!(!app.picker_searching());
-    assert_eq!(app.picker_query(), needle.as_str());
+    assert_eq!(app.bindings().mode_name(), "PICK");
+    assert!(
+        !app.projection(&Default::default())
+            .picker()
+            .unwrap()
+            .searching
+    );
+    assert_eq!(
+        app.projection(&Default::default())
+            .picker()
+            .unwrap()
+            .filter
+            .unwrap_or_default(),
+        needle.as_str()
+    );
     // `Esc` while not searching clears non-empty query first (stays in PICK).
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "PICK");
-    assert_eq!(app.picker_query(), "");
+    assert_eq!(app.bindings().mode_name(), "PICK");
+    assert_eq!(
+        app.projection(&Default::default())
+            .picker()
+            .unwrap()
+            .filter
+            .unwrap_or_default(),
+        ""
+    );
     // `/` + type + `Esc` while searching clears query & exits search (stays in PICK).
     app.press_keys([
         cadence_app::KeyStep::text("/zzz"),
         cadence_app::KeyStep::stroke("Esc"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "PICK");
-    assert!(!app.picker_searching());
-    assert_eq!(app.picker_query(), "");
+    assert_eq!(app.bindings().mode_name(), "PICK");
+    assert!(
+        !app.projection(&Default::default())
+            .picker()
+            .unwrap()
+            .searching
+    );
+    assert_eq!(
+        app.projection(&Default::default())
+            .picker()
+            .unwrap()
+            .filter
+            .unwrap_or_default(),
+        ""
+    );
     // Second `Esc` closes Picker cleanly.
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 
     // Reopen Picker, `/needle<Enter>` (commits filter) then `<Enter>` (chooses item).
     app.press_keys([
@@ -227,17 +287,17 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
         "Enter".into(),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 
     // --- (d) Help (`?`) ---
     app.press_keys(["?"]).unwrap();
-    assert_eq!(app.mode_name(), "HELP");
+    assert_eq!(app.bindings().mode_name(), "HELP");
     app.press_keys([
         cadence_app::KeyStep::text("/take"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "HELP");
+    assert_eq!(app.bindings().mode_name(), "HELP");
     match &snap_view(&app).overlay {
         Some(OverlayView::Help(hv)) => {
             assert!(!hv.searching, "Enter in Help search must exit search mode");
@@ -252,7 +312,7 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
         other => panic!("expected Help overlay, got {other:?}"),
     }
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "HELP");
+    assert_eq!(app.bindings().mode_name(), "HELP");
     match &snap_view(&app).overlay {
         Some(OverlayView::Help(hv)) => assert!(hv.query.is_empty()),
         other => panic!("expected Help overlay, got {other:?}"),
@@ -262,7 +322,7 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
         cadence_app::KeyStep::stroke("Esc"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "HELP");
+    assert_eq!(app.bindings().mode_name(), "HELP");
     match &snap_view(&app).overlay {
         Some(OverlayView::Help(hv)) => {
             assert!(!hv.searching);
@@ -271,7 +331,7 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
         other => panic!("expected Help overlay, got {other:?}"),
     }
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 }
 
 fn help_entries() -> Vec<HelpEntry> {
@@ -368,7 +428,7 @@ fn help_overlay_scroll_clamps_in_browse_and_filtered_search_modes() {
     app.press_keys([cadence_app::KeyStep::text("/macro")])
         .unwrap();
     for _ in 0..50 {
-        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        app.apply(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
             .unwrap();
     }
     let (scroll_search, count_search) = match snap_view(&app).overlay {
@@ -382,7 +442,7 @@ fn help_overlay_scroll_clamps_in_browse_and_filtered_search_modes() {
         "Help search scroll must clamp to filtered entries.len() - 1"
     );
     app.press_keys(["Esc", "Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 }
 
 #[test]
@@ -449,14 +509,14 @@ fn help_overlay_hints_cover_all_decks() {
 
     let mut app = demo_app();
     app.press_keys(["g", "e", "1"]).unwrap();
-    let mac_hints = app.hints();
+    let mac_hints = app.commands().hints();
     assert!(
         mac_hints.iter().any(|(_, v)| v.contains("macro dial")),
         "hints() must have a dedicated macros_focused() branch, got {mac_hints:?}"
     );
 
     app.press_keys(["g", "e"]).unwrap();
-    let go_hints = app.hints();
+    let go_hints = app.commands().hints();
     assert!(
         go_hints.iter().any(|(k, _)| k.contains("tag")),
         "radial cursor pie hints must advertise tag/flick selection, got {go_hints:?}"
@@ -464,7 +524,7 @@ fn help_overlay_hints_cover_all_decks() {
     app.press_keys(["Esc", "Esc"]).unwrap();
 
     app.press_keys(["t"]).unwrap();
-    assert_eq!(app.mode_name(), "TRANSPORT");
+    assert_eq!(app.bindings().mode_name(), "TRANSPORT");
     app.press_keys(["Esc"]).unwrap();
 }
 
@@ -473,6 +533,7 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
     let mut app = demo_app();
 
     let synth_id = app
+        .document()
         .project()
         .voice_racks()
         .find(|r| r.voice_patch().is_some_and(|p| !p.has_samplers()))
@@ -480,22 +541,23 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
         .id;
     app.apply(StudioCommand::OpenRack(RackRef::Rack(synth_id)))
         .unwrap();
-    app.apply(cadence_app::Cursor::Control(5));
+    app.apply(cadence_app::Cursor::Control(5)).unwrap();
     app.press_keys(["?", "Down", "Down", "Down", "Esc"])
         .unwrap();
     assert_eq!(
-        app.control_cursor(),
+        app.editor().workspace().control_cursor(),
         5,
         "Scrolling Help overlay must not clobber control_cursor"
     );
     app.apply(StudioCommand::OpenPalette).unwrap();
-    app.type_text("Inspect Pattern Dependencies").unwrap();
+    app.press_keys([cadence_app::KeyStep::text("Inspect Pattern Dependencies")])
+        .unwrap();
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.mode_name(), "INSPECT");
+    assert_eq!(app.bindings().mode_name(), "INSPECT");
     app.press_keys(["Down", "Down", "Down", "Down", "Esc"])
         .unwrap();
     assert_eq!(
-        app.control_cursor(),
+        app.editor().workspace().control_cursor(),
         5,
         "Scrolling Inspect overlay must not clobber control_cursor"
     );
@@ -503,20 +565,20 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
     // `Ctrl-u` in Help search clears `help_ui.query` without closing Help.
     app.press_keys([cadence_app::KeyStep::text("?/graph")])
         .unwrap();
-    assert_eq!(app.mode_name(), "HELP");
-    assert_eq!(app.help_ui().query(), "graph");
-    app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
+    assert_eq!(app.bindings().mode_name(), "HELP");
+    assert_eq!(app.editor().overlays().help().query(), "graph");
+    app.apply(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
         .unwrap();
     assert_eq!(
-        app.mode_name(),
+        app.bindings().mode_name(),
         "HELP",
         "Ctrl-u in Help search must not close Help"
     );
     assert_eq!(
-        app.help_ui().query(),
+        app.editor().overlays().help().query(),
         "",
         "Ctrl-u in Help search must clear query"
     );
     app.press_keys(["Esc", "Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
 }

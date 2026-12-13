@@ -3,14 +3,11 @@
 //! active-slice auditioning, one-step Slice-to-Rack-Kit conversion, and lossless RIFF WAV metadata
 //! write-back.
 use super::*;
-use crate::controller::dispatch::RegionChange;
-use crate::document::CoalesceKey;
-use crate::layout::{Deck, DeckKind, Target};
-use cadence_core::dsp::{
-    default_zero_snap_radius, detect_grid_slices, detect_transient_slices, snap_to_zero_crossing,
-};
+use crate::controller::dispatch::{RegionChange, SliceGesture};
+use crate::layout::{DeckKind, Target};
+use cadence_core::dsp::{default_zero_snap_radius, snap_to_zero_crossing};
+use cadence_core::rack::ModuleSampleKey;
 use cadence_core::rack::{module_sample_key, ModuleParam, SampleLoopMode, SamplerModule};
-use cadence_core::sampler::{SampleSlice, MAX_SAMPLE_SLICES};
 
 /// The same sampler operation can originate from a focused lens or a named module.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -166,167 +163,34 @@ pub(crate) fn is_wav_locator(path: Option<&str>) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
 }
 
-impl App {
-    pub(crate) fn sample_required(&self) -> String {
-        let mut message = "Load a sample in the Sample Browser first".to_owned();
-        if let Some(key) = self.shortcut_hint(crate::commands::StudioCommand::BrowseSamples) {
-            message.push_str(&format!(" · {key} opens the browser"));
-        }
-        message
-    }
-
-    pub(crate) fn sampler_target_for_rack(&self, rack_id: Id) -> Option<(Id, u16, u16)> {
-        self.editor
-            .workspace
-            .sampler_target_for_rack(self.project(), rack_id)
-    }
-
+impl crate::workspace::Workspace {
     /// Currently focused (or visible) `DeckKind::Sample` target, if valid.
-    pub(crate) fn focused_sample_target(&self) -> Option<(Id, u16, u16)> {
-        self.sample_target_at(None)
-    }
-
     pub(crate) fn sample_target_at(
         &self,
+        project: &Project,
         tile: Option<crate::layout::TileId>,
     ) -> Option<(Id, u16, u16)> {
-        match self.lenses().lens_at(DeckKind::Sample, tile)?.target {
-            Target::Sample { rack, zone, module } => self
-                .sampler_module_at(rack, zone, module)
-                .map(|_| (rack, zone, module)),
-            _ => None,
-        }
-    }
-
-    /// Resolve the best Sampler module target in the project for opening or acting on the Sample deck.
-    pub(crate) fn resolve_sample_deck_target(&self) -> Option<(Id, u16, u16)> {
-        if let Some(t) = self.focused_sample_target() {
-            return Some(t);
-        }
-        if let Some(rack_id) = self
-            .active_voice_rack_id()
-            .or_else(|| self.selected_voice_rack_id())
-        {
-            if let Some(t) = self.sampler_target_for_rack(rack_id) {
-                return Some(t);
-            }
-        }
-        for r in self.project().voice_racks() {
-            if let Some(t) = self.sampler_target_for_rack(r.id) {
-                return Some(t);
-            }
-        }
-        None
-    }
-
-    /// Immutable reference to the `SamplerModule` at `(rack, zone, module)`.
-    pub(crate) fn sampler_module_at(
-        &self,
-        rack: Id,
-        zone: u16,
-        module: u16,
-    ) -> Option<&SamplerModule> {
-        let m = self.voice_patch(rack)?.zone(zone)?.module(module)?;
-        match &m.kind {
-            ModuleKind::Sampler(smp) => Some(smp),
-            _ => None,
-        }
-    }
-
-    /// Loaded decoded audio buffer for `(rack, zone, module)`, if any.
-    pub(crate) fn loaded_sample_for(
-        &self,
-        rack: Id,
-        zone: u16,
-        module: u16,
-    ) -> Option<Arc<SampleData>> {
-        self.rack_sample(module_sample_key(rack, zone, module))
-            .cloned()
-    }
-
-    /// Open the dedicated Sample / Waveform deck targeting the active/first Sampler
-    /// (or the live recording monitor when an audio capture is armed/recording).
-    pub(crate) fn open_sample_deck(&mut self) -> Result<Outcome> {
-        if let Some((rack, zone, module)) = self.resolve_sample_deck_target() {
-            return self.open_sample_deck_for(rack, zone, module);
-        }
-        self.go_to_deck(Deck::song(DeckKind::Sample))?;
-        self.normalize_focus();
-        self.set_status(if !self.recording().is_active() {
-            self.sample_required()
-        } else {
-            "Sample deck · live recording monitor".into()
-        });
-        Ok(Outcome::default())
-    }
-
-    /// Open the dedicated Sample / Waveform deck targeting a specific Sampler module.
-    pub(crate) fn open_sample_deck_for(
-        &mut self,
-        rack: Id,
-        zone: u16,
-        module: u16,
-    ) -> Result<Outcome> {
-        ensure!(
-            self.sampler_module_at(rack, zone, module).is_some(),
-            "Target module is not a Sampler"
-        );
-        let target = (rack, zone, module);
-        let frames = self
-            .loaded_sample_for(rack, zone, module)
-            .map_or(0, |s| s.frames);
-        let start = self
-            .sampler_module_at(rack, zone, module)
-            .map_or(0, |s| s.sample_start);
-        self.go_to_deck(Deck::new(
-            DeckKind::Sample,
-            Target::Sample { rack, zone, module },
-        ))?;
-        self.set_selected_rack(RackRef::Rack(rack));
-        self.editor.workspace.select_zone(
-            self.playback.project(),
-            rack,
-            crate::workspace::ZoneChoice::Id(zone),
-            None,
-        );
-        self.sync_view();
-        self.editor.workspace.open_sample(target, frames, start);
-        self.update_sample_deck_status(rack, zone, module);
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn update_sample_deck_status(&mut self, instrument: Id, zone: u16, module: u16) {
-        let Some(smp) = self.sampler_module_at(instrument, zone, module) else {
-            return;
+        let Target::Sample { rack, zone, module } = self.lens_at(DeckKind::Sample, tile)?.target
+        else {
+            return None;
         };
-        let Some(sample) = self.loaded_sample_for(instrument, zone, module) else {
-            self.set_status(self.sample_required());
-            return;
-        };
-        let frames = sample.frames;
-        let cursor = self
-            .sample_ui()
-            .cursor_frame()
-            .min(frames.saturating_sub(1));
-        let markers = smp.visible_markers(frames);
-        let time_str = format_sample_time(cursor, sample.sample_rate);
-        let slice_hint = active_slice_at_cursor(markers.clone(), cursor)
-            .map(|(idx, marker)| {
-                let label = marker.label.map(|s| format!(" '{s}'")).unwrap_or_default();
-                format!(" · Slice {}/{}{}", idx + 1, markers.count(), label)
+        crate::param_ops::sampler_module(project, module_sample_key(rack, zone, module))?;
+        Some((rack, zone, module))
+    }
+
+    pub(crate) fn resolve_sample_deck_target(&self, project: &Project) -> Option<(Id, u16, u16)> {
+        self.sample_target_at(project, None)
+            .or_else(|| {
+                self.active_voice_rack(project)
+                    .and_then(|rack| self.sampler_target_for_rack(project, rack))
             })
-            .unwrap_or_default();
-        let snap = if self.sample_ui().snap_zero() {
-            "ZC"
-        } else {
-            "FREE"
-        };
-        self.set_status(format!(
-            "Sample · {time_str} (f{cursor}){slice_hint} · {snap}"
-        ));
+            .or_else(|| {
+                project
+                    .voice_racks()
+                    .find_map(|rack| self.sampler_target_for_rack(project, rack.id))
+            })
     }
 
-    /// Snap `frame` to nearest zero-crossing inside `[min_frame, max_frame]` if `snap_zero` is enabled.
     pub(crate) fn maybe_snap_frame(
         &self,
         sample: &SampleData,
@@ -335,7 +199,7 @@ impl App {
         max_frame: usize,
     ) -> usize {
         let clamped = frame.clamp(min_frame, max_frame);
-        if !self.sample_ui().snap_zero() || sample.frames == 0 {
+        if !self.sample().snap_zero() || sample.frames == 0 {
             return clamped;
         }
         let radius = default_zero_snap_radius(sample.sample_rate);
@@ -349,78 +213,121 @@ impl App {
         )
     }
 
-    /// Jump Sample deck cursor to start (`0`/`gg`) or end (`$`/`G`/`ge`) of the file/crop.
-    pub(crate) fn navigate_sample_deck_edge(&mut self, end: bool) {
-        let Some((inst, zone, module)) = self.focused_sample_target() else {
-            return;
-        };
-        let Some(sample) = self.loaded_sample_for(inst, zone, module) else {
-            return;
-        };
-        let frames = sample.frames;
-        if frames == 0 {
-            return;
-        }
-        self.editor
-            .workspace
-            .seek_sample(if end { frames - 1 } else { 0 }, frames);
-        self.update_sample_deck_status(inst, zone, module);
-    }
-
-    pub(crate) fn seek_sample_frame(&mut self, (rack, zone, module): (Id, u16, u16), frame: usize) {
-        let sample = self.loaded_sample_for(rack, zone, module);
-        self.editor
-            .workspace
-            .seek_sample(frame, sample.as_ref().map_or(0, |s| s.frames));
-        if sample.is_some() {
-            self.update_sample_deck_status(rack, zone, module);
-        }
-    }
-
-    pub(crate) fn seek_sample_slice(&mut self, (rack, zone, module): (Id, u16, u16), index: usize) {
-        if let Some(slice) = self
-            .sampler_module_at(rack, zone, module)
-            .and_then(|s| s.slices.get(index))
-        {
-            self.seek_sample_frame((rack, zone, module), slice.frame);
-        }
-    }
-
-    pub(super) fn set_sample_setting(&mut self, value: crate::workspace::SampleSetting) {
-        let message = self.editor.workspace.apply_sample_setting(value);
-        self.set_status(message);
-    }
-
-    pub(crate) fn toggle_sample_snap(&mut self) -> Outcome {
-        self.set_sample_setting(crate::workspace::SampleSetting::SnapZero(
-            !self.sample_ui().snap_zero(),
-        ));
-        Outcome::default()
-    }
-
-    pub(crate) fn sample_deck_browse_assign(
+    pub(super) fn seek_media(
         &mut self,
-        (rack, zone, module): (Id, u16, u16),
-    ) -> Result<Outcome> {
-        self.begin_sample_browser(BrowserTarget::AssignModule {
-            rack,
-            zone_id: zone,
-            module_id: Some(module),
+        document: &Document,
+        assets: &AssetCatalogs,
+        key: ModuleSampleKey,
+        frame: usize,
+    ) -> Reply {
+        let Some(smp) = crate::param_ops::sampler_module(document.project(), key) else {
+            return Reply::Done;
+        };
+        let Some(sample) = assets.resolved().sample(key) else {
+            return Reply::Message(SAMPLE_REQUIRED.into());
+        };
+        self.seek_sample(frame, sample.frames);
+        let frames = sample.frames;
+        let cursor = self.sample().cursor_frame().min(frames.saturating_sub(1));
+        let markers = smp.visible_markers(frames);
+        let time_str = format_sample_time(cursor, sample.sample_rate);
+        let slice_hint = active_slice_at_cursor(markers.clone(), cursor)
+            .map(|(idx, marker)| {
+                let label = marker.label.map(|s| format!(" '{s}'")).unwrap_or_default();
+                format!(" · Slice {}/{}{}", idx + 1, markers.count(), label)
+            })
+            .unwrap_or_default();
+        let snap = if self.sample().snap_zero() {
+            "ZC"
+        } else {
+            "FREE"
+        };
+        Reply::Message(format!(
+            "Sample · {time_str} (f{cursor}){slice_hint} · {snap}"
+        ))
+    }
+
+    pub(crate) fn active_sample_marker(
+        &self,
+        parameters: Parameters<'_>,
+        key: ModuleSampleKey,
+    ) -> Option<usize> {
+        let smp = crate::param_ops::sampler_module(parameters.project(), key)?;
+        let frames = parameters.module_sample_frames(key.rack_id, key.zone_id, key.module_id);
+        if frames == 0 {
+            return None;
+        }
+        let (_, marker) =
+            active_slice_at_cursor(smp.visible_markers(frames), self.sample().cursor_frame())?;
+        Some(marker.index)
+    }
+}
+
+const SAMPLE_REQUIRED: &str = "Load a sample in the Sample Browser first";
+
+pub(in crate::controller) enum SampleEdit {
+    Region {
+        target: ModuleSampleKey,
+        change: RegionChange,
+    },
+    Marker {
+        target: ModuleSampleKey,
+        index: usize,
+        frame: usize,
+        gesture: SliceGesture,
+    },
+    Slices(ModuleSampleKey, SliceEdit),
+}
+
+pub(in crate::controller) enum SliceEdit {
+    Split,
+    Remove,
+    Detect,
+    Grid,
+    Clear,
+}
+
+pub(in crate::controller) fn assign_sample(key: ModuleSampleKey) -> Reply {
+    Reply::Browse(browser::BrowserTarget::AssignModule {
+        rack: key.rack_id,
+        zone_id: key.zone_id,
+        module_id: Some(key.module_id),
+    })
+}
+
+/// A sample gesture reads one validated module and its decoded buffer.
+pub(in crate::controller) struct SampleLens<'a> {
+    workspace: &'a workspace::Workspace,
+    key: ModuleSampleKey,
+    sampler: &'a SamplerModule,
+    sample: Option<&'a SampleData>,
+}
+impl<'a> SampleLens<'a> {
+    pub(in crate::controller) fn new(
+        document: &'a Document,
+        workspace: &'a workspace::Workspace,
+        assets: &'a AssetCatalogs,
+        key: ModuleSampleKey,
+    ) -> Result<Self> {
+        let sampler = crate::param_ops::sampler_module(document.project(), key)
+            .context("Sampler module missing")?;
+        Ok(Self {
+            workspace,
+            key,
+            sampler,
+            sample: assets.resolved().sample(key).map(AsRef::as_ref),
         })
     }
 
-    pub(crate) fn adjust_sample_region(
-        &mut self,
-        (rack, zone, module): (Id, u16, u16),
+    pub(super) fn adjust_sample_region(
+        &self,
         region: SampleRegion,
         start: Option<usize>,
         end: Option<usize>,
-        key: CoalesceKey,
-    ) -> Result<Outcome> {
-        let sampler = self
-            .sampler_module_at(rack, zone, module)
-            .context("Sampler module missing")?;
-        let sample = self.loaded_sample_for(rack, zone, module);
+        drag: PointerDragSession,
+    ) -> Reply {
+        let sampler = self.sampler;
+        let sample = self.sample;
         let handles = region.handles(
             sampler,
             sample.as_ref().map_or(0, |s| s.frames),
@@ -428,9 +335,9 @@ impl App {
             end,
             |frame, lo, hi| {
                 let frame = frame.clamp(lo, hi);
-                if !self.input().drag().is_active() && lo < hi {
-                    if let Some(buffer) = sample.as_deref() {
-                        return self.maybe_snap_frame(buffer, frame, lo, hi);
+                if !drag.is_active() && lo < hi {
+                    if let Some(buffer) = sample {
+                        return self.workspace.maybe_snap_frame(buffer, frame, lo, hi);
                     }
                 }
                 frame
@@ -450,350 +357,78 @@ impl App {
                 ..Default::default()
             },
         };
-        self.apply(Request::SampleRegion(
-            module_sample_key(rack, zone, module),
+        Reply::SampleEdit(SampleEdit::Region {
+            target: self.key,
             change,
-            key,
-            true,
-        ))
-    }
-
-    pub(crate) fn split_sample_at_cursor(
-        &mut self,
-        inst: Id,
-        zone: u16,
-        module: u16,
-    ) -> Result<Outcome> {
-        let smp = self
-            .sampler_module_at(inst, zone, module)
-            .context("Sampler module missing")?
-            .clone();
-        let sample = self
-            .loaded_sample_for(inst, zone, module)
-            .with_context(|| self.sample_required())?;
-        let frames = sample.frames;
-        ensure!(frames > MIN_REGION_FRAMES, "Sample is too short to slice");
-        let (start, end) = smp.crop_bounds(frames);
-        let snapped = self.maybe_snap_frame(
-            &sample,
-            self.sample_ui().cursor_frame(),
-            start,
-            end.saturating_sub(1),
-        );
-        let mut slices = smp.slices.clone();
-        if slices.is_empty() && snapped > start.saturating_add(64) {
-            slices.push(SampleSlice::new(start, None));
-        }
-        if slices.iter().any(|s| s.frame.abs_diff(snapped) <= 8) {
-            self.set_status("A slice marker already sits at the cursor");
-            return Ok(Outcome::default());
-        }
-        ensure!(
-            slices.len() < MAX_SAMPLE_SLICES,
-            "Maximum of {MAX_SAMPLE_SLICES} slice markers reached"
-        );
-        slices.push(SampleSlice::new(snapped, None));
-        let out = self.apply(Action::SetSamplerSlices {
-            rack: inst,
-            zone,
-            module,
-            slices,
-        })?;
-        self.editor.workspace.seek_sample(snapped, frames);
-        Ok(out)
-    }
-
-    pub(crate) fn delete_sample_slice_at_cursor(
-        &mut self,
-        inst: Id,
-        zone: u16,
-        module: u16,
-    ) -> Result<Outcome> {
-        let Some(idx) = self.active_sample_marker(inst, zone, module) else {
-            self.set_status("No slice markers in the crop to delete");
-            return Ok(Outcome::default());
-        };
-        let smp = self
-            .sampler_module_at(inst, zone, module)
-            .context("Sampler module missing")?;
-        let mut slices = smp.slices.clone();
-        let removed = slices.remove(idx);
-        let out = self.apply(Action::SetSamplerSlices {
-            rack: inst,
-            zone,
-            module,
-            slices,
-        })?;
-        self.set_status(format!(
-            "Deleted slice {} (frame {}) · {} remaining",
-            idx + 1,
-            removed.frame,
-            self.sampler_module_at(inst, zone, module)
-                .map_or(0, |s| s.slices.len())
-        ));
-        Ok(out)
-    }
-
-    pub(crate) fn clear_sample_slices(
-        &mut self,
-        inst: Id,
-        zone: u16,
-        module: u16,
-    ) -> Result<Outcome> {
-        let smp = self
-            .sampler_module_at(inst, zone, module)
-            .context("Sampler module missing")?;
-        if smp.slices.is_empty() {
-            self.set_status("No slice markers to clear");
-            return Ok(Outcome::default());
-        }
-        self.apply(Action::SetSamplerSlices {
-            rack: inst,
-            zone,
-            module,
-            slices: Vec::new(),
         })
     }
 
-    pub(crate) fn auto_slice_transients(
-        &mut self,
-        inst: Id,
-        zone: u16,
-        module: u16,
-    ) -> Result<Outcome> {
-        let smp = self
-            .sampler_module_at(inst, zone, module)
-            .context("Sampler module missing")?
-            .clone();
-        let sample = self
-            .loaded_sample_for(inst, zone, module)
-            .with_context(|| self.sample_required())?;
-        let (start, end) = smp.crop_bounds(sample.frames);
-        let frames = detect_transient_slices(
-            &sample.left,
-            sample.right.as_deref(),
-            sample.sample_rate,
-            start,
-            end,
-            self.sample_ui().sensitivity(),
-            self.sample_ui().min_gap_ms(),
-            MAX_SAMPLE_SLICES,
-        );
-        let slices: Vec<SampleSlice> = frames
-            .into_iter()
-            .map(|f| SampleSlice::new(f, None))
-            .collect();
-        let count = slices.len();
-        let out = self.apply(Action::SetSamplerSlices {
-            rack: inst,
-            zone,
-            module,
-            slices,
-        })?;
-        self.set_status(format!(
-            "Auto-sliced {count} transient{} (sens {:.0}%, gap {:.0}ms) · ready to convert to a Rack Kit",
-            if count == 1 { "" } else { "s" },
-            self.sample_ui().sensitivity() * 100.0,
-            self.sample_ui().min_gap_ms()
-        ));
-        Ok(out)
-    }
-
-    pub(crate) fn auto_slice_grid(&mut self, inst: Id, zone: u16, module: u16) -> Result<Outcome> {
-        let smp = self
-            .sampler_module_at(inst, zone, module)
-            .context("Sampler module missing")?
-            .clone();
-        let sample = self
-            .loaded_sample_for(inst, zone, module)
-            .with_context(|| self.sample_required())?;
-        let (start, end) = smp.crop_bounds(sample.frames);
-        let divs = self.sample_ui().grid_divisions();
-        let frames = detect_grid_slices(
-            start,
-            end,
-            divs,
-            &sample.left,
-            sample.right.as_deref(),
-            sample.sample_rate,
-            self.sample_ui().snap_zero(),
-        );
-        let slices: Vec<SampleSlice> = frames
-            .into_iter()
-            .map(|f| SampleSlice::new(f, None))
-            .collect();
-        let count = slices.len();
-        let out = self.apply(Action::SetSamplerSlices {
-            rack: inst,
-            zone,
-            module,
-            slices,
-        })?;
-        self.set_status(format!(
-            "Grid-sliced into {count} equal region{} · ready to convert to a Rack Kit",
-            if count == 1 { "" } else { "s" }
-        ));
-        Ok(out)
-    }
-
-    pub(crate) fn active_sample_marker(&self, rack: Id, zone: u16, module: u16) -> Option<usize> {
-        let smp = self.sampler_module_at(rack, zone, module)?;
-        let frames = self.module_sample_frames(rack, zone, module);
-        let (_, marker) =
-            active_slice_at_cursor(smp.visible_markers(frames), self.sample_ui().cursor_frame())?;
-        Some(marker.index)
-    }
-
-    pub(crate) fn begin_rename_active_slice(
-        &mut self,
-        inst: Id,
-        zone: u16,
-        module: u16,
-    ) -> Result<Outcome> {
-        let index = self
-            .active_sample_marker(inst, zone, module)
-            .context("Add a slice marker to the crop before renaming it")?;
-        self.begin_rename_sample_slice(inst, zone, module, index)
-    }
-
-    pub(crate) fn handle_sample_deck_enter(
-        &mut self,
-        inst: Id,
-        zone: u16,
-        module: u16,
-    ) -> Result<Outcome> {
-        if self.loaded_sample_for(inst, zone, module).is_none() {
-            return self.sample_deck_browse_assign((inst, zone, module));
-        }
-        match self.sample_ui().toolbar_field() {
-            SampleToolbarField::SnapZero => Ok(self.toggle_sample_snap()),
-            SampleToolbarField::Cursor => match self.active_sample_marker(inst, zone, module) {
-                Some(index) => self.begin_rename_sample_slice(inst, zone, module, index),
-                None => self.apply(AuditionRequest::Slice(module_sample_key(
-                    inst, zone, module,
-                ))),
-            },
-            field @ (SampleToolbarField::LoopXfade
-            | SampleToolbarField::Sensitivity
-            | SampleToolbarField::MinGap
-            | SampleToolbarField::GridDivisions) => self.begin_sample_toolbar_value_input(field),
-        }
-    }
-
-    /// Scalar adjustment (fine or coarse, with undo coalescing) on the Sample deck.
-    pub(crate) fn nudge_sample_deck(
-        &mut self,
-        (inst, zone, module): (Id, u16, u16),
-        dir: i8,
-        coarse: bool,
-        repeat: bool,
-    ) -> Result<Outcome> {
-        match self.sample_ui().toolbar_field() {
-            SampleToolbarField::SnapZero if repeat => Ok(Outcome::default()),
-            SampleToolbarField::Sensitivity
-            | SampleToolbarField::MinGap
-            | SampleToolbarField::GridDivisions
-            | SampleToolbarField::SnapZero => {
-                if let Some(value) = self.sample_ui().nudged_setting(dir, coarse) {
-                    self.set_sample_setting(value);
-                }
-                Ok(Outcome::default())
-            }
-            SampleToolbarField::LoopXfade => {
-                let smp = self
-                    .sampler_module_at(inst, zone, module)
-                    .context("Sampler module missing")?;
-                let next = ModuleParam::LoopXfade.nudge_native(smp.loop_xfade_ms, dir, coarse);
-                self.apply(Request::SampleRegion(
-                    module_sample_key(inst, zone, module),
-                    RegionChange {
-                        loop_xfade_ms: Some(next),
-                        ..Default::default()
-                    },
-                    CoalesceKey::SampleLoopXfade {
-                        rack: inst,
-                        zone,
-                        module,
-                    },
-                    repeat,
-                ))
-            }
+    pub(super) fn nudge(&self, dir: i8, coarse: bool, repeat: bool) -> Result<Reply> {
+        let ui = self.workspace.sample();
+        let target = self.key;
+        Ok(match ui.toolbar_field() {
+            SampleToolbarField::SnapZero if repeat => Reply::Done,
+            SampleToolbarField::LoopXfade => Reply::command(HandGesture::Nudge {
+                address: ParamRef::Module {
+                    rack: target.rack_id,
+                    zone: target.zone_id,
+                    module: target.module_id,
+                    param: ModuleParam::LoopXfade,
+                },
+                direction: dir,
+                coarse,
+                repeat,
+            }),
             SampleToolbarField::Cursor => {
-                self.nudge_active_slice_marker(inst, zone, module, dir, coarse, repeat)
+                let sample = self.sample.context(SAMPLE_REQUIRED)?;
+                let frames = sample.frames;
+                let (_, marker) =
+                    active_slice_at_cursor(self.sampler.visible_markers(frames), ui.cursor_frame())
+                        .context("Add a slice marker to the crop before moving it")?;
+                let (start, end) = ui.window(frames);
+                let visible = end.saturating_sub(start).max(1);
+                const FINE_STEPS: usize = 200;
+                const COARSE_STEPS: usize = 25;
+                let distance = if coarse {
+                    (visible / COARSE_STEPS).max(MIN_REGION_FRAMES)
+                } else {
+                    (visible / FINE_STEPS).max(1)
+                };
+                let current = self.sampler.slices[marker.index].frame;
+                let frame = if dir < 0 {
+                    current.saturating_sub(distance)
+                } else {
+                    current.saturating_add(distance)
+                };
+                Reply::SampleEdit(SampleEdit::Marker {
+                    target,
+                    index: marker.index,
+                    frame,
+                    gesture: SliceGesture::Nudge { repeat },
+                })
             }
-        }
-    }
-
-    fn nudge_active_slice_marker(
-        &mut self,
-        inst: Id,
-        zone: u16,
-        module: u16,
-        dir: i8,
-        coarse: bool,
-        repeat: bool,
-    ) -> Result<Outcome> {
-        let Some(sample) = self.loaded_sample_for(inst, zone, module) else {
-            self.set_status(self.sample_required());
-            return Ok(Outcome::default());
-        };
-        let Some(idx) = self.active_sample_marker(inst, zone, module) else {
-            self.set_status("Add a slice marker to the crop before moving it");
-            return Ok(Outcome::default());
-        };
-        let frames = sample.frames;
-        let (vs, ve) = self.sample_ui().window(frames);
-        let vis = ve.saturating_sub(vs).max(1);
-        let step = if coarse {
-            (vis / 25).max(MIN_REGION_FRAMES)
-        } else {
-            (vis / 200).max(1)
-        };
-        let smp = self
-            .sampler_module_at(inst, zone, module)
-            .context("Sampler module missing")?;
-        let cur_frame = smp.slices[idx].frame;
-        let target_frame = if dir < 0 {
-            cur_frame.saturating_sub(step)
-        } else {
-            cur_frame.saturating_add(step)
-        };
-        self.apply(Request::MoveSlice {
-            target: module_sample_key(inst, zone, module),
-            index: idx,
-            frame: target_frame,
-            gesture: crate::controller::dispatch::SliceGesture::Nudge { repeat },
+            _ => ui
+                .nudged_setting(dir, coarse)
+                .map_or(Reply::Done, Reply::SampleSetting),
         })
     }
 
-    /// Universal reset (`0` or `Alt+Click`) on the Sample deck.
-    pub(crate) fn reset_sample_deck(
-        &mut self,
-        (inst, zone, module): (Id, u16, u16),
-    ) -> Result<Outcome> {
-        match self.sample_ui().toolbar_field() {
-            SampleToolbarField::Sensitivity
-            | SampleToolbarField::MinGap
-            | SampleToolbarField::GridDivisions
-            | SampleToolbarField::SnapZero => {
-                if let Some(value) = self.sample_ui().default_setting() {
-                    self.set_sample_setting(value);
-                }
-                Ok(Outcome::default())
-            }
-            SampleToolbarField::LoopXfade => self.apply(Action::SetSamplerRegion {
-                rack: inst,
+    pub(super) fn reset(&self) -> Reply {
+        let ui = self.workspace.sample();
+        let ModuleSampleKey {
+            rack_id: rack,
+            zone_id: zone,
+            module_id: module,
+        } = self.key;
+        match ui.toolbar_field() {
+            SampleToolbarField::LoopXfade => Reply::command(HandGesture::Reset(ParamRef::Module {
+                rack,
                 zone,
                 module,
-                sample_start: None,
-                sample_end: None,
-                loop_mode: None,
-                loop_start: None,
-                loop_end: None,
-                loop_xfade_ms: Some(cadence_core::rack::SamplerParams::default().loop_xfade_ms),
-            }),
-            SampleToolbarField::Cursor => self.apply(Action::SetSamplerRegion {
-                rack: inst,
+                param: ModuleParam::LoopXfade,
+            })),
+            SampleToolbarField::Cursor => Reply::command(Action::SetSamplerRegion {
+                rack,
                 zone,
                 module,
                 sample_start: Some(0),
@@ -803,7 +438,73 @@ impl App {
                 loop_end: Some(0),
                 loop_xfade_ms: None,
             }),
+            _ => ui
+                .default_setting()
+                .map_or(Reply::Done, Reply::SampleSetting),
         }
+    }
+
+    pub(super) fn cycle_loop(&self) -> Reply {
+        let ModuleSampleKey {
+            rack_id: rack,
+            zone_id: zone,
+            module_id: module,
+        } = self.key;
+        Reply::command(Action::SetSamplerRegion {
+            rack,
+            zone,
+            module,
+            sample_start: None,
+            sample_end: None,
+            loop_mode: Some(self.sampler.loop_mode.cycle(1)),
+            loop_start: None,
+            loop_end: None,
+            loop_xfade_ms: None,
+        })
+    }
+}
+
+impl SampleCommand {
+    pub(in crate::controller) fn needs_lens(self) -> bool {
+        matches!(
+            self,
+            Self::DetectHits | Self::Grid | Self::Process(_) | Self::RenameSlice(_)
+        )
+    }
+    pub(in crate::controller) fn resolve(
+        self,
+        editor: &mut Editor,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+        key: ModuleSampleKey,
+    ) -> Result<Reply> {
+        let ModuleSampleKey {
+            rack_id: rack,
+            zone_id: zone,
+            module_id: module,
+        } = key;
+        Ok(match self {
+            Self::Audition => Reply::Audition(AuditionRequest::Slice(key)),
+            Self::DetectHits => Reply::SampleEdit(SampleEdit::Slices(key, SliceEdit::Detect)),
+            Self::Grid => Reply::SampleEdit(SampleEdit::Slices(key, SliceEdit::Grid)),
+            Self::ClearSlices => Reply::SampleEdit(SampleEdit::Slices(key, SliceEdit::Clear)),
+            Self::RenameSlice(index) => {
+                value_editor::Fields::new(playback, editor.workspace(), assets)
+                    .begin_rename_sample_slice(rack, zone, module, index)?
+            }
+            Self::Process(edit) => Reply::command(Action::ProcessSample {
+                rack,
+                zone,
+                module,
+                edit,
+            }),
+            Self::WriteMetadata => {
+                Reply::command(Action::WriteSampleRiffMetadata { rack, zone, module })
+            }
+            Self::BuildKit => {
+                editor.open_slice_to_kit_picker(playback.document(), assets, rack, zone, module)?
+            }
+        })
     }
 }
 
@@ -838,13 +539,13 @@ mod tests {
             .apply(Edit::UpdateRackVoice { id: rack, voice })
             .unwrap();
         let mut app = App::new_in_memory(project, "sampler.json".into()).unwrap();
-        app.open_sample_deck_for(rack, zone, module).unwrap();
+        crate::pointer::open_waveform(&mut app, crate::module_sample_key(rack, zone, module));
         (app, (rack, zone, module))
     }
 
     #[test]
     fn sampler_crossfade_uses_the_same_domain_for_region_edits_and_nudges() {
-        let (mut app, target @ (rack, zone, module)) = sampler_session();
+        let (mut app, (rack, zone, module)) = sampler_session();
         let set = |app: &mut App, ms| {
             app.apply(Action::SetSamplerRegion {
                 rack,
@@ -860,34 +561,51 @@ mod tests {
         };
         let (_, max) = ModuleParam::LoopXfade.range();
         set(&mut app, max - 1.).unwrap();
-        app.editor
-            .workspace
-            .select_sample_field(SampleToolbarField::LoopXfade.index());
-        app.nudge_sample_deck((rack, zone, module), 1, true, false)
-            .unwrap();
+        let address = ParamRef::Module {
+            rack,
+            zone,
+            module,
+            param: ModuleParam::LoopXfade,
+        };
+        let nudge = |coarse| HandGesture::Nudge {
+            address,
+            direction: 1,
+            coarse,
+            repeat: false,
+        };
+        app.apply(nudge(true)).unwrap();
         assert_eq!(
-            app.sampler_module_at(rack, zone, module)
-                .unwrap()
-                .loop_xfade_ms,
+            crate::param_ops::sampler_module(
+                app.document().project(),
+                crate::module_sample_key(rack, zone, module)
+            )
+            .unwrap()
+            .loop_xfade_ms,
             max
         );
         for rejected in [-1., max + 1., f32::NAN, f32::INFINITY] {
             assert!(set(&mut app, rejected).is_err());
             assert_eq!(
-                app.sampler_module_at(rack, zone, module)
-                    .unwrap()
-                    .loop_xfade_ms,
+                crate::param_ops::sampler_module(
+                    app.document().project(),
+                    crate::module_sample_key(rack, zone, module)
+                )
+                .unwrap()
+                .loop_xfade_ms,
                 max
             );
         }
-        app.reset_sample_deck(target).unwrap();
+        app.apply(HandGesture::Reset(address)).unwrap();
         let initial = cadence_core::rack::SamplerParams::default().loop_xfade_ms;
         for (coarse, expected) in [(false, initial + 1.0), (true, initial + 6.0)] {
-            app.nudge_sample_deck(target, 1, coarse, false).unwrap();
+            app.apply(nudge(coarse)).unwrap();
             assert_eq!(
-                app.sampler_module_at(rack, zone, module)
-                    .unwrap()
-                    .loop_xfade_ms,
+                crate::param_ops::sampler_module(
+                    app.document().project(),
+                    crate::module_sample_key(rack, zone, module)
+                )
+                .unwrap()
+                .loop_xfade_ms,
                 expected
             );
         }
@@ -908,7 +626,11 @@ mod tests {
             loop_xfade_ms: None,
         })
         .unwrap();
-        let looped = app.sampler_module_at(rack, zone, module).unwrap();
+        let looped = crate::param_ops::sampler_module(
+            app.document().project(),
+            crate::module_sample_key(rack, zone, module),
+        )
+        .unwrap();
         assert!(!looped.one_shot);
         assert_eq!((looped.loop_start, looped.loop_end), (24, 85));
     }

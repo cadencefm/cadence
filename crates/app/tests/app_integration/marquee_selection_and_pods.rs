@@ -44,14 +44,14 @@ fn hover_bank_pane(app: &mut cadence_app::App, pane: BankPane) -> ViewportTarget
         radial_target: None,
     };
     let target = ViewportTarget::at(&hit).unwrap();
-    app.set_hovered_context(Some(hit));
+    app.observe_pointer(cadence_app::pointer::PointerObservation::Contact(hit));
     target
 }
 
 #[test]
 fn rack_quick_cards_focused_module_semantic_pods_routing_pod_and_all_effect_pods_project_cleanly() {
     let mut app = demo_app();
-    let rack_id = app.project().voice_racks().next().unwrap().id;
+    let rack_id = app.document().project().voice_racks().next().unwrap().id;
 
     // Build a multi-module Rack zone covering all 11 module kinds with outgoing patchbay cables
     // and explicit panel pins so Quick Strip cards, focused pods, and routing pods are exercised.
@@ -145,7 +145,7 @@ fn rack_quick_cards_focused_module_semantic_pods_routing_pod_and_all_effect_pods
         .unwrap();
     app.apply(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
-    app.apply(cadence_app::Cursor::Panel(0));
+    app.apply(cadence_app::Cursor::Panel(0)).unwrap();
 
     // 1. Quick Strip (`slot == 0`): side-by-side self-contained module cards in signal-flow order,
     //    `Env Mod` cable pin owned by `Acid Filter` card, `Out` controls isolated into `quick_out_controls`,
@@ -195,7 +195,7 @@ fn rack_quick_cards_focused_module_semantic_pods_routing_pod_and_all_effect_pods
     //    outgoing cables (e.g. VCO A -> Acid Filter) or Out bus routing populate `PATCH SENDS & ROUTING`.
     let pill_count = quick_rack.modules.len();
     for slot in 1..pill_count {
-        app.apply(cadence_app::Cursor::Panel(slot));
+        app.apply(cadence_app::Cursor::Panel(slot)).unwrap();
         let rv = rack_view_of(&app);
         let pill = &rv.modules[slot];
         assert!(
@@ -223,7 +223,7 @@ fn rack_quick_cards_focused_module_semantic_pods_routing_pod_and_all_effect_pods
     }
 
     // 3. All 8 `EffectKindTag`s populate labeled semantic `EffectDeckView.pods` covering every control.
-    let rack_ref = RackRef::Rack(app.project().racks[0].id);
+    let rack_ref = RackRef::Rack(app.document().project().racks[0].id);
     for (idx, tag) in [
         EffectKindTag::Eq,
         EffectKindTag::Compressor,
@@ -285,7 +285,7 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
     // 1. `:` stays unbound in Studio mode, while `` ` `` opens
     //    `ACTION PALETTE  ·  ` / Cmd+K`.
     app.press_keys([":"]).unwrap();
-    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(app.bindings().mode_name(), "STUDIO");
     assert!(snap_view(&app).overlay.is_none());
 
     app.press_keys(["`"]).unwrap();
@@ -318,7 +318,7 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
         })
         .unwrap();
     }
-    let first_lane = app.project().lanes[0].id;
+    let first_lane = app.document().project().lanes[0].id;
     for i in 0..8 {
         app.apply(Action::CreateNode {
             name: Some(format!("Launch Clip {i}")),
@@ -328,7 +328,7 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
             },
         })
         .unwrap();
-        let clip_node = app.selected_node().unwrap();
+        let clip_node = app.editor().workspace().selection().node().unwrap();
         app.apply(Action::Edit {
             edit: Edit::AddLaunchable {
                 lane: first_lane,
@@ -340,59 +340,69 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
 
     app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
     app.apply(Action::SetFollow { enabled: true }).unwrap();
-    let sel_node_before = app.selected_node();
-    let sel_lane_before = app.selected_lane();
+    let sel_node_before = app.editor().workspace().selection().node();
+    let sel_lane_before = app.editor().workspace().selection().lane();
 
     // Hover `Sections` sub-pane and scroll -> advances `bank_section_scroll` only.
     let target = hover_bank_pane(&mut app, BankPane::Sections);
-    app.apply_pointer_op(ViewportOp::ScrollDeck {
+    app.apply(ViewportOp::ScrollDeck {
         target,
         delta_x: 0.0,
         delta_y: 2.0,
     })
     .unwrap();
-    assert_eq!(app.bank_ui().section_scroll(), 2);
-    assert_eq!(app.bank_ui().lane_scroll(), 0);
-    assert_eq!(app.bank_ui().material_scroll(), 0);
+    assert_eq!(app.editor().workspace().bank().section_scroll(), 2);
+    assert_eq!(app.editor().workspace().bank().lane_scroll(), 0);
+    assert_eq!(app.editor().workspace().bank().material_scroll(), 0);
 
     // Hover `Launch` sub-pane and scroll vertically + horizontally -> advances `bank_lane_scroll` & `bank_part_scroll`.
     let target = hover_bank_pane(&mut app, BankPane::Launch);
-    app.apply_pointer_op(ViewportOp::ScrollDeck {
+    app.apply(ViewportOp::ScrollDeck {
         target,
         delta_x: 2.0,
         delta_y: 1.0,
     })
     .unwrap();
-    assert_eq!(app.bank_ui().lane_scroll(), 1);
-    assert_eq!(app.bank_ui().part_scroll(), 2);
-    assert_eq!(app.bank_ui().material_scroll(), 0);
+    assert_eq!(app.editor().workspace().bank().lane_scroll(), 1);
+    assert_eq!(app.editor().workspace().bank().part_scroll(), 2);
+    assert_eq!(app.editor().workspace().bank().material_scroll(), 0);
 
     // Hover `Material` sub-pane and scroll -> advances `bank_material_scroll` without changing `selected_node` or `FollowMode`!
     let target = hover_bank_pane(&mut app, BankPane::Material);
-    app.apply_pointer_op(ViewportOp::ScrollDeck {
+    app.apply(ViewportOp::ScrollDeck {
         target,
         delta_x: 0.0,
         delta_y: 3.0,
     })
     .unwrap();
-    assert_eq!(app.bank_ui().material_scroll(), 3);
-    assert_eq!(app.selected_node(), sel_node_before);
-    assert_eq!(app.selected_lane(), sel_lane_before);
-    assert_eq!(app.follow_mode(), FollowMode::Active);
-    app.set_hovered_context(None);
+    assert_eq!(app.editor().workspace().bank().material_scroll(), 3);
+    assert_eq!(app.editor().workspace().selection().node(), sel_node_before);
+    assert_eq!(app.editor().workspace().selection().lane(), sel_lane_before);
+    assert_eq!(app.playback().follow_mode(), FollowMode::Active);
+    app.observe_pointer(cadence_app::pointer::PointerObservation::Leave);
 
     // 3. `PresetBrowser` wheel scroll pans `scroll_offset` WITHOUT moving `cursor` and WITHOUT
     //    hot-swapping the live Voice Rack preview until a row is explicitly clicked!
-    let rack_id = app.project().voice_racks().next().unwrap().id;
+    let rack_id = app.document().project().voice_racks().next().unwrap().id;
     app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
-    app.apply(StudioCommand::browse_presets(&app)).unwrap();
-    let rack_on_open = app.project().voice_patch(rack_id).unwrap().clone();
+    app.apply(cadence_app::StudioCommand::BrowsePresets(
+        app.editor()
+            .workspace()
+            .active_voice_rack(app.document().project()),
+    ))
+    .unwrap();
+    let rack_on_open = app
+        .document()
+        .project()
+        .voice_patch(rack_id)
+        .unwrap()
+        .clone();
     let cursor_on_open = match snap_view(&app).overlay {
         Some(OverlayView::PresetBrowser(pb)) => pb.cursor,
         other => panic!("expected PresetBrowser, got {other:?}"),
     };
-    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(4)))
+    app.apply(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(4)))
         .unwrap();
     let pb_after_scroll = match snap_view(&app).overlay {
         Some(OverlayView::PresetBrowser(pb)) => pb,
@@ -408,7 +418,7 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
         "wheel scroll on PresetBrowser must keep selected cursor stationary"
     );
     assert_eq!(
-        app.project().voice_patch(rack_id).unwrap(),
+        app.document().project().voice_patch(rack_id).unwrap(),
         &rack_on_open,
         "wheel scroll on PresetBrowser must never hot-swap live audio preset preview"
     );
@@ -417,15 +427,23 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
     // 4. Open Radial absorbs wheel scroll 100% (`no-op`).
     app.press_keys(["g"]).unwrap();
     let rad_cursor_before = app
+        .editor()
+        .overlays()
         .radial()
         .expect("open radial")
         .active_ring()
         .unwrap()
         .cursor;
-    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(3)))
+    app.apply(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(3)))
         .unwrap();
     assert_eq!(
-        app.radial().unwrap().active_ring().unwrap().cursor,
+        app.editor()
+            .overlays()
+            .radial()
+            .unwrap()
+            .active_ring()
+            .unwrap()
+            .cursor,
         rad_cursor_before
     );
     app.press_keys(["Esc"]).unwrap();
@@ -480,14 +498,18 @@ fn pattern_notes_2d_box_copy_transposing_paste_chord_safe_cut_delete_duplicate_a
         },
     })
     .unwrap();
-    let node_id = app.selected_node().unwrap();
+    let node_id = app.editor().workspace().selection().node().unwrap();
     app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
 
     let midis_at = |app: &cadence_app::App, step: u32| -> Vec<u8> {
-        let NodeBody::Notes { events, .. } = &app.project().node(node_id).unwrap().body else {
+        let NodeBody::Notes { events, .. } = &app.document().project().node(node_id).unwrap().body
+        else {
             panic!("expected Notes node");
         };
-        let (root, scale) = (app.project().root_midi, &app.project().scale);
+        let (root, scale) = (
+            app.document().project().root_midi,
+            &app.document().project().scale,
+        );
         let mut m: Vec<u8> = events
             .iter()
             .filter(|e| e.step == step)
@@ -502,7 +524,7 @@ fn pattern_notes_2d_box_copy_transposing_paste_chord_safe_cut_delete_duplicate_a
 
     // 1. Marquee-select 2D box `(steps 0..=2, midi 64..=68)` -> selects (0,64), (0,67), (2,65)
     //    while leaving lower bass tones (0,60) and (2,62) unselected!
-    app.apply_pointer_op(
+    app.apply(
         cadence_app::pointer::MaterialOp::MarqueeSelectPatternNotes {
             start_step: 0,
             end_step: 2,
@@ -512,7 +534,11 @@ fn pattern_notes_2d_box_copy_transposing_paste_chord_safe_cut_delete_duplicate_a
     )
     .unwrap();
     assert_eq!(
-        app.pattern_selection().selected_notes.len(),
+        app.editor()
+            .workspace()
+            .pattern_selection()
+            .selected_notes
+            .len(),
         3,
         "2D box must select only the 3 upper chord voices"
     );
@@ -530,31 +556,31 @@ fn pattern_notes_2d_box_copy_transposing_paste_chord_safe_cut_delete_duplicate_a
     // 2. `Ctrl+C` copies with `anchor_midi = 64`; clicking target cell `(step = 4, midi = 69)` (`+5` st)
     //    and pressing `Ctrl+V` pastes & transposes all 3 voices by `+5` semitones in 1 atomic undo commit!
     app.press_keys(["Ctrl+c"]).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::ClickPatternNoteCell {
+    app.apply(cadence_app::pointer::MaterialOp::ClickPatternNoteCell {
         step: 4,
         midi: 69,
         voice: None,
     })
     .unwrap();
     assert!(
-        !app.has_pattern_multi_selection(),
+        !app.editor().workspace().has_pattern_multi_selection(),
         "plain piano-roll cell click must collapse multi-selection and set target_midi"
     );
-    let before_paste_snapshot = app.project().clone();
+    let before_paste_snapshot = app.document().project().clone();
     app.press_keys(["Ctrl+v"]).unwrap();
     assert_eq!(midis_at(&app, 4), vec![69, 72]);
     assert_eq!(midis_at(&app, 6), vec![70]);
 
     // Single `Undo` removes all 3 pasted notes atomically; `Redo` restores them!
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project(), &before_paste_snapshot);
+    assert_eq!(app.document().project(), &before_paste_snapshot);
     assert!(midis_at(&app, 4).is_empty() && midis_at(&app, 6).is_empty());
     app.apply(Action::Redo).unwrap();
     assert_eq!(midis_at(&app, 4), vec![69, 72]);
     assert_eq!(midis_at(&app, 6), vec![70]);
 
     // Pitch-clamping boundary check: clicking `(step = 12, midi = 126)` (`+62` st) clamps `67 + 62` cleanly to `127`!
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::ClickPatternNoteCell {
+    app.apply(cadence_app::pointer::MaterialOp::ClickPatternNoteCell {
         step: 12,
         midi: 126,
         voice: None,
@@ -567,7 +593,7 @@ fn pattern_notes_2d_box_copy_transposing_paste_chord_safe_cut_delete_duplicate_a
 
     // 3. Chord-safe `Ctrl+X`: re-select `(steps 0..=2, midi 64..=68)` and cut -> removes ONLY
     //    the 3 upper voices while leaving `(0, 60)` and `(2, 62)` untouched in 1 atomic undo commit!
-    app.apply_pointer_op(
+    app.apply(
         cadence_app::pointer::MaterialOp::MarqueeSelectPatternNotes {
             start_step: 0,
             end_step: 2,
@@ -585,7 +611,7 @@ fn pattern_notes_2d_box_copy_transposing_paste_chord_safe_cut_delete_duplicate_a
 
     // 4. `D` duplicates the selected span `(4..=6)` immediately after `end_step + 1` (`7..=9`)
     //    and advances selection to `7..=9` in 1 atomic undo commit; `Delete` deletes the duplicate atomically!
-    app.apply_pointer_op(
+    app.apply(
         cadence_app::pointer::MaterialOp::MarqueeSelectPatternNotes {
             start_step: 4,
             end_step: 6,
@@ -598,7 +624,7 @@ fn pattern_notes_2d_box_copy_transposing_paste_chord_safe_cut_delete_duplicate_a
     assert_eq!(midis_at(&app, 7), vec![69, 72]);
     assert_eq!(midis_at(&app, 9), vec![70]);
     assert_eq!(
-        app.pattern_selection().step_range,
+        app.editor().workspace().pattern_selection().step_range,
         Some((7, 9)),
         "`D` must advance selection to the newly duplicated span"
     );
@@ -607,7 +633,7 @@ fn pattern_notes_2d_box_copy_transposing_paste_chord_safe_cut_delete_duplicate_a
 
     // 5. Coalesced multi-note drag (`begin_pointer_drag` -> 2 `MovePatternMultiNotes` steps -> `end_pointer_drag`)
     //    collapses into 1 Undo entry, and `Ctrl+A` visually selects all notes while `Esc` clears multi-selection!
-    app.apply_pointer_op(
+    app.apply(
         cadence_app::pointer::MaterialOp::MarqueeSelectPatternNotes {
             start_step: 4,
             end_step: 6,
@@ -616,18 +642,18 @@ fn pattern_notes_2d_box_copy_transposing_paste_chord_safe_cut_delete_duplicate_a
         },
     )
     .unwrap();
-    app.begin_pointer_drag();
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MovePatternMultiNotes {
+    app.apply(cadence_app::Command::BeginDrag).unwrap();
+    app.apply(cadence_app::pointer::DragOp::MovePatternMultiNotes {
         delta_step: 1,
         delta_midi: 2,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MovePatternMultiNotes {
+    app.apply(cadence_app::pointer::DragOp::MovePatternMultiNotes {
         delta_step: 1,
         delta_midi: 1,
     })
     .unwrap();
-    app.end_pointer_drag();
+    app.apply(cadence_app::Command::EndDrag).unwrap();
     assert!(midis_at(&app, 4).is_empty());
     assert_eq!(midis_at(&app, 6), vec![72, 75]);
     assert_eq!(midis_at(&app, 8), vec![73]);
@@ -637,13 +663,17 @@ fn pattern_notes_2d_box_copy_transposing_paste_chord_safe_cut_delete_duplicate_a
 
     app.press_keys(["Ctrl+a"]).unwrap();
     assert_eq!(
-        app.pattern_selection().selected_notes.len(),
+        app.editor()
+            .workspace()
+            .pattern_selection()
+            .selected_notes
+            .len(),
         8,
         "Ctrl+A must visually select all 8 notes in the pattern"
     );
     app.press_keys(["Esc"]).unwrap();
     assert!(
-        !app.has_pattern_multi_selection(),
+        !app.editor().workspace().has_pattern_multi_selection(),
         "Esc must collapse Pattern multi-selection cleanly"
     );
 }
@@ -663,9 +693,9 @@ fn pattern_rhythm_and_values_1d_span_copy_cut_paste_delete_and_duplicate_commit_
         body: NodeBody::Rhythm { steps },
     })
     .unwrap();
-    let rhy_id = app.selected_node().unwrap();
+    let rhy_id = app.editor().workspace().selection().node().unwrap();
 
-    app.apply_pointer_op(
+    app.apply(
         cadence_app::pointer::MaterialOp::MarqueeSelectPatternSteps {
             start_step: 0,
             end_step: 3,
@@ -673,25 +703,34 @@ fn pattern_rhythm_and_values_1d_span_copy_cut_paste_delete_and_duplicate_commit_
     )
     .unwrap();
     app.press_keys(["d"]).unwrap();
-    let NodeBody::Rhythm { steps: after_dup } = &app.project().node(rhy_id).unwrap().body else {
+    let NodeBody::Rhythm { steps: after_dup } =
+        &app.document().project().node(rhy_id).unwrap().body
+    else {
         panic!("expected Rhythm");
     };
     assert_eq!(
         &after_dup[0..8],
         &[true, false, true, true, true, false, true, true]
     );
-    assert_eq!(app.pattern_selection().step_range, Some((4, 7)));
+    assert_eq!(
+        app.editor().workspace().pattern_selection().step_range,
+        Some((4, 7))
+    );
 
     // `Ctrl+X` on `4..=7` cuts the duplicated 4-step span atomically, then `Ctrl+V` at step 8 pastes it!
     app.press_keys(["Ctrl+x"]).unwrap();
-    let NodeBody::Rhythm { steps: after_cut } = &app.project().node(rhy_id).unwrap().body else {
+    let NodeBody::Rhythm { steps: after_cut } =
+        &app.document().project().node(rhy_id).unwrap().body
+    else {
         panic!("expected Rhythm");
     };
     assert_eq!(&after_cut[4..8], &[false, false, false, false]);
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 8 })
+    app.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 8 })
         .unwrap();
     app.press_keys(["Ctrl+v"]).unwrap();
-    let NodeBody::Rhythm { steps: after_paste } = &app.project().node(rhy_id).unwrap().body else {
+    let NodeBody::Rhythm { steps: after_paste } =
+        &app.document().project().node(rhy_id).unwrap().body
+    else {
         panic!("expected Rhythm");
     };
     assert_eq!(&after_paste[8..12], &[true, false, true, true]);
@@ -716,8 +755,8 @@ fn pattern_rhythm_and_values_1d_span_copy_cut_paste_delete_and_duplicate_commit_
         },
     })
     .unwrap();
-    let val_id = app.selected_node().unwrap();
-    app.apply_pointer_op(
+    let val_id = app.editor().workspace().selection().node().unwrap();
+    app.apply(
         cadence_app::pointer::MaterialOp::MarqueeSelectPatternSteps {
             start_step: 0,
             end_step: 3,
@@ -728,7 +767,7 @@ fn pattern_rhythm_and_values_1d_span_copy_cut_paste_delete_and_duplicate_commit_
     let NodeBody::Values {
         points: val_after_dup,
         ..
-    } = &app.project().node(val_id).unwrap().body
+    } = &app.document().project().node(val_id).unwrap().body
     else {
         panic!("expected Values");
     };
@@ -744,7 +783,7 @@ fn pattern_rhythm_and_values_1d_span_copy_cut_paste_delete_and_duplicate_commit_
     let NodeBody::Values {
         points: val_after_del,
         ..
-    } = &app.project().node(val_id).unwrap().body
+    } = &app.document().project().node(val_id).unwrap().body
     else {
         panic!("expected Values");
     };
@@ -760,14 +799,20 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
     // 1. Verify multi-placement group move inside a placed `Section` (`Motion` at steps 64..192,
     //    which has concurrent Lead, Bass, and Drums placements across rows 0..=2) updates ALL
     //    selected section items atomically without clobbering sibling items!
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::MarqueeSelectArrange {
+    app.apply(cadence_app::pointer::ScoreOp::MarqueeSelectArrange {
         start_row: 0,
         end_row: 2,
         start_step: 64,
         end_step: 95,
     })
     .unwrap();
-    let intro_ids: Vec<u64> = app.arrange_selection().ids().collect();
+    let intro_ids: Vec<u64> = app
+        .editor()
+        .workspace()
+        .arrange()
+        .selection()
+        .ids()
+        .collect();
     assert!(
         intro_ids.len() >= 2,
         "marquee across rows 0..=1 in Intro must select >= 2 placements, got {intro_ids:?}"
@@ -775,8 +820,9 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
     let group_items: Vec<(u64, usize, u32)> = intro_ids
         .iter()
         .map(|&pid| {
-            let b = app.project().block(pid, None).expect("block");
+            let b = app.document().project().block(pid, None).expect("block");
             let li = app
+                .document()
                 .project()
                 .lanes
                 .iter()
@@ -785,22 +831,26 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
             (pid, li, b.start_step().max(0) as u32)
         })
         .collect();
-    app.begin_pointer_drag();
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacementsGroup {
+    app.apply(cadence_app::Command::BeginDrag).unwrap();
+    app.apply(cadence_app::pointer::DragOp::MoveArrangePlacementsGroup {
         items: group_items.clone(),
         delta_lane: 0,
         delta_steps: 4,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MoveArrangePlacementsGroup {
+    app.apply(cadence_app::pointer::DragOp::MoveArrangePlacementsGroup {
         items: group_items.clone(),
         delta_lane: 0,
         delta_steps: 8,
     })
     .unwrap();
-    app.end_pointer_drag();
+    app.apply(cadence_app::Command::EndDrag).unwrap();
     for &(pid, _, orig_s) in &group_items {
-        let moved_b = app.project().block(pid, None).expect("moved section block");
+        let moved_b = app
+            .document()
+            .project()
+            .block(pid, None)
+            .expect("moved section block");
         assert_eq!(
             moved_b.start_step(),
             orig_s as i32 + 8,
@@ -811,6 +861,7 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
     app.apply(Action::Undo).unwrap();
     for &(pid, _, orig_s) in &group_items {
         let restored_b = app
+            .document()
             .project()
             .block(pid, None)
             .expect("restored section block");
@@ -823,10 +874,11 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
         edit: Edit::SetBars { bars: 24 },
     })
     .unwrap();
-    let lane0 = app.project().lanes[0].id;
-    let lane1 = app.project().lanes[1].id;
-    let last_lane = app.project().lanes.last().unwrap().id;
+    let lane0 = app.document().project().lanes[0].id;
+    let lane1 = app.document().project().lanes[1].id;
+    let last_lane = app.document().project().lanes.last().unwrap().id;
     let notes_node = app
+        .document()
         .project()
         .nodes
         .iter()
@@ -863,7 +915,7 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
     .unwrap();
 
     // Select both Song placements via 2D box `(rows 0..=1, steps 256..=287)` and `Ctrl+C`.
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::MarqueeSelectArrange {
+    app.apply(cadence_app::pointer::ScoreOp::MarqueeSelectArrange {
         start_row: 0,
         end_row: 1,
         start_step: 256,
@@ -871,24 +923,36 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
     })
     .unwrap();
     assert_eq!(
-        app.arrange_selection().ids().collect::<Vec<_>>(),
+        app.editor()
+            .workspace()
+            .arrange()
+            .selection()
+            .ids()
+            .collect::<Vec<_>>(),
         vec![pl_a_id, pl_b_id]
     );
     app.press_keys(["Ctrl+c"]).unwrap();
 
     // Click target `(lane1, step 320 / bar 21)` and press `Ctrl+V`: pastes `(lane1, 320)` and `(lane2, 336)`
     // with fresh `PlacementId`s and preserved local `exceptions` in 1 atomic undo commit!
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: lane1 })
+    app.apply(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: lane1 })
         .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SeekArrangeStep { step: 320 })
+    app.apply(cadence_app::pointer::ScoreOp::SeekArrangeStep { step: 320 })
         .unwrap();
-    let before_pl_paste_snapshot = app.project().clone();
+    let before_pl_paste_snapshot = app.document().project().clone();
     app.press_keys(["Ctrl+v"]).unwrap();
-    let pasted_ids: Vec<u64> = app.arrange_selection().ids().collect();
+    let pasted_ids: Vec<u64> = app
+        .editor()
+        .workspace()
+        .arrange()
+        .selection()
+        .ids()
+        .collect();
     assert_eq!(pasted_ids.len(), 2);
     assert!(!pasted_ids.contains(&pl_a_id) && !pasted_ids.contains(&pl_b_id));
-    let lane2 = app.project().lanes[2].id;
+    let lane2 = app.document().project().lanes[2].id;
     let pasted_a = app
+        .document()
         .project()
         .lane(lane1)
         .unwrap()
@@ -902,7 +966,8 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
         "multi-placement paste must preserve local placement exceptions"
     );
     assert!(
-        app.project()
+        app.document()
+            .project()
             .lane(lane2)
             .unwrap()
             .placements
@@ -913,21 +978,24 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
 
     // Single `Undo` removes both pasted placements atomically!
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project(), &before_pl_paste_snapshot);
+    assert_eq!(app.document().project(), &before_pl_paste_snapshot);
 
     // Out-of-range lane skipping: clicking `(last_lane, step 320)` pastes item 0 onto `last_lane`
     // and cleanly skips item 1 (`last_lane + 1` out of range) without error!
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: last_lane })
+    app.apply(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: last_lane })
         .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SeekArrangeStep { step: 320 })
+    app.apply(cadence_app::pointer::ScoreOp::SeekArrangeStep { step: 320 })
         .unwrap();
     app.press_keys(["Ctrl+v"]).unwrap();
-    assert_eq!(app.arrange_selection().ids().len(), 1);
+    assert_eq!(
+        app.editor().workspace().arrange().selection().ids().len(),
+        1
+    );
     app.apply(Action::Undo).unwrap();
 
     // `D` duplicates `[pl_a_id, pl_b_id]` immediately after their 32-step bounding span (`256 + 32 = 288`),
     // and `Ctrl+X` cuts the duplicated pair in 1 atomic undo commit!
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::MarqueeSelectArrange {
+    app.apply(cadence_app::pointer::ScoreOp::MarqueeSelectArrange {
         start_row: 0,
         end_row: 1,
         start_step: 256,
@@ -936,13 +1004,15 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
     .unwrap();
     app.press_keys(["d"]).unwrap();
     assert!(
-        app.project()
+        app.document()
+            .project()
             .lane(lane0)
             .unwrap()
             .placements
             .iter()
             .any(|p| p.start_step == 288)
             && app
+                .document()
                 .project()
                 .lane(lane1)
                 .unwrap()
@@ -952,13 +1022,15 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
     );
     app.press_keys(["Ctrl+x"]).unwrap();
     assert!(
-        !app.project()
+        !app.document()
+            .project()
             .lane(lane0)
             .unwrap()
             .placements
             .iter()
             .any(|p| p.start_step == 288)
             && !app
+                .document()
                 .project()
                 .lane(lane1)
                 .unwrap()
@@ -971,13 +1043,13 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
 #[test]
 fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_overlay_reset() {
     let mut app = demo_app();
-    let rack_id = app.project().voice_racks().next().unwrap().id;
+    let rack_id = app.document().project().voice_racks().next().unwrap().id;
     app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
 
     // 1. `RackTab::Zones` partitions all non-chain voice Zone / Voice / Rack / Routing controls into
     //    `ZONE RANGE & SAMPLE` | `VOICE & FILTER` | `OUTPUT` bottom semantic pods.
-    app.apply_pointer_op(
+    app.apply(
         crate::common::focused_source(&app)
             .sound(cadence_app::pointer::SoundOp::SelectRackTab(RackTab::Zones)),
     )
@@ -1033,7 +1105,7 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
     );
 
     app.apply(StudioCommand::GoDeck(DeckKind::Midi)).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesTab(
+    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesTab(
         cadence_app::view::DevicesTab::Audio,
     ))
     .unwrap();
@@ -1061,12 +1133,12 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
     // Clicking Input Mode row (index 4) cycles channel routing in 1 click; clicking Latency Trim row (index 6)
     // opens exact ValueInput and lights `active_edit` strictly on row 6.
     let mode_before = aud.rows[4].value.clone();
-    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 4,
         activate: true,
     })
     .unwrap();
-    app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 6,
         activate: true,
     })
@@ -1099,9 +1171,9 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
         },
     })
     .unwrap();
-    let deg_node = app.selected_node().unwrap();
+    let deg_node = app.editor().workspace().selection().node().unwrap();
     app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
-    app.apply_pointer_op(
+    app.apply(
         cadence_app::pointer::MaterialOp::MarqueeSelectPatternNotes {
             start_step: 0,
             end_step: 3,
@@ -1110,23 +1182,38 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
         },
     )
     .unwrap();
-    assert_eq!(app.pattern_selection().selected_notes.len(), 2);
+    assert_eq!(
+        app.editor()
+            .workspace()
+            .pattern_selection()
+            .selected_notes
+            .len(),
+        2
+    );
     app.press_keys(["Ctrl+c"]).unwrap();
     // Target step 8 at MIDI 61 (chromatic C#4 in D minor / C minor) -> paste + move +1 step!
-    app.apply_pointer_op(cadence_app::pointer::MaterialOp::ClickPatternNoteCell {
+    app.apply(cadence_app::pointer::MaterialOp::ClickPatternNoteCell {
         step: 8,
         midi: 61,
         voice: None,
     })
     .unwrap();
     app.press_keys(["Ctrl+v"]).unwrap();
-    assert_eq!(app.pattern_selection().selected_notes.len(), 2);
-    app.apply_pointer_op(cadence_app::pointer::DragOp::MovePatternMultiNotes {
+    assert_eq!(
+        app.editor()
+            .workspace()
+            .pattern_selection()
+            .selected_notes
+            .len(),
+        2
+    );
+    app.apply(cadence_app::pointer::DragOp::MovePatternMultiNotes {
         delta_step: 1,
         delta_midi: 0,
     })
     .unwrap();
-    let NodeBody::Notes { events, .. } = &app.project().node(deg_node).unwrap().body else {
+    let NodeBody::Notes { events, .. } = &app.document().project().node(deg_node).unwrap().body
+    else {
         unreachable!();
     };
     assert!(
@@ -1139,7 +1226,7 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
         edit: Edit::SetBars { bars: 32 },
     })
     .unwrap();
-    let lane0 = app.project().lanes[0].id;
+    let lane0 = app.document().project().lanes[0].id;
     let pl0_id = 9_401;
     app.apply(Action::Edit {
         edit: Edit::PutPlacement {
@@ -1149,7 +1236,7 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
     })
     .unwrap();
     app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::MarqueeSelectArrange {
+    app.apply(cadence_app::pointer::ScoreOp::MarqueeSelectArrange {
         start_row: 0,
         end_row: 0,
         start_step: 256,
@@ -1158,15 +1245,21 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
     .unwrap();
     app.press_keys(["Ctrl+c"]).unwrap();
     app.press_keys(["Esc"]).unwrap();
-    assert!(!app.has_arrange_multi_selection());
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: lane0 })
+    assert!(!app
+        .editor()
+        .workspace()
+        .arrange()
+        .selection()
+        .has_multi_selection());
+    app.apply(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: lane0 })
         .unwrap();
     // Seek to non-bar-aligned step 276 (bar 17 + 4 steps) and paste!
-    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SeekArrangeStep { step: 276 })
+    app.apply(cadence_app::pointer::ScoreOp::SeekArrangeStep { step: 276 })
         .unwrap();
     app.press_keys(["Ctrl+v"]).unwrap();
     assert!(
-        app.project()
+        app.document()
+            .project()
             .lane(lane0)
             .unwrap()
             .placements
@@ -1179,33 +1272,33 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
     //    `FileHub` row while search is active activates the row in 1 click.
     let default_bpm = cadence_core::material::Project::default().bpm.as_f64();
     app.press_keys(["Ctrl+i"]).unwrap();
-    app.apply_pointer_op(
+    app.apply(
         app.overlay_stamp()
             .unwrap()
             .respond(cadence_app::pointer::SheetOp::SelectRow(1)),
     )
     .unwrap();
     app.press_keys(["Right", "Right", "Right"]).unwrap();
-    assert!((app.project().bpm.as_f64() - default_bpm).abs() > 1.0);
-    app.apply_pointer_op(
+    assert!((app.document().project().bpm.as_f64() - default_bpm).abs() > 1.0);
+    app.apply(
         app.overlay_stamp()
             .unwrap()
             .respond(cadence_app::pointer::SheetOp::ResetRow(1)),
     )
     .unwrap();
-    assert!((app.project().bpm.as_f64() - default_bpm).abs() < 1e-3);
+    assert!((app.document().project().bpm.as_f64() - default_bpm).abs() < 1e-3);
     app.press_keys(["Esc"]).unwrap();
 
     app.apply(StudioCommand::OpenSettings).unwrap();
     // Adjust UI Scale row (index 2) upward, then Alt-reset it back to 100% (1.0).
-    app.apply_pointer_op(
+    app.apply(
         app.overlay_stamp()
             .unwrap()
             .respond(cadence_app::pointer::SheetOp::ActivateRow(2)),
     )
     .unwrap();
     assert!((app.config().ui_scale - 1.0).abs() > 0.01);
-    app.apply_pointer_op(
+    app.apply(
         app.overlay_stamp()
             .unwrap()
             .respond(cadence_app::pointer::SheetOp::ResetRow(2)),
@@ -1215,12 +1308,12 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
     app.press_keys(["Esc"]).unwrap();
 
     // Open FileHub Save tab, enter `/` search mode, then 1-click row 0 -> clears search & activates row!
-    app.apply(cadence_app::FileHubTarget::Tab(
-        cadence_app::FileHubTab::Save,
+    app.apply(cadence_app::StudioCommand::FileHub(
+        cadence_app::FileHubTarget::Tab(cadence_app::FileHubTab::Save),
     ))
     .unwrap();
     app.press_keys(["/"]).unwrap();
-    app.apply_pointer_op(
+    app.apply(
         app.overlay_stamp()
             .unwrap()
             .respond(cadence_app::pointer::SheetOp::ActivateRow(0)),
