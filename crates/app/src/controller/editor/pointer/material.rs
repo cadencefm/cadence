@@ -275,7 +275,9 @@ impl MaterialOp {
                 node_id,
                 preset,
             } => app.branch_pattern_node(tile, node_id, preset),
-            Self::ToggleTransformBypass { node_id } => app.toggle_transform_bypass(node_id),
+            Self::ToggleTransformBypass { node_id } => {
+                app.apply(BypassTarget::Node(node_id).toggle())
+            }
             Self::CycleTransformMode { node_id } => app.cycle_transform_mode(node_id),
             Self::ClearPattern { node_id } => app.clear_pattern_node(node_id),
             Self::ClearPatternPitchRow { node_id, midi } => {

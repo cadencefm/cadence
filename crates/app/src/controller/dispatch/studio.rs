@@ -6,8 +6,8 @@ impl StudioCommand {
         use StudioCommand::*;
         match self {
             DismissOverlay => return app.dismiss_active_overlay(),
-            LeaveJam => return Ok(app.leave_jam()),
-            ToggleJam => return app.toggle_jam(),
+            LeaveJam => return app.set_performance_mode(false),
+            ToggleJam => return app.set_performance_mode(app.input().mode() != WorkspaceMode::Jam),
             OpenPalette => app.open_palette(String::new()),
             ToggleHelp => app.toggle_help(),
             Cut => return app.cut_selection(),
@@ -134,13 +134,19 @@ impl StudioCommand {
                 ))
             }
             ToggleTransformBypass => {
-                if let Some(result) = app.detail_toggle_chain_bypass() {
-                    return result;
-                }
-                return app.toggle_entity_bypass(EntityRef::Node(
-                    app.selected_node()
+                let node = match app.selected_control().map(|c| c.target) {
+                    Some(ControlTarget::Chain { node, .. })
+                        if app
+                            .node(node)
+                            .is_some_and(|n| matches!(n.body, NodeBody::Apply { .. })) =>
+                    {
+                        node
+                    }
+                    _ => app
+                        .selected_node()
                         .context("Select a transform stage to bypass")?,
-                ));
+                };
+                return app.apply(BypassTarget::Node(node).toggle());
             }
             AddControlTransform => return app.begin_wrap_control(
                 app.active_chain_site().context(
@@ -181,9 +187,13 @@ impl TransportCommand {
             TransportCommand::LoopSection => app.loop_section_at_cursor(),
             TransportCommand::ClearLoop => app.apply(Action::ClearLoop),
             TransportCommand::CancelAllPending => app.apply(Action::CancelPending { all: true }),
-            TransportCommand::CycleLaunchBoundary => app.cycle_launch_boundary(1),
+            TransportCommand::CycleLaunchBoundary => {
+                app.apply(TimingChange::Nudge(TimingField::Launch, 1, false))
+            }
             TransportCommand::OpenCyclePicker => app.open_cycle_boundary_picker(),
-            TransportCommand::ToggleEditTiming => app.toggle_edit_timing(),
+            TransportCommand::ToggleEditTiming => {
+                app.apply(TimingChange::Nudge(TimingField::Edits, 1, false))
+            }
             TransportCommand::CycleEndRule => app.apply(Action::SetEndRule {
                 rule: app.end_rule().next(),
             }),
@@ -197,5 +207,23 @@ impl TransportCommand {
             TransportCommand::ClearMeters => app.apply(Action::ClearMeters { rack: None }),
             TransportCommand::OpenBounceDialog => app.open_bounce_dialog(),
         }
+    }
+}
+
+impl App {
+    pub(super) fn set_performance_mode(&mut self, enabled: bool) -> Result<Outcome> {
+        if !enabled && self.input().mode() != WorkspaceMode::Jam {
+            return Ok(Outcome::default());
+        }
+        let mut out = self.cancel_active_preview_browser()?;
+        self.dismiss_transient_modals();
+        self.select_jam_mode(enabled);
+        if !enabled {
+            out.merge(self.release_held());
+            if self.has_preview_audition() {
+                out.merge(self.stop_preview_audition_silent());
+            }
+        }
+        Ok(out)
     }
 }

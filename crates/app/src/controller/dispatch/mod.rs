@@ -7,6 +7,7 @@ mod macros;
 mod material;
 mod menu;
 mod mixer;
+pub use mixer::{BypassTarget, MixTarget};
 pub(crate) mod playback;
 mod rack;
 pub(crate) mod recording;
@@ -16,7 +17,7 @@ mod studio;
 pub(crate) mod zones;
 
 use cadence_core::rack::ModuleSampleKey;
-pub(crate) use material::push_modulation;
+pub(crate) use material::{push_modulation, TimingChange, TimingField};
 pub(crate) use mixer::{effect_description, push_rack_send};
 pub(crate) use rack::ExplicitPreset;
 pub(crate) use sample::{RegionChange, SliceGesture};
@@ -40,9 +41,13 @@ pub(crate) enum Request {
     Studio(StudioCommand),
     Radial(crate::radial::RadialCommand),
     Write(document::Write),
-    LaneSwitch(Id, MixFlag, SwitchIntent),
-    RackSwitch(RackRef, MixFlag, SwitchIntent),
+    Audition(AuditionRequest),
+    Switch(MixTarget, MixFlag, SwitchIntent),
+    Bypass(BypassTarget, SwitchIntent),
     ClearLaneSwitches(MixFlag),
+    Jam(bool),
+    Timing(TimingChange),
+    KeepSelectedTake,
     TogglePlay,
     PlayOrStopPreview,
     ReviewStage,
@@ -57,10 +62,6 @@ pub(crate) enum Request {
     ForkInTile {
         source: Id,
         tile: TileId,
-    },
-    MaterialBypass {
-        node: Id,
-        bypassed: bool,
     },
     SectionLength(Id, u32, bool),
     SectionKey(Id, cadence_core::material::Key, bool),
@@ -100,6 +101,24 @@ impl From<Request> for SessionCommand {
         Self(request)
     }
 }
+impl From<AuditionRequest> for SessionCommand {
+    fn from(request: AuditionRequest) -> Self {
+        Self(Request::Audition(request))
+    }
+}
+
+impl From<TimingChange> for SessionCommand {
+    fn from(change: TimingChange) -> Self {
+        Self(Request::Timing(change))
+    }
+}
+
+impl From<TransportCommand> for SessionCommand {
+    fn from(command: TransportCommand) -> Self {
+        Self(Request::Studio(StudioCommand::Transport(command)))
+    }
+}
+
 impl From<document::Write> for SessionCommand {
     fn from(write: document::Write) -> Self {
         Self(Request::Write(write))
@@ -107,15 +126,24 @@ impl From<document::Write> for SessionCommand {
 }
 
 impl SessionCommand {
+    /// Set performance mode explicitly, independent of the current shortcut context.
+    pub fn jam(enabled: bool) -> Self {
+        Self(Request::Jam(enabled))
+    }
+
     fn execute(self, app: &mut App) -> Result<Outcome> {
         match self.0 {
             Request::Action(action) => action.execute(app),
             Request::Studio(command) => command.execute(app),
             Request::Radial(command) => command.execute(app),
+            Request::Audition(request) => request.execute(app),
             Request::Write(write) => write.publish(app),
-            Request::LaneSwitch(lane, flag, intent) => app.switch_lane(lane, flag, intent),
-            Request::RackSwitch(rack, flag, intent) => app.switch_rack(rack, flag, intent),
+            Request::Switch(target, flag, intent) => target.change(app, flag, intent),
+            Request::Bypass(target, intent) => target.change(app, intent),
             Request::ClearLaneSwitches(flag) => app.clear_every_lane_flag(flag),
+            Request::Jam(enabled) => app.set_performance_mode(enabled),
+            Request::Timing(change) => change.execute(app),
+            Request::KeepSelectedTake => app.keep_take_selection(),
             Request::TogglePlay => app.apply_play(!app.live().playing),
             Request::PlayOrStopPreview => app.toggle_play_or_stop_preview(),
             Request::ReviewStage => app.toggle_stage_key(),
@@ -126,7 +154,6 @@ impl SessionCommand {
                 app.apply_create_node(Some(name), body, tile)
             }
             Request::ForkInTile { source, tile } => app.apply_fork_node(source, None, Some(tile)),
-            Request::MaterialBypass { node, bypassed } => app.apply_set_node_bypass(node, bypassed),
             Request::SectionLength(id, steps, coalesce) => {
                 app.apply_resize_section_with_coalesce(id, steps, Some(coalesce))
             }
@@ -235,20 +262,21 @@ impl Action {
                 ..Outcome::default()
             }),
             Action::SetLaneMuted { lane, muted } => {
-                app.switch_lane(lane, MixFlag::Mute, SwitchIntent::Set(muted))
+                MixTarget::Lane(lane).change(app, MixFlag::Mute, SwitchIntent::Set(muted))
             }
             Action::SetLaneSolo { lane, solo } => {
-                app.switch_lane(lane, MixFlag::Solo, SwitchIntent::Set(solo))
+                MixTarget::Lane(lane).change(app, MixFlag::Solo, SwitchIntent::Set(solo))
             }
             Action::SetRackMuted { rack, muted } => {
-                app.switch_rack(rack, MixFlag::Mute, SwitchIntent::Set(muted))
+                MixTarget::Rack(rack).change(app, MixFlag::Mute, SwitchIntent::Set(muted))
             }
             Action::SetRackSolo { rack, solo } => {
-                app.switch_rack(rack, MixFlag::Solo, SwitchIntent::Set(solo))
+                MixTarget::Rack(rack).change(app, MixFlag::Solo, SwitchIntent::Set(solo))
             }
             Action::ClearMeters { rack } => Ok(app.clear_meters(rack)),
             Action::Play { playing } => app.apply_play(playing),
             Action::Stop => app.apply_stop(),
+            Action::StopAudition => app.stop_audition(),
             Action::AudioPanic => app.apply_audio_panic(),
             Action::Advance { steps } => Ok(app.advance(steps)),
             Action::CueSelection { play } => app.cue_selection(play),
@@ -413,12 +441,14 @@ impl Action {
                 zone,
                 module,
                 bypassed,
-            } => app.apply_rack_set_module_bypass(rack, zone, module, bypassed),
+            } => {
+                BypassTarget::Module { rack, zone, module }.change(app, SwitchIntent::Set(bypassed))
+            }
             Action::RackSetZoneMuted { rack, zone, muted } => {
-                app.apply_rack_set_zone_muted(rack, zone, muted)
+                MixTarget::Zone { rack, zone }.change(app, MixFlag::Mute, SwitchIntent::Set(muted))
             }
             Action::RackSetZoneSolo { rack, zone, solo } => {
-                app.apply_rack_set_zone_solo(rack, zone, solo)
+                MixTarget::Zone { rack, zone }.change(app, MixFlag::Solo, SwitchIntent::Set(solo))
             }
             Action::RackConnectCable {
                 rack,
@@ -443,7 +473,7 @@ impl Action {
                 rack,
                 modulator,
                 bypassed,
-            } => app.apply_rack_set_modulator_bypass(rack, modulator, bypassed),
+            } => BypassTarget::RackMod { rack, modulator }.change(app, SwitchIntent::Set(bypassed)),
             Action::RackSetModulatorTriggerLane {
                 rack,
                 modulator,
@@ -484,7 +514,7 @@ impl Action {
                 position,
             } => app.apply_move_effect(device, rack, position),
             Action::SetEffectBypass { device, bypassed } => {
-                app.apply_set_effect_bypass(device, bypassed)
+                BypassTarget::Effect(device).change(app, SwitchIntent::Set(bypassed))
             }
             Action::RenameEffect { device, name } => app.apply_rename_effect(device, name),
             Action::AddLaunchable { lane, entry } => app.add_launchable(lane, entry),
@@ -610,7 +640,12 @@ impl Action {
                 launch,
                 edits,
                 late_tolerance_steps,
-            } => app.apply_set_timing(launch, edits, late_tolerance_steps),
+            } => TimingChange::Set {
+                launch,
+                edits,
+                late_tolerance_steps,
+            }
+            .execute(app),
             Action::SetFilterEnvSource { device, node } => {
                 app.apply_set_filter_env_source(device, node)
             }
@@ -651,7 +686,6 @@ impl Action {
             }
             Action::SetMonitor { visible } => app.set_monitor_visible(visible),
             Action::Audition { node, length } => app.start_audition(node, length),
-            Action::StopAudition => app.stop_audition(),
             Action::ZoneSelect { rack, zone } => app.apply_zone_select(rack, &zone),
             Action::ZoneStep { rack, delta } => app.apply_zone_step(rack, delta),
             Action::ZoneAdd {

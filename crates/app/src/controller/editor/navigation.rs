@@ -492,16 +492,6 @@ impl App {
         }
     }
 
-    pub fn set_jam_mode(&mut self, enabled: bool) -> Outcome {
-        if enabled {
-            self.enter_jam()
-        } else if self.is_jam() {
-            self.leave_jam()
-        } else {
-            Outcome::default()
-        }
-    }
-
     pub fn set_mixer_slot(&mut self, slot: MixerSlot) {
         self.editor
             .workspace
@@ -597,7 +587,7 @@ impl App {
     }
     pub(crate) fn back(&mut self) -> Result<Outcome> {
         if self.is_any_auditioning() {
-            return self.stop_audition();
+            return self.apply(Action::StopAudition);
         }
         if self.editor.workspace.dismiss_patchbay_cable() {
             self.set_status("Patchbay · cable deselected");
@@ -781,7 +771,7 @@ impl App {
                         return self.toggle_material();
                     }
                 }
-                self.audition_current()
+                self.apply(AuditionRequest::CurrentNote)
             }
             Some(layout::DeckKind::Mixer) => {
                 self.clamp_mixer_slot();
@@ -1322,7 +1312,7 @@ mod tests {
             .id;
 
         app.set_selected_rack(RackRef::Rack(other_rack));
-        app.placement_audition(pl0_id).unwrap();
+        app.apply(AuditionRequest::Placement(pl0_id)).unwrap();
         let aud = app.live().audition.expect("audition started");
         assert_eq!(
             aud.rack, lane0_rack,

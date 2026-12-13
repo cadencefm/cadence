@@ -1567,27 +1567,27 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
     .unwrap();
     let unloaded_kit = app.selected_voice_rack_id().unwrap();
     app.open_rack(RackRef::Rack(unloaded_kit)).unwrap();
-    app.set_jam_mode(true);
-    assert!(app.is_jam(), "set_jam_mode(true) must enter Jam mode");
+    app.apply(cadence_app::SessionCommand::jam(true)).unwrap();
+    assert!(app.is_jam(), "Enabling Jam enters performance mode");
     let unassigned_err = app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
     assert!(
         unassigned_err.is_err(),
         "Jam must reject Rack with unassigned Sampler module instead of playing silence"
     );
-    app.set_jam_mode(false);
+    app.apply(cadence_app::SessionCommand::jam(false)).unwrap();
 
     app.apply(Action::ZoneSetSample {
         rack: Some(unloaded_kit),
         path: "./missing_hit.wav".into(),
     })
     .unwrap();
-    app.set_jam_mode(true);
+    app.apply(cadence_app::SessionCommand::jam(true)).unwrap();
     let jam_err = app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
     assert!(
         jam_err.is_err(),
         "Jam must reject Rack with unavailable sample path"
     );
-    app.set_jam_mode(false);
+    app.apply(cadence_app::SessionCommand::jam(false)).unwrap();
 
     // Load a synthetic WAV into Zone 1 -> Jam now succeeds.
     let hit_wav = dir.path().join("hit.wav");
@@ -1597,7 +1597,7 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
         path: "./hit.wav".into(),
     })
     .unwrap();
-    app.set_jam_mode(true);
+    app.apply(cadence_app::SessionCommand::jam(true)).unwrap();
     let jam_ok = app
         .handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
         .unwrap();

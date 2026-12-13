@@ -26,15 +26,12 @@ impl App {
         self.input().octave()
     }
 
-    pub(crate) fn enter_jam(&mut self) -> Outcome {
-        let out = match self.cancel_active_preview_browser() {
-            Ok(out) => out,
-            Err(error) => {
-                self.set_status(error.to_string());
-                return Outcome::default();
-            }
-        };
-        self.dismiss_transient_modals();
+    pub(in crate::controller) fn select_jam_mode(&mut self, enabled: bool) {
+        if !enabled {
+            self.editor.input.enter_studio();
+            self.set_status("Left Jam");
+            return;
+        }
         self.editor.input.enter_jam();
         self.editor.workspace.set_bloom_active(false);
         let jam_rack = self.jam_rack();
@@ -47,17 +44,6 @@ impl App {
             Some(rack) => format!("Jam · notes play {}", rack.name),
             None => "Jam".into(),
         });
-        out
-    }
-
-    pub(crate) fn leave_jam(&mut self) -> Outcome {
-        self.editor.input.enter_studio();
-        self.set_status("Left Jam");
-        let mut out = self.release_held();
-        if self.has_preview_audition() {
-            out.merge(self.stop_preview_audition_silent());
-        }
-        out
     }
 
     pub(crate) fn handle_jam(&mut self, key: KeyEvent, sustain_notes: bool) -> Result<Outcome> {
@@ -75,7 +61,7 @@ impl App {
             };
         };
         match verb {
-            JamVerb::Leave => Ok(self.leave_jam()),
+            JamVerb::Leave => self.apply(SessionCommand::jam(false)),
             JamVerb::Play => self.apply(Request::PlayOrStopPreview),
             JamVerb::CancelQueued => self.apply(Action::CancelPending { all: false }),
             JamVerb::ToggleLoop => self.apply(Action::ToggleLoop),
@@ -266,20 +252,20 @@ mod tests {
         // Single-zone synth keeps current octave untouched.
         app.set_selected_rack(RackRef::Rack(synth_id));
         app.editor.input.shift_octave(4 - app.note_octave());
-        app.enter_jam();
+        app.apply(SessionCommand::jam(true)).unwrap();
         assert_eq!(app.note_octave(), 4);
-        app.leave_jam();
+        app.apply(SessionCommand::jam(false)).unwrap();
 
         // Multi-zone kit with out-of-range octave (4 = MIDI 60..71 vs pads 36..51) snaps to 2.
         app.set_selected_rack(RackRef::Rack(kit_id));
         app.editor.input.shift_octave(4 - app.note_octave());
-        app.enter_jam();
+        app.apply(SessionCommand::jam(true)).unwrap();
         assert_eq!(app.note_octave(), 2);
-        app.leave_jam();
+        app.apply(SessionCommand::jam(false)).unwrap();
 
         // Multi-zone kit with overlapping octave (3 = MIDI 48..59 overlaps Ride 51) preserves 3.
         app.editor.input.shift_octave(3 - app.note_octave());
-        app.enter_jam();
+        app.apply(SessionCommand::jam(true)).unwrap();
         assert_eq!(app.note_octave(), 3);
     }
 }

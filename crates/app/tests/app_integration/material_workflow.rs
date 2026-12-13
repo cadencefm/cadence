@@ -498,7 +498,7 @@ fn jam_release_owns_original_instrument_and_non_release_notes_are_finite() {
     })
     .unwrap();
     let first = app.selected_voice_rack_id().unwrap();
-    app.set_jam_mode(true);
+    app.apply(cadence_app::SessionCommand::jam(true)).unwrap();
     let on = key(&mut app, 'z', KeyEventKind::Press);
     use cadence_app::LiveNoteEvent::{Off, On};
     assert!(

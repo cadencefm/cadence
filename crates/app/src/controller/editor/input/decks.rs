@@ -1,6 +1,6 @@
 //! Song-level deck verb helpers (`Take`, `Graph`, `Bank` launchpad) dispatched from `keymap.rs`.
 use super::*;
-use crate::live_session::{MixFlag, SwitchIntent};
+use crate::live_session::MixFlag;
 use crate::workspace::{BankSlot, BankTarget};
 
 impl App {
@@ -250,7 +250,10 @@ impl App {
             return Ok(Outcome::default());
         };
         if let Some(entry) = slot {
-            return self.toggle_node_audition(entry.node, Some(rack_id));
+            return self.apply(AuditionRequest::ToggleNode {
+                node: entry.node,
+                rack: Some(rack_id),
+            });
         }
         Ok(Outcome::default())
     }
@@ -269,6 +272,6 @@ impl App {
         let Some(BankSlot { lane, .. }) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };
-        self.apply(Request::LaneSwitch(lane, flag, SwitchIntent::Toggle))
+        self.apply(MixTarget::Lane(lane).toggle(flag))
     }
 }

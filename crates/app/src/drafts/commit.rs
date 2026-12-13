@@ -447,7 +447,7 @@ impl App {
             WorkflowOutcome::Continue => Ok(Outcome::default()),
             WorkflowOutcome::Cancel => {
                 self.cancel_workflow_origin();
-                Ok(self.stop_preview_audition_silent())
+                self.apply(AuditionRequest::EndPreview)
             }
             WorkflowOutcome::ChooseSample => self.begin_sample_browser(BrowserTarget::Workflow),
             WorkflowOutcome::BrowseFolder => self.request_workflow_folder(),
@@ -475,14 +475,11 @@ impl App {
                         )
                     }
                 };
-                let midi = self.project().root_midi;
-                self.toggle_rack_preview(
-                    preview::PreviewAuditionTarget::WorkflowPreset { preset_id, midi },
-                    rack,
-                    midi,
-                    0.8,
-                    format!("{name} ({})", cadence_core::music::note_name(midi)),
-                )
+                self.apply(AuditionRequest::Preset {
+                    preset_id,
+                    patch: rack,
+                    name,
+                })
             }
             WorkflowOutcome::Submit(plan) => match self.commit_workflow(&plan) {
                 Ok(outcome) => Ok(outcome),

@@ -115,7 +115,7 @@ impl App {
         };
         let id = lane.id;
         let name = lane.name.clone();
-        let mut out = self.apply(Request::LaneSwitch(id, flag, intent))?;
+        let mut out = self.apply(Request::Switch(MixTarget::Lane(id), flag, intent))?;
         let (state, display) = match flag {
             MixFlag::Mute if self.effective_lane_muted(id) => ("MUTED", "Muted"),
             MixFlag::Mute => ("ACTIVE", "Unmuted"),
@@ -435,7 +435,7 @@ impl App {
                 if self.playing_loop().is_some() {
                     self.apply(Action::ClearLoop)?
                 } else {
-                    self.loop_section_at_cursor()
+                    self.apply(TransportCommand::LoopSection)
                         .unwrap_or_else(|_| Outcome::default())
                 }
             }

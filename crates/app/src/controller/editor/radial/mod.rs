@@ -310,9 +310,9 @@ pub enum RadialCommand {
     // ── Shared Entity Verbs ──
     RenameEntity(EntityRef),
     DeleteEntity(EntityRef),
-    ToggleEntityBypass(EntityRef),
-    ToggleEntityMute(EntityRef),
-    ToggleEntitySolo(EntityRef),
+    ToggleBypass(crate::BypassTarget),
+    ToggleMute(crate::MixTarget),
+    ToggleSolo(crate::MixTarget),
 
     // ── Arrange Placement ──
     OpenArrangePlacement {

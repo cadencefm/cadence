@@ -1,7 +1,8 @@
 //! Material, arrangement, modulation, and ducking action handlers.
 use crate::*;
 use cadence_core::material::{
-    ConductorSlots, ContextMode, Item, Node, NodeBody, TransformOp, VoiceSlots, MAX_NAME_LEN,
+    Boundary, ConductorSlots, ContextMode, EditTiming, Item, LiveTiming, Node, NodeBody,
+    TransformOp, VoiceSlots, MAX_LATE_TOLERANCE, MAX_NAME_LEN,
 };
 use cadence_core::music::{NoteEvent, StepChange};
 use cadence_core::params::{ConductorSlotParam, ParamRef, VoiceSlotParam};
@@ -229,8 +230,18 @@ impl App {
         )
     }
 
-    pub(super) fn apply_set_node_bypass(&mut self, node: Id, bypassed: bool) -> Result<Outcome> {
-        let name = self.node(node).context("Node missing")?.display_name();
+    pub(super) fn apply_set_node_bypass(
+        &mut self,
+        node: Id,
+        intent: crate::live_session::SwitchIntent,
+    ) -> Result<Outcome> {
+        let target = self.node(node).context("Node missing")?;
+        let name = target.display_name();
+        let NodeBody::Apply { op, bypassed, .. } = &target.body else {
+            bail!("'{name}' is not a transform stage");
+        };
+        ensure!(op.can_bypass(), "{} cannot be bypassed", op.label());
+        let bypassed = intent.resolve(|| *bypassed);
         let state = if bypassed { "bypassed" } else { "active" };
         self.commit_material(
             vec![Edit::SetNodeBypass { node, bypassed }],
@@ -2302,36 +2313,116 @@ impl App {
         let label = format!("Song title {title}");
         self.commit(vec![Edit::RenameProject { title }], label)
     }
+}
 
-    pub(super) fn apply_set_timing(
-        &mut self,
-        launch: Option<cadence_core::material::Boundary>,
-        edits: Option<cadence_core::material::EditTiming>,
+/// Timing changes share validation, history and the launch choices for this project.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TimingField {
+    Launch,
+    Edits,
+    Tolerance,
+}
+
+pub(crate) enum TimingChange {
+    Set {
+        launch: Option<Boundary>,
+        edits: Option<EditTiming>,
         late_tolerance_steps: Option<u32>,
-    ) -> Result<Outcome> {
-        if launch.is_none() && edits.is_none() && late_tolerance_steps.is_none() {
-            return Ok(Outcome::default());
-        }
-        let mut timing = self.project().timing;
-        if let Some(boundary) = launch {
-            timing.launch = boundary;
-        }
-        if let Some(edit_timing) = edits {
-            timing.edits = edit_timing;
-        }
-        if let Some(steps) = late_tolerance_steps {
-            timing.late_tolerance_steps = steps;
+    },
+    Reset(TimingField),
+    Nudge(TimingField, i32, bool),
+}
+
+impl TimingChange {
+    pub(super) fn execute(self, app: &mut App) -> Result<Outcome> {
+        let mut timing = app.project().timing;
+        let defaults = LiveTiming::default();
+        let mut gesture = None;
+        match self {
+            Self::Set {
+                launch,
+                edits,
+                late_tolerance_steps,
+            } => {
+                if launch.is_none() && edits.is_none() && late_tolerance_steps.is_none() {
+                    return Ok(Outcome::default());
+                }
+                timing.launch = launch.unwrap_or(timing.launch);
+                timing.edits = edits.unwrap_or(timing.edits);
+                timing.late_tolerance_steps =
+                    late_tolerance_steps.unwrap_or(timing.late_tolerance_steps);
+            }
+            Self::Reset(field) => match field {
+                TimingField::Launch => timing.launch = defaults.launch,
+                TimingField::Edits => timing.edits = defaults.edits,
+                TimingField::Tolerance => {
+                    timing.late_tolerance_steps = defaults.late_tolerance_steps
+                }
+            },
+            Self::Nudge(field, delta, repeat) => {
+                gesture = Some((document::CoalesceKey::SongTiming(field), repeat));
+                match field {
+                    TimingField::Launch => {
+                        let choices = Self::launch_choices(app.project());
+                        let index = choices
+                            .iter()
+                            .position(|&b| b == timing.launch)
+                            .unwrap_or_default();
+                        timing.launch = choices[(index as isize + delta as isize)
+                            .rem_euclid(choices.len() as isize)
+                            as usize];
+                    }
+                    TimingField::Edits => {
+                        timing.edits = match timing.edits {
+                            EditTiming::Now => EditTiming::Launch,
+                            EditTiming::Launch => EditTiming::Now,
+                        }
+                    }
+                    TimingField::Tolerance => {
+                        timing.late_tolerance_steps = timing
+                            .late_tolerance_steps
+                            .saturating_add_signed(delta)
+                            .min(MAX_LATE_TOLERANCE)
+                    }
+                }
+            }
         }
         let label = format!(
             "Live timing · launch {} · edits {} · late tolerance {} steps",
-            timing.launch.label(self.project()),
+            timing.launch.label(app.project()),
             match timing.edits {
-                cadence_core::material::EditTiming::Now => "now",
-                cadence_core::material::EditTiming::Launch => "follow launch",
+                EditTiming::Now => "now",
+                EditTiming::Launch => "follow launch",
             },
             timing.late_tolerance_steps
         );
-        self.commit(vec![Edit::SetLiveTiming { timing }], label)
+        let edits = vec![Edit::SetLiveTiming { timing }];
+        match gesture {
+            Some((key, repeat)) => app.commit_coalesced(edits, label, key, repeat),
+            None => app.commit(edits, label),
+        }
+    }
+    /// Ordered live-launch quantization choices: standard musical grid boundaries plus
+    /// `Boundary::Cycle { node }` for every named/shared node in the current project.
+    fn launch_choices(project: &Project) -> Vec<Boundary> {
+        let mut choices = vec![
+            Boundary::Now,
+            Boundary::Beat,
+            Boundary::Bar,
+            Boundary::Bars { count: 2 },
+            Boundary::Bars { count: 4 },
+            Boundary::Bars { count: 8 },
+        ];
+        let current = project.timing.launch;
+        if matches!(current, Boundary::Bars { .. }) && !choices.contains(&current) {
+            choices.push(current);
+        }
+        for node in &project.nodes {
+            if !project.is_inline_node(node.id) || current == (Boundary::Cycle { node: node.id }) {
+                choices.push(Boundary::Cycle { node: node.id });
+            }
+        }
+        choices
     }
 }
 

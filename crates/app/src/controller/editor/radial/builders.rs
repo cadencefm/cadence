@@ -735,7 +735,7 @@ impl App {
                     } else {
                         "Bypass Stage"
                     },
-                    RadialCommand::ToggleEntityBypass(EntityRef::Node(node_id)),
+                    RadialCommand::ToggleBypass(crate::BypassTarget::Node(node_id)),
                     Some(if *bypassed { "BYP" } else { "OFF" }.into()),
                 ));
             }
@@ -1157,13 +1157,13 @@ impl App {
         petals.push(RadialPetal::action_with_badge(
             'w',
             "Toggle Mute",
-            RadialCommand::ToggleEntityMute(EntityRef::Lane(lane_id)),
+            RadialCommand::ToggleMute(crate::MixTarget::Lane(lane_id)),
             Some(if muted { "MUTED" } else { "OFF" }.into()),
         ));
         petals.push(RadialPetal::action_with_badge(
             's',
             "Toggle Solo",
-            RadialCommand::ToggleEntitySolo(EntityRef::Lane(lane_id)),
+            RadialCommand::ToggleSolo(crate::MixTarget::Lane(lane_id)),
             Some(if solo { "SOLO" } else { "OFF" }.into()),
         ));
         if let Some(rid) = rack_id {
@@ -2144,7 +2144,7 @@ impl App {
                 } else {
                     "Bypass Module"
                 },
-                RadialCommand::ToggleEntityBypass(EntityRef::Module {
+                RadialCommand::ToggleBypass(crate::BypassTarget::Module {
                     rack: rack_id,
                     zone: zone_id,
                     module: module_id,
@@ -2321,7 +2321,7 @@ impl App {
                 } else {
                     "Mute Zone"
                 },
-                RadialCommand::ToggleEntityMute(EntityRef::Zone {
+                RadialCommand::ToggleMute(crate::MixTarget::Zone {
                     rack: rack_id,
                     zone: zone_id,
                 }),
@@ -2334,7 +2334,7 @@ impl App {
                 } else {
                     "Solo Zone"
                 },
-                RadialCommand::ToggleEntitySolo(EntityRef::Zone {
+                RadialCommand::ToggleSolo(crate::MixTarget::Zone {
                     rack: rack_id,
                     zone: zone_id,
                 }),
@@ -2416,7 +2416,7 @@ impl App {
         petals.push(RadialPetal::action_with_badge(
             'w',
             "Toggle Bypass",
-            RadialCommand::ToggleEntityBypass(EntityRef::Effect(device_id)),
+            RadialCommand::ToggleBypass(crate::BypassTarget::Effect(device_id)),
             Some(if bypassed { "BYP" } else { "OFF" }.into()),
         ));
         if is_filter {
@@ -2605,7 +2605,7 @@ impl App {
         petals.push(RadialPetal::action_with_badge(
             'w',
             if m.bypassed { "Enable" } else { "Bypass" },
-            RadialCommand::ToggleEntityBypass(EntityRef::RackMod { rack, modulator }),
+            RadialCommand::ToggleBypass(crate::BypassTarget::RackMod { rack, modulator }),
             Some(if m.bypassed { "BYP" } else { "ON" }.into()),
         ));
         petals.push(RadialPetal::action(
@@ -2699,14 +2699,14 @@ impl App {
         petals.push(RadialPetal::action_with_badge(
             'w',
             "Toggle Mute",
-            RadialCommand::ToggleEntityMute(EntityRef::Rack(rack)),
+            RadialCommand::ToggleMute(crate::MixTarget::Rack(rack)),
             Some(if muted { "MUTED" } else { "OFF" }.into()),
         ));
         if !is_master {
             petals.push(RadialPetal::action_with_badge(
                 's',
                 "Toggle Solo",
-                RadialCommand::ToggleEntitySolo(EntityRef::Rack(rack)),
+                RadialCommand::ToggleSolo(crate::MixTarget::Rack(rack)),
                 Some(if solo { "SOLO" } else { "OFF" }.into()),
             ));
         }
@@ -2932,13 +2932,13 @@ impl App {
             petals.push(RadialPetal::action_with_badge(
                 'w',
                 "Lane Mute",
-                RadialCommand::ToggleEntityMute(EntityRef::Lane(lane.id)),
+                RadialCommand::ToggleMute(crate::MixTarget::Lane(lane.id)),
                 Some(if muted { "MUTED" } else { "OFF" }.into()),
             ));
             petals.push(RadialPetal::action_with_badge(
                 's',
                 "Lane Solo",
-                RadialCommand::ToggleEntitySolo(EntityRef::Lane(lane.id)),
+                RadialCommand::ToggleSolo(crate::MixTarget::Lane(lane.id)),
                 Some(if solo { "SOLO" } else { "OFF" }.into()),
             ));
         }
@@ -2973,7 +2973,7 @@ impl App {
                             toggle_petal = Some(RadialPetal::action_with_badge(
                                 'w',
                                 if *bypassed { "Enable" } else { "Toggle Bypass" },
-                                RadialCommand::ToggleEntityBypass(EntityRef::Node(id)),
+                                RadialCommand::ToggleBypass(crate::BypassTarget::Node(id)),
                                 Some(if *bypassed { "BYP" } else { "ON" }.into()),
                             ));
                         }
@@ -2988,7 +2988,7 @@ impl App {
                     toggle_petal = Some(RadialPetal::action_with_badge(
                         'w',
                         "Toggle Mute",
-                        RadialCommand::ToggleEntityMute(EntityRef::Lane(id)),
+                        RadialCommand::ToggleMute(crate::MixTarget::Lane(id)),
                         Some(if muted { "MUTED" } else { "OFF" }.into()),
                     ));
                     (format!("LANE · {name}"), Some("Composition Lane".into()))
@@ -3002,7 +3002,7 @@ impl App {
                     toggle_petal = Some(RadialPetal::action_with_badge(
                         'w',
                         "Toggle Mute",
-                        RadialCommand::ToggleEntityMute(EntityRef::Rack(rack)),
+                        RadialCommand::ToggleMute(crate::MixTarget::Rack(rack)),
                         Some(if muted { "MUTED" } else { "OFF" }.into()),
                     ));
                     (format!("RACK · {name}"), Some("Voice Rack".into()))
@@ -3024,7 +3024,7 @@ impl App {
                             toggle_petal = Some(RadialPetal::action_with_badge(
                                 'w',
                                 "Toggle Bypass",
-                                RadialCommand::ToggleEntityBypass(EntityRef::Effect(id)),
+                                RadialCommand::ToggleBypass(crate::BypassTarget::Effect(id)),
                                 Some(if bypassed { "BYP" } else { "ON" }.into()),
                             ));
                         }
@@ -3033,7 +3033,7 @@ impl App {
                             toggle_petal = Some(RadialPetal::action_with_badge(
                                 'w',
                                 "Toggle Mute",
-                                RadialCommand::ToggleEntityMute(EntityRef::Rack(rack)),
+                                RadialCommand::ToggleMute(crate::MixTarget::Rack(rack)),
                                 Some(if muted { "MUTED" } else { "OFF" }.into()),
                             ));
                         }
@@ -3042,7 +3042,7 @@ impl App {
                             toggle_petal = Some(RadialPetal::action_with_badge(
                                 'w',
                                 "Toggle Mute",
-                                RadialCommand::ToggleEntityMute(EntityRef::Lane(id)),
+                                RadialCommand::ToggleMute(crate::MixTarget::Lane(id)),
                                 Some(if muted { "MUTED" } else { "OFF" }.into()),
                             ));
                         }

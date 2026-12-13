@@ -151,12 +151,12 @@ impl App {
                 }
                 let mut out = Outcome::default();
                 if self.is_any_auditioning() {
-                    out.merge(self.stop_audition()?);
+                    out.merge(self.apply(Action::StopAudition)?);
                     return Ok(out);
                 }
                 self.back()
             }
-            WorkspaceMode::Jam => Ok(self.leave_jam()),
+            WorkspaceMode::Jam => self.apply(SessionCommand::jam(false)),
         }
     }
 

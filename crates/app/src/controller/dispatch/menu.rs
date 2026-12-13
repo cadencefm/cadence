@@ -17,9 +17,13 @@ impl RadialCommand {
             // ── Shared Entity Verbs ──
             RadialCommand::RenameEntity(entity) => app.begin_rename_entity(entity),
             RadialCommand::DeleteEntity(entity) => app.request_delete_entity(entity),
-            RadialCommand::ToggleEntityBypass(entity) => app.toggle_entity_bypass(entity),
-            RadialCommand::ToggleEntityMute(entity) => app.toggle_entity_mute(entity),
-            RadialCommand::ToggleEntitySolo(entity) => app.toggle_entity_solo(entity),
+            RadialCommand::ToggleBypass(target) => app.apply(target.toggle()),
+            RadialCommand::ToggleMute(target) => {
+                app.apply(target.toggle(crate::live_session::MixFlag::Mute))
+            }
+            RadialCommand::ToggleSolo(target) => {
+                app.apply(target.toggle(crate::live_session::MixFlag::Solo))
+            }
 
             // ── Arrange Placement ──
             RadialCommand::OpenArrangePlacement {
@@ -103,15 +107,7 @@ impl RadialCommand {
             RadialCommand::PlaceExistingOnLane { lane_id } => {
                 app.open_place_existing_on_lane_picker(lane_id, app.arrange_ui().step)
             }
-            RadialCommand::AuditionLane { lane_id } => {
-                if let Ok(out) = app.lane_audition(lane_id) {
-                    Ok(out)
-                } else if let Some(rack_id) = app.lane(lane_id).map(|l| l.rack) {
-                    app.audition_rack_preview(rack_id)
-                } else {
-                    Ok(Outcome::default())
-                }
-            }
+            RadialCommand::AuditionLane { lane_id } => app.apply(AuditionRequest::Lane(lane_id)),
             RadialCommand::OpenRack { rack } => {
                 app.open_rack(rack)?;
                 Ok(Outcome::default())
@@ -169,7 +165,10 @@ impl RadialCommand {
                 source: node_id,
                 name: None,
             }),
-            RadialCommand::AuditionNode { node_id } => app.toggle_node_audition(node_id, None),
+            RadialCommand::AuditionNode { node_id } => app.apply(AuditionRequest::ToggleNode {
+                node: node_id,
+                rack: None,
+            }),
             RadialCommand::TogglePatternGhosts => Ok(app.toggle_pattern_ghosts()),
             RadialCommand::PatternVoicing { op } => app.apply_phrase_voicing_op(op),
             RadialCommand::PatternStackVoice => app.stack_chord_voice(),
@@ -253,7 +252,7 @@ impl RadialCommand {
                 app.set_selected_rack(RackRef::Rack(rack_id));
                 app.open_preset_browser()
             }
-            RadialCommand::AuditionRack { rack_id } => app.audition_rack_preview(rack_id),
+            RadialCommand::AuditionRack { rack_id } => app.apply(AuditionRequest::Rack(rack_id)),
             RadialCommand::RackAddZone { rack_id } => app.open_rack_add_zone_picker(rack_id),
 
             RadialCommand::RackOpenWaveform { rack_id } => app.rack_open_waveform(rack_id),
@@ -395,7 +394,7 @@ impl RadialCommand {
             }
 
             // ── Global Leader Commands ──
-            RadialCommand::EnterJam => Ok(app.enter_jam()),
+            RadialCommand::EnterJam => app.set_performance_mode(true),
             RadialCommand::OpenLinksMenu => app.open_focused_links_menu(),
             RadialCommand::FollowSource => app.execute_go_follow_source(),
             RadialCommand::NavigateEdge { end } => {

@@ -261,28 +261,4 @@ impl App {
             coalesce,
         ))
     }
-
-    /// Audition the currently focused Rack zone at its root MIDI note.
-    pub(crate) fn audition_focused_zone(&mut self, id: Id) -> Result<Outcome> {
-        let Some(zone) = self.voice_patch(id).and_then(|patch| {
-            let idx = self.active_zone_index(id, patch);
-            patch.zones.get(idx)
-        }) else {
-            return Ok(Outcome::default());
-        };
-        ensure!(
-            self.assets.zone_samples(id, zone) != state::ZoneSamples::Missing,
-            "Zone '{}' sample is unavailable · assign a WAV in the Sample Browser",
-            zone.name
-        );
-        let zone_id = zone.id;
-        let midi = zone.root_midi.clamp(zone.low_midi, zone.high_midi);
-        let preset_id = self
-            .overlays()
-            .preset_browser()
-            .and_then(|pb| pb.selected_item())
-            .map(|item| item.id.clone());
-        let label = format!("zone {} ({})", zone.name, format_midi_note(midi));
-        self.toggle_rack_voice_preview(id, Some(zone_id), preset_id, midi, 0.85, label)
-    }
 }

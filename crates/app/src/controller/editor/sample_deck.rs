@@ -11,7 +11,7 @@ use cadence_core::dsp::{
 };
 use cadence_core::rack::ModuleSampleKey;
 use cadence_core::rack::{module_sample_key, ModuleParam, SampleLoopMode, SamplerModule};
-use cadence_core::sampler::{SamplePreview, SampleSlice, MAX_SAMPLE_SLICES};
+use cadence_core::sampler::{SampleSlice, MAX_SAMPLE_SLICES};
 
 /// The same sampler operation can originate from a focused lens or a named module.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,7 +44,9 @@ impl SampleCommand {
             module_id: module,
         } = target;
         match self {
-            Self::Audition => app.audition_active_sample_slice(rack, zone, module),
+            Self::Audition => app.apply(AuditionRequest::Slice(module_sample_key(
+                rack, zone, module,
+            ))),
             Self::DetectHits => app.auto_slice_transients(rack, zone, module),
             Self::Grid => app.auto_slice_grid(rack, zone, module),
             Self::RenameSlice(index) => app.begin_rename_sample_slice(rack, zone, module, index),
@@ -694,47 +696,6 @@ impl App {
         self.begin_rename_sample_slice(inst, zone, module, index)
     }
 
-    pub(crate) fn audition_active_sample_slice(
-        &mut self,
-        inst: Id,
-        zone: u16,
-        module: u16,
-    ) -> Result<Outcome> {
-        let smp = self
-            .sampler_module_at(inst, zone, module)
-            .context("Sampler module missing")?;
-        let sample = self
-            .loaded_sample_for(inst, zone, module)
-            .with_context(|| self.sample_required())?;
-        let (a_start, a_end, label) = if let Some((idx, marker)) = active_slice_at_cursor(
-            smp.visible_markers(sample.frames),
-            self.sample_ui().cursor_frame(),
-        ) {
-            let name = marker
-                .label
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("Slice {}", idx + 1));
-            (marker.start_frame, marker.end_frame, name)
-        } else {
-            let (start, end) = smp.crop_bounds(sample.frames);
-            (start, end, "Sample".into())
-        };
-        let dur_ms =
-            (a_end.saturating_sub(a_start) as f64 / f64::from(sample.sample_rate.max(1))) * 1000.0;
-        let target = preview::PreviewAuditionTarget::SampleSlice {
-            rack_id: inst,
-            zone_id: zone,
-            module_id: module,
-            start_frame: a_start,
-            end_frame: a_end,
-        };
-        self.toggle_sample_preview(
-            target,
-            SamplePreview::region(sample, a_start, a_end),
-            format!("{label} ({dur_ms:.0}ms)"),
-        )
-    }
-
     pub(crate) fn handle_sample_deck_enter(
         &mut self,
         inst: Id,
@@ -748,7 +709,9 @@ impl App {
             SampleToolbarField::SnapZero => Ok(self.toggle_sample_snap()),
             SampleToolbarField::Cursor => match self.active_sample_marker(inst, zone, module) {
                 Some(index) => self.begin_rename_sample_slice(inst, zone, module, index),
-                None => self.audition_active_sample_slice(inst, zone, module),
+                None => self.apply(AuditionRequest::Slice(module_sample_key(
+                    inst, zone, module,
+                ))),
             },
             field @ (SampleToolbarField::LoopXfade
             | SampleToolbarField::Sensitivity

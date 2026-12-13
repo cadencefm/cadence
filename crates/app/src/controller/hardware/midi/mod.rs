@@ -9,7 +9,7 @@ mod record;
 #[cfg(test)]
 mod tests;
 
-use crate::live_session::{MixFlag, SwitchIntent};
+use crate::live_session::MixFlag;
 use crate::*;
 use cadence_core::midi_map::{
     FeedbackProtocol, MidiFeedback, MidiMapping, MidiPadMode, MidiProfile,
@@ -335,11 +335,8 @@ impl App {
                             if let Some(lane) = self.project().lanes.get(pad_idx) {
                                 let lane_id = lane.id;
                                 let lane_name = lane.name.clone();
-                                let mut out = self.apply(Request::LaneSwitch(
-                                    lane_id,
-                                    MixFlag::Mute,
-                                    SwitchIntent::Toggle,
-                                ))?;
+                                let mut out =
+                                    self.apply(MixTarget::Lane(lane_id).toggle(MixFlag::Mute))?;
                                 let state = if self.effective_lane_muted(lane_id) {
                                     "MUTED"
                                 } else {

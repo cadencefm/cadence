@@ -44,6 +44,107 @@ pub(crate) struct PreviewAuditionState {
     pub(crate) start_snapshot_generation: u32,
 }
 
+/// A musical request names its source. The audition owner derives identity, audio
+/// and feedback together so the sound cannot disagree with the active target.
+pub(crate) enum AuditionRequest {
+    Lane(Id),
+    Placement(Id),
+    ToggleNode {
+        node: Id,
+        rack: Option<Id>,
+    },
+    Picker {
+        node: Id,
+        rack: Option<Id>,
+    },
+    CurrentNote,
+    EditedNote {
+        midi: u8,
+        velocity: f32,
+    },
+    JamNote {
+        midi: u8,
+        velocity: f32,
+    },
+    Rack(Id),
+    Slice(cadence_core::rack::ModuleSampleKey),
+    Browser {
+        path: PathBuf,
+        sample: Arc<SampleData>,
+        label: String,
+    },
+    Preset {
+        preset_id: Option<String>,
+        patch: RackPatch,
+        name: String,
+    },
+    EndPreview,
+}
+
+impl AuditionRequest {
+    pub(in crate::controller::dispatch) fn execute(self, app: &mut App) -> Result<Outcome> {
+        match self {
+            Self::Lane(lane) => app.lane_audition(lane),
+            Self::Placement(id) => {
+                let Some((lane, placement)) = app.placement(id) else {
+                    return Ok(Outcome::default());
+                };
+                app.toggle_node_audition(placement.node, Some(lane.rack))
+            }
+            Self::ToggleNode { node, rack } => app.toggle_node_audition(node, rack),
+            Self::Picker { node, rack } => app.start_audition_on(
+                node,
+                match rack {
+                    Some(rack) => rack,
+                    None => app.audition_rack(node)?,
+                },
+                None,
+            ),
+            Self::CurrentNote => app.audition_current(),
+            Self::EditedNote { midi, velocity } => {
+                let mut out = Outcome::default();
+                app.attach_note_audition(&mut out, midi, velocity);
+                Ok(out)
+            }
+            Self::JamNote { midi, velocity } => {
+                let mut out = Outcome::default();
+                app.start_transient_note_audition(&mut out, None, midi, velocity);
+                Ok(out)
+            }
+            Self::Rack(rack_id) => app.audition_rack_preview(rack_id),
+            Self::Slice(key) => {
+                app.audition_active_sample_slice(key.rack_id, key.zone_id, key.module_id)
+            }
+            Self::Browser {
+                path,
+                sample,
+                label,
+            } => app.toggle_preview(
+                PreviewAuditionTarget::BrowserSample { path },
+                AuditionCommand::Sample(SamplePreview::full(sample)),
+                label,
+            ),
+            Self::Preset {
+                preset_id,
+                patch,
+                name,
+            } => {
+                let midi = app.project().root_midi;
+                app.toggle_preview(
+                    PreviewAuditionTarget::WorkflowPreset { preset_id, midi },
+                    AuditionCommand::Rack {
+                        patch,
+                        midi,
+                        velocity: 0.8,
+                    },
+                    format!("{name} ({})", cadence_core::music::note_name(midi)),
+                )
+            }
+            Self::EndPreview => Ok(app.stop_preview_audition_silent()),
+        }
+    }
+}
+
 impl App {
     /// Observe a full live [`cadence_core::runtime::AudioSnapshot`]: transport position
     /// advancement, pending landing, take recording, Follow, audition completion, and
@@ -95,7 +196,7 @@ impl App {
 
     /// Stop only off-timeline preview audition (and cancel any pending async browser audition)
     /// while preserving song transport and any active pattern audition.
-    pub(crate) fn stop_preview_audition(&mut self) -> Outcome {
+    fn stop_preview_audition(&mut self) -> Outcome {
         let out = self.stop_preview_audition_silent();
         self.set_status("Stopped audition");
         out
@@ -103,7 +204,7 @@ impl App {
 
     /// Stop off-timeline preview audition and cancel pending browser audition without
     /// clearing unrelated feedback.
-    pub(crate) fn stop_preview_audition_silent(&mut self) -> Outcome {
+    pub(in crate::controller::dispatch) fn stop_preview_audition_silent(&mut self) -> Outcome {
         self.playback.session.clear_preview_audition();
         self.feedback.finish_preview();
         self.stop_pending_browser_audition();
@@ -136,27 +237,17 @@ impl App {
         self.feedback.preview(status_banner);
     }
 
-    /// Toggle an off-timeline Voice Rack note preview (used by Sound Rack, Zones, Preset Browser).
-    pub(crate) fn toggle_rack_voice_preview(
+    fn toggle_preview(
         &mut self,
-        rack_id: Id,
-        zone_id: Option<u16>,
-        preset_id: Option<String>,
-        midi: u8,
-        velocity: f32,
+        target: PreviewAuditionTarget,
+        command: AuditionCommand,
         label: String,
     ) -> Result<Outcome> {
-        let target = PreviewAuditionTarget::RackVoiceNote {
-            rack_id,
-            zone_id,
-            preset_id,
-            midi,
-        };
         if self
             .playback
             .session
             .preview_audition()
-            .is_some_and(|p| p.target == target)
+            .is_some_and(|active| active.target == target)
         {
             return Ok(self.stop_preview_audition());
         }
@@ -166,89 +257,138 @@ impl App {
             Outcome::default()
         };
         self.stop_pending_browser_audition();
-        let status = format!("Audition {label}");
-        self.install_preview_state(target, format!("AUDITION · {label}"), status);
-        out.audition = Some(AuditionCommand::RackNote {
-            rack_id,
-            midi,
-            velocity,
-        });
-        Ok(out)
-    }
-
-    /// Toggle an off-timeline sample/slice preview (used by Sample Deck and Sample Browser).
-    pub(crate) fn toggle_sample_preview(
-        &mut self,
-        target: PreviewAuditionTarget,
-        spec: SamplePreview,
-        label: String,
-    ) -> Result<Outcome> {
-        if self
-            .playback
-            .session
-            .preview_audition()
-            .is_some_and(|p| p.target == target)
-        {
-            return Ok(self.stop_preview_audition());
-        }
-        self.start_sample_preview(target, spec, label)
-    }
-
-    /// Start an off-timeline sample/slice preview unconditionally (e.g., async decode completion).
-    pub(crate) fn start_sample_preview(
-        &mut self,
-        target: PreviewAuditionTarget,
-        spec: SamplePreview,
-        label: String,
-    ) -> Result<Outcome> {
-        let mut out = if self.live().audition.is_some() {
-            self.stop_audition()?
+        let verb = if matches!(command, AuditionCommand::Sample(_)) {
+            "Auditioning"
         } else {
-            Outcome::default()
+            "Audition"
         };
-        self.stop_pending_browser_audition();
-        let status = format!("Auditioning {label}");
-        self.install_preview_state(target, format!("AUDITION · {label}"), status);
-        out.audition = Some(AuditionCommand::Sample(spec));
+        self.install_preview_state(
+            target,
+            format!("AUDITION · {label}"),
+            format!("{verb} {label}"),
+        );
+        out.audition = Some(command);
         Ok(out)
     }
 
-    /// Toggle an off-timeline Rack patch preview (used by Workflow preset audition).
-    pub(crate) fn toggle_rack_preview(
-        &mut self,
-        target: PreviewAuditionTarget,
-        patch: RackPatch,
-        midi: u8,
-        velocity: f32,
-        label: String,
-    ) -> Result<Outcome> {
-        if self
-            .playback
-            .session
-            .preview_audition()
-            .is_some_and(|p| p.target == target)
-        {
-            return Ok(self.stop_preview_audition());
-        }
-        let mut out = if self.live().audition.is_some() {
-            self.stop_audition()?
-        } else {
-            Outcome::default()
+    fn audition_rack_preview(&mut self, rack_id: Id) -> Result<Outcome> {
+        let Some((rack, voice)) = self
+            .rack(rack_id)
+            .and_then(|rack| Some((rack, rack.voice_patch()?)))
+        else {
+            return Ok(Outcome::default());
         };
-        self.stop_pending_browser_audition();
-        let status = format!("Audition {label}");
-        self.install_preview_state(target, format!("AUDITION · {label}"), status);
-        out.audition = Some(AuditionCommand::Rack {
-            patch,
-            midi,
-            velocity,
-        });
-        Ok(out)
+        let zone = match voice.zones.as_slice() {
+            [] => {
+                self.set_status(format!("{} has no zones to audition", rack.name));
+                return Ok(Outcome::default());
+            }
+            [zone] => zone,
+            zones => zones
+                .get(self.active_zone_index(rack_id, voice))
+                .context("Active zone missing")?,
+        };
+        let availability = self.assets.zone_samples(rack_id, zone);
+        let (midi, velocity, label) = if voice.zones.len() > 1 {
+            ensure!(
+                availability != state::ZoneSamples::Missing,
+                "Zone '{}' sample is unavailable · assign a WAV in the Sample Browser",
+                zone.name
+            );
+            let midi = zone.root_midi.clamp(zone.low_midi, zone.high_midi);
+            (
+                midi,
+                0.85,
+                format!(
+                    "zone {} ({})",
+                    zone.name,
+                    crate::zones::format_midi_note(midi)
+                ),
+            )
+        } else {
+            let midi = match availability {
+                state::ZoneSamples::Ready => zone.root_midi,
+                state::ZoneSamples::Optional => self.project().root_midi.clamp(36, 72),
+                state::ZoneSamples::Missing => {
+                    self.set_status(format!(
+                        "{} has no loaded sample · choose a file in the Sample Browser",
+                        rack.name
+                    ));
+                    return Ok(Outcome::default());
+                }
+            };
+            (
+                midi,
+                0.88,
+                format!("{} ({})", rack.name, cadence_core::music::note_name(midi)),
+            )
+        };
+        let preset_id = self
+            .overlays()
+            .preset_browser()
+            .and_then(|p| p.selected_item())
+            .map(|item| item.id.clone());
+        self.toggle_preview(
+            PreviewAuditionTarget::RackVoiceNote {
+                rack_id,
+                zone_id: Some(zone.id),
+                preset_id,
+                midi,
+            },
+            AuditionCommand::RackNote {
+                rack_id,
+                midi,
+                velocity,
+            },
+            label,
+        )
+    }
+
+    fn audition_active_sample_slice(
+        &mut self,
+        inst: Id,
+        zone: u16,
+        module: u16,
+    ) -> Result<Outcome> {
+        let smp = self
+            .sampler_module_at(inst, zone, module)
+            .context("Sampler module missing")?;
+        let sample = self
+            .loaded_sample_for(inst, zone, module)
+            .with_context(|| self.sample_required())?;
+        let (a_start, a_end, label) = if let Some((idx, marker)) =
+            crate::sample_deck::active_slice_at_cursor(
+                smp.visible_markers(sample.frames),
+                self.sample_ui().cursor_frame(),
+            ) {
+            let name = marker
+                .label
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("Slice {}", idx + 1));
+            (marker.start_frame, marker.end_frame, name)
+        } else {
+            let (start, end) = smp.crop_bounds(sample.frames);
+            (start, end, "Sample".into())
+        };
+        let dur_ms =
+            (a_end.saturating_sub(a_start) as f64 / f64::from(sample.sample_rate.max(1))) * 1000.0;
+        let target = PreviewAuditionTarget::SampleSlice {
+            rack_id: inst,
+            zone_id: zone,
+            module_id: module,
+            start_frame: a_start,
+            end_frame: a_end,
+        };
+        self.toggle_preview(
+            target,
+            AuditionCommand::Sample(SamplePreview::region(sample, a_start, a_end)),
+            format!("{label} ({dur_ms:.0}ms)"),
+        )
     }
 
     /// Fire a transient note audition (during step editing or fallback Jam without racks)
     /// while keeping `preview_audition` synchronized without overwriting the caller's edit status.
-    pub(crate) fn start_transient_note_audition(
+    fn start_transient_note_audition(
         &mut self,
         out: &mut Outcome,
         rack_id: Option<Id>,
@@ -341,7 +481,7 @@ impl App {
         out
     }
 
-    pub(crate) fn observe_follow(&mut self, step: u64) {
+    fn observe_follow(&mut self, step: u64) {
         if self.playback.session.follow().active() {
             let visible_bars = self.arrange_visible_bars();
             let _ = self.arrange_view_page(step, visible_bars);
@@ -680,7 +820,7 @@ impl App {
     }
 
     /// Cue song step `step` while optionally preserving an active loop `region` (`(start, len)`).
-    pub(crate) fn cue_song_with_region(
+    pub(in crate::controller::dispatch) fn cue_song_with_region(
         &mut self,
         step: usize,
         play: bool,
@@ -755,7 +895,7 @@ impl App {
         Ok(())
     }
 
-    pub(crate) fn lane_audition(&mut self, lane_id: Id) -> Result<Outcome> {
+    fn lane_audition(&mut self, lane_id: Id) -> Result<Outcome> {
         let lane = self.lane(lane_id).context("Lane missing")?;
         let node = self
             .selected_placement()
@@ -763,9 +903,11 @@ impl App {
             .filter(|(l, _)| l.id == lane_id)
             .map(|(_, p)| p.node)
             .or_else(|| lane.placements.first().map(|p| p.node))
-            .or_else(|| lane.launch.first().map(|e| e.node))
-            .context("This lane has no placed or launchable node to audition")?;
-        self.toggle_node_audition(node, Some(lane.rack))
+            .or_else(|| lane.launch.first().map(|e| e.node));
+        match node {
+            Some(node) => self.toggle_node_audition(node, Some(lane.rack)),
+            None => self.audition_rack_preview(lane.rack),
+        }
     }
 
     /// A definition keeps its own clock. A held use supplies its instrument.
@@ -780,7 +922,7 @@ impl App {
         Ok(rack.unwrap_or(AUDITION_RACK_ID))
     }
 
-    pub(crate) fn toggle_node_audition(&mut self, node: Id, rack: Option<Id>) -> Result<Outcome> {
+    fn toggle_node_audition(&mut self, node: Id, rack: Option<Id>) -> Result<Outcome> {
         let rack = match rack {
             Some(id) => id,
             None => self.audition_rack(node)?,
@@ -795,19 +937,18 @@ impl App {
         }
     }
 
-    pub(crate) fn start_audition(&mut self, node: Id, length: Option<usize>) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn start_audition(
+        &mut self,
+        node: Id,
+        length: Option<usize>,
+    ) -> Result<Outcome> {
         self.start_audition_on(node, self.audition_rack(node)?, length)
     }
     /// Audition a note node through an explicit `rack` ID:
     /// - Stopped: plays alone from step 0 with transport parked, restoring on stop.
     /// - Playing: joins over the live mix on the launch boundary without
     ///   disturbing any other rack, take, or override.
-    pub(crate) fn start_audition_on(
-        &mut self,
-        node: Id,
-        rack: Id,
-        length: Option<usize>,
-    ) -> Result<Outcome> {
+    fn start_audition_on(&mut self, node: Id, rack: Id, length: Option<usize>) -> Result<Outcome> {
         ensure!(
             self.project().node_type(node)? == NodeType::Notes,
             "Rhythm/value sources need a note-producing derivation to audition"
@@ -859,7 +1000,7 @@ impl App {
         out.audition = Some(AuditionCommand::Stop);
         Ok(out)
     }
-    pub(crate) fn stop_audition(&mut self) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn stop_audition(&mut self) -> Result<Outcome> {
         self.stop_pending_browser_audition();
         let had_preview = self.playback.session.take_preview_audition().is_some();
         let Some(aud) = self
@@ -893,7 +1034,10 @@ impl App {
 
     /// Re-validate an active audition after a document edit or undo/redo; stop
     /// cleanly if its node or sample disappeared.
-    pub(crate) fn validate_active_audition(&mut self, out: &mut Outcome) -> Result<()> {
+    pub(in crate::controller::dispatch) fn validate_active_audition(
+        &mut self,
+        out: &mut Outcome,
+    ) -> Result<()> {
         let Some(aud) = self.live().audition else {
             return Ok(());
         };
@@ -914,7 +1058,7 @@ impl App {
         Ok(())
     }
 
-    pub(crate) fn audition_current(&mut self) -> Result<Outcome> {
+    fn audition_current(&mut self) -> Result<Outcome> {
         let context = self.material_context();
         let voices = context.checked_voices_at(self.cursor())?;
         let mut out = Outcome::default();
@@ -935,7 +1079,7 @@ impl App {
     }
 
     /// A committed edit keeps its history even when a preview cannot sound.
-    pub(crate) fn attach_note_audition(&mut self, out: &mut Outcome, midi: u8, velocity: f32) {
+    fn attach_note_audition(&mut self, out: &mut Outcome, midi: u8, velocity: f32) {
         let Ok(rack) = self.material_context().destination() else {
             return;
         };

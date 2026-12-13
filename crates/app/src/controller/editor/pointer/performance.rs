@@ -125,7 +125,7 @@ impl PerformanceOp {
                 app.select_take_range(start_bar, end_bar);
                 Ok(Outcome::default())
             }
-            Self::KeepTakeSelection => app.keep_take_selection(),
+            Self::KeepTakeSelection => app.apply(Request::KeepSelectedTake),
             Self::ToggleTakeArmed => app.apply(Action::ToggleTakeArmed),
             Self::OpenTakeSave => {
                 app.open_file_hub_for_take_save();

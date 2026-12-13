@@ -1556,7 +1556,7 @@ fn a_jam_key_and_midi_channels_keep_the_other_source_sounding_on_interruption() 
     use LiveNoteEvent::{Off, On};
 
     let mut app = performance();
-    app.set_jam_mode(true);
+    app.apply(crate::SessionCommand::jam(true)).unwrap();
     let jam = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE);
     let release = Off(RackNoteOff {
         rack_id: 1,

@@ -1301,7 +1301,7 @@ impl App {
             PaletteAction::LoopSection(id) => {
                 if let Some(placed) = self.next_instance_of(id) {
                     self.move_score_cursor(None, placed.start_step);
-                    return self.loop_section_at_cursor();
+                    return self.apply(TransportCommand::LoopSection);
                 }
                 Ok(Outcome::default())
             }

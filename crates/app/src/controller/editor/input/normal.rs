@@ -5,7 +5,7 @@
 //! focused deck's active selection.
 use super::*;
 use crate::commands::{self as keymap, NormalScope, NormalVerb};
-use crate::live_session::{MixFlag, SwitchIntent};
+use crate::live_session::MixFlag;
 use crate::pointer::HoveredEntity;
 
 impl App {
@@ -311,7 +311,7 @@ impl App {
             {
                 self.suspend_follow();
             }
-            if let Some(result) = self.execute_normal_verb(binding.verb, repeat, key.modifiers) {
+            if let Some(result) = self.execute_normal_verb(binding.verb, key.modifiers) {
                 return result;
             }
         }
@@ -324,7 +324,6 @@ impl App {
     fn execute_normal_verb(
         &mut self,
         verb: NormalVerb,
-        repeat: bool,
         modifiers: KeyModifiers,
     ) -> Option<Result<Outcome>> {
         match verb {
@@ -366,8 +365,8 @@ impl App {
             }
 
             // ── Hover-First Left-Hand Studio Verbs ──
-            NormalVerb::MuteOrBypass => self.execute_hover_mute_or_bypass(repeat),
-            NormalVerb::SoloTarget => self.execute_hover_solo(),
+            NormalVerb::MuteOrBypass => self.execute_hover_switch(MixFlag::Mute),
+            NormalVerb::SoloTarget => self.execute_hover_switch(MixFlag::Solo),
             NormalVerb::ExactValueEntry => self.execute_hover_exact_value(),
             NormalVerb::ResetDefault => self.execute_hover_reset_default(),
             NormalVerb::RenameOrProperties => self.execute_hover_rename_or_properties(),
@@ -446,316 +445,166 @@ impl App {
         })
     }
 
-    fn hovered_explicit_lane(&self, hovered_entity: Option<HoveredEntity>) -> Option<Id> {
+    fn hovered_explicit_lane(&self, hovered_entity: Option<&HoveredEntity>) -> Option<Id> {
         let lane_id = match hovered_entity {
             Some(
                 HoveredEntity::ArrangePlacement { lane_id, .. }
                 | HoveredEntity::ArrangeLane { lane_id },
-            ) => Some(lane_id),
+            ) => Some(*lane_id),
             Some(HoveredEntity::OrbitPlacement(at)) => Some(at.lane),
             _ => None,
         }?;
         self.lane(lane_id).map(|l| l.id)
     }
 
-    fn execute_hover_mute_or_bypass(&mut self, repeat: bool) -> Option<Result<Outcome>> {
-        if repeat {
-            return Some(Ok(Outcome::default()));
-        }
-        let hovered_entity = self.hovered_context().and_then(|h| h.entity);
-        if let Some(HoveredEntity::Effect { device_id, .. }) = hovered_entity {
-            return Some(self.toggle_effect_bypass(device_id));
-        }
-        if let Some(HoveredEntity::RackModule {
-            rack_id,
-            zone_id,
-            module_id,
-            ..
-        }) = hovered_entity
-        {
-            if let Some((bypassed, bypassable)) = self.voice_patch(rack_id).and_then(|p| {
-                let m = p.zone(zone_id)?.module(module_id)?;
-                Some((m.bypassed, m.kind.tag().is_bypassable()))
-            }) {
-                if bypassable {
-                    return Some(self.apply(Action::RackSetModuleBypass {
-                        rack: rack_id,
-                        zone: zone_id,
-                        module: module_id,
-                        bypassed: !bypassed,
-                    }));
-                }
-                let rack = RackRef::Rack(rack_id);
-                return Some(self.apply(Request::RackSwitch(
-                    rack,
-                    MixFlag::Mute,
-                    SwitchIntent::Toggle,
-                )));
+    fn execute_hover_switch(&mut self, flag: MixFlag) -> Option<Result<Outcome>> {
+        use MixFlag::*;
+        use NormalScope::*;
+        let hovered = self.hovered_context().and_then(|h| h.entity);
+        let hovered_lane = self.hovered_explicit_lane(hovered.as_ref());
+        let pointed = match (hovered, flag) {
+            (Some(HoveredEntity::Effect { device_id, .. }), Mute) => {
+                Some(BypassTarget::Effect(device_id).toggle())
             }
-        }
-        if let Some(HoveredEntity::RackZone {
-            rack_id, zone_id, ..
-        }) = hovered_entity
-        {
-            if let Some(muted) = self
-                .voice_patch(rack_id)
-                .and_then(|p| p.zone(zone_id))
-                .map(|z| z.muted)
-            {
-                return Some(self.apply(Action::RackSetZoneMuted {
+            (
+                Some(HoveredEntity::RackModule {
+                    rack_id,
+                    zone_id,
+                    module_id,
+                    ..
+                }),
+                Mute,
+            ) => Some(
+                BypassTarget::Module {
                     rack: rack_id,
                     zone: zone_id,
-                    muted: !muted,
-                }));
+                    module: module_id,
+                }
+                .toggle(),
+            ),
+            (Some(HoveredEntity::RackModule { rack_id, .. }), Solo) => {
+                Some(MixTarget::Rack(RackRef::Rack(rack_id)).toggle(flag))
             }
+            (
+                Some(HoveredEntity::RackZone {
+                    rack_id, zone_id, ..
+                }),
+                _,
+            ) => Some(
+                MixTarget::Zone {
+                    rack: rack_id,
+                    zone: zone_id,
+                }
+                .toggle(flag),
+            ),
+            _ => None,
+        };
+        if let Some(request) = pointed {
+            return Some(self.apply(request));
         }
         self.sync_hovered_selection_for_action()?;
-        if let Some(lane) = self.hovered_explicit_lane(hovered_entity) {
-            return Some(self.apply(Request::LaneSwitch(
-                lane,
-                MixFlag::Mute,
-                SwitchIntent::Toggle,
-            )));
+        if let Some(lane) = hovered_lane {
+            return Some(self.apply(MixTarget::Lane(lane).toggle(flag)));
         }
-        let scope = self.normal_scope();
-        match scope {
-            NormalScope::Bank if !self.bank_target_is_material() => {
-                Some(self.bank_parts_toggle_flag(MixFlag::Mute))
+
+        let request = match (self.normal_scope(), flag) {
+            (Bank, _) if !self.bank_target_is_material() => {
+                return Some(self.bank_parts_toggle_flag(flag))
             }
-            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
-                let lane = self.selected_lane()?;
-                Some(self.apply(Request::LaneSwitch(
-                    lane,
-                    MixFlag::Mute,
-                    SwitchIntent::Toggle,
-                )))
+            (ArrangePlacements | ArrangeEvaluated | Orbit, _) => {
+                MixTarget::Lane(self.selected_lane()?).toggle(flag)
             }
-            NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
+            (DetailEffect | DetailFilterEffect, Mute) => {
                 let Detail::Effect(id) = self.detail() else {
                     return None;
                 };
-                Some(self.toggle_effect_bypass(id))
+                BypassTarget::Effect(id).toggle()
             }
-            NormalScope::DetailRackBus => {
-                if let Some(ControlTarget::Effect(device)) =
-                    self.selected_control().map(|c| c.target)
-                {
-                    return Some(self.toggle_effect_bypass(device));
-                }
+            (DetailRackBus, _) => {
                 let Detail::Rack(rack) = self.detail() else {
                     return None;
                 };
-                Some(self.apply(Request::RackSwitch(
-                    rack,
-                    MixFlag::Mute,
-                    SwitchIntent::Toggle,
-                )))
+                match self.selected_control().map(|c| c.target) {
+                    Some(ControlTarget::Effect(id)) if flag == Mute => {
+                        BypassTarget::Effect(id).toggle()
+                    }
+                    _ => MixTarget::Rack(rack).toggle(flag),
+                }
             }
-            NormalScope::Mixer => {
+            (Mixer, _) => {
                 self.clamp_mixer_slot();
-                if let MixerSlot::Insert(idx) = self.mixer_ui().slot() {
+                if let (Mute, MixerSlot::Insert(idx)) = (flag, self.mixer_ui().slot()) {
                     if let Some(device) = self.mixer_focused_insert(idx) {
-                        return Some(self.toggle_effect_bypass(device));
+                        return Some(self.apply(BypassTarget::Effect(device).toggle()));
                     }
                 }
-                let rack = self.selected_rack();
-                Some(self.apply(Request::RackSwitch(
-                    rack,
-                    MixFlag::Mute,
-                    SwitchIntent::Toggle,
-                )))
+                MixTarget::Rack(self.selected_rack()).toggle(flag)
             }
-            NormalScope::PatternDerived | NormalScope::GraphComposition => {
-                if let Some(node) = self.selected_node_object() {
-                    if matches!(node.body, NodeBody::Apply { .. }) {
-                        let id = node.id;
-                        let bypassed = node.body.is_bypassed();
-                        return Some(self.apply(Request::MaterialBypass {
-                            node: id,
-                            bypassed: !bypassed,
-                        }));
-                    }
+            (PatternDerived | GraphComposition, Mute) => {
+                let node = self.selected_node_object()?;
+                if !matches!(node.body, NodeBody::Apply { .. }) {
+                    return None;
                 }
-                None
+                BypassTarget::Node(node.id).toggle()
             }
-            NormalScope::DevicesMidi => {
+            (DevicesMidi, Mute) => {
                 if self.midi().cursor() == crate::midi::MidiDeckRow::Pickup.index() {
-                    Some(Ok(self.set_midi_pickup_choice(!self.config().midi_pickup)))
-                } else {
-                    self.toggle_focused_midi_mapping_invert();
-                    Some(Ok(Outcome::default()))
+                    return Some(Ok(self.set_midi_pickup_choice(!self.config().midi_pickup)));
                 }
+                self.toggle_focused_midi_mapping_invert();
+                return Some(Ok(Outcome::default()));
             }
-            NormalScope::Macros => self.invert_macro_focused(),
-            NormalScope::DetailRackPanel
-            | NormalScope::DetailRackPatchbay
-            | NormalScope::DetailRackZones => {
-                if let Some(rack_id) = self.detail_voice_rack_id() {
-                    if self.rack_ui().tab == RackTab::Panel {
-                        if let Some(ctrl) = self.selected_control() {
-                            if let ControlTarget::Effect(device) = ctrl.target {
-                                return Some(self.toggle_effect_bypass(device));
-                            }
-                            if matches!(ctrl.group, "OUT" | "ROUTING" | "SENDS" | "CHAIN" | "DUCK")
-                            {
-                                let rack = RackRef::Rack(rack_id);
-                                return Some(self.apply(Request::RackSwitch(
-                                    rack,
-                                    MixFlag::Mute,
-                                    SwitchIntent::Toggle,
-                                )));
-                            }
-                        }
-                    }
-                    if self.rack_ui().tab == RackTab::Zones || self.rack_ui().kit_grid {
-                        if let Some((zone_id, muted)) = self.voice_patch(rack_id).and_then(|p| {
-                            let idx = self.active_zone_index(rack_id, p);
-                            p.zones.get(idx).map(|z| (z.id, z.muted))
-                        }) {
-                            return Some(self.apply(Action::RackSetZoneMuted {
-                                rack: rack_id,
-                                zone: zone_id,
-                                muted: !muted,
-                            }));
-                        }
-                    } else if let Some((zone_id, module_id, bypassed)) =
-                        self.voice_patch(rack_id).and_then(|p| {
-                            let idx = self.active_zone_index(rack_id, p);
-                            let zone = p.zones.get(idx)?;
-                            let mid = self.rack_ui_for(rack_id).focused_module(zone)?;
-                            let m = zone.module(mid)?;
-                            m.kind
-                                .tag()
-                                .is_bypassable()
-                                .then_some((zone.id, mid, m.bypassed))
-                        })
-                    {
-                        return Some(self.apply(Action::RackSetModuleBypass {
-                            rack: rack_id,
-                            zone: zone_id,
-                            module: module_id,
-                            bypassed: !bypassed,
-                        }));
-                    }
-                }
-                let rack = self.active_track_rack()?;
-                Some(self.apply(Request::RackSwitch(
-                    rack,
-                    MixFlag::Mute,
-                    SwitchIntent::Toggle,
-                )))
+            (Macros, Mute) => return self.invert_macro_focused(),
+            (DetailRackPanel | DetailRackPatchbay | DetailRackZones, _) => {
+                self.rack_switch_request(flag)?
             }
-            _ => {
-                let rack = self.active_track_rack()?;
-                Some(self.apply(Request::RackSwitch(
-                    rack,
-                    MixFlag::Mute,
-                    SwitchIntent::Toggle,
-                )))
-            }
-        }
+            _ => MixTarget::Rack(self.active_track_rack()?).toggle(flag),
+        };
+        Some(self.apply(request))
     }
 
-    fn execute_hover_solo(&mut self) -> Option<Result<Outcome>> {
-        let hovered_entity = self.hovered_context().and_then(|h| h.entity);
-        if let Some(HoveredEntity::RackZone {
-            rack_id, zone_id, ..
-        }) = hovered_entity
-        {
-            if let Some(solo) = self
-                .voice_patch(rack_id)
-                .and_then(|p| p.zone(zone_id))
-                .map(|z| z.solo)
-            {
-                return Some(self.apply(Action::RackSetZoneSolo {
-                    rack: rack_id,
-                    zone: zone_id,
-                    solo: !solo,
-                }));
+    fn rack_switch_request(&self, flag: MixFlag) -> Option<Request> {
+        let rack = self.detail_voice_rack_id()?;
+        let ui = self.rack_ui_for(rack);
+        let strip = MixTarget::Rack(RackRef::Rack(rack)).toggle(flag);
+        if flag == MixFlag::Mute && ui.tab == RackTab::Panel {
+            match self.selected_control().map(|c| c.target) {
+                Some(ControlTarget::Effect(id)) => return Some(BypassTarget::Effect(id).toggle()),
+                Some(
+                    ControlTarget::Mute(_)
+                    | ControlTarget::Solo(_)
+                    | ControlTarget::RackOutput(_)
+                    | ControlTarget::Duck { .. }
+                    | ControlTarget::Param(ParamRef::Out { .. } | ParamRef::Send { .. }),
+                ) => return Some(strip),
+                _ => {}
             }
         }
-        if let Some(HoveredEntity::RackModule { rack_id, .. }) = hovered_entity {
-            if self.rack(rack_id).is_some() {
-                let rack = RackRef::Rack(rack_id);
-                return Some(self.apply(Request::RackSwitch(
+        let Some(zone) = self.active_rack_zone(rack) else {
+            return Some(strip);
+        };
+        if ui.tab == RackTab::Zones || ui.kit_grid {
+            return Some(
+                MixTarget::Zone {
                     rack,
-                    MixFlag::Solo,
-                    SwitchIntent::Toggle,
-                )));
-            }
-        }
-        self.sync_hovered_selection_for_action()?;
-        if let Some(lane) = self.hovered_explicit_lane(hovered_entity) {
-            return Some(self.apply(Request::LaneSwitch(
-                lane,
-                MixFlag::Solo,
-                SwitchIntent::Toggle,
-            )));
-        }
-        let scope = self.normal_scope();
-        match scope {
-            NormalScope::Bank if !self.bank_target_is_material() => {
-                Some(self.bank_parts_toggle_flag(MixFlag::Solo))
-            }
-            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
-                let lane = self.selected_lane()?;
-                Some(self.apply(Request::LaneSwitch(
-                    lane,
-                    MixFlag::Solo,
-                    SwitchIntent::Toggle,
-                )))
-            }
-            NormalScope::Mixer => {
-                let rack = self.selected_rack();
-                Some(self.apply(Request::RackSwitch(
-                    rack,
-                    MixFlag::Solo,
-                    SwitchIntent::Toggle,
-                )))
-            }
-            NormalScope::DetailRackBus => {
-                let Detail::Rack(rack) = self.detail() else {
-                    return None;
-                };
-                Some(self.apply(Request::RackSwitch(
-                    rack,
-                    MixFlag::Solo,
-                    SwitchIntent::Toggle,
-                )))
-            }
-            NormalScope::DetailRackPanel
-            | NormalScope::DetailRackPatchbay
-            | NormalScope::DetailRackZones => {
-                if let Some(rack_id) = self.detail_voice_rack_id() {
-                    if self.rack_ui().tab == RackTab::Zones || self.rack_ui().kit_grid {
-                        if let Some((zone_id, solo)) = self.voice_patch(rack_id).and_then(|p| {
-                            let idx = self.active_zone_index(rack_id, p);
-                            p.zones.get(idx).map(|z| (z.id, z.solo))
-                        }) {
-                            return Some(self.apply(Action::RackSetZoneSolo {
-                                rack: rack_id,
-                                zone: zone_id,
-                                solo: !solo,
-                            }));
-                        }
-                    }
+                    zone: zone.id,
                 }
-                let rack = self.active_track_rack()?;
-                Some(self.apply(Request::RackSwitch(
-                    rack,
-                    MixFlag::Solo,
-                    SwitchIntent::Toggle,
-                )))
-            }
-            _ => {
-                let rack = self.active_track_rack()?;
-                Some(self.apply(Request::RackSwitch(
-                    rack,
-                    MixFlag::Solo,
-                    SwitchIntent::Toggle,
-                )))
+                .toggle(flag),
+            );
+        }
+        if flag == MixFlag::Mute {
+            if let Some(module) = ui.focused_module(zone) {
+                return Some(
+                    BypassTarget::Module {
+                        rack,
+                        zone: zone.id,
+                        module,
+                    }
+                    .toggle(),
+                );
             }
         }
+        Some(strip)
     }
 
     fn execute_hover_exact_value(&mut self) -> Option<Result<Outcome>> {
@@ -989,7 +838,7 @@ impl App {
     fn execute_hover_audition(&mut self) -> Option<Result<Outcome>> {
         self.sync_hovered_selection_for_action()?;
         if self.is_any_auditioning() {
-            return Some(self.stop_audition());
+            return Some(self.apply(Action::StopAudition));
         }
         let scope = self.normal_scope();
         match scope {
@@ -997,11 +846,13 @@ impl App {
             | NormalScope::DetailRackPatchbay
             | NormalScope::DetailRackZones => {
                 let id = self.detail_voice_rack_id()?;
-                Some(self.audition_rack_preview(id))
+                Some(self.apply(AuditionRequest::Rack(id)))
             }
             NormalScope::Sample => {
                 let (inst, zone, module) = self.focused_sample_target()?;
-                Some(self.audition_active_sample_slice(inst, zone, module))
+                Some(self.apply(AuditionRequest::Slice(module_sample_key(
+                    inst, zone, module,
+                ))))
             }
             NormalScope::Bank => {
                 if self.bank_target_is_material() {
@@ -1017,14 +868,15 @@ impl App {
             | NormalScope::PatternGenerator => Some(self.audition_selected_node()),
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
                 if let Some(pid) = self.selected_placement() {
-                    Some(self.placement_audition(pid))
+                    Some(self.apply(AuditionRequest::Placement(pid)))
                 } else {
-                    self.selected_lane().map(|lid| self.lane_audition(lid))
+                    self.selected_lane()
+                        .map(|lid| self.apply(AuditionRequest::Lane(lid)))
                 }
             }
             _ => {
                 let rack_id = self.active_voice_rack_id()?;
-                Some(self.audition_rack_preview(rack_id))
+                Some(self.apply(AuditionRequest::Rack(rack_id)))
             }
         }
     }
@@ -1110,7 +962,7 @@ impl App {
                 };
                 Some(self.request_delete_effect(id))
             }
-            NormalScope::Take => Some(self.request_discard_take()),
+            NormalScope::Take => Some(self.apply(crate::Action::DiscardTake)),
             NormalScope::Macros => {
                 let slot = self.macro_ui().slot();
                 Some(self.apply(Action::ClearMacro { index: slot }))
@@ -1185,7 +1037,7 @@ impl App {
         self.sync_hovered_selection_for_action()?;
         let scope = self.normal_scope();
         match scope {
-            NormalScope::Take => Some(self.keep_take_selection()),
+            NormalScope::Take => Some(self.apply(Request::KeepSelectedTake)),
             NormalScope::GraphSignal | NormalScope::GraphComposition => {
                 let target = self.focused_graph_entity()?;
                 Some(self.open_graph_target(target))
@@ -1208,11 +1060,6 @@ impl App {
         }
     }
 
-    pub(crate) fn toggle_effect_bypass(&mut self, device: Id) -> Result<Outcome> {
-        let bypassed = !self.effect(device).context("Effect missing")?.1.bypassed;
-        self.apply(Action::SetEffectBypass { device, bypassed })
-    }
-
     pub(super) fn edit_selected_node(&mut self) -> Result<Outcome> {
         if self.focused_deck_kind() == Some(DeckKind::Pattern) {
             self.lenses()
@@ -1225,7 +1072,10 @@ impl App {
     }
 
     fn audition_selected_node(&mut self) -> Result<Outcome> {
-        self.start_audition(self.selected_node().context("Select a note node")?, None)
+        self.apply(Action::Audition {
+            node: self.selected_node().context("Select a note node")?,
+            length: None,
+        })
     }
     pub(super) fn edit_arrange_target(&mut self) -> Result<Outcome> {
         if let Some(sec) = self.section_at_cursor() {

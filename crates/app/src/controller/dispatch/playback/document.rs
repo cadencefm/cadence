@@ -92,7 +92,7 @@ pub(crate) enum CoalesceKey {
     SongKey,
     SongFeel,
     SongBars,
-    SongTiming,
+    SongTiming(crate::TimingField),
     ScorePin(ScorePin),
     SectionLength(Id),
     SectionTimeSignature(Id),
@@ -1663,7 +1663,7 @@ impl App {
     }
 
     /// Seal any active take journal before switching documents, stopping cleanly, or exiting.
-    pub(crate) fn finish_active_take(&mut self) -> Result<()> {
+    pub(in crate::controller::dispatch) fn finish_active_take(&mut self) -> Result<()> {
         self.playback.session.finish_take(self.io.as_ref())
     }
 
@@ -1831,7 +1831,7 @@ impl App {
         self.finish_active_take()
     }
 
-    pub(crate) fn replace_document(
+    pub(in crate::controller::dispatch) fn replace_document(
         &mut self,
         project: Project,
         flags: LiveFlags,

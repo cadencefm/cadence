@@ -468,7 +468,7 @@ impl App {
         rack: Id,
         zone_id: u16,
         module_id: u16,
-        bypassed: bool,
+        intent: crate::live_session::SwitchIntent,
     ) -> Result<Outcome> {
         let patch = self.voice_patch(rack).context("Sound Rack missing")?;
         let zone = patch
@@ -477,6 +477,16 @@ impl App {
         let module = zone
             .module(module_id)
             .with_context(|| format!("Module m{module_id} missing"))?;
+        if matches!(intent, crate::live_session::SwitchIntent::Toggle)
+            && !module.kind.tag().is_bypassable()
+        {
+            return MixTarget::Rack(RackRef::Rack(rack)).change(
+                self,
+                crate::live_session::MixFlag::Mute,
+                intent,
+            );
+        }
+        let bypassed = intent.resolve(|| module.bypassed);
         ensure!(
             !(bypassed && !module.kind.tag().is_bypassable()),
             "Mandatory Out module '{}' cannot be bypassed",
@@ -492,50 +502,6 @@ impl App {
                 bypassed,
             }],
             format!("{verb} {name}"),
-        )
-    }
-
-    pub(super) fn apply_rack_set_zone_muted(
-        &mut self,
-        rack: Id,
-        zone_id: u16,
-        muted: bool,
-    ) -> Result<Outcome> {
-        let patch = self.voice_patch(rack).context("Sound Rack missing")?;
-        let zone = patch
-            .zone(zone_id)
-            .with_context(|| format!("Zone z{zone_id} missing"))?;
-        let name = zone.name.clone();
-        let verb = if muted { "Muted" } else { "Unmuted" };
-        self.commit(
-            vec![Edit::SetRackZoneMuted {
-                rack,
-                zone: zone_id,
-                muted,
-            }],
-            format!("{verb} zone {name}"),
-        )
-    }
-
-    pub(super) fn apply_rack_set_zone_solo(
-        &mut self,
-        rack: Id,
-        zone_id: u16,
-        solo: bool,
-    ) -> Result<Outcome> {
-        let patch = self.voice_patch(rack).context("Sound Rack missing")?;
-        let zone = patch
-            .zone(zone_id)
-            .with_context(|| format!("Zone z{zone_id} missing"))?;
-        let name = zone.name.clone();
-        let verb = if solo { "Soloed" } else { "Unsoloed" };
-        self.commit(
-            vec![Edit::SetRackZoneSolo {
-                rack,
-                zone: zone_id,
-                solo,
-            }],
-            format!("{verb} zone {name}"),
         )
     }
 

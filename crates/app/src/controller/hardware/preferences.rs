@@ -1,6 +1,6 @@
 //! Coordinate typed preference changes with the live session, workspace and host.
 mod store;
-use crate::{state, Action, App, Edit, Outcome, SettingsDirKind, Write};
+use crate::{state, Action, App, Outcome, SettingsDirKind, TimingChange, TimingField as Timing};
 use anyhow::Result;
 use cadence_core::follow::FollowMode;
 pub(crate) use store::{InputEdit, OutputEdit, Preferences};
@@ -11,11 +11,6 @@ enum Adjustment {
     Reset,
 }
 
-enum Timing {
-    Launch,
-    Edits,
-    Tolerance,
-}
 enum Effect {
     Message(String),
     Preset(u8),
@@ -202,7 +197,14 @@ impl App {
             .preferences
             .edit(row, edit, self.monitor_visible())?
         {
-            Effect::ProjectTiming(field) => return self.edit_project_timing(field, edit),
+            Effect::ProjectTiming(field) => {
+                return self.apply(match edit {
+                    Adjustment::Move { direction, .. } => {
+                        TimingChange::Nudge(field, direction, false)
+                    }
+                    Adjustment::Reset => TimingChange::Reset(field),
+                })
+            }
             Effect::Message(label) => self.set_status(label),
             Effect::Preset(index) => self.apply_layout_preset(index),
             Effect::Monitor(visible) => {
@@ -230,39 +232,6 @@ impl App {
             }
         }
         Ok(out)
-    }
-
-    fn edit_project_timing(&mut self, field: Timing, edit: Adjustment) -> Result<Outcome> {
-        if let Adjustment::Move { direction, .. } = edit {
-            return match field {
-                Timing::Launch => self.cycle_launch_boundary(direction as isize),
-                Timing::Edits => self.toggle_edit_timing(),
-                Timing::Tolerance => self.adjust_late_tolerance(direction as isize),
-            };
-        }
-        let mut timing = self.project().timing;
-        let defaults = cadence_core::material::LiveTiming::default();
-        let label = match field {
-            Timing::Launch => {
-                timing.launch = defaults.launch;
-                format!(
-                    "Reset Launch quantize → {}",
-                    timing.launch.label(self.project())
-                )
-            }
-            Timing::Edits => {
-                timing.edits = defaults.edits;
-                "Reset Edit timing → default".into()
-            }
-            Timing::Tolerance => {
-                timing.late_tolerance_steps = defaults.late_tolerance_steps;
-                format!(
-                    "Reset Late tolerance → {} steps",
-                    timing.late_tolerance_steps
-                )
-            }
-        };
-        self.apply(Write::Project(vec![Edit::SetLiveTiming { timing }], label))
     }
 
     pub(crate) fn reset_config(&mut self) -> Result<()> {

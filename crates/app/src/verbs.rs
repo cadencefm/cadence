@@ -1,6 +1,7 @@
 //! Shared commands bind an intent to a session operation after input resolution.
 use super::*;
-use crate::live_session::{MixFlag, SwitchIntent};
+#[cfg(test)]
+use crate::live_session::MixFlag;
 
 impl App {
     pub(crate) fn save_as_command(&self) -> StudioCommand {
@@ -53,110 +54,6 @@ impl App {
         }
     }
 
-    /// Unified entity-addressed bypass toggle SPOT across radial menus, palette, and pointer ops.
-    pub(crate) fn toggle_entity_bypass(&mut self, entity: EntityRef) -> Result<Outcome> {
-        match entity {
-            EntityRef::Node(id) => {
-                let node = self.node(id).context("Node missing")?;
-                let NodeBody::Apply { op, bypassed, .. } = &node.body else {
-                    bail!("'{}' is not a transform stage", node.display_name());
-                };
-                ensure!(op.can_bypass(), "{} cannot be bypassed", op.label());
-                self.apply(Request::MaterialBypass {
-                    node: id,
-                    bypassed: !bypassed,
-                })
-            }
-            EntityRef::Module { rack, zone, module } => {
-                let bypassed = self
-                    .voice_patch(rack)
-                    .and_then(|p| p.zone(zone)?.module(module))
-                    .is_some_and(|m| m.bypassed);
-                self.apply(Action::RackSetModuleBypass {
-                    rack,
-                    zone,
-                    module,
-                    bypassed: !bypassed,
-                })
-            }
-            EntityRef::Effect(id) => self.toggle_effect_bypass(id),
-            EntityRef::RackMod { rack, modulator } => {
-                let Some(bypassed) = self
-                    .rack_ref(rack)
-                    .and_then(|r| r.modulator(modulator))
-                    .map(|m| m.bypassed)
-                else {
-                    return Ok(Outcome::default());
-                };
-                self.apply(Action::RackSetModulatorBypass {
-                    rack,
-                    modulator,
-                    bypassed: !bypassed,
-                })
-            }
-            other => bail!("{} entities cannot be bypassed", other.badge()),
-        }
-    }
-
-    /// Unified entity-addressed mute toggle SPOT across lanes, racks, and zones.
-    pub(crate) fn toggle_entity_mute(&mut self, entity: EntityRef) -> Result<Outcome> {
-        match entity {
-            EntityRef::Lane(id) => {
-                self.apply(Request::LaneSwitch(id, MixFlag::Mute, SwitchIntent::Toggle))
-            }
-            EntityRef::Rack(rack) => self.apply(Request::RackSwitch(
-                rack,
-                MixFlag::Mute,
-                SwitchIntent::Toggle,
-            )),
-            EntityRef::Zone { rack, zone } => {
-                let muted = self
-                    .voice_patch(rack)
-                    .and_then(|p| p.zone(zone))
-                    .is_some_and(|z| z.muted);
-                self.apply(Action::RackSetZoneMuted {
-                    rack,
-                    zone,
-                    muted: !muted,
-                })
-            }
-            other => bail!("{} entities cannot be muted", other.badge()),
-        }
-    }
-
-    /// Unified entity-addressed solo toggle SPOT across lanes, racks, and zones.
-    pub(crate) fn toggle_entity_solo(&mut self, entity: EntityRef) -> Result<Outcome> {
-        match entity {
-            EntityRef::Lane(id) => {
-                self.apply(Request::LaneSwitch(id, MixFlag::Solo, SwitchIntent::Toggle))
-            }
-            EntityRef::Rack(rack) => self.apply(Request::RackSwitch(
-                rack,
-                MixFlag::Solo,
-                SwitchIntent::Toggle,
-            )),
-            EntityRef::Zone { rack, zone } => {
-                let solo = self
-                    .voice_patch(rack)
-                    .and_then(|p| p.zone(zone))
-                    .is_some_and(|z| z.solo);
-                self.apply(Action::RackSetZoneSolo {
-                    rack,
-                    zone,
-                    solo: !solo,
-                })
-            }
-            other => bail!("{} entities cannot be soloed", other.badge()),
-        }
-    }
-
-    pub(super) fn placement_audition(&mut self, id: Id) -> Result<Outcome> {
-        let Some((lane, placement)) = self.placement(id) else {
-            return Ok(Outcome::default());
-        };
-        self.toggle_node_audition(placement.node, Some(lane.rack))
-    }
-
     pub(super) fn lane_add_transform(&mut self, id: Id) -> Result<Outcome> {
         if let Some(ControlTarget::Chain { site, .. }) = self.selected_control().map(|c| c.target) {
             return self.begin_wrap(site);
@@ -174,25 +71,6 @@ impl App {
             return self.begin_wrap(ChainSite::Placement(pl.id));
         }
         bail!("Place or add a launchable node on this lane before wrapping a transform")
-    }
-
-    pub(super) fn detail_toggle_chain_bypass(&mut self) -> Option<Result<Outcome>> {
-        let Some(ControlTarget::Chain { node, .. }) = self.selected_control().map(|c| c.target)
-        else {
-            return None;
-        };
-        let node_obj = self.node(node)?;
-        if let NodeBody::Apply { op, bypassed, .. } = &node_obj.body {
-            if !op.can_bypass() {
-                self.set_status(format!("{} cannot be bypassed", op.label()));
-                return Some(Ok(Outcome::default()));
-            }
-            return Some(self.apply(Request::MaterialBypass {
-                node,
-                bypassed: !bypassed,
-            }));
-        }
-        None
     }
 
     /// Resolve `(input_node_id, reader_display_label)` for `site`.
@@ -670,15 +548,17 @@ mod tests {
         let rack_id = app.project().voice_racks().next().unwrap().id;
         let section_id = app.project().sections[0].id;
 
-        // Mute & solo via EntityRef on both Lane and Rack.
+        // Lane and rack switches share the same operation.
         assert!(!app.effective_lane_muted(lane_id));
-        app.toggle_entity_mute(EntityRef::Lane(lane_id)).unwrap();
+        app.apply(MixTarget::Lane(lane_id).toggle(MixFlag::Mute))
+            .unwrap();
         assert!(app.effective_lane_muted(lane_id));
-        app.toggle_entity_mute(EntityRef::Lane(lane_id)).unwrap();
+        app.apply(MixTarget::Lane(lane_id).toggle(MixFlag::Mute))
+            .unwrap();
         assert!(!app.effective_lane_muted(lane_id));
 
         assert!(!app.flags().rack_solo(RackRef::Rack(rack_id)));
-        app.toggle_entity_solo(EntityRef::Rack(RackRef::Rack(rack_id)))
+        app.apply(MixTarget::Rack(RackRef::Rack(rack_id)).toggle(MixFlag::Solo))
             .unwrap();
         assert!(app.flags().rack_solo(RackRef::Rack(rack_id)));
 

@@ -937,7 +937,7 @@ fn main() {
             &afterglow_scopes,
         );
         // The Lead layer is open while the live input holds an F-minor triad.
-        app.set_jam_mode(true);
+        app.apply(cadence_app::SessionCommand::jam(true)).unwrap();
         app.apply_pointer_op(cadence_app::pointer::PerformanceOp::JamKey('q'))
             .unwrap();
         for note in [65_u8, 68, 72] {

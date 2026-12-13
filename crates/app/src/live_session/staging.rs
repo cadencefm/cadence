@@ -22,7 +22,7 @@ pub(crate) enum SwitchIntent {
 }
 
 impl SwitchIntent {
-    pub(super) fn resolve(self, current: impl FnOnce() -> bool) -> bool {
+    pub(crate) fn resolve(self, current: impl FnOnce() -> bool) -> bool {
         match self {
             Self::Toggle => !current(),
             Self::Set(value) => value,

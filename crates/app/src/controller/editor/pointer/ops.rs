@@ -40,15 +40,17 @@ impl App {
                 return self.respond_confirm(crate::commands::ConfirmVerb::Cancel)
             }
             Dismissal::CancelPreview => return self.cancel_active_preview_browser(),
-            Dismissal::CloseBrowser => return Ok(self.close_browser()),
+            Dismissal::CloseBrowser => return self.close_browser(),
             Dismissal::RestoreWorkflow => {
                 self.cancel_workflow_origin();
-                return Ok(self.stop_preview_audition_silent());
+                return self.apply(AuditionRequest::EndPreview);
             }
             Dismissal::RestoreSearch => self.cancel_material_search(),
             Dismissal::RestorePrompt => self.feedback.close_radial(),
             Dismissal::ReleaseNotes => return Ok(self.release_held()),
-            Dismissal::StopAudition if self.is_any_auditioning() => return self.stop_audition(),
+            Dismissal::StopAudition if self.is_any_auditioning() => {
+                return self.apply(Action::StopAudition)
+            }
             Dismissal::StopAudition | Dismissal::Done => {}
         }
         Ok(Outcome::default())

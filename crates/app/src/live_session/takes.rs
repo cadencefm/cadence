@@ -587,7 +587,7 @@ mod tests {
         assert!(app.status().contains("Save Take"));
         assert!(app.current_take().unwrap().events.is_empty());
         assert!(!app.request_quit().quit);
-        app.request_discard_take().unwrap();
+        app.apply(crate::Action::DiscardTake).unwrap();
         assert!(app.in_confirm_mode());
         app.press_keys(["y"]).unwrap();
         assert!(app.current_take().is_none());

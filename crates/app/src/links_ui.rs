@@ -1330,11 +1330,7 @@ impl App {
                 self.apply(Action::DeleteModulation { modulation: id })
             }
             LinkMenuAction::ToggleControlBypass(stage) => {
-                let bypassed = self.node(stage).is_some_and(|n| n.body.is_bypassed());
-                self.apply(Request::MaterialBypass {
-                    node: stage,
-                    bypassed: !bypassed,
-                })
+                self.apply(BypassTarget::Node(stage).toggle())
             }
             LinkMenuAction::UnwrapControlStage { site, stage } => {
                 self.apply(Action::Unwrap { site, stage })

@@ -1,5 +1,5 @@
 use super::*;
-use crate::live_session::{MixFlag, SwitchIntent};
+use crate::live_session::MixFlag;
 
 /// Voice operations require the rack and zone captured by [`LensSource`].
 #[derive(Clone, Debug, PartialEq)]
@@ -68,48 +68,30 @@ impl SoundOp {
                 app.update_zone_tab_status(rack);
                 Ok(Outcome::default())
             }
-            Self::ToggleRackModuleBypass { module_id } => {
-                let Some(module) = app
-                    .voice_patch(rack)
-                    .and_then(|v| v.zone(zone)?.module(module_id))
-                else {
-                    return Ok(Outcome::default());
-                };
-                if !module.kind.tag().is_bypassable() {
-                    let rack = RackRef::Rack(rack);
-                    return app.apply(Request::RackSwitch(
-                        rack,
-                        MixFlag::Mute,
-                        SwitchIntent::Toggle,
-                    ));
-                }
-                app.apply(Action::RackSetModuleBypass {
+            Self::ToggleRackModuleBypass { module_id } => app.apply(
+                BypassTarget::Module {
                     rack,
                     zone,
                     module: module_id,
-                    bypassed: !module.bypassed,
-                })
-            }
+                }
+                .toggle(),
+            ),
             Self::ToggleRackZoneMuted { zone_index } | Self::ToggleRackZoneSolo { zone_index } => {
-                let Some(target) = app
-                    .voice_patch(rack)
-                    .and_then(|patch| patch.zones.get(zone_index))
-                else {
+                let Some(zone) = app.voice_patch(rack).and_then(|p| p.zones.get(zone_index)) else {
                     return Ok(Outcome::default());
                 };
-                if matches!(self, Self::ToggleRackZoneMuted { .. }) {
-                    app.apply(Action::RackSetZoneMuted {
-                        rack,
-                        zone: target.id,
-                        muted: !target.muted,
-                    })
+                let flag = if matches!(self, Self::ToggleRackZoneMuted { .. }) {
+                    MixFlag::Mute
                 } else {
-                    app.apply(Action::RackSetZoneSolo {
+                    MixFlag::Solo
+                };
+                app.apply(
+                    MixTarget::Zone {
                         rack,
-                        zone: target.id,
-                        solo: !target.solo,
-                    })
-                }
+                        zone: zone.id,
+                    }
+                    .toggle(flag),
+                )
             }
             Self::ToggleRackKitGrid => {
                 if let Some(show) = app.editor.workspace.toggle_kit_grid(app.playback.project()) {
@@ -277,7 +259,7 @@ impl ChainOp {
                 Ok(Outcome::default())
             }
             Self::ToggleRackModulatorBypass { rack, modulator } => {
-                app.toggle_entity_bypass(EntityRef::RackMod { rack, modulator })
+                app.apply(BypassTarget::RackMod { rack, modulator }.toggle())
             }
             Self::CycleRackModulatorTriggerLane { rack, modulator } => {
                 let Some(cur_lane) = app
@@ -307,7 +289,9 @@ impl ChainOp {
             Self::RemoveRackModLink { rack, link } => {
                 app.apply(Action::RackRemoveModLink { rack, link })
             }
-            Self::ToggleEffectBypass { device_id } => app.toggle_effect_bypass(device_id),
+            Self::ToggleEffectBypass { device_id } => {
+                app.apply(BypassTarget::Effect(device_id).toggle())
+            }
             Self::OpenEffectDevice(device_id) => {
                 if app.effect(device_id).is_some() {
                     app.open_effect(device_id)?;
@@ -316,18 +300,18 @@ impl ChainOp {
             }
             Self::ToggleFocusedEffectBypass => {
                 if let Detail::Effect(device) = app.detail() {
-                    return app.toggle_effect_bypass(device);
+                    return app.apply(BypassTarget::Effect(device).toggle());
                 }
                 if let Detail::Rack(rack) = app.detail() {
                     if let RackChainFocus::Effect(device) = app.rack_chain_focus(rack) {
-                        return app.toggle_effect_bypass(device);
+                        return app.apply(BypassTarget::Effect(device).toggle());
                     }
                 }
                 if app.mixer_canvas_focused() {
                     app.clamp_mixer_slot();
                     if let MixerSlot::Insert(idx) = app.mixer_ui().slot() {
                         if let Some(device) = app.mixer_focused_insert(idx) {
-                            return app.toggle_effect_bypass(device);
+                            return app.apply(BypassTarget::Effect(device).toggle());
                         }
                     }
                 }

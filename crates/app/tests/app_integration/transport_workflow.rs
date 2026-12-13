@@ -88,7 +88,7 @@ fn stop_key_action_and_api_restore_song_start_without_editing_music() {
             length: Some(5),
         })
         .unwrap();
-        a.set_jam_mode(true);
+        a.apply(cadence_app::SessionCommand::jam(true)).unwrap();
         assert!(matches!(
             press(&mut a, 'z', KeyEventKind::Press)
                 .live_notes

@@ -966,7 +966,7 @@ impl App {
     }
 
     /// `tl`: loop the section under the Arrange cursor.
-    pub(crate) fn loop_section_at_cursor(&mut self) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn loop_section_at_cursor(&mut self) -> Result<Outcome> {
         let section = self
             .section_at_cursor()
             .context("No section under the cursor")?;

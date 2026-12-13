@@ -269,7 +269,7 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     j.set_arrange_cursor(None, 16);
     j.press_keys(["t", "w"]).unwrap();
     j.observe_transport(144, 145, true, false);
-    j.set_jam_mode(true);
+    j.apply(cadence_app::SessionCommand::jam(true)).unwrap();
     assert!(j.is_jam());
     j.press_keys(["l"]).unwrap();
     assert_eq!(j.follow_mode(), FollowMode::Active);

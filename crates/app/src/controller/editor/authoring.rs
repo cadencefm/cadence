@@ -124,9 +124,9 @@ impl App {
 
     pub(crate) fn finish_workflow_action(&mut self, mut outcome: Outcome) -> Result<Outcome> {
         if self.is_any_auditioning() {
-            outcome.merge(self.stop_audition()?);
+            outcome.merge(self.apply(Action::StopAudition)?);
         }
-        outcome.merge(self.stop_preview_audition_silent());
+        outcome.merge(self.apply(AuditionRequest::EndPreview)?);
         self.close_workflow();
         Ok(outcome)
     }

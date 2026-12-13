@@ -683,9 +683,9 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     // Modeless Studio, Jam, Phrase Bloom Compose, and Step Insert modes.
     assert_eq!(app.mode_name(), "STUDIO");
 
-    app.set_jam_mode(true);
+    app.apply(crate::SessionCommand::jam(true)).unwrap();
     assert!(app.is_jam());
-    app.set_jam_mode(false);
+    app.apply(crate::SessionCommand::jam(false)).unwrap();
     assert!(!app.is_jam());
 
     let notes_id = app

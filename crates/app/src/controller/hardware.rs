@@ -158,9 +158,7 @@ impl App {
         sustain: bool,
     ) -> Result<Outcome> {
         let Some(attack) = self.jam_attack(midi, velocity, sustain)? else {
-            let mut out = Outcome::default();
-            self.start_transient_note_audition(&mut out, None, midi, velocity);
-            return Ok(out);
+            return self.apply(AuditionRequest::JamNote { midi, velocity });
         };
         self.rack_samples_ready(attack.rack_id)?;
         Ok(self.hardware.capture.press_jam_key(key, attack))

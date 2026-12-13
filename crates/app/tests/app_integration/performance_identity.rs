@@ -31,7 +31,7 @@ fn app() -> App {
 
 fn hold_note(a: &mut App) {
     if !a.is_jam() {
-        a.set_jam_mode(true);
+        a.apply(cadence_app::SessionCommand::jam(true)).unwrap();
     }
     let out = a
         .handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))

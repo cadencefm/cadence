@@ -2,6 +2,88 @@
 use crate::*;
 use cadence_core::mixer::EffectKindTag;
 
+use crate::live_session::{MixFlag, SwitchIntent};
+
+/// Only these subjects own mute and solo switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MixTarget {
+    Lane(Id),
+    Rack(RackRef),
+    Zone { rack: Id, zone: u16 },
+}
+
+impl MixTarget {
+    pub(crate) fn toggle(self, flag: MixFlag) -> Request {
+        Request::Switch(self, flag, SwitchIntent::Toggle)
+    }
+
+    pub(super) fn change(
+        self,
+        app: &mut App,
+        flag: MixFlag,
+        intent: SwitchIntent,
+    ) -> Result<Outcome> {
+        match self {
+            Self::Lane(lane) => app.switch_lane(lane, flag, intent),
+            Self::Rack(rack) => app.switch_rack(rack, flag, intent),
+            Self::Zone { rack, zone } => {
+                let target = app
+                    .voice_patch(rack)
+                    .context("Sound Rack missing")?
+                    .zone(zone)
+                    .with_context(|| format!("Zone z{zone} missing"))?;
+                let (edit, verb) = match flag {
+                    MixFlag::Mute => {
+                        let muted = intent.resolve(|| target.muted);
+                        (
+                            Edit::SetRackZoneMuted { rack, zone, muted },
+                            if muted { "Muted" } else { "Unmuted" },
+                        )
+                    }
+                    MixFlag::Solo => {
+                        let solo = intent.resolve(|| target.solo);
+                        (
+                            Edit::SetRackZoneSolo { rack, zone, solo },
+                            if solo { "Soloed" } else { "Unsoloed" },
+                        )
+                    }
+                };
+                let label = format!("{verb} zone {}", target.name);
+                app.commit(vec![edit], label)
+            }
+        }
+    }
+}
+
+/// A material toggle follows the initiating lens scope. An explicit project edit
+/// addresses the named definition directly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BypassTarget {
+    Node(Id),
+    Module { rack: Id, zone: u16, module: u16 },
+    Effect(Id),
+    RackMod { rack: RackRef, modulator: u16 },
+}
+
+impl BypassTarget {
+    pub(crate) fn toggle(self) -> Request {
+        Request::Bypass(self, SwitchIntent::Toggle)
+    }
+
+    pub(super) fn change(self, app: &mut App, intent: SwitchIntent) -> Result<Outcome> {
+        match self {
+            Self::Node(id) => app.apply_set_node_bypass(id, intent),
+            Self::Module { rack, zone, module } => {
+                app.apply_rack_set_module_bypass(rack, zone, module, intent)
+            }
+            Self::Effect(id) => app.apply_set_effect_bypass(id, intent),
+            Self::RackMod { rack, modulator } => {
+                app.apply_rack_set_modulator_bypass(rack, modulator, intent)
+            }
+        }
+    }
+}
+
 /// Shared descriptions keep the same searchable vocabulary on both insert menus.
 pub(crate) fn effect_description(kind: EffectKindTag) -> &'static str {
     match kind {
@@ -237,14 +319,11 @@ impl App {
     pub(super) fn apply_set_effect_bypass(
         &mut self,
         device: Id,
-        bypassed: bool,
+        intent: SwitchIntent,
     ) -> Result<Outcome> {
-        let name = self
-            .effect(device)
-            .context("Effect missing")?
-            .1
-            .name
-            .clone();
+        let effect = self.effect(device).context("Effect missing")?.1;
+        let bypassed = intent.resolve(|| effect.bypassed);
+        let name = effect.name.clone();
         self.commit(
             vec![Edit::UpdateEffect {
                 device,
@@ -377,14 +456,14 @@ impl App {
         &mut self,
         rack: RackRef,
         modulator: u16,
-        bypassed: bool,
+        intent: SwitchIntent,
     ) -> Result<Outcome> {
-        let mod_name = self
+        let m = self
             .rack_ref(rack)
             .and_then(|r| r.modulator(modulator))
-            .context("Rack modulator missing")?
-            .name
-            .clone();
+            .context("Rack modulator missing")?;
+        let bypassed = intent.resolve(|| m.bypassed);
+        let mod_name = m.name.clone();
         self.commit(
             vec![Edit::UpdateRackModulator {
                 rack,

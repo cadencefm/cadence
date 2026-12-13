@@ -1,5 +1,5 @@
 use super::*;
-use crate::live_session::{MixFlag, SwitchIntent};
+use crate::live_session::MixFlag;
 
 /// Score commands dispatched through [`App::apply_pointer_op`].
 #[derive(Clone, Debug, PartialEq)]
@@ -289,16 +289,12 @@ impl ScoreOp {
                 app.open_lane(lane_id)?;
                 Ok(Outcome::default())
             }
-            Self::ToggleLaneMute { lane_id } => app.apply(Request::LaneSwitch(
-                lane_id,
-                MixFlag::Mute,
-                SwitchIntent::Toggle,
-            )),
-            Self::ToggleLaneSolo { lane_id } => app.apply(Request::LaneSwitch(
-                lane_id,
-                MixFlag::Solo,
-                SwitchIntent::Toggle,
-            )),
+            Self::ToggleLaneMute { lane_id } => {
+                app.apply(MixTarget::Lane(lane_id).toggle(MixFlag::Mute))
+            }
+            Self::ToggleLaneSolo { lane_id } => {
+                app.apply(MixTarget::Lane(lane_id).toggle(MixFlag::Solo))
+            }
             Self::CreateAndPlacePatternAt { lane_id, step } => {
                 app.create_and_place_pattern_on_lane(lane_id, step)
             }

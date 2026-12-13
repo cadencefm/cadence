@@ -59,7 +59,7 @@ mod state;
 mod verbs;
 pub mod view;
 
-use controller::dispatch::Request;
+use controller::dispatch::{Request, TimingChange, TimingField};
 pub use controller::editor::{phrase_bloom, pointer, rack, radial, selection};
 pub(crate) use controller::{
     dispatch::playback::{document, follow, overrides, perform, preview, sections, transport},
@@ -70,7 +70,10 @@ pub(crate) use controller::{
     },
     hardware::{capture_session, devices, midi, preferences},
 };
-pub use controller::{dispatch::SessionCommand, App};
+pub use controller::{
+    dispatch::{BypassTarget, MixTarget, SessionCommand},
+    App,
+};
 pub use workspace::{ArrangeUiState, BankUiState, MixerUiState};
 
 pub use action::{Action, ChainSite, PlacedSound, SampleEditOp};
@@ -115,6 +118,7 @@ pub use perform::{
 pub use picker::PickerView;
 pub use pointer::{BankPane, PointerDragSession, PointerOp};
 pub use preset_browser::{PresetBrowserItemView, PresetBrowserView};
+use preview::AuditionRequest;
 pub use preview::{AssetsInspection, InspectionReport, NodeInspection};
 pub use rack::{RackChainFocus, RackTab};
 pub use radial::{

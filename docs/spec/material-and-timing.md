@@ -159,6 +159,10 @@ All persistent document edits execute as atomic transactions (`EditTx`, up to `M
 
 ### Staged performance
 
+A timing adjustment carries the field and the gesture. The performance owner resolves the next supported launch boundary, edit timing or late tolerance against the current project. Properties, Settings and the transport menu share this calculation. A held nudge can merge only with a change to the same field. Reset replaces only the selected field. An explicit multi-field assignment is one musical transaction.
+
+A mix target identifies a lane, rack or zone. Bypass targets identify a transform, effect, rack modulator or module. A surface names the target and requests a toggle or an explicit value. The receiving owner resolves the effective switch at execution time, including a staged lane gesture. A non-bypassable output module remains connected. Its mute gesture addresses the rack.
+
 A stage holds the latest intent for each lane's launch or release, mute and solo, plus one section destination. Replacing a target moves it to the end of the undo order. A toggle reads the effective staged value. An explicit assignment sets the requested value. Clearing a flag removes staged enables and queues any necessary disables while preserving unrelated gestures.
 
 Undo removes the most recently staged target first. With no staged changes it steps through authored history. Discard leaves the document and performance unchanged. A launch requires an existing lane, a playable Notes output and an offset within the same bounds for a stored slot, live command and take replay. Validate the batch again on fire. All changes land together at a single transport boundary, including when the section changes. A rejected batch remains available for correction and leaves the take untouched.

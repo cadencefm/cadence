@@ -771,7 +771,10 @@ impl App {
         };
         let edit = self.edits_for_current_notes(events.clone())?;
         let mut out = self.apply(Write::Step(edit))?;
-        self.attach_note_audition(&mut out, new_midi, new_vel);
+        out.merge(self.apply(crate::AuditionRequest::EditedNote {
+            midi: new_midi,
+            velocity: new_vel,
+        })?);
         self.retrack_slot(&events, target_slot);
         Ok(out)
     }
@@ -1106,7 +1109,10 @@ impl App {
                 self.set_status(format!("Step {} · {readout}", self.cursor() + 1));
             }
             let mut out = Outcome::default();
-            self.attach_note_audition(&mut out, midi, vel);
+            out.merge(self.apply(crate::AuditionRequest::EditedNote {
+                midi,
+                velocity: vel,
+            })?);
             return Ok(out);
         }
         let pitch = self.pitch_for_midi(midi);
@@ -1132,7 +1138,10 @@ impl App {
         };
         let edit = self.edits_for_current_notes(events.clone())?;
         let mut out = self.apply(Write::Step(edit))?;
-        self.attach_note_audition(&mut out, midi, DEFAULT_VELOCITY);
+        out.merge(self.apply(crate::AuditionRequest::EditedNote {
+            midi,
+            velocity: DEFAULT_VELOCITY,
+        })?);
         self.retrack_slot(&events, target_slot);
         Ok(out)
     }
@@ -1191,7 +1200,10 @@ impl App {
             }
         };
         let mut out = self.commit_step_coalesced_with_key(events.clone(), key, true)?;
-        self.attach_note_audition(&mut out, midi, DEFAULT_VELOCITY);
+        out.merge(self.apply(crate::AuditionRequest::EditedNote {
+            midi,
+            velocity: DEFAULT_VELOCITY,
+        })?);
         self.retrack_slot(&events, target_slot);
         Ok(out)
     }
@@ -1537,20 +1549,6 @@ impl App {
         Ok(out)
     }
 
-    /// Toggle `bypassed` on an `Apply` transform node cleanly through `Action::SetNodeBypass`.
-    pub(crate) fn toggle_transform_bypass(&mut self, node_id: Id) -> Result<Outcome> {
-        let Some(node) = self.node(node_id) else {
-            return Ok(Outcome::default());
-        };
-        let NodeBody::Apply { bypassed, .. } = node.body else {
-            return Ok(Outcome::default());
-        };
-        self.apply(Request::MaterialBypass {
-            node: node_id,
-            bypassed: !bypassed,
-        })
-    }
-
     /// Cycle discrete transform mode (currently `ArpMode` on `TransformOp::Arp`).
     pub(crate) fn cycle_transform_mode(&mut self, node_id: Id) -> Result<Outcome> {
         use cadence_core::material::{ArpMode, NodeBody, TransformOp};
@@ -1747,7 +1745,10 @@ impl App {
                 ))?,
                 None => self.apply(Write::Step(edit))?,
             };
-            self.attach_note_audition(&mut out, to_midi, velocity);
+            out.merge(self.apply(crate::AuditionRequest::EditedNote {
+                midi: to_midi,
+                velocity,
+            })?);
             self.focus_material_voice(
                 dst_step,
                 dst_voices.iter().position(is_moved_voice).unwrap_or(0),
@@ -1792,7 +1793,10 @@ impl App {
             Some(key) => self.apply(Write::Gesture(edits, label, key, true))?,
             None => self.apply(Write::Material(edits, label))?,
         };
-        self.attach_note_audition(&mut out, to_midi, velocity);
+        out.merge(self.apply(crate::AuditionRequest::EditedNote {
+            midi: to_midi,
+            velocity,
+        })?);
         self.focus_material_voice(
             dst_step,
             updated_voices.iter().position(is_moved_voice).unwrap_or(0),

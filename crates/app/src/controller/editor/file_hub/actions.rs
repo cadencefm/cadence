@@ -72,7 +72,9 @@ impl App {
     /// its preview. Only the selected decoder may change the session.
     pub(super) fn import_file_hub_asset(&mut self, path: &Path) -> Result<Outcome> {
         if is_take_jsonl_path(path) {
-            return self.load_or_confirm_take(path.to_path_buf());
+            return self.apply(Action::LoadTake {
+                path: path.to_path_buf(),
+            });
         }
         if self.io.is_external_song(path) {
             return self.request_open_project(path.to_owned());

@@ -1187,36 +1187,22 @@ impl App {
                 self.nudge_node_parameter(node, direction, coarse, coalesce)
             }
             ControlTarget::ControlStage { stage, .. } => {
-                let bypassed = self.node(stage).is_some_and(|n| n.body.is_bypassed());
-                self.apply(Request::MaterialBypass {
-                    node: stage,
-                    bypassed: !bypassed,
-                })
+                self.apply(BypassTarget::Node(stage).toggle())
             }
             ControlTarget::Score(target) => {
                 self.nudge_score_control(target, direction, coarse, coalesce)
             }
-            ControlTarget::Mute(rack) => self.apply(Request::RackSwitch(
-                rack,
-                MixFlag::Mute,
-                SwitchIntent::Toggle,
-            )),
-            ControlTarget::Solo(rack) => self.apply(Request::RackSwitch(
-                rack,
-                MixFlag::Solo,
-                SwitchIntent::Toggle,
-            )),
-            ControlTarget::LaneMute(lane) => self.apply(Request::LaneSwitch(
-                lane,
-                MixFlag::Mute,
-                SwitchIntent::Toggle,
-            )),
-            ControlTarget::LaneSolo(lane) => self.apply(Request::LaneSwitch(
-                lane,
-                MixFlag::Solo,
-                SwitchIntent::Toggle,
-            )),
-            ControlTarget::Bypass(id) | ControlTarget::Effect(id) => self.toggle_effect_bypass(id),
+            ControlTarget::Mute(rack) => self.apply(MixTarget::Rack(rack).toggle(MixFlag::Mute)),
+            ControlTarget::Solo(rack) => self.apply(MixTarget::Rack(rack).toggle(MixFlag::Solo)),
+            ControlTarget::LaneMute(lane) => {
+                self.apply(MixTarget::Lane(lane).toggle(MixFlag::Mute))
+            }
+            ControlTarget::LaneSolo(lane) => {
+                self.apply(MixTarget::Lane(lane).toggle(MixFlag::Solo))
+            }
+            ControlTarget::Bypass(id) | ControlTarget::Effect(id) => {
+                self.apply(BypassTarget::Effect(id).toggle())
+            }
             ControlTarget::FilterEnvSource(id) => {
                 let current = match self.effect(id).context("Effect missing")?.1.kind {
                     cadence_core::mixer::EffectKind::Filter(p) => p.env_node_id,
@@ -1408,28 +1394,28 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
-            ControlTarget::ControlStage { stage, .. } => self.apply(Request::MaterialBypass {
-                node: stage,
-                bypassed: false,
-            }),
+            ControlTarget::ControlStage { stage, .. } => self.apply(Request::Bypass(
+                BypassTarget::Node(stage),
+                SwitchIntent::Set(false),
+            )),
             ControlTarget::Score(target) => self.reset_score_control(target),
-            ControlTarget::LaneMute(lane) => self.apply(Request::LaneSwitch(
-                lane,
+            ControlTarget::LaneMute(lane) => self.apply(Request::Switch(
+                MixTarget::Lane(lane),
                 MixFlag::Mute,
                 SwitchIntent::Set(false),
             )),
-            ControlTarget::LaneSolo(lane) => self.apply(Request::LaneSwitch(
-                lane,
+            ControlTarget::LaneSolo(lane) => self.apply(Request::Switch(
+                MixTarget::Lane(lane),
                 MixFlag::Solo,
                 SwitchIntent::Set(false),
             )),
-            ControlTarget::Mute(rack) => self.apply(Request::RackSwitch(
-                rack,
+            ControlTarget::Mute(rack) => self.apply(Request::Switch(
+                MixTarget::Rack(rack),
                 MixFlag::Mute,
                 SwitchIntent::Set(false),
             )),
-            ControlTarget::Solo(rack) => self.apply(Request::RackSwitch(
-                rack,
+            ControlTarget::Solo(rack) => self.apply(Request::Switch(
+                MixTarget::Rack(rack),
                 MixFlag::Solo,
                 SwitchIntent::Set(false),
             )),

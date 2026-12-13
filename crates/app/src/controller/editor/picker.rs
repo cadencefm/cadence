@@ -2180,7 +2180,7 @@ impl App {
                 let message = picker.purpose.cancel_message();
                 self.editor.overlays.take_picker();
                 let out = if self.is_any_auditioning() {
-                    self.stop_audition()?
+                    self.apply(Action::StopAudition)?
                 } else {
                     Outcome::default()
                 };
@@ -2206,10 +2206,7 @@ impl App {
             crate::commands::browser::PickerVerb::resolve(key)
         {
             if let Some(PickerAudition { node, rack }) = self.picker_audition() {
-                return match rack {
-                    Some(rack) => self.start_audition_on(node, rack, None),
-                    None => self.start_audition(node, None),
-                };
+                return self.apply(AuditionRequest::Picker { node, rack });
             }
         }
         Ok(Outcome::default())
@@ -2233,7 +2230,7 @@ impl App {
         };
         let picker = self.editor.overlays.take_picker().context("No picker")?;
         let mut out = if self.is_any_auditioning() {
-            self.stop_audition()?
+            self.apply(Action::StopAudition)?
         } else {
             Outcome::default()
         };

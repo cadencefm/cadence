@@ -1,5 +1,5 @@
 use super::*;
-use crate::live_session::{MixFlag, SwitchIntent};
+use crate::live_session::MixFlag;
 
 /// Mixer commands dispatched through [`App::apply_pointer_op`].
 #[derive(Clone, Debug, PartialEq)]
@@ -37,16 +37,8 @@ impl MixerOp {
                 app.set_status(app.mixer_slot_status());
                 Ok(Outcome::default())
             }
-            Self::ToggleRackMute(rack) => app.apply(Request::RackSwitch(
-                rack,
-                MixFlag::Mute,
-                SwitchIntent::Toggle,
-            )),
-            Self::ToggleRackSolo(rack) => app.apply(Request::RackSwitch(
-                rack,
-                MixFlag::Solo,
-                SwitchIntent::Toggle,
-            )),
+            Self::ToggleRackMute(rack) => app.apply(MixTarget::Rack(rack).toggle(MixFlag::Mute)),
+            Self::ToggleRackSolo(rack) => app.apply(MixTarget::Rack(rack).toggle(MixFlag::Solo)),
             Self::OpenRackEffect { rack, slot } => {
                 if let Some(device) = app.rack_chain(rack).get(slot).map(|d| d.id) {
                     app.open_effect(device)?;

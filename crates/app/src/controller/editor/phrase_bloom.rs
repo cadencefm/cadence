@@ -688,7 +688,10 @@ impl App {
             updated,
             format!("Compose {} → {preview} ({dur_lbl})", spec.label),
         )?;
-        self.attach_note_audition(&mut out, primary_midi, anchor_vel);
+        out.merge(self.apply(crate::AuditionRequest::EditedNote {
+            midi: primary_midi,
+            velocity: anchor_vel,
+        })?);
         Ok(out)
     }
 
@@ -804,7 +807,10 @@ impl App {
             format!("Split span into ÷{divisor} tuplet"),
         )?;
         if let Some(&first_m) = orig_pitches.first() {
-            self.attach_note_audition(&mut out, first_m, target.velocity.as_f32());
+            out.merge(self.apply(crate::AuditionRequest::EditedNote {
+                midi: first_m,
+                velocity: target.velocity.as_f32(),
+            })?);
         }
         Ok(out)
     }
@@ -947,7 +953,10 @@ impl App {
             format!("Voicing {} → {preview}", op.label()),
         )?;
         if let Some(&first_m) = voiced_pitches.first() {
-            self.attach_note_audition(&mut out, first_m, vel);
+            out.merge(self.apply(crate::AuditionRequest::EditedNote {
+                midi: first_m,
+                velocity: vel,
+            })?);
         }
         Ok(out)
     }
@@ -1001,7 +1010,10 @@ impl App {
             format!("Tonnetz {}: {before_lbl} → {after_lbl}", op.short_label()),
         )?;
         if let Some(&first_m) = transformed.first() {
-            self.attach_note_audition(&mut out, first_m, vel);
+            out.merge(self.apply(crate::AuditionRequest::EditedNote {
+                midi: first_m,
+                velocity: vel,
+            })?);
         }
         Ok(out)
     }

@@ -237,14 +237,14 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         app.set_zoomed(false);
 
         // 3. JAM mode electric violet HUD (Dark & Light)
-        app.set_jam_mode(true);
+        app.apply(cadence_app::SessionCommand::jam(true)).unwrap();
         let fv_jam = app.frame_view(&snap, STATUS);
         assert_eq!(fv_jam.chrome.mode_kind, UiModeKind::Jam);
         let px_jam_dark = render_checked(gpu, "pat-06-jam-violet-dark.png", &fv_jam, &dark, 0.20);
         let px_jam_light =
             render_checked(gpu, "pat-07-jam-violet-light.png", &fv_jam, &light, 0.20);
         assert_ne!(px_jam_dark, px_jam_light);
-        app.set_jam_mode(false);
+        app.apply(cadence_app::SessionCommand::jam(false)).unwrap();
 
         // 4. Song Properties modal: browse vs Edit sub-mode Scale update (Dark & Light)
         app.open_song_properties_view(SongPropRow::Title, false);

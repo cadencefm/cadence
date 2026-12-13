@@ -1,6 +1,6 @@
 //! Momentary live performance controls, routed after text and modal capture.
 use super::*;
-use crate::live_session::{MixFlag, SwitchIntent};
+use crate::live_session::MixFlag;
 
 impl App {
     /// Handle an Alt live-performance chord, or return `None` for keys outside the live layer.
@@ -38,7 +38,7 @@ impl App {
             Live::Solo if every => self.apply(Request::ClearLaneSwitches(MixFlag::Solo)),
             Live::Release if every => self.apply(Action::ReleaseAll { at: None }),
             Live::Keep if every => self.apply(Action::KeepOverride { lane: None }),
-            Live::Keep if self.take_focused() => self.keep_take_selection(),
+            Live::Keep if self.take_focused() => self.apply(Request::KeepSelectedTake),
             Live::Keep => self
                 .focused_lane()
                 .context("Name a lane to keep")
@@ -59,12 +59,12 @@ impl App {
         if self.mixer_canvas_focused() && self.input().focused_lane().is_none() {
             let rack = self.selected_rack();
             ensure!(self.out_strip(rack).is_some(), "Select a Rack");
-            return self.apply(Request::RackSwitch(rack, flag, SwitchIntent::Toggle));
+            return self.apply(MixTarget::Rack(rack).toggle(flag));
         }
         let lane = self.focused_lane().context(match flag {
             MixFlag::Mute => "Name a lane to mute",
             MixFlag::Solo => "Name a lane to solo",
         })?;
-        self.apply(Request::LaneSwitch(lane, flag, SwitchIntent::Toggle))
+        self.apply(MixTarget::Lane(lane).toggle(flag))
     }
 }

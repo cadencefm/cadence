@@ -3,7 +3,7 @@
 //! the harmony and feel every lane inherits, Length (Bars), End Rule, and Project Live
 //! Timing — all landing cleanly on the `u` undo stack.
 use super::*;
-use cadence_core::material::{EditTiming, MAX_BARS, MAX_LATE_TOLERANCE};
+use cadence_core::material::{EditTiming, MAX_BARS};
 use cadence_core::music::{cycle_scale, key_prefers_flats, note_name_in_key, scale_label, EndRule};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -376,40 +376,21 @@ impl App {
                 };
                 self.apply(Action::SetEndRule { rule: next })
             }
-            SongPropRow::LaunchQuantize => {
-                let choices = self.live_boundary_choices();
-                let current = p.timing.launch;
-                let idx = choices.iter().position(|&b| b == current).unwrap_or(0) as isize;
-                let next = choices
-                    [(idx + isize::from(direction)).rem_euclid(choices.len() as isize) as usize];
-                let mut timing = p.timing;
-                timing.launch = next;
-                let label = format!("Launch quantize → {}", next.label(p));
-                self.apply(Write::Gesture(
-                    vec![Edit::SetLiveTiming { timing }],
-                    label,
-                    document::CoalesceKey::SongTiming,
-                    coalesce,
-                ))
-            }
-            SongPropRow::EditTiming => self.toggle_edit_timing(),
-            SongPropRow::LateTolerance => {
-                let mut timing = p.timing;
-                let max = MAX_LATE_TOLERANCE as isize;
-                let next = (timing.late_tolerance_steps as isize + isize::from(direction))
-                    .clamp(0, max) as u32;
-                timing.late_tolerance_steps = next;
-                let label = format!(
-                    "Late boundary tolerance → {next} step{}",
-                    if next == 1 { "" } else { "s" }
-                );
-                self.apply(Write::Gesture(
-                    vec![Edit::SetLiveTiming { timing }],
-                    label,
-                    document::CoalesceKey::SongTiming,
-                    coalesce,
-                ))
-            }
+            SongPropRow::LaunchQuantize => self.apply(TimingChange::Nudge(
+                TimingField::Launch,
+                direction.into(),
+                coalesce,
+            )),
+            SongPropRow::EditTiming => self.apply(TimingChange::Nudge(
+                TimingField::Edits,
+                direction.into(),
+                false,
+            )),
+            SongPropRow::LateTolerance => self.apply(TimingChange::Nudge(
+                TimingField::Tolerance,
+                direction.into(),
+                coalesce,
+            )),
         }
     }
 
@@ -450,21 +431,9 @@ impl App {
                 bars: defaults.bars.get() as u32,
             }),
             SongPropRow::EndRule => self.apply(Action::SetEndRule { rule: defaults.end }),
-            SongPropRow::LaunchQuantize => self.apply(Action::SetTiming {
-                launch: Some(defaults.timing.launch),
-                edits: None,
-                late_tolerance_steps: None,
-            }),
-            SongPropRow::EditTiming => self.apply(Action::SetTiming {
-                edits: Some(defaults.timing.edits),
-                launch: None,
-                late_tolerance_steps: None,
-            }),
-            SongPropRow::LateTolerance => self.apply(Action::SetTiming {
-                late_tolerance_steps: Some(defaults.timing.late_tolerance_steps),
-                launch: None,
-                edits: None,
-            }),
+            SongPropRow::LaunchQuantize => self.apply(TimingChange::Reset(TimingField::Launch)),
+            SongPropRow::EditTiming => self.apply(TimingChange::Reset(TimingField::Edits)),
+            SongPropRow::LateTolerance => self.apply(TimingChange::Reset(TimingField::Tolerance)),
         }
     }
 

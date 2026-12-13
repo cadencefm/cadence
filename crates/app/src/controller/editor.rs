@@ -104,18 +104,6 @@ impl Editor {
 }
 
 impl App {
-    pub(crate) fn toggle_jam(&mut self) -> Result<Outcome> {
-        let preview = if self.has_preview_browser() {
-            self.cancel_active_preview_browser()?
-        } else {
-            Outcome::default()
-        };
-        self.editor.overlays.clear();
-        let mut out = self.set_jam_mode(!self.is_jam());
-        out.merge(preview);
-        Ok(out)
-    }
-
     pub(crate) fn toggle_help(&mut self) {
         if self.show_help() {
             self.editor.overlays.close_help();

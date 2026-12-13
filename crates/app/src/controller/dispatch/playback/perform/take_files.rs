@@ -24,7 +24,7 @@ impl App {
             .find(|p| !self.host_io().exists(p))
     }
 
-    pub(crate) fn quick_save_take(&mut self) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn quick_save_take(&mut self) -> Result<Outcome> {
         let path = self
             .suggested_take_path()
             .context("Choose a different filename in Save Take As")?;
@@ -35,7 +35,10 @@ impl App {
         self.publish_take(TakeDestination::Proposed(path))
     }
 
-    pub(crate) fn save_explicit_take(&mut self, path: ExplicitTake) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn save_explicit_take(
+        &mut self,
+        path: ExplicitTake,
+    ) -> Result<Outcome> {
         self.publish_take(TakeDestination::Explicit(path))
     }
 
@@ -57,11 +60,14 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn request_discard_take(&mut self) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn request_discard_take(&mut self) -> Result<Outcome> {
         self.request_take_change(PendingTake::discard(self.takes()))
     }
 
-    pub(crate) fn load_or_confirm_take(&mut self, path: PathBuf) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn load_or_confirm_take(
+        &mut self,
+        path: PathBuf,
+    ) -> Result<Outcome> {
         self.request_take_change(PendingTake::load(self.takes(), path))
     }
 

@@ -90,7 +90,7 @@ impl App {
                 self.commit_preset_browser()
             }
             (Some(ActiveOverlay::PresetBrowser(browser)), BrowserAction::Audition) => {
-                self.audition_rack_preview(browser.rack_id)
+                self.apply(AuditionRequest::Rack(browser.rack_id))
             }
             (Some(ActiveOverlay::PresetBrowser(browser)), BrowserAction::Save) => {
                 let rack = browser.rack_id;
@@ -134,11 +134,11 @@ impl App {
             }
         };
         if let Some((sample, path, label)) = sample_and_info {
-            return self.toggle_sample_preview(
-                preview::PreviewAuditionTarget::BrowserSample { path },
-                cadence_core::sampler::SamplePreview::full(sample),
+            return self.apply(AuditionRequest::Browser {
+                path,
+                sample,
                 label,
-            );
+            });
         }
         Ok(Outcome::default())
     }
@@ -334,7 +334,7 @@ impl App {
             error: None,
         }));
         let mut out = self.release_held();
-        out.merge(self.stop_preview_audition_silent());
+        out.merge(self.apply(AuditionRequest::EndPreview)?);
         Ok(out)
     }
     fn change_sample_selection(&mut self, request: SampleRequest) -> Result<bool> {
@@ -353,7 +353,7 @@ impl App {
         if activate {
             self.accept_browser_selection()
         } else {
-            Ok(self.stop_preview_audition_silent())
+            self.apply(AuditionRequest::EndPreview)
         }
     }
 
@@ -374,7 +374,7 @@ impl App {
         }
     }
 
-    pub(crate) fn close_browser(&mut self) -> Outcome {
+    pub(crate) fn close_browser(&mut self) -> Result<Outcome> {
         self.assets.cancel_sample_selection();
         if let Some(taken) = self.editor.overlays.take_browser() {
             if taken.session.is_current(self.document())
@@ -385,7 +385,7 @@ impl App {
             }
         }
         self.set_status("Sample browsing cancelled · rack unchanged");
-        self.stop_preview_audition_silent()
+        self.apply(AuditionRequest::EndPreview)
     }
     pub(crate) fn accept_browser_selection(&mut self) -> Result<Outcome> {
         if self
@@ -393,7 +393,7 @@ impl App {
             .browser()
             .is_some_and(|state| !state.session.is_current(self.document()))
         {
-            let out = self.close_browser();
+            let out = self.close_browser()?;
             self.set_status("Project changed during sample selection. Reopen the browser to load.");
             return Ok(out);
         }
@@ -473,7 +473,7 @@ impl App {
                         .context("Browser state missing")?;
                     self.restore_navigation(taken.session.original);
                     self.assets.cancel_sample_selection();
-                    out.merge(self.stop_preview_audition_silent());
+                    out.merge(self.apply(AuditionRequest::EndPreview)?);
                     self.set_status(format!("Loaded {} into {assigned_label}", entry.name));
                     return Ok(out);
                 }
@@ -558,7 +558,7 @@ impl App {
                     self.restore_navigation(taken.session.original);
                     self.select_zone_index(id, created_idx, None);
                     self.assets.cancel_sample_selection();
-                    out.merge(self.stop_preview_audition_silent());
+                    out.merge(self.apply(AuditionRequest::EndPreview)?);
                     self.set_status(format!("Added zone {} ({created_label})", entry.name));
                     return Ok(out);
                 }
@@ -597,7 +597,7 @@ impl App {
             self.open_workflow_draft(draft, Some(taken.session.original));
             Outcome::default()
         };
-        out.merge(self.stop_preview_audition_silent());
+        out.merge(self.apply(AuditionRequest::EndPreview)?);
         Ok(out)
     }
     pub(crate) fn handle_browser(&mut self, key: KeyEvent) -> Result<Outcome> {
@@ -615,11 +615,11 @@ impl App {
         ) {
             FilterCommand::Query(query) => {
                 self.change_sample_selection(SampleRequest::Query(query))?;
-                return Ok(self.stop_preview_audition_silent());
+                return self.apply(AuditionRequest::EndPreview);
             }
             FilterCommand::Select(row) => return self.select_browser_row(row, false),
             FilterCommand::Action(action) => match action {
-                FilterListKeyOutcome::CancelBrowser => return Ok(self.close_browser()),
+                FilterListKeyOutcome::CancelBrowser => return self.close_browser(),
                 FilterListKeyOutcome::CommitBrowser => {
                     return self.activate_browser_action(BrowserAction::Load)
                 }

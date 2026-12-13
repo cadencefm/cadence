@@ -781,7 +781,7 @@ impl App {
                                 .request_open_project(PortableBundle::project_path(&entry.path));
                         }
                         FileEntryKind::Take => {
-                            return self.load_or_confirm_take(entry.path);
+                            return self.apply(Action::LoadTake { path: entry.path });
                         }
                         FileEntryKind::RackPreset => {
                             if let Some(preset_id) = entry.preset_id.as_deref() {

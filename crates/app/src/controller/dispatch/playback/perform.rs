@@ -6,7 +6,7 @@ use crate::live_session::{LiveUpdate, MixFlag, Review, Ride, SwitchIntent};
 use anyhow::{ensure, Context, Result};
 use cadence_core::live::{beats_until_in, position_label_in, Landed, StagedChange};
 use cadence_core::material::{
-    Boundary, Edit, EditTiming, Id, Launchable, Modulation, NodeBody, MAX_LITERAL_STEPS,
+    Boundary, Edit, Id, Launchable, Modulation, NodeBody, MAX_LITERAL_STEPS,
 };
 use cadence_core::mixer::RackRef;
 use cadence_core::params::ParamRef;
@@ -111,80 +111,7 @@ impl App {
             .and_then(|pos| LANE_KEYS.get(pos).copied())
     }
 
-    /// Ordered live-launch quantization choices: standard musical grid boundaries plus
-    /// `Boundary::Cycle { node }` for every named/shared node in the current project.
-    pub(crate) fn live_boundary_choices(&self) -> Vec<Boundary> {
-        let mut choices = vec![
-            Boundary::Now,
-            Boundary::Beat,
-            Boundary::Bar,
-            Boundary::Bars { count: 2 },
-            Boundary::Bars { count: 4 },
-            Boundary::Bars { count: 8 },
-        ];
-        let current = self.project().timing.launch;
-        if matches!(current, Boundary::Bars { .. }) && !choices.contains(&current) {
-            choices.push(current);
-        }
-        let project = self.project();
-        for node in &project.nodes {
-            if !project.is_inline_node(node.id) || current == (Boundary::Cycle { node: node.id }) {
-                choices.push(Boundary::Cycle { node: node.id });
-            }
-        }
-        choices
-    }
-
-    pub(in crate::controller::dispatch) fn set_launch_boundary(
-        &mut self,
-        boundary: Boundary,
-    ) -> Result<Outcome> {
-        let mut timing = self.project().timing;
-        timing.launch = boundary;
-        let label = boundary.label(self.project());
-        let out = self.commit_edit(Edit::SetLiveTiming { timing })?;
-        self.set_status(format!("Launch quantize → {label}"));
-        Ok(out)
-    }
-
-    pub(crate) fn cycle_launch_boundary(&mut self, delta: isize) -> Result<Outcome> {
-        let choices = self.live_boundary_choices();
-        let current = self.project().timing.launch;
-        let idx = choices.iter().position(|&b| b == current).unwrap_or(0) as isize;
-        let next = choices[(idx + delta).rem_euclid(choices.len() as isize) as usize];
-        self.set_launch_boundary(next)
-    }
-
-    pub(crate) fn toggle_edit_timing(&mut self) -> Result<Outcome> {
-        let mut timing = self.project().timing;
-        timing.edits = match timing.edits {
-            EditTiming::Now => EditTiming::Launch,
-            EditTiming::Launch => EditTiming::Now,
-        };
-        let label = match timing.edits {
-            EditTiming::Now => "Now (next step)",
-            EditTiming::Launch => "Follow Launch Quantize",
-        };
-        let out = self.commit_edit(Edit::SetLiveTiming { timing })?;
-        self.set_status(format!("Live edit timing → {label}"));
-        Ok(out)
-    }
-
-    pub(crate) fn adjust_late_tolerance(&mut self, delta: isize) -> Result<Outcome> {
-        let mut timing = self.project().timing;
-        let max = cadence_core::material::MAX_LATE_TOLERANCE as isize;
-        let next = (timing.late_tolerance_steps as isize + delta).clamp(0, max) as u32;
-        timing.late_tolerance_steps = next;
-        let out = self.commit_edit(Edit::SetLiveTiming { timing })?;
-        self.set_status(format!(
-            "Late boundary tolerance → {next} step{}",
-            if next == 1 { "" } else { "s" }
-        ));
-        Ok(out)
-    }
-
-    /// Recompile the sliding ring window published to the audio engine.
-    pub(crate) fn refresh_audio(&mut self) -> Result<()> {
+    pub(in crate::controller::dispatch) fn refresh_audio(&mut self) -> Result<()> {
         self.playback.session.refresh_audio(&self.playback.doc)
     }
 
@@ -201,7 +128,7 @@ impl App {
         position_label_in(step, &self.project().bar_map())
     }
 
-    pub(crate) fn describe_landed(&mut self, landed: Vec<Landed>) {
+    pub(in crate::controller::dispatch) fn describe_landed(&mut self, landed: Vec<Landed>) {
         if landed.is_empty() {
             return;
         }
@@ -908,7 +835,7 @@ impl App {
         self.set_status("Cleared take range marks");
     }
 
-    pub(crate) fn keep_take_selection(&mut self) -> Result<Outcome> {
+    pub(in crate::controller::dispatch) fn keep_take_selection(&mut self) -> Result<Outcome> {
         let take = self.takes();
         let start = take.mark_start.unwrap_or(take.cursor_bar);
         let end = take.mark_end.unwrap_or(take.cursor_bar);
@@ -951,7 +878,7 @@ impl App {
     }
 
     /// Open a take journal when playback starts and take recording is armed.
-    pub(crate) fn ensure_take_open(&mut self) -> Result<()> {
+    pub(in crate::controller::dispatch) fn ensure_take_open(&mut self) -> Result<()> {
         let landed = self.playback.session.open_take(self.io.as_ref())?;
         self.describe_landed(landed);
         Ok(())
