@@ -2773,7 +2773,7 @@ impl App {
                     .get(chosen as usize)
                     .cloned()
                     .context("Audio output choice missing")?;
-                self.set_audio_output_choice(dev)
+                self.configure_audio_output(crate::preferences::OutputEdit::Device(dev))?
             }
             Purpose::AudioInput { devices } => {
                 let dev = devices
@@ -2786,13 +2786,13 @@ impl App {
                 let rate = *rates
                     .get(chosen as usize)
                     .context("Audio sample rate choice missing")?;
-                self.set_audio_sample_rate_choice(rate)?
+                self.configure_audio_output(crate::preferences::OutputEdit::SampleRate(rate))?
             }
             Purpose::AudioBufferSize { sizes } => {
                 let size = *sizes
                     .get(chosen as usize)
                     .context("Audio buffer size choice missing")?;
-                self.set_audio_buffer_size_choice(size)?
+                self.configure_audio_output(crate::preferences::OutputEdit::BufferSize(size))?
             }
             Purpose::SliceToKit { rack, zone, module } => match chosen {
                 0 => {

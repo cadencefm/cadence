@@ -513,6 +513,7 @@ pub(crate) enum PropertyVerb {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ConfirmVerb {
+    AcceptDefault,
     SaveAndContinue,
     Confirm,
     Cancel,

@@ -919,6 +919,8 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
             monitor_mode: InputMonitorMode::Auto,
             monitoring: true,
             capture_phase: CapturePhase::Recording,
+            capture_clock: cadence_core::runtime::CaptureClock::new(48_000, 0),
+            capture_interrupted: false,
             captured_frames: 48_000 * 4,
             dropped_frames: 0,
             capture_start_step: 16,

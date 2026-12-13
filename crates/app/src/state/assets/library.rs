@@ -10,12 +10,9 @@ use std::{
 
 impl App {
     pub(crate) fn check_generated_output(&self, path: &Path) -> Result<()> {
-        ensure!(
-            self.resolve_output_path(path)? == path,
-            "Generated audio path is redirected: {}",
-            path.display()
-        );
-        Ok(())
+        self.io
+            .as_ref()
+            .check_generated_output(path, self.doc.current_save_path())
     }
 
     pub(crate) fn prepare_generated_wav(

@@ -2,19 +2,20 @@
 
 **Feature freeze in effect.** Work on safety, correctness, ownership, consolidation and verification. Hold feature additions, interaction redesigns, cosmetic work and release preparation. A missing or inaccurate command hint is a correctness defect.
 
-**Active owner — Recording and persistence.** [Current evidence](#protect-saved-work) covers authored and audible changes, native chooser handoffs, file authority, folder publication and generated audio landing. Next protect the [captured buffer and its clock](refactor/host.md#audio-midi-and-export) when a writer fails or an input device changes. Keep [App](refactor/app.md#document-and-persistence) and [host](refactor/host.md#startup-host-io-and-recovery) handoffs open. Track the initiating visit, focus and binding audit separately.
+**Active review — Capture and musical targeting.** [Recording recovery](#protect-saved-work) has behavioral coverage. Keep physical timing checks and storage risks open. Next review the [initiating subject](#resolve-the-initiating-subject-and-command) from a placement through audition, navigation and return. Follow the [binding review](refactor/bindings.md) across all input paths.
+
 This is a temporary working record for the checkout at [682e5f9e](https://github.com/cadencefm/cadence/commit/682e5f9e9e192b163e8a419ec51ba169b851f2c5) and subsequent changes. [Architecture](ARCHITECTURE.md) and [specifications](docs/spec/) describe stable contracts. [Issues](https://github.com/cadencefm/cadence/issues) track public work. Record local implementation decisions, open risks, ownership and verification here. Keep API declarations, key assignments and numeric values with their code owners.
 
 ## Coverage
 
-The baseline included 517 Rust files. The current inventory includes 530. Each list also includes relevant manifests and supporting inputs. A file can participate in several workflows. Review the complete file in its home list and reference that entry from other work.
+The baseline included 517 Rust files. The current inventory includes 533. Each list also includes relevant manifests and supporting inputs. A file can participate in several workflows. Review the complete file in its home list and reference that entry from other work.
 
 | File list | Current Rust files | Decisions to follow across owners |
 | --- | ---: | --- |
-| [App](refactor/app.md) | 235 | Authored versus audible state, input routing, workspace, edits, capture, catalogs and projections |
+| [App](refactor/app.md) | 237 | Authored versus audible state, input routing, workspace, edits, capture, catalogs and projections |
 | [Core](refactor/core.md) | 79 | Valid domain values, musical time, graph evaluation, parameter precedence, DSP and storage primitives |
 | [Formats](refactor/formats.md) | 31 | Bounded conversion, validation, references, resource roots and lossless persistence |
-| [Engine](refactor/engine.md) | 32 | Real-time publication, voice lifetime, routing, recording, devices and offline equivalence |
+| [Engine](refactor/engine.md) | 33 | Real-time publication, voice lifetime, routing, recording, devices and offline equivalence |
 | [GUI](refactor/gui.md) | 110 | Display and input from one frame, geometry, command visibility and hit identity |
 | [Host, tools, examples and integration](refactor/host.md) | 43 | File authority, hardware and protocol adapters, factory inputs, public workflows and verification |
 | [Bindings and hints](refactor/bindings.md) | Cross-cutting | Every responder, effective gesture, displayed action, activation path and lifetime |
@@ -59,6 +60,14 @@ Codex continued from [8f84dd66](https://github.com/cadencefm/cadence/commit/8f84
 
 **Integrated verification from 8f84dd66.** Formatting and both strict Clippy configurations passed. The workspace passed 1,786 tests with the ignored timing case passing separately. The engine passed 134 debug tests, minimal CLI passed 12 and release audio passed 11. In the release editor, bounced two bars of Material Sketch to a new sampler lane at 48 kHz, reversed the copy and compared all 169,412 stereo frames against the original in reverse order. They matched exactly. Undo and Redo restored the corresponding graphs. Save and reopen resolved all media. A second bounce named Seed Print received a distinct filename. The Sample Browser displayed all three files and both prior checksums were unchanged.
 
+Codex continued from [8adc2c50](https://github.com/cadencefm/cadence/commit/8adc2c5075f7470d930e9519cdf66e410c402395).
+
+- [ ] **Recording recovery.** The [session](crates/app/src/capture_session/audio/recording.rs#L167) owns audio from seal through a successful write or confirmed discard. [Collision and retry](tests/integration/audio_recording.rs#L150) preserve the original file, publish the same sound once and land one undoable edit. Check the [host and device limits](refactor/host.md#audio-midi-and-export) before closing the files. Control, native chooser and GUI responses propagate terminal Quit, including failure before recovery cleanup.
+
+**Live release check.** Used a silent ZoomAudioDevice input at 48 kHz in an isolated editor. A competing file appeared after Arm. The browser and project stayed unchanged, Quit and New were blocked and the control socket reported pending recovery. Disabled the input, chose Retry Save with Enter, then verified 24,576 input frames in the new 24-bit stereo WAV. The competing file was intact. One Undo restored the entire original project. A duplicate failure notice in the footer led to a single persistent reminder with the host diagnostic shown once.
+
+**Integrated verification from 8adc2c50.** Formatting and both strict Clippy configurations passed. The workspace passed 1,805 tests with the ignored timing case passing separately. The engine passed 140 debug tests, minimal CLI passed 12 and release audio passed 11. Inspected dark and light Metal renders of Devices and Sample. The final release editor showed the recording diagnostic once. Pointer Retry Save recovered all 19,968 frames in a second collision after disabling input. Undo restored the initial graph and the occupied file stayed intact.
+
 ### Resolve the initiating subject and command
 
 - [ ] **Audition.** A repeated degree-one phrase in C under a D visit should play MIDI 62 on rack 10. [Enter](crates/app/src/preview.rs#L876) played MIDI 60 on another reader's rack 11 while navigation opened rack 10. Use the [workspace occurrence](crates/app/src/workspace/subject.rs#L101) and voice order for audition, editing and navigation. Check unanchored definitions, pinned twins and invalidated targets.
@@ -66,8 +75,7 @@ Codex continued from [8f84dd66](https://github.com/cadencefm/cadence/commit/8f84
 - [ ] **Staging.** After changing tempo and staging a mute, keyboard Undo unstaged while [palette Undo](crates/app/src/palette.rs#L1514) reverted tempo. [Clear all](crates/app/src/perform.rs#L270) reported success while the staged mute still fired. Review could fire directly and a missing lane was accepted. Trace validation, effective state, promised action, landing and take recording together.
 - [ ] **Every binding and hint.** Complete the [context matrix](refactor/bindings.md) alongside each subsystem, including intentionally unbound and shadowed actions. Confirm the user sees the right action and that invoking it reaches the same owner. Do this before treating any UI adapter as reviewed.
 - [ ] **MIDI.** MiniLab CC28 at neutral moved the selection. Learned CC107 changed Waveform and started playback. Compare [matching](crates/app/src/midi/mod.rs#L262) and [dispatch](crates/app/src/midi/dispatch.rs#L327) with core decoding. Verify priority on the learned channel, unaffected channels, pickup, remembered loops and held notes during loss. See [#85](https://github.com/cadencefm/cadence/issues/85) and [#86](https://github.com/cadencefm/cadence/issues/86).
-- [ ] **Recording.** At 44.1 kHz in and 96 kHz out, 44,100 captured frames showed 0.5 seconds in the [header](crates/app/src/view/mod.rs#L820) and 1.0 in [Devices](crates/app/src/view/midi.rs#L949). Verify one input clock. Compare compensation during arming and finalization with a known impulse. The audible timing discrepancy remains unproven. See [#84](https://github.com/cadencefm/cadence/issues/84).
-
+- [ ] **Recording.** [Mixed-clock tests](crates/app/src/view/tests.rs#L3861) verify that 44,100 frames at 44.1 kHz display one second in the header, Sample and Devices, including with a 96 kHz output. The [gate](crates/engine/src/audio/capture.rs#L263) owns trim and tail. Measure actual round-trip timing with physical loopback and check device loss during a punch. See [#84](https://github.com/cadencefm/cadence/issues/84).
 ### Complete every subsystem
 
 - [ ] Finish the [session and owner review](refactor/app.md) one responsibility at a time. Keep necessary cross-owner publication in the facade. Make competing access paths inaccessible to siblings.

@@ -6,6 +6,8 @@ Paths are relative to [crates/gui](../crates/gui/). Follow the [design system](.
 
 ## Window and frame integration
 
+**Shutdown from 8adc2c50.** [GUI dispatch](../crates/gui/src/lib.rs#L855) uses the completed host result, including asynchronous continuation outcomes. Test the real system chooser and window termination while recording and after a failed save. Check that no queued command executes after an approved terminal result.
+
 Translate physical input once and preserve held identity on release. Verify native versus scripted events, stationary hover, window focus changes, scale changes, visible tiles and measured capacities. Follow actual response hints from the active frame into header, status or overlay presentation. Compare session commands with visual feedback and check [target selection separately from focus transfer](bindings.md#target-selection-and-focus-transfer).
 
 - [ ] [`Cargo.toml`](../crates/gui/Cargo.toml)
@@ -97,6 +99,8 @@ The projected rack, device and parameter own identity. Compare instrument pods, 
 - [ ] [`src/decks/vis.rs`](../crates/gui/src/decks/vis.rs)
 
 ## Sheets and HUDs
+
+**Recording recovery from 8adc2c50.** The 1300 × 780 live confirmation showed Retry Save, Discard Recording and Cancel. The [footer](../crates/gui/src/chrome.rs#L190) kept the recovery reminder visible, but a long absolute directory truncated the cause of the write failure. During the text-fit review, verify the reason and destination are both accessible at narrow widths and increased scale.
 
 Follow the [entire binding review](bindings.md) for overlays, including split browsers, confirmation and Jam. Inspect `overlays/mod.rs:192` and each sheet projection before individual paint functions. All controls consume resolved commands and labels. Verify hidden, disabled and stale entries cannot activate. Check Jam lane identity and overflow against `decks/mod.rs:180` and `overlays/hud.rs:330,442,631`.
 

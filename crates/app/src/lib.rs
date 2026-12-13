@@ -99,6 +99,7 @@ pub use arrangement::{ArrangeView, EventInspectionView, EventSourceView};
 pub use bounce::{BounceRequest, BounceScope, BounceTarget};
 pub use browser::{BrowserAction, BrowserEntryView, BrowserView};
 pub use capture_session::MidiState;
+pub use capture_session::{CapturedAudio, RecordingState, RecordingWrite};
 pub use commands::TransportCommand;
 pub use controls::{Control, ControlTarget};
 pub use devices::{
@@ -143,10 +144,7 @@ pub use radial::{
     RadialPetal, RadialPetalKind, RadialRing, RadialTarget, RootMaterialKind, SafeTag,
     MAX_RADIAL_PETALS, RESERVED_RADIAL_TAGS,
 };
-pub use recording::{
-    CompletedRecording, RecordingHostCommand, RecordingMode, RecordingRequest, RecordingState,
-    StartRecordingOpts,
-};
+pub use recording::{RecordingHostCommand, RecordingMode, RecordingRequest, StartRecordingOpts};
 pub use song_props::{SongPropRow, SongPropRowView, SongPropertiesView};
 pub use state::{AssetCatalogs, HelpUiState, SampleRoots, SampleToolbarField, SettingsUiState};
 pub use transport::Transport;
@@ -315,6 +313,8 @@ pub struct Outcome {
     pub audio_rescan: bool,
     /// Request for the host recorder + audio engine to arm, stop, or cancel live input capture.
     pub recording_command: Option<RecordingHostCommand>,
+    /// Single-use request to publish a sealed recording. It needs no live device.
+    pub recording_write: Option<RecordingWrite>,
     /// Request for the GUI host to open a native OS Finder / desktop file dialog (`rfd`).
     pub file_dialog: Option<FileDialogRequest>,
 }
@@ -351,6 +351,7 @@ impl Outcome {
             audio_restart,
             audio_rescan,
             recording_command,
+            recording_write,
             file_dialog,
         } = src;
         self.changed |= changed;
@@ -390,6 +391,9 @@ impl Outcome {
         self.audio_rescan |= audio_rescan;
         if recording_command.is_some() {
             self.recording_command = recording_command;
+        }
+        if recording_write.is_some() {
+            self.recording_write = recording_write;
         }
         if file_dialog.is_some() {
             self.file_dialog = file_dialog;
@@ -1168,6 +1172,13 @@ impl App {
     /// Single authoritative dirty-checked quit flow shared by Action Palette,
     /// OS window close (`CloseRequested`), and macOS `Cmd+Q` / `Cmd+W`.
     pub fn request_quit(&mut self) -> Outcome {
+        if self.offer_recording_recovery() {
+            return Outcome::default();
+        }
+        if let Err(error) = self.recording().require_inactive() {
+            self.feedback.show(error.to_string());
+            return Outcome::default();
+        }
         let mut out = match self.cancel_active_preview_browser() {
             Ok(out) => out,
             Err(error) => {

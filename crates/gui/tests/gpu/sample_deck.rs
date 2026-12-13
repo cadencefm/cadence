@@ -373,7 +373,11 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
         let light = Theme::studio_light();
 
         // 1. Armed Live Recording Monitor (oscilloscope + L/R meters)
-        app.apply(Action::ToggleAudioRecord).unwrap();
+        let arm = app.apply(Action::ToggleAudioRecord).unwrap();
+        let Some(cadence_app::RecordingHostCommand::Arm { request }) = arm.recording_command else {
+            panic!("expected an arm request")
+        };
+        app.claim_recording_arm(&request).unwrap();
         let live_scope: Vec<f32> = (0..256)
             .map(|i| {
                 let t = i as f32 / 256.0;
@@ -397,6 +401,8 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
                 monitor_mode: InputMonitorMode::Auto,
                 monitoring: true,
                 capture_phase: CapturePhase::Armed,
+                capture_clock: None,
+                capture_interrupted: false,
                 capture_start_step: 16,
                 capture_end_step: 48,
                 captured_frames: 0,
@@ -415,6 +421,10 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
 
         // 2. Active Recording Monitor (growing crimson LivePeakRecorder envelope + inset LIVE IN scope)
         rec_snap.input.capture_phase = CapturePhase::Recording;
+        rec_snap.input.capture_clock =
+            request
+                .arm_spec
+                .clock(rec_snap.input, rec_snap.health, rec_snap.sample_rate);
         rec_snap.input.captured_frames = 115_200;
         rec_snap.input.peak = [0.76, 0.68];
         rec_snap.input.peak_hold = [0.88, 0.81];
@@ -431,7 +441,7 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
             })
             .collect();
         tracker.push_stereo(&synth_take);
-        app.set_recording_preview_peaks(tracker.snapshot_peaks());
+        app.set_recording_preview_peaks(&request, tracker.snapshot_peaks());
 
         let fv_rec = app.frame_view(&rec_snap, STATUS);
         let sv_rec = fv_rec

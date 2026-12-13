@@ -3804,3 +3804,202 @@ fn header_uses_the_transport_clock_and_the_louder_output_channel() {
         );
     }
 }
+
+fn recording_snapshot() -> AudioSnapshot {
+    use cadence_core::runtime::{AudioHealth, AudioInputTelemetry};
+    AudioSnapshot {
+        sample_rate: 96_000,
+        health: AudioHealth {
+            buffer_frames: 960,
+            pdc_latency_frames: 192,
+            ..Default::default()
+        },
+        input: AudioInputTelemetry {
+            status: AudioInputStatus::Running,
+            sample_rate: 44_100,
+            channels: 2,
+            buffer_frames: 441,
+            capture_phase: CapturePhase::Recording,
+            captured_frames: 44_100,
+            dropped_frames: 7,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn arm_input(
+    app: &mut App,
+    mode: crate::RecordingMode,
+    trim_ms: f32,
+) -> std::sync::Arc<crate::RecordingRequest> {
+    use crate::{Action, RecordingHostCommand};
+    app.apply(Action::ConfigureAudioInput {
+        device: Some(Some("Test Input".into())),
+        mode: None,
+        monitor: None,
+        latency_ms: Some(trim_ms),
+    })
+    .unwrap();
+    let out = app
+        .apply(Action::StartAudioRecord {
+            mode: Some(mode),
+            target: Some(crate::BounceTarget::NewSampler),
+            name: None,
+            place_in_arrange: Some(false),
+            bars: None,
+        })
+        .unwrap();
+    let Some(RecordingHostCommand::Arm { request }) = out.recording_command else {
+        panic!("Expected a recording arm request");
+    };
+    app.claim_recording_arm(&request).unwrap();
+    request
+}
+
+#[test]
+fn header_sample_monitor_and_devices_use_the_clock_of_captured_frames() {
+    let mut app = demo_app();
+    app.apply(crate::Action::CreateRack {
+        name: "Recorder".into(),
+        role: RackRole::Voice,
+        sound: Some(crate::workflow::SoundChoice::Template(
+            cadence_core::rack::RackTemplate::Sampler,
+        )),
+    })
+    .unwrap();
+    app.open_deck(DeckKind::Sample).unwrap();
+    let arm = arm_input(&mut app, crate::RecordingMode::Free, 5.0).arm_spec;
+    let mut snapshot = recording_snapshot();
+    snapshot.input.channels = 1;
+    snapshot.input.capture_clock = arm.clock(snapshot.input, snapshot.health, snapshot.sample_rate);
+    app.observe_audio_recording(&snapshot);
+    let sample = app.frame_view(&snapshot, "ready");
+    let monitor = sample
+        .decks
+        .iter()
+        .find_map(|deck| match &deck.view {
+            DeckView::Sample(deck) => deck.record_monitor.as_deref(),
+            _ => None,
+        })
+        .expect("Sample monitor");
+    assert_eq!(monitor.sample_rate, 44_100);
+    assert_eq!(monitor.channels, 1);
+    assert_eq!(monitor.elapsed_secs, 1.0);
+    assert_eq!(monitor.dropped_frames, 7);
+    assert_eq!(
+        sample.chrome.recording_badge.as_deref(),
+        Some("● REC · 1.0s")
+    );
+
+    app.open_devices_tab(DevicesTab::Audio);
+    let assert_devices = |app: &App, snapshot: &AudioSnapshot| {
+        let devices = app.frame_view(snapshot, "ready");
+        let input = devices
+            .decks
+            .iter()
+            .find_map(|deck| match &deck.view {
+                DeckView::Midi(deck) => Some(&deck.audio.input),
+                _ => None,
+            })
+            .expect("Devices input");
+        assert_eq!(input.capture_phase, CapturePhase::Recording);
+        assert_eq!(input.captured_sec, 1.0);
+        assert_eq!(input.dropped_frames, 7);
+        assert_eq!(
+            devices.chrome.recording_badge,
+            sample.chrome.recording_badge
+        );
+    };
+    assert_devices(&app, &snapshot);
+    // A later device snapshot can describe a different input stream.
+    snapshot.input.sample_rate = 96_000;
+    app.observe_audio_recording(&snapshot);
+    assert_devices(&app, &snapshot);
+    assert_devices(&app, &AudioSnapshot::default());
+}
+
+#[test]
+fn capture_uses_the_first_producing_rate_and_lagging_frames_cannot_restart_it() {
+    let mut app = demo_app();
+    let request = arm_input(&mut app, crate::RecordingMode::Free, 0.0);
+    let mut snapshot = recording_snapshot();
+    snapshot.input.sample_rate = 96_000;
+    snapshot.input.captured_frames = 0;
+    snapshot.input.dropped_frames = 0;
+    app.observe_audio_recording(&snapshot);
+    assert_eq!(app.recording().input_sample_rate(), 0);
+
+    let mut snapshot = recording_snapshot();
+    let clock = request
+        .arm_spec
+        .clock(snapshot.input, snapshot.health, snapshot.sample_rate)
+        .unwrap();
+    snapshot.input.capture_clock = Some(clock);
+    app.observe_audio_recording(&snapshot);
+    assert_eq!(app.recording().input_sample_rate(), 44_100);
+    app.apply(crate::Action::StopAudioRecord).unwrap();
+    app.observe_audio_recording(&snapshot);
+    assert_eq!(app.recording().phase(), CapturePhase::Finishing);
+    assert_eq!(
+        app.frame_view(&snapshot, "ready").chrome.recording_phase,
+        CapturePhase::Finishing
+    );
+
+    app.seal_recording(
+        request,
+        crate::CapturedAudio {
+            frames: vec![[0.0; 2]; 44_100],
+            clock,
+            dropped_frames: snapshot.input.dropped_frames,
+            start_step: 0,
+            end_step: 0,
+            interrupted: false,
+        },
+    )
+    .unwrap();
+    assert!(app.recording().needs_recovery());
+    let held = app.frame_view(&snapshot, "ready");
+    assert_eq!(held.chrome.recording_phase, CapturePhase::Idle);
+    assert!(held.chrome.recording_badge.is_none());
+}
+
+#[test]
+fn synchronized_capture_converts_both_buffers_pdc_and_signed_trim_to_input_frames() {
+    use crate::RecordingMode;
+    // 441 input frames and 960 output frames each span 10 ms. PDC adds 2 ms.
+    let snapshot = recording_snapshot();
+    for (mode, trim_ms, expected_trim, expected_tail) in [
+        (RecordingMode::Quantized, 5.0, 1_191, 1_191),
+        (RecordingMode::CountIn, -30.0, -353, 0),
+        (RecordingMode::Free, 5.0, 0, 0),
+    ] {
+        let mut app = demo_app();
+        let spec = arm_input(&mut app, mode, trim_ms).arm_spec;
+        let clock = spec
+            .clock(snapshot.input, snapshot.health, snapshot.sample_rate)
+            .unwrap();
+        assert_eq!(clock.sample_rate(), 44_100);
+        assert_eq!(clock.trim_frames(), expected_trim);
+        assert_eq!(clock.tail_frames(), expected_tail);
+    }
+}
+
+#[test]
+fn recording_preview_never_uses_an_output_rate_as_the_input_clock() {
+    let mut app = demo_app();
+    let mut snapshot = recording_snapshot();
+    snapshot.input.sample_rate = 0;
+    app.set_audio_inventory(cadence_core::runtime::AudioInventory {
+        active_input: Some("Test Input".into()),
+        active_input_sample_rate: 44_100,
+        ..Default::default()
+    });
+    assert_eq!(
+        app.frame_view(&snapshot, "ready")
+            .chrome
+            .recording_badge
+            .as_deref(),
+        Some("● REC · 1.0s")
+    );
+}

@@ -1,6 +1,13 @@
 //! Media requests can outlive edits to the patch, the destination or the capture.
 use super::*;
-use cadence_core::sampler::{encode_wav_with_metadata_bytes, SampleMetadata};
+use cadence_core::runtime::CaptureClock;
+use cadence_core::sampler::{
+    encode_wav_with_metadata_bytes, RecordedWavStats, SampleMetadata, MAX_SAMPLE_FILE_BYTES,
+};
+use cadence_core::store::WriteMode;
+
+const RATE: u32 = 48_000;
+const FRAMES: usize = 480;
 
 fn session() -> (App, Arc<MemoryHostIo>, Id) {
     let io = Arc::new(MemoryHostIo::new("/virtual/takes"));
@@ -54,7 +61,7 @@ fn bounce(app: &mut App, target: BounceTarget) -> BounceRequest {
     .unwrap()
 }
 
-fn record(app: &mut App, target: BounceTarget) -> CompletedRecording {
+fn record(app: &mut App, target: BounceTarget) -> Arc<RecordingRequest> {
     let arm = app
         .apply(Action::StartAudioRecord {
             mode: Some(RecordingMode::Free),
@@ -67,26 +74,49 @@ fn record(app: &mut App, target: BounceTarget) -> CompletedRecording {
     let Some(RecordingHostCommand::Arm { request }) = arm.recording_command else {
         panic!("expected an armed input")
     };
-    CompletedRecording {
-        request,
-        frames: 480,
-        sample_rate: 48_000,
-        duration_sec: 0.01,
-        peak_left_db: -6.0,
-        peak_right_db: -6.0,
-        full_scale_samples: 0,
+    app.claim_recording_arm(&request).unwrap();
+    request
+}
+
+fn capture() -> CapturedAudio {
+    CapturedAudio {
+        frames: vec![[0.5; 2]; FRAMES],
+        clock: CaptureClock::new(RATE, 0).unwrap(),
         dropped_frames: 0,
-        actual_start_abs_step: 0,
-        actual_end_abs_step: 0,
+        start_step: 0,
+        end_step: 0,
+        interrupted: false,
     }
 }
 
+fn wav_bytes() -> Vec<u8> {
+    let channel = [0.5; FRAMES];
+    encode_wav_with_metadata_bytes(&channel, Some(&channel), RATE, &SampleMetadata::default())
+        .unwrap()
+}
+
 fn write_wav(io: &MemoryHostIo, path: &Path) {
-    io.insert_file(
-        path,
-        encode_wav_with_metadata_bytes(&[0.5; 480], None, 48_000, &SampleMetadata::default())
-            .unwrap(),
-    );
+    io.insert_file(path, wav_bytes());
+}
+
+fn publish(
+    app: &mut App,
+    io: &MemoryHostIo,
+    ticket: &RecordingWrite,
+    bytes: &[u8],
+) -> Result<Outcome> {
+    app.publish_recording(ticket, |audio, path| {
+        io.write_atomic(path, MAX_SAMPLE_FILE_BYTES, bytes, WriteMode::CreateNew)?;
+        let frames = audio.frames.len() as u64;
+        Ok(RecordedWavStats {
+            frames,
+            sample_rate: audio.clock.sample_rate(),
+            duration_sec: audio.clock.duration_seconds(frames),
+            peak_left_db: -6.0,
+            peak_right_db: -6.0,
+            full_scale_samples: 0,
+        })
+    })
 }
 
 fn catalog_rows(app: &App) -> Vec<(usize, String, PathBuf)> {
@@ -103,7 +133,7 @@ fn check_sample_publication<F>(
     io: &MemoryHostIo,
     request: impl Fn(&mut App) -> (PathBuf, F),
 ) where
-    F: FnOnce(&mut App) -> Result<Outcome>,
+    F: FnOnce(&mut App, &MemoryHostIo, &[u8]) -> Result<Outcome>,
 {
     // Keep an existing playable sample in the browser and an edit on Redo.
     let seed = bounce(app, BounceTarget::NewSampler);
@@ -119,29 +149,30 @@ fn check_sample_publication<F>(
     let mut rejected = Vec::new();
     for malformed in [true, false] {
         let (path, complete) = request(app);
-        if malformed {
-            io.insert_file(&path, b"truncated WAV");
-            assert!(io.load_sample_file(&path, None).is_err());
+        let bytes = if malformed {
+            b"truncated WAV".to_vec()
         } else {
-            write_wav(io, &path);
-            assert_eq!(io.load_sample_file(&path, None).unwrap().frames, 480);
             // The rendered file is valid, but the next live ring cannot fit.
             let next = u64::MAX - cadence_core::material::LIVE_RING_STEPS / 2;
             app.observe_transport(next - 1, next, true, false);
-        }
-        let bytes = io.read_file(&path).unwrap();
+            wav_bytes()
+        };
         let revision = app.revision();
         let dirty = app.dirty();
         let stamp = app.durable_document().stamp();
         let audio = app.audio_project().clone();
-        let error = complete(app).unwrap_err();
-        if !malformed {
+        let error = complete(app, io, &bytes).unwrap_err();
+        if malformed {
+            assert!(io.load_sample_file(&path, None).is_err());
+        } else {
+            assert_eq!(io.load_sample_file(&path, None).unwrap().frames, FRAMES);
             assert!(
                 format!("{error:#}").contains("window exceeds step range"),
                 "{error:#}"
             );
         }
         assert!(!app.recording().is_active());
+        assert!(!app.recording().needs_recovery());
         assert_eq!(app.assets().sample_count(), count);
         assert_eq!(catalog_rows(app), rows);
         assert_eq!(app.project(), &song);
@@ -160,9 +191,8 @@ fn check_sample_publication<F>(
 
     let (path, complete) = request(app);
     assert!(rejected.iter().all(|(prior, _)| prior != &path));
-    write_wav(io, &path);
     let revision = app.revision();
-    let outcome = complete(app).unwrap();
+    let outcome = complete(app, io, &wav_bytes()).unwrap();
     assert!(outcome.changed && outcome.samples_changed);
     assert_eq!(app.revision(), revision + 1);
     assert_eq!(app.assets().sample_count(), count + 1);
@@ -190,9 +220,18 @@ fn bounce_publishes_a_browser_entry_only_with_its_new_sampler() {
     let (mut app, io, _) = session();
     check_sample_publication(&mut app, &io, |app| {
         let render = bounce(app, BounceTarget::NewSampler);
-        (render.output_path.clone(), move |app: &mut App| {
-            app.complete_bounce(&render, 0.01)
-        })
+        (
+            render.output_path.clone(),
+            move |app: &mut App, io: &MemoryHostIo, bytes: &[u8]| {
+                io.write_atomic(
+                    &render.output_path,
+                    MAX_SAMPLE_FILE_BYTES,
+                    bytes,
+                    WriteMode::CreateNew,
+                )?;
+                app.complete_bounce(&render, 0.01)
+            },
+        )
     });
 }
 
@@ -202,9 +241,13 @@ fn recording_publishes_a_browser_entry_only_with_its_zone_edit() {
     let zone = add_pad(&mut app, rack).unwrap();
     check_sample_publication(&mut app, &io, |app| {
         let take = record(app, replacement(rack, zone));
-        (take.request.output_path.clone(), move |app: &mut App| {
-            app.complete_recording(take)
-        })
+        (
+            take.output_path.clone(),
+            move |app: &mut App, io: &MemoryHostIo, bytes: &[u8]| {
+                let ticket = app.seal_recording(take, capture())?;
+                publish(app, io, &ticket, bytes)
+            },
+        )
     });
 }
 
@@ -216,7 +259,6 @@ fn removed_destinations_stay_retired_after_recreation_and_undo() {
         let render = bounce(&mut app, replacement(rack, zone));
         let take = record(&mut app, replacement(rack, zone));
         write_wav(&io, &render.output_path);
-        write_wav(&io, &take.request.output_path);
         app.apply(Action::ZoneRemove { rack: Some(rack) }).unwrap();
         let next = add_pad(&mut app, rack).unwrap();
         assert!(next > zone);
@@ -233,11 +275,12 @@ fn removed_destinations_stay_retired_after_recreation_and_undo() {
             .unwrap_err()
             .to_string()
             .contains("Target zone"));
-        assert!(app
-            .complete_recording(take)
-            .unwrap_err()
-            .to_string()
-            .contains("Target zone"));
+        let output = take.output_path.clone();
+        let ticket = app.seal_recording(take, capture()).unwrap();
+        let error = publish(&mut app, &io, &ticket, &wav_bytes()).unwrap_err();
+        assert!(format!("{error:#}").contains("Target zone"), "{error:#}");
+        assert_eq!(io.load_sample_file(&output, None).unwrap().frames, FRAMES);
+        assert!(!app.recording().needs_recovery());
         assert_eq!(app.project(), &before);
         assert_eq!(app.revision(), revision);
         assert_eq!(app.assets().sample_count(), samples);
@@ -250,11 +293,11 @@ fn recording_follows_a_renamed_zone_across_reorder() {
     let (mut app, io, rack) = session();
     let zone = add_pad(&mut app, rack).unwrap();
     let take = record(&mut app, replacement(rack, zone));
-    write_wav(&io, &take.request.output_path);
     app.rename_zone(rack, zone, "Accent").unwrap();
     app.reorder_rack_zone(rack, -1).unwrap();
     let before = app.project().clone();
-    app.complete_recording(take).unwrap();
+    let ticket = app.seal_recording(take, capture()).unwrap();
+    publish(&mut app, &io, &ticket, &wav_bytes()).unwrap();
     let current = app.voice_patch(rack).unwrap().zone(zone).unwrap();
     assert_eq!(current.name, "Accent");
     assert!(current
@@ -271,14 +314,17 @@ fn cancelled_recording_cannot_finish_an_identical_new_capture() {
     let cancelled = record(&mut app, BounceTarget::NewSampler);
     app.apply(Action::CancelAudioRecord).unwrap();
     let active = record(&mut app, BounceTarget::NewSampler);
-    assert_eq!(cancelled.request.output_path, active.request.output_path);
-    write_wav(&io, &active.request.output_path);
+    assert_eq!(cancelled.output_path, active.output_path);
     let revision = app.revision();
-    assert!(app.complete_recording(cancelled).is_err());
-    assert!(app.recording().owns(&active.request));
+    assert!(app.seal_recording(cancelled, capture()).is_err());
+    assert!(app.recording().owns(&active));
     assert_eq!(app.revision(), revision);
-    app.complete_recording(active.clone()).unwrap();
-    assert!(app.complete_recording(active).is_err());
+    let ticket = app.seal_recording(Arc::clone(&active), capture()).unwrap();
+    publish(&mut app, &io, &ticket, &wav_bytes()).unwrap();
+    assert!(app.seal_recording(active, capture()).is_err());
+    assert!(app
+        .publish_recording(&ticket, |_, _| panic!("expired ticket reached writer"))
+        .is_err());
     assert_eq!(app.revision(), revision + 1);
 }
 

@@ -67,10 +67,16 @@ Keep serialization at the host. Codex from 2ba2a728 consolidated preview routing
 
 ## MIDI and capture
 
-Capture owns source identity, note lifetimes, recording requests and the input clock. Resolve profile and learned mapping precedence per incoming event before dispatch. Exercise CC28 neutral, CC107 overlaps, loop region restoration, disconnect and keyboard overlap. Compare `recording.rs:334` with host finalization including PDC. Use one duration query for Devices and the header.
+Capture owns source identity, note lifetimes, recording requests and the input clock. Resolve profile and learned mapping precedence per incoming event before dispatch. Exercise CC28 neutral, CC107 overlaps, loop region restoration, disconnect and keyboard overlap.
+
+**Recording from 8adc2c50.** [Capture](../crates/app/src/capture_session/audio/recording.rs#L45) owns active input and the retained PCM buffer. Restart, project changes, Quit, Panic, retry and discard must preserve unresolved audio. The [progress projection](../crates/app/src/capture_session/audio/progress.rs#L97) serves three consumers. Check [bar progress](../crates/app/src/view/mod.rs#L817) and [target duration](../crates/app/src/view/sample.rs#L185) across cue offsets, short loops and meter changes. Compare the absolute input timeline with the performed song interval and the placement actually committed.
+
+The full progress module review covers the [three frame consumers](../crates/app/src/view/tests.rs#L3861), [late observations](../crates/app/src/view/tests.rs#L3923), sparse data, mono channels, retained audio and the clock before the first block. Inspected both Metal themes. The separate bar and loop calculations remain with their respective projections.
 
 - [ ] [`src/capture_session.rs`](../crates/app/src/capture_session.rs)
 - [ ] [`src/capture_session/audio.rs`](../crates/app/src/capture_session/audio.rs)
+- [x] [`src/capture_session/audio/progress.rs`](../crates/app/src/capture_session/audio/progress.rs)
+- [ ] [`src/capture_session/audio/recording.rs`](../crates/app/src/capture_session/audio/recording.rs)
 - [ ] [`src/capture_session/midi.rs`](../crates/app/src/capture_session/midi.rs)
 - [ ] [`src/capture_session/notes.rs`](../crates/app/src/capture_session/notes.rs)
 - [ ] [`src/midi/deck_ui.rs`](../crates/app/src/midi/deck_ui.rs)

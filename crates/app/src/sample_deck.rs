@@ -245,13 +245,11 @@ impl App {
         }
         self.go_to_deck(Deck::song(DeckKind::Sample))?;
         self.normalize_focus();
-        self.feedback.show(
-            if self.capture.recording().phase == cadence_core::runtime::CapturePhase::Idle {
-                self.sample_required()
-            } else {
-                "Sample deck · live recording monitor".into()
-            },
-        );
+        self.feedback.show(if !self.recording().is_active() {
+            self.sample_required()
+        } else {
+            "Sample deck · live recording monitor".into()
+        });
         Ok(Outcome::default())
     }
 

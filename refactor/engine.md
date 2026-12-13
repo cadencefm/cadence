@@ -49,9 +49,12 @@ Trace graph scheduling, sidechains, buses, PDC, monitors, mute, solo, bypass and
 
 ## Input and device transport
 
+**Capture from 8adc2c50.** [The gate](../crates/engine/src/audio/capture.rs#L98) binds phase and identity. The first accepted input callback supplies rate and compensation. A [stop racing the first block](../crates/engine/src/audio/capture.rs#L426) sees the complete clock or closes before any frames. Check platform stream callbacks during a real disconnect, reconfiguration and buffer pressure. Validate input timing on a physical loopback independently of synthetic tests.
+
 Preserve channel, timestamp, input rate, order and gaps at the capture boundary. Keep assignment and learned mapping policy in App. Verify reconnect while notes are held, full buffers, feedback and simultaneous capture at unequal rates. Record the device, buffer sizes and actual OS path tested.
 
 - [ ] [`src/audio/input.rs`](../crates/engine/src/audio/input.rs)
+- [ ] [`src/audio/capture.rs`](../crates/engine/src/audio/capture.rs)
 - [ ] [`src/midi.rs`](../crates/engine/src/midi.rs)
 - [ ] [`src/midi/controller.rs`](../crates/engine/src/midi/controller.rs)
 

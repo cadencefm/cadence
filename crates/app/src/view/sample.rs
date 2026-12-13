@@ -166,37 +166,15 @@ impl App {
         default_target_label: &str,
         sample_loaded: bool,
     ) -> Option<Box<SampleRecordMonitorView>> {
-        let inp = snapshot.input;
-        let phase = if self.capture.recording().phase != CapturePhase::Idle {
-            self.capture.recording().phase
-        } else {
-            inp.capture_phase
-        };
+        let inp = self.capture.observed_input(snapshot.input);
+        let recording = self.capture.recording_progress(snapshot.input);
+        let phase = recording.phase();
         let input_running = inp.status == AudioInputStatus::Running;
         if phase == CapturePhase::Idle && (sample_loaded || !input_running) {
             return None;
         }
-        let sample_rate = inp
-            .sample_rate
-            .max(self.capture.recording().input_sample_rate)
-            .max(self.capture.devices().inventory.active_input_sample_rate);
-        let captured_frames = self
-            .capture
-            .recording()
-            .captured_frames
-            .max(inp.captured_frames);
-        let dropped_frames = self
-            .capture
-            .recording()
-            .dropped_frames
-            .max(inp.dropped_frames);
-        let elapsed_secs = if sample_rate > 0 {
-            captured_frames as f64 / f64::from(sample_rate)
-        } else {
-            0.0
-        };
         let (target_label, target_secs, punch_in_label) =
-            if let Some(req) = &self.capture.recording().active_request {
+            if let Some(req) = self.recording().active_request() {
                 let target_secs = req
                     .punch_out_abs_step
                     .filter(|&end| end > req.punch_in_abs_step)
@@ -208,7 +186,7 @@ impl App {
                         let rem = span % horizon;
                         let loop_secs = if full_loops > 0 {
                             (0..horizon)
-                                .map(|s| 60.0 / (project.tempo_at(s, &[]).max(1.0) * 4.0))
+                                .map(|s| step_seconds_at_bpm(project.tempo_at(s, &[])))
                                 .sum::<f64>()
                                 * (full_loops as f64)
                         } else {
@@ -220,7 +198,7 @@ impl App {
                                 let song_step = self
                                     .song_position_opt(abs_step)
                                     .unwrap_or(abs_step % horizon);
-                                60.0 / (project.tempo_at(song_step, &[]).max(1.0) * 4.0)
+                                step_seconds_at_bpm(project.tempo_at(song_step, &[]))
                             })
                             .sum();
                         loop_secs + rem_secs
@@ -244,8 +222,8 @@ impl App {
             input_running,
             device_name,
             target_label,
-            sample_rate,
-            channels: inp.channels.max(if input_running { 2 } else { 0 }),
+            sample_rate: recording.sample_rate(),
+            channels: inp.channels,
             input_mode: if input_running {
                 inp.mode
             } else {
@@ -268,13 +246,13 @@ impl App {
             ],
             clipped: inp.clipped,
             digital_silence: inp.digital_silence,
-            captured_frames,
-            dropped_frames,
-            elapsed_secs,
+            captured_frames: recording.captured_frames(),
+            dropped_frames: recording.dropped_frames(),
+            elapsed_secs: recording.elapsed_seconds(),
             target_secs,
             punch_in_label,
             live_scope: super::instrument::sanitize_wave(&snapshot.input_waveform),
-            recording_peaks: self.capture.recording().live_peaks.clone(),
+            recording_peaks: self.recording().live_peaks().to_vec(),
         }))
     }
 

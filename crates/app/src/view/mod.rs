@@ -797,16 +797,11 @@ impl App {
         );
         let live_edits_on_launch = timing.edits == cadence_core::material::EditTiming::Launch;
         let inp = snapshot.input;
-        let rec_phase =
-            if self.capture.recording().phase != cadence_core::runtime::CapturePhase::Idle {
-                self.capture.recording().phase
-            } else {
-                inp.capture_phase
-            };
-        let recording_badge = match rec_phase {
-            cadence_core::runtime::CapturePhase::Idle => None,
-            cadence_core::runtime::CapturePhase::Armed => {
-                if let Some(req) = &self.capture.recording().active_request {
+        let recording = self.capture.recording_progress(inp);
+        let recording_badge = match recording.phase() {
+            CapturePhase::Idle => None,
+            CapturePhase::Armed => {
+                if let Some(req) = self.recording().active_request() {
                     let bar = bar_map.bar_at_step(u64::from(req.punch_in_song_step)).bar + 1;
                     if req.mode == crate::recording::RecordingMode::CountIn {
                         Some(format!("○ ARM · count-in → B{bar:02}"))
@@ -817,35 +812,23 @@ impl App {
                     Some("○ ARM".into())
                 }
             }
-            cadence_core::runtime::CapturePhase::Recording => {
-                let sr = inp
-                    .sample_rate
-                    .max(self.capture.recording().input_sample_rate)
-                    .max(snapshot.sample_rate)
-                    .max(48_000);
-                let frames = self
-                    .capture
-                    .recording()
-                    .captured_frames
-                    .max(inp.captured_frames);
-                let secs = frames as f32 / sr as f32;
-                if let Some(req) = &self.capture.recording().active_request {
-                    if let Some(end) = req.punch_out_abs_step {
-                        let bar_map = self.project().bar_map();
-                        let start_bar = bar_map.bar_at_step(req.punch_in_abs_step).bar;
-                        let end_bar = bar_map.bars_covering(end);
-                        let total_bars = end_bar.saturating_sub(start_bar).max(1);
-                        let cur_bar = bar_map.bar_at_step(snapshot.absolute_step).bar;
-                        let done_bars = (cur_bar.saturating_sub(start_bar) + 1).min(total_bars);
-                        Some(format!("● REC {done_bars}/{total_bars}B · {secs:.1}s"))
-                    } else {
-                        Some(format!("● REC · {secs:.1}s"))
-                    }
-                } else {
-                    Some(format!("● REC · {secs:.1}s"))
-                }
+            CapturePhase::Recording => {
+                let secs = recording.elapsed_seconds();
+                let range = self.recording().active_request().and_then(|req| {
+                    let end = req.punch_out_abs_step?;
+                    let start_bar = bar_map.bar_at_step(req.punch_in_abs_step).bar;
+                    let end_bar = bar_map.bars_covering(end);
+                    let total_bars = end_bar.saturating_sub(start_bar).max(1);
+                    let cur_bar = bar_map.bar_at_step(snapshot.absolute_step).bar;
+                    let done_bars = (cur_bar.saturating_sub(start_bar) + 1).min(total_bars);
+                    Some((done_bars, total_bars))
+                });
+                Some(match range {
+                    Some((done, total)) => format!("● REC {done}/{total}B · {secs:.1}s"),
+                    None => format!("● REC · {secs:.1}s"),
+                })
             }
-            cadence_core::runtime::CapturePhase::Finishing => Some("● REC · saving…".into()),
+            CapturePhase::Finishing => Some("● REC · saving…".into()),
         };
 
         // The key and meter shown are those at the playhead: a section may set its own.
@@ -889,7 +872,7 @@ impl App {
             take_armed: self.session.takes().armed,
             take_recording: self.take_recording().map(|(_, n)| n),
             take_capped: self.take_capped(),
-            recording_phase: rec_phase,
+            recording_phase: recording.phase(),
             recording_badge,
             audition_badge: self.audition_badge(),
             input_active: inp.status == cadence_core::runtime::AudioInputStatus::Running,

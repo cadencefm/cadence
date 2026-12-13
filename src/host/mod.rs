@@ -216,13 +216,13 @@ pub trait OutcomeHooks {
     }
     /// Complete a pending hardware transition after the initiating action
     /// returns. Delivery of old input cannot recursively enter this hook.
-    fn finish_midi(&mut self, _app: &mut App, _audio: Option<&mut AudioRuntime>) -> Result<()> {
-        Ok(())
+    fn finish_midi(&mut self, _app: &mut App, _audio: Option<&mut AudioRuntime>) -> Result<bool> {
+        Ok(false)
     }
 
     fn handle_recording(
         &mut self,
-        audio: &mut AudioRuntime,
+        _audio: &mut AudioRuntime,
         cmd: &RecordingHostCommand,
     ) -> Result<()> {
         match cmd {
@@ -231,18 +231,11 @@ pub trait OutcomeHooks {
                     "Live audio input recording requires an interactive host recorder (unavailable in headless/--stdio mode)"
                 )
             }
-            RecordingHostCommand::Stop => {
-                let _ = audio.stop_capture();
-                Ok(())
-            }
-            RecordingHostCommand::Cancel => {
-                audio.cancel_capture();
-                Ok(())
+            RecordingHostCommand::Stop { .. } | RecordingHostCommand::Cancel { .. } => {
+                anyhow::bail!("No host recorder owns this recording")
             }
         }
     }
-    /// A Save As reply can complete a pending Save and Quit.
-    fn on_dialog_quit(&mut self) {}
     fn open_file_dialog(&mut self, _req: &FileDialogKind) -> Result<Option<PathBuf>> {
         anyhow::bail!("Interactive file dialog is unavailable in headless mode")
     }
@@ -295,6 +288,16 @@ fn dispatch_live_notes(
     failure.map_or(Ok(()), Err)
 }
 
+/// The output can switch successfully even if its paired input cannot reopen.
+fn restore_input(app: &App, engine: &mut AudioRuntime) -> Result<()> {
+    if app.config().audio_input_device.is_some() {
+        engine
+            .configure_input(app.config().audio_input_request())
+            .map_err(|error| anyhow!("Audio output active, input restore failed: {error:#}"))?;
+    }
+    Ok(())
+}
+
 fn sync_audio_runtime(
     app: &mut App,
     engine: &mut AudioRuntime,
@@ -309,42 +312,41 @@ fn sync_audio_runtime(
     }
 
     let mut reconfigured = false;
-    if let Some(req) = &out.audio_reconfigure {
-        let res =
-            engine.reconfigure_device(app.audio_project().clone(), app.sample_bank(), req.clone());
-        if res.is_ok()
-            && out.audio_input_reconfigure.is_none()
-            && app.config().audio_input_device.is_some()
-        {
-            let _ = engine.configure_input(app.config().audio_input_request());
-        }
-        app.set_audio_inventory(engine.enumerate_inventory());
-        match res {
+    let switch = if let Some(request) = &out.audio_reconfigure {
+        Some((
+            "switch",
+            engine.reconfigure_device(
+                app.audio_project().clone(),
+                app.sample_bank(),
+                request.clone(),
+            ),
+        ))
+    } else if out.audio_restart {
+        Some((
+            "restart",
+            engine.restart_device(app.audio_project().clone(), app.sample_bank()),
+        ))
+    } else {
+        None
+    };
+    if let Some((operation, result)) = switch {
+        match result {
             Ok(()) => {
                 reconfigured = true;
                 app.set_status(format!("Audio active · {}", engine.description()));
+                if out.audio_input_reconfigure.is_none() {
+                    if let Err(error) = restore_input(app, engine) {
+                        app.set_status(format!("{error:#}"));
+                        record_err(&mut first_error, error);
+                    }
+                }
             }
             Err(err) => {
-                app.set_status(format!("Audio switch failed: {err:#}"));
+                app.set_status(format!("Audio {operation} failed: {err:#}"));
                 record_err(&mut first_error, err);
             }
-        }
-    } else if out.audio_restart {
-        let res = engine.restart_device(app.audio_project().clone(), app.sample_bank());
-        if res.is_ok() && app.config().audio_input_device.is_some() {
-            let _ = engine.configure_input(app.config().audio_input_request());
         }
         app.set_audio_inventory(engine.enumerate_inventory());
-        match res {
-            Ok(()) => {
-                reconfigured = true;
-                app.set_status(format!("Audio restarted · {}", engine.description()));
-            }
-            Err(err) => {
-                app.set_status(format!("Audio restart failed: {err:#}"));
-                record_err(&mut first_error, err);
-            }
-        }
     }
 
     if let Some(in_req) = &out.audio_input_reconfigure {
@@ -386,16 +388,19 @@ fn sync_audio_runtime(
     // when starting transport from a stopped state.
     let mut rejected_arm = false;
     if let Some(cmd @ RecordingHostCommand::Arm { request }) = &out.recording_command {
-        if !app.recording().owns(request) {
-            record_err(&mut first_error, anyhow!("Recording request expired"));
-        } else if first_error.is_none() {
-            if let Err(err) = hooks.handle_recording(engine, cmd) {
-                record_err(&mut first_error, err);
-            }
-        }
-        if let Some(err) = &first_error {
-            app.reject_recording_arm(request, format!("{err:#}"));
+        if let Err(error) = app.claim_recording_arm(request) {
+            record_err(&mut first_error, error);
             rejected_arm = true;
+        } else {
+            if first_error.is_none() {
+                if let Err(err) = hooks.handle_recording(engine, cmd) {
+                    record_err(&mut first_error, err);
+                }
+            }
+            if let Some(err) = &first_error {
+                app.reject_recording_arm(request, format!("{err:#}"));
+                rejected_arm = true;
+            }
         }
     }
     for &intent in &out.transport {
@@ -461,7 +466,6 @@ fn sync_audio_runtime(
     if let Some(cmd) = &out.recording_command {
         if !matches!(cmd, RecordingHostCommand::Arm { .. }) {
             if let Err(err) = hooks.handle_recording(engine, cmd) {
-                app.fail_recording(format!("{err:#}"));
                 record_err(&mut first_error, err);
             }
         }
@@ -478,7 +482,8 @@ fn apply_outcome_inner(
     out: &Outcome,
     hooks: &mut dyn OutcomeHooks,
     depth: usize,
-) -> Result<()> {
+) -> Result<bool> {
+    let mut quit = out.quit;
     anyhow::ensure!(
         depth < MAX_OUTCOME_RECURSION,
         "Outcome dispatch recursion limit exceeded"
@@ -496,7 +501,9 @@ fn apply_outcome_inner(
         }
     } else if let Some(RecordingHostCommand::Arm { request }) = &out.recording_command {
         let error = anyhow!("Audio recording requires an audio runtime");
-        app.reject_recording_arm(request, error.to_string());
+        if app.claim_recording_arm(request).is_ok() {
+            app.reject_recording_arm(request, error.to_string());
+        }
         record_err(error);
     }
 
@@ -517,14 +524,27 @@ fn apply_outcome_inner(
         }
     }
 
+    if let Some(ticket) = &out.recording_write {
+        match recording::publish(app, ticket) {
+            Ok(follow_up) => {
+                match apply_outcome_inner(app, audio.as_deref_mut(), &follow_up, hooks, depth + 1) {
+                    Ok(requested) => quit |= requested,
+                    Err(err) => record_err(err),
+                }
+            }
+            Err(err) => record_err(err),
+        }
+    }
+
     if let Some(bounce) = &out.bounce {
         match execute_bounce_request(app, bounce) {
             Ok(follow_up) => {
-                if let Err(err) =
-                    apply_outcome_inner(app, audio.as_deref_mut(), &follow_up, hooks, depth + 1)
-                {
-                    app.set_status(format!("Bounce audio sync failed: {err:#}"));
-                    record_err(err);
+                match apply_outcome_inner(app, audio.as_deref_mut(), &follow_up, hooks, depth + 1) {
+                    Ok(requested) => quit |= requested,
+                    Err(err) => {
+                        app.set_status(format!("Bounce audio sync failed: {err:#}"));
+                        record_err(err);
+                    }
                 }
             }
             Err(err) => {
@@ -534,7 +554,7 @@ fn apply_outcome_inner(
         }
     }
 
-    if let Some(request) = &out.file_dialog {
+    if let Some(request) = out.file_dialog.as_ref().filter(|_| !quit) {
         let selection = if app.is_file_dialog_current(request) {
             hooks.open_file_dialog(request.description())
         } else {
@@ -544,25 +564,22 @@ fn apply_outcome_inner(
             Ok(path) => app.finish_file_dialog(request, path),
             Err(error) => app.finish_file_dialog(request, None).and(Err(error)),
         }
-        .and_then(|follow_up| {
-            apply_outcome_inner(app, audio, &follow_up, hooks, depth + 1)?;
-            if follow_up.quit {
-                hooks.on_dialog_quit();
+        .and_then(|follow_up| apply_outcome_inner(app, audio, &follow_up, hooks, depth + 1));
+        match result {
+            Ok(requested) => quit |= requested,
+            Err(err) => {
+                app.set_status(format!("File error: {err:#}"));
+                record_err(err);
             }
-            Ok(())
-        });
-        if let Err(err) = result {
-            app.set_status(format!("File error: {err:#}"));
-            record_err(err);
         }
     }
 
     if let Some(recovery) = hooks.recovery() {
-        if out.discard_recovery {
-            if let Err(err) = recovery.discard() {
+        // A rejected command leaves the editor open and still needs its checkpoint.
+        if out.discard_recovery && first_error.is_none() {
+            recovery.discard().inspect_err(|err| {
                 app.set_status(format!("Cannot clear recovery: {err:#}"));
-                record_err(err);
-            }
+            })?;
         } else {
             recovery.poll(app);
         }
@@ -571,26 +588,29 @@ fn apply_outcome_inner(
     if let Some(err) = first_error {
         Err(err)
     } else {
-        Ok(())
+        Ok(quit)
     }
 }
 
-/// ONE authoritative host `Outcome` dispatcher used by GUI (`EngineBridge`),
-/// `--script`, `--stdio`, AND live `--ctl`.
+/// Apply all host effects. Return true when this command or an approved
+/// continuation (including a native Save As) has requested a clean exit.
 pub fn apply_outcome_with_hooks(
     app: &mut App,
     mut audio: Option<&mut AudioRuntime>,
     out: &Outcome,
     hooks: &mut dyn OutcomeHooks,
-) -> Result<()> {
+) -> Result<bool> {
     let result = apply_outcome_inner(app, audio.as_deref_mut(), out, hooks, 0);
+    if matches!(result, Ok(true)) {
+        return result;
+    }
     result.and(hooks.finish_midi(app, audio))
 }
 
 /// Headless convenience wrapper around [`apply_outcome_with_hooks`] (handles audio sync
 /// when `audio.is_some()`, plus `Outcome::export` and `Outcome::bounce` even when `audio` is `None`).
 pub fn apply_outcome(app: &mut App, audio: Option<&mut AudioRuntime>, out: &Outcome) -> Result<()> {
-    apply_outcome_with_hooks(app, audio, out, &mut HeadlessOutcomeHooks)
+    apply_outcome_with_hooks(app, audio, out, &mut HeadlessOutcomeHooks).map(|_| ())
 }
 
 pub(crate) fn settle_browser_with_hooks(
@@ -777,16 +797,12 @@ mod tests {
         struct Chooser {
             path: Option<PathBuf>,
             opened: usize,
-            quit: bool,
         }
         impl OutcomeHooks for Chooser {
             fn open_file_dialog(&mut self, kind: &FileDialogKind) -> Result<Option<PathBuf>> {
                 assert!(matches!(kind, FileDialogKind::SaveProjectAs { .. }));
                 self.opened += 1;
                 Ok(self.path.take())
-            }
-            fn on_dialog_quit(&mut self) {
-                self.quit = true;
             }
         }
 
@@ -805,8 +821,8 @@ mod tests {
         assert_eq!(chooser.opened, 0);
 
         let cancelled = app.press_key("F").unwrap();
-        apply_outcome_with_hooks(&mut app, None, &cancelled, &mut chooser).unwrap();
-        assert!(!chooser.quit && app.dirty());
+        assert!(!apply_outcome_with_hooks(&mut app, None, &cancelled, &mut chooser).unwrap());
+        assert!(app.dirty());
         let path = PathBuf::from("/studio/finale.json");
         chooser.path = Some(path.clone());
         assert!(apply_outcome_with_hooks(&mut app, None, &cancelled, &mut chooser).is_err());
@@ -814,8 +830,7 @@ mod tests {
         assert!(io.saved_document(&path).is_none());
 
         let approved = app.press_key("F").unwrap();
-        apply_outcome_with_hooks(&mut app, None, &approved, &mut chooser).unwrap();
-        assert!(chooser.quit);
+        assert!(apply_outcome_with_hooks(&mut app, None, &approved, &mut chooser).unwrap());
         assert_eq!(io.saved_document(&path).unwrap().0.title.as_str(), "Finale");
         assert!(apply_outcome_with_hooks(&mut app, None, &approved, &mut chooser).is_err());
         assert_eq!(chooser.opened, 2);
@@ -1030,7 +1045,7 @@ mod tests {
                 _audio: &mut AudioRuntime,
                 cmd: &RecordingHostCommand,
             ) -> Result<()> {
-                if matches!(cmd, RecordingHostCommand::Stop) {
+                if matches!(cmd, RecordingHostCommand::Stop { .. }) {
                     self.stopped = true;
                 }
                 Ok(())
@@ -1039,6 +1054,17 @@ mod tests {
 
         let rack_id = app.project().voice_racks().next().unwrap().id;
         let mut spy = RecordingStopSpy { stopped: false };
+        let arm_for_stop = app
+            .apply(Action::StartAudioRecord {
+                mode: Some(RecordingMode::Free),
+                target: None,
+                place_in_arrange: None,
+                bars: None,
+                name: None,
+            })
+            .unwrap();
+        sync_audio_runtime(&mut app, &mut rt, &arm_for_stop, &mut spy).unwrap();
+        let stop = app.apply(Action::StopAudioRecord).unwrap();
         let out = Outcome {
             audio_reconfigure: Some(AudioStreamRequest {
                 output_device: Some("__nonexistent_cadence_audio_output_device__".into()),
@@ -1047,7 +1073,7 @@ mod tests {
             }),
             audition: Some(AuditionCommand::Stop),
             live_notes: vec![LiveNoteEvent::Off(RackNoteOff { rack_id, midi: 60 })],
-            recording_command: Some(RecordingHostCommand::Stop),
+            recording_command: stop.recording_command,
             ..Outcome::default()
         };
         let res = sync_audio_runtime(&mut app, &mut rt, &out, &mut spy);
@@ -1060,6 +1086,7 @@ mod tests {
             "RecordingHostCommand::Stop must still execute after an earlier sync error"
         );
         // A failed device switch prevents arming before the host recorder is called.
+        app.apply(Action::CancelAudioRecord).unwrap();
         let mut request = app.apply(Action::ToggleAudioRecord).unwrap();
         request.audio_reconfigure = out.audio_reconfigure;
         assert!(app.recording().is_active());
@@ -1269,11 +1296,18 @@ mod tests {
         assert!(session.has_recovery());
         let req_out = app.request_quit();
         assert!(!req_out.quit && app.in_confirm_mode());
+        // A second publication to the occupied WAV cannot complete. The
+        // host rejects the combined action and must keep recovery enabled.
+        let mut blocked = app.press_key("y").unwrap();
+        blocked.export = Some(request);
+        assert!(apply_outcome_with_hooks(&mut app, None, &blocked, &mut hooks).is_err());
+        assert!(session.has_recovery());
+        assert!(!app.request_quit().quit);
         let quit_outs = app.press_keys(["y"]).unwrap();
         assert_eq!(quit_outs.len(), 1);
         let quit_out = &quit_outs[0];
         assert!(quit_out.quit && quit_out.discard_recovery);
-        apply_outcome_with_hooks(&mut app, None, quit_out, &mut hooks).unwrap();
+        assert!(apply_outcome_with_hooks(&mut app, None, quit_out, &mut hooks).unwrap());
         hooks
             .recovery
             .flush_on_exit(app.durable_document())

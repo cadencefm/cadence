@@ -1113,6 +1113,7 @@ impl App {
 
     /// All accepted exits must either have sealed the take or resolved a previous write failure.
     pub(crate) fn finish_take_for_exit(&mut self) -> Result<()> {
+        self.recording().require_released()?;
         self.finish_active_take()?;
         self.session.takes().require_saved_recovery()
     }

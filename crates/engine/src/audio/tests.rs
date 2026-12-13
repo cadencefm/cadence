@@ -2830,7 +2830,7 @@ fn buffer_size_clamping_device_matching_inventory_panic_silence_and_change_summa
 fn input_routing_metering_clip_clear_and_capture_ring_overflow() {
     use crate::audio::input::{process_input_slice, InputMeterState};
     use crate::audio::shared::{AUDIO_CAPTURE_CAPACITY, INPUT_DIGITAL_SILENCE_SEC};
-    use cadence_core::runtime::{AudioInputMode, AudioInputStatus, CapturePhase};
+    use cadence_core::runtime::{AudioInputMode, AudioInputStatus, CaptureArmSpec};
 
     let shared = Shared::new_arc();
     let mut state = InputMeterState::new(48_000);
@@ -2840,8 +2840,13 @@ fn input_routing_metering_clip_clear_and_capture_ring_overflow() {
         .input_mode
         .store(AudioInputMode::Stereo.to_u8(), Ordering::Release);
     shared
-        .capture_phase
-        .store(CapturePhase::Recording as u8, Ordering::Release);
+        .arm_capture(CaptureArmSpec {
+            quantized: false,
+            punch_in_step: 0,
+            punch_out_step: None,
+            latency_trim_ms: 0.0,
+        })
+        .unwrap();
     let stereo_in: Vec<f32> = vec![0.25, -0.5, f32::NAN, 0.75, 1.0, -0.1, f32::INFINITY, 0.4];
     process_input_slice(&mut state, &shared, &stereo_in, 2, 48_000);
 
@@ -2996,7 +3001,7 @@ fn input_routing_metering_clip_clear_and_capture_ring_overflow() {
 #[test]
 fn input_monitor_drain_modes_resampling_drift_guard_and_ramp_out() {
     use crate::audio::input::{process_input_slice, InputMeterState, InputMonitorDrain};
-    use cadence_core::runtime::{CapturePhase, InputMonitorMode};
+    use cadence_core::runtime::{CaptureArmSpec, InputMonitorMode};
 
     let shared = Shared::new_arc();
     let mut in_state = InputMeterState::new(44_100);
@@ -3022,15 +3027,17 @@ fn input_monitor_drain_modes_resampling_drift_guard_and_ramp_out() {
     shared
         .input_monitor_mode
         .store(InputMonitorMode::Auto.to_u8(), Ordering::Release);
-    shared
-        .capture_phase
-        .store(CapturePhase::Idle as u8, Ordering::Release);
     process_input_slice(&mut in_state, &shared, &tone_44k[..128], 2, 44_100);
     assert!(!shared.read_input_telemetry().monitoring);
 
     shared
-        .capture_phase
-        .store(CapturePhase::Armed as u8, Ordering::Release);
+        .arm_capture(CaptureArmSpec {
+            quantized: true,
+            punch_in_step: 1,
+            punch_out_step: None,
+            latency_trim_ms: 0.0,
+        })
+        .unwrap();
     process_input_slice(&mut in_state, &shared, &tone_44k, 2, 44_100);
     assert!(shared.read_input_telemetry().monitoring);
 
@@ -3246,31 +3253,15 @@ fn quantized_capture_gate_and_24bit_wav_latency_finalization() {
     let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
     let mut in_state = InputMeterState::new(sr);
 
-    // Configure quantized punch-in at step 4, punch-out at step 8, 64 tail frames.
+    // The first 400-frame block lasts 25 ms. A -21 ms trim leaves a
+    // four-millisecond tail (64 frames) on this input.
     let spec = CaptureArmSpec {
         quantized: true,
         punch_in_step: 4,
         punch_out_step: Some(8),
-        tail_frames: 64,
+        latency_trim_ms: -21.0,
     };
-    shared
-        .capture_quantized
-        .store(spec.quantized, Ordering::Relaxed);
-    shared
-        .capture_punch_in_step
-        .store(spec.punch_in_step, Ordering::Release);
-    shared
-        .capture_has_punch_out
-        .store(spec.punch_out_step.is_some(), Ordering::Release);
-    shared
-        .capture_punch_out_step
-        .store(spec.punch_out_step.unwrap_or(0), Ordering::Release);
-    shared
-        .capture_tail_frames
-        .store(spec.tail_frames, Ordering::Release);
-    shared
-        .capture_phase
-        .store(CapturePhase::Armed as u8, Ordering::Release);
+    shared.arm_capture(spec).unwrap();
 
     // Prime input stream status as Running with pre-punch audio (must NOT be captured).
     let pre_audio = vec![0.9_f32; 256 * 2];

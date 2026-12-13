@@ -13,9 +13,7 @@ use cadence_core::dsp::{
     TAIL_SILENCE_FLOOR_F32,
 };
 use cadence_core::mixer::{RackRef, RackRole, MAX_EFFECT_DEVICES, MAX_RACKS};
-use cadence_core::runtime::{
-    sort_sample_bank, AudioInputStatus, CapturePhase, RackActivityTelemetry,
-};
+use cadence_core::runtime::{sort_sample_bank, RackActivityTelemetry};
 use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow};
 use std::sync::atomic::{fence, Ordering};
 use std::sync::Arc;
@@ -767,70 +765,12 @@ impl Engine {
             .update_controls(&self.project, auto_pos, abs_pos, self.active_bpm);
     }
 
-    fn sync_capture_gate_for_step(&self, step: u64) {
-        let phase = CapturePhase::from_u8(self.shared.capture_phase.load(Ordering::Acquire));
-        match phase {
-            CapturePhase::Armed => {
-                let quantized = self.shared.capture_quantized.load(Ordering::Relaxed);
-                let punch_in = self.shared.capture_punch_in_step.load(Ordering::Acquire);
-                if !quantized || step >= punch_in {
-                    self.shared
-                        .output
-                        .capture_start_step
-                        .store(step, Ordering::Release);
-                    let _ = self.shared.capture_phase.compare_exchange(
-                        CapturePhase::Armed as u8,
-                        CapturePhase::Recording as u8,
-                        Ordering::AcqRel,
-                        Ordering::Relaxed,
-                    );
-                    self.shared.refresh_monitoring_active();
-                }
-            }
-            CapturePhase::Recording => {
-                if self.shared.capture_has_punch_out.load(Ordering::Acquire) {
-                    let punch_out = self.shared.capture_punch_out_step.load(Ordering::Acquire);
-                    if step >= punch_out {
-                        self.finish_capture_if_recording(step);
-                    }
-                }
-            }
-            CapturePhase::Idle | CapturePhase::Finishing => {}
-        }
-    }
-
-    fn finish_capture_if_recording(&self, end_step: u64) {
-        let phase = CapturePhase::from_u8(self.shared.capture_phase.load(Ordering::Acquire));
-        if phase != CapturePhase::Recording {
-            return;
-        }
-        self.shared
-            .output
-            .capture_end_step
-            .store(end_step, Ordering::Release);
-        let input_running =
-            AudioInputStatus::from_u8(self.shared.input.status.load(Ordering::Acquire))
-                == AudioInputStatus::Running;
-        let next = if input_running && self.shared.capture_tail_frames.load(Ordering::Acquire) > 0 {
-            CapturePhase::Finishing
-        } else {
-            CapturePhase::Idle
-        };
-        let _ = self.shared.capture_phase.compare_exchange(
-            CapturePhase::Recording as u8,
-            next as u8,
-            Ordering::AcqRel,
-            Ordering::Relaxed,
-        );
-        self.shared.refresh_monitoring_active();
-    }
-
     fn step(&mut self) {
         self.commit_pending();
 
         match StepScheduler::resolve_step_action(&self.project, self.play_step) {
             StepAction::StopAt(stop) => {
-                self.finish_capture_if_recording(stop);
+                self.shared.finish_recording_at(stop);
                 self.play_step = stop;
                 self.scheduler.seek(stop);
                 self.set_active_bpm(bpm_for_step(&self.project, stop));
@@ -845,7 +785,7 @@ impl Engine {
             }
             StepAction::Trigger(step) => {
                 self.set_active_bpm(bpm_for_step(&self.project, step));
-                self.sync_capture_gate_for_step(step);
+                self.shared.capture_step(step);
                 self.trigger_song_step(step);
                 self.play_step = step + 1;
             }

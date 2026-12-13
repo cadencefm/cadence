@@ -39,6 +39,7 @@ pub(crate) enum ConfirmAction {
     Open(PathBuf),
     ImportExternal(PathBuf),
     Take(Arc<crate::live_session::PendingTake>),
+    RecoverRecording(crate::RecordingWrite),
     DeleteRack(Id),
     DeleteEffect(Id),
     DeleteNode(Id),
@@ -54,6 +55,7 @@ enum Response {
     SaveProject(&'static str),
     SaveProjectAs,
     SaveTake,
+    RetryRecording,
     Cancel,
 }
 
@@ -62,6 +64,7 @@ impl Response {
         match self {
             Self::Proceed(label) | Self::SaveProject(label) => label,
             Self::SaveTake => "Save Take & Load",
+            Self::RetryRecording => "Retry Save",
             Self::SaveProjectAs => "Save As…",
             Self::Cancel => "Cancel",
         }
@@ -77,8 +80,15 @@ pub(crate) struct Choices {
 impl Choices {
     fn resolve(self, verb: ConfirmVerb) -> Option<Response> {
         match verb {
+            // An asynchronous recording error can interrupt another key sequence.
+            // Its default can retry the write, never discard the captured sound.
+            ConfirmVerb::AcceptDefault if matches!(self.save, Some(Response::RetryRecording)) => {
+                self.save
+            }
             ConfirmVerb::SaveAndContinue => self.save,
-            ConfirmVerb::Confirm => Some(Response::Proceed(self.confirm)),
+            ConfirmVerb::AcceptDefault | ConfirmVerb::Confirm => {
+                Some(Response::Proceed(self.confirm))
+            }
             ConfirmVerb::Cancel => Some(Response::Cancel),
         }
     }
@@ -126,6 +136,10 @@ impl ConfirmAction {
                 save: Some(Response::SaveTake),
             },
             Self::Take(_) => single("Load Take"),
+            Self::RecoverRecording(_) => Choices {
+                confirm: "Discard Recording",
+                save: Some(Response::RetryRecording),
+            },
             Self::DeleteRack(_)
             | Self::DeleteEffect(_)
             | Self::DeleteNode(_)
@@ -166,6 +180,12 @@ impl App {
                 };
                 self.confirm_take_change(ApprovedReplacement(pending), TakeDisposition::Save)
             }
+            Response::RetryRecording => {
+                let ConfirmAction::RecoverRecording(ticket) = action else {
+                    anyhow::bail!("Recording confirmation expired");
+                };
+                self.retry_recording(&ticket)
+            }
             Response::Proceed(_) => self.execute_confirmed_action(action),
             Response::Cancel => {
                 self.feedback.show("Cancelled".into());
@@ -187,6 +207,9 @@ impl App {
                 self.replace_groove_bank(ApprovedReplacement(plan))
             }
             ConfirmAction::ReplaceAsset(plan) => self.replace_asset(ApprovedReplacement(plan)),
+            ConfirmAction::RecoverRecording(ticket) => {
+                self.discard_recording(ApprovedReplacement(Arc::new(ticket)))
+            }
             ConfirmAction::ReplaceProject(path, expected) => {
                 anyhow::ensure!(
                     self.durable_document().stamp() == expected,
@@ -236,6 +259,10 @@ impl App {
         }
         };
         Some(match action {
+            ConfirmAction::RecoverRecording(_) => (
+                "UNSAVED AUDIO RECORDING",
+                "Audio is held in memory. Retry saves to an unused name.\nCancel keeps the recording. Discard permanently clears it.".into(),
+            ),
             ConfirmAction::Quit => project("quitting", ("QUIT CADENCE", "Quit Cadence now?".into())),
             ConfirmAction::ReplaceGrooveBank(plan) => ("REPLACE GROOVE BANK FILE", plan.prompt()),
             ConfirmAction::ReplaceAsset(plan) => plan.prompt(),

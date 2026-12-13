@@ -5,10 +5,7 @@ use cadence_core::dsp::{
     control_stride_mask, lerp_stereo_f32, one_pole_decay_ms, peak_follower_step, sanitize_sample,
     sanitize_sample_rate, stereo_mid_f32, PeakHold,
 };
-use cadence_core::runtime::{
-    AudioInputMode, AudioInputStatus, CapturePhase, InputMonitorMode, MAX_AUDIO_SAMPLE_RATE,
-    MIN_AUDIO_SAMPLE_RATE,
-};
+use cadence_core::runtime::{AudioInputMode, MAX_AUDIO_SAMPLE_RATE, MIN_AUDIO_SAMPLE_RATE};
 use std::sync::atomic::Ordering;
 
 /// Input sample conversion abstraction shared by live CPAL capture callbacks and
@@ -200,10 +197,9 @@ pub(super) fn process_input_slice<T: InputSample>(
         .input
         .channels
         .store(channels.min(u16::MAX as usize) as u16, Ordering::Relaxed);
-    shared
-        .input
-        .status
-        .store(AudioInputStatus::Running as u8, Ordering::Release);
+    if !shared.mark_input_running() {
+        return;
+    }
 
     if shared.input.clear_meters.swap(false, Ordering::AcqRel) {
         state.clear();
@@ -211,44 +207,8 @@ pub(super) fn process_input_slice<T: InputSample>(
     }
 
     let mode = AudioInputMode::from_u8(shared.input_mode.load(Ordering::Relaxed));
-    let monitor_mode = InputMonitorMode::from_u8(shared.input_monitor_mode.load(Ordering::Relaxed));
-    let mut phase = CapturePhase::from_u8(shared.capture_phase.load(Ordering::Acquire));
-
-    if phase == CapturePhase::Finishing && shared.capture_tail_frames.load(Ordering::Acquire) == 0 {
-        let _ = shared.capture_phase.compare_exchange(
-            CapturePhase::Finishing as u8,
-            CapturePhase::Idle as u8,
-            Ordering::AcqRel,
-            Ordering::Relaxed,
-        );
-        phase = CapturePhase::Idle;
-    }
-
-    let monitoring = match monitor_mode {
-        InputMonitorMode::Off => false,
-        InputMonitorMode::On => true,
-        InputMonitorMode::Auto => matches!(
-            phase,
-            CapturePhase::Armed | CapturePhase::Recording | CapturePhase::Finishing
-        ),
-    };
-    if shared.input.monitoring_active.load(Ordering::Relaxed) != monitoring {
-        shared
-            .input
-            .monitoring_active
-            .store(monitoring, Ordering::Release);
-    }
-
-    let mut cap_write = shared.capture_spsc.tx.write.load(Ordering::Relaxed);
-    let cap_read = shared.capture_spsc.rx.read.load(Ordering::Acquire);
-    let mut cap_written_delta = 0_u64;
-    let mut cap_dropped_delta = 0_u64;
-    let mut tail_remaining = if phase == CapturePhase::Finishing {
-        shared.capture_tail_frames.load(Ordering::Acquire)
-    } else {
-        0
-    };
-
+    let mut capture = shared.begin_capture_block(sample_rate, frames as u32);
+    let monitoring = shared.refresh_monitoring_active();
     let mut mon_write = shared.monitor_spsc.tx.write.load(Ordering::Relaxed);
     let mon_read = shared.monitor_spsc.rx.read.load(Ordering::Acquire);
     let mut wave_write = shared.input.wave_write.load(Ordering::Relaxed) % WAVE_SAMPLES;
@@ -275,28 +235,8 @@ pub(super) fn process_input_slice<T: InputSample>(
             state.wave_peak = 0.0;
         }
 
-        let should_capture = match phase {
-            CapturePhase::Recording => true,
-            CapturePhase::Finishing => {
-                if tail_remaining > 0 {
-                    tail_remaining -= 1;
-                    true
-                } else {
-                    false
-                }
-            }
-            CapturePhase::Idle | CapturePhase::Armed => false,
-        };
-        if should_capture {
-            if cap_write.wrapping_sub(cap_read) < AUDIO_CAPTURE_CAPACITY as u64 {
-                let slot = (cap_write as usize) & AUDIO_CAPTURE_MASK;
-                shared.capture_ring[slot][0].store(stereo[0].to_bits(), Ordering::Relaxed);
-                shared.capture_ring[slot][1].store(stereo[1].to_bits(), Ordering::Relaxed);
-                cap_write = cap_write.wrapping_add(1);
-                cap_written_delta += 1;
-            } else {
-                cap_dropped_delta += 1;
-            }
+        if let Some(block) = &mut capture {
+            block.push(stereo);
         }
 
         if monitoring && mon_write.wrapping_sub(mon_read) < AUDIO_MONITOR_CAPACITY as u64 {
@@ -307,38 +247,6 @@ pub(super) fn process_input_slice<T: InputSample>(
         }
     }
 
-    if cap_written_delta > 0 {
-        shared
-            .capture_spsc
-            .tx
-            .write
-            .store(cap_write, Ordering::Release);
-        shared
-            .capture_spsc
-            .tx
-            .frames_written
-            .fetch_add(cap_written_delta, Ordering::Release);
-    }
-    if cap_dropped_delta > 0 {
-        shared
-            .capture_spsc
-            .tx
-            .dropped
-            .fetch_add(cap_dropped_delta, Ordering::Relaxed);
-    }
-    if phase == CapturePhase::Finishing {
-        shared
-            .capture_tail_frames
-            .store(tail_remaining, Ordering::Release);
-        if tail_remaining == 0 {
-            let _ = shared.capture_phase.compare_exchange(
-                CapturePhase::Finishing as u8,
-                CapturePhase::Idle as u8,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            );
-        }
-    }
     if monitoring {
         shared
             .monitor_spsc
@@ -697,18 +605,7 @@ pub(super) fn build_input_stream_for_format(
                         cpal::StreamError::DeviceNotAvailable => AudioErrorCode::DeviceUnavailable,
                         _ => AudioErrorCode::BackendError,
                     };
-                    err_shared
-                        .input
-                        .error_code
-                        .store(code as u8, Ordering::Release);
-                    err_shared
-                        .input
-                        .monitoring_active
-                        .store(false, Ordering::Release);
-                    err_shared
-                        .input
-                        .status
-                        .store(AudioInputStatus::Failed as u8, Ordering::Release);
+                    err_shared.fail_input(code);
                 },
                 None,
             )

@@ -296,8 +296,18 @@ mod unix_impl {
             hooks: &mut dyn OutcomeHooks,
             mut capture_screenshot: Option<&mut dyn ScreenshotCapture>,
         ) -> CtlPollSummary {
-            let mut summary = CtlPollSummary::default();
+            let mut summary = CtlPollSummary {
+                quit: self.shutdown.load(Ordering::Acquire),
+                ..CtlPollSummary::default()
+            };
             while let Ok(pending) = self.rx.try_recv() {
+                if summary.quit {
+                    let _ = pending.reply_tx.send(serde_json::json!({
+                        "ok": false,
+                        "error": "Cadence is shutting down",
+                    }));
+                    continue;
+                }
                 summary.handled += 1;
                 let mut ctx = HostRequestContext {
                     audio: Some(&mut *audio),
@@ -315,8 +325,11 @@ mod unix_impl {
                         ..
                     } => {
                         summary.mutated |= mutated;
-                        summary.quit |= quit;
                         summary.audio_reconfigured |= audio_reconfigured;
+                        if quit {
+                            summary.quit = true;
+                            self.shutdown.store(true, Ordering::Release);
+                        }
                         let _ = pending.reply_tx.send(response);
                     }
                     HostRequestOutcome::DeferredLiveListen(job) => {
@@ -482,7 +495,7 @@ mod unix_impl {
                         bytes: line.clone(),
                         reply_tx,
                     };
-                    if tx.try_send(req).is_err() {
+                    if shutdown.load(Ordering::Acquire) || tx.try_send(req).is_err() {
                         let resp = serde_json::json!({
                             "ok": false,
                             "error": "Control socket queue is full or server shutting down",
@@ -675,6 +688,73 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn native_save_and_quit_stops_trailing_keys_and_queued_clients() {
+        use cadence_app::{Action, FileDialogKind, KeySequence, MemoryHostIo, Project};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        struct ApproveSave;
+        impl OutcomeHooks for ApproveSave {
+            fn open_file_dialog(&mut self, kind: &FileDialogKind) -> Result<Option<PathBuf>> {
+                assert!(matches!(kind, FileDialogKind::SaveProjectAs { .. }));
+                Ok(Some("/studio/finale.json".into()))
+            }
+        }
+
+        let io = Arc::new(MemoryHostIo::new("/studio"));
+        let mut app =
+            App::new_with_host_io(Project::demo(), "/studio/open.json".into(), io.clone()).unwrap();
+        app.apply(Action::New {
+            title: Some("Finale".into()),
+        })
+        .unwrap();
+        let tempo = app.project().bpm;
+        let mut audio =
+            AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
+                .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name| dir.path().join(name);
+        let server = CtlServer::bind(path("ctl.sock"), path("ear.wav"), path("eye.png")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        server.set_wake(Arc::new(move || {
+            let _ = tx.send(());
+        }));
+        // Queue each complete request before polling so the two connections
+        // share one dispatch and their arrival order is deterministic.
+        let queue = |request: HostRequest| {
+            let address = server.path().to_owned();
+            let response = std::thread::spawn(move || send_ctl_request(&address, &request));
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            response
+        };
+        let exit = queue(HostRequest {
+            keys: Some(KeySequence::from_steps(["Ctrl+q", "s", "F", "Ctrl+j"]).unwrap()),
+            ..HostRequest::default()
+        });
+        let late = queue(HostRequest {
+            action: Some(Action::SetTempo { bpm: 149.0 }),
+            ..HostRequest::default()
+        });
+        let summary = server.poll_and_dispatch(&mut app, &mut audio, &mut ApproveSave, None);
+        let response = exit.join().unwrap().unwrap();
+        assert_eq!(response["quit"], true);
+        assert_eq!(response["keys_sent"], 3);
+        assert_eq!(late.join().unwrap().unwrap()["ok"], false);
+        assert!(summary.quit);
+        assert_eq!(summary.handled, 1);
+        assert_eq!(app.project().bpm, tempo);
+        assert_eq!(
+            io.saved_document("/studio/finale.json")
+                .unwrap()
+                .0
+                .title
+                .as_str(),
+            "Finale"
+        );
+        assert!(!app.dirty());
+    }
 
     #[test]
     fn send_ctl_request_bounds_response_lines_and_rejects_oversized_requests() {

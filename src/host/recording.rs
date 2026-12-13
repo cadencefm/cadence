@@ -1,47 +1,134 @@
-//! Off-RT host audio capture drainer, round-trip latency compensation, and
-//! atomic 24-bit WAV finalization bridging `AudioRuntime` and `App`.
-use anyhow::Result;
+//! Drain input off the audio thread, then transfer the sealed buffer to the session.
+use anyhow::{ensure, Context, Result};
 use cadence_app::{
-    App, CompletedRecording, Outcome, RecordingHostCommand, RecordingMode, RecordingRequest,
+    App, CapturedAudio, Outcome, RecordingHostCommand, RecordingRequest, RecordingWrite,
 };
 use cadence_core::dsp::LivePeakRecorder;
-use cadence_core::runtime::{AudioInputStatus, CapturePhase};
+use cadence_core::runtime::{AudioInputStatus, AudioInputTelemetry, CapturePhase};
 use cadence_engine::audio::{finalize_recording_wav, AudioRuntime};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Upper bound on in-memory recording capture length (15 minutes at any supported sample rate).
 const MAX_RECORDING_SECONDS: usize = 15 * 60;
-/// Maximum time to wait in `CapturePhase::Finishing` for post-punch-out tail frames
-/// before force-sealing (guards against disconnected or silent input streams).
 const FINISHING_TIMEOUT: Duration = Duration::from_millis(450);
 const LIVE_PEAK_BINS: usize = 512;
 const INITIAL_PEAK_FRAMES_PER_BIN: usize = 128;
 
 struct ActiveRecording {
-    request: std::sync::Arc<RecordingRequest>,
+    request: Arc<RecordingRequest>,
     frames: Vec<[f32; 2]>,
     peak_tracker: LivePeakRecorder,
     dropped_frames: u64,
-    sample_rate: u32,
-    seen_recording: bool,
     finishing_since: Option<Instant>,
-    actual_start_abs_step: Option<u64>,
-    actual_end_abs_step: Option<u64>,
+    interrupted: bool,
 }
 
-/// Host-side session recorder draining the lock-free SPSC capture ring off-RT
-/// and finalizing recorded audio into portable 24-bit WAV clips.
+impl ActiveRecording {
+    fn drain(&mut self, audio: &AudioRuntime, input: AudioInputTelemetry) -> usize {
+        // The producer publishes its clock before any frames. A racing first
+        // block can wait for the next drain without guessing its sample rate.
+        let Some(clock) = input.capture_clock else {
+            return 0;
+        };
+        let limit = (clock.sample_rate() as usize).saturating_mul(MAX_RECORDING_SECONDS);
+        let before = self.frames.len();
+        let remaining = limit.saturating_sub(before);
+        let (count, dropped) = audio.drain_capture_frames(&mut self.frames, remaining);
+        self.dropped_frames = self.dropped_frames.saturating_add(dropped);
+        if self.frames.len() >= limit && input.capture_phase != CapturePhase::Idle {
+            self.interrupted = true;
+            audio.force_seal_capture();
+        }
+        if count != 0 {
+            self.peak_tracker.push_stereo(&self.frames[before..]);
+        }
+        count
+    }
+
+    fn should_seal(&mut self, audio: &AudioRuntime, input: AudioInputTelemetry) -> bool {
+        if input.capture_phase == CapturePhase::Idle {
+            return false;
+        }
+        if audio.is_failed() || input.status == AudioInputStatus::Failed {
+            self.interrupted = true;
+            return true;
+        }
+        if input.capture_phase != CapturePhase::Finishing {
+            return false;
+        }
+        let started = self.finishing_since.get_or_insert_with(Instant::now);
+        if input.status != AudioInputStatus::Running || started.elapsed() >= FINISHING_TIMEOUT {
+            self.interrupted = true;
+            return true;
+        }
+        false
+    }
+
+    fn seal(
+        mut self,
+        app: &mut App,
+        audio: &mut AudioRuntime,
+        input: AudioInputTelemetry,
+    ) -> Result<RecordingWrite> {
+        self.drain(audio, input);
+        self.dropped_frames = self
+            .dropped_frames
+            .saturating_add(audio.discard_capture_remainder());
+        let interrupted = self.interrupted || input.capture_interrupted;
+        ensure!(
+            !self.frames.is_empty(),
+            if interrupted {
+                "Audio input interrupted before capture"
+            } else {
+                "No audio frames captured. Check the input in Devices."
+            }
+        );
+        let clock = input
+            .capture_clock
+            .context("Captured audio has no input clock")?;
+        app.seal_recording(
+            self.request,
+            CapturedAudio {
+                frames: self.frames,
+                clock,
+                dropped_frames: self.dropped_frames,
+                start_step: input.capture_start_step,
+                end_step: input.capture_end_step,
+                interrupted,
+            },
+        )
+    }
+}
+
+pub(super) fn publish(app: &mut App, ticket: &RecordingWrite) -> Result<Outcome> {
+    app.publish_recording(ticket, |capture, path| {
+        finalize_recording_wav(
+            &capture.frames,
+            capture.clock.sample_rate(),
+            capture.clock.trim_frames(),
+            path,
+        )
+    })
+}
+
 #[derive(Default)]
 pub struct HostRecorder {
     active: Option<ActiveRecording>,
 }
 
 impl HostRecorder {
+    /// Only hardware work needs polling. Failed writes wait for an explicit decision.
     pub fn is_active(&self) -> bool {
         self.active.is_some()
     }
 
-    /// Execute one [`RecordingHostCommand`] emitted by `cadence-app` against `AudioRuntime`.
+    fn current(&mut self, request: &Arc<RecordingRequest>) -> Result<&mut ActiveRecording> {
+        self.active
+            .as_mut()
+            .filter(|active| Arc::ptr_eq(&active.request, request))
+            .context("Recording command expired")
+    }
+
     pub fn handle_command(
         &mut self,
         cmd: &RecordingHostCommand,
@@ -49,204 +136,107 @@ impl HostRecorder {
     ) -> Result<()> {
         match cmd {
             RecordingHostCommand::Arm { request } => {
-                let req = std::sync::Arc::clone(request);
-                let tel = audio.input_telemetry();
-                let sr = if tel.sample_rate > 0 {
-                    tel.sample_rate
-                } else {
-                    audio.sample_rate()
-                };
-                audio.arm_capture(req.arm_spec)?;
-                let already_recording = !req.arm_spec.quantized;
-                let armed_tel = audio.input_telemetry();
+                ensure!(!self.is_active(), "A capture already owns the audio input");
+                audio.arm_capture(request.arm_spec)?;
                 self.active = Some(ActiveRecording {
-                    actual_start_abs_step: already_recording
-                        .then_some(armed_tel.capture_start_step),
-                    actual_end_abs_step: None,
-                    request: req,
-                    frames: Vec::with_capacity(sr as usize * 8),
+                    request: Arc::clone(request),
+                    frames: Vec::new(),
                     peak_tracker: LivePeakRecorder::new(
                         LIVE_PEAK_BINS,
                         INITIAL_PEAK_FRAMES_PER_BIN,
                     ),
                     dropped_frames: 0,
-                    sample_rate: sr,
-                    seen_recording: already_recording,
                     finishing_since: None,
+                    interrupted: false,
                 });
-                Ok(())
             }
-            RecordingHostCommand::Stop => {
-                let next_phase = audio.stop_capture();
-                if let Some(rec) = self.active.as_mut() {
-                    if next_phase == CapturePhase::Idle && !rec.seen_recording {
-                        // Disarmed before punch-in ever triggered.
-                        self.active = None;
-                    } else if rec.finishing_since.is_none() {
-                        rec.finishing_since = Some(Instant::now());
-                    }
+            RecordingHostCommand::Stop { request } => {
+                let active = self.current(request)?;
+                if audio.stop_capture() == CapturePhase::Finishing {
+                    active.finishing_since.get_or_insert_with(Instant::now);
                 }
-                Ok(())
             }
-            RecordingHostCommand::Cancel => {
+            RecordingHostCommand::Cancel { request } => {
+                self.current(request)?;
                 audio.cancel_capture();
                 self.active = None;
-                Ok(())
+            }
+        }
+        Ok(())
+    }
+
+    /// The engine may still be publishing its final callback after a stop.
+    /// Observe Idle before the last drain and transfer ownership exactly once.
+    pub fn poll(&mut self, app: &mut App, audio: &mut AudioRuntime) -> (bool, Option<Outcome>) {
+        let Some(active) = self.active.as_mut() else {
+            return (false, None);
+        };
+        if !app.recording().owns(&active.request) {
+            audio.cancel_capture();
+            self.active = None;
+            return (true, None);
+        }
+        let input = audio.input_telemetry();
+        let drained = active.drain(audio, input);
+        if drained != 0 {
+            app.set_recording_preview_peaks(&active.request, active.peak_tracker.snapshot_peaks());
+        }
+        if active.should_seal(audio, input) {
+            audio.force_seal_capture();
+        }
+        let final_input = audio.input_telemetry();
+        if final_input.capture_phase != CapturePhase::Idle {
+            return (drained != 0, None);
+        }
+        let Some(finished) = self.active.take() else {
+            return (false, None);
+        };
+        let request = Arc::clone(&finished.request);
+        if final_input.capture_clock.is_none()
+            && !final_input.capture_interrupted
+            && !finished.interrupted
+        {
+            app.disarm_recording(&request);
+            return (true, None);
+        }
+        match finished.seal(app, audio, final_input) {
+            Ok(ticket) => (
+                true,
+                Some(Outcome {
+                    recording_write: Some(ticket),
+                    ..Outcome::default()
+                }),
+            ),
+            Err(err) => {
+                app.reject_capture(&request, format!("{err:#}"));
+                (true, None)
             }
         }
     }
 
-    /// Drain newly captured audio frames and, once capture seals, finalize the 24-bit WAV
-    /// and complete the transaction inside `app`.
-    ///
-    /// Returns `(mutated, follow_up_outcome)` so the caller can dispatch `follow_up_outcome`
-    /// through `apply_outcome_with_hooks` (publishing the new `ScoreWindow` & `SampleBank`).
-    pub fn poll(&mut self, app: &mut App, audio: &mut AudioRuntime) -> (bool, Option<Outcome>) {
-        let Some(rec) = self.active.as_mut() else {
-            return (false, None);
-        };
-
-        if !app.recording().owns(&rec.request) {
-            self.active = None;
-            return (true, None);
-        }
-
-        let snap = audio.snapshot();
-        let inp = snap.input;
-        if inp.sample_rate > 0 {
-            rec.sample_rate = inp.sample_rate;
-        }
-        let sr = rec.sample_rate.max(8_000);
-        let max_frames = (sr as usize).saturating_mul(MAX_RECORDING_SECONDS);
-        let prev_len = rec.frames.len();
-        let remaining_cap = max_frames.saturating_sub(prev_len);
-        let (drained, dropped) = if remaining_cap > 0 {
-            audio.drain_capture_frames(&mut rec.frames, remaining_cap)
-        } else {
-            (0, 0)
-        };
-        rec.dropped_frames = rec.dropped_frames.saturating_add(dropped);
-        if drained > 0 {
-            rec.peak_tracker.push_stereo(&rec.frames[prev_len..]);
-            app.set_recording_preview_peaks(rec.peak_tracker.snapshot_peaks());
-        }
-        let mut mutated = drained > 0;
-
-        if matches!(
-            inp.capture_phase,
-            CapturePhase::Recording | CapturePhase::Finishing
-        ) || drained > 0
-            || !rec.frames.is_empty()
-        {
-            rec.seen_recording = true;
-            rec.actual_start_abs_step = Some(inp.capture_start_step);
-            if inp.capture_phase == CapturePhase::Finishing {
-                rec.actual_end_abs_step = Some(inp.capture_end_step);
-            }
-        }
-
-        // Enforce bounded memory ceiling cleanly.
-        if rec.frames.len() >= max_frames
-            && matches!(
-                inp.capture_phase,
-                CapturePhase::Recording | CapturePhase::Finishing
-            )
-        {
-            rec.actual_end_abs_step.get_or_insert(snap.next_step);
+    /// A forced window shutdown may bypass the ordinary session quit guard.
+    /// Preserve any completed sound even when there is no editor left to refresh.
+    pub fn finish_on_exit(&mut self, app: &mut App, audio: &mut AudioRuntime) -> Result<()> {
+        if self.is_active() {
             audio.force_seal_capture();
-        }
-
-        // Guard Finishing phase against disconnected or non-hardware silent input streams.
-        let phase_now = if inp.capture_phase == CapturePhase::Finishing {
-            let started = *rec.finishing_since.get_or_insert_with(Instant::now);
-            if inp.status != AudioInputStatus::Running || started.elapsed() >= FINISHING_TIMEOUT {
-                audio.force_seal_capture();
-                CapturePhase::Idle
-            } else {
-                CapturePhase::Finishing
-            }
-        } else {
-            inp.capture_phase
-        };
-
-        let should_finalize = phase_now == CapturePhase::Idle
-            && (rec.seen_recording || rec.finishing_since.is_some());
-        if !should_finalize {
-            return (mutated, None);
-        }
-
-        // Final ring drain before sealing so zero tail frames are lost.
-        let rem = max_frames.saturating_sub(rec.frames.len());
-        if rem > 0 {
-            let (_, more_dropped) = audio.drain_capture_frames(&mut rec.frames, rem);
-            rec.dropped_frames = rec.dropped_frames.saturating_add(more_dropped);
-        }
-        let Some(finished) = self.active.take() else {
-            return (mutated, None);
-        };
-        let final_snap = audio.snapshot();
-        let final_inp = final_snap.input;
-        let final_sr = finished.sample_rate.max(8_000);
-        let start_step = finished
-            .actual_start_abs_step
-            .unwrap_or(finished.request.punch_in_abs_step);
-        let end_step = finished
-            .actual_end_abs_step
-            .unwrap_or(final_inp.capture_end_step);
-
-        if finished.frames.is_empty() {
-            app.fail_recording("captured zero audio frames (check Audio Input in Ctrl+d)");
-            return (true, None);
-        }
-
-        let trim_frames = if finished.request.mode == RecordingMode::Free {
-            0
-        } else {
-            final_inp.round_trip_latency_frames(
-                final_snap.health,
-                final_snap.sample_rate,
-                finished.request.latency_trim_ms,
-            )
-        };
-
-        match finalize_recording_wav(
-            &finished.frames,
-            final_sr,
-            trim_frames,
-            &finished.request.output_path,
-        ) {
-            Ok(stats) => {
-                let completed = CompletedRecording {
-                    request: finished.request.clone(),
-                    frames: stats.frames,
-                    sample_rate: stats.sample_rate,
-                    duration_sec: stats.duration_sec,
-                    peak_left_db: stats.peak_left_db,
-                    peak_right_db: stats.peak_right_db,
-                    full_scale_samples: stats.full_scale_samples,
-                    dropped_frames: finished.dropped_frames,
-                    actual_start_abs_step: start_step,
-                    actual_end_abs_step: end_step,
-                };
-                match app.complete_recording(completed) {
-                    Ok(follow_up) => {
-                        mutated = true;
-                        (mutated, Some(follow_up))
-                    }
-                    Err(err) => {
-                        app.fail_recording(format!(
-                            "{err:#} · WAV saved at {}",
-                            finished.request.output_path.display()
-                        ));
-                        (true, None)
-                    }
+            let deadline = Instant::now() + FINISHING_TIMEOUT;
+            while self.is_active() {
+                let (_, outcome) = self.poll(app, audio);
+                if let Some(ticket) = outcome.and_then(|out| out.recording_write) {
+                    publish(app, &ticket)?;
+                    return Ok(());
                 }
-            }
-            Err(err) => {
-                app.fail_recording(format!("{err:#}"));
-                (true, None)
+                ensure!(
+                    Instant::now() < deadline,
+                    "Timed out waiting for the recording input to seal"
+                );
+                std::thread::yield_now();
             }
         }
+        if let Some(ticket) = app.recording_for_exit()? {
+            publish(app, &ticket)?;
+        }
+        Ok(())
     }
 }
 

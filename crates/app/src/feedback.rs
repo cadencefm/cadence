@@ -53,21 +53,23 @@ impl Feedback {
         ready: bool,
     ) -> String {
         let text = self.status(capture, take);
-        let status = match capture.midi().recording_warning() {
-            Some(warning) if warning != text && !text.is_empty() => format!("{warning} · {text}"),
-            _ => text.to_owned(),
-        };
-        let status = match take.cleanup_warning() {
-            Some(warning) if warning != text => format!("{warning} · {status}"),
-            _ => status,
-        };
-        if ready {
-            status
-        } else {
-            format!("REQUIRED SAMPLE UNAVAILABLE · {status}")
+        let mut status = String::new();
+        for warning in [
+            (!ready).then_some("REQUIRED SAMPLE UNAVAILABLE"),
+            capture.recording().recovery_notice(),
+            take.cleanup_warning(),
+            capture.midi().recording_warning(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|&warning| warning != text)
+        {
+            status.push_str(warning);
+            status.push_str(" · ");
         }
+        status.push_str(text);
+        status
     }
-
     pub(crate) fn show(&mut self, message: String) {
         self.radial = None;
         self.line = Line::Message(message);
@@ -142,7 +144,7 @@ mod tests {
     fn a_recording_fault_survives_navigation_and_new_feedback() {
         let mut app =
             crate::App::new_in_memory(crate::Project::demo(), "feedback.json".into()).unwrap();
-        app.fail_recording("No space");
+        app.report_recording_error("No space".into());
         assert!(app.status().contains("No space"));
         app.set_status("Working");
         assert_eq!(app.status(), "Working");

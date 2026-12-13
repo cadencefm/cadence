@@ -7,7 +7,8 @@ mod audio;
 mod midi;
 mod notes;
 
-use crate::{AudioDevicesState, RecordingState};
+use crate::AudioDevicesState;
+pub use audio::{CapturedAudio, RecordingState, RecordingWrite};
 pub(crate) use midi::MidiRecordingStep;
 pub use midi::MidiState;
 
@@ -16,7 +17,7 @@ pub use midi::MidiState;
 pub(crate) struct CaptureSession {
     devices: AudioDevicesState,
     recording: RecordingState,
-    recording_failure: Option<String>,
+    last_input_failed: bool,
     midi: MidiState,
     notes: notes::HeldNotes,
 }

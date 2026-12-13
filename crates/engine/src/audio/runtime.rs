@@ -8,9 +8,6 @@ use super::input::{build_input_stream_for_format, resolve_input_stream};
 use super::input::{process_input_slice, InputMeterState};
 use super::shared::*;
 use super::*;
-#[cfg(feature = "audio")]
-#[cfg(test)]
-use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::{
     decay_factor_secs, hann_fade_out, one_pole_alpha_secs, sanitize_bpm, sanitize_clamp_f32,
     sanitize_sample, smooth_step_f64, stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES,
@@ -715,6 +712,10 @@ impl AudioRuntime {
         samples: SampleBank,
         request: AudioStreamRequest,
     ) -> Result<()> {
+        ensure!(
+            self.shared.capture.phase() == CapturePhase::Idle,
+            "Finish or cancel audio capture before changing the output stream"
+        );
         project.validate()?;
         #[cfg(feature = "audio")]
         {
@@ -1473,14 +1474,6 @@ impl AudioRuntime {
     /// Configure the optional CPAL audio input device, channel mode, and software
     /// monitoring policy without interrupting active output playback.
     pub fn configure_input(&mut self, request: AudioInputRequest) -> Result<()> {
-        self.shared
-            .input_mode
-            .store(request.mode.to_u8(), Ordering::Release);
-        self.shared
-            .input_monitor_mode
-            .store(request.monitor.to_u8(), Ordering::Release);
-        self.shared.refresh_monitoring_active();
-
         let normalized_req_name = request
             .input_device
             .as_deref()
@@ -1496,13 +1489,30 @@ impl AudioRuntime {
             .map(str::to_owned);
         let current_status =
             AudioInputStatus::from_u8(self.shared.input.status.load(Ordering::Acquire));
-
+        let capturing = self.shared.capture.phase() != CapturePhase::Idle;
+        ensure!(
+            !capturing
+                || (prev_req_name == normalized_req_name
+                    && self.active_input_request.mode == request.mode),
+            "Finish or cancel audio capture before changing the input stream"
+        );
+        self.shared
+            .input_mode
+            .store(request.mode.to_u8(), Ordering::Release);
+        self.shared
+            .input_monitor_mode
+            .store(request.monitor.to_u8(), Ordering::Release);
+        self.shared.refresh_monitoring_active();
         self.active_input_request = AudioInputRequest {
             input_device: normalized_req_name.clone(),
             mode: request.mode,
             monitor: request.monitor,
         };
 
+        // Monitoring is independent of the hardware stream and capture clock.
+        if capturing {
+            return Ok(());
+        }
         let Some(requested_name) = normalized_req_name else {
             self.stop_input_stream();
             self.shared.set_input_last_error(None);
@@ -1520,6 +1530,9 @@ impl AudioRuntime {
         }
 
         if self.silent_mode {
+            if current_status == AudioInputStatus::Failed {
+                self.shared.reset_input_stream_state();
+            }
             self.active_input_name = Some(requested_name);
             self.shared
                 .input
@@ -1561,12 +1574,12 @@ impl AudioRuntime {
                         Ok(stream)
                     }) {
                         Ok(stream) => {
+                            ensure!(
+                                self.shared.mark_input_running(),
+                                "Audio input failed while opening"
+                            );
                             self.input_stream = Some(stream);
                             self.active_input_name = Some(resolved.device_name);
-                            self.shared
-                                .input
-                                .status
-                                .store(AudioInputStatus::Running as u8, Ordering::Release);
                             self.shared.refresh_monitoring_active();
                             Ok(())
                         }
@@ -1628,121 +1641,34 @@ impl AudioRuntime {
 
     /// Arm transport-quantized or immediate free-time audio input capture into the
     /// lock-free SPSC capture ring.
-    pub fn arm_capture(&self, spec: CaptureArmSpec) -> Result<()> {
+    pub fn arm_capture(&mut self, spec: CaptureArmSpec) -> Result<()> {
         if !self.shared.alive.load(Ordering::Acquire) {
             bail!("audio runtime is shut down");
         }
-        // Reset consumer read cursor to current write head before arming.
-        self.shared
-            .capture_phase
-            .store(CapturePhase::Idle as u8, Ordering::Release);
-        self.shared.capture_spsc.reset_consumer_to_head();
-        self.shared
-            .output
-            .capture_end_step
-            .store(0, Ordering::Release);
-        self.shared
-            .capture_quantized
-            .store(spec.quantized, Ordering::Relaxed);
-        self.shared
-            .capture_punch_in_step
-            .store(spec.punch_in_step, Ordering::Release);
-        self.shared
-            .capture_has_punch_out
-            .store(spec.punch_out_step.is_some(), Ordering::Release);
-        self.shared
-            .capture_punch_out_step
-            .store(spec.punch_out_step.unwrap_or(0), Ordering::Release);
-        self.shared
-            .capture_tail_frames
-            .store(spec.tail_frames, Ordering::Release);
-
-        if spec.quantized {
-            self.shared
-                .output
-                .capture_start_step
-                .store(spec.punch_in_step, Ordering::Release);
-            self.shared
-                .capture_phase
-                .store(CapturePhase::Armed as u8, Ordering::Release);
-        } else {
-            let cur_step = self.shared.output.next_step.load(Ordering::Acquire);
-            self.shared
-                .output
-                .capture_start_step
-                .store(cur_step, Ordering::Release);
-            self.shared
-                .capture_phase
-                .store(CapturePhase::Recording as u8, Ordering::Release);
-        }
-        self.shared.refresh_monitoring_active();
-        Ok(())
+        self.shared.arm_capture(spec)
     }
 
-    /// Stop an active audio capture cleanly (collecting any configured round-trip
-    /// latency tail frames when a hardware input stream is running) or disarm if
-    /// still waiting for punch-in.
+    /// Stop or disarm, collecting the original clock's positive latency tail.
     pub fn stop_capture(&self) -> CapturePhase {
-        let phase = CapturePhase::from_u8(self.shared.capture_phase.load(Ordering::Acquire));
-        match phase {
-            CapturePhase::Armed => {
-                self.shared
-                    .capture_phase
-                    .store(CapturePhase::Idle as u8, Ordering::Release);
-                self.shared.refresh_monitoring_active();
-                CapturePhase::Idle
-            }
-            CapturePhase::Recording => {
-                let end_step = self.shared.output.next_step.load(Ordering::Acquire);
-                self.shared
-                    .output
-                    .capture_end_step
-                    .store(end_step, Ordering::Release);
-                let input_running =
-                    AudioInputStatus::from_u8(self.shared.input.status.load(Ordering::Acquire))
-                        == AudioInputStatus::Running;
-                let has_tail = self.shared.capture_tail_frames.load(Ordering::Acquire) > 0;
-                let next = if input_running && has_tail {
-                    CapturePhase::Finishing
-                } else {
-                    CapturePhase::Idle
-                };
-                let _ = self.shared.capture_phase.compare_exchange(
-                    CapturePhase::Recording as u8,
-                    next as u8,
-                    Ordering::AcqRel,
-                    Ordering::Relaxed,
-                );
-                self.shared.refresh_monitoring_active();
-                CapturePhase::from_u8(self.shared.capture_phase.load(Ordering::Acquire))
-            }
-            other => other,
-        }
+        self.shared.stop_capture()
     }
 
-    /// Immediately seal a `Recording` or `Finishing` capture without discarding
-    /// frames already queued in the capture ring.
+    /// Seal the active capture and retain its clock and all published frames.
     pub fn force_seal_capture(&self) {
-        self.shared.capture_tail_frames.store(0, Ordering::Release);
-        self.shared
-            .capture_phase
-            .store(CapturePhase::Idle as u8, Ordering::Release);
-        self.shared.refresh_monitoring_active();
+        self.shared.seal_capture();
     }
 
-    /// Cancel an armed or active capture immediately and discard any buffered frames.
+    /// Explicit cancellation is the only operation that discards unread audio.
     pub fn cancel_capture(&self) {
-        self.shared
-            .capture_phase
-            .store(CapturePhase::Idle as u8, Ordering::Release);
-        self.shared.capture_tail_frames.store(0, Ordering::Release);
-        self.shared.capture_spsc.reset_consumer_to_head();
-        self.shared.refresh_monitoring_active();
+        self.shared.cancel_capture();
     }
 
     /// Off-RT lock-free consumer draining up to `max_frames` captured stereo frames
     /// from the capture ring. Returns `(drained_frames, dropped_frames_since_last_drain)`.
     pub fn drain_capture_frames(&self, out: &mut Vec<[f32; 2]>, max_frames: usize) -> (usize, u64) {
+        if self.shared.capture.cancelled() {
+            return (0, 0);
+        }
         let read = self.shared.capture_spsc.rx.read.load(Ordering::Relaxed);
         let write = self.shared.capture_spsc.tx.write.load(Ordering::Acquire);
         let available = write
@@ -1767,6 +1693,20 @@ impl AudioRuntime {
         }
         let dropped = self.shared.capture_spsc.take_dropped();
         (available, dropped)
+    }
+
+    /// After sealing a length-limited recording, retire any excess frames
+    /// that cannot fit in the host buffer and include them in its loss report.
+    pub fn discard_capture_remainder(&mut self) -> u64 {
+        if self.shared.capture.phase() != CapturePhase::Idle || self.shared.capture.cancelled() {
+            return 0;
+        }
+        let cursors = &self.shared.capture_spsc;
+        let write = cursors.tx.write.load(Ordering::Acquire);
+        let read = cursors.rx.read.swap(write, Ordering::AcqRel);
+        write
+            .wrapping_sub(read)
+            .saturating_add(cursors.take_dropped())
     }
 
     /// Deterministic headless/test injection feeding stereo frames directly through
@@ -2212,6 +2152,7 @@ where
                 .store(code as u8, Ordering::Release);
             err_shared.playing.store(false, Ordering::Release);
             err_shared.failed.store(true, Ordering::Release);
+            err_shared.interrupt_capture();
         },
         None,
     )?;
@@ -2221,6 +2162,7 @@ where
 #[cfg(test)]
 mod effect_meter_tests {
     use super::*;
+    use cadence_core::domain::{NoteGate, Velocity};
     use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
     use cadence_core::mixer::{CompressorPatch, EffectDevice, EffectKind, Rack};
     use cadence_core::music::{EndRule, NoteEvent};

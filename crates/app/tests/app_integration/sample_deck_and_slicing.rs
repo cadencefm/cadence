@@ -711,12 +711,13 @@ fn offline_sample_ops_trim_normalize_reverse_fade_write_portable_wavs_and_undo_c
 
 #[test]
 fn sample_deck_live_recording_monitor_targets_active_zone_and_lands_back_in_sample_deck() {
-    use cadence_app::{
-        BounceTarget, CompletedRecording, HostIo, MemoryHostIo, RecordingHostCommand,
-    };
+    use cadence_app::{BounceTarget, CapturedAudio, HostIo, MemoryHostIo, RecordingHostCommand};
     use cadence_core::dsp::LivePeakRecorder;
     use cadence_core::runtime::{AudioInputStatus, AudioInputTelemetry, CapturePhase};
-    use cadence_core::sampler::encode_wav_with_metadata_bytes;
+    use cadence_core::sampler::{
+        encode_wav_with_metadata_bytes, RecordedWavStats, MAX_SAMPLE_FILE_BYTES,
+    };
+    use cadence_core::store::WriteMode;
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -789,6 +790,7 @@ fn sample_deck_live_recording_monitor_targets_active_zone_and_lands_back_in_samp
         Some(RecordingHostCommand::Arm { request }) => request,
         other => panic!("expected RecordingHostCommand::Arm, got {other:?}"),
     };
+    app.claim_recording_arm(&req).unwrap();
     assert_eq!(
         *req.target(),
         BounceTarget::ReplaceZone {
@@ -800,6 +802,11 @@ fn sample_deck_live_recording_monitor_targets_active_zone_and_lands_back_in_samp
 
     // Simulate active recording with streaming LivePeakRecorder peaks!
     snap.input.capture_phase = CapturePhase::Recording;
+    let clock = req
+        .arm_spec
+        .clock(snap.input, snap.health, snap.sample_rate)
+        .unwrap();
+    snap.input.capture_clock = Some(clock);
     snap.input.captured_frames = 48_000;
     app.observe_audio_recording(&snap);
     let mut tracker = LivePeakRecorder::new(512, 128);
@@ -810,7 +817,7 @@ fn sample_deck_live_recording_monitor_targets_active_zone_and_lands_back_in_samp
         })
         .collect();
     tracker.push_stereo(&captured_stereo);
-    app.set_recording_preview_peaks(tracker.snapshot_peaks());
+    app.set_recording_preview_peaks(&req, tracker.snapshot_peaks());
 
     let fv_rec = app.frame_view(&snap, "test");
     let sv_rec = fv_rec
@@ -827,25 +834,44 @@ fn sample_deck_live_recording_monitor_targets_active_zone_and_lands_back_in_samp
     assert!(!mon_rec.recording_peaks.is_empty());
 
     // 3. Finalizing recording lands the new WAV directly back onto DeckKind::Sample ready to slice!
-    let left: Vec<f32> = captured_stereo.iter().map(|f| f[0]).collect();
-    let right: Vec<f32> = captured_stereo.iter().map(|f| f[1]).collect();
-    let rec_wav =
-        encode_wav_with_metadata_bytes(&left, Some(&right), 48_000, &SampleMetadata::default())
-            .unwrap();
-    io.insert_file(&req.output_path, rec_wav);
-    let completed = CompletedRecording {
-        request: req,
-        frames: 48_000,
-        sample_rate: 48_000,
-        duration_sec: 1.0,
-        peak_left_db: -3.7,
-        peak_right_db: -4.6,
-        full_scale_samples: 0,
-        dropped_frames: 0,
-        actual_start_abs_step: 0,
-        actual_end_abs_step: 8,
-    };
-    app.complete_recording(completed).unwrap();
+    let ticket = app
+        .seal_recording(
+            req,
+            CapturedAudio {
+                frames: captured_stereo,
+                clock,
+                dropped_frames: 0,
+                start_step: 0,
+                end_step: 8,
+                interrupted: false,
+            },
+        )
+        .unwrap();
+    app.publish_recording(&ticket, |audio, path| {
+        let (left, right): (Vec<_>, Vec<_>) = audio
+            .frames
+            .iter()
+            .map(|&[left, right]| (left, right))
+            .unzip();
+        let sample_rate = audio.clock.sample_rate();
+        let bytes = encode_wav_with_metadata_bytes(
+            &left,
+            Some(&right),
+            sample_rate,
+            &SampleMetadata::default(),
+        )?;
+        io.write_atomic(path, MAX_SAMPLE_FILE_BYTES, &bytes, WriteMode::CreateNew)?;
+        let frames = audio.frames.len() as u64;
+        Ok(RecordedWavStats {
+            frames,
+            sample_rate,
+            duration_sec: audio.clock.duration_seconds(frames),
+            peak_left_db: -3.7,
+            peak_right_db: -4.6,
+            full_scale_samples: 0,
+        })
+    })
+    .unwrap();
     assert_eq!(
         app.focused_deck_kind(),
         Some(DeckKind::Sample),

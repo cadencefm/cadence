@@ -66,6 +66,12 @@ impl TryFrom<UserConfig> for Preferences {
     }
 }
 
+pub(crate) enum OutputEdit {
+    Device(Option<String>),
+    SampleRate(Option<u32>),
+    BufferSize(Option<u32>),
+}
+
 pub(crate) enum InputEdit {
     Device(Option<String>),
     Mode(AudioInputMode),
@@ -333,14 +339,67 @@ impl Preferences {
         Ok(result)
     }
 
-    pub(crate) fn audio_output(&mut self, value: Option<String>) {
-        self.config.audio_output_device = value;
+    pub(crate) fn configure_output(
+        &mut self,
+        edit: &OutputEdit,
+        recording: &crate::RecordingState,
+    ) -> Result<()> {
+        // Even reselecting the current output requests a stream restart.
+        recording.require_inactive()?;
+        match edit {
+            OutputEdit::Device(name) => self.config.audio_output_device.clone_from(name),
+            OutputEdit::SampleRate(rate) => {
+                ensure!(
+                    rate.is_none_or(
+                        |v| (MIN_AUDIO_SAMPLE_RATE..=MAX_AUDIO_SAMPLE_RATE).contains(&v)
+                    ),
+                    "Unsupported audio sample rate"
+                );
+                self.config.audio_sample_rate = *rate;
+            }
+            OutputEdit::BufferSize(frames) => {
+                ensure!(
+                    frames.is_none_or(
+                        |v| (MIN_AUDIO_BUFFER_FRAMES..=MAX_AUDIO_BUFFER_FRAMES).contains(&v)
+                    ),
+                    "Unsupported audio buffer size"
+                );
+                self.config.audio_buffer_size = *frames;
+            }
+        }
+        Ok(())
     }
+
+    fn check_input(
+        &self,
+        request: &cadence_core::runtime::AudioInputRequest,
+        recording: &crate::RecordingState,
+    ) -> Result<()> {
+        if request.input_device != self.config.audio_input_device
+            || request.mode != self.config.audio_input_mode
+        {
+            recording.require_inactive()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_replacement(
+        &self,
+        next: &UserConfig,
+        recording: &crate::RecordingState,
+    ) -> Result<()> {
+        if next.audio_stream_request() != self.config.audio_stream_request() {
+            recording.require_inactive()?;
+        }
+        self.check_input(&next.audio_input_request(), recording)
+    }
+
     /// A batch from the host and a single Devices edit go through the same
     /// validation. Publish only after the complete input request is accepted.
     pub(crate) fn configure_input(
         &mut self,
         edits: impl IntoIterator<Item = InputEdit>,
+        recording: &crate::RecordingState,
     ) -> Result<Option<InputUpdate>> {
         let mut request = self.config.audio_input_request();
         let mut trim = self.config.audio_input_latency_ms;
@@ -381,6 +440,7 @@ impl Preferences {
         let Some(message) = message else {
             return Ok(None);
         };
+        self.check_input(&request, recording)?;
         self.config
             .audio_input_device
             .clone_from(&request.input_device);
@@ -395,22 +455,6 @@ impl Preferences {
         }))
     }
 
-    pub(crate) fn sample_rate(&mut self, value: Option<u32>) -> Result<()> {
-        ensure!(
-            value.is_none_or(|v| (MIN_AUDIO_SAMPLE_RATE..=MAX_AUDIO_SAMPLE_RATE).contains(&v)),
-            "Unsupported audio sample rate"
-        );
-        self.config.audio_sample_rate = value;
-        Ok(())
-    }
-    pub(crate) fn buffer_size(&mut self, value: Option<u32>) -> Result<()> {
-        ensure!(
-            value.is_none_or(|v| (MIN_AUDIO_BUFFER_FRAMES..=MAX_AUDIO_BUFFER_FRAMES).contains(&v)),
-            "Unsupported audio buffer size"
-        );
-        self.config.audio_buffer_size = value;
-        Ok(())
-    }
     pub(crate) fn midi_input(&mut self, value: Option<String>) {
         self.config.midi_in_port = value;
     }

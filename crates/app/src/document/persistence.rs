@@ -378,6 +378,9 @@ impl App {
                 Ok(Outcome::default())
             }
             SavePlan::Write { path, mode, after } => {
+                if absolute_parent_with_io(self.io.as_ref(), &path)? != *self.doc.asset_base() {
+                    self.recording().require_released()?;
+                }
                 let mut out = self.on_authored_song(|app| {
                     let written = app.durable_document().write(&path, mode)?;
                     let change = app.doc.acknowledge_save(written);

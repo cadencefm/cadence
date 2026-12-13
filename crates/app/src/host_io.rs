@@ -201,6 +201,15 @@ pub trait HostIo: Send + Sync {
 }
 
 impl dyn HostIo + '_ {
+    pub(crate) fn check_generated_output(&self, path: &Path, project: Option<&Path>) -> Result<()> {
+        ensure!(
+            self.resolve_output_path(path, project)? == path,
+            "Generated audio path is redirected: {}",
+            path.display()
+        );
+        Ok(())
+    }
+
     /// Canonical output for a single file or directory. Retain the requested leaf
     /// and reject paths which would overwrite resources owned by the session.
     pub(crate) fn resolve_output_path(

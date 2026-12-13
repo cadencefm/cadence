@@ -114,7 +114,6 @@ struct RetiringInput {
 }
 
 struct GuiOutcomeHooks {
-    dialog_quit: bool,
     #[cfg(feature = "midi")]
     last_midi_change: Instant,
 
@@ -322,14 +321,14 @@ impl OutcomeHooks for GuiOutcomeHooks {
     }
 
     #[cfg(feature = "midi")]
-    fn finish_midi(&mut self, app: &mut App, mut audio: Option<&mut AudioRuntime>) -> Result<()> {
+    fn finish_midi(&mut self, app: &mut App, mut audio: Option<&mut AudioRuntime>) -> Result<bool> {
         let Some(pending) = &mut self.retiring else {
-            return Ok(());
+            return Ok(false);
         };
         // Keep the change pending while dispatching every accepted event.
         // Further device requests can only update the pending destination.
         let tail = std::mem::take(&mut pending.events);
-        cadence_gui::dispatch_midi_events(app, tail, |app, out| {
+        let result = cadence_gui::dispatch_midi_events(app, tail, |app, out| {
             super::apply_outcome_inner(app, audio.as_deref_mut(), out, self, 0)
         });
         if let Some(pending) = self.retiring.take() {
@@ -338,7 +337,7 @@ impl OutcomeHooks for GuiOutcomeHooks {
                 super::release_notes(engine, &released)?;
             }
         }
-        Ok(())
+        Ok(result.quit)
     }
 
     fn handle_recording(
@@ -347,10 +346,6 @@ impl OutcomeHooks for GuiOutcomeHooks {
         cmd: &RecordingHostCommand,
     ) -> Result<()> {
         self.recorder.handle_command(cmd, audio)
-    }
-
-    fn on_dialog_quit(&mut self) {
-        self.dialog_quit = true;
     }
 
     fn open_file_dialog(&mut self, req: &FileDialogKind) -> Result<Option<PathBuf>> {
@@ -396,7 +391,7 @@ impl EngineBridge<'_> {
         }
     }
 
-    fn dispatch_outcome(&mut self, app: &mut App, outcome: &Outcome) -> Result<()> {
+    fn dispatch_outcome(&mut self, app: &mut App, outcome: &Outcome) -> Result<bool> {
         if outcome.audio_reconfigure.is_some() || outcome.audio_restart || outcome.audio_rescan {
             self.device_poll_interval = DEVICE_POLL_INTERVAL;
             self.last_device_poll = Instant::now();
@@ -435,11 +430,7 @@ impl EngineBridge<'_> {
                 fallback,
             );
         }
-        if result.is_ok() && app.config().audio_input_device.is_some() {
-            let _ = self
-                .engine
-                .configure_input(app.config().audio_input_request());
-        }
+        let result = result.and_then(|()| super::restore_input(app, self.engine));
         app.set_audio_inventory(self.engine.enumerate_inventory());
         self.refresh_audio_status();
         match result {
@@ -474,7 +465,7 @@ impl HostBridge for EngineBridge<'_> {
         self.engine.snapshot()
     }
 
-    fn apply_outcome(&mut self, app: &mut App, outcome: &Outcome) -> Result<()> {
+    fn apply_outcome(&mut self, app: &mut App, outcome: &Outcome) -> Result<bool> {
         self.dispatch_outcome(app, outcome)
     }
 
@@ -599,10 +590,6 @@ impl HostBridge for EngineBridge<'_> {
         self.engine
             .set_rack_activity_watch(app.active_patchbay_target());
         let mut redraw = false;
-        if std::mem::take(&mut self.hooks.dialog_quit) {
-            return HostPollResult { redraw, quit: true };
-        }
-        let mut quit = false;
         if let Some(ctl) = &self.ctl {
             let mut live_capture = LiveCapture {
                 capture,
@@ -616,7 +603,9 @@ impl HostBridge for EngineBridge<'_> {
                 self.last_device_change_notice = None;
             }
             redraw |= summary.mutated;
-            quit = std::mem::take(&mut self.hooks.dialog_quit) || summary.quit;
+            if summary.quit {
+                return HostPollResult { redraw, quit: true };
+            }
         }
         #[cfg(feature = "midi")]
         {
@@ -629,8 +618,10 @@ impl HostBridge for EngineBridge<'_> {
                                 midi_connect,
                                 ..Outcome::default()
                             };
-                            if let Err(err) = self.dispatch_outcome(app, &out) {
-                                app.set_status(format!("MIDI release: {err:#}"));
+                            match self.dispatch_outcome(app, &out) {
+                                Ok(true) => return HostPollResult { redraw, quit: true },
+                                Ok(false) => {}
+                                Err(err) => app.set_status(format!("MIDI release: {err:#}")),
                             }
                         }
                         redraw = true;
@@ -657,7 +648,11 @@ impl HostBridge for EngineBridge<'_> {
                 }
             }
         }
-        if self.last_device_poll.elapsed() >= self.device_poll_interval {
+        // Let the recorder seal and drain the original input stream before
+        // restarting a failed output, just as for a normal hot-plug change.
+        if !self.hooks.recorder.is_active()
+            && self.last_device_poll.elapsed() >= self.device_poll_interval
+        {
             if self.engine.is_failed() {
                 self.last_device_poll = Instant::now();
                 let message = self
@@ -666,7 +661,7 @@ impl HostBridge for EngineBridge<'_> {
                     .unwrap_or_else(|| "Audio stream failed".into());
                 redraw |=
                     self.handle_device_change(app, AudioDeviceChange::StreamFailed { message });
-            } else if !self.hooks.recorder.is_active() && !self.hotplug_worker.is_pending() {
+            } else if !self.hotplug_worker.is_pending() {
                 self.last_device_poll = Instant::now();
                 if let Some(spec) = self.engine.hotplug_probe_spec() {
                     self.hotplug_worker.request(spec);
@@ -679,8 +674,10 @@ impl HostBridge for EngineBridge<'_> {
             // so we never bypass `ACTIVE_FRAME_INTERVAL` and stall the Metal swapchain.
             let (_rec_drained, rec_follow_up) = self.hooks.recorder.poll(app, self.engine);
             if let Some(follow_up) = rec_follow_up {
-                if let Err(err) = self.dispatch_outcome(app, &follow_up) {
-                    app.set_status(format!("Audio: {err:#}"));
+                match self.dispatch_outcome(app, &follow_up) {
+                    Ok(true) => return HostPollResult { redraw, quit: true },
+                    Ok(false) => {}
+                    Err(err) => app.set_status(format!("Audio: {err:#}")),
                 }
                 redraw = true;
             } else if !self.hooks.recorder.is_active() {
@@ -690,7 +687,10 @@ impl HostBridge for EngineBridge<'_> {
         redraw |= self.hooks.recovery.poll(app);
         redraw |= self.refresh_audio_status();
         redraw |= self.hooks.sync_midi_out_error(app);
-        HostPollResult { redraw, quit }
+        HostPollResult {
+            redraw,
+            quit: false,
+        }
     }
 }
 
@@ -775,7 +775,6 @@ pub fn run_gui(
 
     let audio_status = EngineBridge::format_audio_status(engine, ctl.is_some());
     let hooks = GuiOutcomeHooks {
-        dialog_quit: false,
         #[cfg(feature = "midi")]
         last_midi_change: Instant::now(),
         #[cfg(feature = "midi")]
@@ -817,9 +816,10 @@ pub fn run_gui(
             &[MidiFeedback::InitDawMode(false)],
         );
     }
+    let recording = bridge.hooks.recorder.finish_on_exit(app, bridge.engine);
     let recovery = bridge.hooks.recovery.flush_on_exit(app.durable_document());
     drop(bridge.ctl);
-    res.and(recovery)
+    recording.and(res).and(recovery)
 }
 
 fn open_project_dialog_spec() -> (String, String, Vec<&'static str>) {
@@ -976,7 +976,6 @@ mod tests {
         let gap = |n| MidiInputEvent::Lost(NonZeroU64::new(n).unwrap());
         app.handle_midi(note(60)).unwrap();
         let mut hooks = GuiOutcomeHooks {
-            dialog_quit: false,
             last_midi_change: Instant::now(),
             midi_in: None,
             midi_out: None,

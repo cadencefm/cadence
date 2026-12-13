@@ -1,28 +1,20 @@
 //! Device focus, edge-triggered health alerts and hardware recording transitions.
+mod progress;
+mod recording;
 use super::CaptureSession;
-use crate::{
-    AudioDeckRow, AudioDevicesState, DevicesTab, RecordingHostCommand, RecordingMode,
-    RecordingRequest, RecordingState,
-};
-use cadence_core::runtime::{
-    AudioHealth, AudioInputStatus, AudioInputTelemetry, AudioInventory, CapturePhase,
-};
-use std::sync::Arc;
+use crate::{AudioDeckRow, AudioDevicesState, DevicesTab, RecordingHostCommand};
+use cadence_core::runtime::{AudioHealth, AudioInputStatus, AudioInputTelemetry, AudioInventory};
+pub use recording::{CapturedAudio, RecordingState, RecordingWrite};
 
 const OUTPUT_FAILURE: &str =
     "Audio stream error — open Devices · Audio to restart or switch output";
 const INPUT_FAILURE: &str = "check microphone permissions or reconnect device";
 
 impl CaptureSession {
-    pub(crate) fn fail_recording(&mut self, message: String) {
-        self.reset_recording();
-        self.recording_failure = Some(format!("Audio recording failed: {message}"));
-    }
-
     pub(crate) fn active_fault(&self) -> Option<&str> {
         let devices = &self.devices;
-        self.recording_failure
-            .as_deref()
+        self.recording
+            .failure()
             .or_else(|| {
                 devices.last_failed.then_some(
                     devices
@@ -33,7 +25,7 @@ impl CaptureSession {
                 )
             })
             .or_else(|| {
-                self.recording.last_input_failed.then_some(
+                self.last_input_failed.then_some(
                     devices
                         .inventory
                         .input_last_error
@@ -101,7 +93,7 @@ impl CaptureSession {
         self.devices.last_failed = false;
     }
     pub(crate) fn input_changed(&mut self) {
-        self.recording.last_input_failed = false;
+        self.last_input_failed = false;
     }
     pub(crate) fn restart_audio(&mut self) {
         self.output_changed();
@@ -132,71 +124,12 @@ impl CaptureSession {
 
     pub(crate) fn audio_panic(&mut self) -> Option<RecordingHostCommand> {
         self.devices.last_overloaded = false;
-        self.recording.is_active().then(|| {
-            self.recording.reset();
-            RecordingHostCommand::Cancel
-        })
-    }
-
-    pub(crate) fn update_recording_peaks(&mut self, peaks: Vec<(f32, f32)>) {
-        self.recording.live_peaks = peaks;
-    }
-
-    pub(crate) fn begin_recording(&mut self, request: RecordingRequest) -> RecordingHostCommand {
-        self.recording_failure = None;
-        self.recording.reset();
-        self.recording.phase = if request.arm_spec.quantized {
-            CapturePhase::Armed
-        } else {
-            CapturePhase::Recording
-        };
-        let request = Arc::new(request);
-        self.recording.active_request = Some(Arc::clone(&request));
-        RecordingHostCommand::Arm { request }
-    }
-
-    pub(crate) fn complete_recording(
-        &mut self,
-        request: &Arc<RecordingRequest>,
-    ) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.recording.owns(request),
-            "Recording is no longer active"
-        );
-        self.reset_recording();
-        Ok(())
-    }
-
-    pub(crate) fn finish_recording(&mut self) -> RecordingHostCommand {
-        self.recording.phase = CapturePhase::Finishing;
-        RecordingHostCommand::Stop
-    }
-
-    pub(crate) fn reset_recording(&mut self) {
-        self.recording.reset();
-    }
-
-    pub(crate) fn stop_synced_recording(&mut self) -> Option<RecordingHostCommand> {
-        if self.recording.active_request.as_ref()?.mode == RecordingMode::Free {
-            return None;
-        }
-        match self.recording.phase {
-            CapturePhase::Armed => {
-                self.recording.reset();
-                Some(RecordingHostCommand::Cancel)
-            }
-            CapturePhase::Recording => Some(self.finish_recording()),
-            CapturePhase::Idle | CapturePhase::Finishing => None,
-        }
+        self.recording.stop()
     }
 
     pub(crate) fn observe_input(&mut self, input: AudioInputTelemetry) -> Option<String> {
-        let rec = &mut self.recording;
-        if input.sample_rate > 0 {
-            rec.input_sample_rate = input.sample_rate;
-        }
         let failed = input.status == AudioInputStatus::Failed;
-        let alert = (failed && !rec.last_input_failed).then(|| {
+        let alert = (failed && !self.last_input_failed).then(|| {
             let err = self
                 .devices
                 .inventory
@@ -205,26 +138,7 @@ impl CaptureSession {
                 .unwrap_or(INPUT_FAILURE);
             format!("Audio input error: {err} · check Devices → Audio")
         });
-        rec.last_input_failed = failed;
-        let Some(request) = &rec.active_request else {
-            rec.phase = CapturePhase::Idle;
-            return alert;
-        };
-        rec.captured_frames = input.captured_frames;
-        rec.dropped_frames = input.dropped_frames;
-        match (rec.phase, input.capture_phase) {
-            (CapturePhase::Armed, CapturePhase::Recording) => {
-                rec.phase = CapturePhase::Recording;
-                Some(format!(
-                    "● Recording {}… · stop transport to finish",
-                    request.rack_name
-                ))
-            }
-            (CapturePhase::Recording, CapturePhase::Finishing) => {
-                rec.phase = CapturePhase::Finishing;
-                Some("Finalizing audio recording…".into())
-            }
-            _ => alert,
-        }
+        self.last_input_failed = failed;
+        self.recording.observe(input).or(alert)
     }
 }

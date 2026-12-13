@@ -625,7 +625,7 @@ fn audio_health_json(snapshot: &AudioSnapshot, audio: Option<&AudioRuntime>) -> 
     })
 }
 
-fn audio_input_json(snapshot: &AudioSnapshot) -> serde_json::Value {
+fn audio_input_json(app: &App, snapshot: &AudioSnapshot) -> serde_json::Value {
     let inp = snapshot.input;
     serde_json::json!({
         "status": audio_input_status_slug(inp.status),
@@ -640,6 +640,9 @@ fn audio_input_json(snapshot: &AudioSnapshot) -> serde_json::Value {
         "monitor_mode": inp.monitor_mode.slug(),
         "monitoring": inp.monitoring,
         "capture_phase": capture_phase_slug(inp.capture_phase),
+        "capture_sample_rate": inp.capture_clock.map(|clock| clock.sample_rate()),
+        "capture_interrupted": inp.capture_interrupted,
+        "recording_needs_recovery": app.recording().needs_recovery(),
         "captured_frames": inp.captured_frames,
         "dropped_frames": inp.dropped_frames,
     })
@@ -678,7 +681,7 @@ fn transport_json(
         "rack_meters": rack_meters_json(app, snapshot),
         "effect_meters": effect_meters_json(snapshot),
         "health": audio_health_json(snapshot, audio),
-        "audio_input": audio_input_json(snapshot),
+        "audio_input": audio_input_json(app, snapshot),
         "playing": snapshot.playing,
         "absolute_step": snapshot.absolute_step,
         "pending": snapshot.pending,
@@ -819,12 +822,15 @@ fn focused_deck_label(app: &App) -> Option<String> {
 }
 
 fn has_fatal_side_effect(outcome: &Outcome) -> bool {
-    outcome.export.is_some()
+    outcome.quit
+        || outcome.discard_recovery
+        || outcome.export.is_some()
         || outcome.bounce.is_some()
         || outcome.file_dialog.is_some()
         || outcome.audio_reconfigure.is_some()
         || outcome.audio_input_reconfigure.is_some()
         || outcome.recording_command.is_some()
+        || outcome.recording_write.is_some()
         || outcome.audio_restart
 }
 
@@ -836,8 +842,27 @@ struct StateResponseOptions {
     had_export: bool,
     had_fatal_side_effect: bool,
     host_error: Option<String>,
-    keys_meta: Option<(usize, bool)>,
-    pointer_meta: Option<(PointerOutcomeReport, bool)>,
+    quit: bool,
+    keys_sent: Option<usize>,
+    pointer: Option<PointerOutcomeReport>,
+}
+
+/// A nested native Save As can accept Quit even though the initiating key
+/// only opened the chooser. Use the result of the complete host command.
+fn dispatch_command(
+    app: &mut App,
+    ctx: &mut HostRequestContext<'_, '_>,
+    hooks: &mut dyn OutcomeHooks,
+    outcome: &Outcome,
+    first_error: &mut Option<String>,
+) -> bool {
+    match apply_outcome_with_hooks(app, ctx.audio.as_deref_mut(), outcome, hooks) {
+        Ok(quit) => quit,
+        Err(error) => {
+            first_error.get_or_insert_with(|| format!("{error:#}"));
+            false
+        }
+    }
 }
 
 /// Shared response-shaping tail for `keys` and `action` host requests.
@@ -850,7 +875,9 @@ fn finish_state_response(
     let mut host_error = opts.host_error;
     let mut had_fatal_side_effect = opts.had_fatal_side_effect;
 
-    let snapshot = if let Some(audio) = ctx.audio.as_deref_mut() {
+    let snapshot = if opts.quit {
+        ctx.audio.as_deref().map(AudioRuntime::snapshot)
+    } else if let Some(audio) = ctx.audio.as_deref_mut() {
         let snap = audio.snapshot();
         let observed = app.observe_snapshot(&snap);
         had_fatal_side_effect |= has_fatal_side_effect(&observed);
@@ -861,13 +888,11 @@ fn finish_state_response(
             || observed.audition.is_some()
             || !observed.live_notes.is_empty()
             || observed.clear_mixer_meters.is_some()
-            || observed.recording_command.is_some()
-            || observed.audio_reconfigure.is_some()
-            || observed.audio_input_reconfigure.is_some()
-            || observed.audio_restart
+            || has_fatal_side_effect(&observed)
             || observed.audio_rescan
-            || observed.export.is_some()
-            || observed.bounce.is_some();
+            || observed.midi_rescan
+            || !observed.midi_connect.is_empty()
+            || !observed.midi_feedback.is_empty();
         if observed_needs_sync {
             if let Err(err) = apply_outcome_with_hooks(app, Some(audio), &observed, hooks) {
                 if host_error.is_none() {
@@ -887,24 +912,22 @@ fn finish_state_response(
     } else {
         state_json::full_state_response_json(app, opts.id, opts.inspection.as_ref())
     };
-    if let Some((keys_sent, quit)) = opts.keys_meta {
-        response["keys_sent"] = serde_json::json!(keys_sent);
-        response["quit"] = serde_json::json!(quit);
+    if opts.quit || opts.keys_sent.is_some() || opts.pointer.is_some() {
+        response["quit"] = serde_json::json!(opts.quit);
         response["mode"] = serde_json::json!(app.mode_name());
         response["workspace"] = state_json::workspace_json(app.workspace());
         response["focused_deck"] = serde_json::json!(focused_deck_label(app));
     }
-    if let Some((report, quit)) = opts.pointer_meta {
+    if let Some(keys_sent) = opts.keys_sent {
+        response["keys_sent"] = serde_json::json!(keys_sent);
+    }
+    if let Some(report) = opts.pointer {
         response["pointer"] = serde_json::json!({
             "cursor": report.cursor,
             "hovered": report.hovered,
             "radial_target": report.radial_target,
             "redraw": report.redraw,
         });
-        response["quit"] = serde_json::json!(quit);
-        response["mode"] = serde_json::json!(app.mode_name());
-        response["workspace"] = state_json::workspace_json(app.workspace());
-        response["focused_deck"] = serde_json::json!(focused_deck_label(app));
     }
     response["active_bpm"] = serde_json::json!(effective_bpm(
         app,
@@ -1157,18 +1180,13 @@ pub fn execute_host_request(
                 let mut host_error: Option<String> = None;
                 let had_fatal_side_effect = has_fatal_side_effect(&outcome);
                 let had_export = outcome.export.is_some();
-                let quit = outcome.quit;
                 let audio_reconfigured = outcome_reconfigured_audio(&outcome);
                 let mutated = outcome.changed
                     || outcome.samples_changed
                     || !outcome.transport.is_empty()
                     || report.redraw;
 
-                if let Err(err) =
-                    apply_outcome_with_hooks(app, ctx.audio.as_deref_mut(), &outcome, hooks)
-                {
-                    host_error = Some(format!("{err:#}"));
-                }
+                let quit = dispatch_command(app, ctx, hooks, &outcome, &mut host_error);
                 if !quit {
                     if let Err(err) =
                         settle_browser_with_hooks(app, ctx.audio.as_deref_mut(), hooks, false)
@@ -1191,8 +1209,9 @@ pub fn execute_host_request(
                         had_export,
                         had_fatal_side_effect,
                         host_error,
-                        keys_meta: None,
-                        pointer_meta: Some((report, quit)),
+                        quit,
+                        keys_sent: None,
+                        pointer: Some(report),
                     },
                 );
 
@@ -1290,21 +1309,8 @@ pub fn execute_host_request(
                 last_inspection = outcome.inspection.clone();
             }
             had_fatal_side_effect |= has_fatal_side_effect(&outcome);
-            if let Err(err) =
-                apply_outcome_with_hooks(app, ctx.audio.as_deref_mut(), &outcome, hooks)
-            {
-                if host_error.is_none() {
-                    host_error = Some(format!("{err:#}"));
-                }
-            }
-            if let Err(err) = settle_browser_with_hooks(app, ctx.audio.as_deref_mut(), hooks, false)
-            {
-                if host_error.is_none() {
-                    host_error = Some(format!("{err:#}"));
-                }
-            }
-            if outcome.quit {
-                quit = true;
+            quit = dispatch_command(app, ctx, hooks, &outcome, &mut host_error);
+            if quit {
                 break;
             }
         }
@@ -1329,8 +1335,9 @@ pub fn execute_host_request(
                 had_export,
                 had_fatal_side_effect,
                 host_error,
-                keys_meta: Some((keys_sent, quit)),
-                pointer_meta: None,
+                quit,
+                keys_sent: Some(keys_sent),
+                pointer: None,
             },
         );
 
@@ -1354,7 +1361,7 @@ pub fn execute_host_request(
                     rack_meters_json(app, &snap),
                     effect_meters_json(&snap),
                     audio_health_json(&snap, Some(audio)),
-                    audio_input_json(&snap),
+                    audio_input_json(app, &snap),
                 )
             } else {
                 let empty = AudioSnapshot::default();
@@ -1365,7 +1372,7 @@ pub fn execute_host_request(
                     Vec::new(),
                     Vec::new(),
                     audio_health_json(&empty, None),
-                    audio_input_json(&empty),
+                    audio_input_json(app, &empty),
                 )
             };
         return HostRequestOutcome::Immediate {
@@ -1490,11 +1497,7 @@ pub fn execute_host_request(
             let had_fatal_side_effect = has_fatal_side_effect(&outcome);
             let audio_reconfigured = outcome_reconfigured_audio(&outcome);
 
-            if let Err(err) =
-                apply_outcome_with_hooks(app, ctx.audio.as_deref_mut(), &outcome, hooks)
-            {
-                host_error = Some(format!("{err:#}"));
-            }
+            let quit = dispatch_command(app, ctx, hooks, &outcome, &mut host_error);
 
             let (response, failed) = finish_state_response(
                 app,
@@ -1508,15 +1511,16 @@ pub fn execute_host_request(
                     had_export: outcome.export.is_some(),
                     had_fatal_side_effect,
                     host_error,
-                    keys_meta: None,
-                    pointer_meta: None,
+                    quit,
+                    keys_sent: None,
+                    pointer: None,
                 },
             );
 
             HostRequestOutcome::Immediate {
                 response,
                 mutated: !is_get_state || outcome.changed || outcome.samples_changed,
-                quit: outcome.quit,
+                quit,
                 failed,
                 audio_reconfigured,
             }
@@ -1564,7 +1568,9 @@ fn tick_live(app: &mut App, audio: &mut AudioRuntime) -> Result<()> {
     audio.set_rack_activity_watch(app.active_patchbay_target());
     let mut hooks = HeadlessOutcomeHooks;
     match app.poll_browser_updates() {
-        Ok(outcome) => apply_outcome_with_hooks(app, Some(audio), &outcome, &mut hooks)?,
+        Ok(outcome) => {
+            apply_outcome_with_hooks(app, Some(audio), &outcome, &mut hooks)?;
+        }
         Err(error) => app.set_status(format!("{error:#}")),
     }
     let snapshot = audio.snapshot();
@@ -2156,10 +2162,14 @@ mod tests {
 
     #[test]
     fn has_fatal_side_effect_covers_audio_input_and_recording_commands() {
-        use cadence_app::RecordingHostCommand;
         use cadence_core::runtime::{AudioInputRequest, AudioStreamRequest};
 
         assert!(!has_fatal_side_effect(&Outcome::default()));
+        assert!(has_fatal_side_effect(&Outcome {
+            quit: true,
+            discard_recovery: true,
+            ..Outcome::default()
+        }));
         assert!(!has_fatal_side_effect(&Outcome {
             changed: true,
             ..Outcome::default()
@@ -2172,10 +2182,23 @@ mod tests {
             audio_input_reconfigure: Some(AudioInputRequest::default()),
             ..Outcome::default()
         }));
-        assert!(has_fatal_side_effect(&Outcome {
-            recording_command: Some(RecordingHostCommand::Cancel),
-            ..Outcome::default()
-        }));
+        let mut app = App::new_in_memory(Project::demo(), "test.json".into()).unwrap();
+        app.apply(Action::ConfigureAudioInput {
+            device: Some(Some("Virtual Input".into())),
+            mode: None,
+            latency_ms: None,
+            monitor: None,
+        })
+        .unwrap();
+        let arm = app.apply(Action::ToggleAudioRecord).unwrap();
+        assert!(has_fatal_side_effect(&arm));
+        let Some(cadence_app::RecordingHostCommand::Arm { request }) = arm.recording_command else {
+            panic!("expected an arm request")
+        };
+        app.claim_recording_arm(&request).unwrap();
+        assert!(has_fatal_side_effect(
+            &app.apply(Action::CancelAudioRecord).unwrap()
+        ));
         assert!(has_fatal_side_effect(&Outcome {
             audio_restart: true,
             ..Outcome::default()
@@ -2310,8 +2333,9 @@ mod tests {
                 had_export: false,
                 had_fatal_side_effect: has_fatal_side_effect(&in_outcome),
                 host_error: Some("input open failed".into()),
-                keys_meta: None,
-                pointer_meta: None,
+                quit: false,
+                keys_sent: None,
+                pointer: None,
             },
         );
         assert!(in_failed);

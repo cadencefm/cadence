@@ -41,6 +41,8 @@ One scoped graph traversal should drive evaluation, compilation, warnings and tr
 
 ## Clocks and observations
 
+**Capture from 8adc2c50.** [CaptureClock](../crates/core/src/runtime.rs#L226) fixes a recording's rate and signed trim. The [arm](../crates/core/src/runtime.rs#L208) combines both hardware buffers, mixer latency and manual adjustment once. Keep the physical timing check open alongside the engine and host review.
+
 Live performance, arrangement, replay and follow queries share tempo, meter, restart, override and wrap arithmetic. Verify a restarted, shifted override during a conductor transition. Include rests and the difference between scheduled and heard events. Telemetry at `runtime.rs:229` defines capture time and delay units consumed by App and host.
 
 - [ ] [`src/arrangement_view.rs`](../crates/core/src/arrangement_view.rs)
@@ -83,7 +85,7 @@ Rack, zone, module and effect definitions own valid wiring and parameter identit
 
 ## Samples and grooves
 
-Codex from 8f84dd66 replaced separate path walks with [sample bindings](../crates/core/src/assets.rs#L26) for command collision checks, assignment validation and decoded media invalidation. [GeneratedSample](../crates/core/src/sampler.rs#L1131) pairs decoded data with a checked relative path. [Catalog publication](../crates/core/src/sampler.rs#L1466) reuses that buffer. Verify bounded growth at the library entry limit, active search with an in-flight decode and canonical aliases introduced between validation and publication.
+Codex from 8f84dd66 replaced separate path walks with [sample bindings](../crates/core/src/assets.rs#L26) for command collision checks, assignment validation and decoded media invalidation. [GeneratedSample](../crates/core/src/sampler.rs#L1142) pairs decoded data with a checked relative path. [Catalog publication](../crates/core/src/sampler.rs#L1477) reuses that buffer. Verify bounded growth at the library entry limit, active search with an in-flight decode and canonical aliases introduced between validation and publication.
 
 Core owns sample metadata, supported audio formats, readiness and filter pattern lookup. Audit bounded decode, crop, loop, slice labels, missing resources and repeated module identities. Supply explicit bank context to slot resolution at `filter_patterns.rs:508`. Compare identical authorized input across preview, live playback and export.
 

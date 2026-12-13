@@ -1,4 +1,5 @@
 //! Lock-free shared audio state, command mailboxes, and atomic score publication.
+use super::capture::CaptureGate;
 use super::*;
 use crate::mix_engine::{score_effect_specs, ActiveEffect, PreparedEffect};
 use cadence_core::mixer::{EffectKindTag, MAX_EFFECT_DEVICES, MAX_RACK_MODULATORS};
@@ -555,12 +556,7 @@ pub(super) struct SharedControlPlane {
     pub(super) sample_rate: AtomicU32,
     pub(super) input_mode: AtomicU8,
     pub(super) input_monitor_mode: AtomicU8,
-    pub(super) capture_phase: AtomicU8,
-    pub(super) capture_quantized: AtomicBool,
-    pub(super) capture_has_punch_out: AtomicBool,
-    pub(super) capture_tail_frames: AtomicU32,
-    pub(super) capture_punch_in_step: AtomicU64,
-    pub(super) capture_punch_out_step: AtomicU64,
+    pub(super) capture: CaptureGate,
     pub(super) input_generation: AtomicU64,
     pub(super) event_sequence: AtomicU64,
     pub(super) transport_pending: AtomicUsize,
@@ -632,8 +628,6 @@ pub(super) struct SharedOutputRt {
     pub(super) error_code: AtomicU8,
     pub(super) buffer_frames: AtomicU32,
     pub(super) pdc_latency_frames: AtomicU32,
-    pub(super) capture_start_step: AtomicU64,
-    pub(super) capture_end_step: AtomicU64,
 }
 
 /// Input-RT written status and live hardware input metering.
@@ -765,12 +759,7 @@ impl Shared {
                 sample_rate: AtomicU32::new(SILENT_RATE),
                 input_mode: AtomicU8::new(AudioInputMode::Stereo.to_u8()),
                 input_monitor_mode: AtomicU8::new(InputMonitorMode::Off.to_u8()),
-                capture_phase: AtomicU8::new(CapturePhase::Idle as u8),
-                capture_quantized: AtomicBool::new(true),
-                capture_has_punch_out: AtomicBool::new(false),
-                capture_tail_frames: AtomicU32::new(0),
-                capture_punch_in_step: AtomicU64::new(0),
-                capture_punch_out_step: AtomicU64::new(0),
+                capture: CaptureGate::default(),
                 input_generation: AtomicU64::new(0),
                 event_sequence: AtomicU64::new(0),
                 transport_pending: AtomicUsize::new(0),
@@ -827,8 +816,6 @@ impl Shared {
                 error_code: AtomicU8::new(AudioErrorCode::None as u8),
                 buffer_frames: AtomicU32::new(0),
                 pdc_latency_frames: AtomicU32::new(0),
-                capture_start_step: AtomicU64::new(0),
-                capture_end_step: AtomicU64::new(0),
             },
             tap_spsc: SharedSpscCursors::new(),
             input: SharedInputRt {
@@ -922,7 +909,7 @@ impl Shared {
         let silence_threshold_frames = (f64::from(sample_rate) * INPUT_DIGITAL_SILENCE_SEC)
             .round()
             .max(1.0) as u64;
-        AudioInputTelemetry {
+        let mut telemetry = AudioInputTelemetry {
             status,
             sample_rate,
             channels: self.input.channels.load(Ordering::Relaxed),
@@ -945,16 +932,40 @@ impl Shared {
                 self.input_monitor_mode.load(Ordering::Relaxed),
             ),
             monitoring: self.input.monitoring_active.load(Ordering::Acquire),
-            capture_phase: CapturePhase::from_u8(self.capture_phase.load(Ordering::Acquire)),
-            capture_start_step: self.output.capture_start_step.load(Ordering::Acquire),
-            capture_end_step: self.output.capture_end_step.load(Ordering::Acquire),
-            captured_frames: self.capture_spsc.tx.frames_written.load(Ordering::Acquire),
-            dropped_frames: self.capture_spsc.tx.dropped.load(Ordering::Relaxed),
+            ..AudioInputTelemetry::default()
+        };
+        self.capture_telemetry(&mut telemetry);
+        telemetry
+    }
+
+    /// A late callback cannot clear a failed input. A fresh stream is
+    /// explicitly returned to Inactive before its first block.
+    pub(super) fn mark_input_running(&self) -> bool {
+        match self.input.status.compare_exchange(
+            AudioInputStatus::Inactive as u8,
+            AudioInputStatus::Running as u8,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => true,
+            Err(status) => status == AudioInputStatus::Running as u8,
         }
+    }
+
+    /// A backend error can arrive without a final data callback.
+    #[cfg(any(feature = "audio", test))]
+    pub(super) fn fail_input(&self, code: AudioErrorCode) {
+        self.input.error_code.store(code as u8, Ordering::Release);
+        self.input.monitoring_active.store(false, Ordering::Release);
+        self.input
+            .status
+            .store(AudioInputStatus::Failed as u8, Ordering::Release);
+        self.interrupt_capture();
     }
 
     /// Off-RT only: clear live audio input metering & status when closing the input stream.
     pub(super) fn reset_input_stream_state(&self) {
+        self.interrupt_capture();
         self.input
             .status
             .store(AudioInputStatus::Inactive as u8, Ordering::Release);
@@ -1016,13 +1027,7 @@ impl Shared {
             match mode {
                 InputMonitorMode::Off => false,
                 InputMonitorMode::On => true,
-                InputMonitorMode::Auto => {
-                    let phase = CapturePhase::from_u8(self.capture_phase.load(Ordering::Acquire));
-                    matches!(
-                        phase,
-                        CapturePhase::Armed | CapturePhase::Recording | CapturePhase::Finishing
-                    )
-                }
+                InputMonitorMode::Auto => self.capture.phase() != CapturePhase::Idle,
             }
         };
         self.input

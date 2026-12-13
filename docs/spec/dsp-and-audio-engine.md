@@ -125,7 +125,11 @@ Reserve an unused project-relative destination for each recording, bounce or pro
 
 Decode the published file and prepare the sampler assignment, arrangement score and live window before changing the browser. Accept these together in one undoable edit. Rejection preserves the previous catalog, playback and history. Keep the completed file and report its location. Undo of an accepted assignment leaves the media available for reuse.
 
-If the writer cannot publish a recording, retain the captured audio for retry or explicit discard. The recording uses the input clock of its frames. A device change cannot relabel earlier frames with a new sample rate.
+The first block admitted by the capture gate establishes the input sample rate and latency compensation. Compute the round trip from the input buffer at its own rate, the output buffer and mixer delay at the output rate, and the signed trim supplied at arm time. Convert to input frames once. A positive offset captures that many extra frames and trims the same count at the start. A negative offset pads the start. Free recording has zero compensation. The header, Devices and Sample monitor use the same elapsed input time.
+
+Stop waits for any in-flight producer before the final drain. A different input rate, device loss or stream failure seals the preceding audio at its original rate and reports the interruption. No new-rate frames enter that recording. An interrupted arm that received no frames creates no WAV. A subsequent recording owns a distinct gate, including when its parameters and destination are identical.
+
+If the writer cannot publish a recording, retain the sealed frames and clock in memory for retry or explicit discard. No further input is needed to retry. The next attempt must preserve intervening files. Block rearming, project replacement, changes to the project directory and ordinary exit until the musician resolves the recording. A completed WAV survives a later failure to assign it.
 
 A recorded performance can be edited on the song ruler or played as a sampler voice. Keep both uses linked to their source media. A timed region defines a source frame interval and its position on the Score. Trimming, slip edits, gain, fades, crossfades and selection among takes leave the source recordings intact. A composite passage identifies which source covers each interval. Undo can recover the previous choices without rewriting audio.
 

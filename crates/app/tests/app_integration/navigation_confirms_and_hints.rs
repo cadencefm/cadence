@@ -855,7 +855,7 @@ fn settings_live_timing_and_audio_panic_propagate_outcomes_and_reset_recording()
     );
     app.press_keys(["Esc"]).unwrap();
 
-    // 2. Audio Panic resets recording stats/peaks and stops live audition with changed=true.
+    // Panic silences playback and asks the recorder to finish any captured sound.
     app.apply(Action::ConfigureAudioInput {
         device: Some(Some("Virtual Mic".into())),
         mode: None,
@@ -863,7 +863,11 @@ fn settings_live_timing_and_audio_panic_propagate_outcomes_and_reset_recording()
         monitor: None,
     })
     .unwrap();
-    app.apply(Action::ToggleAudioRecord).unwrap();
+    let arm = app.apply(Action::ToggleAudioRecord).unwrap();
+    let Some(cadence_app::RecordingHostCommand::Arm { request }) = arm.recording_command else {
+        panic!("expected an arm request")
+    };
+    app.claim_recording_arm(&request).unwrap();
     app.observe_audio_recording(&AudioSnapshot {
         input: cadence_core::runtime::AudioInputTelemetry {
             capture_phase: cadence_core::runtime::CapturePhase::Recording,
@@ -874,15 +878,19 @@ fn settings_live_timing_and_audio_panic_propagate_outcomes_and_reset_recording()
         },
         ..Default::default()
     });
-    app.set_recording_preview_peaks(vec![(0.5, 0.5)]);
-    assert_eq!(app.recording().captured_frames, 4096);
-    assert_eq!(app.recording().dropped_frames, 12);
-    assert!(!app.recording().live_peaks.is_empty());
+    app.set_recording_preview_peaks(&request, vec![(0.5, 0.5)]);
+    assert_eq!(app.recording().captured_frames(), 4096);
+    assert_eq!(app.recording().dropped_frames(), 12);
+    assert!(!app.recording().live_peaks().is_empty());
     let panic_out = app.apply(Action::AudioPanic).unwrap();
-    assert_eq!(app.recording().captured_frames, 0);
-    assert_eq!(app.recording().dropped_frames, 0);
-    assert!(app.recording().live_peaks.is_empty());
-    assert!(panic_out.recording_command.is_some());
+    assert_eq!(
+        app.recording().phase(),
+        cadence_core::runtime::CapturePhase::Finishing
+    );
+    assert!(matches!(
+        panic_out.recording_command,
+        Some(cadence_app::RecordingHostCommand::Stop { .. })
+    ));
 }
 
 #[test]

@@ -1126,6 +1126,17 @@ pub struct SampleEntry {
     search_key: String,
 }
 
+/// Measurements of the audio actually published in a stereo recording.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordedWavStats {
+    pub frames: u64,
+    pub sample_rate: u32,
+    pub duration_sec: f64,
+    pub peak_left_db: f64,
+    pub peak_right_db: f64,
+    pub full_scale_samples: u64,
+}
+
 /// A new recording or processed file, decoded before the edit is published.
 /// Its project locator must identify the very file supplied by the host.
 pub struct GeneratedSample {

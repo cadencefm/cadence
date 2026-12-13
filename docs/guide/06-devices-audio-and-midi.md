@@ -35,6 +35,10 @@ Choose **Record now**. The shortcut `T` → `R` → `R` toggles **Record Audio**
 
 Wait for the 24-bit WAV to finish writing. Transport recording compensates for estimated round-trip latency. Free recording leaves the start untrimmed. Inspect the attack against the beat in **Sample**. Use **Latency Trim** to correct a consistent offset on subsequent transport recordings. Keep the audio with the project using **File Hub → Save & Bundle**.
 
+Finish recording before changing the device, rate, buffer size or input mode. You can still adjust monitoring. If the input disconnects or changes rate, Cadence saves what it received at the original rate. **Audio Panic** also finishes captured audio.
+
+If **Unsaved Audio Recording** appears, keep Cadence open. The audio is still in memory. Check free space and write access to the project's recording folder, then choose **Retry Save** or press `Enter`. If another file took the name, Cadence picks a free one. **Cancel** keeps the audio available. Use **Record Audio** again to retry. **Discard Recording** permanently clears the unsaved audio. Saving the project alone does not save these frames.
+
 ## Connect a MIDI controller
 
 ![Devices showing MIDI ports, profile and controller mappings](../screenshots/13-devices-midi.png)

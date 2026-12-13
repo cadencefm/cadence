@@ -641,11 +641,17 @@ fn rising_edge_audio_health_alerts_midi_out_error_and_outcome_merge() {
     assert_eq!(app.config().midi_profile, "standard_cc");
 
     // 6. Outcome::merge preserves audio_reconfigure, audio_input_reconfigure, recording_command, audio_restart, and audio_rescan.
+    let arm = app.apply(Action::ToggleAudioRecord).unwrap();
+    let Some(cadence_app::RecordingHostCommand::Arm { request }) = arm.recording_command else {
+        panic!("expected a recording arm")
+    };
+    app.claim_recording_arm(&request).unwrap();
+    let cancel = app.apply(Action::CancelAudioRecord).unwrap();
     let mut dst = Outcome::default();
     let src = Outcome {
         audio_reconfigure: Some(app.config().audio_stream_request()),
         audio_input_reconfigure: Some(app.config().audio_input_request()),
-        recording_command: Some(cadence_app::RecordingHostCommand::Cancel),
+        recording_command: cancel.recording_command,
         audio_restart: true,
         audio_rescan: true,
         ..Outcome::default()
@@ -655,7 +661,7 @@ fn rising_edge_audio_health_alerts_midi_out_error_and_outcome_merge() {
     assert!(dst.audio_input_reconfigure.is_some());
     assert!(matches!(
         dst.recording_command,
-        Some(cadence_app::RecordingHostCommand::Cancel)
+        Some(cadence_app::RecordingHostCommand::Cancel { .. })
     ));
     assert!(dst.audio_restart);
     assert!(dst.audio_rescan);

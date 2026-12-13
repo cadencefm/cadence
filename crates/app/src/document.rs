@@ -1658,6 +1658,9 @@ impl App {
         };
         let boundary = entry.identity() != self.doc.identity();
         let base_changed = entry.asset_base != *self.doc.asset_base();
+        if base_changed {
+            self.recording().require_released()?;
+        }
         let discover = || {
             self.assets.preset_search().discover(
                 self.io.as_ref(),
@@ -1677,11 +1680,9 @@ impl App {
                 },
                 score.flags(),
             )?;
-            let cancel = self.finish_document_capture()?;
+            self.finish_document_capture()?;
             self.doc.apply_step(step, selection, score)?;
-            let mut out = self.reset_session_for_document(live, catalogs);
-            out.merge(cancel);
-            out
+            self.reset_session_for_document(live, catalogs)
         } else {
             let incoming = base_changed.then(discover);
             let bank = incoming.as_ref().map_or_else(
@@ -1745,6 +1746,7 @@ impl App {
 
     /// Save the previous document for undo only after both scores are ready.
     pub fn restore_recovered_snapshot(&mut self, project: Project, flags: LiveFlags) -> Result<()> {
+        self.recording().require_released()?;
         let prepared = Document::prepare_snapshot(&project, flags, self.doc.filter_grooves_bank())?;
         let live = self
             .session
@@ -1766,13 +1768,9 @@ impl App {
         Ok(())
     }
 
-    fn finish_document_capture(&mut self) -> Result<Outcome> {
-        self.finish_active_take()?;
-        if self.capture.recording().is_active() {
-            self.cancel_audio_recording()
-        } else {
-            Ok(Outcome::default())
-        }
+    fn finish_document_capture(&mut self) -> Result<()> {
+        self.recording().require_released()?;
+        self.finish_active_take()
     }
 
     pub(super) fn replace_document(
@@ -1792,12 +1790,11 @@ impl App {
             },
             prepared.flags(),
         )?;
-        let cancel = self.finish_document_capture()?;
+        self.finish_document_capture()?;
         let is_new = matches!(destination, DocumentPath::Suggested(_));
         self.doc
             .adopt(project, prepared, identity, base, destination);
-        let mut out = self.reset_session_for_document(live, catalogs);
-        out.merge(cancel);
+        let out = self.reset_session_for_document(live, catalogs);
         self.feedback.show(
             if is_new {
                 "New material workspace"

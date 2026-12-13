@@ -751,22 +751,7 @@ impl App {
             }
         };
 
-        let inp = snapshot.input;
-        let in_sr = if inp.sample_rate > 0 {
-            inp.sample_rate
-        } else {
-            inv.active_input_sample_rate
-        };
-        let in_ch = if inp.channels > 0 {
-            inp.channels
-        } else {
-            inv.active_input_channels
-        };
-        let in_buf = if inp.buffer_frames > 0 {
-            inp.buffer_frames
-        } else {
-            inv.active_input_buffer_frames
-        };
+        let inp = self.capture.observed_input(snapshot.input);
         let input_status = if inp.status != AudioInputStatus::Inactive {
             inp.status
         } else if inv.input_last_error.is_some() {
@@ -776,8 +761,14 @@ impl App {
         } else {
             AudioInputStatus::Inactive
         };
-        let rt_latency_ms =
-            inp.round_trip_latency_ms(health, sample_rate, self.config().audio_input_latency_ms);
+        let rt_latency_ms = inp.round_trip_latency_ms(
+            AudioHealth {
+                buffer_frames,
+                ..health
+            },
+            sample_rate,
+            self.config().audio_input_latency_ms,
+        );
 
         let input_value = self
             .config()
@@ -787,10 +778,11 @@ impl App {
         let input_detail = if let Some(err) = &inv.input_last_error {
             format!("INPUT ERROR: {err}")
         } else if let Some(active) = &inv.active_input {
-            if in_sr > 0 && in_ch > 0 {
+            if inp.sample_rate > 0 && inp.channels > 0 {
                 format!(
-                    "Active: {active} · {in_ch} ch · {}",
-                    format_sample_rate(in_sr)
+                    "Active: {active} · {} ch · {}",
+                    inp.channels,
+                    format_sample_rate(inp.sample_rate)
                 )
             } else {
                 format!("Selected: {active}")
@@ -946,30 +938,16 @@ impl App {
             })
             .collect();
 
-        let cap_phase = if self.capture.recording().phase != CapturePhase::Idle {
-            self.capture.recording().phase
-        } else {
-            inp.capture_phase
-        };
-        let captured_frames = self
-            .capture
-            .recording()
-            .captured_frames
-            .max(inp.captured_frames);
-        let captured_sec = if in_sr > 0 {
-            captured_frames as f32 / in_sr as f32
-        } else {
-            0.0
-        };
+        let recording = self.capture.recording_progress(snapshot.input);
         let input_view = AudioInputView {
             status: input_status,
             active_input: inv
                 .active_input
                 .clone()
                 .or_else(|| self.config().audio_input_device.clone()),
-            sample_rate: in_sr,
-            channels: in_ch,
-            buffer_frames: in_buf,
+            sample_rate: inp.sample_rate,
+            channels: inp.channels,
+            buffer_frames: inp.buffer_frames,
             peak: inp.peak,
             peak_hold: inp.peak_hold,
             meter: super::StereoMeterNorms::from_peaks_and_holds(inp.peak, inp.peak_hold),
@@ -982,13 +960,9 @@ impl App {
             mode_label: self.config().audio_input_mode.label(),
             monitor_label: self.config().audio_input_monitor.label(),
             monitoring: inp.monitoring,
-            capture_phase: cap_phase,
-            captured_sec,
-            dropped_frames: self
-                .capture
-                .recording()
-                .dropped_frames
-                .max(inp.dropped_frames),
+            capture_phase: recording.phase(),
+            captured_sec: recording.elapsed_seconds() as f32,
+            dropped_frames: recording.dropped_frames(),
             round_trip_latency_ms: rt_latency_ms,
             latency_trim_ms: self.config().audio_input_latency_ms,
             last_error: inv.input_last_error.clone(),

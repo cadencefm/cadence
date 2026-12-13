@@ -4,11 +4,11 @@
 //! `start_audio_recording` emits `Outcome::recording_command` (`RecordingHostCommand::Arm`)
 //! with transport-quantized or free-time capture bounds, the host drains the lock-free
 //! capture ring and writes an atomic 24-bit stereo WAV with latency compensation, and
-//! `App::complete_recording` lands the WAV cleanly into a `Sampler` Rack + arranged
+//! `App::publish_recording` lands the WAV into a `Sampler` Rack + arranged
 //! `Placement` or target `RackZone` via the shared `land_recorded_sample` pipeline.
 use crate::bounce::{BounceTarget, SampleDestination, SampleLandingSpec};
 use crate::*;
-use cadence_core::runtime::{AudioSnapshot, CaptureArmSpec, CapturePhase};
+use cadence_core::runtime::{AudioSnapshot, CaptureArmSpec};
 
 pub(crate) const MAX_RECORDING_BARS: usize = 64;
 
@@ -55,13 +55,79 @@ pub struct RecordingRequest {
     pub punch_in_song_step: u32,
     /// Optional absolute transport step for automatic punch-out (loop end or fixed bar count).
     pub punch_out_abs_step: Option<u64>,
-    /// Manual latency compensation trim in milliseconds copied from `UserConfig`.
-    pub latency_trim_ms: f32,
     /// Lock-free capture gate specification handed to `AudioRuntime::arm_capture`.
     pub arm_spec: CaptureArmSpec,
 }
 
 impl RecordingRequest {
+    pub(crate) fn landing(
+        &self,
+        step_secs: f64,
+        audio: &CapturedAudio,
+        completed: cadence_core::sampler::RecordedWavStats,
+    ) -> SampleLandingSpec {
+        let elapsed = audio.end_step.saturating_sub(audio.start_step);
+        let recorded_steps = if elapsed > 0 {
+            elapsed
+        } else {
+            (completed.duration_sec / step_secs).ceil() as u64
+        }
+        .clamp(1, material::MAX_LITERAL_STEPS as u64);
+        let peak_db = completed.peak_left_db.max(completed.peak_right_db);
+        let all_zero = !(peak_db.is_finite() && peak_db > -120.0);
+        let peak_str = if !all_zero {
+            format!("{peak_db:+.1} dBFS")
+        } else {
+            "-∞ dBFS".into()
+        };
+        let mut warnings = Vec::new();
+        if all_zero {
+            if cfg!(target_os = "macos") {
+                warnings.push("all zeros — check Privacy & Security → Microphone".into());
+            } else {
+                warnings.push("all zeros — check OS Microphone permission".into());
+            }
+        }
+        if completed.full_scale_samples > 0 {
+            warnings.push(format!("{} clipped", completed.full_scale_samples));
+        }
+        if audio.dropped_frames > 0 {
+            warnings.push(format!("{} dropped", audio.dropped_frames));
+        }
+        if audio.interrupted {
+            warnings.push("Input interrupted, recorded audio preserved".into());
+        }
+        let warn_suffix = if warnings.is_empty() {
+            String::new()
+        } else {
+            format!(" · !{}", warnings.join(", "))
+        };
+        let status_summary = match self.target() {
+            BounceTarget::ReplaceZone { .. } | BounceTarget::NewZone { .. } => format!(
+                "Recorded → {} ({}, {:.2}s · {peak_str}{warn_suffix})",
+                self.rack_name, self.relative_path, completed.duration_sec
+            ),
+            BounceTarget::NewSampler => format!(
+                "Recorded {} → {} ({:.2}s · {peak_str}{warn_suffix})",
+                self.rack_name, self.relative_path, completed.duration_sec
+            ),
+        };
+
+        let place_at = (self.place_in_arrange && matches!(self.target(), BounceTarget::NewSampler))
+            .then_some(self.punch_in_song_step);
+
+        SampleLandingSpec {
+            destination: self.destination.clone(),
+            relative_path: self.relative_path.clone(),
+            output_path: self.output_path.clone(),
+            rack_name: self.rack_name.clone(),
+            steps: recorded_steps,
+            create_lane: self.place_in_arrange,
+            place_in_arrange_at: place_at,
+            status_summary,
+        }
+    }
+
     pub fn target(&self) -> &BounceTarget {
         self.destination.target()
     }
@@ -71,23 +137,8 @@ impl RecordingRequest {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RecordingHostCommand {
     Arm { request: Arc<RecordingRequest> },
-    Stop,
-    Cancel,
-}
-
-/// Completed 24-bit WAV recording handed back to `App::complete_recording` by the host.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CompletedRecording {
-    pub request: Arc<RecordingRequest>,
-    pub frames: u64,
-    pub sample_rate: u32,
-    pub duration_sec: f64,
-    pub peak_left_db: f64,
-    pub peak_right_db: f64,
-    pub full_scale_samples: u64,
-    pub dropped_frames: u64,
-    pub actual_start_abs_step: u64,
-    pub actual_end_abs_step: u64,
+    Stop { request: Arc<RecordingRequest> },
+    Cancel { request: Arc<RecordingRequest> },
 }
 
 /// Options accepted by [`App::start_audio_recording`].
@@ -100,49 +151,9 @@ pub struct StartRecordingOpts {
     pub name: Option<String>,
 }
 
-/// Live session state tracking hardware audio recording arming, capture progress, and errors.
-#[derive(Clone, Debug, Default)]
-pub struct RecordingState {
-    pub phase: CapturePhase,
-    pub active_request: Option<Arc<RecordingRequest>>,
-    pub captured_frames: u64,
-    pub dropped_frames: u64,
-    pub input_sample_rate: u32,
-    pub last_input_failed: bool,
-    /// Bounded live waveform peaks accumulated during an active recording for the Sample deck monitor.
-    pub live_peaks: Vec<(f32, f32)>,
-}
-
-impl RecordingState {
-    /// Re-arming can produce identical settings and the same unused path.
-    pub fn owns(&self, request: &Arc<RecordingRequest>) -> bool {
-        self.active_request
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, request))
-    }
-
-    pub fn is_active(&self) -> bool {
-        self.phase != CapturePhase::Idle || self.active_request.is_some()
-    }
-
-    pub fn reset(&mut self) {
-        self.phase = CapturePhase::Idle;
-        self.active_request = None;
-        self.captured_frames = 0;
-        self.dropped_frames = 0;
-        self.live_peaks.clear();
-    }
-}
-
 const INPUT_REQUIRED: &str = "Select an Audio Input in Devices → Audio before recording";
 
 impl App {
-    /// Publish bounded growing recording peaks from the off-RT host drainer (`HostRecorder`)
-    /// so `DeckKind::Sample` renders the captured waveform in real time while recording.
-    pub fn set_recording_preview_peaks(&mut self, peaks: Vec<(f32, f32)>) {
-        self.capture.update_recording_peaks(peaks);
-    }
-
     /// Default recording destination matching `default_bounce_target()` 1:1:
     /// active Sample deck target when focused on `DeckKind::Sample`, active Rack zone when
     /// focused on a multi-zone Rack or the `Zones` tab, otherwise a brand-new Sampler Rack.
@@ -175,39 +186,27 @@ impl App {
         Ok(self.release_held())
     }
 
-    /// Direct recording toggle.
-    /// - `Idle` → arm/start immediately with smart defaults
-    /// - `Armed` → disarm cleanly
-    /// - `Recording` → stop & finalize into a 24-bit WAV
     pub(crate) fn toggle_audio_recording(&mut self) -> Result<Outcome> {
-        match self.capture.recording().phase {
-            CapturePhase::Idle => {
-                if self.config().audio_input_device.is_none() {
-                    self.feedback.show(INPUT_REQUIRED.into());
-                    return Ok(Outcome::default());
-                }
-                self.start_audio_recording(StartRecordingOpts::default())
-            }
-            CapturePhase::Armed => self.cancel_audio_recording(),
-            CapturePhase::Recording => self.stop_audio_recording(),
-            CapturePhase::Finishing => {
-                self.feedback.show("Finalizing audio recording…".into());
-                Ok(Outcome::default())
-            }
+        if self.recording().is_active() || self.recording().needs_recovery() {
+            return self.stop_audio_recording();
         }
+        if self.config().audio_input_device.is_none() {
+            self.feedback.show(INPUT_REQUIRED.into());
+            return Ok(Outcome::default());
+        }
+        self.start_audio_recording(StartRecordingOpts::default())
     }
 
+    pub(crate) fn recording_paths(&self, name: &str) -> Result<(String, PathBuf)> {
+        self.unique_sample_paths("samples/recordings", name, "rec")
+    }
     /// Arm or start live audio input recording with explicit or smart-default options.
     pub(crate) fn start_audio_recording(&mut self, opts: StartRecordingOpts) -> Result<Outcome> {
         self.on_authored_song(|app| app.arm_recording(opts))
     }
 
     fn arm_recording(&mut self, opts: StartRecordingOpts) -> Result<Outcome> {
-        ensure!(
-            !self.capture.recording().is_active(),
-            "Audio recording is already {} · stop or cancel it first",
-            self.capture.recording().phase.label()
-        );
+        self.recording().require_released()?;
         ensure!(
             self.config().audio_input_device.is_some(),
             "{INPUT_REQUIRED}"
@@ -231,8 +230,7 @@ impl App {
         });
 
         let destination = SampleDestination::bind(target, &self.doc)?;
-        let (relative_path, output_path) =
-            self.unique_sample_paths("samples/recordings", &file_slug_base, "rec")?;
+        let (relative_path, output_path) = self.recording_paths(&file_slug_base)?;
         let starts_transport = mode != RecordingMode::Free && !self.session.performance().playing;
         let mut out = Outcome::default();
         let (punch_in_abs_step, punch_in_song_step, punch_out_abs_step, quantized) = match mode {
@@ -335,31 +333,11 @@ impl App {
             }
         };
 
-        let inv = &self.capture.devices().inventory;
-        let in_sr = inv
-            .active_input_sample_rate
-            .max(self.capture.recording().input_sample_rate)
-            .max(self.effective_audio_sample_rate(0));
-        let in_ms = if inv.active_input_buffer_frames > 0 && in_sr > 0 {
-            inv.active_input_buffer_frames as f32 * 1000.0 / in_sr as f32
-        } else {
-            0.0
-        };
-        let out_sr = self.effective_audio_sample_rate(0);
-        let out_ms = if inv.active_buffer_frames > 0 && out_sr > 0 {
-            inv.active_buffer_frames as f32 * 1000.0 / out_sr as f32
-        } else {
-            0.0
-        };
-        let total_lat_ms = (in_ms + out_ms + self.config().audio_input_latency_ms).max(0.0);
-        let tail_frames =
-            ((f64::from(total_lat_ms) * f64::from(in_sr) / 1000.0).round() as u32).min(in_sr);
-
         let arm_spec = CaptureArmSpec {
             quantized,
             punch_in_step: punch_in_abs_step,
             punch_out_step: punch_out_abs_step,
-            tail_frames,
+            latency_trim_ms: self.config().audio_input_latency_ms,
         };
         let request = RecordingRequest {
             mode,
@@ -373,7 +351,6 @@ impl App {
             punch_in_abs_step,
             punch_in_song_step,
             punch_out_abs_step,
-            latency_trim_ms: self.config().audio_input_latency_ms,
             arm_spec,
         };
 
@@ -411,120 +388,49 @@ impl App {
             }
         });
 
-        out.recording_command = Some(self.capture.begin_recording(request));
+        out.recording_command = Some(self.capture.begin_recording(request)?);
         Ok(out)
     }
 
-    /// Stop an active recording cleanly (finalizing into WAV) or disarm if armed.
+    /// Let the engine distinguish an untriggered arm from audio captured
+    /// since the last frame. Only explicit cancellation discards samples.
     pub(crate) fn stop_audio_recording(&mut self) -> Result<Outcome> {
-        match self.capture.recording().phase {
-            CapturePhase::Idle => {
-                self.feedback.show("No audio recording is active".into());
-                Ok(Outcome::default())
-            }
-            CapturePhase::Armed => self.cancel_audio_recording(),
-            CapturePhase::Recording | CapturePhase::Finishing => {
-                self.feedback.show("Finalizing audio recording…".into());
-                Ok(Outcome {
-                    recording_command: Some(self.capture.finish_recording()),
-                    ..Outcome::default()
-                })
-            }
+        if let Some(ticket) = self.recording().pending_write() {
+            return self.retry_recording(&ticket);
         }
+        let recording_command = self.capture.stop_recording();
+        self.feedback.show(if self.recording().is_active() {
+            "Finalizing audio recording…".into()
+        } else {
+            "No audio recording is active".into()
+        });
+        Ok(Outcome {
+            recording_command,
+            ..Outcome::default()
+        })
     }
 
-    /// Cancel an armed or active recording immediately without writing a WAV.
     pub(crate) fn cancel_audio_recording(&mut self) -> Result<Outcome> {
-        let was_active = self.capture.recording().is_active();
-        self.capture.reset_recording();
-        self.feedback.show(if was_active {
+        if self.offer_recording_recovery() {
+            return Ok(Outcome::default());
+        }
+        let recording_command = self.capture.cancel_recording();
+        self.feedback.show(if recording_command.is_some() {
             "Audio recording cancelled".into()
         } else {
             "No audio recording to cancel".into()
         });
         Ok(Outcome {
-            recording_command: was_active.then_some(RecordingHostCommand::Cancel),
+            recording_command,
             ..Outcome::default()
         })
     }
-
     /// Hook called by `apply_stop` and `apply_play(false)` so stopping transport cleanly
     /// finalizes an active recording (or disarms an armed quantized recording).
     pub(crate) fn handle_recording_on_transport_stop(&mut self, out: &mut Outcome) {
         if let Some(command) = self.capture.stop_synced_recording() {
             out.recording_command = Some(command);
         }
-    }
-
-    /// Complete a finalized 24-bit WAV recording: incrementally register the file in
-    /// `SampleLibrary`, load into `SampleBank`, land into a `Sampler` Rack (+ optional
-    /// arranged `Placement`) or target `RackZone` in ONE atomic undoable commit.
-    pub fn complete_recording(&mut self, completed: CompletedRecording) -> Result<Outcome> {
-        let req = &completed.request;
-        self.capture.complete_recording(req)?;
-        let step_secs = self.doc.compiled().step_seconds().max(0.01);
-        let recorded_steps = if let Some(end) = req.punch_out_abs_step {
-            end.saturating_sub(req.punch_in_abs_step).max(1)
-        } else if completed.actual_end_abs_step > completed.actual_start_abs_step {
-            completed
-                .actual_end_abs_step
-                .saturating_sub(completed.actual_start_abs_step)
-                .max(1)
-        } else {
-            ((completed.duration_sec / step_secs).ceil() as u64).max(1)
-        }
-        .clamp(1, material::MAX_LITERAL_STEPS as u64);
-
-        let peak_db = completed.peak_left_db.max(completed.peak_right_db);
-        let all_zero = !(peak_db.is_finite() && peak_db > -120.0);
-        let peak_str = if !all_zero {
-            format!("{peak_db:+.1} dBFS")
-        } else {
-            "-∞ dBFS".into()
-        };
-        let mut warnings = Vec::new();
-        if all_zero {
-            if cfg!(target_os = "macos") {
-                warnings.push("all zeros — check Privacy & Security → Microphone".into());
-            } else {
-                warnings.push("all zeros — check OS Microphone permission".into());
-            }
-        }
-        if completed.full_scale_samples > 0 {
-            warnings.push(format!("{} clipped", completed.full_scale_samples));
-        }
-        if completed.dropped_frames > 0 {
-            warnings.push(format!("{} dropped", completed.dropped_frames));
-        }
-        let warn_suffix = if warnings.is_empty() {
-            String::new()
-        } else {
-            format!(" · !{}", warnings.join(", "))
-        };
-        let status_summary = match req.target() {
-            BounceTarget::ReplaceZone { .. } | BounceTarget::NewZone { .. } => format!(
-                "Recorded → {} ({}, {:.2}s · {peak_str}{warn_suffix})",
-                req.rack_name, req.relative_path, completed.duration_sec
-            ),
-            BounceTarget::NewSampler => format!(
-                "Recorded {} → {} ({:.2}s · {peak_str}{warn_suffix})",
-                req.rack_name, req.relative_path, completed.duration_sec
-            ),
-        };
-
-        let place_at = (req.place_in_arrange && matches!(req.target(), BounceTarget::NewSampler))
-            .then_some(req.punch_in_song_step);
-
-        self.land_recorded_sample(SampleLandingSpec {
-            destination: req.destination.clone(),
-            relative_path: req.relative_path.clone(),
-            output_path: req.output_path.clone(),
-            rack_name: req.rack_name.clone(),
-            steps: recorded_steps,
-            create_lane: req.place_in_arrange,
-            place_in_arrange_at: place_at,
-            status_summary,
-        })
     }
 
     /// Roll back the transport start only when this arm requested it. An input
@@ -534,15 +440,8 @@ impl App {
             if request.starts_transport {
                 self.session.set_playing(false);
             }
-            self.fail_recording(message);
+            self.reject_capture(request, message);
         }
-    }
-
-    /// Clear active recording state and report an actionable status if the host fails
-    /// to finalize or write the recorded WAV.
-    pub fn fail_recording(&mut self, message: impl Into<String>) {
-        self.capture.fail_recording(message.into());
-        self.feedback.clear();
     }
 
     /// Sync live `RecordingState` with [`AudioSnapshot::input`] each frame.

@@ -1082,17 +1082,7 @@ pub fn write_stereo_wav_16bit(
     )
 }
 
-/// Statistics returned after atomically finalizing a 24-bit recorded stereo WAV clip.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RecordedWavStats {
-    pub frames: u64,
-    pub sample_rate: u32,
-    pub duration_sec: f64,
-    pub peak_left_db: f64,
-    pub peak_right_db: f64,
-    pub full_scale_samples: u64,
-}
-
+pub use cadence_core::sampler::RecordedWavStats;
 /// Atomically write stereo 32-bit float frames to a 24-bit signed PCM WAV file,
 /// clamping strictly to `[-1.0, 1.0]` at the final `i24` quantization boundary.
 pub fn write_stereo_wav_24bit(

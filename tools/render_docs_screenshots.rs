@@ -1344,10 +1344,7 @@ fn main() {
             monitor_mode: InputMonitorMode::Auto,
             monitoring: true,
             capture_phase: CapturePhase::Idle,
-            captured_frames: 0,
-            dropped_frames: 0,
-            capture_start_step: 0,
-            capture_end_step: 0,
+            ..AudioInputTelemetry::default()
         };
         app.observe_snapshot(&snap);
 

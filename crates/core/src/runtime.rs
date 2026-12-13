@@ -189,7 +189,7 @@ impl CapturePhase {
 }
 
 /// Transport-synchronized capture gate specification sent when arming audio recording.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CaptureArmSpec {
     /// When `true`, wait for transport to reach `punch_in_step` before opening capture;
     /// when `false`, begin capturing immediately regardless of transport playback state.
@@ -198,8 +198,73 @@ pub struct CaptureArmSpec {
     pub punch_in_step: u64,
     /// Optional automatic punch-out step (e.g. loop end or fixed bar count).
     pub punch_out_step: Option<u64>,
-    /// Extra input frames captured after punch-out to compensate for round-trip buffer latency.
-    pub tail_frames: u32,
+    /// Manual adjustment for a synchronized recording, applied on the input clock.
+    pub latency_trim_ms: f32,
+}
+
+impl CaptureArmSpec {
+    /// Resolve the clock once, using the first block that actually produces
+    /// captured frames. Free recording keeps the full input without padding.
+    pub fn clock(
+        self,
+        input: AudioInputTelemetry,
+        output: AudioHealth,
+        output_rate: u32,
+    ) -> Option<CaptureClock> {
+        let trim = if self.quantized {
+            input.round_trip_latency_frames(output, output_rate, self.latency_trim_ms)
+        } else {
+            0
+        };
+        CaptureClock::new(input.sample_rate, trim)
+    }
+}
+
+/// Immutable timing of one captured stream. A positive trim uses exactly
+/// the same number of extra input frames at punch-out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureClock {
+    sample_rate: u32,
+    trim_frames: i32,
+}
+
+impl CaptureClock {
+    pub fn new(sample_rate: u32, trim_frames: isize) -> Option<Self> {
+        if !(MIN_AUDIO_SAMPLE_RATE..=MAX_AUDIO_SAMPLE_RATE).contains(&sample_rate) {
+            return None;
+        }
+        // Bound both padding and post-punch capture to one second.
+        let limit = sample_rate as isize;
+        Some(Self {
+            sample_rate,
+            trim_frames: trim_frames.clamp(-limit, limit) as i32,
+        })
+    }
+
+    pub const fn sample_rate(self) -> u32 {
+        self.sample_rate
+    }
+
+    pub const fn trim_frames(self) -> isize {
+        self.trim_frames as isize
+    }
+
+    pub fn tail_frames(self) -> u32 {
+        self.trim_frames.max(0) as u32
+    }
+
+    pub fn duration_seconds(self, frames: u64) -> f64 {
+        input_duration_seconds(frames, self.sample_rate)
+    }
+}
+
+/// Elapsed input time. Without a producing clock there is no measured duration.
+pub fn input_duration_seconds(frames: u64, input_sample_rate: u32) -> f64 {
+    if input_sample_rate == 0 {
+        0.0
+    } else {
+        frames as f64 / f64::from(input_sample_rate)
+    }
 }
 
 /// Lock-free live audio input metering, monitoring, and capture gate telemetry
@@ -220,6 +285,10 @@ pub struct AudioInputTelemetry {
     pub monitor_mode: InputMonitorMode,
     pub monitoring: bool,
     pub capture_phase: CapturePhase,
+    /// Latched before the first captured frame and retained after sealing.
+    pub capture_clock: Option<CaptureClock>,
+    /// The stream stopped or changed rate before the requested capture ended.
+    pub capture_interrupted: bool,
     pub capture_start_step: u64,
     pub capture_end_step: u64,
     pub captured_frames: u64,
@@ -227,6 +296,12 @@ pub struct AudioInputTelemetry {
 }
 
 impl AudioInputTelemetry {
+    /// Capture duration follows the original input, even after device loss.
+    pub fn capture_rate(self) -> u32 {
+        self.capture_clock
+            .map_or(self.sample_rate, CaptureClock::sample_rate)
+    }
+
     /// Estimated total round-trip recording latency in milliseconds (input buffer + output buffer
     /// + mixer PDC latency + manual user trim), or `None` when input sample rate is unknown.
     pub fn round_trip_latency_ms(
@@ -1182,6 +1257,49 @@ mod tests {
                 "sr={sr}: {actual} out of supported range"
             );
         }
+    }
+
+    #[test]
+    fn capture_clock_uses_the_producer_rate_for_tail_trim_and_duration() {
+        let spec = CaptureArmSpec {
+            quantized: true,
+            punch_in_step: 0,
+            punch_out_step: None,
+            latency_trim_ms: 5.0,
+        };
+        let input = AudioInputTelemetry {
+            sample_rate: 44_100,
+            buffer_frames: 441,
+            ..Default::default()
+        };
+        let output = AudioHealth {
+            buffer_frames: 960,
+            pdc_latency_frames: 480,
+            ..Default::default()
+        };
+        let clock = spec.clock(input, output, 96_000).unwrap();
+        assert_eq!(clock.trim_frames(), 1323);
+        assert_eq!(clock.tail_frames(), 1323);
+        assert_eq!(clock.duration_seconds(44_100), 1.0);
+        let free = CaptureArmSpec {
+            quantized: false,
+            ..spec
+        };
+        assert_eq!(free.clock(input, output, 96_000).unwrap().trim_frames(), 0);
+        let early = CaptureArmSpec {
+            latency_trim_ms: -35.0,
+            ..spec
+        };
+        let clock = early.clock(input, output, 96_000).unwrap();
+        assert_eq!(clock.trim_frames(), -441);
+        assert_eq!(clock.tail_frames(), 0);
+        assert_eq!(
+            CaptureClock::new(48_000, isize::MIN).unwrap().trim_frames(),
+            -48_000
+        );
+        assert!(spec
+            .clock(AudioInputTelemetry::default(), output, 96_000)
+            .is_none());
     }
 
     #[test]

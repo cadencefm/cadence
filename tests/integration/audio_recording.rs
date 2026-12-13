@@ -86,6 +86,217 @@ fn poll_until_recorded(
     }
 }
 
+fn input_session(root: &std::path::Path) -> (App, AudioRuntime, RecordingTestHooks) {
+    let path = root.join("capture.json");
+    let lib = cadence_core::sampler::SampleLibrary::from_roots_only(&[], Some(&path));
+    let mut app = crate::common::app_with_os_io(Project::empty(), path, lib);
+    let mut engine =
+        AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
+            .unwrap();
+    let mut hooks = RecordingTestHooks::default();
+    let input = app
+        .apply(Action::ConfigureAudioInput {
+            device: Some(Some("Studio input".into())),
+            mode: None,
+            monitor: None,
+            latency_ms: None,
+        })
+        .unwrap();
+    dispatch(&mut app, &mut engine, &mut hooks, input);
+    (app, engine, hooks)
+}
+
+fn free_arm() -> Action {
+    Action::StartAudioRecord {
+        mode: Some(RecordingMode::Free),
+        target: None,
+        place_in_arrange: Some(false),
+        bars: None,
+        name: Some("Phrase".into()),
+    }
+}
+
+fn capture_phrase(
+    app: &mut App,
+    engine: &mut AudioRuntime,
+    hooks: &mut RecordingTestHooks,
+) -> std::path::PathBuf {
+    let arm = app.apply(free_arm()).unwrap();
+    let path = app
+        .recording()
+        .active_request()
+        .unwrap()
+        .output_path
+        .clone();
+    dispatch(app, engine, hooks, arm);
+    engine.inject_input_frames(&synthetic_stereo_sine(4_410, 44_100, 330.0, 0.5), 44_100);
+    path
+}
+
+fn stop_and_drain(
+    app: &mut App,
+    engine: &mut AudioRuntime,
+    hooks: &mut RecordingTestHooks,
+) -> Outcome {
+    let stop = app.apply(Action::StopAudioRecord).unwrap();
+    dispatch(app, engine, hooks, stop);
+    let (_, sealed) = hooks.recorder.poll(app, engine);
+    assert!(!hooks.recorder.is_active());
+    assert!(app.recording().needs_recovery());
+    sealed.unwrap()
+}
+
+#[test]
+fn recording_collision_retry_writes_the_original_frames_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, mut engine, mut hooks) = input_session(dir.path());
+    let before = app.project().clone();
+    let path = capture_phrase(&mut app, &mut engine, &mut hooks);
+    assert!(!app.request_quit().quit);
+    assert!(app.apply(Action::New { title: None }).is_err());
+    assert!(app.recording().is_active());
+    let sealed = stop_and_drain(&mut app, &mut engine, &mut hooks);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"prior recording").unwrap();
+    let result = apply_outcome_with_hooks(&mut app, Some(&mut engine), &sealed, &mut hooks);
+    let error = result.unwrap_err();
+    app.set_status(format!("Audio: {error:#}"));
+    let frame = app.frame_view(&engine.snapshot(), "");
+    assert!(frame.chrome.status.contains("held in memory"));
+    assert_eq!(frame.chrome.status.matches("phrase.wav").count(), 1);
+    assert!(app.in_confirm_mode());
+    assert_eq!(app.revision(), 0);
+    assert_eq!(app.assets().sample_count(), 0);
+    app.press_key("Esc").unwrap();
+    assert!(app.apply(free_arm()).is_err());
+    assert!(app.apply(Action::New { title: None }).is_err());
+    assert!(app
+        .apply(Action::Save {
+            path: dir.path().join("elsewhere/song.json")
+        })
+        .is_err());
+    assert!(app
+        .apply(Action::AudioPanic)
+        .unwrap()
+        .recording_command
+        .is_none());
+    assert!(!app.request_quit().quit);
+    assert!(app.in_confirm_mode());
+    let retry = app.press_key("Enter").unwrap();
+    assert!(retry.recording_write.is_some());
+    assert!(apply_outcome_with_hooks(&mut app, Some(&mut engine), &sealed, &mut hooks).is_err());
+    assert!(app.recording().needs_recovery());
+    engine.inject_input_frames(&[[1.0, 1.0]; 100], 96_000);
+    dispatch(&mut app, &mut engine, &mut hooks, retry.clone());
+    assert!(!app.recording().needs_recovery());
+    assert!(apply_outcome_with_hooks(&mut app, Some(&mut engine), &retry, &mut hooks).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), b"prior recording");
+    assert_eq!(app.revision(), 1);
+    let bank = app.sample_bank();
+    assert_eq!(bank.len(), 1);
+    let expected = dir.path().join("expected.wav");
+    cadence_engine::audio::finalize_recording_wav(
+        &synthetic_stereo_sine(4_410, 44_100, 330.0, 0.5),
+        44_100,
+        0,
+        &expected,
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read(&bank[0].1.resolved_path).unwrap(),
+        std::fs::read(expected).unwrap()
+    );
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.project(), &before);
+    engine.shutdown();
+}
+
+#[test]
+fn failed_folder_keeps_audio_through_multiple_attempts_until_confirmed_discard() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, mut engine, mut hooks) = input_session(dir.path());
+    let path = capture_phrase(&mut app, &mut engine, &mut hooks);
+    let sealed = stop_and_drain(&mut app, &mut engine, &mut hooks);
+    let blocked = dir.path().join("samples");
+    std::fs::write(&blocked, b"occupied").unwrap();
+    assert!(apply_outcome_with_hooks(&mut app, Some(&mut engine), &sealed, &mut hooks).is_err());
+    let retry = app.press_key("s").unwrap();
+    assert!(apply_outcome_with_hooks(&mut app, Some(&mut engine), &retry, &mut hooks).is_err());
+    app.press_key("Esc").unwrap();
+    app.apply(Action::CancelAudioRecord).unwrap();
+    assert!(app.in_confirm_mode());
+    assert!(app.recording().needs_recovery());
+    app.press_key("y").unwrap();
+    assert!(!app.recording().needs_recovery());
+    assert!(app.request_quit().quit);
+    assert_eq!(std::fs::read(blocked).unwrap(), b"occupied");
+    assert!(!path.exists());
+    assert!(apply_outcome_with_hooks(&mut app, Some(&mut engine), &retry, &mut hooks).is_err());
+    engine.shutdown();
+}
+
+#[test]
+fn a_rate_change_seals_a_single_clock_even_before_the_first_drain() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, mut engine, mut hooks) = input_session(dir.path());
+    let path = capture_phrase(&mut app, &mut engine, &mut hooks);
+    engine.inject_input_frames(&[[0.8, 0.8]; 512], 96_000);
+    let (_, sealed) = hooks.recorder.poll(&mut app, &mut engine);
+    dispatch(&mut app, &mut engine, &mut hooks, sealed.unwrap());
+    let wav = hound::WavReader::open(path).unwrap();
+    assert_eq!(wav.spec().sample_rate, 44_100);
+    assert_eq!(wav.duration(), 4_410);
+    assert!(app.status().contains("interrupted"), "{}", app.status());
+    engine.shutdown();
+}
+
+#[test]
+fn stale_commands_cannot_stop_another_recording_and_panic_preserves_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, mut engine, mut hooks) = input_session(dir.path());
+    let prior = app.apply(free_arm()).unwrap();
+    dispatch(&mut app, &mut engine, &mut hooks, prior.clone());
+    let stop = app.apply(Action::StopAudioRecord).unwrap();
+    let cancel = app.apply(Action::CancelAudioRecord).unwrap();
+    dispatch(&mut app, &mut engine, &mut hooks, cancel.clone());
+    let path = capture_phrase(&mut app, &mut engine, &mut hooks);
+    let Some(RecordingHostCommand::Arm { request }) = &prior.recording_command else {
+        panic!("expected an arm request")
+    };
+    app.set_recording_preview_peaks(request, vec![(0.2, 0.4)]);
+    assert!(app.recording().live_peaks().is_empty());
+    for old in [prior, stop, cancel] {
+        assert!(apply_outcome_with_hooks(&mut app, Some(&mut engine), &old, &mut hooks).is_err());
+        assert_eq!(
+            engine.input_telemetry().capture_phase,
+            CapturePhase::Recording
+        );
+        assert!(app.recording().is_active());
+    }
+    let panic = app.apply(Action::AudioPanic).unwrap();
+    dispatch(&mut app, &mut engine, &mut hooks, panic);
+    assert!(!app.request_quit().quit);
+    let (_, sealed) = hooks.recorder.poll(&mut app, &mut engine);
+    dispatch(&mut app, &mut engine, &mut hooks, sealed.unwrap());
+    assert_eq!(hound::WavReader::open(path).unwrap().duration(), 4_410);
+    engine.shutdown();
+}
+
+#[test]
+fn abrupt_window_exit_flushes_a_recording_before_project_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, mut engine, mut hooks) = input_session(dir.path());
+    let path = capture_phrase(&mut app, &mut engine, &mut hooks);
+    hooks
+        .recorder
+        .finish_on_exit(&mut app, &mut engine)
+        .unwrap();
+    assert_eq!(hound::WavReader::open(path).unwrap().duration(), 4_410);
+    assert!(app.dirty());
+    assert!(!app.recording().needs_recovery());
+    engine.shutdown();
+}
+
 #[test]
 fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoes() {
     let dir = tempfile::tempdir().unwrap();
@@ -187,7 +398,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
         &chunk,
         Duration::from_secs(6),
     );
-    assert_eq!(app.recording().phase, CapturePhase::Idle);
+    assert_eq!(app.recording().phase(), CapturePhase::Idle);
 
     // 4. Verify 24-bit stereo WAV on disk, Sampler Rack + trigger Node + Lane Placement at step 0.
     let rec_dir = dir.path().join("samples").join("recordings");
@@ -362,7 +573,7 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
     let stop_out = app.apply(Action::ToggleAudioRecord).unwrap();
     assert!(matches!(
         stop_out.recording_command,
-        Some(RecordingHostCommand::Stop)
+        Some(RecordingHostCommand::Stop { .. })
     ));
     dispatch(&mut app, &mut engine, &mut hooks, stop_out);
 

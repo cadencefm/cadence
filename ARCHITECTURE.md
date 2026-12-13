@@ -220,6 +220,7 @@ An authored ID locates an object within its owner. A delayed operation must also
 
 - The document allocates zone numbers within each rack. Undo restores the musical content and preserves the allocation high-water mark. Reordering and renaming preserve an existing zone. Removing it, instantiating a different patch or crossing a document boundary ends its lifetime. Undo cannot reactivate a pending request.
 - Capture accepts a completion only for the exact request it armed. The shared sample destination resolves against the authored document after ending any temporary audition. If the target has expired, preserve the written WAV and report its path. Leave the project, sample catalog and history untouched.
+- The engine owns the [recording clock](docs/spec/dsp-and-audio-engine.md#6-recorded-audio-in-the-score) and the gate around the live input stream. The host drains the ring and hands the sealed buffer to Capture before writing. Capture owns that buffer until the host publishes the file or the musician confirms discard. A retry grants one new write attempt against the same sound. A terminal Quit takes effect only after all required host operations succeed.
 - A lens owns the context behind its projected controls. A sheet owns its mapping from rows to actions. A delayed click must identify the original context and the intended item through release and activation. See [pointer gestures](docs/spec/lenses-and-interaction.md#binding-and-release).
 
 #### Publishing edits and performance changes

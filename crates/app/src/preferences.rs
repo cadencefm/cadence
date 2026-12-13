@@ -3,7 +3,7 @@ mod store;
 use crate::{state, App, Edit, Outcome, SettingsDirKind};
 use anyhow::Result;
 use cadence_core::follow::FollowMode;
-pub(crate) use store::{InputEdit, Preferences};
+pub(crate) use store::{InputEdit, OutputEdit, Preferences};
 
 #[derive(Clone, Copy)]
 enum Adjustment {
@@ -85,6 +85,7 @@ impl App {
 
     fn activate_config(&mut self, preferences: Preferences) -> Result<()> {
         let cfg = preferences.get();
+        self.preferences.check_replacement(cfg, self.recording())?;
         let layout = self.prepare_config_layout(cfg.default_preset, cfg.show_output_monitor)?;
         self.session
             .arm_take(cfg.auto_record_takes, self.io.as_ref())?;
