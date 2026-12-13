@@ -32,6 +32,7 @@ fn fixture(worker: Option<BrowserLoader>) -> (tempfile::TempDir, App) {
         &project,
         &root,
         preferences.get(),
+        None,
     );
     let mut assets = AssetCatalogs::new(
         library,

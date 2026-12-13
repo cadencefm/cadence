@@ -10,6 +10,7 @@ use super::{
     StepChangeDto, TimeSignatureDto,
 };
 use anyhow::Result;
+use cadence_core::filter_patterns::GrooveBankRef;
 use cadence_core::material::{
     ArpMode, ConductorSlots, ContextMode, Edit, Id, Item, Key, Lane, Launchable, LiveFlags,
     Modulation, Node, NodeBody, Override, PhaseMode, Placement, Project, Section, SectionInstance,
@@ -973,9 +974,36 @@ pub struct ProjectDto {
     pub modulations: Vec<ModulationDto>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub macros: Vec<MacroControlDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groove_bank: Option<GrooveBankRefDto>,
     #[serde(default, skip_serializing_if = "LiveTimingDto::is_default")]
     pub timing: LiveTimingDto,
     pub end: ChoiceDto<EndRule>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrooveBankRefDto {
+    pub path: String,
+    pub fingerprint: String,
+}
+
+impl From<&GrooveBankRef> for GrooveBankRefDto {
+    fn from(reference: &GrooveBankRef) -> Self {
+        Self {
+            path: reference.path.clone(),
+            fingerprint: reference.fingerprint.clone(),
+        }
+    }
+}
+
+impl From<GrooveBankRefDto> for GrooveBankRef {
+    fn from(dto: GrooveBankRefDto) -> Self {
+        Self {
+            path: dto.path,
+            fingerprint: dto.fingerprint,
+        }
+    }
 }
 
 impl From<&Project> for ProjectDto {
@@ -999,6 +1027,7 @@ impl From<&Project> for ProjectDto {
             ducks: p.ducks.iter().map(Into::into).collect(),
             modulations: p.modulations.iter().map(Into::into).collect(),
             macros: p.macros.iter().map(Into::into).collect(),
+            groove_bank: p.groove_bank.as_ref().map(Into::into),
             timing: p.timing.into(),
             end: p.end.into(),
         }
@@ -1048,6 +1077,7 @@ impl TryFrom<ProjectDto> for Project {
             ducks: dto.ducks.into_iter().map(Into::into).collect(),
             modulations: dto.modulations.into_iter().map(Into::into).collect(),
             macros: dto.macros.into_iter().map(Into::into).collect(),
+            groove_bank: dto.groove_bank.map(Into::into),
             timing: dto.timing.into(),
             end: dto.end.into_inner(),
         })
@@ -1080,6 +1110,8 @@ pub struct DocumentFileDto {
     pub modulations: Vec<ModulationDto>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub macros: Vec<MacroControlDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groove_bank: Option<GrooveBankRefDto>,
     #[serde(default, skip_serializing_if = "LiveTimingDto::is_default")]
     pub timing: LiveTimingDto,
     pub end: ChoiceDto<EndRule>,
@@ -1109,6 +1141,7 @@ impl DocumentFileDto {
             ducks: p.ducks,
             modulations: p.modulations,
             macros: p.macros,
+            groove_bank: p.groove_bank,
             timing: p.timing,
             end: p.end,
             flags: LiveFlagsDto::from(flags),
@@ -1136,6 +1169,7 @@ impl DocumentFileDto {
             ducks: self.ducks,
             modulations: self.modulations,
             macros: self.macros,
+            groove_bank: self.groove_bank,
             timing: self.timing,
             end: self.end,
         })?;

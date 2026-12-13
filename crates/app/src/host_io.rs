@@ -166,7 +166,12 @@ pub trait HostIo: FileLookup {
         config: &UserConfig,
     ) -> SampleLibrary;
 
-    fn load_filter_grooves(&self, roots: &[PathBuf]) -> FilterGrooveCatalog;
+    fn load_filter_grooves(
+        &self,
+        bank_ref: Option<&cadence_core::filter_patterns::GrooveBankRef>,
+        asset_base: &Path,
+        roots: &[PathBuf],
+    ) -> FilterGrooveCatalog;
     fn load_filter_grooves_file(&self, path: &Path) -> Result<FilterGrooveCatalog>;
     fn save_filter_grooves_file(
         &self,
@@ -386,14 +391,20 @@ impl MemoryHostIo {
     pub(crate) fn fail_next_take_seal(&self, kind: std::io::ErrorKind) {
         self.state.write().unwrap().take_seal_error = Some(kind);
     }
-    /// The edge host supplies its serializer for the same prepared document.
+    /// The edge host supplies its serializers for the same prepared bundle.
     pub fn publish_encoded_bundle(
         &self,
         bundle: &PortableBundle,
         target: &Path,
-        encode: impl FnOnce(&PortableBundle) -> Result<Vec<u8>>,
+        encode_doc: impl FnOnce(&PortableBundle) -> Result<Vec<u8>>,
+        encode_grooves: impl FnOnce(&[FilterEnvPreset]) -> Result<Vec<u8>>,
     ) -> Result<BundleReport> {
-        self.publish_bundle(bundle, target, Some(encode(bundle)?))
+        let groove_bytes = if bundle.grooves().is_empty() {
+            None
+        } else {
+            Some(encode_grooves(bundle.grooves())?)
+        };
+        self.publish_bundle(bundle, target, Some(encode_doc(bundle)?), groove_bytes)
     }
 
     /// Validate every source and claim the destination under the same lock.
@@ -402,7 +413,9 @@ impl MemoryHostIo {
         bundle: &PortableBundle,
         target: &Path,
         document: Option<Vec<u8>>,
+        groove_bytes: Option<Vec<u8>>,
     ) -> Result<BundleReport> {
+        use cadence_core::filter_patterns::MAX_FILTER_GROOVES_BYTES;
         use cadence_core::store::MAX_PROJECT_BYTES;
         ensure!(
             target.file_name().is_some(),
@@ -413,6 +426,12 @@ impl MemoryHostIo {
                 .as_ref()
                 .is_none_or(|bytes| bytes.len() as u64 <= MAX_PROJECT_BYTES),
             "Bundled project exceeds {MAX_PROJECT_BYTES} bytes"
+        );
+        ensure!(
+            groove_bytes
+                .as_ref()
+                .is_none_or(|bytes| bytes.len() as u64 <= MAX_FILTER_GROOVES_BYTES),
+            "Bundled filter grooves exceed {MAX_FILTER_GROOVES_BYTES} bytes"
         );
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let dir = normalize_path(&fs.cwd, target);
@@ -434,6 +453,21 @@ impl MemoryHostIo {
         }
         insert_ancestors(&mut fs.dirs, &report.samples_dir);
         fs.files.extend(copies);
+        if !bundle.grooves().is_empty() {
+            let presets_dir = PortableBundle::presets_dir(&dir);
+            let grooves_path = PortableBundle::grooves_path(&dir);
+            insert_ancestors(&mut fs.dirs, &presets_dir);
+            match groove_bytes {
+                Some(bytes) => {
+                    fs.files.insert(grooves_path, bytes);
+                }
+                None => {
+                    let catalog = FilterGrooveCatalog::from_grooves(bundle.grooves().to_vec())?
+                        .with_source_path(grooves_path.clone());
+                    fs.filter_grooves_by_path.insert(grooves_path, catalog);
+                }
+            }
+        }
         match document {
             Some(bytes) => {
                 fs.files.insert(report.project_path.clone(), bytes);
@@ -959,8 +993,15 @@ impl HostIo for MemoryHostIo {
         SampleLibrary::from_virtual_roots_with(roots, &project_dir, true, &SampleFolders(self))
     }
 
-    fn load_filter_grooves(&self, roots: &[PathBuf]) -> FilterGrooveCatalog {
-        FilterGrooveCatalog::discover_with(
+    fn load_filter_grooves(
+        &self,
+        bank_ref: Option<&cadence_core::filter_patterns::GrooveBankRef>,
+        asset_base: &Path,
+        roots: &[PathBuf],
+    ) -> FilterGrooveCatalog {
+        FilterGrooveCatalog::discover_for_project(
+            bank_ref,
+            asset_base,
             roots,
             |path| {
                 self.is_file(path)
@@ -1026,7 +1067,7 @@ impl HostIo for MemoryHostIo {
         bundle: &PortableBundle,
         target_dir: &Path,
     ) -> Result<BundleReport> {
-        self.publish_bundle(bundle, target_dir, None)
+        self.publish_bundle(bundle, target_dir, None, None)
     }
 
     fn create_take_sink(&self, takes_dir: &Path) -> Result<(PathBuf, Box<dyn TakeJournalSink>)> {

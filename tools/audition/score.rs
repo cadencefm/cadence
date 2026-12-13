@@ -44,10 +44,15 @@ impl Library {
         let assets = load_project_samples(&score, &mut self.samples);
         assets.ensure_ready()?;
         if let Some(target) = bundle {
-            let bundle = PortableBundle::prepare(song, &Default::default(), |key, _| {
-                lookup_sample_in_bank(&assets.bank, key)
-                    .map(|(_, sample)| sample.resolved_path.clone())
-            })?;
+            let bundle = PortableBundle::prepare(
+                song,
+                &Default::default(),
+                &cadence_core::filter_patterns::FilterGrooveCatalog::empty(),
+                |key, _| {
+                    lookup_sample_in_bank(&assets.bank, key)
+                        .map(|(_, sample)| sample.resolved_path.clone())
+                },
+            )?;
             ensure!(
                 bundle.missing_samples().is_empty(),
                 "Incomplete audition bundle: {:?}",

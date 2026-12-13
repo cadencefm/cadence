@@ -1,5 +1,6 @@
 //! Strict on-disk JSONL DTOs for performance takes (`.take.jsonl`).
 
+use super::config::FilterEnvPresetDto;
 use super::project::{EditDto, LaunchableDto, OverrideDto, ProjectDto};
 use super::rack::LiveFlagsDto;
 use super::{ParamRefDto, SegmentDto};
@@ -20,6 +21,8 @@ pub struct TakeHeaderDto {
     pub flags: LiveFlagsDto,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub segment: Option<SegmentDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filter_grooves: Vec<FilterEnvPresetDto>,
 }
 
 impl From<&TakeHeader> for TakeHeaderDto {
@@ -32,6 +35,11 @@ impl From<&TakeHeader> for TakeHeaderDto {
             project: Box::new(ProjectDto::from(h.project.as_ref())),
             flags: (&h.flags).into(),
             segment: h.segment.map(Into::into),
+            filter_grooves: h
+                .filter_grooves
+                .iter()
+                .map(FilterEnvPresetDto::from)
+                .collect(),
         }
     }
 }
@@ -48,6 +56,7 @@ impl TryFrom<TakeHeaderDto> for TakeHeader {
             project: Box::new(Project::try_from(*dto.project)?),
             flags: dto.flags.into(),
             segment: dto.segment.map(Into::into),
+            filter_grooves: dto.filter_grooves.into_iter().map(Into::into).collect(),
         })
     }
 }

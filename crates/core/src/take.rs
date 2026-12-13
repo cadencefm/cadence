@@ -35,6 +35,9 @@ pub struct TakeHeader {
     pub flags: LiveFlags,
     /// The timeline segment active when the take started, if any.
     pub segment: Option<Segment>,
+    /// Embedded filter groove bank definitions active when this take was recorded, keeping
+    /// replay and export 100% deterministic even if external groove banks change later.
+    pub filter_grooves: Vec<crate::filter_patterns::FilterEnvPreset>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -237,6 +240,7 @@ pub struct TakeJournal {
 }
 
 impl TakeJournal {
+    #[allow(clippy::too_many_arguments)]
     pub fn open_with_sink(
         path: Option<PathBuf>,
         mut sink: Option<Box<dyn TakeJournalSink>>,
@@ -245,6 +249,7 @@ impl TakeJournal {
         active: &[Override],
         start_step: u64,
         segment: Option<Segment>,
+        filter_grooves: Vec<crate::filter_patterns::FilterEnvPreset>,
     ) -> Result<Self> {
         let header = TakeHeader {
             take: TAKE_VERSION,
@@ -254,6 +259,7 @@ impl TakeJournal {
             project: Box::new(project.clone()),
             flags: flags.clone(),
             segment,
+            filter_grooves,
         };
         if let Some(mut writer) = sink.take() {
             if !writer.write_header(&header) || writer.is_capped() {
@@ -978,12 +984,22 @@ impl Take {
         )
     }
 
-    /// Compile this take with an explicit compiled filter groove bank (zero hidden global catalog reads).
+    /// Compile this take with its embedded filter groove bank (falling back to `filter_grooves`
+    /// only when the take header carries no embedded groove bank).
     pub fn compile_with_grooves(
         &self,
         tail_bars: u32,
         filter_grooves: Arc<[crate::filter_patterns::CompiledFilterPattern]>,
     ) -> Result<Vec<(u64, ScoreWindow)>> {
+        let filter_grooves = if self.header.filter_grooves.is_empty() {
+            filter_grooves
+        } else {
+            crate::filter_patterns::FilterGrooveCatalog::from_grooves(
+                self.header.filter_grooves.clone(),
+            )
+            .context("Invalid embedded filter groove bank in take header")?
+            .compiled_bank()
+        };
         let states = self.states()?;
         let (start, total) = self.render_step_span_from_states(&states, tail_bars)?;
         let end = start
@@ -1054,6 +1070,10 @@ impl Take {
 }
 
 pub fn validate_take_header_live_state(header: &TakeHeader) -> Result<()> {
+    if !header.filter_grooves.is_empty() {
+        crate::filter_patterns::FilterGrooveCatalog::from_grooves(header.filter_grooves.clone())
+            .context("Invalid embedded filter grooves in take header")?;
+    }
     if let Some(seg) = header.segment {
         seg.validate().context("Invalid take header segment")?;
     }
@@ -1184,7 +1204,8 @@ mod tests {
 
         // Out-of-order late-snapped timestamp after a later event must be clamped monotonically.
         let mut journal =
-            TakeJournal::open_with_sink(None, None, &base, &flags, &[], 0, Some(seg)).unwrap();
+            TakeJournal::open_with_sink(None, None, &base, &flags, &[], 0, Some(seg), Vec::new())
+                .unwrap();
         journal.record_flags(20, flags.clone(), "immediate");
         journal.record_flags(16, flags.clone(), "late-snapped");
         assert_eq!(journal.events()[0].at, 20);
@@ -1271,6 +1292,7 @@ mod tests {
             &[],
             0,
             None,
+            Vec::new(),
         )
         .unwrap();
         journal.advance_to(16);
@@ -1300,6 +1322,7 @@ mod tests {
             &[],
             0,
             None,
+            Vec::new(),
         )
         .unwrap();
         assert!(empty.seal(0).unwrap().is_none());
@@ -1318,6 +1341,7 @@ mod tests {
                 project: Box::new(project),
                 flags: LiveFlags::default(),
                 segment: None,
+                filter_grooves: Vec::new(),
             },
             events: Vec::new(),
             end_step: 16,
@@ -1348,6 +1372,7 @@ mod tests {
                 project: Box::new(project),
                 flags: LiveFlags::default(),
                 segment: None,
+                filter_grooves: Vec::new(),
             },
             events: Vec::new(),
             end_step: 16,

@@ -547,6 +547,10 @@ impl Project {
 
     pub fn validate(&self) -> Result<()> {
         Self::validate_version(self.version)?;
+        if let Some(bank) = &self.groove_bank {
+            bank.validate()
+                .context("Invalid project groove bank reference")?;
+        }
         self.time_signature
             .validate()
             .context("Invalid song time signature")?;

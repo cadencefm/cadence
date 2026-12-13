@@ -1,5 +1,6 @@
 //! Encode and stage a complete portable project before publishing its directory.
 
+use crate::filter_grooves::write_filter_grooves_json;
 use crate::project::write_document_json;
 use anyhow::{ensure, Context, Result};
 use cadence_core::assets::PortableBundle;
@@ -35,12 +36,24 @@ fn stage_sample(source: &Path, target: &Path) -> Result<()> {
 
 pub fn save_portable_bundle(bundle: &PortableBundle, target_dir: &Path) -> Result<BundleReport> {
     let bytes = encode_document(bundle)?;
+    let groove_bytes = if bundle.grooves().is_empty() {
+        None
+    } else {
+        Some(write_filter_grooves_json(bundle.grooves())?)
+    };
     publish_directory(target_dir, |stage| {
         let samples = PortableBundle::samples_dir(stage);
         fs::create_dir(&samples)?;
         for (source, name) in bundle.files() {
             stage_sample(source, &samples.join(name))
                 .with_context(|| format!("Bundling sample {}", source.display()))?;
+        }
+        if let Some(ref grooves) = groove_bytes {
+            let presets = PortableBundle::presets_dir(stage);
+            fs::create_dir(&presets)?;
+            let mut file = File::create_new(PortableBundle::grooves_path(stage))?;
+            file.write_all(grooves)?;
+            file.sync_all()?;
         }
         let mut project = File::create_new(PortableBundle::project_path(stage))?;
         project.write_all(&bytes)?;

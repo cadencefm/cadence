@@ -582,30 +582,18 @@ impl EffectDevice {
         self.write_native(param, param.denormalize(n))
     }
 
-    pub fn nudge(&mut self, param: EffectParam, direction: i8, coarse: bool) -> Result<()> {
-        let next = self.nudge_native(param, direction, coarse)?;
-        self.write_native(param, next)
-    }
-
-    pub fn nudge_with(
+    pub fn nudge(
         &mut self,
         param: EffectParam,
         direction: i8,
         coarse: bool,
         grooves: &FilterGrooveCatalog,
     ) -> Result<()> {
-        let next = self.nudge_native_with(param, direction, coarse, grooves)?;
+        let next = self.nudge_native(param, direction, coarse, grooves)?;
         self.write_native(param, next)
     }
 
-    pub fn nudge_native(&self, param: EffectParam, direction: i8, coarse: bool) -> Result<f32> {
-        let current = self
-            .native_value(param)
-            .context("Parameter is unsupported")?;
-        Ok(param.nudge_native(current, direction, coarse))
-    }
-
-    pub fn nudge_native_with(
+    pub fn nudge_native(
         &self,
         param: EffectParam,
         direction: i8,
@@ -615,25 +603,12 @@ impl EffectDevice {
         let current = self
             .native_value(param)
             .context("Parameter is unsupported")?;
-        Ok(param.nudge_native_with(current, direction, coarse, grooves))
+        Ok(param.nudge_native(current, direction, coarse, grooves))
     }
 
-    pub fn parameter_descriptors(&self) -> Vec<EffectParamDescriptor> {
-        self.parameter_descriptors_inner(|param, normalized| param.format_normalized(normalized))
-    }
-
-    pub fn parameter_descriptors_with(
+    pub fn parameter_descriptors(
         &self,
         grooves: &FilterGrooveCatalog,
-    ) -> Vec<EffectParamDescriptor> {
-        self.parameter_descriptors_inner(|param, normalized| {
-            param.format_normalized_with(normalized, grooves)
-        })
-    }
-
-    fn parameter_descriptors_inner(
-        &self,
-        format_norm: impl Fn(EffectParam, f32) -> String,
     ) -> Vec<EffectParamDescriptor> {
         self.params()
             .iter()
@@ -644,7 +619,7 @@ impl EffectDevice {
                     param,
                     native_value,
                     normalized,
-                    formatted: format_norm(param, normalized),
+                    formatted: param.format_normalized(normalized, grooves),
                 })
             })
             .collect()

@@ -257,10 +257,15 @@ impl<'a> DurableDocument<'a> {
     }
 
     pub(crate) fn portable_bundle(&self) -> Result<PortableBundle> {
-        PortableBundle::prepare(self.project(), self.flags(), |key, locator| {
-            self.resolved_sample(key, locator)
-                .filter(|path| self.io.is_file(path))
-        })
+        PortableBundle::prepare(
+            self.project(),
+            self.flags(),
+            self.assets.filter_grooves(),
+            |key, locator| {
+                self.resolved_sample(key, locator)
+                    .filter(|path| self.io.is_file(path))
+            },
+        )
     }
 
     pub fn score(&self) -> &'a cadence_core::score::ScoreWindow {
@@ -316,6 +321,47 @@ impl<'a> DurableDocument<'a> {
             }))
     }
 
+    fn groove_bank_ref_for_save(
+        &self,
+        project: &Project,
+        parent: &Path,
+    ) -> Option<cadence_core::filter_patterns::GrooveBankRef> {
+        if project.used_filter_groove_slots().is_empty() {
+            return None;
+        }
+        let active = self.assets.filter_grooves();
+        if active.is_empty() {
+            return project.groove_bank.clone();
+        }
+        let Some(source) = active.source_path() else {
+            return project.groove_bank.clone();
+        };
+        let parent_canon = crate::host_io::canonical_or_pending(self.io, parent);
+        let source_canon = crate::host_io::canonical_or_pending(self.io, source);
+        let locator = if let Ok(rel) = source_canon.strip_prefix(&parent_canon) {
+            portable_relative_locator(rel)
+        } else if let Some(rel) = self
+            .assets
+            .filter_groove_search_roots()
+            .iter()
+            .find_map(|r| {
+                let root_canon = crate::host_io::canonical_or_pending(self.io, r);
+                source_canon
+                    .strip_prefix(&root_canon)
+                    .ok()
+                    .and_then(portable_relative_locator)
+            })
+        {
+            Some(rel)
+        } else {
+            relative_path(&parent_canon, &source_canon)
+        }?;
+        Some(cadence_core::filter_patterns::GrooveBankRef {
+            path: locator,
+            fingerprint: active.fingerprint(),
+        })
+    }
+
     fn write(
         &self,
         write: ProjectWrite,
@@ -335,12 +381,13 @@ impl<'a> DurableDocument<'a> {
         } else {
             WriteMode::CreateNew
         };
-        let project = self
+        let mut project = self
             .project()
             .clone()
             .remap_sample_locators(|key, locator| {
                 self.relativize_sample_locator(key, locator, &parent)
             });
+        project.groove_bank = self.groove_bank_ref_for_save(&project, &parent);
         project.validate()?;
         let rebased_score = sample_bindings_changed(self.project(), &project)
             .then(|| self.document.compile_candidate(&project))
@@ -354,6 +401,18 @@ impl<'a> DurableDocument<'a> {
             path,
         })
     }
+}
+
+fn portable_relative_locator(rel: &Path) -> Option<String> {
+    let mut parts = Vec::new();
+    for component in rel.components() {
+        match component {
+            std::path::Component::Normal(s) => parts.push(s.to_string_lossy().into_owned()),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 fn explicit_relative(path: &str) -> bool {

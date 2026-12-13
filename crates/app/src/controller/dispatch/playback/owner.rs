@@ -57,14 +57,18 @@ pub struct Playback {
 }
 
 impl Playback {
-    pub(in crate::controller) fn new(doc: Document, auto_record: bool) -> Result<Self> {
+    pub(in crate::controller) fn new(
+        doc: Document,
+        filter_grooves: Vec<cadence_core::filter_patterns::FilterEnvPreset>,
+        auto_record: bool,
+    ) -> Result<Self> {
         let mut live =
             cadence_core::live::Performance::new_with_flags(doc.project(), doc.flags().clone());
         let score =
             live.compile_with_grooves(doc.project(), doc.flags(), None, doc.filter_grooves_bank())?;
         Ok(Self {
             doc,
-            session: LiveSession::new(live, score, auto_record),
+            session: LiveSession::new(live, score, filter_grooves, auto_record),
         })
     }
 
@@ -253,7 +257,8 @@ impl Playback {
     pub(super) fn publish_grooves(&mut self, catalogs: &assets::ProjectCatalogs) {
         let bank = catalogs.compiled_bank();
         self.doc.set_filter_grooves_bank(Arc::clone(&bank));
-        self.session.set_filter_grooves(bank);
+        self.session
+            .set_filter_grooves(bank, catalogs.grooves().to_vec());
     }
 
     pub fn document(&self) -> &Document {
@@ -425,6 +430,8 @@ impl Playback {
             destination,
         );
         self.session.reset_document_context(live);
+        self.session
+            .set_filter_grooves_presets(catalogs.grooves().to_vec());
         Ok(())
     }
 
@@ -462,7 +469,13 @@ impl Playback {
         let (destination, base) = entry.destination();
         let catalogs = if boundary || base != self.doc.asset_base() {
             recording.require_released()?;
-            Some(search.discover(io, destination, base, config))
+            Some(search.discover(
+                io,
+                destination,
+                base,
+                config,
+                entry.project().groove_bank.as_ref(),
+            ))
         } else {
             None
         };
@@ -478,6 +491,8 @@ impl Playback {
             self.finish_active_take(io)?;
             self.doc.apply_step(step, selection, score)?;
             self.session.reset_document_context(live);
+            self.session
+                .set_filter_grooves_presets(catalogs.grooves().to_vec());
             return Ok(HistoryChange::Document(catalogs));
         }
         let edits =
@@ -487,6 +502,10 @@ impl Playback {
                 .prepare_song(&self.doc, song, edits, None, "Undo/redo", Vec::new())?;
         let (previous, restored) = self.doc.apply_step(step, selection, score)?;
         self.session.publish(live);
+        if let Some(ref cat) = catalogs {
+            self.session
+                .set_filter_grooves_presets(cat.grooves().to_vec());
+        }
         self.session.end_growth();
         Ok(HistoryChange::Song {
             previous: Box::new(previous),

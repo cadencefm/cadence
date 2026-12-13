@@ -288,19 +288,26 @@ impl HostIo for FormatsHostIo {
         }
     }
 
-    fn load_filter_grooves(&self, roots: &[PathBuf]) -> FilterGrooveCatalog {
+    fn load_filter_grooves(
+        &self,
+        bank_ref: Option<&cadence_core::filter_patterns::GrooveBankRef>,
+        asset_base: &Path,
+        roots: &[PathBuf],
+    ) -> FilterGrooveCatalog {
         match &self.backend {
-            StorageBackend::Os => {
-                cadence_formats::filter_grooves::load_filter_grooves_from_roots(roots)
-            }
-            StorageBackend::Virtual(inner) => FilterGrooveCatalog::discover_with(
+            StorageBackend::Os => cadence_formats::filter_grooves::load_filter_grooves_for_project(
+                bank_ref, asset_base, roots,
+            ),
+            StorageBackend::Virtual(inner) => FilterGrooveCatalog::discover_for_project(
+                bank_ref,
+                asset_base,
                 roots,
                 |path| {
                     inner
                         .is_file(path)
                         .then(|| self.load_filter_grooves_file(path))
                 },
-                || inner.load_filter_grooves(&[]),
+                || inner.load_filter_grooves(None, asset_base, &[]),
             ),
         }
     }
@@ -362,6 +369,7 @@ impl HostIo for FormatsHostIo {
                 bundle,
                 target_dir,
                 cadence_formats::bundle::encode_document,
+                cadence_formats::filter_grooves::write_filter_grooves_json,
             ),
         }
     }

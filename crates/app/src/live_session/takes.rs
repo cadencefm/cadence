@@ -315,6 +315,7 @@ impl TakeSession {
         &mut self,
         io: &dyn HostIo,
         performance: &Performance,
+        filter_grooves: &[cadence_core::filter_patterns::FilterEnvPreset],
     ) -> Result<()> {
         anyhow::ensure!(!self.is_recording(), "A take is already recording");
         self.require_saved_recovery()?;
@@ -333,6 +334,7 @@ impl TakeSession {
             performance.active(),
             performance.next_step,
             Some(performance.heard_segment()),
+            filter_grooves.to_vec(),
         )?;
         // The take header includes lane overrides. Values already held when
         // recording starts become the first events at that same step.
@@ -487,7 +489,8 @@ impl LiveSession {
         // pending changes once the sink has accepted that starting state.
         let mut performance = self.perf.clone();
         let landed = performance.land_due();
-        self.takes.open_journal(io, &performance)?;
+        self.takes
+            .open_journal(io, &performance, &self.filter_grooves)?;
         self.perf = performance;
         Ok(landed)
     }

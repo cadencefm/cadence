@@ -538,6 +538,7 @@ fn a_live_only_take_replays_launches_and_rejects_ambiguous_score_writes() {
         &[active],
         0,
         None,
+        Vec::new(),
     )
     .unwrap()
     .snapshot(16);

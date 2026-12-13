@@ -16,7 +16,7 @@ mod tests;
 
 use crate::preview::{PreviewAuditionState, PreviewAuditionTarget};
 use crate::{ExportSummary, Transport};
-use cadence_core::filter_patterns::CompiledFilterPattern;
+use cadence_core::filter_patterns::{CompiledFilterPattern, FilterEnvPreset};
 use cadence_core::follow::FollowState;
 use cadence_core::live::Performance;
 use cadence_core::material::Audition;
@@ -124,6 +124,7 @@ pub(crate) struct LiveSession {
     follow: FollowState,
     takes: TakeSession,
     audio_score: ScoreWindow,
+    filter_grooves: Vec<FilterEnvPreset>,
     staging: staging::Staging,
     audition: AuditionController,
     from_here: bool,
@@ -139,13 +140,19 @@ impl LiveSession {
             .clone()
     }
 
-    pub(crate) fn new(perf: Performance, audio_score: ScoreWindow, take_armed: bool) -> Self {
+    pub(crate) fn new(
+        perf: Performance,
+        audio_score: ScoreWindow,
+        filter_grooves: Vec<FilterEnvPreset>,
+        take_armed: bool,
+    ) -> Self {
         Self {
             perf,
             transport: Transport::default(),
             follow: FollowState::default(),
             takes: TakeSession::new(take_armed),
             audio_score,
+            filter_grooves,
             staging: staging::Staging::default(),
             audition: AuditionController::default(),
             from_here: false,
@@ -208,8 +215,18 @@ impl LiveSession {
     }
 
     #[inline]
-    pub(crate) fn set_filter_grooves(&mut self, bank: Arc<[CompiledFilterPattern]>) {
+    pub(crate) fn set_filter_grooves(
+        &mut self,
+        bank: Arc<[CompiledFilterPattern]>,
+        presets: Vec<FilterEnvPreset>,
+    ) {
         self.audio_score.mixer.filter_grooves = bank;
+        self.filter_grooves = presets;
+    }
+
+    #[inline]
+    pub(crate) fn set_filter_grooves_presets(&mut self, presets: Vec<FilterEnvPreset>) {
+        self.filter_grooves = presets;
     }
 
     #[inline]

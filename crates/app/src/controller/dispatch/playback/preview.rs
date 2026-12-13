@@ -996,6 +996,7 @@ mod tests {
                 project: Box::new(app.document().project().clone()),
                 flags: app.document().flags().clone(),
                 segment: None,
+                filter_grooves: Vec::new(),
             },
             events: Vec::new(),
             end_step: 0,

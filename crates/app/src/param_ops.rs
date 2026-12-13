@@ -279,7 +279,7 @@ impl Parameters<'_> {
 
     /// Format an effect parameter's native value using this session's loaded `FilterGrooveCatalog`.
     pub(crate) fn format_effect_param_native(&self, param: EffectParam, value: f32) -> String {
-        param.format_native_with(value, self.assets.filter_grooves())
+        param.format_native(value, self.assets.filter_grooves())
     }
 
     pub fn format_param(&self, address: ParamRef, native: f32) -> String {

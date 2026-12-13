@@ -4,7 +4,7 @@ use super::{DelayMode, DriveMode, EffectKind};
 use crate::dsp::saturate::{
     DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
 };
-use crate::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT};
+use crate::filter_patterns::{FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT};
 use crate::params::{
     format_choice_index, format_compact_db, format_compact_hz, format_compact_ms,
     format_compact_octaves, format_compact_ratio, format_compact_seconds, format_compact_steps,
@@ -268,33 +268,12 @@ impl EffectParam {
         }
     }
 
-    pub fn nudge_native(self, current: f32, direction: i8, coarse: bool) -> f32 {
-        self.nudge_native_inner(
-            current,
-            direction,
-            coarse,
-            FilterGrooveCatalog::step_slot_id,
-        )
-    }
-
-    pub fn nudge_native_with(
+    pub fn nudge_native(
         self,
         current: f32,
         direction: i8,
         coarse: bool,
         grooves: &FilterGrooveCatalog,
-    ) -> f32 {
-        self.nudge_native_inner(current, direction, coarse, |cur, step| {
-            grooves.step_id(cur, step)
-        })
-    }
-
-    fn nudge_native_inner(
-        self,
-        current: f32,
-        direction: i8,
-        coarse: bool,
-        step_groove: impl FnOnce(u8, isize) -> u8,
     ) -> f32 {
         let (min, max) = self.range();
         let next = match self.unit() {
@@ -341,7 +320,7 @@ impl EffectParam {
                     .round()
                     .clamp(0.0, (FILTER_ENV_PATTERN_COUNT - 1) as f32)
                     as u8;
-                f32::from(step_groove(cur, step))
+                f32::from(grooves.step_id(cur, step))
             }
             ParameterUnit::QFactor => nudge_log(current, direction, 1.10, 1.45, coarse),
         };
@@ -426,23 +405,11 @@ impl EffectParam {
         crate::dispatch_effect_kind!(kind, p => p.write_native(self, value));
     }
 
-    pub fn format_normalized(self, n: f32) -> String {
-        self.format_native(self.denormalize(n))
+    pub fn format_normalized(self, n: f32, grooves: &FilterGrooveCatalog) -> String {
+        self.format_native(self.denormalize(n), grooves)
     }
 
-    pub fn format_normalized_with(self, n: f32, grooves: &FilterGrooveCatalog) -> String {
-        self.format_native_with(self.denormalize(n), grooves)
-    }
-
-    pub fn format_native(self, v: f32) -> String {
-        self.format_native_inner(v, |idx| FilterEnvPreset::neutral(idx).name)
-    }
-
-    pub fn format_native_with(self, v: f32, grooves: &FilterGrooveCatalog) -> String {
-        self.format_native_inner(v, |idx| grooves.preset(idx).name)
-    }
-
-    fn format_native_inner(self, v: f32, lookup_groove_name: impl FnOnce(u8) -> String) -> String {
+    pub fn format_native(self, v: f32, grooves: &FilterGrooveCatalog) -> String {
         match self.unit() {
             ParameterUnit::SixteenthSteps => format!("{v:.2} steps"),
             ParameterUnit::Ratio => format!("{:.0}%", v * 100.0),
@@ -474,29 +441,13 @@ impl EffectParam {
                 } else {
                     0
                 };
-                lookup_groove_name(idx)
+                grooves.preset(idx).name
             }
             ParameterUnit::QFactor => format!("{v:.2}"),
         }
     }
 
-    pub fn parse_value_native(self, input: &str) -> Result<f32> {
-        self.parse_value_native_inner(input, |_| None)
-    }
-
-    pub fn parse_value_native_with(
-        self,
-        input: &str,
-        grooves: &FilterGrooveCatalog,
-    ) -> Result<f32> {
-        self.parse_value_native_inner(input, |query| grooves.find_by_name(query))
-    }
-
-    fn parse_value_native_inner(
-        self,
-        input: &str,
-        find_groove: impl FnOnce(&str) -> Option<u8>,
-    ) -> Result<f32> {
+    pub fn parse_value_native(self, input: &str, grooves: &FilterGrooveCatalog) -> Result<f32> {
         let raw = input.trim().to_ascii_lowercase();
         let value = match self.unit() {
             ParameterUnit::SixteenthSteps => {
@@ -571,7 +522,7 @@ impl EffectParam {
             ParameterUnit::FilterPattern => {
                 if let Ok(n) = raw.parse::<u8>() {
                     f32::from(n)
-                } else if let Some(id) = find_groove(&raw) {
+                } else if let Some(id) = grooves.find_by_name(&raw) {
                     f32::from(id)
                 } else {
                     bail!(
@@ -598,12 +549,8 @@ impl EffectParam {
         Ok(value)
     }
 
-    pub fn parse_value(self, input: &str) -> Result<f32> {
-        Ok(self.normalize(self.parse_value_native(input)?))
-    }
-
-    pub fn parse_value_with(self, input: &str, grooves: &FilterGrooveCatalog) -> Result<f32> {
-        Ok(self.normalize(self.parse_value_native_with(input, grooves)?))
+    pub fn parse_value(self, input: &str, grooves: &FilterGrooveCatalog) -> Result<f32> {
+        Ok(self.normalize(self.parse_value_native(input, grooves)?))
     }
 }
 

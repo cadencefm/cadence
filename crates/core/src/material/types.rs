@@ -82,6 +82,8 @@ pub struct Project {
     pub modulations: Vec<Modulation>,
     /// Assignable Project Macros 1–8 (`index` in `0..8`), omitted when empty.
     pub macros: Vec<MacroControl>,
+    /// Optional explicit project filter groove bank reference (portable relative path + fingerprint).
+    pub groove_bank: Option<crate::filter_patterns::GrooveBankRef>,
     /// Launch and live-edit timing defaults.
     pub timing: LiveTiming,
     /// What song playback does at the end: loop, stop or continue.
@@ -1858,6 +1860,40 @@ impl Project {
             .iter_mut()
             .flat_map(|r| r.chain.iter_mut())
             .chain(self.master.chain.iter_mut())
+    }
+
+    /// Sorted unique external filter groove slot IDs (`0..=127`) referenced by Filter devices
+    /// without a bound project `Node` (or by section/instance `EnvPattern` overrides).
+    pub fn used_filter_groove_slots(&self) -> Vec<u8> {
+        let mut slots = Vec::new();
+        for dev in self.all_effects() {
+            if let EffectKind::Filter(fp) = dev.kind {
+                if fp.env_node_id.is_none() {
+                    slots.push(fp.env_pattern);
+                }
+            }
+        }
+        let max_slot = (crate::filter_patterns::FILTER_ENV_PATTERN_COUNT - 1) as f32;
+        for (addr, value) in self
+            .sections
+            .iter()
+            .flat_map(|s| s.values.iter())
+            .chain(self.instances.iter().flat_map(|i| i.values.iter()))
+        {
+            if matches!(
+                addr,
+                ParamRef::Effect {
+                    param: crate::mixer::EffectParam::EnvPattern,
+                    ..
+                }
+            ) && value.is_finite()
+            {
+                slots.push(value.round().clamp(0.0, max_slot) as u8);
+            }
+        }
+        slots.sort_unstable();
+        slots.dedup();
+        slots
     }
 
     pub fn device(&self, id: Id) -> Option<(RackRef, &EffectDevice)> {

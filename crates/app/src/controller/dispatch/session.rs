@@ -24,8 +24,10 @@ impl SessionSource {
         let source = self.resolve(io);
         let destination = source.destination();
         let base = absolute_parent_with_io(io, destination.path())?;
-        let catalogs = search.discover(io, destination.path(), &base, config);
-        let (project, flags, status) = source.read(io, config, catalogs.presets())?;
+        let presets = search.discover_presets(io, destination.path(), &base, config);
+        let (project, flags, status) = source.read(io, config, presets.catalog())?;
+        let catalogs =
+            assets::ProjectCatalogs::from_presets(io, &base, presets, project.groove_bank.as_ref());
         let original = match source {
             Self::Open(path) | Self::Import(path) => Some(path),
             Self::Empty | Self::Demo => None,

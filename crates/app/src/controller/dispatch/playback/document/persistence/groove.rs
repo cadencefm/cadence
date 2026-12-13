@@ -7,7 +7,8 @@ use crate::{DurableDocument, Id, PersistenceStamp};
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::filter_patterns::{
     format_groove_name_with_id, next_available_id, strip_groove_id_prefix, upsert_groove,
-    CompiledFilterPattern, FilterEnvPreset, DEFAULT_GROOVE_BANK_FILE, FILTER_ENV_PATTERN_COUNT,
+    CompiledFilterPattern, FilterEnvPreset, CUSTOM_GROOVE_BANK_FILE, DEFAULT_GROOVE_BANK_FILE,
+    FILTER_ENV_PATTERN_COUNT,
 };
 use cadence_core::mixer::EffectKind;
 use cadence_core::store::WriteMode;
@@ -245,7 +246,7 @@ impl DurableDocument<'_> {
         let file = if local {
             DEFAULT_GROOVE_BANK_FILE
         } else {
-            "custom.grooves.json"
+            CUSTOM_GROOVE_BANK_FILE
         };
         let destination = Destination {
             base,

@@ -1281,7 +1281,7 @@ impl<'a> ParamSpec<'a> {
                 ..
             } => parse_pan(raw),
             ParamRef::Send { .. } | ParamRef::Macro { .. } => parse_percent(raw),
-            ParamRef::Effect { param, .. } => param.parse_value_native_with(raw, grooves),
+            ParamRef::Effect { param, .. } => param.parse_value_native(raw, grooves),
             ParamRef::RackModLink { .. } => RackModLink::parse_amount(raw),
             ParamRef::Node { param, .. } => param.parse_native(raw),
             ParamRef::Lane { slot, .. } | ParamRef::Placement { slot, .. } => {
@@ -1320,7 +1320,7 @@ impl<'a> ParamSpec<'a> {
             ParamRef::Send { .. } | ParamRef::Macro { .. } => {
                 format!("{:.0}%", native.clamp(self.min, self.max) * 100.0)
             }
-            ParamRef::Effect { param, .. } => param.format_native_with(native, grooves),
+            ParamRef::Effect { param, .. } => param.format_native(native, grooves),
             ParamRef::RackModLink { .. } => {
                 format!("{:+.0}%", native.clamp(self.min, self.max) * 100.0)
             }
@@ -1439,9 +1439,7 @@ impl<'a> ParamSpec<'a> {
                 param: OutParam::Pan,
                 ..
             } => nudge_quantized(current, dir, 100.0, 1.0, 10.0, coarse).clamp(self.min, self.max),
-            ParamRef::Effect { param, .. } => {
-                param.nudge_native_with(current, dir, coarse, grooves)
-            }
+            ParamRef::Effect { param, .. } => param.nudge_native(current, dir, coarse, grooves),
             ParamRef::Send { .. } | ParamRef::Macro { .. } | ParamRef::RackModLink { .. } => {
                 nudge_quantized(current, dir, 100.0, 1.0, 5.0, coarse).clamp(self.min, self.max)
             }
@@ -2881,12 +2879,12 @@ mod tests {
         };
         let cat = crate::filter_patterns::FilterGrooveCatalog::from_grooves(vec![groove]).unwrap();
         assert_eq!(
-            EffectParam::EnvPattern.format_native_with(9.0, &cat),
+            EffectParam::EnvPattern.format_native(9.0, &cat),
             "09 Acid Pulse"
         );
         assert_eq!(
             EffectParam::EnvPattern
-                .parse_value_native_with("acid pulse", &cat)
+                .parse_value_native("acid pulse", &cat)
                 .unwrap(),
             9.0
         );
@@ -2900,7 +2898,7 @@ mod tests {
         assert_eq!(format_hz(20.0), "20 Hz");
         assert_eq!(format_hz(840.0), "840 Hz");
         assert_eq!(format_hz(1_430.0), "1.43 kHz");
-        assert_eq!(EffectParam::Rate.format_native(0.35), "0.35 Hz");
+        assert_eq!(EffectParam::Rate.format_native(0.35, &cat), "0.35 Hz");
         assert_eq!(ModuleParam::LfoRate.format_native(0.35, 0), "0.35 Hz");
     }
 

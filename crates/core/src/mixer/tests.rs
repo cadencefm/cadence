@@ -4,8 +4,9 @@ use crate::rack::RackPatch;
 
 #[test]
 fn generic_device_parameters_roundtrip_units_and_reject_wrong_device_controls() {
+    let grooves = crate::filter_patterns::FilterGrooveCatalog::empty();
     let mut verb = EffectDevice::reverb(7);
-    let descriptors = verb.parameter_descriptors();
+    let descriptors = verb.parameter_descriptors(&grooves);
     assert_eq!(descriptors.len(), 6);
     for descriptor in descriptors {
         let param = descriptor.param;
@@ -18,9 +19,11 @@ fn generic_device_parameters_roundtrip_units_and_reject_wrong_device_controls() 
     assert!(verb.write_normalized(EffectParam::Feedback, 0.2).is_err());
     assert!(verb.write_normalized(EffectParam::Mix, f32::NAN).is_err());
     assert_eq!(verb, before);
-    let decay = EffectParam::Decay.parse_value("850ms").unwrap();
+    let decay = EffectParam::Decay.parse_value("850ms", &grooves).unwrap();
     assert!((EffectParam::Decay.denormalize(decay) - 0.85).abs() < 1e-5);
-    let damping = EffectParam::Damping.parse_value("4.2kHz").unwrap();
+    let damping = EffectParam::Damping
+        .parse_value("4.2kHz", &grooves)
+        .unwrap();
     assert!((EffectParam::Damping.denormalize(damping) - 4200.0).abs() < 0.01);
 }
 
@@ -177,25 +180,48 @@ fn delay_and_drive_modes_roundtrip_params_parsing_and_nudging() {
     assert_eq!(flt.parse_param("mode"), Some(EffectParam::FilterMode));
     assert_eq!(EffectDevice::eq(4).parse_param("mode"), None);
 
+    let grooves = crate::filter_patterns::FilterGrooveCatalog::empty();
     assert_eq!(delay.read_normalized(EffectParam::DelayMode), Some(0.0));
-    delay.nudge(EffectParam::DelayMode, 1, false).unwrap();
+    delay
+        .nudge(EffectParam::DelayMode, 1, false, &grooves)
+        .unwrap();
     assert_eq!(delay.read_normalized(EffectParam::DelayMode), Some(1.0));
-    assert_eq!(EffectParam::DelayMode.format_normalized(1.0), "Stereo");
-    let parsed = EffectParam::DelayMode.parse_value("ping-pong").unwrap();
+    assert_eq!(
+        EffectParam::DelayMode.format_normalized(1.0, &grooves),
+        "Stereo"
+    );
+    let parsed = EffectParam::DelayMode
+        .parse_value("ping-pong", &grooves)
+        .unwrap();
     delay
         .write_normalized(EffectParam::DelayMode, parsed)
         .unwrap();
     assert_eq!(delay.read_normalized(EffectParam::DelayMode), Some(0.0));
-    assert_eq!(EffectParam::DelayMode.format_normalized(0.0), "Ping-Pong");
+    assert_eq!(
+        EffectParam::DelayMode.format_normalized(0.0, &grooves),
+        "Ping-Pong"
+    );
 
     assert_eq!(drive.read_normalized(EffectParam::DriveMode), Some(0.0));
-    drive.nudge(EffectParam::DriveMode, 1, false).unwrap();
+    drive
+        .nudge(EffectParam::DriveMode, 1, false, &grooves)
+        .unwrap();
     assert_eq!(drive.read_normalized(EffectParam::DriveMode), Some(0.5));
-    assert_eq!(EffectParam::DriveMode.format_normalized(0.5), "Hard Clip");
-    drive.nudge(EffectParam::DriveMode, 1, false).unwrap();
+    assert_eq!(
+        EffectParam::DriveMode.format_normalized(0.5, &grooves),
+        "Hard Clip"
+    );
+    drive
+        .nudge(EffectParam::DriveMode, 1, false, &grooves)
+        .unwrap();
     assert_eq!(drive.read_normalized(EffectParam::DriveMode), Some(1.0));
-    assert_eq!(EffectParam::DriveMode.format_normalized(1.0), "Fold");
-    let parsed = EffectParam::DriveMode.parse_value("hard_clip").unwrap();
+    assert_eq!(
+        EffectParam::DriveMode.format_normalized(1.0, &grooves),
+        "Fold"
+    );
+    let parsed = EffectParam::DriveMode
+        .parse_value("hard_clip", &grooves)
+        .unwrap();
     drive
         .write_normalized(EffectParam::DriveMode, parsed)
         .unwrap();
@@ -230,42 +256,52 @@ fn out_strip_validates_plus_6db_headroom_and_formats_normalized_targets() {
         );
     }
 
+    let grooves = crate::filter_patterns::FilterGrooveCatalog::empty();
     let gain_target = MixerParamTarget::Out {
         rack: RackRef::Master,
         param: OutParam::Gain,
     };
-    assert_eq!(gain_target.format_normalized(0.0), "-inf dB");
+    assert_eq!(gain_target.format_normalized(0.0, &grooves), "-inf dB");
     assert_eq!(
-        gain_target.format_normalized(CHANNEL_GAIN_UNITY_NORM),
+        gain_target.format_normalized(CHANNEL_GAIN_UNITY_NORM, &grooves),
         "+0.0 dB"
     );
-    assert_eq!(gain_target.format_normalized(1.0), "+6.0 dB");
+    assert_eq!(gain_target.format_normalized(1.0, &grooves), "+6.0 dB");
 
     let scale_target = CompiledMixerTarget::OutGainScale {
         rack: RackRef::Master,
     };
-    assert_eq!(scale_target.format_normalized(0.75), "75%");
+    assert_eq!(scale_target.format_normalized(0.75, &grooves), "75%");
     let send_target = MixerParamTarget::Send {
         rack: RackRef::Rack(1),
         target: 2,
     };
-    assert_eq!(send_target.format_normalized(0.5), "50%");
+    assert_eq!(send_target.format_normalized(0.5, &grooves), "50%");
 
     assert_eq!(normalize_duck_recovery_ms(DUCK_RECOVERY_MIN_MS), 0.0);
     assert_eq!(normalize_duck_recovery_ms(DUCK_RECOVERY_MAX_MS), 1.0);
     assert_eq!(normalize_duck_recovery_ms(f32::NAN), 0.0);
     assert!((normalize_duck_recovery_ms(1005.0) - 0.5).abs() < 1e-6);
     assert_eq!(
-        EffectParam::FilterMode.parse_value_native("303").unwrap(),
+        EffectParam::FilterMode
+            .parse_value_native("303", &grooves)
+            .unwrap(),
         3.0
     );
     assert_eq!(
-        EffectParam::FilterMode.parse_value_native("lp6").unwrap(),
+        EffectParam::FilterMode
+            .parse_value_native("lp6", &grooves)
+            .unwrap(),
         4.0
     );
-    assert_eq!(EffectParam::FilterMode.format_normalized(1.0), "LP 6dB");
     assert_eq!(
-        EffectParam::FilterMode.parse_value_native("hp").unwrap(),
+        EffectParam::FilterMode.format_normalized(1.0, &grooves),
+        "LP 6dB"
+    );
+    assert_eq!(
+        EffectParam::FilterMode
+            .parse_value_native("hp", &grooves)
+            .unwrap(),
         2.0
     );
 
@@ -273,13 +309,16 @@ fn out_strip_validates_plus_6db_headroom_and_formats_normalized_targets() {
     assert_eq!(drv.parse_param("asym"), Some(EffectParam::Asymmetry));
     assert_eq!(drv.parse_param("bias"), Some(EffectParam::Asymmetry));
     assert_eq!(drv.native_value(EffectParam::Asymmetry), Some(0.0));
-    assert_eq!(EffectParam::Asymmetry.format_native(0.0), "0%");
-    assert_eq!(EffectParam::Asymmetry.format_native(0.35), "+35%");
-    assert_eq!(EffectParam::Asymmetry.format_native(-0.4), "-40%");
-    let parsed = EffectParam::Asymmetry.parse_value_native("-35%").unwrap();
+    assert_eq!(EffectParam::Asymmetry.format_native(0.0, &grooves), "0%");
+    assert_eq!(EffectParam::Asymmetry.format_native(0.35, &grooves), "+35%");
+    assert_eq!(EffectParam::Asymmetry.format_native(-0.4, &grooves), "-40%");
+    let parsed = EffectParam::Asymmetry
+        .parse_value_native("-35%", &grooves)
+        .unwrap();
     assert!((parsed + 0.35).abs() < 1e-6);
     drv.write_native(EffectParam::Asymmetry, parsed).unwrap();
-    drv.nudge(EffectParam::Asymmetry, 1, true).unwrap();
+    drv.nudge(EffectParam::Asymmetry, 1, true, &grooves)
+        .unwrap();
     assert!((drv.native_value(EffectParam::Asymmetry).unwrap() + 0.30).abs() < 1e-5);
 
     assert_eq!(EffectDevice::delay(1).kind.label(), "Delay");

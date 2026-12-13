@@ -347,14 +347,18 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             resolved_voices.push((rack, resolve_rack_voice(rack)?, midi, choke_group));
         }
     }
-    let groove_roots = opts
+    let groove_base = opts
         .source_project
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| vec![p.to_path_buf(), p.join("presets")])
-        .unwrap_or_default();
-    let grooves = cadence_formats::filter_grooves::load_filter_grooves_from_roots(&groove_roots)
-        .compiled_bank();
+        .unwrap_or_else(|| Path::new("."));
+    let groove_roots = vec![groove_base.to_path_buf(), groove_base.join("presets")];
+    let grooves = cadence_formats::filter_grooves::load_filter_grooves_for_project(
+        project.groove_bank.as_ref(),
+        groove_base,
+        &groove_roots,
+    )
+    .compiled_bank();
     let mut voices = Vec::new();
     let mut total_bytes = 0u64;
     let mut preset_path = None;

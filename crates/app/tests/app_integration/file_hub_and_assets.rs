@@ -643,6 +643,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
         &[],
         0,
         None,
+        Vec::new(),
     )
     .unwrap();
     let mut muted_flags = app.document().flags().clone();
@@ -1716,9 +1717,11 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         }
         fn load_filter_grooves(
             &self,
+            bank_ref: Option<&cadence_core::filter_patterns::GrooveBankRef>,
+            asset_base: &Path,
             roots: &[PathBuf],
         ) -> cadence_core::filter_patterns::FilterGrooveCatalog {
-            self.0.load_filter_grooves(roots)
+            self.0.load_filter_grooves(bank_ref, asset_base, roots)
         }
         fn load_filter_grooves_file(
             &self,

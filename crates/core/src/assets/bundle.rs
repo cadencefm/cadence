@@ -1,4 +1,7 @@
 //! A portable project and the exact media files needed to publish it.
+use crate::filter_patterns::{
+    FilterEnvPreset, FilterGrooveCatalog, GrooveBankRef, DEFAULT_GROOVE_BANK_FILE,
+};
 use crate::material::Project;
 use crate::mixer::LiveFlags;
 use crate::rack::{module_sample_key, ModuleSampleKey};
@@ -45,11 +48,13 @@ pub struct PortableBundle {
     project: Project,
     flags: LiveFlags,
     files: Vec<(PathBuf, String)>,
+    grooves: Vec<FilterEnvPreset>,
     missing: Vec<String>,
 }
 
 impl PortableBundle {
     const SAMPLES: &'static str = "samples";
+    const PRESETS: &'static str = "presets";
 
     pub fn project_path(root: &Path) -> PathBuf {
         root.join("project.json")
@@ -59,9 +64,18 @@ impl PortableBundle {
         root.join(Self::SAMPLES)
     }
 
+    pub fn presets_dir(root: &Path) -> PathBuf {
+        root.join(Self::PRESETS)
+    }
+
+    pub fn grooves_path(root: &Path) -> PathBuf {
+        Self::presets_dir(root).join(DEFAULT_GROOVE_BANK_FILE)
+    }
+
     pub fn prepare(
         project: &Project,
         flags: &LiveFlags,
+        grooves_catalog: &FilterGrooveCatalog,
         mut resolve: impl FnMut(ModuleSampleKey, &str) -> Option<PathBuf>,
     ) -> Result<Self> {
         project.validate()?;
@@ -97,11 +111,25 @@ impl PortableBundle {
             });
             locator.clone_from(relative);
         }
+
+        let grooves = if !grooves_catalog.is_empty()
+            && (project.groove_bank.is_some() || !project.used_filter_groove_slots().is_empty())
+        {
+            project.groove_bank = Some(GrooveBankRef {
+                path: format!("{}/{DEFAULT_GROOVE_BANK_FILE}", Self::PRESETS),
+                fingerprint: grooves_catalog.fingerprint(),
+            });
+            grooves_catalog.grooves().to_vec()
+        } else {
+            Vec::new()
+        };
+
         project.validate()?;
         Ok(Self {
             project,
             flags: flags.clone(),
             files,
+            grooves,
             missing,
         })
     }
@@ -111,6 +139,9 @@ impl PortableBundle {
     }
     pub fn flags(&self) -> &LiveFlags {
         &self.flags
+    }
+    pub fn grooves(&self) -> &[FilterEnvPreset] {
+        &self.grooves
     }
     pub fn missing_samples(&self) -> &[String] {
         &self.missing

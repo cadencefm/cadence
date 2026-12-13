@@ -12,7 +12,9 @@ use cadence_core::assets::{
     load_project_samples_with, SampleIssue, SampleLoadReport, ScheduleSampleLoadReport,
 };
 use cadence_core::config::UserConfig;
-use cadence_core::filter_patterns::{CompiledFilterPattern, FilterGrooveCatalog};
+use cadence_core::filter_patterns::{
+    CompiledFilterPattern, FilterEnvPreset, FilterGrooveCatalog, GrooveBankRef,
+};
 use cadence_core::presets::PresetCatalog;
 use cadence_core::rack::{module_sample_key, ModuleKind, ModuleSampleKey, RackZone};
 use cadence_core::runtime::SampleBank;
@@ -63,13 +65,13 @@ impl SampleRoots {
 
 /// A supplied catalog is fixed until an explicit rescan. Directory overrides
 /// are search inputs and remain in force across document switches and rescans.
-enum Presets {
+pub(crate) enum Presets {
     Discovered(PresetCatalog),
     Explicit(Arc<PresetCatalog>),
 }
 
 impl Presets {
-    fn catalog(&self) -> &PresetCatalog {
+    pub(crate) fn catalog(&self) -> &PresetCatalog {
         match self {
             Self::Discovered(catalog) => catalog,
             Self::Explicit(catalog) => catalog,
@@ -118,21 +120,26 @@ impl PresetSearch<'_> {
         }
     }
 
+    pub(crate) fn discover_presets(
+        self,
+        io: &dyn HostIo,
+        project: &Path,
+        base: &Path,
+        config: &UserConfig,
+    ) -> Presets {
+        self.instruments(io, project, base, config)
+    }
+
     pub(crate) fn discover(
         self,
         io: &dyn HostIo,
         project: &Path,
         base: &Path,
         config: &UserConfig,
+        bank_ref: Option<&GrooveBankRef>,
     ) -> ProjectCatalogs {
         let presets = self.instruments(io, project, base, config);
-        let grooves = io.load_filter_grooves(&presets.groove_roots(base));
-        ProjectCatalogs {
-            base: base.into(),
-            presets,
-            grooves,
-            groove_generation: Default::default(),
-        }
+        ProjectCatalogs::from_presets(io, base, presets, bank_ref)
     }
 }
 
@@ -143,12 +150,31 @@ fn rooted_project(base: &Path, project: &Path) -> PathBuf {
 }
 
 impl ProjectCatalogs {
+    pub(crate) fn from_presets(
+        io: &dyn HostIo,
+        base: &Path,
+        presets: Presets,
+        bank_ref: Option<&GrooveBankRef>,
+    ) -> Self {
+        let grooves = io.load_filter_grooves(bank_ref, base, &presets.groove_roots(base));
+        Self {
+            base: base.into(),
+            presets,
+            grooves,
+            groove_generation: Default::default(),
+        }
+    }
+
     pub(crate) fn base(&self) -> &Path {
         &self.base
     }
 
     pub(crate) fn presets(&self) -> &PresetCatalog {
         self.presets.catalog()
+    }
+
+    pub(crate) fn grooves(&self) -> &[FilterEnvPreset] {
+        self.grooves.grooves()
     }
 
     pub(crate) fn compiled_bank(&self) -> Arc<[CompiledFilterPattern]> {
@@ -425,9 +451,13 @@ impl crate::AssetCatalogs {
         document: &Document,
         config: &UserConfig,
     ) {
-        let next =
-            self.preset_search()
-                .discover(io, document.save_path(), document.asset_base(), config);
+        let next = self.preset_search().discover(
+            io,
+            document.save_path(),
+            document.asset_base(),
+            config,
+            document.authored_project().groove_bank.as_ref(),
+        );
         self.install_project(io, next);
     }
 
@@ -442,9 +472,13 @@ impl crate::AssetCatalogs {
         if matches!(self.catalogs.presets, Presets::Explicit(_)) {
             return;
         }
-        let next =
-            self.preset_search()
-                .discover(io, document.save_path(), document.asset_base(), config);
+        let next = self.preset_search().discover(
+            io,
+            document.save_path(),
+            document.asset_base(),
+            config,
+            document.authored_project().groove_bank.as_ref(),
+        );
         if next.grooves.warnings().is_empty() {
             self.catalogs = next;
         } else {
@@ -481,16 +515,37 @@ impl crate::AssetCatalogs {
         &self,
         io: &dyn HostIo,
         path: Option<&Path>,
+        project_bank: Option<&GrooveBankRef>,
     ) -> Result<PreparedGrooves> {
         let (catalog, verb) = match path {
             Some(path) => {
                 let resolved = self.resolve_groove_bank_path(io, self.catalogs.base(), path);
                 (io.load_filter_grooves_file(&resolved)?, "Loaded")
             }
-            None => (
-                io.load_filter_grooves(&self.filter_groove_search_roots()),
-                "Reloaded",
-            ),
+            None => {
+                let reloaded = if let Some(reference) = project_bank {
+                    let resolved = self.resolve_groove_bank_path(
+                        io,
+                        self.catalogs.base(),
+                        Path::new(&reference.path),
+                    );
+                    if io.is_file(&resolved) {
+                        Some(io.load_filter_grooves_file(&resolved)?)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let catalog = reloaded.unwrap_or_else(|| {
+                    io.load_filter_grooves(
+                        None,
+                        self.catalogs.base(),
+                        &self.filter_groove_search_roots(),
+                    )
+                });
+                (catalog, "Reloaded")
+            }
         };
         if let Some(error) = catalog.warnings().first() {
             bail!("Filter groove bank unchanged: {error}");

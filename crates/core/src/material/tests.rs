@@ -3041,7 +3041,8 @@ fn a_take_replays_live_values_on_the_steps_they_were_set_and_released() {
     let flags = LiveFlags::default();
     let driven = demo_gain_curve(&Performance::new(&p).compile(&p, &flags, None).unwrap());
 
-    let mut journal = TakeJournal::open_with_sink(None, None, &p, &flags, &[], 0, None).unwrap();
+    let mut journal =
+        TakeJournal::open_with_sink(None, None, &p, &flags, &[], 0, None, Vec::new()).unwrap();
     let mut live = Performance::new(&p);
     live.next_step = 16;
     journal.record(&[live.set_live_value(target, Some(0.4), "ride".into())]);
@@ -5510,7 +5511,14 @@ fn control_four_tier_resolution_and_check_control_warnings() {
             .abs()
             < 1e-6
     );
-    assert!((crate::mixer::EffectParam::Mix.parse_value("35").unwrap() - 0.35).abs() < 1e-6);
+    assert!(
+        (crate::mixer::EffectParam::Mix
+            .parse_value("35", &crate::filter_patterns::FilterGrooveCatalog::empty())
+            .unwrap()
+            - 0.35)
+            .abs()
+            < 1e-6
+    );
 
     // A hit with an extra unique destination must never reach playback partly applied.
     let live = |song: &Project| {
@@ -6184,6 +6192,7 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
             project: Box::new(p2.clone()),
             flags: LiveFlags::default(),
             segment: Some(Segment::new(0, 0, None, p2.end)),
+            filter_grooves: Vec::new(),
         },
         events: score_live_set
             .iter()

@@ -720,11 +720,7 @@ impl MixerParamTarget {
         }
     }
 
-    pub fn format_normalized(self, value: f32) -> String {
-        self.format_normalized_with(value, &FilterGrooveCatalog::empty())
-    }
-
-    pub fn format_normalized_with(self, value: f32, grooves: &FilterGrooveCatalog) -> String {
+    pub fn format_normalized(self, value: f32, grooves: &FilterGrooveCatalog) -> String {
         crate::params::ParamSpec::from_address(crate::params::ParamRef::from(self), None, None)
             .format_normalized(value, 0, grooves)
     }
@@ -765,9 +761,9 @@ impl CompiledMixerTarget {
         }
     }
 
-    pub fn format_normalized(self, value: f32) -> String {
+    pub fn format_normalized(self, value: f32, grooves: &FilterGrooveCatalog) -> String {
         match self {
-            Self::Param(target) => target.format_normalized(value),
+            Self::Param(target) => target.format_normalized(value, grooves),
             Self::OutGainScale { .. } => {
                 let sanitized = if value.is_finite() {
                     value.clamp(0.0, 1.0)

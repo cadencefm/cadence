@@ -92,6 +92,7 @@ impl App {
             destination.path(),
             &asset_base,
             preferences.get(),
+            project.groove_bank.as_ref(),
         );
         let assets = AssetCatalogs::new(
             library,
@@ -112,6 +113,7 @@ impl App {
     ) -> Result<Self> {
         let asset_base = assets.current().base().to_owned();
         let groove_bank = assets.current().compiled_bank();
+        let groove_presets = assets.current().grooves().to_vec();
         let doc = Document::new(
             project,
             flags,
@@ -119,7 +121,7 @@ impl App {
             asset_base,
             Arc::clone(&groove_bank),
         )?;
-        let playback = Playback::new(doc, preferences.get().auto_record_takes)?;
+        let playback = Playback::new(doc, groove_presets, preferences.get().auto_record_takes)?;
         let editor = Editor::new(playback.document());
         let mut app = Self {
             playback,
@@ -130,6 +132,7 @@ impl App {
             feedback: Default::default(),
         };
         app.sync_loaded_samples();
+        app.surface_groove_warnings();
         Ok(app)
     }
 
@@ -1843,6 +1846,7 @@ impl App {
         app.set_config_persist_on_change(false);
         if let Some(status) = status {
             app.set_status(status);
+            app.surface_groove_warnings();
         }
         Ok(app)
     }
@@ -2346,7 +2350,15 @@ impl App {
         } else {
             "Opened retained definitions and relationships"
         });
+        self.surface_groove_warnings();
         Ok(out)
+    }
+
+    fn surface_groove_warnings(&mut self) {
+        let warnings = self.assets.filter_grooves().warnings();
+        if !warnings.is_empty() {
+            self.feedback.prepend_warning(warnings.join(" · "));
+        }
     }
 
     fn enter_document(&mut self, catalogs: playback::assets::ProjectCatalogs) -> Outcome {
@@ -2864,6 +2876,7 @@ impl App {
             self.replace_document(song.project, song.flags, song.catalogs, song.destination)?;
         if let Some(status) = song.status {
             self.set_status(status);
+            self.surface_groove_warnings();
         }
         if let Some(path) = song.original {
             if let Err(error) = self.hardware.record_recent_project(self.io.as_ref(), &path) {
@@ -2887,6 +2900,7 @@ impl App {
                 &untitled_path,
                 self.document().asset_base(),
                 self.config(),
+                None,
             ),
             DocumentPath::Suggested(untitled_path),
         )
@@ -2907,7 +2921,10 @@ impl App {
     }
 
     fn change_groove_bank(&mut self, path: Option<&Path>) -> Result<Outcome> {
-        let bank = self.assets.prepare_grooves(self.io.as_ref(), path)?;
+        let project_bank = self.document().authored_project().groove_bank.as_ref();
+        let bank = self
+            .assets
+            .prepare_grooves(self.io.as_ref(), path, project_bank)?;
         let mut outcome = self.cancel_active_preview_browser()?;
         let message = self.playback.activate_grooves(&mut self.assets, bank);
         self.feedback.show(message);

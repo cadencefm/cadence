@@ -165,7 +165,8 @@ impl LiveSession {
             landed,
         )?;
         if let Some(io) = opening {
-            self.takes.open_journal(io, &prepared.performance)?;
+            self.takes
+                .open_journal(io, &prepared.performance, &self.filter_grooves)?;
         }
         self.publish(prepared);
         Ok(())

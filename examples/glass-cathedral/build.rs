@@ -1740,6 +1740,7 @@ pub fn build() -> Result<Project> {
         ducks: Vec::new(),
         modulations,
         macros,
+        groove_bank: None,
         timing: LiveTiming::default(),
         end: EndRule::Loop,
     };

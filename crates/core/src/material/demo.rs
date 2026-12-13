@@ -34,6 +34,7 @@ impl Project {
             timing: LiveTiming::default(),
             // A new, empty song keeps playing past its end.
             end: EndRule::Continue,
+            groove_bank: None,
         }
     }
 

@@ -546,6 +546,7 @@ mod tests {
                 &[],
                 0,
                 None,
+                Vec::new(),
             )
             .unwrap();
             journal.advance_to(16);
@@ -576,9 +577,17 @@ mod tests {
         };
         let project = Project::demo();
         let flags = LiveFlags::default();
-        let mut journal =
-            TakeJournal::open_with_sink(None, Some(Box::new(sink)), &project, &flags, &[], 0, None)
-                .unwrap();
+        let mut journal = TakeJournal::open_with_sink(
+            None,
+            Some(Box::new(sink)),
+            &project,
+            &flags,
+            &[],
+            0,
+            None,
+            Vec::new(),
+        )
+        .unwrap();
         journal.record_flags(4, flags.clone(), "first");
         journal.advance_to(16);
         journal.record_flags(20, flags, "second");

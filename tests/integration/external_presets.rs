@@ -1727,3 +1727,433 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
         matches!(jam_ok.live_notes.as_slice(), [cadence_app::LiveNoteEvent::On(note)] if note.rack_id == unloaded_kit)
     );
 }
+
+fn filter_groove_project_fixture() -> (Project, u64) {
+    use cadence_core::mixer::{EffectDevice, EffectKind, FilterPatch};
+    let mut project = Project::demo();
+    let voice_id = project.voice_racks().next().unwrap().id;
+    let filter_id = project.max_id() + 1;
+    let mut filter = EffectDevice::filter(filter_id);
+    if let EffectKind::Filter(ref mut fp) = filter.kind {
+        *fp = FilterPatch {
+            cutoff_hz: 900.0,
+            resonance: 0.55,
+            env_pattern: 5,
+            env_node_id: None,
+            env_amount: 2.5,
+            env_decay_ms: 140.0,
+            ..FilterPatch::default()
+        };
+    }
+    project.rack_mut(voice_id).unwrap().chain.push(filter);
+    project.validate().unwrap();
+    (project, filter_id)
+}
+
+#[test]
+fn custom_groove_bank_identity_persists_across_reopen_and_warns_on_drift_or_absence() {
+    use cadence_app::{SampleRoots, SessionOp, SessionSource};
+    use cadence_core::config::UserConfig;
+    use cadence_core::filter_patterns::FilterEnvPreset;
+    use cadence_core::mixer::LiveFlags;
+    use cadence_core::store::WriteMode;
+    use std::sync::Arc;
+
+    let root = tempfile::tempdir().unwrap();
+    let song_path = root.path().join("song.json");
+    let custom_bank_path = root.path().join("presets/custom.grooves.json");
+    let (project, filter_id) = filter_groove_project_fixture();
+    cadence_formats::project::save_document(&song_path, &project, &LiveFlags::default()).unwrap();
+
+    // Seed an initial external groove at slot 0 so we can export it into slot 5 of presets/custom.grooves.json.
+    let seed_dir = tempfile::tempdir().unwrap();
+    let seed_bank_path = seed_dir.path().join("seed.grooves.json");
+    let custom_groove = FilterEnvPreset {
+        id: 5,
+        name: "05 Acid Bounce".into(),
+        category: "Custom".into(),
+        resolution: 16,
+        length: 8,
+        smooth_attack: false,
+        steps: vec![127, 0, 96, 0, 118, 0, 64, 0],
+    };
+    cadence_formats::filter_grooves::save_filter_grooves_file(
+        &seed_bank_path,
+        std::slice::from_ref(&custom_groove),
+        WriteMode::CreateNew,
+    )
+    .unwrap();
+
+    let io = cadence::host::FormatsHostIo::default_os();
+    let config = UserConfig::default();
+    let mut app = App::start_session(
+        SessionSource::Open(song_path.clone()),
+        Arc::clone(&io),
+        &config,
+        Vec::new(),
+        SampleRoots::Only(Vec::new()),
+    )
+    .unwrap();
+    app.session(SessionOp::LoadGrooveBank {
+        path: seed_bank_path.clone(),
+    })
+    .unwrap();
+
+    // Export slot 5 via SaveFilterGroove -> writes project-local presets/custom.grooves.json.
+    app.studio(StudioCommand::BrowseFilterGrooves(Some(filter_id)))
+        .unwrap();
+    app.press_keys(["s", "Ctrl+u"]).unwrap();
+    for ch in "05 Acid Bounce".chars() {
+        app.key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+            .unwrap();
+    }
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    app.press_keys(["Esc"]).unwrap();
+    assert!(custom_bank_path.is_file());
+
+    // Activate project-local custom.grooves.json and save song.json.
+    app.session(SessionOp::LoadGrooveBank {
+        path: "presets/custom.grooves.json".into(),
+    })
+    .unwrap();
+    app.session(SessionOp::Save {
+        path: song_path.clone(),
+    })
+    .unwrap();
+
+    let (saved_project, _) = cadence_formats::project::load_document(&song_path).unwrap();
+    let saved_ref = saved_project
+        .groove_bank
+        .as_ref()
+        .expect("saved project must anchor explicit groove_bank");
+    assert_eq!(saved_ref.path, "presets/custom.grooves.json");
+
+    // Reopen in a fresh App with zero external preset dirs: slot 5 must compile identically, not neutral.
+    let reopened = App::start_session(
+        SessionSource::Open(song_path.clone()),
+        Arc::clone(&io),
+        &config,
+        Vec::new(),
+        SampleRoots::Only(Vec::new()),
+    )
+    .unwrap();
+    assert!(reopened.assets().filter_grooves().warnings().is_empty());
+    let expected_compiled = custom_groove.compile();
+    assert_ne!(expected_compiled, CompiledFilterPattern::neutral());
+    assert_eq!(
+        reopened.assets().filter_grooves().compiled(5),
+        expected_compiled
+    );
+    assert_eq!(
+        reopened
+            .playback()
+            .audio_score()
+            .mixer
+            .resolve_filter_groove(5),
+        expected_compiled
+    );
+
+    // Mutate custom.grooves.json on disk -> reopen must warn explicitly about content drift.
+    let mutated_groove = FilterEnvPreset {
+        steps: vec![127, 40, 0, 120, 0, 80, 0, 40],
+        ..custom_groove.clone()
+    };
+    cadence_formats::filter_grooves::save_filter_grooves_file(
+        &custom_bank_path,
+        &[mutated_groove],
+        WriteMode::Replace,
+    )
+    .unwrap();
+    let drifted = App::start_session(
+        SessionSource::Open(song_path.clone()),
+        Arc::clone(&io),
+        &config,
+        Vec::new(),
+        SampleRoots::Only(Vec::new()),
+    )
+    .unwrap();
+    assert!(
+        drifted
+            .assets()
+            .filter_grooves()
+            .warnings()
+            .iter()
+            .any(|w| w.contains("changed since save")),
+        "expected fingerprint drift warning, got {:?}",
+        drifted.assets().filter_grooves().warnings()
+    );
+    assert!(drifted.status().contains("changed since save"));
+
+    // Delete custom.grooves.json -> reopen must warn explicitly rather than silently falling back.
+    std::fs::remove_file(&custom_bank_path).unwrap();
+    let missing = App::start_session(
+        SessionSource::Open(song_path),
+        io,
+        &config,
+        Vec::new(),
+        SampleRoots::Only(Vec::new()),
+    )
+    .unwrap();
+    assert!(
+        missing
+            .assets()
+            .filter_grooves()
+            .warnings()
+            .iter()
+            .any(|w| w.contains("was not found")),
+        "expected missing groove bank warning, got {:?}",
+        missing.assets().filter_grooves().warnings()
+    );
+    assert!(missing.status().contains("was not found"));
+}
+
+#[test]
+fn portable_bundle_embeds_active_groove_bank_and_renders_identically_offline() {
+    use cadence_app::{SampleRoots, SessionOp, SessionSource};
+    use cadence_core::config::UserConfig;
+    use cadence_core::filter_patterns::FilterEnvPreset;
+    use cadence_core::mixer::LiveFlags;
+    use cadence_core::store::WriteMode;
+    use std::sync::Arc;
+
+    let src_root = tempfile::tempdir().unwrap();
+    let ext_root = tempfile::tempdir().unwrap();
+    let dst_root = tempfile::tempdir().unwrap();
+    let song_path = src_root.path().join("song.json");
+    let ext_bank_path = ext_root.path().join("acid_live.grooves.json");
+    let bundle_dir = dst_root.path().join("portable_song");
+
+    let (project, _) = filter_groove_project_fixture();
+    cadence_formats::project::save_document(&song_path, &project, &LiveFlags::default()).unwrap();
+
+    let groove = FilterEnvPreset {
+        id: 5,
+        name: "05 Acid Strobe".into(),
+        category: "Acid".into(),
+        resolution: 16,
+        length: 8,
+        smooth_attack: false,
+        steps: vec![127, 0, 0, 110, 0, 95, 127, 0],
+    };
+    cadence_formats::filter_grooves::save_filter_grooves_file(
+        &ext_bank_path,
+        std::slice::from_ref(&groove),
+        WriteMode::CreateNew,
+    )
+    .unwrap();
+
+    let io = cadence::host::FormatsHostIo::default_os();
+    let config = UserConfig::default();
+    let mut app = App::start_session(
+        SessionSource::Open(song_path),
+        Arc::clone(&io),
+        &config,
+        Vec::new(),
+        SampleRoots::Only(Vec::new()),
+    )
+    .unwrap();
+    app.session(SessionOp::LoadGrooveBank {
+        path: ext_bank_path.clone(),
+    })
+    .unwrap();
+
+    let original_score = app.durable_document().score().clone();
+    let original_pcm = render_schedule_pcm(&[(0, &original_score)], 0, 32, Vec::new(), 24_000)
+        .unwrap()
+        .1;
+    let neutral_score = project.compile().unwrap();
+    let neutral_pcm = render_schedule_pcm(&[(0, &neutral_score)], 0, 32, Vec::new(), 24_000)
+        .unwrap()
+        .1;
+    assert_ne!(
+        original_pcm, neutral_pcm,
+        "custom groove slot must audibly differ from neutral fallback"
+    );
+
+    // Save portable bundle, then remove the external bank directory completely.
+    app.session(SessionOp::SaveBundle {
+        dir: bundle_dir.clone(),
+    })
+    .unwrap();
+    assert!(bundle_dir.join("presets/filter_grooves.json").is_file());
+    drop(ext_root);
+    assert!(!ext_bank_path.exists());
+
+    // Open bundle in an isolated fresh App with zero external preset roots.
+    let bundled_app = App::start_session(
+        SessionSource::Open(bundle_dir.join("project.json")),
+        io,
+        &config,
+        Vec::new(),
+        SampleRoots::Only(Vec::new()),
+    )
+    .unwrap();
+    assert!(bundled_app.assets().filter_grooves().warnings().is_empty());
+    assert_eq!(
+        bundled_app.assets().filter_grooves().compiled(5),
+        groove.compile()
+    );
+    let bundled_pcm = render_schedule_pcm(
+        &[(0, bundled_app.durable_document().score())],
+        0,
+        32,
+        Vec::new(),
+        24_000,
+    )
+    .unwrap()
+    .1;
+    assert_eq!(
+        bundled_pcm, original_pcm,
+        "isolated portable bundle offline render must match original byte-for-byte"
+    );
+}
+
+#[test]
+fn take_header_embeds_filter_grooves_for_deterministic_replay_and_export() {
+    use cadence_app::{LiveOp, SampleRoots, SessionOp, SessionSource, SwitchIntent};
+    use cadence_core::config::UserConfig;
+    use cadence_core::filter_patterns::FilterEnvPreset;
+    use cadence_core::mixer::LiveFlags;
+    use cadence_core::runtime::AudioSnapshot;
+    use cadence_core::store::WriteMode;
+    use std::sync::Arc;
+
+    let root = tempfile::tempdir().unwrap();
+    let song_path = root.path().join("song.json");
+    let bank_a_path = root.path().join("bank_a.grooves.json");
+    let bank_b_path = root.path().join("bank_b.grooves.json");
+    let take_path = root.path().join("session.take.jsonl");
+
+    let (project, _) = filter_groove_project_fixture();
+    cadence_formats::project::save_document(&song_path, &project, &LiveFlags::default()).unwrap();
+
+    let groove_a = FilterEnvPreset {
+        id: 5,
+        name: "05 Bank A Sync".into(),
+        category: "Custom".into(),
+        resolution: 16,
+        length: 8,
+        smooth_attack: false,
+        steps: vec![127, 0, 120, 0, 0, 100, 0, 90],
+    };
+    let groove_b = FilterEnvPreset {
+        id: 5,
+        name: "05 Bank B Flat".into(),
+        category: "Custom".into(),
+        resolution: 16,
+        length: 8,
+        smooth_attack: true,
+        steps: vec![0, 0, 0, 0, 127, 127, 127, 127],
+    };
+    cadence_formats::filter_grooves::save_filter_grooves_file(
+        &bank_a_path,
+        std::slice::from_ref(&groove_a),
+        WriteMode::CreateNew,
+    )
+    .unwrap();
+    cadence_formats::filter_grooves::save_filter_grooves_file(
+        &bank_b_path,
+        std::slice::from_ref(&groove_b),
+        WriteMode::CreateNew,
+    )
+    .unwrap();
+
+    let io = cadence::host::FormatsHostIo::default_os();
+    let config = UserConfig::default();
+    let mut app = App::start_session(
+        SessionSource::Open(song_path),
+        Arc::clone(&io),
+        &config,
+        Vec::new(),
+        SampleRoots::Only(Vec::new()),
+    )
+    .unwrap();
+    app.session(SessionOp::LoadGrooveBank { path: bank_a_path })
+        .unwrap();
+
+    // Arm take, start playback, record a live toggle so the take seals with events, and save it.
+    app.live(LiveOp::TakeArmed(SwitchIntent::Set(true)))
+        .unwrap();
+    app.live(LiveOp::Play { playing: true }).unwrap();
+    let snap_start = AudioSnapshot {
+        playing: true,
+        absolute_step: 0,
+        next_step: 0,
+        ..AudioSnapshot::default()
+    };
+    app.observe_snapshot(&snap_start);
+    let lane_id = app.document().project().lanes[0].id;
+    app.live(LiveOp::set_lane_muted(lane_id, true)).unwrap();
+    app.live(LiveOp::set_lane_muted(lane_id, false)).unwrap();
+    let snap_end = AudioSnapshot {
+        playing: true,
+        absolute_step: 32,
+        next_step: 32,
+        ..AudioSnapshot::default()
+    };
+    app.observe_snapshot(&snap_end);
+    app.live(LiveOp::Play { playing: false }).unwrap();
+    app.session(SessionOp::SaveTake {
+        path: Some(take_path.clone()),
+    })
+    .unwrap();
+
+    let loaded_take = cadence_formats::take::load_take(&take_path).unwrap();
+    assert_eq!(loaded_take.header.filter_grooves, vec![groove_a.clone()]);
+
+    // Render take while Bank A is active.
+    let wav_a = root.path().join("take_a.wav");
+    cadence::host::render_take(
+        &mut app,
+        &loaded_take,
+        0,
+        &wav_a,
+        24_000,
+        WriteMode::CreateNew,
+    )
+    .unwrap();
+
+    // Swap active session bank to a completely different Bank B, then render the same take again.
+    app.session(SessionOp::LoadGrooveBank { path: bank_b_path })
+        .unwrap();
+    assert_eq!(
+        app.assets().filter_grooves().compiled(5),
+        groove_b.compile()
+    );
+    let wav_b = root.path().join("take_b.wav");
+    cadence::host::render_take(
+        &mut app,
+        &loaded_take,
+        0,
+        &wav_b,
+        24_000,
+        WriteMode::CreateNew,
+    )
+    .unwrap();
+
+    assert_eq!(
+        std::fs::read(&wav_a).unwrap(),
+        std::fs::read(&wav_b).unwrap(),
+        "saved take must render identically regardless of active session groove bank"
+    );
+
+    // Confirm rendering under Bank B without embedded grooves would differ audibly.
+    let mut unembedded = loaded_take;
+    unembedded.header.filter_grooves.clear();
+    let wav_unembedded = root.path().join("take_bank_b.wav");
+    cadence::host::render_take(
+        &mut app,
+        &unembedded,
+        0,
+        &wav_unembedded,
+        24_000,
+        WriteMode::CreateNew,
+    )
+    .unwrap();
+    assert_ne!(
+        std::fs::read(&wav_a).unwrap(),
+        std::fs::read(&wav_unembedded).unwrap(),
+        "Bank A and Bank B must produce audibly distinct filter modulation"
+    );
+}

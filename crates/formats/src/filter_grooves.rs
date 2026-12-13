@@ -5,7 +5,7 @@ use crate::dto::config::{FilterEnvPresetDto, FilterGrooveFileDto};
 use anyhow::{ensure, Context, Result};
 use cadence_core::config::UserConfig;
 use cadence_core::filter_patterns::{
-    FilterEnvPreset, FilterGrooveCatalog, MAX_FILTER_GROOVES_BYTES,
+    FilterEnvPreset, FilterGrooveCatalog, GrooveBankRef, MAX_FILTER_GROOVES_BYTES,
 };
 use cadence_core::store;
 use std::path::{Path, PathBuf};
@@ -78,6 +78,21 @@ pub fn load_filter_grooves_from_roots(roots: &[PathBuf]) -> FilterGrooveCatalog 
     )
 }
 
+/// Resolve an explicit project [`GrooveBankRef`] first, then search `roots` in priority order.
+pub fn load_filter_grooves_for_project(
+    bank_ref: Option<&GrooveBankRef>,
+    asset_base: &Path,
+    roots: &[PathBuf],
+) -> FilterGrooveCatalog {
+    FilterGrooveCatalog::discover_for_project(
+        bank_ref,
+        asset_base,
+        roots,
+        |path| path.is_file().then(|| load_filter_grooves_file(path)),
+        FilterGrooveCatalog::empty,
+    )
+}
+
 /// Discover `filter_grooves.json` across default preset roots cleanly.
 pub fn discover_filter_grooves(
     project_path: Option<&Path>,
@@ -85,4 +100,18 @@ pub fn discover_filter_grooves(
 ) -> FilterGrooveCatalog {
     let roots = crate::presets::default_preset_roots(&[], project_path, config);
     load_filter_grooves_from_roots(&roots)
+}
+
+/// Discover filter grooves for a specific loaded project (honoring `project.groove_bank` first).
+pub fn discover_filter_grooves_for_project(
+    bank_ref: Option<&GrooveBankRef>,
+    project_path: Option<&Path>,
+    config: &UserConfig,
+) -> FilterGrooveCatalog {
+    let roots = crate::presets::default_preset_roots(&[], project_path, config);
+    let asset_base = project_path
+        .and_then(|p| p.parent())
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    load_filter_grooves_for_project(bank_ref, asset_base, &roots)
 }

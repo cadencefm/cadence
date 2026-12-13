@@ -3169,6 +3169,7 @@ pub fn build() -> Result<Project> {
         ducks,
         modulations,
         macros,
+        groove_bank: None,
         timing: LiveTiming::default(),
         end: EndRule::Stop,
     };

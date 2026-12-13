@@ -6,7 +6,9 @@ use cadence_core::config::{
     FontFamily, ThemeId, TopBarMeterMode, UserConfig, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH,
 };
 use cadence_core::domain::{NoteGate, Velocity};
-use cadence_core::filter_patterns::{FilterEnvPreset, MAX_FILTER_GROOVES_BYTES};
+use cadence_core::filter_patterns::{
+    FilterEnvPreset, FilterGrooveCatalog, MAX_FILTER_GROOVES_BYTES,
+};
 use cadence_core::follow::FollowMode;
 use cadence_core::live::{Change, Landed};
 use cadence_core::material::{
@@ -444,13 +446,18 @@ fn portable_bundle_copies_samples_and_uses_resolved_hints() {
     let out_dir = tempfile::tempdir().unwrap();
     let bundle_dir = out_dir.path().join("bundle");
     let hint = module_sample_key(rack_id, 2, snare_mod_id);
-    let plan = PortableBundle::prepare(&project, &LiveFlags::default(), |key, locator| {
-        if key == hint {
-            Some(hint_file.clone())
-        } else {
-            Some(src_dir.path().join(locator))
-        }
-    })
+    let plan = PortableBundle::prepare(
+        &project,
+        &LiveFlags::default(),
+        &FilterGrooveCatalog::empty(),
+        |key, locator| {
+            if key == hint {
+                Some(hint_file.clone())
+            } else {
+                Some(src_dir.path().join(locator))
+            }
+        },
+    )
     .unwrap();
     let report = save_portable_bundle(&plan, &bundle_dir).unwrap();
     assert_eq!(report.samples_copied, 2);
@@ -493,9 +500,12 @@ fn portable_bundle_failure_leaves_the_destination_untouched_and_can_be_retried()
     ];
     let mut project = Project::empty();
     project.racks.push(Rack::voice(1, "Kit", kit));
-    let bundle = PortableBundle::prepare(&project, &LiveFlags::default(), |_, locator| {
-        Some(source.join(locator))
-    })
+    let bundle = PortableBundle::prepare(
+        &project,
+        &LiveFlags::default(),
+        &FilterGrooveCatalog::empty(),
+        |_, locator| Some(source.join(locator)),
+    )
     .unwrap();
     // The second source disappears after resolution. The first must stay private.
     assert!(save_portable_bundle(&bundle, &target).is_err());
@@ -534,9 +544,13 @@ fn portable_bundle_accepts_only_one_competing_writer() {
                 move || {
                     let mut project = Project::demo();
                     project.title = cadence_core::domain::SongName::parse(name).unwrap();
-                    let plan =
-                        PortableBundle::prepare(&project, &LiveFlags::default(), |_, _| None)
-                            .unwrap();
+                    let plan = PortableBundle::prepare(
+                        &project,
+                        &LiveFlags::default(),
+                        &FilterGrooveCatalog::empty(),
+                        |_, _| None,
+                    )
+                    .unwrap();
                     gate.wait();
                     save_portable_bundle(&plan, target).ok().map(|_| name)
                 }
@@ -562,8 +576,13 @@ fn portable_bundle_leaves_linked_folders_and_unrelated_entries_intact() {
     let link = root.path().join("alias");
     fs::create_dir(&dir).unwrap();
     std::os::unix::fs::symlink(&dir, &link).unwrap();
-    let plan =
-        PortableBundle::prepare(&Project::demo(), &LiveFlags::default(), |_, _| None).unwrap();
+    let plan = PortableBundle::prepare(
+        &Project::demo(),
+        &LiveFlags::default(),
+        &FilterGrooveCatalog::empty(),
+        |_, _| None,
+    )
+    .unwrap();
     assert!(save_portable_bundle(&plan, &link).is_err());
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     fs::write(dir.join("notes.txt"), b"unrelated").unwrap();
@@ -585,6 +604,7 @@ fn take_journal_rejects_oversized_headers_and_never_truncates_an_existing_take()
         &[],
         0,
         None,
+        Vec::new(),
     );
     assert!(result.is_err());
     assert!(!path.exists());
@@ -610,6 +630,7 @@ fn take_journal_disk_and_memory_sinks_enforce_caps_recovery_and_strict_schema() 
         &[],
         0,
         None,
+        Vec::new(),
     )
     .unwrap();
     assert!(empty.seal(0).unwrap().is_none());
@@ -627,6 +648,7 @@ fn take_journal_disk_and_memory_sinks_enforce_caps_recovery_and_strict_schema() 
         &[],
         0,
         Some(seg),
+        Vec::new(),
     )
     .unwrap();
     journal.advance_to(16);
@@ -670,6 +692,7 @@ fn take_journal_disk_and_memory_sinks_enforce_caps_recovery_and_strict_schema() 
         project: Box::new(project.clone()),
         flags: flags.clone(),
         segment: None,
+        filter_grooves: Vec::new(),
     };
     let header_bytes = serde_json::to_vec(&TakeHeaderDto::from(&header))
         .unwrap()
@@ -688,6 +711,7 @@ fn take_journal_disk_and_memory_sinks_enforce_caps_recovery_and_strict_schema() 
         &[],
         0,
         None,
+        Vec::new(),
     )
     .unwrap();
     for i in 0..200u64 {
@@ -717,6 +741,7 @@ fn take_journal_disk_and_memory_sinks_enforce_caps_recovery_and_strict_schema() 
         &[],
         0,
         None,
+        Vec::new(),
     )
     .unwrap();
     for i in 0..200u64 {

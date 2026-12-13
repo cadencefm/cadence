@@ -25,6 +25,43 @@ pub const FILTER_ENV_PATTERN_COUNT: usize = 128;
 pub const MAX_FILTER_ENV_STEPS: usize = 64;
 pub const MAX_FILTER_GROOVES_BYTES: u64 = 512 * 1024;
 pub const DEFAULT_GROOVE_BANK_FILE: &str = "filter_grooves.json";
+pub const CUSTOM_GROOVE_BANK_FILE: &str = "custom.grooves.json";
+pub const MAX_GROOVE_BANK_PATH_LEN: usize = 512;
+
+/// Explicit reference to a project's external filter groove bank file and content identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrooveBankRef {
+    /// Portable relative locator (e.g. `presets/filter_grooves.json` or `presets/custom.grooves.json`).
+    pub path: String,
+    /// Deterministic 64-bit FNV-1a hex fingerprint of the bank's canonical groove definitions.
+    pub fingerprint: String,
+}
+
+impl GrooveBankRef {
+    pub fn validate(&self) -> Result<()> {
+        let trimmed = self.path.trim();
+        ensure!(
+            !trimmed.is_empty() && trimmed.len() <= MAX_GROOVE_BANK_PATH_LEN,
+            "Groove bank path must be 1..={MAX_GROOVE_BANK_PATH_LEN} bytes"
+        );
+        ensure!(
+            !trimmed.chars().any(char::is_control),
+            "Groove bank path must not contain control characters"
+        );
+        let p = Path::new(trimmed);
+        ensure!(
+            !p.is_absolute() && !trimmed.starts_with('/') && !trimmed.starts_with('\\'),
+            "Groove bank path must be relative, got '{trimmed}'"
+        );
+        let fp = self.fingerprint.as_bytes();
+        ensure!(
+            fp.len() == 16 && fp.iter().all(|b| b.is_ascii_hexdigit()),
+            "Groove bank fingerprint must be 16 hex characters, got '{}'",
+            self.fingerprint
+        );
+        Ok(())
+    }
+}
 
 /// Whether a JSON path follows a recognizable Filter Groove Bank naming convention
 /// (`filter_grooves.json`, `*.grooves.json`, or `*filter_groove*.json`).
@@ -337,6 +374,93 @@ impl FilterGrooveCatalog {
         let mut catalog = fallback();
         warnings.append(&mut catalog.warnings);
         catalog.with_warnings(warnings)
+    }
+
+    /// Resolve a project's explicit [`GrooveBankRef`] first (verifying its content fingerprint
+    /// and surfacing explicit warnings on drift or absence), falling back to root discovery.
+    pub fn discover_for_project(
+        bank_ref: Option<&GrooveBankRef>,
+        asset_base: &Path,
+        roots: &[PathBuf],
+        mut read: impl FnMut(&Path) -> Option<Result<Self>>,
+        fallback: impl FnOnce() -> Self,
+    ) -> Self {
+        let mut warnings = Vec::new();
+        if let Some(reference) = bank_ref {
+            let mut candidates = Vec::with_capacity(roots.len() + 1);
+            let rel = Path::new(&reference.path);
+            candidates.push(asset_base.join(rel));
+            for root in roots {
+                let candidate = root.join(rel);
+                if !candidates.contains(&candidate) {
+                    candidates.push(candidate);
+                }
+            }
+            let mut saw_error = false;
+            for candidate in &candidates {
+                match read(candidate) {
+                    Some(Ok(mut catalog)) => {
+                        let actual = catalog.fingerprint();
+                        if actual != reference.fingerprint {
+                            warnings.push(format!(
+                                "Project groove bank '{}' changed since save (expected {}, found {})",
+                                reference.path, reference.fingerprint, actual
+                            ));
+                        }
+                        warnings.append(&mut catalog.warnings);
+                        return catalog.with_warnings(warnings);
+                    }
+                    Some(Err(error)) => {
+                        saw_error = true;
+                        warnings.push(format!("{}: {error:#}", candidate.display()));
+                    }
+                    None => {}
+                }
+            }
+            if !saw_error {
+                warnings.push(format!(
+                    "Project groove bank '{}' was not found",
+                    reference.path
+                ));
+            }
+        }
+        let mut catalog = Self::discover_with(roots, read, fallback);
+        warnings.append(&mut catalog.warnings);
+        catalog.with_warnings(warnings)
+    }
+
+    /// Deterministic 64-bit FNV-1a hex fingerprint of this bank's canonical sorted grooves.
+    pub fn fingerprint(&self) -> String {
+        const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+        const PRIME: u64 = 0x0000_0100_0000_01b3;
+        let mut hash = OFFSET;
+        let mut mix = |bytes: &[u8]| {
+            for &b in bytes {
+                hash ^= u64::from(b);
+                hash = hash.wrapping_mul(PRIME);
+            }
+        };
+        mix(&(self.grooves.len() as u64).to_le_bytes());
+        for g in &self.grooves {
+            mix(&[g.id, g.resolution, u8::from(g.smooth_attack)]);
+            mix(&(g.name.len() as u32).to_le_bytes());
+            mix(g.name.as_bytes());
+            mix(&(g.category.len() as u32).to_le_bytes());
+            mix(g.category.as_bytes());
+            mix(&(g.steps.len() as u32).to_le_bytes());
+            mix(&g.steps);
+        }
+        format!("{hash:016x}")
+    }
+
+    /// Extract sorted unique groove definitions matching `slots` from this bank.
+    pub fn referenced_grooves(&self, slots: impl IntoIterator<Item = u8>) -> Vec<FilterEnvPreset> {
+        let mut ids: Vec<u8> = slots.into_iter().collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter()
+            .filter_map(|id| self.get(id).cloned())
+            .collect()
     }
 
     /// Empty catalog: every lookup returns [`CompiledFilterPattern::neutral`].

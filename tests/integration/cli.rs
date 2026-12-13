@@ -1201,6 +1201,7 @@ fn cli_renders_take_stems_and_atomic_render_report() {
         &[],
         0,
         Some(seg),
+        Vec::new(),
     )
     .unwrap();
     journal.advance_to(16);

@@ -1167,6 +1167,7 @@ impl RbsSong {
             // PCF Freq, Echo Feedback, and 808/909 Cutoff take effect immediately instead of
             // being shadowed by static macro evaluation (`apply_static_macros`).
             macros: Vec::new(),
+            groove_bank: None,
             timing: Default::default(),
             end: if self.loop_on {
                 EndRule::Loop
