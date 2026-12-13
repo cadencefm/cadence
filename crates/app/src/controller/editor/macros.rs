@@ -226,3 +226,59 @@ mod tests {
         assert_eq!(app.document().revision(), revision);
     }
 }
+
+// ─── Macro Binding Picker ────────────────────────────────────────────────────
+mod macro_pickers {
+    use crate::controller::editor::picker::{Pick, Picker};
+    use crate::*;
+    use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS};
+
+    impl crate::Editor {
+        pub(in crate::controller) fn open_macro_bind_picker(
+            &mut self,
+            params: Parameters<'_>,
+            slot: u8,
+        ) -> Result<String> {
+            let project = params.project();
+            let existing_bindings: Vec<ParamRef> = project
+                .macro_control(slot)
+                .map(|m| m.bindings.iter().map(|b| b.target).collect())
+                .unwrap_or_default();
+            ensure!(
+                existing_bindings.len() < MAX_MACRO_BINDINGS,
+                "Macro M{} already has the maximum {MAX_MACRO_BINDINGS} bindings",
+                usize::from(slot) + 1
+            );
+            let all = params.all_bindable_macro_targets();
+            ensure!(
+                !all.is_empty(),
+                "No bindable parameters exist in this project yet"
+            );
+            let mname = project
+                .macro_control(slot)
+                .map_or_else(|| MacroControl::default_name(slot), |m| m.name.clone());
+            let rows = all.into_iter().map(|(addr, name, cur)| {
+                let detail = if existing_bindings.contains(&addr) {
+                    format!("{cur} · [bound]")
+                } else {
+                    cur
+                };
+                (addr, name, detail)
+            });
+            Ok(self.open_picker(Picker::choices(
+                format!("BIND TARGET → M{} {mname}", usize::from(slot) + 1),
+                "No binding added",
+                rows,
+                None,
+                |target| {
+                    Pick::action(ParamOp::BindMacro {
+                        index: slot,
+                        target,
+                        min: 0.0,
+                        max: 1.0,
+                    })
+                },
+            )))
+        }
+    }
+}

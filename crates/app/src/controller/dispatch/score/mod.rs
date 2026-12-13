@@ -1,9 +1,18 @@
 //! Structural score plans read one workspace occurrence and the authored song.
 use super::*;
+
+mod globals;
+mod lanes;
+mod sections;
+
 use crate::document::{CoalesceKey, SongEdit};
 use crate::workspace::EditFocus;
 use cadence_core::material::MAX_DERIVED_OFFSET;
 use cadence_core::music::TimeSignature;
+pub(crate) use globals::{TimingChange, TimingField};
+pub(in crate::controller::dispatch) use lanes::{
+    block_label, LaneSound, PlaceNodeSpec, PlacedLaneSpec, UpdatePlacementSpec,
+};
 
 pub(in crate::controller) const MIN_PLACEMENT_STEPS: u32 = 4;
 
@@ -176,7 +185,7 @@ impl ScorePlanner<'_> {
         let label = if direction.is_some() {
             format!(
                 "Updated {}",
-                super::material::block_label(project, block.home, Some(placement.node))
+                block_label(project, block.home, Some(placement.node))
             )
         } else {
             "Reset placement context".into()
@@ -253,10 +262,10 @@ impl ScorePlanner<'_> {
     fn reset(&self, target: ScoreControl) -> Result<Option<SongEdit>> {
         let edit = match target {
             ScoreControl::Pin(pin) => self.pin(pin, None, None)?,
-            ScoreControl::SectionKey(id) => self.document.apply_set_section_key(id, None)?,
-            ScoreControl::SectionTimeSignature(id) => {
-                self.document.apply_set_section_time_signature(id, None)?
-            }
+            ScoreControl::SectionKey(id) => self.document.apply_set_section_key(id, None, None)?,
+            ScoreControl::SectionTimeSignature(id) => self
+                .document
+                .apply_set_section_time_signature(id, None, false)?,
             ScoreControl::PlacementContext(id) => self.context(id, None, false)?,
             ScoreControl::PlacementScope(id) => match self.block(id)?.home {
                 Home::Instance(_) => self.revert_section_block(id)?,
@@ -304,7 +313,7 @@ impl ScorePlanner<'_> {
                     .clamp(steps, cadence_core::material::MAX_SONG_STEPS as i64)
                     as u32;
                 self.document
-                    .apply_resize_section_with_coalesce(section, next, Some(repeat))?
+                    .apply_resize_section(section, next, Some(repeat))?
             }
             ScoreControl::SectionRepeat(section) => {
                 project.section(section).context("Section missing")?;
@@ -329,11 +338,8 @@ impl ScorePlanner<'_> {
                         scale: project.scale.clone(),
                     },
                 };
-                self.document.apply_set_section_key_with_coalesce(
-                    section,
-                    Some(key),
-                    Some(repeat),
-                )?
+                self.document
+                    .apply_set_section_key(section, Some(key), Some(repeat))?
             }
             ScoreControl::SectionTimeSignature(section) => {
                 let meter = project
@@ -350,7 +356,7 @@ impl ScorePlanner<'_> {
                 let next = (index as isize + step).rem_euclid(choices.len() as isize + 1) as usize;
                 let meter = next.checked_sub(1).map(|i| choices[i]);
                 self.document
-                    .apply_set_section_time_signature_coalesced(section, meter, repeat)?
+                    .apply_set_section_time_signature(section, meter, repeat)?
             }
             ScoreControl::PlacementScope(id) => match self.block(id)?.home {
                 Home::Section(_) => self.own_section_block(Some(id))?,
@@ -437,7 +443,7 @@ impl ScorePlanner<'_> {
         let within = home.instance().and_then(|at| {
             project
                 .section(at.section)
-                .map(|sec| sections::PlacedSection::from((&at, sec)))
+                .map(|sec| crate::sections::PlacedSection::from((&at, sec)))
         });
         if let Some(placed) = &within {
             let local = start - i64::from(placed.start_step);
@@ -450,7 +456,7 @@ impl ScorePlanner<'_> {
         if home == Home::Song && end_bar > project.bars.get() {
             edits.push(Edit::SetBars { bars: end_bar });
         }
-        let what = super::material::block_label(project, home, block.as_play().map(|pl| pl.node));
+        let what = block_label(project, home, block.as_play().map(|pl| pl.node));
         let label = match (&within, moved_start) {
             (None, true) => {
                 let span = bar_map.bar_at_step(start as u64);
@@ -638,9 +644,9 @@ impl ScorePlanner<'_> {
                 duration_steps,
                 phase,
                 voice,
-            } => one(doc.apply_placed_lane(material::PlacedLaneSpec {
+            } => one(doc.apply_placed_lane(PlacedLaneSpec {
                 name,
-                sound: material::LaneSound::Rack(id),
+                sound: LaneSound::Rack(id),
                 length_steps,
                 events,
                 start_step,
@@ -661,7 +667,7 @@ impl ScorePlanner<'_> {
                 offset_steps,
                 context,
                 voice,
-            } => one(doc.apply_place_node(material::PlaceNodeSpec {
+            } => one(doc.apply_place_node(PlaceNodeSpec {
                 lane,
                 node,
                 start_step,
@@ -682,7 +688,7 @@ impl ScorePlanner<'_> {
                 voice,
             } => opt(doc.apply_update_placement(
                 self.score,
-                material::UpdatePlacementSpec {
+                UpdatePlacementSpec {
                     placement,
                     node,
                     start_step,
@@ -728,10 +734,10 @@ impl ScorePlanner<'_> {
             ScoreEdit::ResizeSection {
                 section,
                 length_steps,
-            } => one(doc.apply_resize_section(section, length_steps)),
+            } => one(doc.apply_resize_section(section, length_steps, None)),
             ScoreEdit::DeleteSection { section } => one(doc.delete_section(section)),
             ScoreEdit::SetSectionKey { section, key } => {
-                one(doc.apply_set_section_key(section, key))
+                one(doc.apply_set_section_key(section, key, None))
             }
             ScoreEdit::SetSectionHarmony { section, harmony } => {
                 one(doc.apply_set_section_harmony(section, harmony))
@@ -742,7 +748,7 @@ impl ScorePlanner<'_> {
             ScoreEdit::SetSectionTimeSignature {
                 section,
                 time_signature,
-            } => one(doc.apply_set_section_time_signature(section, time_signature)),
+            } => one(doc.apply_set_section_time_signature(section, time_signature, false)),
             ScoreEdit::SetSectionFeel { section, amount } => {
                 one(doc.apply_set_section_feel(section, amount))
             }

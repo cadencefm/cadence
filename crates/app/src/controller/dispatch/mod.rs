@@ -26,10 +26,11 @@ pub use score::{ScoreGesture, SpanEdge};
 mod session;
 pub(crate) mod zones;
 
-pub(crate) use material::{push_modulation, TimingChange, TimingField};
+pub(crate) use material::push_modulation;
 pub(crate) use mixer::push_rack_send;
 pub(crate) use playback::assets::publication::AssetSave;
 pub(crate) use sample::{RegionChange, SliceGesture};
+pub(crate) use score::{TimingChange, TimingField};
 
 #[cfg(test)]
 mod tests;

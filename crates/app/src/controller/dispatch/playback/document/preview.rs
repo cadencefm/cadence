@@ -72,6 +72,15 @@ impl Document {
         self.preview.is_some()
     }
 
+    pub(crate) fn authored_samples<'a>(
+        &'a self,
+        assets: &'a AssetCatalogs,
+    ) -> &'a crate::controller::dispatch::playback::assets::ResolvedSamples {
+        self.preview
+            .as_ref()
+            .map_or_else(|| assets.resolved(), |trial| &trial.original_samples)
+    }
+
     pub(in crate::controller::dispatch::playback) fn prepare_trial(
         &self,
         edit: Option<Edit>,

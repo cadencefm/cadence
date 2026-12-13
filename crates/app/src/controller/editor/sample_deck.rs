@@ -671,3 +671,51 @@ mod tests {
         assert_eq!((looped.loop_start, looped.loop_end), (24, 85));
     }
 }
+
+// ─── Sample Slice-to-Kit Picker ──────────────────────────────────────────────
+mod sample_pickers {
+    use crate::controller::editor::picker::{Pick, Picker};
+    use crate::*;
+
+    impl crate::Editor {
+        pub(in crate::controller) fn open_slice_to_kit_picker(
+            &mut self,
+            document: &Document,
+            assets: &AssetCatalogs,
+            rack: Id,
+            zone: u16,
+            module: u16,
+        ) -> Result<String> {
+            let key = cadence_core::rack::module_sample_key(rack, zone, module);
+            let smp = crate::param_ops::sampler_module(document.project(), key)
+                .context("Sampler module missing")?;
+            let sample = assets
+                .resolved()
+                .sample(key)
+                .context("Load a sample before slicing to a Rack kit")?;
+            let pad_count = smp.kit_markers(sample.frames)?.count();
+            let items = vec![
+            (
+                Pick::action(SampleSongOp::SliceToRackKit{rack,zone,module,replace_existing:false,create_node:true,choke_group:Some(1),kit_name:None}),
+                format!("New Rack Kit + Slice Notes Node ({pad_count} pads)"),
+                "Creates a new chromatic Voice Rack Kit (C2+), sequential Notes node & Arrange Placement".into(),
+            ),
+            (
+                Pick::action(SampleSongOp::SliceToRackKit{rack,zone,module,replace_existing:false,create_node:false,choke_group:Some(1),kit_name:None}),
+                format!("New Rack Kit Only ({pad_count} pads)"),
+                "Creates a new chromatic Voice Rack Kit (C2+) with choke group 1".into(),
+            ),
+            (
+                Pick::action(SampleSongOp::SliceToRackKit{rack,zone,module,replace_existing:true,create_node:false,choke_group:Some(1),kit_name:None}),
+                format!("Replace Current Rack with Sliced Kit ({pad_count} pads)"),
+                "Replaces this Rack's voice zones with the sliced kit (single undoable step)".into(),
+            ),
+        ];
+            Ok(self.open_picker(Picker::actions(
+                format!("SLICE TO RACK KIT · {} ({pad_count} pads)", sample.name),
+                "Slice to Rack Kit cancelled",
+                items,
+            )))
+        }
+    }
+}

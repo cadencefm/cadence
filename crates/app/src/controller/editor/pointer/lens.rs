@@ -222,9 +222,31 @@ impl LensSource {
         tile: TileId,
         (rack, zone, module): (Id, u16, u16),
     ) -> Option<Self> {
+        Self::sample_for_target_in(document, assets.resolved(), tile, (rack, zone, module))
+    }
+
+    pub(crate) fn authored_sample_for_target(
+        document: &crate::Document,
+        assets: &crate::AssetCatalogs,
+        tile: TileId,
+        (rack, zone, module): (Id, u16, u16),
+    ) -> Option<Self> {
+        Self::sample_for_target_in(
+            document,
+            document.authored_samples(assets),
+            tile,
+            (rack, zone, module),
+        )
+    }
+
+    fn sample_for_target_in(
+        document: &crate::Document,
+        samples: &crate::controller::dispatch::playback::assets::ResolvedSamples,
+        tile: TileId,
+        (rack, zone, module): (Id, u16, u16),
+    ) -> Option<Self> {
         let identity = document.zone_identity(rack, zone)?;
-        let buffer = assets
-            .resolved()
+        let buffer = samples
             .sample(cadence_core::rack::module_sample_key(rack, zone, module))
             .map(|sample| Buffer(Arc::downgrade(sample)));
         Some(Self {
@@ -240,20 +262,33 @@ impl LensSource {
         })
     }
 
-    pub(crate) fn current_sample(
+    pub(crate) fn current_authored_sample(
         &self,
         document: &Document,
         workspace: &crate::workspace::Workspace,
         assets: &AssetCatalogs,
     ) -> Option<(Id, u16, u16)> {
         let Subject::Sample {
-            rack, zone, module, ..
-        } = self.subject
+            rack,
+            zone,
+            module,
+            identity,
+            buffer,
+        } = &self.subject
         else {
             return None;
         };
-        (self.tile == workspace.layout().focus() && self.is_current(document, workspace, assets))
-            .then_some((rack, zone, module))
+        let valid = self.tile == workspace.layout().focus()
+            && self.revision == document.revision()
+            && document.zone_identity(*rack, *zone).as_ref() == Some(identity)
+            && workspace.sample_target_at(document.authored_project(), Some(self.tile))
+                == Some((*rack, *zone, *module))
+            && document
+                .authored_samples(assets)
+                .sample(cadence_core::rack::module_sample_key(*rack, *zone, *module))
+                .map(|s| Buffer(Arc::downgrade(s)))
+                == *buffer;
+        valid.then_some((*rack, *zone, *module))
     }
 
     pub(crate) fn is_current(

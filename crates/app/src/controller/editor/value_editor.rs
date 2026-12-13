@@ -119,13 +119,17 @@ enum SampleInput {
 
 impl SampleInput {
     fn capture(self, fields: &Fields<'_>, target: (Id, u16, u16)) -> Result<ValueInputTarget> {
-        let source = LensSource::sample_for_target(
+        let source = LensSource::authored_sample_for_target(
             fields.document,
             fields.assets,
             fields.workspace.layout().focus(),
             target,
         )
-        .filter(|source| source.is_current(fields.document, fields.workspace, fields.assets))
+        .filter(|source| {
+            source
+                .current_authored_sample(fields.document, fields.workspace, fields.assets)
+                .is_some()
+        })
         .context(SAMPLE_CHANGED)?;
         Ok(ValueInputTarget::Sample { source, edit: self })
     }
@@ -379,14 +383,14 @@ impl ValueInput {
         let input = self;
         let title = if let ValueInputTarget::NodeValue { node, .. } = &input.target {
             document
-                .project()
+                .authored_project()
                 .node(*node)
                 .map_or_else(|| "Missing source".into(), |n| n.display_name())
         } else {
             input.prompt.title.clone()
         };
         let expired = matches!(&input.target,
-            ValueInputTarget::Sample { source, .. } if source.current_sample(document,workspace,assets).is_none());
+            ValueInputTarget::Sample { source, .. } if source.current_authored_sample(document, workspace, assets).is_none());
         ValueInputView {
             title,
             subtitle: input.prompt.subtitle.clone(),
@@ -428,8 +432,12 @@ impl<'a> Fields<'a> {
             document: playback.document(),
             workspace,
             assets,
-            params: Parameters::for_edit(playback, assets, workspace.arrange().step),
+            params: Parameters::for_authored_edit(playback, assets, workspace.arrange().step),
         }
+    }
+
+    fn authored_project(&self) -> &'a Project {
+        self.document.authored_project()
     }
 
     fn open_value_input_state(
@@ -459,15 +467,14 @@ impl<'a> Fields<'a> {
     pub(in crate::controller) fn begin_value_input(&self, initial: String) -> Result<ValuePrompt> {
         let value = self
             .workspace
-            .value_cursor(self.document.project())
+            .value_cursor(self.authored_project())
             .context("Open a literal value source")?;
         ensure!(
             self.workspace.pattern_canvas_focused(),
             "Focus the value canvas first"
         );
         let title = self
-            .document
-            .project()
+            .authored_project()
             .node(value.node)
             .map_or_else(|| "Missing source".into(), |n| n.display_name());
         let units_hint = if value.unit == ValueUnit::Degrees {
@@ -513,7 +520,7 @@ impl<'a> Fields<'a> {
                 module,
                 param,
             } if self.workspace.sample_target_at(
-                self.document.project(),
+                self.authored_project(),
                 Some(self.workspace.layout().focus()),
             ) == Some((rack, zone, module)) =>
             {
@@ -545,7 +552,7 @@ impl<'a> Fields<'a> {
             .document
             .zone_identity(rack, zone)
             .context("Rack zone missing")?;
-        let owner = self.document.project().rack(rack).context("Rack missing")?;
+        let owner = self.authored_project().rack(rack).context("Rack missing")?;
         let current = owner
             .voice_patch()
             .and_then(|voice| voice.zone(zone))
@@ -622,12 +629,11 @@ impl<'a> Fields<'a> {
         let block = self
             .workspace
             .arrange()
-            .block(self.document.project(), placement)
+            .block(self.authored_project(), placement)
             .context("Placement missing")?;
         let node_name = match &block.kind {
             BlockKind::Play { placement, .. } => self
-                .document
-                .project()
+                .authored_project()
                 .node(placement.node)
                 .context("Material missing")?
                 .display_name(),
@@ -667,8 +673,8 @@ impl<'a> Fields<'a> {
         &self,
         pin: ScorePin,
     ) -> Result<ValuePrompt> {
-        let owner = pin.scope.label(self.document.project())?;
-        let source = if pin.value(self.document.project())?.is_some() {
+        let owner = pin.scope.label(self.authored_project())?;
+        let source = if pin.value(self.authored_project())?.is_some() {
             "pinned"
         } else {
             match pin.scope {
@@ -699,7 +705,7 @@ impl<'a> Fields<'a> {
         &self,
         heard: u64,
     ) -> Result<ValuePrompt> {
-        let project = self.document.project();
+        let project = self.authored_project();
         let max_bars = project.bars.get();
         let current_bar = (project.bar_map().bar_at_step(heard).bar + 1).min(max_bars);
         self.open_value_input_state(
@@ -792,7 +798,7 @@ impl<'a> Fields<'a> {
         &self,
         initial: String,
     ) -> Result<ValuePrompt> {
-        let current = self.document.project().time_signature;
+        let current = self.authored_project().time_signature;
         self.open_value_input_state(
             ValueInputTarget::SongTimeSignature,
             ValueInputPrompt {
@@ -816,8 +822,7 @@ impl<'a> Fields<'a> {
         initial: String,
     ) -> Result<ValuePrompt> {
         let sec = self
-            .document
-            .project()
+            .authored_project()
             .section(section)
             .context("Section missing")?;
         let section_name = sec.name.clone();
@@ -825,7 +830,7 @@ impl<'a> Fields<'a> {
             Some(ts) => format!("{} ({} steps/bar)", ts.label(), ts.steps_per_bar()),
             None => format!(
                 "Inherit ({})",
-                self.document.project().time_signature.label()
+                self.authored_project().time_signature.label()
             ),
         };
         self.open_value_input_state(
@@ -846,7 +851,7 @@ impl<'a> Fields<'a> {
         &self,
         initial: String,
     ) -> Result<ValuePrompt> {
-        let current_root = self.document.project().root_midi;
+        let current_root = self.authored_project().root_midi;
         self.open_value_input_state(
             ValueInputTarget::SongKeyRoot,
             ValueInputPrompt {
@@ -864,7 +869,7 @@ impl<'a> Fields<'a> {
         &self,
         initial: String,
     ) -> Result<ValuePrompt> {
-        let current_bars = self.document.project().bars.get();
+        let current_bars = self.authored_project().bars.get();
         self.open_value_input_state(
             ValueInputTarget::SongBars,
             ValueInputPrompt {
@@ -920,7 +925,7 @@ impl<'a> Fields<'a> {
         &self,
         initial: String,
     ) -> Result<ValuePrompt> {
-        let current_steps = self.document.project().timing.late_tolerance_steps;
+        let current_steps = self.authored_project().timing.late_tolerance_steps;
         self.open_value_input_state(
             ValueInputTarget::SettingsLateTolerance,
             ValueInputPrompt {
@@ -969,7 +974,7 @@ impl<'a> Fields<'a> {
         to_module: u16,
         to_port: InPort,
     ) -> Result<ValuePrompt> {
-        let rack_obj = self.document.project().rack(rack).context("Rack missing")?;
+        let rack_obj = self.authored_project().rack(rack).context("Rack missing")?;
         let voice = rack_obj.voice_patch().context("Rack has no voice stage")?;
         let z = voice
             .zone(zone)
@@ -1014,7 +1019,7 @@ impl<'a> Fields<'a> {
         rack: Id,
         pin_index: usize,
     ) -> Result<ValuePrompt> {
-        let rack_obj = self.document.project().rack(rack).context("Rack missing")?;
+        let rack_obj = self.authored_project().rack(rack).context("Rack missing")?;
         let voice = rack_obj.voice_patch().context("Rack has no voice stage")?;
         let pin = voice
             .panel_pins
@@ -1045,7 +1050,7 @@ impl<'a> Fields<'a> {
         &self,
         entity: EntityRef,
     ) -> Result<ValuePrompt> {
-        let project = self.document.project();
+        let project = self.authored_project();
         let (kind_label, subtitle, current_name, units_hint) = match entity {
             EntityRef::Rack(RackRef::Rack(id)) => {
                 let rack = project.rack(id).context("Rack missing")?;
@@ -1076,7 +1081,7 @@ impl<'a> Fields<'a> {
                     "Effect",
                     format!(
                         "{}  ·  {}",
-                        workspace::mixer::label(self.document.project(), owner),
+                        workspace::mixer::label(self.authored_project(), owner),
                         dev.kind.label()
                     ),
                     dev.name.clone(),
@@ -1128,7 +1133,7 @@ impl<'a> Fields<'a> {
                     "Zone",
                     format!(
                         "{} · z{zone}",
-                        workspace::mixer::label(self.document.project(), RackRef::Rack(rack))
+                        workspace::mixer::label(self.authored_project(), RackRef::Rack(rack))
                     ),
                     item.name.clone(),
                     "1–32 printable characters",
@@ -1143,7 +1148,7 @@ impl<'a> Fields<'a> {
                     "Modulator",
                     format!(
                         "{} · {}",
-                        workspace::mixer::label(self.document.project(), rack),
+                        workspace::mixer::label(self.authored_project(), rack),
                         item.kind.label()
                     ),
                     item.name.clone(),
@@ -1178,7 +1183,7 @@ impl<'a> Fields<'a> {
     }
 
     fn block_time_signature(&self, block: &Block) -> TimeSignature {
-        let project = self.document.project();
+        let project = self.authored_project();
         if let Some(at) = block.home.instance() {
             if let Some(ts) = project
                 .section(at.section)
@@ -1194,10 +1199,10 @@ impl<'a> Fields<'a> {
         let block = self
             .workspace
             .arrange()
-            .block(self.document.project(), placement)
+            .block(self.authored_project(), placement)
             .context("Placement missing")?;
         let placed = self.document.placed_section_of(block.home);
-        let project = self.document.project();
+        let project = self.authored_project();
         let bar_map = project.bar_map();
         let meter = self.block_time_signature(&block);
         let start = match drafts::form::parse_placement_position_in(trimmed, &bar_map, meter)? {
@@ -1364,7 +1369,7 @@ impl<'a> Fields<'a> {
                 let block = self
                     .workspace
                     .arrange()
-                    .block(self.document.project(), *placement)
+                    .block(self.authored_project(), *placement)
                     .context("Placement missing")?;
                 Ok(ParsedValueInput {
                     preview: Some(
@@ -1447,7 +1452,7 @@ impl<'a> Fields<'a> {
                 }
                 let (time_signature, preview) =
                     if is_clear_keyword(trimmed) || trimmed.eq_ignore_ascii_case("song") {
-                        let song = self.document.project().time_signature;
+                        let song = self.authored_project().time_signature;
                         (None, format!("Inherit ({})", song.label()))
                     } else {
                         let ts = TimeSignature::parse(trimmed)?;
@@ -1478,7 +1483,7 @@ impl<'a> Fields<'a> {
                     op: ValueSubmission::Author(
                         ScoreEdit::SetKey {
                             root_midi: midi,
-                            scale: self.document.project().scale.clone(),
+                            scale: self.authored_project().scale.clone(),
                         }
                         .into(),
                     ),
@@ -1498,7 +1503,7 @@ impl<'a> Fields<'a> {
                     (1..=MAX_BARS).contains(&bars),
                     "Song length must be 1..{MAX_BARS} bars"
                 );
-                let steps = self.document.project().bar_map().bar_start(bars);
+                let steps = self.authored_project().bar_map().bar_start(bars);
                 Ok(ParsedValueInput {
                     preview: Some(format!("{bars} bars ({steps} steps)")),
                     op: ValueSubmission::Author(ScoreEdit::SetBars { bars: bars as u32 }.into()),
@@ -1617,7 +1622,7 @@ impl<'a> Fields<'a> {
             }
             ValueInputTarget::Sample { source, edit } => {
                 let (rack, zone, module) = source
-                    .current_sample(self.document, self.workspace, self.assets)
+                    .current_authored_sample(self.document, self.workspace, self.assets)
                     .context(SAMPLE_CHANGED)?;
                 match *edit {
                     SampleInput::SliceLabel(slice_index) => {
@@ -1631,7 +1636,7 @@ impl<'a> Fields<'a> {
                             op: if for_commit {
                                 let key = cadence_core::rack::module_sample_key(rack, zone, module);
                                 let mut slices =
-                                    crate::param_ops::sampler_module(self.document.project(), key)
+                                    crate::param_ops::sampler_module(self.authored_project(), key)
                                         .context(SAMPLE_CHANGED)?
                                         .slices
                                         .clone();
@@ -1667,8 +1672,8 @@ impl<'a> Fields<'a> {
                         let frame: usize =
                             trimmed.parse().context("Enter a sample frame number")?;
                         let sample = self
-                            .assets
-                            .resolved()
+                            .document
+                            .authored_samples(self.assets)
                             .sample(cadence_core::rack::module_sample_key(rack, zone, module))
                             .context(SAMPLE_CHANGED)?;
                         ensure!(frame < sample.frames, "Frame must be within the sample");
@@ -1723,64 +1728,7 @@ impl<'a> Fields<'a> {
                 if trimmed.is_empty() {
                     anyhow::bail!("Name cannot be empty");
                 }
-                let project = self.document.project();
-                let clean = match entity {
-                    EntityRef::Rack(RackRef::Rack(id)) => {
-                        drafts::form::validate_new_name(
-                            trimmed,
-                            project
-                                .racks
-                                .iter()
-                                .filter(|r| r.id != *id)
-                                .map(|r| r.name.as_str()),
-                            80,
-                        )?;
-                        trimmed.to_string()
-                    }
-                    EntityRef::Lane(id) => {
-                        drafts::form::validate_new_name(
-                            trimmed,
-                            project
-                                .lanes
-                                .iter()
-                                .filter(|l| l.id != *id)
-                                .map(|l| l.name.as_str()),
-                            120,
-                        )?;
-                        trimmed.to_string()
-                    }
-                    EntityRef::Effect(_) => {
-                        drafts::form::validate_printable_name("Effect", trimmed, 80)?
-                    }
-                    EntityRef::Macro(_) => drafts::form::validate_printable_name(
-                        "Macro",
-                        trimmed,
-                        cadence_core::macros::MAX_MACRO_NAME_LEN,
-                    )?,
-                    EntityRef::Section(id) => {
-                        drafts::form::validate_new_name(
-                            trimmed,
-                            project
-                                .sections
-                                .iter()
-                                .filter(|s| s.id != *id)
-                                .map(|s| s.name.as_str()),
-                            120,
-                        )?;
-                        trimmed.to_string()
-                    }
-                    EntityRef::Node(id) => {
-                        self.document.plan_node_rename(*id, Some(trimmed))?;
-                        trimmed.to_string()
-                    }
-                    EntityRef::Module { .. } | EntityRef::Zone { .. } => {
-                        drafts::form::validate_printable_name(entity.badge(), trimmed, 32)?
-                    }
-                    EntityRef::RackMod { .. } => {
-                        drafts::form::validate_printable_name("Modulator", trimmed, 80)?
-                    }
-                    other => bail!("{} entities cannot be renamed here", other.badge()),
-                };
+                let clean = self.document.validate_entity_rename(*entity, trimmed)?;
                 Ok(ParsedValueInput {
                     preview: Some(clean.clone()),
                     op: rename(*entity, clean)?,
@@ -1811,7 +1759,7 @@ impl<'a> Fields<'a> {
     ) -> Result<ValuePrompt> {
         let target = SampleInput::SliceLabel(slice_index).capture(self, (rack, zone, module))?;
         let current_label = crate::param_ops::sampler_module(
-            self.document.project(),
+            self.authored_project(),
             cadence_core::rack::module_sample_key(rack, zone, module),
         )
         .and_then(|smp| smp.slices.get(slice_index))
@@ -1844,7 +1792,7 @@ impl<'a> Fields<'a> {
         let target @ (rack, zone, module) = self
             .workspace
             .sample_target_at(
-                self.document.project(),
+                self.authored_project(),
                 Some(self.workspace.layout().focus()),
             )
             .context("Open a sampler first")?;
@@ -2716,5 +2664,195 @@ mod tests {
                 .name,
             "LeadOsc"
         );
+    }
+
+    #[test]
+    fn value_input_stacked_over_preset_browser_commits_authored_and_restores_preview_feedback_on_error(
+    ) {
+        use cadence_core::presets::{PresetCatalog, PresetEntry};
+        use cadence_core::rack::{ModuleKind, RackPatch, RackZone};
+        use cadence_core::sampler::SampleSlice;
+
+        let dir = tempfile::tempdir().unwrap();
+        let wav_path = dir.path().join("loop.wav");
+        let pcm = vec![0.25_f32; 4800];
+        let wav_bytes = cadence_core::sampler::encode_wav_with_metadata_bytes(
+            &pcm,
+            Some(&pcm),
+            48_000,
+            &cadence_core::sampler::SampleMetadata::default(),
+        )
+        .unwrap();
+        std::fs::write(&wav_path, wav_bytes).unwrap();
+        let wav_str = "loop.wav".to_owned();
+
+        let authored_slices = vec![
+            SampleSlice::new(0, Some("AuthoredHit".into())),
+            SampleSlice::new(1200, None),
+        ];
+        let preview_slices = vec![
+            SampleSlice::new(0, Some("PreviewA".into())),
+            SampleSlice::new(400, Some("PreviewB".into())),
+            SampleSlice::new(800, Some("PreviewC".into())),
+        ];
+
+        let build_sampler_patch = |slices: Vec<SampleSlice>| {
+            let mut zone = RackZone::sample_pad(1, "Loop", 60, wav_str.clone());
+            let smp = zone
+                .modules
+                .iter_mut()
+                .find_map(|m| match &mut m.kind {
+                    ModuleKind::Sampler(s) => Some(s),
+                    _ => None,
+                })
+                .expect("sample_pad creates Sampler module");
+            smp.slices = slices;
+            let mut patch = RackPatch::default_synth();
+            patch.zones = vec![zone];
+            patch.panel_pins.clear();
+            patch.validate().unwrap();
+            patch
+        };
+
+        let authored_patch = build_sampler_patch(authored_slices);
+        let preview_patch = build_sampler_patch(preview_slices);
+        let sampler_mod_id = authored_patch.zones[0]
+            .modules
+            .iter()
+            .find(|m| matches!(m.kind, ModuleKind::Sampler(_)))
+            .unwrap()
+            .id;
+
+        let mut project = Project::demo();
+        let rack_id = project.voice_racks().next().unwrap().id;
+        *project
+            .racks
+            .iter_mut()
+            .find(|r| r.id == rack_id)
+            .unwrap()
+            .voice_patch_mut()
+            .unwrap() = authored_patch;
+
+        let mut app = App::new_in_memory(project, dir.path().join("song.json")).unwrap();
+        let catalog = PresetCatalog::from_entries(
+            Vec::new(),
+            vec![PresetEntry {
+                id: "preview-slices".into(),
+                name: "Preview Slices".into(),
+                category: Some("Sampler".into()),
+                path: PathBuf::from("preview_slices.json"),
+                patch: preview_patch,
+            }],
+            Vec::new(),
+        );
+        app.session(crate::SessionOp::SupplyPresets(catalog))
+            .unwrap();
+
+        // Focus Sample deck on Rack 1's sampler module so SampleInput can anchor to it.
+        app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+            .unwrap();
+        app.view(crate::ViewOp::Workspace(crate::WorkspaceOp::OpenDeck(
+            DeckKind::Sample,
+        )))
+        .unwrap();
+
+        // Open PresetBrowser on Rack 1 and step onto "Preview Slices" so a live trial is active.
+        app.studio(StudioCommand::BrowsePresets(Some(rack_id)))
+            .unwrap();
+        let idx = app
+            .frame_view(&cadence_core::runtime::AudioSnapshot::default(), "")
+            .overlay
+            .as_ref()
+            .and_then(|o| match o {
+                crate::view::OverlayView::PresetBrowser(pb) => {
+                    pb.items.iter().position(|i| i.name == "Preview Slices")
+                }
+                _ => None,
+            })
+            .expect("Preview Slices preset listed");
+        for _ in 0..idx {
+            app.press_key("Down").unwrap();
+        }
+        assert!(app.document().preview_active());
+        let preview_banner = app.status().to_owned();
+        assert!(
+            !preview_banner.is_empty(),
+            "active preset preview must populate feedback banner"
+        );
+        let key = cadence_core::rack::module_sample_key(rack_id, 1, sampler_mod_id);
+        assert_eq!(
+            crate::param_ops::sampler_module(app.document().project(), key)
+                .unwrap()
+                .slices
+                .len(),
+            3,
+            "preview project carries 3 preview slices"
+        );
+        assert_eq!(
+            crate::param_ops::sampler_module(app.document().authored_project(), key)
+                .unwrap()
+                .slices
+                .len(),
+            2,
+            "authored project retains 2 authored slices"
+        );
+
+        // 1. Stack RenameEntity ValueInput over PresetBrowser and submit reserved name "Master".
+        //    Error stays inline on ValueInput, PresetBrowser stays active, and preview feedback is preserved.
+        app.studio(StudioCommand::RenameEntity(EntityRef::Rack(RackRef::Rack(
+            rack_id,
+        ))))
+        .unwrap();
+        for ch in "Master".chars() {
+            app.press_key(&ch.to_string()).unwrap();
+        }
+        app.press_key("Enter").unwrap();
+        assert!(app.document().preview_active());
+        assert_eq!(
+            app.status(),
+            preview_banner,
+            "failed ValueInput over PresetBrowser must preserve preview feedback"
+        );
+        let err = match app
+            .frame_view(&cadence_core::runtime::AudioSnapshot::default(), "")
+            .overlay
+        {
+            Some(crate::view::OverlayView::ValueInput(vi)) => vi.error,
+            other => panic!("expected ValueInput still open with error, got {other:?}"),
+        };
+        assert!(
+            err.as_deref().is_some_and(|e| e.contains("Master")),
+            "expected reserved-name error on ValueInput, got {err:?}"
+        );
+        app.press_key("Esc").unwrap();
+        assert!(app.document().preview_active());
+        assert_eq!(app.status(), preview_banner);
+
+        // 2. Stack SliceLabel ValueInput over PresetBrowser and commit against authored slices (NOT preview slices!).
+        app.studio(StudioCommand::Sample {
+            target: key,
+            command: crate::SampleCommand::RenameSlice(0),
+        })
+        .unwrap();
+        app.press_key("Ctrl+u").unwrap();
+        for ch in "AuthoredKick".chars() {
+            app.press_key(&ch.to_string()).unwrap();
+        }
+        app.press_key("Enter").unwrap();
+
+        assert!(
+            !app.document().preview_active(),
+            "committed ValueInput must cleanly conclude the preview"
+        );
+        let committed_slices = &crate::param_ops::sampler_module(app.document().project(), key)
+            .unwrap()
+            .slices;
+        assert_eq!(
+            committed_slices.len(),
+            2,
+            "commit must edit authored slices (2), never preview slices (3)"
+        );
+        assert_eq!(committed_slices[0].label.as_deref(), Some("AuthoredKick"));
+        assert_eq!(committed_slices[1].frame, 1200);
     }
 }

@@ -619,3 +619,157 @@ mod tests {
         assert_eq!(app.editor().workspace().fallback_graph, fallback);
     }
 }
+
+// ─── Graph Pickers, Cable Actions & Unlink ───────────────────────────────────
+mod graph_pickers {
+    use crate::controller::editor::picker::{GraphCableOutcome, Pick, Picker, Row};
+    use crate::view::GraphCable;
+    use crate::*;
+
+    impl crate::Editor {
+        pub(in crate::controller) fn open_graph_route_rack_picker(
+            &mut self,
+            document: &Document,
+            rack: Id,
+        ) -> Result<String> {
+            let r = document.project().rack(rack).context("Rack missing")?;
+            ensure!(
+                r.role() != RackRole::Return,
+                "Return racks always route directly to Master"
+            );
+            let rack_name = r.name.clone();
+            let current_out = r.out.output;
+            let targets =
+                cadence_core::mixer::valid_output_targets(&document.project().racks, rack);
+            let items: Vec<Row<RackRef>> = targets
+                .into_iter()
+                .map(|dest| match dest {
+                    RackRef::Master => (
+                        RackRef::Master,
+                        "Master".into(),
+                        "Master output rack".into(),
+                    ),
+                    RackRef::Rack(gid) => {
+                        let gname = workspace::mixer::label(document.project(), RackRef::Rack(gid))
+                            .to_string();
+                        let next = document.project().rack(gid).map_or("Master".into(), |g| {
+                            workspace::mixer::label(document.project(), g.out.output).to_string()
+                        });
+                        (dest, gname, format!("Bus rack → {next}"))
+                    }
+                })
+                .collect();
+            Ok(self.open_picker(Picker::choices(
+                format!("ROUTE OUTPUT · {rack_name}"),
+                "Routing unchanged",
+                items,
+                Some(&current_out),
+                |output| Pick::action(RackOp::SetRackOutput { rack, output }),
+            )))
+        }
+
+        pub(in crate::controller) fn open_graph_cable_picker(
+            &mut self,
+            title: String,
+            entries: Vec<Row<GraphCable>>,
+            delete: bool,
+        ) -> Result<String> {
+            ensure!(!entries.is_empty(), "No cables available");
+            Ok(self.open_picker(Picker::choices(
+                title,
+                "Cables unchanged",
+                entries,
+                None,
+                |cable| Pick::GraphCable { cable, delete },
+            )))
+        }
+
+        pub(in crate::controller) fn open_graph_add_picker(&mut self) -> Result<String> {
+            let rows = [
+                (
+                    WorkflowKind::Send,
+                    "Add Rack Send…".into(),
+                    "Route a Voice or Bus Rack to a Return Rack".into(),
+                ),
+                (
+                    WorkflowKind::Modulation,
+                    "Add Modulation…".into(),
+                    "Connect a Values curve to any Rack, Effect, Out, Macro, or Score target"
+                        .into(),
+                ),
+                (
+                    WorkflowKind::Duck,
+                    "Add Sidechain Duck…".into(),
+                    "Trigger gain ducking on a Rack from a Lane".into(),
+                ),
+            ];
+            Ok(self.open_picker(Picker::choices(
+                "ADD GRAPH CONNECTION",
+                "Nothing added",
+                rows,
+                None,
+                Pick::WorkflowKind,
+            )))
+        }
+
+        pub(in crate::controller) fn edit_graph_cable(
+            &mut self,
+            playback: &Playback,
+            assets: &AssetCatalogs,
+            cable: GraphCable,
+        ) -> Result<GraphCableOutcome> {
+            match cable {
+                GraphCable::Send { source, target, .. } => {
+                    let mut context = self.workflow_context(playback, assets);
+                    context.rack = Some(RackRef::Rack(source));
+                    context.send_target = Some(target);
+                    self.begin_workflow_with_context(playback, assets, WorkflowKind::Send, context)
+                        .map(GraphCableOutcome::PresentSheet)
+                }
+                GraphCable::Modulation(id) => self
+                    .begin_workflow(playback, assets, WorkflowKind::EditModulation(id))
+                    .map(GraphCableOutcome::PresentSheet),
+                GraphCable::MacroBinding { index, binding } => {
+                    Ok(GraphCableOutcome::OpenMacro { index, binding })
+                }
+                GraphCable::Duck(id) => self
+                    .begin_workflow(playback, assets, WorkflowKind::EditDuck(id))
+                    .map(GraphCableOutcome::PresentSheet),
+                GraphCable::BusRoute { rack, .. } => self
+                    .open_graph_route_rack_picker(playback.document(), rack)
+                    .map(GraphCableOutcome::Message),
+                GraphCable::FilterEnv { device, .. } => Ok(GraphCableOutcome::Visit(
+                    workspace::Visit::FilterSource(device),
+                )),
+            }
+        }
+    }
+
+    impl GraphCable {
+        pub(crate) fn unlink(self) -> SongOp {
+            match self {
+                Self::Send { source, target, .. } => RackOp::SetRackSend {
+                    rack: source,
+                    target,
+                    amount: None,
+                }
+                .into(),
+                Self::Modulation(modulation) => ParamOp::DeleteModulation { modulation }.into(),
+                Self::Duck(duck) => RackOp::DeleteDuck { duck }.into(),
+                Self::FilterEnv { device, .. } => {
+                    RackOp::SetFilterEnvSource { device, node: None }.into()
+                }
+                Self::BusRoute { rack, .. } => RackOp::SetRackOutput {
+                    rack,
+                    output: RackRef::Master,
+                }
+                .into(),
+                Self::MacroBinding { index, binding } => ParamOp::UnbindMacro {
+                    index,
+                    binding: Some(binding),
+                }
+                .into(),
+            }
+        }
+    }
+}

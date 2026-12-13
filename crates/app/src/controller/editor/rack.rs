@@ -2431,3 +2431,516 @@ mod tests {
         assert!(summary.contains(cable.to_port.slug()));
     }
 }
+
+// ─── Rack, Zone, Patchbay, Effect & Mixer Pickers ────────────────────────────
+mod rack_pickers {
+    use super::*;
+    use crate::controller::editor::picker::{Pick, Picker, Row};
+    use crate::zones::AddZoneTemplate;
+    use cadence_core::rack::{
+        cable_default_amount, compile_zone_graph, format_cable_amount, InPort, ModuleKindTag,
+        PatchCable,
+    };
+
+    impl crate::Editor {
+        pub(in crate::controller) fn open_move_effect_rack_picker(
+            &mut self,
+            document: &Document,
+            device: Id,
+        ) -> Result<String> {
+            let project = document.project();
+            let (owner, effect) = project.device(device).context("Effect missing")?;
+            let choices = crate::workspace::mixer::strips(project)
+                .filter(|r| {
+                    r.rack_ref() == owner || r.chain.len() < cadence_core::mixer::MAX_CHAIN_EFFECTS
+                })
+                .map(|r| {
+                    let current = if owner == r.rack_ref() {
+                        "current · "
+                    } else {
+                        ""
+                    };
+                    (
+                        r.rack_ref(),
+                        r.name.clone(),
+                        format!("{} · {current}{} FX", r.role().label(), r.chain.len()),
+                    )
+                });
+            Ok(self.open_picker(Picker::choices(
+                format!("MOVE EFFECT TO RACK · {}", effect.name),
+                "Effect rack unchanged",
+                choices,
+                Some(&owner),
+                |rack| Pick::MoveEffect(device, rack),
+            )))
+        }
+
+        pub(in crate::controller) fn open_filter_env_source_picker(
+            &mut self,
+            document: &Document,
+            device: Id,
+        ) -> Result<String> {
+            let (_, dev) = document
+                .project()
+                .device(device)
+                .context("Effect missing")?;
+            let current_node = match dev.kind {
+                cadence_core::mixer::EffectKind::Filter(fp) => fp.env_node_id,
+                _ => bail!("Only Filter effects support a rhythmic envelope source"),
+            };
+            let dev_name = dev.name.clone();
+            let bank_count = document.filter_grooves_bank().len();
+            let bank_desc = if bank_count == 0 {
+                "Built-in bank (empty · neutral pulse)".into()
+            } else {
+                format!(
+                    "Built-in bank ({bank_count} groove{})",
+                    if bank_count == 1 { "" } else { "s" }
+                )
+            };
+            let mut items = vec![(None, "Groove Bank".into(), bank_desc)];
+            for nid in document.filter_env_node_candidates() {
+                if let Some(node) = document.project().node(nid) {
+                    let period = document.project().editor_period(nid)?;
+                    let detail = if period > 64 {
+                        format!("{} · {period} steps (64-step window)", node.body.summary())
+                    } else {
+                        format!("{} · {period} steps", node.body.summary())
+                    };
+                    items.push((Some(nid), node.display_name(), detail));
+                }
+            }
+            Ok(self.open_picker(Picker::choices(
+                format!("FILTER ENV SOURCE · {dev_name}"),
+                "Env source unchanged",
+                items,
+                Some(&current_node),
+                |node| Pick::FilterSource(device, node),
+            )))
+        }
+
+        pub(in crate::controller) fn open_rack_add_module_picker(
+            &mut self,
+            project: &Project,
+            rack: Id,
+        ) -> Result<String> {
+            let voice = project.voice_patch(rack).context("Voice Rack missing")?;
+            let z_idx = voice.clamp_zone_index(self.workspace().rack_ui_for_rack(rack).zone_cursor);
+            let zone = voice.zones.get(z_idx).context("Rack zone missing")?;
+            ensure!(
+                zone.modules.len() < cadence_core::rack::MAX_MODULES_PER_ZONE,
+                "Zone '{}' already has the maximum {} modules",
+                zone.name,
+                cadence_core::rack::MAX_MODULES_PER_ZONE
+            );
+            let zone_id = zone.id;
+            let zone_name = zone.name.clone();
+            let items = ModuleKindTag::ADDABLE.iter().copied().map(|tag| {
+                let desc = match tag {
+                    ModuleKindTag::Vco => "Oscillator · Sine/Tri/Saw/Pulse · FM & PW",
+                    ModuleKindTag::Sampler => "Sample player · WAV loop/slice/pitch",
+                    ModuleKindTag::Noise => "Noise source · White/Pink",
+                    ModuleKindTag::Env => "ADSR / Hold-Decay envelope (CV modulator)",
+                    ModuleKindTag::Lfo => "Low-frequency oscillator (free/sync CV)",
+                    ModuleKindTag::Filter => "SVF/Acid/6dB filter · Cutoff/Res/CV",
+                    ModuleKindTag::Vca => "Voltage-controlled amplifier / RingMod",
+                    ModuleKindTag::Drive => "Waveshaper saturation & overdrive",
+                    ModuleKindTag::LoFi => "Bitcrusher & sample-rate reducer",
+                    ModuleKindTag::Resonator => {
+                        "Modal physical resonator · String/Bar/Membrane/Plate"
+                    }
+                    ModuleKindTag::Out => "Voice output stage",
+                };
+                (tag, tag.label().into(), desc.into())
+            });
+            Ok(self.open_picker(Picker::choices(
+                format!("ADD MODULE · {zone_name}"),
+                "No module added",
+                items,
+                None,
+                |kind| {
+                    Pick::action(RackOp::AddModule {
+                        rack,
+                        zone: zone_id,
+                        kind,
+                        name: None,
+                    })
+                },
+            )))
+        }
+
+        pub(in crate::controller) fn open_rack_add_zone_picker(
+            &mut self,
+            project: &Project,
+            rack: Id,
+        ) -> Result<String> {
+            let r = project.rack(rack).context("Rack missing")?;
+            let voice = r.voice_patch().context("Rack has no voice stage")?;
+            let rack_name = r.name.clone();
+            let zone = voice
+                .zones
+                .get(self.workspace().active_zone_index(rack, voice))
+                .context("Zone missing")?;
+            let active_zone = &zone.name;
+            let items = vec![
+                (
+                    Pick::ZoneTemplate(rack, AddZoneTemplate::BlankSampler),
+                    "Blank Sampler".into(),
+                    "New [Sampler → Out] zone ready for sample load".into(),
+                ),
+                (
+                    Pick::ZoneTemplate(rack, AddZoneTemplate::SynthPad),
+                    "Synth Pad".into(),
+                    "New fixed-pitch Synth drum/percussion voice on next free key".into(),
+                ),
+                (
+                    Pick::ZoneTemplate(rack, AddZoneTemplate::BlankModular),
+                    "Blank Modular".into(),
+                    "Clean Eurorack canvas (Out module ready to patch)".into(),
+                ),
+                (
+                    Pick::ZoneSample(rack),
+                    "Sample Browser…".into(),
+                    "Browse audio files and add a new sample-loaded zone".into(),
+                ),
+                (
+                    Pick::PresetBrowser { rack, zone: None },
+                    "From Preset (New Zone)…".into(),
+                    "Append any single-zone Rack preset as a new zone".into(),
+                ),
+                (
+                    Pick::PresetBrowser {
+                        rack,
+                        zone: Some(zone.id),
+                    },
+                    format!("Load Preset into '{active_zone}'…"),
+                    "Replace the active zone's voice from a single-zone preset".into(),
+                ),
+                (
+                    Pick::WorkflowKind(WorkflowKind::ZoneImportFolder(rack)),
+                    "Import Sample Folder…".into(),
+                    "Scan a folder of audio files into key-mapped kit zones".into(),
+                ),
+                (
+                    Pick::ZoneTemplate(rack, AddZoneTemplate::BlankSynthKit),
+                    "Blank Synth Kit".into(),
+                    "Seed pure-synthesis starter drum pads (BD, SD, CH, OH with hat choke group)"
+                        .into(),
+                ),
+            ];
+            Ok(self.open_picker(Picker::actions(
+                format!("ADD ZONE · {rack_name}"),
+                "Zones unchanged",
+                items,
+            )))
+        }
+
+        pub(in crate::controller) fn open_rack_zone_preset_picker(
+            &mut self,
+            project: &Project,
+            assets: &AssetCatalogs,
+            rack: Id,
+            zone: Option<u16>,
+        ) -> Result<String> {
+            let owner = project.voice_rack(rack).context("Rack missing")?;
+            let title = if let Some(id) = zone {
+                let name = &project
+                    .voice_patch(rack)
+                    .and_then(|patch| patch.zone(id))
+                    .context("Zone missing")?
+                    .name;
+                format!("LOAD PRESET INTO ZONE · {name}")
+            } else {
+                format!("ADD ZONE FROM PRESET · {}", owner.name)
+            };
+            let mut entries: Vec<Row<String>> = assets
+                .presets()
+                .entries()
+                .iter()
+                .filter(|e| e.patch.zones.len() == 1)
+                .map(|e| {
+                    let cat = e.category.as_deref().unwrap_or("Rack");
+                    let z0 = &e.patch.zones[0];
+                    (
+                        e.id.clone(),
+                        e.name.clone(),
+                        format!("{cat} · {}m/{}c", z0.modules.len(), z0.cables.len()),
+                    )
+                })
+                .collect();
+            entries.sort_by_key(|a| a.1.to_ascii_lowercase());
+            ensure!(
+                !entries.is_empty(),
+                "No single-zone presets available in preset catalog"
+            );
+            Ok(self.open_picker(Picker::choices(
+                title,
+                "Zones unchanged",
+                entries,
+                None,
+                |id| Pick::ZonePreset { rack, zone, id },
+            )))
+        }
+
+        fn rack_cable_target_candidates(
+            zone: &cadence_core::rack::RackZone,
+            from_module: u16,
+            src_tag: ModuleKindTag,
+            existing_cable: Option<PatchCable>,
+        ) -> Vec<Row<(u16, InPort)>> {
+            let mut candidates: Vec<(u8, Row<(u16, InPort)>)> = Vec::new();
+            for dst in &zone.modules {
+                let dst_tag = dst.kind.tag();
+                for &port in dst_tag.in_ports() {
+                    let is_current =
+                        existing_cable.is_some_and(|c| dst.id == c.to_module && port == c.to_port);
+                    let dup = zone.cables.iter().any(|c| {
+                        existing_cable.is_none_or(|ec| c.id != ec.id)
+                            && c.from_module == from_module
+                            && c.to_module == dst.id
+                            && c.to_port == port
+                    });
+                    if dup {
+                        continue;
+                    }
+                    let default_amt = cable_default_amount(dst_tag, port);
+                    let mut probe = zone.clone();
+                    let probe_id = if let Some(ec) = existing_cable {
+                        if let Some(c) = probe.cable_mut(ec.id) {
+                            c.to_module = dst.id;
+                            c.to_port = port;
+                        }
+                        ec.id
+                    } else {
+                        let cid = probe.next_cable_id();
+                        probe.cables.push(PatchCable::new(
+                            cid,
+                            from_module,
+                            dst.id,
+                            port,
+                            default_amt,
+                        ));
+                        cid
+                    };
+                    let is_feedback = compile_zone_graph(&probe)
+                        .ok()
+                        .and_then(|g| {
+                            g.cables
+                                .iter()
+                                .find(|c| c.cable_id == probe_id)
+                                .map(|c| c.feedback)
+                        })
+                        .unwrap_or(false);
+                    let is_default = dst_tag.default_in_port(src_tag) == Some(port);
+                    let rank = if is_current {
+                        0
+                    } else if dst.id == from_module {
+                        4
+                    } else if is_feedback {
+                        3
+                    } else if is_default {
+                        1
+                    } else {
+                        2
+                    };
+                    let mut detail = format!(
+                        "{} · default {}",
+                        port.label(),
+                        format_cable_amount(dst_tag, port, default_amt)
+                    );
+                    if is_current {
+                        detail.push_str(" (current)");
+                    } else if is_feedback {
+                        detail.push_str(" [z-1]");
+                    } else if existing_cable.is_none() && is_default {
+                        detail.push_str(" *");
+                    }
+                    candidates.push((
+                        rank,
+                        (
+                            (dst.id, port),
+                            format!("{}.{}", dst.name, port.short_label()),
+                            detail,
+                        ),
+                    ));
+                }
+            }
+            candidates.sort_by_key(|(rank, _)| *rank);
+            candidates.into_iter().map(|(_, item)| item).collect()
+        }
+
+        pub(in crate::controller) fn open_rack_repatch_cable_picker(
+            &mut self,
+            project: &Project,
+            rack: Id,
+            zone_id: u16,
+            cable_id: u16,
+        ) -> Result<String> {
+            let voice = project.voice_patch(rack).context("Voice Rack missing")?;
+            let zone = voice.zone(zone_id).context("Rack zone missing")?;
+            let cable = *zone.cable(cable_id).context("Patchbay cable missing")?;
+            let src = zone
+                .module(cable.from_module)
+                .context("Source module missing")?;
+            let src_name = src.name.clone();
+            let items = Self::rack_cable_target_candidates(
+                zone,
+                cable.from_module,
+                src.kind.tag(),
+                Some(cable),
+            );
+            ensure!(
+                !items.is_empty(),
+                "No valid destination ports available to re-patch c{cable_id}"
+            );
+            Ok(self.open_picker(Picker::choices(
+                format!("RE-PATCH c{cable_id} FROM {src_name} → TARGET.PORT"),
+                "Cables unchanged",
+                items,
+                Some(&(cable.to_module, cable.to_port)),
+                |(to, port)| Pick::Repatch {
+                    rack,
+                    zone: zone_id,
+                    cable: cable_id,
+                    to,
+                    port,
+                },
+            )))
+        }
+
+        pub(in crate::controller) fn open_rack_connect_cable_picker(
+            &mut self,
+            project: &Project,
+            rack: Id,
+            zone_id: u16,
+            from_module: u16,
+        ) -> Result<String> {
+            let voice = project.voice_patch(rack).context("Voice Rack missing")?;
+            let zone = voice.zone(zone_id).context("Rack zone missing")?;
+            let src = zone.module(from_module).context("Source module missing")?;
+            ensure!(
+                src.kind.has_output(),
+                "Module '{}' ({}) has no output jack",
+                src.name,
+                src.kind.tag().label()
+            );
+            ensure!(
+                zone.cables.len() < cadence_core::rack::MAX_CABLES_PER_ZONE,
+                "Zone '{}' already has the maximum {} cables",
+                zone.name,
+                cadence_core::rack::MAX_CABLES_PER_ZONE
+            );
+            let src_name = src.name.clone();
+            let zone_name = zone.name.clone();
+            let items = Self::rack_cable_target_candidates(zone, from_module, src.kind.tag(), None);
+            ensure!(
+                !items.is_empty(),
+                "No valid input ports available in zone '{zone_name}'"
+            );
+            Ok(self.open_picker(Picker::choices(
+                format!("PATCH FROM {src_name} → TARGET.PORT"),
+                "Cables unchanged",
+                items,
+                None,
+                |(to, port)| Pick::Patch {
+                    rack,
+                    zone: zone_id,
+                    from: from_module,
+                    to,
+                    port,
+                },
+            )))
+        }
+
+        pub(in crate::controller) fn open_rack_select_cable_picker(
+            &mut self,
+            project: &Project,
+            rack: Id,
+            zone_id: u16,
+            attached: &[u16],
+        ) -> Result<String> {
+            let voice = project.voice_patch(rack).context("Voice Rack missing")?;
+            let zone = voice.zone(zone_id).context("Rack zone missing")?;
+            let compiled = compile_zone_graph(zone).ok();
+            let mut items = Vec::new();
+            for &cid in attached {
+                let Some(cable) = zone.cable(cid) else {
+                    continue;
+                };
+                let src_name = zone
+                    .module(cable.from_module)
+                    .map_or("?", |m| m.name.as_str());
+                let (dst_name, dst_tag) = zone
+                    .module(cable.to_module)
+                    .map_or(("?", ModuleKindTag::Out), |m| {
+                        (m.name.as_str(), m.kind.tag())
+                    });
+                let is_fb = compiled
+                    .as_ref()
+                    .and_then(|g| g.cables.iter().find(|c| c.cable_id == cid))
+                    .is_some_and(|c| c.feedback);
+                let mut detail = format_cable_amount(dst_tag, cable.to_port, cable.amount);
+                if is_fb {
+                    detail.push_str(" [z-1]");
+                }
+                items.push((
+                    cid,
+                    format!(
+                        "#{cid} {src_name} → {dst_name}.{}",
+                        cable.to_port.short_label()
+                    ),
+                    detail,
+                ));
+            }
+            ensure!(!items.is_empty(), "No attached cables found");
+            Ok(self.open_picker(Picker::choices(
+                "EDIT PATCH CABLE AMOUNT",
+                "Cables unchanged",
+                items,
+                None,
+                |cable| Pick::Cable {
+                    rack,
+                    zone: zone_id,
+                    cable,
+                },
+            )))
+        }
+
+        pub(in crate::controller) fn open_mixer_add_picker(
+            &mut self,
+            project: &Project,
+            rack: RackRef,
+        ) -> Result<String> {
+            let name = workspace::mixer::label(project, rack);
+            let mut rows = vec![(
+                WorkflowKind::Effect,
+                "Add Chain Effect…".into(),
+                format!("Add EQ, Filter, Comp, Drive, Delay, Chorus, Reverb, or Limiter on {name}"),
+            )];
+            if project.rack_ref(rack).is_some_and(|r| r.role().can_send()) {
+                rows.push((
+                    WorkflowKind::Send,
+                    "Add Rack Send…".into(),
+                    format!("Route {name} to a Return Rack"),
+                ));
+            }
+            rows.push((
+                WorkflowKind::Duck,
+                "Add Sidechain Duck…".into(),
+                format!("Configure lane-triggered ducking on {name}"),
+            ));
+            rows.push((
+                WorkflowKind::BusRack,
+                "Add Bus / Return Rack…".into(),
+                "Create a new Bus or Return Sound Rack".into(),
+            ));
+            Ok(self.open_picker(Picker::choices(
+                format!("ADD TO MIXER · {name}"),
+                "Nothing added",
+                rows,
+                None,
+                |kind| Pick::Workflow(rack, kind),
+            )))
+        }
+    }
+}

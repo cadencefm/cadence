@@ -484,8 +484,14 @@ impl Document {
         module_id: u16,
         name: String,
     ) -> Result<SongEdit> {
-        let trimmed = name.trim().to_string();
-        ensure!(!trimmed.is_empty(), "Module name cannot be empty");
+        let trimmed = self.validate_entity_rename(
+            EntityRef::Module {
+                rack,
+                zone: zone_id,
+                module: module_id,
+            },
+            &name,
+        )?;
         let label = format!("Renamed module m{module_id} → '{trimmed}'");
         Ok(SongEdit::new(
             vec![Edit::RenameRackModule {

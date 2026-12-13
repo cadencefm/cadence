@@ -131,19 +131,7 @@ impl Document {
     }
 
     pub(super) fn apply_rename_rack(&self, rack: Id, name: String) -> Result<SongEdit> {
-        let trimmed = drafts::form::validate_printable_name("Rack", &name, 80)?;
-        ensure!(
-            !trimmed.eq_ignore_ascii_case("Master"),
-            "Rack name 'Master' is reserved"
-        );
-        ensure!(
-            !self
-                .authored_project()
-                .racks
-                .iter()
-                .any(|r| r.id != rack && r.name.eq_ignore_ascii_case(&trimmed)),
-            "A Rack named '{trimmed}' already exists"
-        );
+        let trimmed = self.validate_entity_rename(EntityRef::Rack(RackRef::Rack(rack)), &name)?;
         let old_name = self
             .authored_project()
             .rack(rack)
@@ -323,7 +311,7 @@ impl Document {
     }
 
     pub(super) fn apply_rename_effect(&self, device: Id, name: String) -> Result<SongEdit> {
-        let trimmed = drafts::form::validate_printable_name("Effect", &name, 80)?;
+        let trimmed = self.validate_entity_rename(EntityRef::Effect(device), &name)?;
         let old_name = self
             .authored_project()
             .device(device)

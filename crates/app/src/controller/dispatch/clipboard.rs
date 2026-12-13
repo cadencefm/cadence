@@ -334,7 +334,7 @@ impl SelectionPlan<'_> {
         let label = if home.instance().is_some() {
             format!(
                 "{verb} {}",
-                super::material::block_label(project, home, Some(placement.node))
+                super::score::block_label(project, home, Some(placement.node))
             )
         } else {
             let name = project

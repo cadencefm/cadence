@@ -102,6 +102,7 @@ pub struct Parameters<'a> {
     project: &'a Project,
     performance: &'a cadence_core::live::Performance,
     assets: &'a AssetCatalogs,
+    samples: &'a crate::controller::dispatch::playback::assets::ResolvedSamples,
     query_time: f64,
 }
 
@@ -130,12 +131,14 @@ impl<'a> Parameters<'a> {
         } else {
             u64::from(step)
         };
-        Self::new(
-            playback.document().authored_project(),
-            playback.performance(),
+        let document = playback.document();
+        Self {
+            project: document.authored_project(),
+            performance: playback.performance(),
             assets,
-            query as f64,
-        )
+            samples: document.authored_samples(assets),
+            query_time: query as f64,
+        }
     }
 
     pub(crate) fn new(
@@ -148,6 +151,7 @@ impl<'a> Parameters<'a> {
             project,
             performance,
             assets,
+            samples: assets.resolved(),
             query_time,
         }
     }
@@ -214,8 +218,7 @@ impl Parameters<'_> {
     /// Total decoded sample frames for a Sampler module `(rack, zone_id, module_id)`,
     /// or `0` if none/unloaded.
     pub(crate) fn module_sample_frames(&self, rack: Id, zone_id: u16, module_id: u16) -> usize {
-        self.assets
-            .resolved()
+        self.samples
             .sample(module_sample_key(rack, zone_id, module_id))
             .map_or(0, |s| s.frames)
     }

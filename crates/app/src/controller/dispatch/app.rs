@@ -375,7 +375,9 @@ impl App {
         match result {
             Ok(outcome) => Ok(outcome),
             Err(error) => {
-                self.feedback.show(format!("{error:#}"));
+                if !self.document().preview_active() {
+                    self.feedback.show(format!("{error:#}"));
+                }
                 Ok(Outcome::default())
             }
         }
@@ -3376,9 +3378,9 @@ impl App {
                             false,
                         )?;
                         EditDecision::Write(self.document().apply_placed_lane(
-                            dispatch::material::PlacedLaneSpec {
+                            dispatch::score::PlacedLaneSpec {
                                 name,
-                                sound: dispatch::material::LaneSound::Voice(voice_patch),
+                                sound: dispatch::score::LaneSound::Voice(voice_patch),
                                 length_steps,
                                 events,
                                 start_step,

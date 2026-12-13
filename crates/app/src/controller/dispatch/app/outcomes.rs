@@ -551,7 +551,9 @@ impl App {
             KeyRoute::Value(value) => match value {
                 ValueKeyOutcome::Done => Ok(Outcome::default()),
                 ValueKeyOutcome::Cancelled => {
-                    self.set_status("Value entry cancelled");
+                    if !self.document().preview_active() {
+                        self.set_status("Value entry cancelled");
+                    }
                     Ok(Outcome::default())
                 }
                 ValueKeyOutcome::Submit => self.submit_field(),
@@ -1416,11 +1418,13 @@ impl App {
     pub(super) fn present_prompt(&mut self, prompt: ValuePrompt) -> Outcome {
         if self
             .editor
-            .present_value(prompt.input, self.playback.document().project())
+            .present_value(prompt.input, self.playback.document().authored_project())
         {
             self.interrupt_follow();
         }
-        self.feedback.show(prompt.status);
+        if !self.document().preview_active() {
+            self.feedback.show(prompt.status);
+        }
         self.hardware.release_held()
     }
 

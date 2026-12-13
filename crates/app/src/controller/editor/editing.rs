@@ -1405,3 +1405,354 @@ mod tests {
         assert_eq!(app.editor().workspace().material_position().step(), 14);
     }
 }
+
+// ─── Material Stage, Side-Input & Uses Pickers ───────────────────────────────
+mod material_pickers {
+    use super::*;
+    use crate::controller::editor::picker::{Pick, Picker};
+    use crate::layout::TileId;
+
+    impl Picker {
+        pub(in crate::controller::editor) fn material_add_stage_picker(
+            project: &Project,
+            workspace: &workspace::Workspace,
+            overlays: &mut OverlayStack,
+            tile: TileId,
+            anchor_node: Id,
+        ) -> Result<String> {
+            use cadence_core::material::{ArpMode, NodeBody, NodeType, TransformOp, ValueUnit};
+
+            workspace
+                .layout()
+                .deck(tile)
+                .context("Material Rack closed")?
+                .state
+                .material
+                .edit_scope
+                .ensure_stage_editable()?;
+            let anchor = project.node(anchor_node).context("Material node missing")?;
+            let anchor_name = anchor.display_name();
+            let anchor_type = project.node_type(anchor_node)?;
+
+            let first_of_type = |want: NodeType| -> Option<Id> {
+                project
+                    .nodes
+                    .iter()
+                    .find(|n| {
+                        !project.contains_material(n.id, anchor_node, None)
+                            && project.node_type(n.id).ok() == Some(want)
+                    })
+                    .map(|n| n.id)
+            };
+
+            let mut rows = Vec::new();
+            if anchor_type == NodeType::Notes {
+                rows.push((
+                    "Variation",
+                    "Step-level delta overrides over base notes",
+                    NodeBody::Variation {
+                        base: anchor_node,
+                        changes: Vec::new(),
+                    },
+                ));
+            }
+            let mut stage = |label: &'static str, detail: &'static str, op, side: Option<Id>| {
+                rows.push((
+                    label,
+                    detail,
+                    NodeBody::Apply {
+                        op,
+                        main: anchor_node,
+                        bypassed: false,
+                        side: side.into_iter().collect(),
+                    },
+                ));
+            };
+            const CHANCE: TransformOp = TransformOp::Chance {
+                probability: 0.75,
+                seed: 1,
+            };
+            match anchor_type {
+                NodeType::Notes => {
+                    if let Some(id) = first_of_type(NodeType::Values(ValueUnit::Degrees)) {
+                        stage(
+                            "Follow",
+                            "Move notes along a harmonic Degrees contour",
+                            TransformOp::Follow,
+                            Some(id),
+                        );
+                    }
+                    stage(
+                        "Arp Up ×2",
+                        "Arpeggiate chords at double rate",
+                        TransformOp::Arp {
+                            mode: ArpMode::Up,
+                            rate: 2,
+                        },
+                        None,
+                    );
+                    stage(
+                        "Transpose +12st",
+                        "Shift pitch up one octave",
+                        TransformOp::Transpose { semitones: 12 },
+                        None,
+                    );
+                    stage(
+                        "Transpose -12st",
+                        "Shift pitch down one octave",
+                        TransformOp::Transpose { semitones: -12 },
+                        None,
+                    );
+                    if let Some(id) = first_of_type(NodeType::Rhythm) {
+                        stage(
+                            "Mask",
+                            "Gate notes using a Rhythm side input",
+                            TransformOp::Mask,
+                            Some(id),
+                        );
+                    }
+                    if let Some(id) = first_of_type(NodeType::Values(ValueUnit::Normalized)) {
+                        stage(
+                            "Shape",
+                            "Sculpt note velocity & gate from Values",
+                            TransformOp::Shape,
+                            Some(id),
+                        );
+                    }
+                    stage(
+                        "Range Fold",
+                        "Fold pitches into C3..C5",
+                        TransformOp::RangeFold {
+                            low_midi: 48,
+                            high_midi: 72,
+                        },
+                        None,
+                    );
+                    stage(
+                        "Swing 18%",
+                        "Delay off-beat 16ths for pocket groove",
+                        TransformOp::Swing { amount: 0.18 },
+                        None,
+                    );
+                    stage(
+                        "Chance 75%",
+                        "Deterministic probability gate per step",
+                        CHANCE,
+                        None,
+                    );
+                    stage(
+                        "Ratchet ×2",
+                        "Subdivide active hits into rapid retriggers",
+                        TransformOp::Ratchet { count: 2 },
+                        None,
+                    );
+                    stage(
+                        "Velocity 85%",
+                        "Scale dynamic intensity across all events",
+                        TransformOp::Velocity { scale: 0.85 },
+                        None,
+                    );
+                }
+                NodeType::Values(ValueUnit::Degrees) => {
+                    if let Some(id) = first_of_type(NodeType::Rhythm) {
+                        stage(
+                            "Notes From Values",
+                            "Sample Degrees contour on a Rhythm pulse into Notes",
+                            TransformOp::NotesFromValues {
+                                degree_offset: 0,
+                                velocity: Velocity::new(0.85)?,
+                                gate: NoteGate::new(0.8)?,
+                            },
+                            Some(id),
+                        );
+                    }
+                }
+                NodeType::Rhythm | NodeType::Values(ValueUnit::Normalized) => {}
+            }
+
+            stage(
+                "Shift +1",
+                "Rotate forward by 1 step",
+                TransformOp::Shift { steps: 1 },
+                None,
+            );
+            if anchor_type == NodeType::Rhythm {
+                stage(
+                    "Chance 75%",
+                    "Deterministic probability gate per hit",
+                    CHANCE,
+                    None,
+                );
+            }
+            stage(
+                "Reverse",
+                "Mirror backward across the period",
+                TransformOp::Reverse,
+                None,
+            );
+            stage(
+                "Time Scale ×2",
+                "Double-time playback speed",
+                TransformOp::TimeScale { num: 2, den: 1 },
+                None,
+            );
+            stage(
+                "Time Scale ÷2",
+                "Half-time playback speed",
+                TransformOp::TimeScale { num: 1, den: 2 },
+                None,
+            );
+            if anchor_type == NodeType::Notes {
+                if let Some(id) = first_of_type(NodeType::Notes) {
+                    stage(
+                        "Every 2",
+                        "Alternate every 2nd cycle with another Notes node",
+                        TransformOp::Every { interval: 2 },
+                        Some(id),
+                    );
+                    stage(
+                        "Stack",
+                        "Layer another Notes stream polyphonically",
+                        TransformOp::Stack,
+                        Some(id),
+                    );
+                    stage(
+                        "Concat",
+                        "Play sequentially followed by another Notes node",
+                        TransformOp::Concat,
+                        Some(id),
+                    );
+                }
+            }
+            let choices = rows.into_iter().map(|(suffix, detail, body)| {
+                (
+                    (format!("{anchor_name} · {suffix}"), body),
+                    suffix.into(),
+                    detail.into(),
+                )
+            });
+            Ok(Picker::choices(
+                format!("ADD STAGE AFTER {anchor_name}"),
+                "No stage added",
+                choices,
+                None,
+                |(name, body)| Pick::Stage {
+                    tile,
+                    name,
+                    body: Box::new(body),
+                },
+            )
+            .present(overlays))
+        }
+
+        pub(in crate::controller::editor) fn material_side_input_picker(
+            project: &Project,
+            workspace: &workspace::Workspace,
+            overlays: &mut OverlayStack,
+            tile: TileId,
+            target_node: Id,
+            side_index: usize,
+        ) -> Result<String> {
+            workspace
+                .layout()
+                .deck(tile)
+                .context("Material Rack closed")?
+                .state
+                .material
+                .edit_scope
+                .ensure_stage_editable()?;
+            let target = project.node(target_node).context("Stage node missing")?;
+            let roles = target.body.source_roles();
+            let (current_side_id, role_label) = roles
+                .get(side_index + 1)
+                .copied()
+                .context("Side input slot missing")?;
+            let want_type = project.node_type(current_side_id)?;
+
+            let items: Vec<(Id, String, String)> = project
+                .nodes
+                .iter()
+                .filter(|n| {
+                    !project.contains_material(n.id, target_node, None)
+                        && project.node_type(n.id).ok() == Some(want_type)
+                })
+                .map(|n| {
+                    (
+                        n.id,
+                        n.display_name(),
+                        format!(
+                            "{} · {} stp",
+                            n.body.summary(),
+                            project.editor_period(n.id).unwrap_or_default()
+                        ),
+                    )
+                })
+                .collect();
+            ensure!(!items.is_empty(), "No compatible nodes available");
+            Ok(Picker::choices(
+                format!("SWAP {role_label} ON {}", target.display_name()),
+                "Side input unchanged",
+                items,
+                Some(&current_side_id),
+                |with| Pick::Side {
+                    tile,
+                    node: target_node,
+                    slot: side_index,
+                    expected: current_side_id,
+                    with,
+                },
+            )
+            .present(overlays))
+        }
+
+        pub(in crate::controller::editor) fn material_uses_picker(
+            project: &Project,
+            overlays: &mut OverlayStack,
+            node_id: Id,
+        ) -> Result<String> {
+            let node_name = project
+                .node(node_id)
+                .map_or_else(|| "Material".into(), Node::display_name);
+            let mut rows = Vec::new();
+            let bar_map = project.bar_map();
+
+            for at in workspace::Workspace::material_uses(project, node_id) {
+                let Some(block) = project.block(at.placement, at.visit) else {
+                    continue;
+                };
+                let Some(pl) = block.as_play() else { continue };
+                let lane_name = project.lane(at.lane).map_or("Lane", |l| l.name.as_str());
+                let name = project
+                    .node(pl.node)
+                    .map_or_else(|| "Material".into(), Node::display_name);
+                let (bar, beat, _) = bar_map.step_to_bar_beat_step(u64::from(at.song_step));
+                let section = block
+                    .home
+                    .instance()
+                    .and_then(|v| project.section(v.section))
+                    .map(|sec| format!("{} · ", sec.name))
+                    .unwrap_or_default();
+                rows.push((
+                    (at.lane, at.placement, at.song_step),
+                    format!("{lane_name} · {name}"),
+                    format!("{section}Bar {bar}.{beat} · {} stp", pl.length_steps),
+                ));
+            }
+            if rows.is_empty() {
+                return Ok(format!("'{node_name}' is not placed on Score yet"));
+            }
+            Ok(Picker::choices(
+                format!("USES OF {node_name}"),
+                "Stayed on current placement",
+                rows,
+                None,
+                |(lane, placement, step)| Pick::Use {
+                    lane,
+                    placement,
+                    step,
+                },
+            )
+            .present(overlays))
+        }
+    }
+}
