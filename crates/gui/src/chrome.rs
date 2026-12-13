@@ -305,11 +305,22 @@ pub fn deck_tab_bar_height(theme: &Theme) -> f32 {
     theme.scale_px(26.0).max(24.0)
 }
 
+/// Compute the logical header strip and inset body rects for a deck outer `area` at `ui_scale`.
+fn deck_frame_parts(area: Rect, ui_scale: f32) -> (Rect, Rect) {
+    let (hdr, body) = area
+        .inset(DECK_FRAME_BORDER_INSET, DECK_FRAME_BORDER_INSET)
+        .split_top(deck_frame_header_height(ui_scale));
+    (hdr, body.inset(6.0, 5.0))
+}
+
 /// Compute the logical header strip rect for a deck outer `area` at `ui_scale`.
 pub fn deck_frame_header_rect_scaled(area: Rect, ui_scale: f32) -> Rect {
-    area.inset(DECK_FRAME_BORDER_INSET, DECK_FRAME_BORDER_INSET)
-        .split_top(deck_frame_header_height(ui_scale))
-        .0
+    deck_frame_parts(area, ui_scale).0
+}
+
+/// Compute the logical inner content rect returned by [`draw_deck_frame`] for `area` at `ui_scale`.
+pub fn deck_frame_inner_rect_scaled(area: Rect, ui_scale: f32) -> Rect {
+    deck_frame_parts(area, ui_scale).1
 }
 
 /// One text budget for titles, adjacent actions and trailing badges.
@@ -434,10 +445,7 @@ pub fn draw_deck_frame_with_badge_hit(
     .draw(dl, area, theme);
 
     let inner_radius = (theme.radii.panel - DECK_FRAME_BORDER_INSET).max(1.0);
-    let header_h = deck_frame_header_height(theme.ui_scale());
-    let (hdr, body) = area
-        .inset(DECK_FRAME_BORDER_INSET, DECK_FRAME_BORDER_INSET)
-        .split_top(header_h);
+    let (hdr, inner) = deck_frame_parts(area, theme.ui_scale());
     let (hdr_top, hdr_bot) = if focused {
         let top_emph = if is_jam || is_compose { 0.24 } else { 0.14 };
         let bot_emph = if is_jam || is_compose { 0.10 } else { 0.05 };
@@ -511,7 +519,7 @@ pub fn draw_deck_frame_with_badge_hit(
         }
     });
 
-    body.inset(6.0, 5.0)
+    inner
 }
 
 /// Width reserved on the right edge of every tile header for the unified

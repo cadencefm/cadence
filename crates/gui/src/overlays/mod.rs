@@ -14,6 +14,7 @@ mod sheet;
 mod song_props;
 mod split_browser;
 
+pub(crate) use help::wrap_text_bounded;
 pub(crate) use hud::inspection_viewport;
 pub use hud::{draw_jam_hud, draw_lane_layer_hud};
 

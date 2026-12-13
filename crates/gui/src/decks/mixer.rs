@@ -3,7 +3,7 @@
 //! live bus phase correlation bars, `HOT`/`!CLIP` status badges, live top-down Compressor/Limiter
 //! GR meters, glowing fader thumbs, pan bars, M/S pills, and a scrollable vertical selected-channel
 //! detail stack aligned with the selected control.
-use crate::chrome::{draw_deck_frame, DeckFrameSpec};
+use crate::chrome::{deck_frame_inner_rect_scaled, draw_deck_frame, DeckFrameSpec};
 use crate::decks::output::METER_ZERO_DB_NORM;
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitShape, HitTarget, MixerHit};
@@ -37,6 +37,9 @@ const CHIP_BAY_PAD: f32 = 2.0;
 const MIN_CHIP_H: f32 = 14.0;
 const MIN_CONTROL_W: f32 = 64.0;
 const CONSOLE_TELEMETRY_H: f32 = 22.0;
+const MIXER_MIN_W: f32 = 120.0;
+const MIXER_MIN_H: f32 = 90.0;
+const STRIP_MIN_INNER_H: f32 = 64.0;
 
 pub(crate) fn mixer_capacity(
     width: f32,
@@ -94,6 +97,10 @@ struct MixerGeometry {
 }
 
 impl MixerGeometry {
+    fn fits(inner: Rect) -> bool {
+        inner.w >= MIXER_MIN_W && inner.h >= MIXER_MIN_H
+    }
+
     fn new(inner: Rect, channels: usize, has_master: bool, zoom: ListZoom) -> Self {
         let telemetry_h = if inner.h >= 120.0 {
             CONSOLE_TELEMETRY_H
@@ -511,29 +518,24 @@ pub fn draw_mixer(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    let est_inner_w = (area.w - crate::chrome::DECK_FRAME_INSET_X).max(0.0) / theme.ui_scale();
+    let scale = theme.ui_scale();
+    let inner_bounds = deck_frame_inner_rect_scaled(area, scale);
+    let design_inner = if scale == 1.0 {
+        inner_bounds
+    } else {
+        inner_bounds.scale(scale.recip())
+    };
     let has_master = view
         .racks
         .last()
         .is_some_and(|c| c.role == MixerRole::Master);
-    let pre_layout =
-        compute_strip_layout(0.0, est_inner_w, view.racks.len(), has_master, view.zoom);
-    let (pre_bank_len, pre_first, pre_shown) = resolve_bank_window(view, &pre_layout);
-    let badge = if pre_layout.bank_overflows && pre_shown > 0 {
-        if pre_layout.master_pinned {
-            format!(
-                "{}-{} / {} + MST",
-                pre_first + 1,
-                pre_first + pre_shown,
-                pre_bank_len
-            )
+    let geom = MixerGeometry::new(design_inner, view.racks.len(), has_master, view.zoom);
+    let (bank_len, first, shown_bank) = resolve_bank_window(view, &geom.layout);
+    let badge = if geom.layout.bank_overflows && shown_bank > 0 {
+        if geom.layout.master_pinned {
+            format!("{}-{} / {} + MST", first + 1, first + shown_bank, bank_len)
         } else {
-            format!(
-                "{}-{} / {}",
-                pre_first + 1,
-                pre_first + pre_shown,
-                pre_bank_len
-            )
+            format!("{}-{} / {}", first + 1, first + shown_bank, bank_len)
         }
     } else {
         format!("{} racks", view.racks.len())
@@ -550,10 +552,11 @@ pub fn draw_mixer(
         },
         theme,
     );
-    if inner.w < 120.0 || inner.h < 90.0 {
-        return;
-    }
+    debug_assert_eq!(inner, inner_bounds);
     dl.with_lens_geometry(inner, theme, |dl, inner, theme| {
+        if !MixerGeometry::fits(inner) {
+            return;
+        }
         let selected_ch = view.racks.get(view.selected_index);
         let MixerGeometry {
             layout,
@@ -561,9 +564,8 @@ pub fn draw_mixer(
             routing_area,
             telemetry_area,
             chips,
-        } = MixerGeometry::new(inner, view.racks.len(), has_master, view.zoom);
+        } = geom;
         let strip_h = strips_area.h;
-        let (bank_len, first, shown_bank) = resolve_bank_window(view, &layout);
         let left_hidden = first;
         let right_hidden = bank_len.saturating_sub(first + shown_bank);
         let mut visible_pins: Vec<(RackRef, f32, MixerRole, bool)> =
@@ -1290,6 +1292,205 @@ fn strip_control(
     );
 }
 
+/// Single source of truth for vertical meter, fader, and dynamics GR column geometry inside a strip.
+#[derive(Clone, Copy, Debug)]
+struct StripMetersGeometry {
+    show_scale: bool,
+    scale_x: f32,
+    scale_w: f32,
+    meter_rect: Rect,
+    show_corr: bool,
+    fader_x: f32,
+    fader_w: f32,
+    cal_top: f32,
+    cal_h: f32,
+    cal_bottom: f32,
+    y_zero: f32,
+    headroom_h: f32,
+    fader_hit: Rect,
+    fader_face: Rect,
+    fader_track: Rect,
+    gr_rect: Option<Rect>,
+}
+
+impl StripMetersGeometry {
+    fn measure(meters_region: Rect, role: MixerRole, has_gr: bool) -> Option<Self> {
+        if meters_region.h < 20.0 {
+            return None;
+        }
+        let v_inset = if meters_region.h >= 36.0 { 4.0 } else { 2.0 };
+        let mf = meters_region.inset(3.0, v_inset);
+        let stereo_meter_w = 22.0;
+        let meter_to_fader = 9.0;
+        let fader_w = 10.0;
+        let gr_gap = 7.0;
+        let gr_col_w = 6.0;
+        let show_gr_bar = has_gr && mf.w >= 54.0;
+
+        let core_w = stereo_meter_w
+            + meter_to_fader
+            + fader_w
+            + if show_gr_bar { gr_gap + gr_col_w } else { 0.0 };
+        let show_scale = mf.w >= core_w + 26.0 && mf.h >= 90.0;
+        let scale_w = if show_scale { 22.0 } else { 0.0 };
+        let scale_gap = if show_scale { 3.0 } else { 0.0 };
+        let total_w = scale_w + scale_gap + core_w;
+        let scale_x = mf.x + ((mf.w - total_w) * 0.5).max(0.0);
+
+        let meter_x = scale_x + scale_w + scale_gap;
+        let fader_x = meter_x + stereo_meter_w + meter_to_fader;
+        let gr_x = fader_x + fader_w + gr_gap;
+
+        let show_corr =
+            matches!(role, MixerRole::Master | MixerRole::Bus | MixerRole::Return) && mf.h >= 76.0;
+        // Align dB scale, StereoMeter inner bars, Fader track, and GrMeter onto one exact vertical span.
+        let meter_span_h = if show_corr {
+            (mf.h - 8.0).max(20.0)
+        } else {
+            mf.h
+        };
+        let cal_top = mf.y + 1.0;
+        let cal_h = (meter_span_h - 2.0).max(16.0);
+        let cal_bottom = cal_top + cal_h;
+        let y_zero = cal_bottom - cal_h * METER_ZERO_DB_NORM;
+        let headroom_h = (y_zero - cal_top).max(0.0);
+
+        let fader_hit_left = (meter_x + stereo_meter_w).max(mf.x);
+        let fader_hit_right = if show_gr_bar {
+            (gr_x - 1.0).max(fader_x + fader_w + 6.0)
+        } else {
+            mf.right().max(fader_x + fader_w + 8.0)
+        };
+        let fader_hit = Rect::new(
+            fader_hit_left,
+            cal_top,
+            (fader_hit_right - fader_hit_left).max(fader_w + 8.0),
+            cal_h,
+        );
+        let fader_face = Rect::new(fader_x - 4.0, mf.y - 2.0, fader_w + 8.0, meter_span_h + 4.0);
+        let fader_track = Rect::new(fader_x + 3.0, cal_top, 4.0, cal_h);
+
+        Some(Self {
+            show_scale,
+            scale_x,
+            scale_w,
+            meter_rect: Rect::new(meter_x, mf.y, stereo_meter_w, mf.h),
+            show_corr,
+            fader_x,
+            fader_w,
+            cal_top,
+            cal_h,
+            cal_bottom,
+            y_zero,
+            headroom_h,
+            fader_hit,
+            fader_face,
+            fader_track,
+            gr_rect: show_gr_bar.then(|| Rect::new(gr_x, mf.y, gr_col_w, meter_span_h)),
+        })
+    }
+}
+
+/// Single source of truth for every painted region and hit target inside a mixer channel strip.
+#[derive(Clone, Copy, Debug)]
+struct StripGeometry {
+    name_rect: Rect,
+    alert_role_rect: Rect,
+    alert_status_rect: Rect,
+    role_pill: Rect,
+    auto_dot: Rect,
+    chip_bay: Option<Rect>,
+    meters: Option<StripMetersGeometry>,
+    gr_badge_pill: Option<Rect>,
+    db_rect: Rect,
+    pan_face: Rect,
+    pan_track: Rect,
+    pan_hit: Rect,
+    mute_rect: Rect,
+    solo_rect: Rect,
+}
+
+impl StripGeometry {
+    fn measure(rect: Rect, chips: ChipGeometry, role: MixerRole, has_gr: bool) -> Option<Self> {
+        let inner = rect.inset(6.0, STRIP_INSET_Y);
+        if inner.h < STRIP_MIN_INNER_H {
+            return None;
+        }
+        let (hdr, rest_after_hdr) = inner.split_top(STRIP_HEADER_H);
+        let chip_bay_h = chips.bay_height();
+        let (chip_bay_raw, rest) = rest_after_hdr.split_top(chip_bay_h);
+        let chip_bay = (chip_bay_h > 0.0).then(|| {
+            Rect::new(
+                chip_bay_raw.x,
+                chip_bay_raw.y + CHIP_BAY_PAD,
+                chip_bay_raw.w,
+                (chip_bay_raw.h - 2.0 * CHIP_BAY_PAD).max(0.0),
+            )
+        });
+        let (meter_fader_area, bottom) = rest.split_bottom(STRIP_BOTTOM_H);
+
+        let name_rect = Rect::new(hdr.x, hdr.y, hdr.w, 16.0);
+        let pill_row = Rect::new(hdr.x + 2.0, hdr.y + 18.0, (hdr.w - 4.0).max(20.0), 15.0);
+        let alert_gap = 3.0;
+        let alert_role_w = (pill_row.w * 0.38).clamp(24.0, 42.0);
+        let alert_status_w = (pill_row.w - alert_role_w - alert_gap).max(20.0);
+        let alert_role_rect = Rect::new(pill_row.x, pill_row.y, alert_role_w, pill_row.h);
+        let alert_status_rect = Rect::new(
+            alert_role_rect.right() + alert_gap,
+            pill_row.y,
+            alert_status_w,
+            pill_row.h,
+        );
+        let role_pill = Rect::new(hdr.x + 4.0, hdr.y + 18.0, (hdr.w - 8.0).max(20.0), 15.0);
+        let auto_dot = Rect::new(
+            role_pill.right() - 8.0,
+            role_pill.y + role_pill.h * 0.5 - 2.5,
+            5.0,
+            5.0,
+        );
+
+        let (meters_region, gr_badge_pill) = if has_gr && meter_fader_area.h >= 68.0 {
+            let (top, gr_area) = meter_fader_area.split_bottom(17.0);
+            let pill_w = (gr_area.w - 4.0).clamp(48.0, 116.0).min(gr_area.w);
+            let pill = Rect::new(
+                gr_area.x + (gr_area.w - pill_w) * 0.5,
+                gr_area.y + 1.0,
+                pill_w,
+                (gr_area.h - 2.0).max(12.0),
+            );
+            (top, Some(pill))
+        } else {
+            (meter_fader_area, None)
+        };
+        let meters = StripMetersGeometry::measure(meters_region, role, has_gr);
+
+        let db_rect = Rect::new(bottom.x, bottom.y, bottom.w, 15.0);
+        let pan_face = Rect::new(bottom.x, bottom.y + 16.0, bottom.w, 13.0);
+        let pan_track = pan_face.inset(4.0, 3.5);
+        let pan_hit = pan_track.inset(0.0, -4.0);
+        let half_w = ((bottom.w - 4.0) * 0.5).max(16.0);
+        let mute_rect = Rect::new(bottom.x, bottom.y + 32.0, half_w, 20.0);
+        let solo_rect = Rect::new(bottom.x + half_w + 4.0, bottom.y + 32.0, half_w, 20.0);
+
+        Some(Self {
+            name_rect,
+            alert_role_rect,
+            alert_status_rect,
+            role_pill,
+            auto_dot,
+            chip_bay,
+            meters,
+            gr_badge_pill,
+            db_rect,
+            pan_face,
+            pan_track,
+            pan_hit,
+            mute_rect,
+            solo_rect,
+        })
+    }
+}
+
 fn draw_strip(
     dl: &mut DisplayList,
     rect: Rect,
@@ -1368,23 +1569,16 @@ fn draw_strip(
     draw_glass_top_sheen(dl, rect, theme.radii.pill + 1.0, theme.glass.highlight);
     dl.push_hit_rect(rect, HitTarget::Mixer(MixerHit::Strip(ch.rack)));
 
-    let inner = rect.inset(6.0, STRIP_INSET_Y);
-    if inner.h < 64.0 {
+    let has_gr = ch.gr_tag.is_some();
+    let Some(geom) = StripGeometry::measure(rect, chips, ch.role, has_gr) else {
         return;
-    }
-    let (hdr, rest_after_hdr) = inner.split_top(STRIP_HEADER_H);
-    let chip_bay_h = chips.bay_height();
-    let (chip_bay, rest) = rest_after_hdr.split_top(chip_bay_h);
-    if chip_bay_h > 0.0 {
+    };
+
+    if let Some(bay) = geom.chip_bay {
         let strip_rows = build_detail_rows(ch, theme);
         draw_strip_chip_bay(
             dl,
-            Rect::new(
-                chip_bay.x,
-                chip_bay.y + CHIP_BAY_PAD,
-                chip_bay.w,
-                (chip_bay.h - 2.0 * CHIP_BAY_PAD).max(0.0),
-            ),
+            bay,
             ch,
             &strip_rows,
             focused_slot,
@@ -1395,12 +1589,11 @@ fn draw_strip(
             theme,
         );
     }
-    let (meter_fader_area, bottom) = rest.split_bottom(STRIP_BOTTOM_H);
 
     // Channel name.
-    let max_c = (hdr.w / theme.char_width(theme.font.small)) as usize;
+    let max_c = (geom.name_rect.w / theme.char_width(theme.font.small)) as usize;
     dl.text(
-        Rect::new(hdr.x, hdr.y, hdr.w, 16.0),
+        geom.name_rect,
         trim_label(&ch.name, max_c),
         theme.font.small,
         ch.selected,
@@ -1416,15 +1609,11 @@ fn draw_strip(
     let automated = ch.effective_gain.is_some();
     let pan_automated = ch.effective_pan.is_some();
     let any_automated = automated || pan_automated;
-    let pill_row = Rect::new(hdr.x + 2.0, hdr.y + 18.0, (hdr.w - 4.0).max(20.0), 15.0);
     let badge_font = theme.font.micro;
 
     if clipped || hot {
-        let gap = 3.0;
-        let role_w = (pill_row.w * 0.38).clamp(24.0, 42.0);
-        let status_w = (pill_row.w - role_w - gap).max(20.0);
-        let role_rect = Rect::new(pill_row.x, pill_row.y, role_w, pill_row.h);
-        let status_rect = Rect::new(role_rect.right() + gap, pill_row.y, status_w, pill_row.h);
+        let role_rect = geom.alert_role_rect;
+        let status_rect = geom.alert_status_rect;
 
         let (role_bg, _, role_fg) = theme.pill_colors(rcol, false);
         if any_automated {
@@ -1455,7 +1644,7 @@ fn draw_strip(
                 theme.glow.clip * 0.45,
             )
         } else {
-            let label = if status_w >= 58.0 {
+            let label = if status_rect.w >= 58.0 {
                 ch.hot_badge_wide.clone()
             } else {
                 "HOT".into()
@@ -1480,7 +1669,7 @@ fn draw_strip(
             TextAlign::Center,
         );
     } else {
-        let role_pill = Rect::new(hdr.x + 4.0, hdr.y + 18.0, (hdr.w - 8.0).max(20.0), 15.0);
+        let role_pill = geom.role_pill;
         let (role_bg, _, role_fg) = theme.pill_colors(rcol, false);
         if any_automated {
             dl.panel(
@@ -1503,72 +1692,15 @@ fn draw_strip(
             TextAlign::Center,
         );
         if any_automated {
-            dl.rounded_glow(
-                Rect::new(
-                    role_pill.right() - 8.0,
-                    role_pill.y + role_pill.h * 0.5 - 2.5,
-                    5.0,
-                    5.0,
-                ),
-                theme.accent.modulation,
-                2.5,
-                0.65,
-            );
+            dl.rounded_glow(geom.auto_dot, theme.accent.modulation, 2.5, 0.65);
         }
     }
 
-    // Reserve a dedicated non-overlapping row for the live Compressor/Limiter GR badge when present.
-    let has_gr = ch.gr_tag.is_some();
     let reduction = GrMeter::new(ch.gr_db, ch.gr_hold_db).orientation(MeterOrientation::Vertical);
-    let (meters_region, gr_badge_rect) = if has_gr && meter_fader_area.h >= 68.0 {
-        let (top, bot) = meter_fader_area.split_bottom(17.0);
-        (top, Some(bot))
-    } else {
-        (meter_fader_area, None)
-    };
 
     // Stereo vertical -60..+6 dBFS studio VU meter (peak + RMS + pre-fader + optional bus correlation)
     // + Fader + optional dynamics GrMeter.
-    if meters_region.h >= 20.0 {
-        let v_inset = if meters_region.h >= 36.0 { 4.0 } else { 2.0 };
-        let mf = meters_region.inset(3.0, v_inset);
-        let stereo_meter_w = 22.0;
-        let meter_to_fader = 9.0;
-        let fader_w = 10.0;
-        let gr_gap = 7.0;
-        let gr_col_w = 6.0;
-        let show_gr_bar = has_gr && mf.w >= 54.0;
-
-        let core_w = stereo_meter_w
-            + meter_to_fader
-            + fader_w
-            + if show_gr_bar { gr_gap + gr_col_w } else { 0.0 };
-        let show_scale = mf.w >= core_w + 26.0 && mf.h >= 90.0;
-        let scale_w = if show_scale { 22.0 } else { 0.0 };
-        let scale_gap = if show_scale { 3.0 } else { 0.0 };
-        let total_w = scale_w + scale_gap + core_w;
-        let start_x = mf.x + ((mf.w - total_w) * 0.5).max(0.0);
-
-        let meter_x = start_x + scale_w + scale_gap;
-        let fx = meter_x + stereo_meter_w + meter_to_fader;
-        let gr_x = fx + fader_w + gr_gap;
-
-        // Dock live stereo phase correlation bar under Master / Bus / Return meters when room allows.
-        let show_corr = matches!(
-            ch.role,
-            MixerRole::Master | MixerRole::Bus | MixerRole::Return
-        ) && mf.h >= 76.0;
-        // Align dB scale, StereoMeter inner bars, Fader track, and GrMeter onto one exact vertical span.
-        let meter_span_h = if show_corr {
-            (mf.h - 8.0).max(20.0)
-        } else {
-            mf.h
-        };
-        let cal_top = mf.y + 1.0;
-        let cal_h = (meter_span_h - 2.0).max(16.0);
-        let cal_bottom = cal_top + cal_h;
-        let y_zero = cal_bottom - cal_h * METER_ZERO_DB_NORM;
-        let headroom_h = (y_zero - cal_top).max(0.0);
+    if let Some(m) = geom.meters {
         let headroom_tint = theme.translucent_tint(
             if is_master {
                 theme.meter.clip
@@ -1579,21 +1711,21 @@ fn draw_strip(
         );
 
         // Optional dB scale labels on wider console strips, spaced >= 12 px apart so labels never overlap.
-        if show_scale {
+        if m.show_scale {
             let sfont = theme.font.nano;
             let mut last_y = f32::NEG_INFINITY;
             for (norm, is_headroom, is_zero, label) in METER_SCALE_MARKS {
-                if is_headroom && headroom_h < 13.0 {
+                if is_headroom && m.headroom_h < 13.0 {
                     continue;
                 }
-                let y = cal_bottom - cal_h * norm;
-                let ty = (y - 5.5).clamp(cal_top - 1.0, cal_bottom - 10.5);
+                let y = m.cal_bottom - m.cal_h * norm;
+                let ty = (y - 5.5).clamp(m.cal_top - 1.0, m.cal_bottom - 10.5);
                 if ty - last_y < 11.5 {
                     continue;
                 }
                 last_y = ty;
                 dl.text(
-                    Rect::new(start_x, ty, scale_w, 11.0),
+                    Rect::new(m.scale_x, ty, m.scale_w, 11.0),
                     label,
                     sfont,
                     is_zero,
@@ -1616,56 +1748,45 @@ fn draw_strip(
             .orientation(MeterOrientation::Vertical)
             .channel_gap(2.0)
             .show_graticules(true);
-        if !show_corr {
+        if !m.show_corr {
             sm.correlation = None;
         }
-        sm.draw(dl, Rect::new(meter_x, mf.y, stereo_meter_w, mf.h), theme);
+        sm.draw(dl, m.meter_rect, theme);
 
         // Vertical Fader track + headroom band + 0 dB detent tick + glowing trim thumb + live automated ghost fader needle.
-        let fader_hit_left = (meter_x + stereo_meter_w).max(mf.x);
-        let fader_hit_right = if show_gr_bar {
-            (gr_x - 1.0).max(fx + fader_w + 6.0)
-        } else {
-            mf.right().max(fx + fader_w + 8.0)
-        };
         strip_control(
             dl,
             MixerHit::Fader(ch.rack),
-            Rect::new(
-                fader_hit_left,
-                cal_top,
-                (fader_hit_right - fader_hit_left).max(fader_w + 8.0),
-                cal_h,
-            ),
-            Rect::new(fx - 4.0, mf.y - 2.0, fader_w + 8.0, meter_span_h + 4.0),
+            m.fader_hit,
+            m.fader_face,
             fader_focused,
             theme,
         );
 
-        let track = Rect::new(fx + 3.0, cal_top, 4.0, cal_h);
+        let track = m.fader_track;
         dl.rounded(track, theme.meter.track_bg, 2.0);
-        if headroom_h > 0.5 {
+        if m.headroom_h > 0.5 {
             dl.fill(
-                Rect::new(track.x, track.y, track.w, headroom_h),
+                Rect::new(track.x, track.y, track.w, m.headroom_h),
                 headroom_tint,
             );
         }
         let gnorm = ch.gain_meter_norm;
         let fill_h = (track.h * gnorm).clamp(0.0, track.h);
         let fill_top = track.bottom() - fill_h;
-        let trim_center_y = fill_top.clamp(cal_top + 4.0, cal_bottom - 4.0);
+        let trim_center_y = fill_top.clamp(m.cal_top + 4.0, m.cal_bottom - 4.0);
         if fill_h > 0.5 {
             let base_alpha = if automated { 0.30 } else { 0.68 };
-            if boosted && fill_top < y_zero {
-                let below_h = (track.bottom() - y_zero).max(0.0);
+            if boosted && fill_top < m.y_zero {
+                let below_h = (track.bottom() - m.y_zero).max(0.0);
                 if below_h > 0.5 {
                     dl.rounded(
-                        Rect::new(track.x, y_zero, track.w, below_h),
+                        Rect::new(track.x, m.y_zero, track.w, below_h),
                         theme.dimmed(rcol, base_alpha),
                         2.0,
                     );
                 }
-                let above_h = (y_zero - fill_top).max(0.0);
+                let above_h = (m.y_zero - fill_top).max(0.0);
                 if above_h > 0.5 {
                     dl.rounded(
                         Rect::new(track.x, fill_top, track.w, above_h),
@@ -1691,7 +1812,7 @@ fn draw_strip(
 
         let eff_fader_geom = ch.effective_gain_meter_norm.map(|eff_norm| {
             let eff_fill_h = (track.h * eff_norm).clamp(0.0, track.h);
-            let eff_y = (track.bottom() - eff_fill_h).clamp(cal_top + 2.0, cal_bottom - 2.0);
+            let eff_y = (track.bottom() - eff_fill_h).clamp(m.cal_top + 2.0, m.cal_bottom - 2.0);
             (eff_fill_h, eff_y)
         });
         if let Some((eff_fill_h, eff_y)) = eff_fader_geom {
@@ -1699,7 +1820,7 @@ fn draw_strip(
             let ry1 = trim_center_y.max(eff_y);
             if ry1 - ry0 >= 1.5 {
                 dl.rounded(
-                    Rect::new(fx, ry0, fader_w, ry1 - ry0),
+                    Rect::new(m.fader_x, ry0, m.fader_w, ry1 - ry0),
                     theme.translucent_tint(theme.accent.modulation, 0.72),
                     2.0,
                 );
@@ -1716,14 +1837,14 @@ fn draw_strip(
 
         // Crisp 0 dB unity detent tick across the fader track (under thumb, above fill).
         dl.fill(
-            Rect::new(fx, y_zero, fader_w, 1.0),
+            Rect::new(m.fader_x, m.y_zero, m.fader_w, 1.0),
             theme.dimmed(theme.meter.zero_db, theme.opacity.subdued),
         );
 
         let thumb_y =
-            (track.bottom() - fill_h - 4.0).clamp(cal_top, (cal_bottom - 8.0).max(cal_top));
+            (track.bottom() - fill_h - 4.0).clamp(m.cal_top, (m.cal_bottom - 8.0).max(m.cal_top));
         dl.panel(
-            Rect::new(fx - 2.0, thumb_y, fader_w + 4.0, 8.0),
+            Rect::new(m.fader_x - 2.0, thumb_y, m.fader_w + 4.0, 8.0),
             if fader_focused {
                 slot_accent
             } else if ch.selected {
@@ -1741,36 +1862,29 @@ fn draw_strip(
 
         if let Some((_, eff_y)) = eff_fader_geom {
             dl.rounded_glow(
-                Rect::new(fx - 3.0, eff_y - 1.5, fader_w + 6.0, 3.0),
+                Rect::new(m.fader_x - 3.0, eff_y - 1.5, m.fader_w + 6.0, 3.0),
                 theme.accent.modulation,
                 1.5,
                 0.68,
             );
             dl.rounded_glow(
-                Rect::new(fx - 6.0, eff_y - 2.5, 4.0, 5.0),
+                Rect::new(m.fader_x - 6.0, eff_y - 2.5, 4.0, 5.0),
                 theme.accent.modulation,
                 2.0,
                 0.75,
             );
         }
         // Studio vertical dynamics GrMeter (0..-24 dB) + peak-hold tick.
-        if show_gr_bar {
-            reduction.draw(dl, Rect::new(gr_x, mf.y, gr_col_w, meter_span_h), theme);
+        if let Some(gr_rect) = m.gr_rect {
+            reduction.draw(dl, gr_rect, theme);
         }
     }
 
     // Compact live GR readout pill (sits cleanly above trim dB readout, never colliding).
-    if let (Some(tag), Some(gr_area)) = (ch.gr_tag, gr_badge_rect) {
+    if let (Some(tag), Some(pill)) = (ch.gr_tag, geom.gr_badge_pill) {
         let active_gr = reduction.active();
         let gr_text = reduction.compact_readout(tag);
         let gr_col = reduction.readout_color(theme);
-        let pill_w = (gr_area.w - 4.0).clamp(48.0, 116.0).min(gr_area.w);
-        let pill = Rect::new(
-            gr_area.x + (gr_area.w - pill_w) * 0.5,
-            gr_area.y + 1.0,
-            pill_w,
-            (gr_area.h - 2.0).max(12.0),
-        );
         let (gr_bg, gr_border, gr_fg) = if active_gr {
             theme.pill_colors(gr_col, false)
         } else {
@@ -1814,10 +1928,9 @@ fn draw_strip(
             },
         ),
     };
-    let db_rect = Rect::new(bottom.x, bottom.y, bottom.w, 15.0);
     if fader_focused {
         dl.panel(
-            db_rect,
+            geom.db_rect,
             theme.tint_surface(slot_accent, 0.40),
             theme.subtle_border(slot_accent),
             theme.radii.badge,
@@ -1826,7 +1939,7 @@ fn draw_strip(
         );
     }
     dl.text(
-        db_rect,
+        geom.db_rect,
         db_text,
         theme.font.caption,
         ch.selected || automated || boosted,
@@ -1834,13 +1947,12 @@ fn draw_strip(
         TextAlign::Center,
     );
 
-    let pan_face = Rect::new(bottom.x, bottom.y + 16.0, bottom.w, 13.0);
-    let pan_track = pan_face.inset(4.0, 3.5);
+    let pan_track = geom.pan_track;
     strip_control(
         dl,
         MixerHit::Pan(ch.rack),
-        pan_track.inset(0.0, -4.0),
-        pan_face,
+        geom.pan_hit,
+        geom.pan_face,
         pan_focused,
         theme,
     );
@@ -1922,10 +2034,9 @@ fn draw_strip(
         );
     }
     // M / S pills.
-    let half_w = ((bottom.w - 4.0) * 0.5).max(16.0);
     for (rect, label, active, accent, glow, hit) in [
         (
-            Rect::new(bottom.x, bottom.y + 32.0, half_w, 20.0),
+            geom.mute_rect,
             "M",
             ch.muted,
             theme.accent.alert,
@@ -1933,7 +2044,7 @@ fn draw_strip(
             MixerHit::Mute(ch.rack),
         ),
         (
-            Rect::new(bottom.x + half_w + 4.0, bottom.y + 32.0, half_w, 20.0),
+            geom.solo_rect,
             "S",
             ch.solo,
             theme.accent.warning_key,
@@ -2460,5 +2571,52 @@ mod tests {
             .texts
             .iter()
             .any(|t| t.text.contains("live -6.0 dB") && t.text.contains("live R65")));
+    }
+
+    #[test]
+    fn strip_and_mixer_geometry_scale_cleanly_across_ui_scales() {
+        for scale in [0.85_f32, 1.0, 1.5] {
+            let outer = Rect::new(0.0, 0.0, 900.0, 560.0);
+            let inner = deck_frame_inner_rect_scaled(outer, scale);
+            let design = if scale == 1.0 {
+                inner
+            } else {
+                inner.scale(scale.recip())
+            };
+            assert!(
+                MixerGeometry::fits(design),
+                "standard mixer must fit at scale {scale}"
+            );
+            let geom = MixerGeometry::new(design, 5, true, ListZoom::default());
+            let strip_rect = Rect::new(
+                geom.layout.bank_x,
+                geom.strips_area.y,
+                geom.layout.strip_w,
+                geom.strips_area.h,
+            );
+            let strip = StripGeometry::measure(strip_rect, geom.chips, MixerRole::Voice, true)
+                .expect("strip geometry must fit inside mixer");
+            let meters = strip.meters.expect("meters must fit in tall mixer strip");
+            assert!(
+                meters.fader_hit.w >= meters.fader_w + 8.0 && meters.fader_hit.h > 0.0,
+                "fader hit rect must stay usable at scale {scale}"
+            );
+            assert!(
+                strip.mute_rect.right() <= strip.solo_rect.x,
+                "M and S pills must not overlap at scale {scale}"
+            );
+            assert!(
+                strip.db_rect.bottom() <= strip.pan_face.y
+                    && strip.pan_face.bottom() <= strip.mute_rect.y,
+                "bottom strip controls must stack without overlap at scale {scale}"
+            );
+
+            // Minimum size guard operates inside scaled design coordinates.
+            let tight_design = Rect::new(0.0, 0.0, 150.0, 110.0).scale(scale.recip());
+            assert_eq!(
+                MixerGeometry::fits(tight_design),
+                tight_design.w >= MIXER_MIN_W && tight_design.h >= MIXER_MIN_H
+            );
+        }
     }
 }

@@ -13,6 +13,7 @@ use crate::display::{
     count_wrapped_mono_lines, trim_label, DisplayList, QuadStyle, Rect, TextAlign,
 };
 use crate::hit::{DevicesHit, HitTarget};
+use crate::overlays::wrap_text_bounded;
 use crate::theme::{Color, Theme};
 use crate::widgets::layout_stack::CardShell;
 use crate::widgets::primitives::draw_glass_top_sheen;
@@ -22,6 +23,303 @@ use cadence_app::view::{
     AudioInspectorGroup, AudioStreamStatus, CapturePhase, DevicesTab, MidiDeckView,
     MidiDeviceRowKind, MidiDeviceRowView, MidiMappingRowView, UiModeKind,
 };
+
+const DEVICES_MIN_W: f32 = 160.0;
+const DEVICES_MIN_H: f32 = 90.0;
+
+/// Single source of truth for the Devices deck (`Audio | MIDI`) layout inside `with_lens_geometry`.
+#[derive(Clone, Copy, Debug)]
+struct DevicesDeckGeometry {
+    tab_bar: Rect,
+    content: Option<Rect>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MidiTabGeometry {
+    banner: Option<Rect>,
+    upper_vis: Option<(Rect, Rect)>,
+    lower: Option<(Rect, Option<Rect>)>,
+}
+
+impl DevicesDeckGeometry {
+    fn measure(inner: Rect, theme: &Theme) -> Option<Self> {
+        if inner.w < DEVICES_MIN_W || inner.h < DEVICES_MIN_H {
+            return None;
+        }
+        let (tab_bar, rest) = inner.split_top(deck_tab_bar_height(theme));
+        let raw_content = Rect::new(rest.x, rest.y + 4.0, rest.w, (rest.h - 4.0).max(0.0));
+        let content = (raw_content.h >= 40.0).then_some(raw_content);
+        Some(Self { tab_bar, content })
+    }
+
+    fn audio_columns(area: Rect) -> (Rect, Option<Rect>) {
+        let gap = 10.0;
+        let inspector_w = if area.w >= 460.0 {
+            (area.w * 0.60).clamp(280.0, (area.w - 200.0).max(280.0))
+        } else {
+            area.w
+        };
+        let inspector = Rect::new(area.x, area.y, inspector_w.min(area.w), area.h);
+        let health_x = inspector.right() + gap;
+        let health_w = (area.right() - health_x).max(0.0);
+        let health = (health_w >= 180.0).then(|| Rect::new(health_x, area.y, health_w, area.h));
+        (inspector, health)
+    }
+
+    fn midi_sections(area: Rect, has_banner: bool) -> MidiTabGeometry {
+        let (banner, rest) = if has_banner {
+            let (b, lower) = area.split_top(28.0);
+            (
+                Some(b),
+                Rect::new(lower.x, lower.y + 6.0, lower.w, (lower.h - 6.0).max(0.0)),
+            )
+        } else {
+            (None, area)
+        };
+        if rest.h < 40.0 {
+            return MidiTabGeometry {
+                banner,
+                upper_vis: None,
+                lower: None,
+            };
+        }
+        let (upper_vis, body) = if rest.h >= 270.0 {
+            let vis_h = (rest.h * 0.30).clamp(112.0, 146.0);
+            let (vis_row, lower) = rest.split_top(vis_h);
+            let gap = 10.0;
+            let left_w = (vis_row.w * 0.46).max(200.0);
+            let pads = Rect::new(vis_row.x, vis_row.y, left_w, vis_row.h);
+            let macros = Rect::new(
+                pads.right() + gap,
+                vis_row.y,
+                (vis_row.w - left_w - gap).max(0.0),
+                vis_row.h,
+            );
+            (
+                Some((pads, macros)),
+                Rect::new(lower.x, lower.y + 8.0, lower.w, (lower.h - 8.0).max(0.0)),
+            )
+        } else {
+            (None, rest)
+        };
+        let lower = if body.h >= 40.0 {
+            let gap = 10.0;
+            let inspector_w = (body.w * 0.66).max(260.0).min(body.w);
+            let inspector = Rect::new(body.x, body.y, inspector_w, body.h);
+            let log_w = (body.w - inspector_w - gap).max(0.0);
+            let log =
+                (log_w >= 140.0).then(|| Rect::new(inspector.right() + gap, body.y, log_w, body.h));
+            Some((inspector, log))
+        } else {
+            None
+        };
+        MidiTabGeometry {
+            banner,
+            upper_vis,
+            lower,
+        }
+    }
+}
+
+/// Shared glass inspector shell split (scrollable list body + footer counter + scrollbar gutter).
+#[derive(Clone, Copy, Debug)]
+struct InspectorShellGeometry {
+    body: Rect,
+    footer: Rect,
+}
+
+impl InspectorShellGeometry {
+    fn open(dl: &mut DisplayList, area: Rect, theme: &Theme) -> Self {
+        let inner = glass_panel_shell(theme.radii.panel, 8.0, 6.0).draw(dl, area, theme);
+        Self::measure(inner)
+    }
+
+    fn measure(inner: Rect) -> Self {
+        let (body, footer) = inner.split_bottom(18.0);
+        let body = Rect::new(body.x, body.y, body.w, (body.h - 4.0).max(0.0));
+        Self { body, footer }
+    }
+
+    fn scroll_metrics(self, content_h: f32) -> (f32, f32, f32) {
+        let max_scroll = (content_h - self.body.h).max(0.0);
+        let scrollbar_w = if max_scroll > 0.5 { 6.0 } else { 0.0 };
+        let content_w =
+            (self.body.w - scrollbar_w - if scrollbar_w > 0.0 { 4.0 } else { 0.0 }).max(80.0);
+        (max_scroll, scrollbar_w, content_w)
+    }
+}
+
+/// Shared 4×2 tile grid used by both the Performance Pads and Smart Macros panels.
+#[derive(Clone, Copy, Debug)]
+struct Grid4x2Geometry {
+    header: Rect,
+    grid: Rect,
+    gap: f32,
+    tile_w: f32,
+    tile_h: f32,
+}
+
+impl Grid4x2Geometry {
+    const COLS: usize = 4;
+    const ROWS: usize = 2;
+    const GAP: f32 = 6.0;
+
+    fn measure(inner: Rect) -> Self {
+        let (header, grid) = inner.split_top(18.0);
+        let tile_w = ((grid.w - Self::GAP * (Self::COLS - 1) as f32) / Self::COLS as f32).max(20.0);
+        let tile_h = ((grid.h - Self::GAP * (Self::ROWS - 1) as f32) / Self::ROWS as f32).max(20.0);
+        Self {
+            header,
+            grid,
+            gap: Self::GAP,
+            tile_w,
+            tile_h,
+        }
+    }
+
+    fn cell(self, idx: usize) -> Rect {
+        let col = idx % Self::COLS;
+        let row = idx / Self::COLS;
+        Rect::new(
+            self.grid.x + col as f32 * (self.tile_w + self.gap),
+            self.grid.y + row as f32 * (self.tile_h + self.gap),
+            self.tile_w,
+            self.tile_h,
+        )
+    }
+}
+
+struct AlertBoxSpec<'a> {
+    heading: Option<&'a str>,
+    body: &'a str,
+    footer: Option<&'a str>,
+    footer_bold: bool,
+    max_lines: usize,
+    line_h: f32,
+    pad_x: f32,
+    pad_y: f32,
+    min_h: f32,
+    min_chars: usize,
+    accent: Option<Color>,
+    glow: f32,
+}
+
+/// Shared wrapped diagnostic/alert/note box layout used across Audio Engine Health and MIDI Monitor.
+#[derive(Clone, Debug)]
+struct AlertBoxGeometry {
+    outer: Rect,
+    inner: Rect,
+    max_chars: usize,
+    wrapped: Vec<String>,
+    line_h: f32,
+    heading_h: f32,
+    footer_h: f32,
+}
+
+impl AlertBoxGeometry {
+    fn measure(area: Rect, spec: &AlertBoxSpec<'_>, theme: &Theme) -> Option<Self> {
+        if area.h < spec.min_h {
+            return None;
+        }
+        let font = theme.font.caption;
+        let text_w = (area.w - spec.pad_x * 2.0).max(80.0);
+        let max_chars = (text_w / theme.char_width(font))
+            .floor()
+            .max(spec.min_chars as f32) as usize;
+        let wrapped = wrap_text_bounded(spec.body, max_chars, spec.max_lines);
+        let heading_h = if spec.heading.is_some() {
+            spec.line_h + 2.0
+        } else {
+            0.0
+        };
+        let footer_h = if spec.footer.is_some() {
+            spec.line_h + 4.0
+        } else {
+            0.0
+        };
+        let ideal_h =
+            spec.pad_y * 2.0 + 2.0 + heading_h + wrapped.len() as f32 * spec.line_h + footer_h;
+        let outer = Rect::new(area.x, area.y, area.w, ideal_h.min(area.h).max(spec.min_h));
+        let inner = outer.inset(spec.pad_x, spec.pad_y);
+        Some(Self {
+            outer,
+            inner,
+            max_chars,
+            wrapped,
+            line_h: spec.line_h,
+            heading_h,
+            footer_h,
+        })
+    }
+
+    fn draw(&self, dl: &mut DisplayList, spec: &AlertBoxSpec<'_>, theme: &Theme) {
+        let font = theme.font.caption;
+        if let Some(accent) = spec.accent {
+            dl.panel(
+                self.outer,
+                theme.tint_surface(accent, 0.48),
+                theme.focus_ring(accent),
+                theme.radii.badge,
+                theme.stroke.hairline,
+                spec.glow,
+            );
+        } else {
+            dl.panel(
+                self.outer,
+                theme.dimmed(theme.surface.elevated, theme.opacity.secondary),
+                theme.border.hairline,
+                theme.radii.badge,
+                theme.stroke.hairline,
+                theme.glow.none,
+            );
+        }
+        let mut ly = self.inner.y;
+        if let (Some(heading), Some(accent)) = (spec.heading, spec.accent) {
+            dl.text(
+                Rect::new(self.inner.x, ly, self.inner.w, self.heading_h - 1.0),
+                heading,
+                font,
+                true,
+                accent,
+                TextAlign::Left,
+            );
+            ly += self.heading_h;
+        }
+        let body_limit = self.inner.bottom() - self.footer_h + 2.0;
+        let body_col = if spec.accent.is_some() {
+            theme.text.primary
+        } else {
+            theme.text.muted
+        };
+        for line in &self.wrapped {
+            if ly + self.line_h - 1.0 > body_limit {
+                break;
+            }
+            dl.text(
+                Rect::new(self.inner.x, ly, self.inner.w, self.line_h),
+                line,
+                font,
+                false,
+                body_col,
+                TextAlign::Left,
+            );
+            ly += self.line_h;
+        }
+        if let (Some(footer), Some(accent)) = (spec.footer, spec.accent) {
+            let tip_y = (ly + 2.0).min(self.inner.bottom() - self.line_h);
+            if tip_y >= self.inner.y + self.heading_h - 1.0 {
+                dl.text(
+                    Rect::new(self.inner.x, tip_y, self.inner.w, self.line_h),
+                    trim_label(footer, self.max_chars),
+                    font,
+                    spec.footer_bold,
+                    accent,
+                    TextAlign::Left,
+                );
+            }
+        }
+    }
+}
 
 fn glass_panel_shell(radius: f32, pad_x: f32, pad_y: f32) -> CardShell {
     let mut shell = CardShell::stage_glass(radius, pad_x, pad_y);
@@ -80,16 +378,14 @@ pub fn draw_midi_with_scroll(
         },
         theme,
     );
-    if inner.w < 160.0 || inner.h < 90.0 {
-        return;
-    }
     dl.with_lens_geometry(inner, theme, |dl, inner, theme| {
+        let Some(geom) = DevicesDeckGeometry::measure(inner, theme) else {
+            return;
+        };
         // Top mode tab bar (`Audio | MIDI`) matching Rack's `Panel | Patchbay | Zones` 1:1.
-        let (tab_bar, rest) = inner.split_top(deck_tab_bar_height(theme));
-        draw_devices_mode_bar(dl, tab_bar, view, accent, theme);
+        draw_devices_mode_bar(dl, geom.tab_bar, view, accent, theme);
 
-        let content = Rect::new(rest.x, rest.y + 4.0, rest.w, (rest.h - 4.0).max(0.0));
-        if content.h >= 40.0 {
+        if let Some(content) = geom.content {
             match view.active_tab {
                 DevicesTab::Audio => draw_audio_tab(dl, content, &view.audio, scroll_offset, theme),
                 DevicesTab::Midi => draw_midi_tab(dl, content, view, scroll_offset, theme),
@@ -132,19 +428,9 @@ fn draw_audio_tab(
     scroll_offset: Option<usize>,
     theme: &Theme,
 ) {
-    let gap = 10.0;
-    let inspector_w = if area.w >= 460.0 {
-        (area.w * 0.60).clamp(280.0, (area.w - 200.0).max(280.0))
-    } else {
-        area.w
-    };
-    let inspector_rect = Rect::new(area.x, area.y, inspector_w.min(area.w), area.h);
+    let (inspector_rect, health_rect) = DevicesDeckGeometry::audio_columns(area);
     draw_audio_inspector_panel(dl, inspector_rect, audio, scroll_offset, theme);
-
-    let health_x = inspector_rect.right() + gap;
-    let health_w = (area.right() - health_x).max(0.0);
-    if health_w >= 180.0 {
-        let health_rect = Rect::new(health_x, area.y, health_w, area.h);
+    if let Some(health_rect) = health_rect {
         draw_engine_health_panel(dl, health_rect, audio, theme);
     }
 }
@@ -229,9 +515,9 @@ fn draw_audio_inspector_panel(
         draw_vertical_scrollbar, layout_grouped_rows_custom_with_scroll, GroupedListItem,
     };
 
-    let inner = glass_panel_shell(theme.radii.panel, 8.0, 6.0).draw(dl, area, theme);
-    let (body, footer) = inner.split_bottom(18.0);
-    let body = Rect::new(body.x, body.y, body.w, (body.h - 4.0).max(0.0));
+    let shell = InspectorShellGeometry::open(dl, area, theme);
+    let body = shell.body;
+    let footer = shell.footer;
 
     let geometry = DeviceRowGeometry::measure(
         body,
@@ -252,9 +538,7 @@ fn draw_audio_inspector_panel(
         |row| row.group_kind,
         |row| row.selected,
     );
-    let max_scroll = (layout.content_h - body.h).max(0.0);
-    let scrollbar_w = if max_scroll > 0.5 { 6.0 } else { 0.0 };
-    let content_w = (body.w - scrollbar_w - if scrollbar_w > 0.0 { 4.0 } else { 0.0 }).max(80.0);
+    let (max_scroll, scrollbar_w, content_w) = shell.scroll_metrics(layout.content_h);
 
     dl.with_clip(body, |dl| {
         for (iy, ih, item) in layout.items {
@@ -422,32 +706,6 @@ fn draw_audio_row(
         theme.text.secondary,
         TextAlign::Left,
     );
-}
-
-fn wrap_lines(text: &str, max_chars: usize, max_lines: usize) -> Vec<String> {
-    let width = max_chars.max(12);
-    let mut lines = Vec::new();
-    let mut cur = String::new();
-    for word in text.split_whitespace() {
-        let wlen = word.chars().count();
-        let clen = cur.chars().count();
-        if clen == 0 {
-            cur.push_str(&trim_label(word, width));
-        } else if clen + 1 + wlen <= width {
-            cur.push(' ');
-            cur.push_str(word);
-        } else {
-            lines.push(cur);
-            if lines.len() >= max_lines {
-                return lines;
-            }
-            cur = trim_label(word, width);
-        }
-    }
-    if !cur.is_empty() && lines.len() < max_lines {
-        lines.push(cur);
-    }
-    lines
 }
 
 fn draw_engine_health_panel(
@@ -734,80 +992,43 @@ fn draw_engine_health_panel(
         }
 
         // 5. Diagnostic Error / Overload Guidance Box (or quiet healthy summary when space permits).
-        let rem_h = inner.bottom() - y;
+        let rem_area = Rect::new(inner.x, y, inner.w, (inner.bottom() - y).max(0.0));
         if has_out_alert {
-            if rem_h >= 52.0 {
-                let alert_col = if audio.failed {
-                    theme.accent.alert
-                } else {
-                    theme.accent.warning_key
-                };
-                let msg_font = theme.font.caption;
-                let text_w = (inner.w - 16.0).max(80.0);
-                let max_c = (text_w / theme.char_width(msg_font)).floor().max(14.0) as usize;
-                let body_text = audio.last_error.as_deref().unwrap_or(if audio.overloaded {
-                    "Callback execution exceeded hardware buffer budget; transport paused safely."
-                } else {
-                    "OS audio stream stopped unexpectedly."
-                });
-                let wrapped = wrap_lines(body_text, max_c, 4);
-                let ideal_h = 16.0 + 18.0 + wrapped.len() as f32 * 15.0 + 8.0 + 16.0;
-                let box_rect = Rect::new(inner.x, y, inner.w, ideal_h.min(rem_h).max(52.0));
-                dl.panel(
-                    box_rect,
-                    theme.tint_surface(alert_col, 0.48),
-                    theme.focus_ring(alert_col),
-                    theme.radii.badge,
-                    theme.stroke.hairline,
-                    theme.glow.active,
-                );
-                let bi = box_rect.inset(8.0, 6.0);
-                let heading = if audio.failed {
-                    "! STREAM ERROR"
-                } else if audio.overloaded {
-                    "! OVERLOAD PAUSED"
-                } else {
-                    "! AUDIO DIAGNOSTIC"
-                };
-                dl.text(
-                    Rect::new(bi.x, bi.y, bi.w, 16.0),
-                    heading,
-                    theme.font.caption,
-                    true,
-                    alert_col,
-                    TextAlign::Left,
-                );
-                let mut ly = bi.y + 18.0;
-                for line in wrapped {
-                    if ly + 14.0 > bi.bottom() - 16.0 {
-                        break;
-                    }
-                    dl.text(
-                        Rect::new(bi.x, ly, bi.w, 15.0),
-                        line,
-                        msg_font,
-                        false,
-                        theme.text.primary,
-                        TextAlign::Left,
-                    );
-                    ly += 15.0;
-                }
-                let tip_y = (ly + 6.0).min(bi.bottom() - 16.0);
-                if tip_y >= bi.y + 18.0 {
-                    dl.text(
-                        Rect::new(bi.x, tip_y, bi.w, 16.0),
-                        trim_label("Restart audio or increase the buffer size.", max_c),
-                        msg_font,
-                        true,
-                        alert_col,
-                        TextAlign::Left,
-                    );
-                }
+            let alert_col = if audio.failed {
+                theme.accent.alert
+            } else {
+                theme.accent.warning_key
+            };
+            let body_text = audio.last_error.as_deref().unwrap_or(if audio.overloaded {
+                "Callback execution exceeded hardware buffer budget; transport paused safely."
+            } else {
+                "OS audio stream stopped unexpectedly."
+            });
+            let heading = if audio.failed {
+                "! STREAM ERROR"
+            } else if audio.overloaded {
+                "! OVERLOAD PAUSED"
+            } else {
+                "! AUDIO DIAGNOSTIC"
+            };
+            let spec = AlertBoxSpec {
+                heading: Some(heading),
+                body: body_text,
+                footer: Some("Restart audio or increase the buffer size."),
+                footer_bold: true,
+                max_lines: 4,
+                line_h: 15.0,
+                pad_x: 8.0,
+                pad_y: 6.0,
+                min_h: 52.0,
+                min_chars: 14,
+                accent: Some(alert_col),
+                glow: theme.glow.active,
+            };
+            if let Some(alert_geom) = AlertBoxGeometry::measure(rem_area, &spec, theme) {
+                alert_geom.draw(dl, &spec, theme);
             }
-        } else if rem_h >= 36.0 {
-            let nfont = theme.font.caption;
-            let text_w = (inner.w - 16.0).max(80.0);
-            let max_c = (text_w / theme.char_width(nfont)).floor().max(14.0) as usize;
+        } else {
             let line = if audio.silent_mode {
                 "Silent clock active · switch Output or Restart Audio to open hardware stream"
             } else if audio.xrun_count == 0 {
@@ -815,27 +1036,22 @@ fn draw_engine_health_panel(
             } else {
                 "Stream recovered · raise Buffer Size if xruns continue under heavy voices"
             };
-            let wrapped = wrap_lines(line, max_c, 2);
-            let ideal_h = 14.0 + wrapped.len() as f32 * 16.0;
-            let note_rect = Rect::new(inner.x, y, inner.w, ideal_h.min(rem_h).max(32.0));
-            dl.panel(
-                note_rect,
-                theme.dimmed(theme.surface.elevated, theme.opacity.secondary),
-                theme.border.hairline,
-                theme.radii.badge,
-                theme.stroke.hairline,
-                theme.glow.none,
-            );
-            let ni = note_rect.inset(8.0, 6.0);
-            for (idx, wrapped_line) in wrapped.into_iter().enumerate() {
-                dl.text(
-                    Rect::new(ni.x, ni.y + idx as f32 * 16.0, ni.w, 16.0),
-                    wrapped_line,
-                    nfont,
-                    false,
-                    theme.text.muted,
-                    TextAlign::Left,
-                );
+            let spec = AlertBoxSpec {
+                heading: None,
+                body: line,
+                footer: None,
+                footer_bold: false,
+                max_lines: 2,
+                line_h: 16.0,
+                pad_x: 8.0,
+                pad_y: 6.0,
+                min_h: 36.0,
+                min_chars: 14,
+                accent: None,
+                glow: theme.glow.none,
+            };
+            if let Some(note_geom) = AlertBoxGeometry::measure(rem_area, &spec, theme) {
+                note_geom.draw(dl, &spec, theme);
             }
         }
     });
@@ -988,7 +1204,7 @@ fn draw_audio_input_card(dl: &mut DisplayList, area: Rect, input: &AudioInputVie
         let mfont = theme.font.micro;
         let max_c = (body.w / theme.char_width(mfont)).floor().max(12.0) as usize;
         if let Some(err) = &input.last_error {
-            for line in wrap_lines(err, max_c, 3) {
+            for line in wrap_text_bounded(err, max_c, 3) {
                 if cy + 13.0 > inner.bottom() {
                     break;
                 }
@@ -1061,7 +1277,7 @@ fn draw_audio_input_card(dl: &mut DisplayList, area: Rect, input: &AudioInputVie
                 }
             }
         } else {
-            for line in wrap_lines(
+            for line in wrap_text_bounded(
                 "Select an input device for live metering, monitoring and 24-bit WAV recording.",
                 max_c,
                 3,
@@ -1090,53 +1306,24 @@ fn draw_midi_tab(
     scroll_offset: Option<usize>,
     theme: &Theme,
 ) {
+    let sections =
+        DevicesDeckGeometry::midi_sections(area, view.recording || view.learn_target.is_some());
     // 1. Live ARM / LEARN status strip (rendered only when recording or MIDI Learn is active).
-    let rest = if view.recording || view.learn_target.is_some() {
-        let (banner, lower) = area.split_top(28.0);
+    if let Some(banner) = sections.banner {
         draw_live_status_banner(dl, banner, view, theme);
-        Rect::new(lower.x, lower.y + 6.0, lower.w, (lower.h - 6.0).max(0.0))
-    } else {
-        area
-    };
-
-    if rest.h < 40.0 {
-        return;
     }
 
     // 2. Upper visualizers (8 RGB Pads + 8 Focused Smart Macros) when tall enough to keep
     //    `DEVICE & PROFILE` + `MAPPINGS` spacious below.
-    let body = if rest.h >= 270.0 {
-        let vis_h = (rest.h * 0.30).clamp(112.0, 146.0);
-        let (vis_row, lower) = rest.split_top(vis_h);
-        let gap = 10.0;
-        let left_w = (vis_row.w * 0.46).max(200.0);
-        let pads_rect = Rect::new(vis_row.x, vis_row.y, left_w, vis_row.h);
-        let macros_rect = Rect::new(
-            pads_rect.right() + gap,
-            vis_row.y,
-            (vis_row.w - left_w - gap).max(0.0),
-            vis_row.h,
-        );
+    if let Some((pads_rect, macros_rect)) = sections.upper_vis {
         draw_pads_panel(dl, pads_rect, view, theme);
         draw_macros_panel(dl, macros_rect, view, theme);
-        Rect::new(lower.x, lower.y + 8.0, lower.w, (lower.h - 8.0).max(0.0))
-    } else {
-        rest
-    };
+    }
 
     // 3. Lower split: Unified `DEVICE & PROFILE` + `MAPPINGS` inspector (66%) + Live Monitor (34%).
-    if body.h >= 40.0 {
-        let gap = 10.0;
-        let inspector_w = (body.w * 0.66).max(260.0).min(body.w);
-        let inspector_rect = Rect::new(body.x, body.y, inspector_w, body.h);
-        let log_rect = Rect::new(
-            inspector_rect.right() + gap,
-            body.y,
-            (body.w - inspector_w - gap).max(0.0),
-            body.h,
-        );
+    if let Some((inspector_rect, log_rect)) = sections.lower {
         draw_inspector_panel(dl, inspector_rect, view, scroll_offset, theme);
-        if log_rect.w >= 140.0 {
+        if let Some(log_rect) = log_rect {
             draw_log_panel(dl, log_rect, view, theme);
         }
     }
@@ -1225,9 +1412,9 @@ fn draw_live_status_banner(dl: &mut DisplayList, area: Rect, view: &MidiDeckView
 
 fn draw_pads_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: &Theme) {
     let inner = glass_panel_shell(theme.radii.panel, 8.0, 6.0).draw(dl, area, theme);
-    let (hdr, grid) = inner.split_top(18.0);
+    let grid = Grid4x2Geometry::measure(inner);
     dl.text(
-        hdr,
+        grid.header,
         format!(
             "PERFORMANCE PADS  ·  {}",
             view.pad_mode_label.to_uppercase()
@@ -1237,22 +1424,10 @@ fn draw_pads_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme:
         theme.accent.modulation,
         TextAlign::Left,
     );
-    let cols = 4usize;
-    let rows = 2usize;
-    let gap = 6.0;
-    let tile_w = ((grid.w - gap * (cols - 1) as f32) / cols as f32).max(20.0);
-    let tile_h = ((grid.h - gap * (rows - 1) as f32) / rows as f32).max(20.0);
     let cw = theme.char_width(theme.font.small);
 
     for (idx, pad) in view.pads.iter().take(8).enumerate() {
-        let col = idx % cols;
-        let row = idx / cols;
-        let rect = Rect::new(
-            grid.x + col as f32 * (tile_w + gap),
-            grid.y + row as f32 * (tile_h + gap),
-            tile_w,
-            tile_h,
-        );
+        let rect = grid.cell(idx);
         let led = theme.hardware_led(pad.rgb.0, pad.rgb.1, pad.rgb.2, 1.0);
         let bg = theme.hardware_led(
             pad.rgb.0,
@@ -1320,7 +1495,7 @@ fn draw_pads_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme:
 
 fn draw_macros_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: &Theme) {
     let inner = glass_panel_shell(theme.radii.panel, 8.0, 6.0).draw(dl, area, theme);
-    let (hdr, grid) = inner.split_top(18.0);
+    let grid = Grid4x2Geometry::measure(inner);
     let hdr_text = if view.project_macro_count > 0 {
         format!(
             "PROJECT + SMART MACROS ({}/8 PROJECT  ·  KNOBS 1–8)",
@@ -1330,7 +1505,7 @@ fn draw_macros_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, them
         "FOCUSED SMART MACROS (KNOBS 1–8)".into()
     };
     dl.text(
-        hdr,
+        grid.header,
         hdr_text,
         theme.font.caption,
         true,
@@ -1341,22 +1516,10 @@ fn draw_macros_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, them
         },
         TextAlign::Left,
     );
-    let cols = 4usize;
-    let rows = 2usize;
-    let gap = 6.0;
-    let tile_w = ((grid.w - gap * (cols - 1) as f32) / cols as f32).max(20.0);
-    let tile_h = ((grid.h - gap * (rows - 1) as f32) / rows as f32).max(20.0);
     let cw = theme.char_width(theme.font.small);
 
     for (idx, mac) in view.macros.iter().take(8).enumerate() {
-        let col = idx % cols;
-        let row = idx / cols;
-        let rect = Rect::new(
-            grid.x + col as f32 * (tile_w + gap),
-            grid.y + row as f32 * (tile_h + gap),
-            tile_w,
-            tile_h,
-        );
+        let rect = grid.cell(idx);
         let mac_accent = if mac.automated {
             theme.accent.modulation
         } else if mac.is_project_macro {
@@ -1472,9 +1635,9 @@ fn draw_inspector_panel(
     scroll_offset: Option<usize>,
     theme: &Theme,
 ) {
-    let inner = glass_panel_shell(theme.radii.panel, 8.0, 6.0).draw(dl, area, theme);
-    let (body, footer) = inner.split_bottom(18.0);
-    let body = Rect::new(body.x, body.y, body.w, (body.h - 4.0).max(0.0));
+    let shell = InspectorShellGeometry::open(dl, area, theme);
+    let body = shell.body;
+    let footer = shell.footer;
 
     let hdr_h = 18.0_f32;
     let geometry = DeviceRowGeometry::measure(
@@ -1563,15 +1726,12 @@ fn draw_inspector_panel(
     }
 
     let total_h = y_acc;
-    let max_scroll = (total_h - body.h).max(0.0);
+    let (max_scroll, scrollbar_w, content_w) = shell.scroll_metrics(total_h);
     let scroll_y = if let Some(top) = override_top {
         top.clamp(0.0, max_scroll)
     } else {
         crate::widgets::compute_grouped_scroll_y(total_h, body.h, sel_top, sel_bot).0
     };
-
-    let scrollbar_w = if max_scroll > 0.5 { 6.0 } else { 0.0 };
-    let content_w = (body.w - scrollbar_w - if scrollbar_w > 0.0 { 4.0 } else { 0.0 }).max(80.0);
     let cw = theme.char_width(theme.font.small);
 
     dl.with_clip(body, |dl| {
@@ -1860,58 +2020,27 @@ fn draw_log_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: 
         TextAlign::Left,
     );
     let body = if let Some(err) = &view.midi_out_error {
-        let efont = theme.font.caption;
-        let text_w = (body.w - 14.0).max(80.0);
-        let max_c = (text_w / theme.char_width(efont)).floor().max(12.0) as usize;
-        let wrapped = wrap_lines(err, max_c, 2);
-        let ideal_h = 10.0 + 16.0 + wrapped.len() as f32 * 14.0 + 16.0;
-        let err_h = ideal_h.min(body.h);
-        let (err_box, lower) = body.split_top(err_h);
-        if err_box.h >= 34.0 {
-            dl.panel(
-                err_box,
-                theme.tint_surface(theme.accent.alert, 0.48),
-                theme.focus_ring(theme.accent.alert),
-                theme.radii.badge,
-                theme.stroke.hairline,
-                theme.glow.subtle,
-            );
-            let ei = err_box.inset(7.0, 4.0);
-            dl.text(
-                Rect::new(ei.x, ei.y, ei.w, 15.0),
-                "! MIDI OUT ERROR",
-                efont,
-                true,
-                theme.accent.alert,
-                TextAlign::Left,
-            );
-            let mut ly = ei.y + 16.0;
-            for line in wrapped {
-                if ly + 13.0 > ei.bottom() + 1.0 {
-                    break;
-                }
-                dl.text(
-                    Rect::new(ei.x, ly, ei.w, 14.0),
-                    line,
-                    efont,
-                    false,
-                    theme.text.primary,
-                    TextAlign::Left,
-                );
-                ly += 14.0;
-            }
-            if ly + 14.0 <= ei.bottom() + 2.0 {
-                dl.text(
-                    Rect::new(ei.x, ly + 2.0, ei.w, 14.0),
-                    trim_label("Reconnect the MIDI output or rescan devices.", max_c),
-                    efont,
-                    false,
-                    theme.accent.alert,
-                    TextAlign::Left,
-                );
-            }
+        let spec = AlertBoxSpec {
+            heading: Some("! MIDI OUT ERROR"),
+            body: err,
+            footer: Some("Reconnect the MIDI output or rescan devices."),
+            footer_bold: false,
+            max_lines: 2,
+            line_h: 14.0,
+            pad_x: 7.0,
+            pad_y: 4.0,
+            min_h: 34.0,
+            min_chars: 12,
+            accent: Some(theme.accent.alert),
+            glow: theme.glow.subtle,
+        };
+        if let Some(alert_geom) = AlertBoxGeometry::measure(body, &spec, theme) {
+            alert_geom.draw(dl, &spec, theme);
+            let (_, lower) = body.split_top(alert_geom.outer.h);
+            Rect::new(lower.x, lower.y + 6.0, lower.w, (lower.h - 6.0).max(0.0))
+        } else {
+            Rect::ZERO
         }
-        Rect::new(lower.x, lower.y + 6.0, lower.w, (lower.h - 6.0).max(0.0))
     } else {
         body
     };
@@ -1966,5 +2095,69 @@ fn draw_log_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: 
             theme.dimmed(theme.text.secondary, alpha),
             TextAlign::Left,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn devices_deck_geometry_and_shared_shells_scale_across_ui_scales() {
+        for scale in [0.85_f32, 1.0, 1.5] {
+            let theme = Theme::cadence_dark();
+            let design = Rect::new(0.0, 0.0, 960.0 / scale, 600.0 / scale);
+            let deck = DevicesDeckGeometry::measure(design, &theme)
+                .expect("standard Devices deck must fit at every UI scale");
+            let content = deck.content.expect("content area must fit");
+            assert!(deck.tab_bar.bottom() <= content.y);
+
+            let (inspector, health) = DevicesDeckGeometry::audio_columns(content);
+            if let Some(health) = health {
+                assert!(inspector.right() < health.x);
+            }
+
+            let midi = DevicesDeckGeometry::midi_sections(content, true);
+            assert!(midi.banner.is_some());
+            if let Some((pads, macros)) = midi.upper_vis {
+                assert!(pads.right() < macros.x);
+                let grid = Grid4x2Geometry::measure(pads.inset(8.0, 6.0));
+                assert!(grid.cell(0).right() < grid.cell(1).x);
+                assert!(grid.cell(0).bottom() < grid.cell(4).y);
+            }
+
+            let shell = InspectorShellGeometry::measure(inspector.inset(8.0, 6.0));
+            assert!(shell.body.bottom() <= shell.footer.y);
+            let (max_scroll, scrollbar_w, content_w) = shell.scroll_metrics(shell.body.h + 120.0);
+            assert!(max_scroll > 0.0 && scrollbar_w > 0.0 && content_w < shell.body.w);
+
+            let alert_spec = AlertBoxSpec {
+                heading: Some("! STREAM ERROR"),
+                body:
+                    "Callback execution exceeded hardware buffer budget; transport paused safely.",
+                footer: Some("Restart audio or increase the buffer size."),
+                footer_bold: true,
+                max_lines: 4,
+                line_h: 15.0,
+                pad_x: 8.0,
+                pad_y: 6.0,
+                min_h: 52.0,
+                min_chars: 14,
+                accent: Some(theme.accent.alert),
+                glow: theme.glow.active,
+            };
+            let alert =
+                AlertBoxGeometry::measure(Rect::new(0.0, 0.0, 300.0, 160.0), &alert_spec, &theme)
+                    .expect("alert box must fit in 300x160");
+            assert!(!alert.wrapped.is_empty());
+            assert!(alert.outer.h <= 160.0 && alert.outer.h >= 52.0);
+
+            // Minimum size check happens inside scaled design coordinates.
+            let tight_design = Rect::new(0.0, 0.0, 180.0, 100.0).scale(scale.recip());
+            assert_eq!(
+                DevicesDeckGeometry::measure(tight_design, &theme).is_some(),
+                tight_design.w >= DEVICES_MIN_W && tight_design.h >= DEVICES_MIN_H
+            );
+        }
     }
 }

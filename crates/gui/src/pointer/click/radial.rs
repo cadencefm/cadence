@@ -1,4 +1,20 @@
-use super::*;
+use crate::display::Rect;
+use crate::hit::{
+    ArrangeHit, BankHit, ChromeHit, EffectHit, GraphHit, HitTarget, MacroHit, MixerHit, PatternHit,
+    RackHit, SampleHit,
+};
+use crate::pointer::geometry::{
+    find_bank_view_for_tile, find_effect_view_for_tile, find_macros_view_for_tile,
+    find_pattern_view_for_tile, find_rack_view_for_tile, find_sample_view_for_tile,
+    orbit_occurrence_at, pattern_step_at_x, primary_param_for_hit_for_tile,
+    resolve_arrange_lane_row_at, resolve_mixer_send_param_for_tile,
+};
+use cadence_app::layout::{DeckKind, TileId};
+use cadence_app::view::{
+    DeckView, FrameView, MixerSlot, OutParam, OverlayView, ParamRef, RackLensVisualView,
+    RadialHaloView,
+};
+use cadence_app::RadialTarget;
 
 pub(super) fn radial_target_for_hit(
     target: HitTarget,
@@ -513,7 +529,7 @@ fn radial_target_for_deck_tile(
     }
 }
 
-pub(super) fn radial(frame: &FrameView) -> Option<&cadence_app::view::RadialHaloView> {
+pub(super) fn radial(frame: &FrameView) -> Option<&RadialHaloView> {
     match frame.overlay.as_ref()? {
         OverlayView::Radial(halo) => Some(halo),
         _ => None,

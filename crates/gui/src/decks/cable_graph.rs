@@ -423,23 +423,40 @@ pub fn draw_cable_legend(
     });
 }
 
-/// Render a complete multi-column node-and-cable graph into `canvas`.
-pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'_>, theme: &Theme) {
-    if canvas.w < 80.0 || canvas.h < 48.0 || graph.columns.is_empty() {
-        return;
-    }
-    dl.with_lens_geometry(canvas, theme, |dl, canvas, theme| {
-        if let Some(hit) = graph.canvas_hit {
-            dl.push_hit_rect(canvas, hit);
+const CABLE_GRAPH_MIN_W: f32 = 80.0;
+const CABLE_GRAPH_MIN_H: f32 = 48.0;
+
+/// Single source of truth for cable-graph canvas scaling, column metrics, and horizontal scrolling.
+#[derive(Clone, Copy, Debug)]
+struct CableGraphGeometry {
+    canvas: Rect,
+    zoom_v: f32,
+    left_pad: f32,
+    col_w: f32,
+    gap_x: f32,
+    scroll_x: f32,
+    edge_columns: usize,
+}
+
+impl CableGraphGeometry {
+    fn measure(
+        canvas: Rect,
+        col_count: usize,
+        zoom_h: f32,
+        zoom_v: f32,
+        col_scroll: Option<usize>,
+        selected_col: Option<usize>,
+    ) -> Option<Self> {
+        if canvas.w < CABLE_GRAPH_MIN_W || canvas.h < CABLE_GRAPH_MIN_H || col_count == 0 {
+            return None;
         }
-        let col_count = graph.columns.len();
-        let zoom_h = if graph.zoom_h.is_finite() {
-            graph.zoom_h.clamp(0.5, 2.5)
+        let zoom_h = if zoom_h.is_finite() {
+            zoom_h.clamp(0.5, 2.5)
         } else {
             1.0
         };
-        let zoom_v = if graph.zoom_v.is_finite() {
-            graph.zoom_v.clamp(0.5, 2.5)
+        let zoom_v = if zoom_v.is_finite() {
+            zoom_v.clamp(0.5, 2.5)
         } else {
             1.0
         };
@@ -474,23 +491,65 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
         let (scroll_x, edge_columns) = if total_w - usable_w > total_w * f32::EPSILON {
             let pitch = col_w + gap_x;
             let margin = (usable_w - col_w).max(0.0) * 0.5;
-            let anchor = graph
-                .col_scroll
-                .or(graph.selected_col)
-                .unwrap_or(0)
-                .min(col_count - 1);
+            let anchor = col_scroll.or(selected_col).unwrap_or(0).min(col_count - 1);
             let scroll = (anchor as f32 * pitch - margin).clamp(0.0, total_w - usable_w);
             (scroll, (margin / pitch).floor() as usize)
         } else {
             (0.0, 0)
         };
+        Some(Self {
+            canvas,
+            zoom_v,
+            left_pad,
+            col_w,
+            gap_x,
+            scroll_x,
+            edge_columns,
+        })
+    }
+
+    fn column_rect(self, col_idx: usize) -> Rect {
+        let cx = self.canvas.x + self.left_pad + col_idx as f32 * (self.col_w + self.gap_x)
+            - self.scroll_x;
+        Rect::new(cx, self.canvas.y, self.col_w, self.canvas.h)
+    }
+
+    fn column_backplate(col_rect: Rect) -> Rect {
+        Rect::new(col_rect.x - 3.0, col_rect.y, col_rect.w + 6.0, col_rect.h)
+    }
+
+    fn indent_node_rect(r: Rect) -> Rect {
+        let indent = 10.0_f32.min((r.w - 48.0).max(0.0));
+        Rect::new(r.x + indent, r.y, r.w - indent, r.h)
+    }
+}
+
+/// Render a complete multi-column node-and-cable graph into `canvas`.
+pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'_>, theme: &Theme) {
+    if graph.columns.is_empty() {
+        return;
+    }
+    dl.with_lens_geometry(canvas, theme, |dl, canvas, theme| {
+        let col_count = graph.columns.len();
+        let Some(geom) = CableGraphGeometry::measure(
+            canvas,
+            col_count,
+            graph.zoom_h,
+            graph.zoom_v,
+            graph.col_scroll,
+            graph.selected_col,
+        ) else {
+            return;
+        };
+        if let Some(hit) = graph.canvas_hit {
+            dl.push_hit_rect(geom.canvas, hit);
+        }
 
         // Precompute card rects and offscreen scroll slices for every column.
         let mut node_slots: Vec<Vec<NodeSlot>> = Vec::with_capacity(col_count);
         let mut col_layouts: Vec<ColLayout> = Vec::with_capacity(col_count);
         for (c, col) in graph.columns.iter().enumerate() {
-            let cx = canvas.x + left_pad + c as f32 * (col_w + gap_x) - scroll_x;
-            let crect = Rect::new(cx, canvas.y, col_w, canvas.h);
+            let crect = geom.column_rect(c);
             let has_inline_pills = col.nodes.iter().any(|n| !n.inline_pills.is_empty());
             let (layout, mut slots) = layout_column(
                 crect,
@@ -499,13 +558,12 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
                 graph.selected_col == Some(c),
                 graph.selected_row,
                 graph.row_scroll,
-                zoom_v,
+                geom.zoom_v,
             );
             for (slot, node) in slots.iter_mut().zip(&col.nodes) {
                 if node.indented {
                     if let NodeSlot::Visible(r) = slot {
-                        let indent = 10.0_f32.min((r.w - 48.0).max(0.0));
-                        *r = Rect::new(r.x + indent, r.y, r.w - indent, r.h);
+                        *r = CableGraphGeometry::indent_node_rect(*r);
                     }
                 }
             }
@@ -518,14 +576,14 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
         let mut first_row = 0;
         let mut last_start = 0;
         for column in &col_layouts {
-            if !column.rect.intersect(canvas).is_empty() {
+            if !column.rect.intersect(geom.canvas).is_empty() {
                 first_row = first_row.max(column.above_count);
                 last_start = last_start.max(column.above_count + column.below_count);
             }
         }
         dl.hits
             .record_graph_window(cadence_app::layout::GraphWindow::measured(
-                edge_columns,
+                geom.edge_columns,
                 first_row,
                 last_start,
             ));
@@ -534,7 +592,7 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
         for (c, (col, lay)) in graph.columns.iter().zip(&col_layouts).enumerate() {
             let crect = lay.rect;
             let active_col = graph.selected_col == Some(c);
-            let col_bg = Rect::new(crect.x - 3.0, crect.y, crect.w + 6.0, crect.h);
+            let col_bg = CableGraphGeometry::column_backplate(crect);
             let (bg_top, bg_bot) = if active_col {
                 (
                     theme.dimmed(theme.surface.elevated, theme.opacity.muted),
@@ -572,9 +630,9 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
         let mut pending_labels: Vec<PendingLabel<'_>> = Vec::new();
         let has_focus_path = graph.edges.iter().any(|e| e.highlighted || e.selected);
         let edge_ctx = GraphEdgeCtx {
-            canvas,
+            canvas: geom.canvas,
             col_layouts: &col_layouts,
-            gap_x,
+            gap_x: geom.gap_x,
             has_focus_path,
         };
 
@@ -2375,5 +2433,31 @@ mod tests {
             pill.color_top[3],
             pill.color_bottom[3]
         );
+    }
+
+    #[test]
+    fn cable_graph_geometry_scales_min_size_and_columns_across_ui_scales() {
+        for scale in [0.85_f32, 1.0, 1.5] {
+            let design = Rect::new(0.0, 0.0, 640.0 / scale, 320.0 / scale);
+            let geom = CableGraphGeometry::measure(design, 4, 1.0, 1.0, None, Some(1))
+                .expect("standard canvas must fit at every UI scale");
+            assert!(geom.col_w >= 32.0);
+            let c0 = geom.column_rect(0);
+            let c1 = geom.column_rect(1);
+            assert!(
+                c1.x >= c0.right(),
+                "columns must not overlap at scale {scale}"
+            );
+
+            // Minimum size check happens inside design space after scaling by `scale.recip()`.
+            let tight_outer = Rect::new(0.0, 0.0, 100.0, 60.0);
+            let tight_design = tight_outer.scale(scale.recip());
+            let fits = CableGraphGeometry::measure(tight_design, 2, 1.0, 1.0, None, None).is_some();
+            assert_eq!(
+                fits,
+                tight_design.w >= CABLE_GRAPH_MIN_W && tight_design.h >= CABLE_GRAPH_MIN_H,
+                "min-size guard must operate in scaled design space at scale {scale}"
+            );
+        }
     }
 }

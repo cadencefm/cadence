@@ -9,15 +9,82 @@ mod workspace;
 pub(super) use radial::radial_target_for_hit_with_param;
 use radial::{radial, radial_target_for_hit};
 use selection::is_reanchorable_sibling_hit;
+
 #[derive(Clone, Copy)]
-struct Click<'a> {
-    target: HitTarget,
-    bounds: Rect,
-    pos: [f32; 2],
-    tile: Option<TileId>,
-    mods: PointerMods,
-    is_double_click: bool,
-    frame: &'a FrameView,
+pub(super) struct Click<'a> {
+    pub(super) target: HitTarget,
+    pub(super) bounds: Rect,
+    pub(super) pos: [f32; 2],
+    pub(super) tile: Option<TileId>,
+    pub(super) mods: PointerMods,
+    pub(super) is_double_click: bool,
+    pub(super) frame: &'a FrameView,
+}
+
+pub(super) enum ClickStep {
+    View(WorkspaceOp),
+    Live(cadence_app::LiveOp),
+    Studio(cadence_app::StudioCommand),
+    Material(MaterialOp),
+    Score(ScoreOp),
+    Mixer(MixerOp),
+    Chain(ChainOp),
+    Control(ControlOp),
+    Drag(DragOp),
+    Lens(LensOp),
+    Performance(PerformanceOp),
+    Overlay(OverlayOp),
+    Sheet(SheetOp),
+    Ring(RingOp),
+}
+
+fn apply_click_step(
+    step: ClickStep,
+    frame: &FrameView,
+    app: &mut App,
+    outcome: &mut Outcome,
+    redraw: &mut bool,
+) {
+    match step {
+        ClickStep::View(op) => {
+            record_outcome(app.view(op), outcome, redraw);
+        }
+        ClickStep::Live(op) => {
+            record_outcome(app.live(op), outcome, redraw);
+        }
+        ClickStep::Studio(cmd) => {
+            record_outcome(app.studio(cmd), outcome, redraw);
+        }
+        ClickStep::Material(op) => {
+            record_outcome(app.pointer_material(op), outcome, redraw);
+        }
+        ClickStep::Score(op) => {
+            record_outcome(app.pointer_score(op), outcome, redraw);
+        }
+        ClickStep::Mixer(op) => {
+            record_outcome(app.pointer_mixer(op), outcome, redraw);
+        }
+        ClickStep::Chain(op) => {
+            record_outcome(app.pointer_chain(op), outcome, redraw);
+        }
+        ClickStep::Control(op) => {
+            record_outcome(app.pointer_control(op), outcome, redraw);
+        }
+        ClickStep::Drag(op) => {
+            record_outcome(app.pointer_drag(op), outcome, redraw);
+        }
+        ClickStep::Lens(op) => {
+            record_outcome(app.pointer_lens(op), outcome, redraw);
+        }
+        ClickStep::Performance(op) => {
+            record_outcome(app.pointer_performance(op), outcome, redraw);
+        }
+        ClickStep::Overlay(op) => {
+            record_outcome(app.pointer_overlay(op), outcome, redraw);
+        }
+        ClickStep::Sheet(op) => act_on_sheet(frame, op, app, outcome, redraw),
+        ClickStep::Ring(op) => act_on_ring(frame, op, app, outcome, redraw),
+    }
 }
 
 impl PointerController {
@@ -132,6 +199,8 @@ impl PointerController {
                             identity,
                             frame.chrome.ui_scale,
                         );
+                        let mut emit =
+                            |step| apply_click_step(step, frame, app, &mut outcome, &mut redraw);
                         Click {
                             target,
                             bounds,
@@ -141,7 +210,7 @@ impl PointerController {
                             is_double_click,
                             frame,
                         }
-                        .dispatch(app, &mut outcome, &mut redraw);
+                        .plan(&mut emit);
                     }
                 }
             }
@@ -323,6 +392,7 @@ impl PointerController {
                 }
             }
         }
+        let mut emit = |step| apply_click_step(step, frame, app, outcome, redraw);
         Click {
             target: effective_target,
             bounds: effective_bounds,
@@ -332,7 +402,7 @@ impl PointerController {
             is_double_click: false,
             frame,
         }
-        .select_for_radial(app, outcome, redraw);
+        .select_for_radial(&mut emit);
     }
 
     pub(super) fn handle_right_down(
@@ -817,7 +887,7 @@ impl PointerController {
 }
 
 impl Click<'_> {
-    pub(super) fn dispatch(self, app: &mut App, outcome: &mut Outcome, redraw: &mut bool) {
+    pub(super) fn plan(self, emit: &mut impl FnMut(ClickStep)) {
         let Self {
             target,
             bounds,
@@ -829,26 +899,22 @@ impl Click<'_> {
             ..
         } = self;
         if is_double_click {
-            if self.activate(app, outcome, redraw) {
+            if self.activate(emit) {
                 return;
             }
         } else if mods.alt {
-            if self.reset(app, outcome, redraw) {
+            if self.reset(emit) {
                 return;
             }
-        } else if mods.shift && self.extend_selection(app, outcome, redraw) {
+        } else if mods.shift && self.extend_selection(emit) {
             return;
         }
         if let HitTarget::Devices(DevicesHit::Row(row)) = target {
             if !is_double_click {
-                record_outcome(
-                    app.pointer_performance(PerformanceOp::SelectDevicesRow {
-                        row,
-                        activate: true,
-                    }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Performance(PerformanceOp::SelectDevicesRow {
+                    row,
+                    activate: true,
+                }));
             }
             return;
         }
@@ -867,125 +933,79 @@ impl Click<'_> {
                     } else {
                         1
                     };
-                    record_outcome(
-                        app.pointer_control(ControlOp::ClickControl { row, delta }),
-                        outcome,
-                        redraw,
-                    );
+                    emit(ClickStep::Control(ControlOp::ClickControl { row, delta }));
                     return;
                 }
             }
         }
 
-        if self.select(app, outcome, redraw) {
+        if self.select(emit) {
             return;
         }
 
         match target {
-            HitTarget::Chrome(h) => self.chrome(h, app, outcome, redraw),
-            HitTarget::Arrange(h) => self.arrange(h, app, outcome, redraw),
-            HitTarget::Pattern(h) => self.pattern(h, app, outcome, redraw),
-            HitTarget::Rack(h) => self.rack(h, app, outcome, redraw),
+            HitTarget::Chrome(h) => self.chrome(h, emit),
+            HitTarget::Arrange(h) => self.arrange(h, emit),
+            HitTarget::Pattern(h) => self.pattern(h, emit),
+            HitTarget::Rack(h) => self.rack(h, emit),
             HitTarget::Effect(EffectHit::BypassToggle) => {
-                record_outcome(
-                    app.pointer_chain(ChainOp::ToggleFocusedEffectBypass),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Chain(ChainOp::ToggleFocusedEffectBypass));
             }
             HitTarget::Mixer(MixerHit::Mute(rack)) => {
-                record_outcome(
-                    app.pointer_mixer(MixerOp::ToggleRackMute(rack)),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Mixer(MixerOp::ToggleRackMute(rack)));
             }
             HitTarget::Mixer(MixerHit::Solo(rack)) => {
-                record_outcome(
-                    app.pointer_mixer(MixerOp::ToggleRackSolo(rack)),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Mixer(MixerOp::ToggleRackSolo(rack)));
             }
-            HitTarget::Sample(h) => self.sample(h, app, outcome, redraw),
+            HitTarget::Sample(h) => self.sample(h, emit),
             HitTarget::Bank(h) => match h {
                 BankHit::SectionPill(index) => {
-                    record_outcome(
-                        app.pointer_performance(PerformanceOp::LaunchBankSection { index }),
-                        outcome,
-                        redraw,
-                    );
+                    emit(ClickStep::Performance(PerformanceOp::LaunchBankSection {
+                        index,
+                    }));
                 }
                 BankHit::LaunchSlot { lane_idx, slot_idx } => {
-                    record_outcome(
-                        app.pointer_performance(PerformanceOp::LaunchBankSlot {
-                            lane_idx,
-                            slot_idx,
-                        }),
-                        outcome,
-                        redraw,
-                    );
+                    emit(ClickStep::Performance(PerformanceOp::LaunchBankSlot {
+                        lane_idx,
+                        slot_idx,
+                    }));
                 }
                 BankHit::EmptyCreate { material } => {
                     if material {
-                        record_outcome(
-                            app.pointer_overlay(OverlayOp::OpenRadial {
-                                target: RadialTarget::NewMaterial { tile: None },
-                                anchor_x: pos[0],
-                                anchor_y: pos[1],
-                            }),
-                            outcome,
-                            redraw,
-                        );
+                        emit(ClickStep::Overlay(OverlayOp::OpenRadial {
+                            target: RadialTarget::NewMaterial { tile: None },
+                            anchor_x: pos[0],
+                            anchor_y: pos[1],
+                        }));
                     } else {
-                        record_outcome(app.pointer_score(ScoreOp::QuickAddLane), outcome, redraw);
+                        emit(ClickStep::Score(ScoreOp::QuickAddLane));
                     }
                 }
                 _ => {}
             },
             HitTarget::Graph(GraphHit::ModeToggle(mode)) => {
                 if let Some(source) = tile.and_then(|id| frame.lens_source(id)) {
-                    record_outcome(
-                        app.pointer_lens(source.graph(GraphOp::SetGraphMode(mode))),
-                        outcome,
-                        redraw,
-                    );
+                    emit(ClickStep::Lens(source.graph(GraphOp::SetGraphMode(mode))));
                 }
             }
             HitTarget::Macros(MacroHit::AssignHandle(index)) => {
-                record_outcome(
-                    app.pointer_performance(PerformanceOp::BeginMacroAssignment(index)),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Performance(PerformanceOp::BeginMacroAssignment(
+                    index,
+                )));
             }
             HitTarget::Macros(MacroHit::ScrollStrip { target_first }) => {
-                record_outcome(
-                    app.pointer_performance(PerformanceOp::SetMacroStripScroll(target_first)),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Performance(PerformanceOp::SetMacroStripScroll(
+                    target_first,
+                )));
             }
             HitTarget::Devices(DevicesHit::Tab(tab)) => {
-                record_outcome(
-                    app.pointer_performance(PerformanceOp::SelectDevicesTab(tab)),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Performance(PerformanceOp::SelectDevicesTab(tab)));
             }
             HitTarget::Take(TakeHit::SaveAs) => {
-                record_outcome(
-                    app.pointer_performance(PerformanceOp::OpenTakeSave),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Performance(PerformanceOp::OpenTakeSave));
             }
             HitTarget::Take(TakeHit::ArmToggle) => {
-                record_outcome(
-                    app.pointer_performance(PerformanceOp::ToggleTakeArmed),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Performance(PerformanceOp::ToggleTakeArmed));
             }
             HitTarget::Orbit(h) => match h {
                 OrbitHit::PartPill {
@@ -993,16 +1013,12 @@ impl Click<'_> {
                     placement_id,
                     start_step,
                 } => {
-                    record_outcome(
-                        app.pointer_score(ScoreOp::SelectOrbitPlacement {
-                            lane_id,
-                            placement_id,
-                            start_step,
-                            open: false,
-                        }),
-                        outcome,
-                        redraw,
-                    );
+                    emit(ClickStep::Score(ScoreOp::SelectOrbitPlacement {
+                        lane_id,
+                        placement_id,
+                        start_step,
+                        open: false,
+                    }));
                 }
                 OrbitHit::PhaseHandle { .. } => {}
             },
@@ -1014,19 +1030,11 @@ impl Click<'_> {
                     OverlayHit::Row(row) => SheetOp::ClickRow(row),
                     OverlayHit::FieldRow(field_index) => SheetOp::SelectField(field_index),
                     OverlayHit::JamKey(key) => {
-                        record_outcome(
-                            app.pointer_performance(PerformanceOp::JamKey(key)),
-                            outcome,
-                            redraw,
-                        );
+                        emit(ClickStep::Performance(PerformanceOp::JamKey(key)));
                         return;
                     }
                     OverlayHit::LaunchPart(slot) => {
-                        record_outcome(
-                            app.pointer_performance(PerformanceOp::LaunchPart(slot)),
-                            outcome,
-                            redraw,
-                        );
+                        emit(ClickStep::Performance(PerformanceOp::LaunchPart(slot)));
                         return;
                     }
                     OverlayHit::BrowserAction(action) => SheetOp::BrowserAction(action),
@@ -1034,21 +1042,21 @@ impl Click<'_> {
                     OverlayHit::Search => SheetOp::FocusSearch,
                     OverlayHit::Card => return,
                 };
-                act_on_sheet(frame, action, app, outcome, redraw);
+                emit(ClickStep::Sheet(action));
             }
             HitTarget::Radial(h) => match h {
                 RadialHit::Backdrop | RadialHit::CenterCancel => {
-                    act_on_ring(frame, RingOp::Close, app, outcome, redraw);
+                    emit(ClickStep::Ring(RingOp::Close));
                 }
                 RadialHit::CenterBack => {
-                    act_on_ring(frame, RingOp::Back, app, outcome, redraw);
+                    emit(ClickStep::Ring(RingOp::Back));
                 }
                 RadialHit::Crown => {
                     if matches!(
                         frame.overlay.as_ref(),
                         Some(OverlayView::Radial(r)) if r.can_go_back && r.value_input_text.is_none()
                     ) {
-                        act_on_ring(frame, RingOp::Back, app, outcome, redraw);
+                        emit(ClickStep::Ring(RingOp::Back));
                     }
                 }
                 RadialHit::Petal(index) => {
@@ -1062,12 +1070,12 @@ impl Click<'_> {
                     );
                     if is_sculpt {
                         if is_double_click {
-                            act_on_ring(frame, RingOp::Activate { index }, app, outcome, redraw);
+                            emit(ClickStep::Ring(RingOp::Activate { index }));
                         } else {
-                            act_on_ring(frame, RingOp::Hover { index }, app, outcome, redraw);
+                            emit(ClickStep::Ring(RingOp::Hover { index }));
                         }
                     } else {
-                        act_on_ring(frame, RingOp::Activate { index }, app, outcome, redraw);
+                        emit(ClickStep::Ring(RingOp::Activate { index }));
                     }
                 }
             },

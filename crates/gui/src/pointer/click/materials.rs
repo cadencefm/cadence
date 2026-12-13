@@ -1,13 +1,14 @@
-use super::*;
+use super::{Click, ClickStep};
+use crate::hit::{ArrangeHit, PatternHit};
+use crate::pointer::geometry::{
+    arrange_step_at_x, find_arrange_view_for_tile, find_pattern_view_for_tile, pattern_midi_at_y,
+    pattern_slot_zoom_scroll, pattern_step_at_x,
+};
+use cadence_app::pointer::{MaterialOp, OverlayOp, ScoreOp, WorkspaceOp};
+use cadence_app::RadialTarget;
 
 impl Click<'_> {
-    pub(super) fn arrange(
-        self,
-        h: ArrangeHit,
-        app: &mut App,
-        outcome: &mut Outcome,
-        redraw: &mut bool,
-    ) {
+    pub(super) fn arrange(self, h: ArrangeHit, emit: &mut impl FnMut(ClickStep)) {
         let Self {
             bounds,
             pos,
@@ -19,145 +20,87 @@ impl Click<'_> {
             ArrangeHit::Ruler | ArrangeHit::TimelineBody => {
                 if let Some(arrange) = find_arrange_view_for_tile(frame, tile) {
                     let step = arrange_step_at_x(bounds, pos[0], arrange);
-                    record_outcome(
-                        app.pointer_score(ScoreOp::SeekArrangeStep { step }),
-                        outcome,
-                        redraw,
-                    );
+                    emit(ClickStep::Score(ScoreOp::SeekArrangeStep { step }));
                 }
             }
             ArrangeHit::LaneMute { lane_id } => {
-                record_outcome(
-                    app.pointer_score(ScoreOp::ToggleLaneMute { lane_id }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Score(ScoreOp::ToggleLaneMute { lane_id }));
             }
             ArrangeHit::LaneSolo { lane_id } => {
-                record_outcome(
-                    app.pointer_score(ScoreOp::ToggleLaneSolo { lane_id }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Score(ScoreOp::ToggleLaneSolo { lane_id }));
             }
             ArrangeHit::AddLaneButton => {
-                record_outcome(app.pointer_score(ScoreOp::QuickAddLane), outcome, redraw);
+                emit(ClickStep::Score(ScoreOp::QuickAddLane));
             }
             ArrangeHit::FormToggle(tile) => {
-                record_outcome(app.view(WorkspaceOp::ToggleTileForm(tile)), outcome, redraw);
+                emit(ClickStep::View(WorkspaceOp::ToggleTileForm(tile)));
             }
             ArrangeHit::AddSectionButton => {
-                record_outcome(app.pointer_score(ScoreOp::QuickAddSection), outcome, redraw);
+                emit(ClickStep::Score(ScoreOp::QuickAddSection));
             }
             ArrangeHit::CompareToggle => {
-                record_outcome(
-                    app.pointer_score(ScoreOp::ToggleScoreCompare),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Score(ScoreOp::ToggleScoreCompare));
             }
             ArrangeHit::InlineTab(focus) => {
-                record_outcome(
-                    app.pointer_score(ScoreOp::SetScoreInlineFocus(focus)),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Score(ScoreOp::SetScoreInlineFocus(focus)));
             }
             ArrangeHit::InlinePlacementPhase { placement_id } => {
-                record_outcome(
-                    app.pointer_score(ScoreOp::CyclePlacementPhase { placement_id }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Score(ScoreOp::CyclePlacementPhase {
+                    placement_id,
+                }));
             }
             ArrangeHit::InlinePlacementOwn { placement_id } => {
-                record_outcome(
-                    app.pointer_score(ScoreOp::TogglePlacementOwn { placement_id }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Score(ScoreOp::TogglePlacementOwn {
+                    placement_id,
+                }));
             }
             ArrangeHit::InlinePlacementReplace { placement_id } => {
-                record_outcome(
-                    app.pointer_score(ScoreOp::OpenPlacementReplacePicker { placement_id }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Score(ScoreOp::OpenPlacementReplacePicker {
+                    placement_id,
+                }));
             }
             ArrangeHit::InlinePlacementLocal { placement_id } => {
-                record_outcome(
-                    app.pointer_score(ScoreOp::OpenPlacementLocalSteps { placement_id }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Score(ScoreOp::OpenPlacementLocalSteps {
+                    placement_id,
+                }));
             }
             ArrangeHit::InlinePlacementOpenRack {
                 lane_id,
                 placement_id,
                 start_step,
             } => {
-                record_outcome(
-                    app.pointer_score(ScoreOp::OpenArrangePlacement {
-                        lane_id,
-                        placement_id,
-                        start_step,
-                    }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Score(ScoreOp::OpenArrangePlacement {
+                    lane_id,
+                    placement_id,
+                    start_step,
+                }));
             }
             ArrangeHit::InlineSectionLoop { section_id } => {
-                record_outcome(
-                    app.pointer_score(ScoreOp::LoopSection { section_id }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Score(ScoreOp::LoopSection { section_id }));
             }
             ArrangeHit::InlineSectionDup { section_id } => {
-                record_outcome(
-                    app.pointer_score(ScoreOp::AppendSectionPass { section_id }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Score(ScoreOp::AppendSectionPass { section_id }));
             }
             ArrangeHit::InlineSectionEdit { section_id } => {
-                record_outcome(
-                    app.pointer_score(ScoreOp::EditSection { section_id }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Score(ScoreOp::EditSection { section_id }));
             }
             ArrangeHit::InlineOpenOrbit { instance_id } => {
-                record_outcome(
-                    app.pointer_score(ScoreOp::OpenOrbitLens { instance_id }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Score(ScoreOp::OpenOrbitLens { instance_id }));
             }
             ArrangeHit::InlineLaneReplaceRack { lane_id } => {
-                record_outcome(
-                    app.pointer_score(ScoreOp::OpenLaneReplaceRack { lane_id }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Score(ScoreOp::OpenLaneReplaceRack { lane_id }));
             }
             ArrangeHit::InlineLaneTranspose { lane_id, delta } => {
-                record_outcome(
-                    app.pointer_score(ScoreOp::NudgeLaneTranspose { lane_id, delta }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Score(ScoreOp::NudgeLaneTranspose {
+                    lane_id,
+                    delta,
+                }));
             }
             _ => {}
         }
     }
-    pub(super) fn pattern(
-        self,
-        h: PatternHit,
-        app: &mut App,
-        outcome: &mut Outcome,
-        redraw: &mut bool,
-    ) {
+
+    pub(super) fn pattern(self, h: PatternHit, emit: &mut impl FnMut(ClickStep)) {
         let Self {
             bounds,
             pos,
@@ -167,11 +110,10 @@ impl Click<'_> {
         } = self;
         match h {
             PatternHit::NoteBar { step, voice, .. } => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::SelectPatternNote { step, voice }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(MaterialOp::SelectPatternNote {
+                    step,
+                    voice,
+                }));
             }
             PatternHit::PianoRollBody => {
                 if let Some(pat) = find_pattern_view_for_tile(frame, tile) {
@@ -179,86 +121,53 @@ impl Click<'_> {
                     let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, tile);
                     if let Some(midi) = pattern_midi_at_y(bounds, pos[1], pat, v_zoom, pitch_scroll)
                     {
-                        record_outcome(
-                            app.pointer_material(MaterialOp::ClickPatternNoteCell {
-                                step,
-                                midi,
-                                voice: None,
-                            }),
-                            outcome,
-                            redraw,
-                        );
+                        emit(ClickStep::Material(MaterialOp::ClickPatternNoteCell {
+                            step,
+                            midi,
+                            voice: None,
+                        }));
                     } else {
-                        record_outcome(
-                            app.pointer_material(MaterialOp::SelectPatternStep { step }),
-                            outcome,
-                            redraw,
-                        );
+                        emit(ClickStep::Material(MaterialOp::SelectPatternStep { step }));
                     }
                 }
             }
             PatternHit::RhythmPad { step } => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::ToggleRhythmStep { step }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(MaterialOp::ToggleRhythmStep { step }));
             }
             PatternHit::SourceChip { node_id } => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::OpenSourceNode { node_id }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(MaterialOp::OpenSourceNode { node_id }));
             }
             PatternHit::MaterialTab { tile, tab } => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::SetMaterialRackTab { tile, tab }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(MaterialOp::SetMaterialRackTab {
+                    tile,
+                    tab,
+                }));
             }
             PatternHit::StageChip { tile, node_id }
             | PatternHit::SideInput { tile, node_id }
             | PatternHit::MonitorHeader { tile, node_id }
             | PatternHit::PatchbayNode { tile, node_id } => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::SelectMaterialStage {
-                        tile,
-                        node_id,
-                        step: None,
-                    }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(MaterialOp::SelectMaterialStage {
+                    tile,
+                    node_id,
+                    step: None,
+                }));
             }
             PatternHit::StageBypass { node_id } => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::ToggleTransformBypass { node_id }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(MaterialOp::ToggleTransformBypass {
+                    node_id,
+                }));
             }
             PatternHit::StageMonitorPin { tile, node_id }
             | PatternHit::MonitorUnpin { tile, node_id } => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::ToggleMaterialStageMonitorPin {
-                        tile,
-                        node_id,
-                    }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(
+                    MaterialOp::ToggleMaterialStageMonitorPin { tile, node_id },
+                ));
             }
             PatternHit::AddStage { tile, anchor_node } => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::OpenMaterialAddStagePicker {
-                        tile,
-                        anchor_node,
-                    }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(
+                    MaterialOp::OpenMaterialAddStagePicker { tile, anchor_node },
+                ));
             }
             PatternHit::SideInputSwap {
                 tile,
@@ -270,141 +179,105 @@ impl Click<'_> {
                 target_node,
                 side_index,
             } => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::OpenMaterialSideInputPicker {
+                emit(ClickStep::Material(
+                    MaterialOp::OpenMaterialSideInputPicker {
                         tile,
                         target_node,
                         side_index,
-                    }),
-                    outcome,
-                    redraw,
-                );
+                    },
+                ));
             }
             PatternHit::EditScope { tile, scope } => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::SetMaterialEditScope { tile, scope }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(MaterialOp::SetMaterialEditScope {
+                    tile,
+                    scope,
+                }));
             }
             PatternHit::ForkCopy { tile, node_id } => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::ForkMaterialNode { tile, node_id }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(MaterialOp::ForkMaterialNode {
+                    tile,
+                    node_id,
+                }));
             }
             PatternHit::ClearScopeOverride {
                 tile,
                 authored_node,
             } => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::ClearMaterialScopeOverride {
+                emit(ClickStep::Material(
+                    MaterialOp::ClearMaterialScopeOverride {
                         tile,
                         authored_node,
-                    }),
-                    outcome,
-                    redraw,
-                );
+                    },
+                ));
             }
             PatternHit::UsesBadge { node_id } => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::OpenMaterialUsesPicker { node_id }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(MaterialOp::OpenMaterialUsesPicker {
+                    node_id,
+                }));
             }
             PatternHit::TraceToggle { tile } => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::ToggleMaterialTrace { tile }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(MaterialOp::ToggleMaterialTrace {
+                    tile,
+                }));
             }
             PatternHit::TraceStep {
                 tile,
                 node_id,
                 step,
             } => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::SelectMaterialStage {
-                        tile,
-                        node_id,
-                        step: Some(step),
-                    }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(MaterialOp::SelectMaterialStage {
+                    tile,
+                    node_id,
+                    step: Some(step),
+                }));
             }
             PatternHit::NewMaterialButton { tile } => {
-                record_outcome(app.view(WorkspaceOp::FocusTile(tile)), outcome, redraw);
-                record_outcome(
-                    app.pointer_overlay(OverlayOp::OpenRadial {
-                        target: RadialTarget::NewMaterial { tile: Some(tile) },
-                        anchor_x: pos[0],
-                        anchor_y: pos[1],
-                    }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::View(WorkspaceOp::FocusTile(tile)));
+                emit(ClickStep::Overlay(OverlayOp::OpenRadial {
+                    target: RadialTarget::NewMaterial { tile: Some(tile) },
+                    anchor_x: pos[0],
+                    anchor_y: pos[1],
+                }));
             }
             PatternHit::BranchButton { tile, node_id } => {
-                record_outcome(app.view(WorkspaceOp::FocusTile(tile)), outcome, redraw);
-                record_outcome(
-                    app.pointer_overlay(OverlayOp::OpenRadial {
-                        target: RadialTarget::BranchPattern {
-                            tile: Some(tile),
-                            node_id,
-                        },
-                        anchor_x: pos[0],
-                        anchor_y: pos[1],
-                    }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::View(WorkspaceOp::FocusTile(tile)));
+                emit(ClickStep::Overlay(OverlayOp::OpenRadial {
+                    target: RadialTarget::BranchPattern {
+                        tile: Some(tile),
+                        node_id,
+                    },
+                    anchor_x: pos[0],
+                    anchor_y: pos[1],
+                }));
             }
             PatternHit::TransformBypass { node_id } => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::ToggleTransformBypass { node_id }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(MaterialOp::ToggleTransformBypass {
+                    node_id,
+                }));
             }
             PatternHit::TransformModeCycle { node_id } => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::CycleTransformMode { node_id }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(MaterialOp::CycleTransformMode {
+                    node_id,
+                }));
             }
             PatternHit::TransformDial { .. } => {}
             PatternHit::ComposeToggle => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::TogglePhraseBloom { tile: None }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(MaterialOp::TogglePhraseBloom {
+                    tile: None,
+                }));
             }
             PatternHit::GhostsToggle => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::TogglePatternGhosts),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(MaterialOp::TogglePatternGhosts));
             }
             PatternHit::ComposePetal(index) => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::ActivatePatternComposePetal { index }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(
+                    MaterialOp::ActivatePatternComposePetal { index },
+                ));
             }
             PatternHit::TupletOption(divisor) => {
-                record_outcome(
-                    app.pointer_material(MaterialOp::SelectPatternTupletOption { divisor }),
-                    outcome,
-                    redraw,
-                );
+                emit(ClickStep::Material(MaterialOp::SelectPatternTupletOption {
+                    divisor,
+                }));
             }
             PatternHit::TupletBackdrop => {}
             _ => {}

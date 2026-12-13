@@ -73,13 +73,18 @@ impl HelpColumns {
     }
 }
 
-/// Word-wrap `text` into lines of at most `max_chars` Unicode scalar values,
+/// Word-wrap `text` into at most `max_lines` lines of at most `max_chars` Unicode scalar values,
 /// delegating directly to the single authoritative [`crate::display::wrap_mono_lines`] SPOT.
-pub(super) fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
-    crate::display::wrap_mono_lines(text.trim(), max_chars.max(1), usize::MAX)
+pub(crate) fn wrap_text_bounded(text: &str, max_chars: usize, max_lines: usize) -> Vec<String> {
+    crate::display::wrap_mono_lines(text.trim(), max_chars.max(1), max_lines)
         .into_iter()
         .map(str::to_owned)
         .collect()
+}
+
+/// Word-wrap `text` into lines of at most `max_chars` Unicode scalar values.
+pub(super) fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
+    wrap_text_bounded(text, max_chars, usize::MAX)
 }
 
 fn layout_entries(entries: &[HelpEntry], cols: &HelpColumns) -> Vec<HelpRowLayout> {
