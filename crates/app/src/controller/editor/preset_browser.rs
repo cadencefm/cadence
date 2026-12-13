@@ -36,6 +36,7 @@ pub struct PresetBrowserView {
     pub cursor: usize,
     pub scroll_offset: Option<usize>,
     pub selected_details: Vec<String>,
+    pub hints: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -516,6 +517,7 @@ impl PresetBrowserState {
             cursor: pb.list.cursor,
             scroll_offset: pb.list.scroll_offset,
             selected_details,
+            hints: Vec::new(),
         }
     }
 }

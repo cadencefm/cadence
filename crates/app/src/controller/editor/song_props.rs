@@ -77,6 +77,7 @@ pub struct SongPropertiesView {
     pub title_editing: Option<String>,
     pub dirty: bool,
     pub summary: String,
+    pub hints: Vec<(String, String)>,
 }
 
 impl Playback {
@@ -148,12 +149,12 @@ impl SongPropertiesState {
                     SongPropRow::Title => (
                         "Title",
                         p.title.to_string(),
-                        "Song title shown in chrome and saved project metadata (Click to edit)",
+                        "Song title shown in chrome and saved project metadata",
                     ),
                     SongPropRow::Tempo => (
                         "Tempo (BPM)",
                         format!("{:.1} BPM", p.bpm.as_f64()),
-                        "Song tempo (20–300 BPM · Click for exact · ←/→ ±1)",
+                        "Song tempo (20–300 BPM)",
                     ),
                     SongPropRow::TimeSignature => (
                         "Time Signature",
@@ -162,7 +163,7 @@ impl SongPropertiesState {
                             p.time_signature,
                             p.time_signature.steps_per_bar()
                         ),
-                        "Default song meter (Click for N/D · ←/→ presets · section overrides)",
+                        "Default song meter (sections may override)",
                     ),
                     SongPropRow::KeyRoot => (
                         "Key Root",
@@ -171,19 +172,19 @@ impl SongPropertiesState {
                             note_name_in_key(p.root_midi, key_prefers_flats(p.root_midi, &p.scale)),
                             p.root_midi
                         ),
-                        "Tonic pitch class & octave (Click for exact · ←/→ ±1 st)",
+                        "Tonic pitch class & octave",
                     ),
                     SongPropRow::Scale => (
                         "Scale",
                         scale_label(&p.scale).to_string(),
-                        "Musical scale across 13 named scales (Click to cycle)",
+                        "Musical scale across 13 named scales",
                     ),
                     SongPropRow::Harmony => (
                         "Harmony",
                         p.harmony
                             .and_then(|id| p.node(id))
                             .map_or_else(|| "none".into(), |node| node.display_name()),
-                        "Default degree curve for all lanes unless overridden (Click to cycle)",
+                        "Default degree curve for all lanes unless overridden",
                     ),
                     SongPropRow::Feel => (
                         "Feel",
@@ -191,12 +192,12 @@ impl SongPropertiesState {
                             || "straight".into(),
                             |amount| format!("swing {:.0}%", amount * 100.0),
                         ),
-                        "Default swing for all lanes (0–45% · Click or ←/→ ±1%)",
+                        "Default swing for all lanes (0–45%)",
                     ),
                     SongPropRow::Bars => (
                         "Length (Bars)",
                         format!("{} bars ({} steps)", p.bars.get(), p.arrangement_steps()),
-                        "Arrangement length (Click for exact · ←/→ ±1 bar)",
+                        "Arrangement length in bars",
                     ),
                     SongPropRow::EndRule => (
                         "End Rule",
@@ -205,12 +206,12 @@ impl SongPropertiesState {
                             EndRule::Stop => "Stop".into(),
                             EndRule::Continue => "Continue".into(),
                         },
-                        "Behavior at the end of the song arrangement (Click to cycle)",
+                        "Behavior at the end of the song arrangement",
                     ),
                     SongPropRow::LaunchQuantize => (
                         "Launch Quantize",
                         p.timing.launch.label(p),
-                        "Boundary for live launches & cues (Click to cycle)",
+                        "Boundary for live launches & cues",
                     ),
                     SongPropRow::EditTiming => (
                         "Edit Timing",
@@ -218,7 +219,7 @@ impl SongPropertiesState {
                             EditTiming::Now => "Immediate (next step)".into(),
                             EditTiming::Launch => "Follow Launch Quantize".into(),
                         },
-                        "When live song edits land during playback (Click to toggle)",
+                        "When live song edits land during playback",
                     ),
                     SongPropRow::LateTolerance => (
                         "Late Tolerance",
@@ -231,7 +232,7 @@ impl SongPropertiesState {
                                 "s"
                             }
                         ),
-                        "Grace window (0–4 steps) after a boundary · Click for exact",
+                        "Grace window (0–4 steps) after a boundary",
                     ),
                 };
                 SongPropRowView {
@@ -258,6 +259,7 @@ impl SongPropertiesState {
             title_editing: self.title_buf.clone(),
             dirty: doc.dirty(),
             summary,
+            hints: Vec::new(),
         }
     }
 }

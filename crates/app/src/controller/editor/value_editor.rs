@@ -94,6 +94,7 @@ pub struct ValueInputView {
     pub select_all: bool,
     pub live_preview: Option<String>,
     pub error: Option<String>,
+    pub hints: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -403,6 +404,7 @@ impl ValueInput {
             } else {
                 input.error.clone()
             },
+            hints: Vec::new(),
         }
     }
 }

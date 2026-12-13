@@ -4,7 +4,7 @@
 //! with error banner, and footer hint legend).
 use super::{
     draw_search_bar,
-    sheet::{draw_browser_actions, draw_tabs, SheetRows},
+    sheet::{draw_browser_actions, draw_footer_hints, draw_tabs, SheetRows},
     OverlaySheet, SearchBarSpec,
 };
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
@@ -44,6 +44,7 @@ pub(super) struct SplitBrowserSpec<'a> {
     pub inspector_max_w: f32,
     pub preview_error: Option<&'a str>,
     pub actions: &'a [cadence_app::BrowserAction],
+    pub hints: &'a [(String, String)],
 }
 
 pub(super) fn draw_split_preview_browser(
@@ -312,6 +313,7 @@ pub(super) fn draw_split_preview_browser(
             }
         });
 
-        draw_browser_actions(dl, footer, spec.actions, theme);
+        let hint_area = draw_browser_actions(dl, footer, spec.actions, theme);
+        draw_footer_hints(dl, hint_area, spec.hints, theme);
     });
 }

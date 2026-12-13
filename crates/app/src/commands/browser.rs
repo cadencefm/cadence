@@ -95,15 +95,20 @@ local_verbs!(PresetVerb, BrowserScope::Presets, {
     NextCategory => (true, KeyCode::Right, dialog::ADVANCE),
     Save => (false, Char('s')),
     Reload => (false, Char('R')),
-    Audition => (false, Char('A')),
+    Audition => (false, Char('A'), Char('a')),
 });
+impl PresetVerb {
+    pub(super) fn primary_label(self) -> Option<String> {
+        label(Self::BINDINGS, self)
+    }
+}
 local_verbs!(GrooveVerb, BrowserScope::Grooves, {
     Save => (false, Char('s')),
     Fork => (false, Char('f')),
     LoadBank => (false, Char('o')),
 });
 local_verbs!(PickerVerb, BrowserScope::AuditionPicker, {
-    Audition => (false, Char('A')),
+    Audition => (false, Char('A'), Char('a')),
 });
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +143,10 @@ impl FileVerb {
 
     pub(crate) fn resolve(tab: FileHubTab, key: KeyEvent) -> Option<Self> {
         dialog::resolve_unscoped(Self::BINDINGS, key).filter(|verb| verb.enabled(tab))
+    }
+
+    pub(super) fn primary_label(self) -> Option<String> {
+        label(Self::BINDINGS, self)
     }
 }
 impl ShortcutHint for FileVerb {

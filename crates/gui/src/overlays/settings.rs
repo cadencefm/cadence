@@ -1,5 +1,8 @@
 //! User settings and live timing.
-use super::sheet::{draw_entry, draw_property_rows, OverlaySheet, PropertyRow};
+use super::sheet::{
+    draw_entry, draw_footer_hints, draw_property_rows, footer_hints_height, OverlaySheet,
+    PropertyRow,
+};
 use crate::display::{trim_path_tail, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use cadence_app::view::SettingsView;
@@ -11,7 +14,10 @@ pub(super) fn draw_settings(dl: &mut DisplayList, rect: Rect, view: &SettingsVie
         "SETTINGS & LIVE TIMING"
     };
     let sheet = OverlaySheet::open(dl, rect, title, theme.accent.focus, theme);
-    let (body, footer) = sheet.body.split_bottom(theme.space.pill_h);
+    let (body, hint_rect) = sheet
+        .body
+        .split_bottom(footer_hints_height(&view.hints, theme));
+    let (body, footer) = body.split_bottom(theme.space.pill_h);
     let body = if let Some((prompt, buf)) = &view.editing_prompt {
         let (body, entry) = body.split_bottom(theme.space.row_h + theme.space.sm);
         draw_entry(dl, entry, prompt, buf, theme);
@@ -59,6 +65,7 @@ pub(super) fn draw_settings(dl: &mut DisplayList, rect: Rect, view: &SettingsVie
         theme.text.muted,
         TextAlign::Right,
     );
+    draw_footer_hints(dl, hint_rect, &view.hints, theme);
 }
 
 #[cfg(test)]
@@ -84,6 +91,7 @@ mod tests {
             dirty: false,
             config_path: "/Users/studio/Library/Application Support/dev.cadence.studio/profiles/live/config.json".into(),
             editing_prompt: None,
+            hints: Vec::new(),
         };
         let mut dl = DisplayList::new(600.0, 460.0, 1.0);
         dl.begin_overlay();

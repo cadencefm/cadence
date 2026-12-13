@@ -1,7 +1,7 @@
 //! Sample Browser (`Cmd/Ctrl+Shift+B`, with GPU waveform preview) and Picker modal overlays.
 use super::{
     draw_search_bar,
-    sheet::{draw_browser_actions, SheetRows},
+    sheet::{draw_browser_actions, draw_footer_hints, footer_hints_height, SheetRows},
     OverlaySheet, SearchBarSpec,
 };
 use crate::display::{trim_label, trim_path_tail, DisplayList, Rect, TextAlign};
@@ -13,6 +13,7 @@ pub(super) fn draw_picker(dl: &mut DisplayList, rect: Rect, picker: &PickerView,
     let inner = OverlaySheet::open(dl, rect, &picker.title, theme.accent.focus, theme).body;
     dl.with_clip(inner, |dl| {
         let (filter_row, rest) = inner.split_top(theme.space.row_h);
+        let (rest, hint_rect) = rest.split_bottom(footer_hints_height(&picker.hints, theme));
         let list_area = rest.inset(0., theme.space.xs);
         draw_search_bar(
             dl,
@@ -131,6 +132,7 @@ pub(super) fn draw_picker(dl: &mut DisplayList, rect: Rect, picker: &PickerView,
             }
         }
         rows.draw_scrollbar(dl, theme);
+        draw_footer_hints(dl, hint_rect, &picker.hints, theme);
     });
 }
 
@@ -138,6 +140,7 @@ pub(super) fn draw_browser(dl: &mut DisplayList, rect: Rect, browser: &BrowserVi
     let inner = OverlaySheet::open(dl, rect, &browser.title, theme.accent.focus, theme).body;
     dl.with_clip(inner, |dl| {
         let (top, rest) = inner.split_top(theme.space.row_h * 2.);
+        let (rest, hint_rect) = rest.split_bottom(footer_hints_height(&browser.hints, theme));
         let (body, bottom) = rest.split_bottom(theme.space.row_h);
 
         let cw = theme.char_width(theme.font.small);
@@ -314,6 +317,7 @@ pub(super) fn draw_browser(dl: &mut DisplayList, rect: Rect, browser: &BrowserVi
             },
             TextAlign::Left,
         );
+        draw_footer_hints(dl, hint_rect, &browser.hints, theme);
     });
 }
 
@@ -353,6 +357,7 @@ mod tests {
             sample: None,
             sample_meta_line: None,
             status: "1 sample ready".into(),
+            hints: Vec::new(),
         };
         let mut dl = DisplayList::new(680.0, 460.0, 1.0);
         dl.begin_overlay();

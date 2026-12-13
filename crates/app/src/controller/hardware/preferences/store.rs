@@ -125,22 +125,44 @@ impl Preferences {
         kind: SettingsDirKind,
         edit: DirectoryEdit,
     ) -> Result<Option<(&'static str, String)>> {
+        let validate_dir = |raw: &str| -> Result<String> {
+            const MAX_PATH_BYTES: usize = 512;
+            let path = raw.trim();
+            ensure!(
+                !path.is_empty()
+                    && path.len() <= MAX_PATH_BYTES
+                    && !path.chars().any(char::is_control),
+                "Directory path must be 1..={MAX_PATH_BYTES} printable bytes"
+            );
+            Ok(path.to_owned())
+        };
         let paths = kind.paths_mut(&mut self.config);
         Ok(match edit {
             DirectoryEdit::Add(raw) => {
-                const MAX_PATH_BYTES: usize = 512;
-                let path = raw.trim();
-                ensure!(
-                    !path.is_empty()
-                        && path.len() <= MAX_PATH_BYTES
-                        && !path.chars().any(char::is_control),
-                    "Directory path must be 1..={MAX_PATH_BYTES} printable bytes"
-                );
-                if paths.iter().any(|p| p == path) {
+                let path = validate_dir(&raw)?;
+                if paths.iter().any(|p| p == &path) {
                     return Ok(None);
                 }
-                paths.push(path.to_owned());
-                Some(("Added", path.to_owned()))
+                paths.push(path.clone());
+                Some(("Added", path))
+            }
+            DirectoryEdit::Replace(index, raw) => {
+                let path = validate_dir(&raw)?;
+                let Some(existing) = paths.get(index) else {
+                    return Ok(None);
+                };
+                if existing == &path {
+                    return Ok(None);
+                }
+                ensure!(
+                    !paths
+                        .iter()
+                        .enumerate()
+                        .any(|(i, p)| i != index && p == &path),
+                    "Directory '{path}' is already configured"
+                );
+                paths[index] = path.clone();
+                Some(("Updated", path))
             }
             DirectoryEdit::Remove(index) => {
                 (index < paths.len()).then(|| ("Removed", paths.remove(index)))

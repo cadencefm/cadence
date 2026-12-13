@@ -58,6 +58,7 @@ pub struct GrooveBrowserView {
     pub cursor: usize,
     pub scroll_offset: Option<usize>,
     pub selected_preview: Option<GrooveBrowserPreview>,
+    pub hints: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -407,6 +408,7 @@ impl GrooveBrowserState {
             cursor: gb.list.cursor,
             scroll_offset: gb.list.scroll_offset,
             selected_preview,
+            hints: Vec::new(),
         }
     }
 }

@@ -1059,7 +1059,7 @@ fn main() {
         assert!(
             [65, 68, 72]
                 .iter()
-                .all(|pitch| jam.held_midi.contains(pitch)),
+                .all(|pitch| jam.keys.iter().any(|k| k.held && k.midi == *pitch)),
             "the Jam keyboard shows F minor"
         );
         assert!(

@@ -931,19 +931,19 @@ pub(crate) const FILE_HUB_EXPORT_BINDINGS: &[ScopedBinding<OverlayModeSet, FileH
     sbind(
         OverlayModeSet::Exact(OverlaySubMode::Edit),
         ch('+'),
-        FileHubExportVerb::AdjustCustomBars(4),
+        FileHubExportVerb::AdjustCustomBars(FileHubExportVerb::CUSTOM_BAR_STEP),
         true,
     ),
     sbind(
         OverlayModeSet::Exact(OverlaySubMode::Edit),
         ch('='),
-        FileHubExportVerb::AdjustCustomBars(4),
+        FileHubExportVerb::AdjustCustomBars(FileHubExportVerb::CUSTOM_BAR_STEP),
         true,
     ),
     sbind(
         OverlayModeSet::Exact(OverlaySubMode::Edit),
         ch('-'),
-        FileHubExportVerb::AdjustCustomBars(-4),
+        FileHubExportVerb::AdjustCustomBars(-FileHubExportVerb::CUSTOM_BAR_STEP),
         true,
     ),
 ];

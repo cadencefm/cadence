@@ -7,6 +7,7 @@ pub(crate) use store::{InputEdit, OutputEdit, Preferences};
 
 pub(crate) enum DirectoryEdit {
     Add(String),
+    Replace(usize, String),
     Remove(usize),
 }
 

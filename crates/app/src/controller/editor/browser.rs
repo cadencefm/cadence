@@ -63,6 +63,7 @@ pub struct BrowserView {
     pub sample: Option<Arc<SampleData>>,
     pub sample_meta_line: Option<String>,
     pub status: String,
+    pub hints: Vec<(String, String)>,
 }
 pub(crate) struct BrowserState {
     target: BrowserTarget,
@@ -403,6 +404,7 @@ impl OverlayStack {
             } else {
                 "Ready".into()
             },
+            hints: Vec::new(),
         })
     }
 }

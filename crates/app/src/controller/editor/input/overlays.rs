@@ -45,8 +45,12 @@ impl OverlayStack {
         };
         Ok(match op {
             Handled => SettingsOutcome::Done,
-            Submit(kind, path) => {
-                SettingsOutcome::Setting(Change::Directory(kind, DirectoryEdit::Add(path)))
+            Submit(kind, replace, path) => {
+                let edit = match replace {
+                    Some(index) => DirectoryEdit::Replace(index, path),
+                    None => DirectoryEdit::Add(path),
+                };
+                SettingsOutcome::Setting(Change::Directory(kind, edit))
             }
             Remove(kind, index) => {
                 SettingsOutcome::Setting(Change::Directory(kind, DirectoryEdit::Remove(index)))
@@ -74,7 +78,14 @@ impl OverlayStack {
                     self.edit_directory(kind);
                     SettingsOutcome::Message("Enter a directory path".into())
                 }
-                SettingsRowTarget::DirEntry(_, _) => SettingsOutcome::Setting(Change::Save),
+                SettingsRowTarget::DirEntry(kind, index) => {
+                    if let Some(existing) = kind.paths(config).get(index).cloned() {
+                        self.edit_directory_entry(kind, index, existing);
+                        SettingsOutcome::Message("Edit directory path".into())
+                    } else {
+                        SettingsOutcome::Done
+                    }
+                }
             },
         })
     }

@@ -387,6 +387,7 @@ pub struct DraftView {
     pub preview: Vec<String>,
     pub error: Option<String>,
     pub can_commit: bool,
+    pub hints: Vec<(String, String)>,
 }
 
 /// Placeholder ID used inside `DraftSubmission::body.side` for inline side-input nodes

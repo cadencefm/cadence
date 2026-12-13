@@ -924,8 +924,10 @@ mod tests {
         let frame = app.frame_view(&snap, "");
         let hud = frame.jam_hud.expect("Jam HUD on Bank 2");
         assert_eq!(hud.lanes.len(), 4);
-        assert_eq!(hud.lanes[0].0, 'q');
-        assert_eq!(hud.lanes[3].0, 'r');
+        assert_eq!(hud.lanes[0].key, 'q');
+        assert_eq!(hud.lanes[0].lane_index, 0);
+        assert_eq!(hud.lanes[3].key, 'r');
+        assert_eq!(hud.lanes[3].lane_index, 3);
 
         let bank = frame
             .decks
@@ -1023,10 +1025,12 @@ mod tests {
 
         let hud2 = frame2.jam_hud.expect("Jam HUD on Bank 2");
         assert_eq!(hud2.lanes.len(), 2);
-        assert_eq!(hud2.lanes[0].0, 'q');
-        assert_eq!(hud2.lanes[0].1, "Lane 11");
-        assert_eq!(hud2.lanes[1].0, 'w');
-        assert_eq!(hud2.lanes[1].1, "Lane 12");
+        assert_eq!(hud2.lanes[0].key, 'q');
+        assert_eq!(hud2.lanes[0].name, "Lane 11");
+        assert_eq!(hud2.lanes[0].lane_index, 10);
+        assert_eq!(hud2.lanes[1].key, 'w');
+        assert_eq!(hud2.lanes[1].name, "Lane 12");
+        assert_eq!(hud2.lanes[1].lane_index, 11);
 
         // Bank 2 slot 'q' targets Lane 11; empty Bank 2 slot 'e' must not leak Bank 1 Lane 3!
         app.press_key("Alt+q").unwrap();

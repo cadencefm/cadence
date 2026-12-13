@@ -486,6 +486,38 @@ pub(super) fn draw_entry(
     );
 }
 
+pub(super) fn footer_hints_height(hints: &[(String, String)], theme: &Theme) -> f32 {
+    if hints.is_empty() {
+        0.0
+    } else {
+        theme.line_height(theme.font.caption) + theme.space.xs
+    }
+}
+
+pub(super) fn draw_footer_hints(
+    dl: &mut DisplayList,
+    area: Rect,
+    hints: &[(String, String)],
+    theme: &Theme,
+) {
+    if hints.is_empty() || area.w < theme.scale_px(24.0) || area.h <= 1.0 {
+        return;
+    }
+    let text = hints
+        .iter()
+        .map(|(k, desc)| format!("{k} {desc}"))
+        .collect::<Vec<_>>()
+        .join("  ·  ");
+    dl.text(
+        area,
+        trim_label(&text, theme.fit_chars(area.w, theme.font.caption)),
+        theme.font.caption,
+        false,
+        theme.text.muted,
+        TextAlign::Left,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -340,6 +340,7 @@ impl crate::view::FrameProjection<'_> {
                     scroll_offset: None,
                     summary: Vec::new(),
                     error: Some(format!("{error:#}")),
+                    hints: Vec::new(),
                 })
             }
         };
@@ -493,6 +494,7 @@ impl crate::view::FrameProjection<'_> {
             sources,
             summary,
             error: None,
+            hints: Vec::new(),
         })
     }
 }

@@ -1,7 +1,8 @@
 //! Searchable `?` Help & Reference overlay with categorized tabs, live `/` filtering,
 //! and dynamically sized multi-line word-wrapped rows.
 use super::{
-    draw_search_bar, draw_vertical_scrollbar, OverlaySheet, SearchBarSpec, SCROLLBAR_RESERVE_PX,
+    draw_search_bar, draw_vertical_scrollbar, sheet::draw_footer_hints, OverlaySheet,
+    SearchBarSpec, SCROLLBAR_RESERVE_PX,
 };
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, OverlayHit};
@@ -296,17 +297,26 @@ pub(super) fn draw_help(dl: &mut DisplayList, rect: Rect, view: &HelpView, theme
             }
         });
 
-        if !view.entries.is_empty() {
+        let range_w = if view.entries.is_empty() {
+            0.0
+        } else {
             let range_label = format!("rows {}–{} / {}", start + 1, end, view.entries.len());
+            let w = (range_label.chars().count() as f32 * theme.char_width(theme.font.small)
+                + theme.space.sm)
+                .min(footer.w * 0.40);
+            let (_, right) = footer.split_right(w);
             dl.text(
-                footer,
+                right,
                 range_label,
                 theme.font.small,
                 false,
                 theme.text.muted,
                 TextAlign::Right,
             );
-        }
+            w + theme.space.sm
+        };
+        let (hint_area, _) = footer.split_right(range_w);
+        draw_footer_hints(dl, hint_area, &view.hints, theme);
     });
 }
 

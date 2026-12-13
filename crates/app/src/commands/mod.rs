@@ -565,6 +565,10 @@ pub(crate) enum FileHubExportVerb {
     ActivateOrRender,
 }
 
+impl FileHubExportVerb {
+    pub(crate) const CUSTOM_BAR_STEP: i32 = 4;
+}
+
 impl TargetVerb {
     pub(crate) fn suspends_follow(self, canvas: Workspace) -> bool {
         canvas == Workspace::Pattern

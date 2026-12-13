@@ -1,5 +1,8 @@
 //! Song conductor properties and inline title editing.
-use super::sheet::{draw_entry, draw_property_rows, OverlaySheet, PropertyRow};
+use super::sheet::{
+    draw_entry, draw_footer_hints, draw_property_rows, footer_hints_height, OverlaySheet,
+    PropertyRow,
+};
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use cadence_app::SongPropertiesView;
@@ -16,7 +19,10 @@ pub(super) fn draw_song_properties(
         "SONG PROPERTIES"
     };
     let sheet = OverlaySheet::open(dl, rect, title, theme.accent.focus, theme);
-    let (summary, body) = sheet.body.split_top(theme.space.row_h);
+    let (sheet_body, hint_rect) = sheet
+        .body
+        .split_bottom(footer_hints_height(&view.hints, theme));
+    let (summary, body) = sheet_body.split_top(theme.space.row_h);
     let (summary, _) = summary.split_bottom(theme.space.xs);
     dl.panel(
         summary,
@@ -62,4 +68,5 @@ pub(super) fn draw_song_properties(
         view.title_editing.is_some(),
         theme,
     );
+    draw_footer_hints(dl, hint_rect, &view.hints, theme);
 }

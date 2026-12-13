@@ -1,6 +1,8 @@
 //! 5-tab File Hub modal (`Cmd/Ctrl+F` / `Cmd/Ctrl+O`) for Quick Open, Browse, Save & Bundle, Import, and Export workflows.
 use super::{
-    draw_search_bar, draw_vertical_scrollbar, sheet::draw_tabs, OverlaySheet, SearchBarSpec,
+    draw_search_bar, draw_vertical_scrollbar,
+    sheet::{draw_footer_hints, draw_tabs, footer_hints_height},
+    OverlaySheet, SearchBarSpec,
 };
 use crate::display::{trim_label, trim_path_tail, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, OverlayHit};
@@ -217,11 +219,7 @@ pub(super) fn draw_file_hub(
         }
 
         let rest = Rect::new(rest.x, rest.y + 8.0, rest.w, (rest.h - 8.0).max(0.0));
-        let hint_line_h = if hub.hints.is_empty() {
-            0.0
-        } else {
-            theme.line_height(theme.font.caption) + theme.space.xs
-        };
+        let hint_line_h = footer_hints_height(&hub.hints, theme);
         let footer_h =
             if hub.active_tab == cadence_app::FileHubTab::Export && hub.export_summary.is_some() {
                 theme.scale_px(84.0) + hint_line_h
@@ -493,26 +491,14 @@ pub(super) fn draw_file_hub(
             }
         }
         if !hub.hints.is_empty() {
-            let hint_text = hub
-                .hints
-                .iter()
-                .map(|(k, desc)| format!("{k} {desc}"))
-                .collect::<Vec<_>>()
-                .join("  ·  ");
+            let hint_h = theme.line_height(theme.font.caption);
             let hint_rect = Rect::new(
                 b_inner.x,
-                (b_inner.bottom() - theme.line_height(theme.font.caption)).max(b_inner.y),
+                (b_inner.bottom() - hint_h).max(b_inner.y),
                 b_inner.w,
-                theme.line_height(theme.font.caption),
+                hint_h,
             );
-            dl.text(
-                hint_rect,
-                trim_label(&hint_text, theme.fit_chars(hint_rect.w, theme.font.caption)),
-                theme.font.caption,
-                false,
-                theme.text.muted,
-                TextAlign::Left,
-            );
+            draw_footer_hints(dl, hint_rect, &hub.hints, theme);
         }
     });
 }

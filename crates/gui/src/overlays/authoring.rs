@@ -1,5 +1,7 @@
 //! Create / Workflow / Pattern Authoring draft, Value Input, and Confirm modal overlays.
-use super::{draw_vertical_scrollbar, OverlaySheet, SCROLLBAR_RESERVE_PX};
+use super::{
+    draw_vertical_scrollbar, sheet::draw_footer_hints, OverlaySheet, SCROLLBAR_RESERVE_PX,
+};
 use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::{Color, Theme};
@@ -319,7 +321,8 @@ pub(super) fn draw_authoring(dl: &mut DisplayList, rect: Rect, draft: &DraftView
             );
         }
         let primary = draft.can_commit.then_some(("Commit", theme.accent.focus));
-        draw_sheet_footer_actions(dl, footer, primary, theme);
+        let hint_area = draw_sheet_footer_actions(dl, footer, primary, theme);
+        draw_footer_hints(dl, hint_area, &draft.hints, theme);
     });
 }
 
@@ -401,7 +404,9 @@ pub(super) fn draw_value_input(
                 TextAlign::Left,
             );
         }
-        draw_sheet_footer_actions(dl, footer, Some(("Commit", theme.accent.edit)), theme);
+        let hint_area =
+            draw_sheet_footer_actions(dl, footer, Some(("Commit", theme.accent.edit)), theme);
+        draw_footer_hints(dl, hint_area, &input.hints, theme);
     });
 }
 
@@ -607,7 +612,7 @@ fn draw_sheet_footer_actions(
     area: Rect,
     primary_button: Option<(&str, Color)>,
     theme: &Theme,
-) {
+) -> Rect {
     let foot_h = theme.scale_px(22.0).max(22.0);
     let foot_y = area.bottom() - foot_h;
     let cw = theme.char_width(theme.font.small);
@@ -616,8 +621,10 @@ fn draw_sheet_footer_actions(
         .map(|(lbl, _)| (lbl.chars().count() as f32 * cw + 26.0).max(76.0))
         .unwrap_or(0.0);
     let cancel_rect = Rect::new(area.right() - cancel_w, foot_y, cancel_w, foot_h);
+    let mut left_edge = cancel_rect.x;
     if let Some((label, accent)) = primary_button {
         let primary_rect = Rect::new(cancel_rect.x - primary_w - 8.0, foot_y, primary_w, foot_h);
+        left_edge = primary_rect.x;
         let (ok_bg, ok_bdr, ok_fg) = theme.pill_colors(accent, true);
         dl.panel(
             primary_rect,
@@ -658,6 +665,12 @@ fn draw_sheet_footer_actions(
         TextAlign::Center,
     );
     dl.push_hit_rect(cancel_rect, HitTarget::Overlay(OverlayHit::ActionButton(1)));
+    Rect::new(
+        area.x,
+        foot_y,
+        (left_edge - area.x - theme.space.sm).max(0.0),
+        foot_h,
+    )
 }
 
 #[cfg(test)]
@@ -708,6 +721,7 @@ mod tests {
             preview: Vec::new(),
             error: None,
             can_commit: with_fields,
+            hints: Vec::new(),
         }
     }
 

@@ -1,6 +1,7 @@
 //! Searchable reference. Bound actions use the same dispatch tables and tagged
 //! petals as the palette. Pointer gestures and modal grammars have their own prose.
 use super::bindings::{HELP_BINDINGS, PROPERTY_BINDINGS, SETTINGS_BINDINGS};
+use super::browser::{FileVerb, PresetVerb};
 use super::performance::{self, JamVerb as Jam, LiveVerb as Live};
 use super::shortcuts::{chords, clear_text_hint, modal_hint, ShortcutIndex};
 use super::{
@@ -40,6 +41,16 @@ impl ShortcutIndex {
             |verb| modal_hint(SETTINGS_BINDINGS, OverlaySubMode::Browse, verb).unwrap_or_default();
         let property =
             |verb| modal_hint(PROPERTY_BINDINGS, OverlaySubMode::Browse, verb).unwrap_or_default();
+        let preset_cats = [PresetVerb::PreviousCategory, PresetVerb::NextCategory]
+            .into_iter()
+            .filter_map(PresetVerb::primary_label)
+            .collect::<Vec<_>>()
+            .join("/");
+        let file_tabs = [FileVerb::PreviousTab, FileVerb::NextTab]
+            .into_iter()
+            .filter_map(FileVerb::primary_label)
+            .collect::<Vec<_>>()
+            .join("/");
         let aliases = |verb| {
             chords(ChordContext::Workspace, verb)
                 .collect::<Vec<_>>()
@@ -197,7 +208,7 @@ impl ShortcutIndex {
                 format!("{sound} → {lens} (Patchbay/Zones) · Drag port to patch · {duplicate} patch · Drag cable knob · Drag zone box · {create}/{duplicate}/{delete} zone · {browse} sample"),
                 "Patch audio and control signals, including delayed feedback, or map zones by key and velocity."),
             row(SoundFx, "PRESETS",
-                format!("{palette} → Browse Rack Presets · ←/→ category · {picker_rows} preview · {filter} filter · {accept} load · {cancel} restore"),
+                format!("{palette} → Browse Rack Presets · {preset_cats} category · {picker_rows} preview · {filter} filter · {accept} load · {cancel} restore"),
                 "Preview templates and saved synth, drum, sampler and modular rack presets before committing."),
             row(SoundFx, "MIXER & FX",
                 format!("{mixer} · Drag fader/pan/send · {mute}/{solo} mute/solo · {create} add FX/send/duck · {reset} unity · {exact} exact · Right-Click/{target} Bind Pie"),
@@ -234,7 +245,7 @@ impl ShortcutIndex {
                 format!("{} · {} arm take · Click bar · {open}/{} keep range · {save}/{save_as} save · {delete}/{clear} clear/discard", deck(DeckKind::Take), transport(Transport::ToggleTakeArmed),Live::Keep.label()),
                 "Record live launches, mutes, section jumps and edits for selective Keep into Score."),
             row(FilesCli, "FILE HUB",
-                format!("{file_hub} · {save_as} · {} export · {save} save · ←/→ Tab 1–{} · {filter} filter · {finder} Finder", chord(C::file_tab(crate::FileHubTab::Export)),crate::FileHubTab::ALL.len()),
+                format!("{file_hub} · {save_as} · {} export · {save} save · {file_tabs} Tab 1–{} · {filter} filter · {finder} Finder", chord(C::file_tab(crate::FileHubTab::Export)),crate::FileHubTab::ALL.len()),
                 "Quick Open · Browse · Save (Bundle/Preset/MIDI/Take) · Import · Export WAV/Stems"),
             row(FilesCli, "SONG PROPS",
                 format!("{} · {} · Click cycle/edit · {}/{} adjust · Alt-Click/{} reset · {} undo",

@@ -310,6 +310,27 @@ pub struct FrameView {
     pub overlay_stamp: Option<crate::pointer::OverlayStamp>,
 }
 
+/// One key of the live Jam keyboard, projected from `keyboard::NOTE_KEYS` & `midi_note`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JamKeyView {
+    pub key: char,
+    pub midi: u8,
+    pub is_black: bool,
+    pub held: bool,
+}
+
+/// One lane pill in the live Jam HUD, preserving its actual project lane index for color parity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JamLaneView {
+    pub key: char,
+    pub name: String,
+    pub lane_index: usize,
+    pub focused: bool,
+    pub overriding: bool,
+    pub muted: bool,
+    pub solo: bool,
+}
+
 /// Live floating Jam keyboard HUD drawer (rendered only while in Jam mode).
 #[derive(Clone, Debug)]
 pub struct JamHudView {
@@ -317,9 +338,9 @@ pub struct JamHudView {
     pub octave: i8,
     pub bank: usize,
     pub bank_count: usize,
-    pub held_midi: Vec<u8>,
+    pub keys: Vec<JamKeyView>,
     pub sections: Vec<(char, String, bool, bool)>,
-    pub lanes: Vec<(char, String, bool, bool, bool, bool)>,
+    pub lanes: Vec<JamLaneView>,
 }
 
 /// Floating lane-layer HUD card shown after pressing `Alt+q..p` or Jam `q..p`.
@@ -849,15 +870,32 @@ impl FrameProjection<'_> {
             .lanes()
             .enumerate()
             .filter_map(|(i, id)| {
-                let lane = self.playback.document().project().lane(id)?;
-                Some((
-                    LANE_KEYS[i],
-                    lane.name.clone(),
-                    focused == Some(id),
-                    self.playback.performance().lane_state(id).is_some(),
-                    self.playback.document().flags().lane_muted(id),
-                    self.playback.document().flags().lane_solo(id),
-                ))
+                let lane_index = project.lanes.iter().position(|l| l.id == id)?;
+                let lane = &project.lanes[lane_index];
+                Some(JamLaneView {
+                    key: LANE_KEYS[i],
+                    name: lane.name.clone(),
+                    lane_index,
+                    focused: focused == Some(id),
+                    overriding: self.playback.performance().lane_state(id).is_some(),
+                    muted: self.playback.document().flags().lane_muted(id),
+                    solo: self.playback.document().flags().lane_solo(id),
+                })
+            })
+            .collect();
+        let octave = self.input.octave();
+        let held = self.capture.held_pitches();
+        let keys = crate::input::NOTE_KEYS
+            .iter()
+            .enumerate()
+            .map(|(semi, &key)| {
+                let midi = crate::input::midi_note(octave, semi as i16);
+                JamKeyView {
+                    key,
+                    midi,
+                    is_black: matches!(semi % 12, 1 | 3 | 6 | 8 | 10),
+                    held: held.contains(&midi),
+                }
             })
             .collect();
         let rack_name = self
@@ -866,10 +904,10 @@ impl FrameProjection<'_> {
             .map_or_else(|| "Preview Rack".into(), |r| r.name.clone());
         JamHudView {
             rack_name,
-            octave: self.input.octave(),
+            octave,
             bank,
             bank_count,
-            held_midi: self.capture.held_pitches(),
+            keys,
             sections,
             lanes,
         }

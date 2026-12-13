@@ -1465,6 +1465,7 @@ mod tests {
             error: None,
             sample: None,
             status: "12 samples".into(),
+            hints: Vec::new(),
         }));
         let dl = build_dl(&browser_frame);
         assert_eq!(

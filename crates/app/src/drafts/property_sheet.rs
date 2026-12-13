@@ -63,6 +63,20 @@ impl PropertySheet {
         matches!(self.fields, Fields::Create(_))
     }
 
+    /// `(is_list, searchable, searching)` for the currently focused field.
+    pub(crate) fn hint_state(&self) -> (bool, bool, bool) {
+        let (field, searching) = match &self.fields {
+            Fields::Material(draft) => (draft.field, draft.input.searching),
+            Fields::Workflow(draft) => (draft.field, draft.input.searching),
+            Fields::Create(_) => return (true, false, false),
+        };
+        let is_list = matches!(
+            field.input_kind(),
+            DraftInput::Reference | DraftInput::Choice
+        );
+        (is_list, field.searchable(), searching)
+    }
+
     pub(crate) fn mode_name(&self) -> &'static str {
         match self.fields {
             Fields::Create(_) => "NEW",
@@ -108,6 +122,7 @@ impl PropertySheet {
             preview: Vec::new(),
             error: None,
             can_commit: false,
+            hints: Vec::new(),
         }
     }
 

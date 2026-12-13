@@ -1,6 +1,8 @@
 //! Floating performance HUDs & inspection overlays: Jam HUD, Lane Layer HUD,
 //! Event Provenance Inspection, and Inspect/Assets text viewer.
-use super::{draw_vertical_scrollbar, OverlaySheet, SCROLLBAR_RESERVE_PX};
+use super::{
+    draw_vertical_scrollbar, sheet::draw_footer_hints, OverlaySheet, SCROLLBAR_RESERVE_PX,
+};
 use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::Theme;
@@ -174,16 +176,25 @@ pub(super) fn draw_event_inspection(
         });
 
         let footer_rect = Rect::new(inner.x, inner.bottom() - 20.0, inner.w, 20.0);
-        if overflows {
+        let count_w = if overflows {
+            let count = format!("{}/{total}", (insp.selected + 1).min(total));
+            let w = (count.chars().count() as f32 * theme.char_width(theme.font.small)
+                + theme.space.sm)
+                .min(footer_rect.w * 0.30);
             dl.text(
                 footer_rect,
-                format!("{}/{total}", (insp.selected + 1).min(total)),
+                count,
                 theme.font.small,
                 false,
                 theme.text.muted,
                 TextAlign::Right,
             );
-        }
+            w
+        } else {
+            0.0
+        };
+        let (hint_rect, _) = footer_rect.split_right(count_w);
+        draw_footer_hints(dl, hint_rect, &insp.hints, theme);
     });
 }
 
@@ -191,6 +202,7 @@ pub(super) struct InspectText<'a> {
     pub lines: &'a [String],
     pub scroll: usize,
     pub viewport: InspectionViewport,
+    pub hints: &'a [(String, String)],
 }
 
 struct InspectGeometry {
@@ -284,34 +296,38 @@ pub(super) fn draw_inspect(
                 theme,
             );
         }
-        let inventory = "Sample inventory";
-        let cells = theme.fit_chars(footer.w, theme.font.small);
-        let show_inventory = allow_sample_reload && !footer.is_empty() && cells >= inventory.len();
-        if show_inventory {
-            dl.text(
-                footer,
-                inventory,
-                theme.font.small,
-                true,
-                theme.text.secondary,
-                TextAlign::Left,
-            );
-        }
         let counter = format!("lines {}–{} / {}", start + 1, end, wrapped.len());
-        let reserved = if show_inventory {
-            inventory.len() + 1
-        } else {
-            0
-        };
-        if !wrapped.is_empty() && !footer.is_empty() && cells >= reserved + counter.chars().count()
-        {
+        let counter_w = if !wrapped.is_empty() && !footer.is_empty() {
+            let w = (counter.chars().count() as f32 * theme.char_width(theme.font.small)
+                + theme.space.sm)
+                .min(footer.w * 0.40);
+            let (_, right) = footer.split_right(w);
             dl.text(
-                footer,
+                right,
                 counter,
                 theme.font.small,
                 false,
                 theme.text.muted,
                 TextAlign::Right,
+            );
+            w
+        } else {
+            0.0
+        };
+        let (left_footer, _) = footer.split_right(counter_w);
+        if !text.hints.is_empty() {
+            draw_footer_hints(dl, left_footer, text.hints, theme);
+        } else if allow_sample_reload
+            && !left_footer.is_empty()
+            && theme.fit_chars(left_footer.w, theme.font.small) >= "Sample inventory".len()
+        {
+            dl.text(
+                left_footer,
+                "Sample inventory",
+                theme.font.small,
+                true,
+                theme.text.secondary,
+                TextAlign::Left,
             );
         }
     });
@@ -438,33 +454,33 @@ pub fn draw_jam_hud(
         let mut lx = lane_row.x;
         let lane_pill_h = 26.0_f32.min((lane_row.h - 4.0).max(16.0));
         let lane_pill_y = lane_row.y + (lane_row.h - lane_pill_h) * 0.5;
-        for (idx, (k, name, focused, overriding, muted, solo)) in jam.lanes.iter().enumerate() {
-            let col = theme.track_color(jam.bank * 10 + idx);
-            let tag = if *overriding {
+        for lane in &jam.lanes {
+            let col = theme.track_color(lane.lane_index);
+            let tag = if lane.overriding {
                 " LIVE"
-            } else if *muted {
+            } else if lane.muted {
                 " M"
-            } else if *solo {
+            } else if lane.solo {
                 " S"
             } else {
                 ""
             };
-            let lbl = format!("{k} {}{tag}", trim_label(name, 8));
+            let lbl = format!("{} {}{tag}", lane.key, trim_label(&lane.name, 8));
             let pw = lbl.chars().count() as f32 * cw + 14.0;
             if lx + pw > lane_row.right() {
                 break;
             }
             let r = Rect::new(lx, lane_pill_y, pw, lane_pill_h);
-            dl.push_hit_rect(r, HitTarget::Overlay(OverlayHit::JamKey(*k)));
-            let (bg, border, fg) = if *overriding {
+            dl.push_hit_rect(r, HitTarget::Overlay(OverlayHit::JamKey(lane.key)));
+            let (bg, border, fg) = if lane.overriding {
                 theme.pill_colors(theme.accent.override_bar, true)
-            } else if *focused {
+            } else if lane.focused {
                 theme.pill_colors(col, true)
             } else {
                 (
                     theme.surface.recessed,
                     theme.border.subtle,
-                    if *muted {
+                    if lane.muted {
                         theme.text.muted
                     } else {
                         theme.text.secondary
@@ -476,64 +492,49 @@ pub fn draw_jam_hud(
                 bg,
                 border,
                 theme.radii.badge,
-                if *focused || *overriding {
+                if lane.focused || lane.overriding {
                     theme.stroke.focus
                 } else {
                     theme.stroke.hairline
                 },
-                if *overriding {
+                if lane.overriding {
                     0.35
-                } else if *focused {
+                } else if lane.focused {
                     0.18
                 } else {
                     0.0
                 },
             );
-            if *focused || *overriding {
+            if lane.focused || lane.overriding {
                 draw_glass_top_sheen(dl, r, 3.0, theme.glass.highlight);
             }
             dl.text(
                 r.inset(5.0, 0.0),
                 lbl,
                 theme.font.caption,
-                *focused || *overriding,
+                lane.focused || lane.overriding,
                 fg,
                 TextAlign::Left,
             );
             lx += pw + 5.0;
         }
 
-        // Right side: Interactive 13-key GPU piano keyboard (z..m , + s d g h j) when width permits.
+        // Right side: Interactive GPU piano keyboard projected from `JamHudView::keys`.
         if let Some(kb_area) = kb_area {
-            let base_midi = ((i16::from(jam.octave) + 1) * 12).clamp(0, 115) as u8;
-            let white_keys: [(char, u8); 8] = [
-                ('z', 0),
-                ('x', 2),
-                ('c', 4),
-                ('v', 5),
-                ('b', 7),
-                ('n', 9),
-                ('m', 11),
-                (',', 12),
-            ];
-            let black_keys: [(char, u8, f32); 5] = [
-                ('s', 1, 0.68),
-                ('d', 3, 1.68),
-                ('g', 6, 3.68),
-                ('h', 8, 4.68),
-                ('j', 10, 5.68),
-            ];
-            let ww = ((kb_area.w - 14.0) / 8.0).max(8.0);
-            for (i, (key_ch, semi)) in white_keys.iter().enumerate() {
-                let midi = base_midi.saturating_add(*semi);
-                let held = jam.held_midi.contains(&midi);
+            let white_count = jam.keys.iter().filter(|k| !k.is_black).count().max(1);
+            let gap = 2.0_f32;
+            let ww = ((kb_area.w - white_count.saturating_sub(1) as f32 * gap)
+                / white_count as f32)
+                .max(8.0);
+            for (i, key) in jam.keys.iter().filter(|k| !k.is_black).enumerate() {
+                let held = key.held;
                 let kr = Rect::new(
-                    kb_area.x + i as f32 * (ww + 2.0),
+                    kb_area.x + i as f32 * (ww + gap),
                     kb_area.y + 4.0,
                     ww,
                     (kb_area.h - 6.0).max(16.0),
                 );
-                dl.push_hit_rect(kr, HitTarget::Overlay(OverlayHit::JamKey(*key_ch)));
+                dl.push_hit_rect(kr, HitTarget::Overlay(OverlayHit::JamKey(key.key)));
                 let (top_c, bot_c) = if held {
                     (
                         theme.lit_accent(theme.accent.playhead, 0.22),
@@ -558,7 +559,7 @@ pub fn draw_jam_hud(
                 );
                 dl.text(
                     Rect::new(kr.x, kr.bottom() - 20.0, kr.w, 18.0),
-                    key_ch.to_string(),
+                    key.key.to_string(),
                     theme.font.small,
                     true,
                     if held {
@@ -571,12 +572,17 @@ pub fn draw_jam_hud(
             }
             let bw = ww * 0.64;
             let bh = ((kb_area.h - 6.0) * 0.56).max(12.0);
-            for (key_ch, semi, pos) in black_keys {
-                let midi = base_midi.saturating_add(semi);
-                let held = jam.held_midi.contains(&midi);
-                let bx = kb_area.x + pos * (ww + 2.0);
+            let mut whites_seen = 0usize;
+            for key in &jam.keys {
+                if !key.is_black {
+                    whites_seen += 1;
+                    continue;
+                }
+                let held = key.held;
+                let pos = (whites_seen as f32 - 0.32).max(0.0);
+                let bx = kb_area.x + pos * (ww + gap);
                 let kr = Rect::new(bx, kb_area.y + 4.0, bw, bh);
-                dl.push_hit_rect(kr, HitTarget::Overlay(OverlayHit::JamKey(key_ch)));
+                dl.push_hit_rect(kr, HitTarget::Overlay(OverlayHit::JamKey(key.key)));
                 let (top_c, bot_c, border_c, label_c) = if held {
                     (
                         theme.lit_accent(theme.accent.focus, 0.18),
@@ -608,7 +614,7 @@ pub fn draw_jam_hud(
                 );
                 dl.text(
                     Rect::new(kr.x, kr.bottom() - 18.0, kr.w, 16.0),
-                    key_ch.to_string(),
+                    key.key.to_string(),
                     theme.font.caption,
                     true,
                     label_c,
@@ -750,9 +756,17 @@ mod tests {
             octave: 4,
             bank: 0,
             bank_count: 1,
-            held_midi: vec![],
+            keys: vec![],
             sections: vec![('1', "Intro".into(), true, false)],
-            lanes: vec![('q', "Lead".into(), true, false, false, false)],
+            lanes: vec![cadence_app::view::JamLaneView {
+                key: 'q',
+                name: "Lead".into(),
+                lane_index: 0,
+                focused: true,
+                overriding: false,
+                muted: false,
+                solo: false,
+            }],
         };
         let mut dl_single = DisplayList::new(1440.0, 860.0, 1.0);
         draw_jam_hud(&mut dl_single, viewport, 56.0, &single_bank, &theme);
@@ -802,6 +816,7 @@ mod tests {
                 lines: &lines,
                 scroll: 0,
                 viewport: InspectionViewport::default(),
+                hints: &[],
             },
             true,
             &theme,
@@ -842,6 +857,7 @@ mod tests {
                 lines: &lines,
                 scroll: 999,
                 viewport: InspectionViewport::default(),
+                hints: &[],
             },
             false,
             &theme,
@@ -965,9 +981,36 @@ mod tests {
             octave: 4,
             bank: 0,
             bank_count: 2,
-            held_midi: vec![60, 64],
+            keys: vec![
+                cadence_app::view::JamKeyView {
+                    key: 'z',
+                    midi: 60,
+                    is_black: false,
+                    held: true,
+                },
+                cadence_app::view::JamKeyView {
+                    key: 'c',
+                    midi: 64,
+                    is_black: false,
+                    held: true,
+                },
+                cadence_app::view::JamKeyView {
+                    key: ',',
+                    midi: 72,
+                    is_black: false,
+                    held: false,
+                },
+            ],
             sections: vec![('1', "Intro".into(), true, false)],
-            lanes: vec![('q', "Lead".into(), true, false, false, false)],
+            lanes: vec![cadence_app::view::JamLaneView {
+                key: 'q',
+                name: "Lead".into(),
+                lane_index: 0,
+                focused: true,
+                overriding: false,
+                muted: false,
+                solo: false,
+            }],
         };
 
         for vw in [340.0_f32, 460.0_f32, 550.0_f32] {
@@ -1027,6 +1070,7 @@ mod tests {
             selected: 18,
             scroll_offset: None,
             error: None,
+            hints: Vec::new(),
         };
         let rect = Rect::new(20.0, 20.0, 620.0, 260.0);
         let mut dl = DisplayList::new(700.0, 340.0, 1.0);
@@ -1070,6 +1114,7 @@ mod tests {
             selected: 0,
             scroll_offset: None,
             error: Some("Selected event is no longer present".into()),
+            hints: Vec::new(),
         };
         let mut dl_err = DisplayList::new(700.0, 340.0, 1.0);
         dl_err.begin_overlay();

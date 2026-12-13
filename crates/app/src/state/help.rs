@@ -73,6 +73,7 @@ impl HelpUiState {
             scroll: scroll.min(entries.len().saturating_sub(1)),
             total_entries: self.entries.len(),
             entries,
+            hints: Vec::new(),
         }
     }
 }

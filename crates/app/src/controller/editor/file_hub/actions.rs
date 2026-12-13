@@ -100,11 +100,11 @@ impl FileHubState {
     }
     fn export_verb(&mut self, verb: commands::FileHubExportVerb) -> Outcome {
         let hub = self;
-        let adjust_row = |hub: &mut FileHubState, dir: isize| match hub.cursor {
-            0 => hub.toggle_export_mode(),
-            1 => hub.export_scope = hub.export_scope.cycle(dir),
-            2 => hub.cycle_export_sample_rate(dir),
-            _ => {}
+        let adjust_row = |hub: &mut FileHubState, dir: isize| match hub.export_row() {
+            Some(ExportRow::Mode) => hub.toggle_export_mode(),
+            Some(ExportRow::Scope) => hub.export_scope = hub.export_scope.cycle(dir),
+            Some(ExportRow::SampleRate) => hub.cycle_export_sample_rate(dir),
+            Some(ExportRow::OutputPath | ExportRow::RenderNow) | None => {}
         };
         use crate::commands::FileHubExportVerb;
         match verb {
@@ -120,14 +120,16 @@ impl FileHubState {
             FileHubExportVerb::NextTab => {
                 return Outcome::Navigate(Navigation::Tab(hub.tab.cycle(1)))
             }
-            FileHubExportVerb::EnterEditOrPath => {
-                if hub.cursor == 3 {
+            FileHubExportVerb::EnterEditOrPath => match hub.export_row() {
+                Some(ExportRow::OutputPath) => {
                     hub.editing_field = Some(hub.export_dest().to_owned());
-                } else {
+                }
+                Some(ExportRow::Mode | ExportRow::Scope | ExportRow::SampleRate) => {
                     hub.editing_export = true;
                     return Outcome::Message("File Hub · Edit export options".into());
                 }
-            }
+                Some(ExportRow::RenderNow) | None => {}
+            },
             FileHubExportVerb::AdjustOption(dir) => {
                 adjust_row(hub, dir);
             }
@@ -143,11 +145,12 @@ impl FileHubState {
                         .max(1);
                 }
             }
-            FileHubExportVerb::ActivateOrRender => {
-                if hub.cursor == 3 {
+            FileHubExportVerb::ActivateOrRender => match hub.export_row() {
+                Some(ExportRow::OutputPath) => {
                     hub.editing_export = false;
                     hub.editing_field = Some(hub.export_dest().to_owned());
-                } else if hub.cursor == 4 {
+                }
+                Some(ExportRow::RenderNow) => {
                     hub.editing_export = false;
                     let target = export::Destination::Suggested(PathBuf::from(hub.export_dest()));
                     return Outcome::File(Operation::Export(export::Export::from_hub(
@@ -155,10 +158,12 @@ impl FileHubState {
                         hub.export_mode(),
                         target,
                     )));
-                } else {
-                    adjust_row(hub, 1)
                 }
-            }
+                Some(ExportRow::Mode | ExportRow::Scope | ExportRow::SampleRate) => {
+                    adjust_row(hub, 1);
+                }
+                None => {}
+            },
         }
         Outcome::Done
     }

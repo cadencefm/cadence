@@ -278,6 +278,26 @@ impl SaveRow {
     ];
 }
 
+/// File Hub Export display, inline edits, and row activation share this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExportRow {
+    Mode,
+    Scope,
+    SampleRate,
+    OutputPath,
+    RenderNow,
+}
+
+impl ExportRow {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Mode,
+        Self::Scope,
+        Self::SampleRate,
+        Self::OutputPath,
+        Self::RenderNow,
+    ];
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HubRow {
     Command,
@@ -323,6 +343,13 @@ impl FileHubState {
         SaveRow::ALL.get(self.cursor).copied()
     }
 
+    pub(crate) fn export_row(&self) -> Option<ExportRow> {
+        if self.tab != FileHubTab::Export {
+            return None;
+        }
+        ExportRow::ALL.get(self.cursor).copied()
+    }
+
     pub(crate) fn focus_save_row(&mut self, row: SaveRow) {
         if let Some(index) = SaveRow::ALL.iter().position(|&candidate| candidate == row) {
             self.cursor = index;
@@ -358,7 +385,7 @@ impl FileHubState {
         match self.tab {
             FileHubTab::Quick | FileHubTab::Browse | FileHubTab::Import => self.entries.len(),
             FileHubTab::Save => SaveRow::ALL.len(),
-            FileHubTab::Export => 5,
+            FileHubTab::Export => ExportRow::ALL.len(),
         }
     }
 
@@ -518,7 +545,7 @@ impl FileHubTarget {
                 return FileHubState::save(
                     defaults,
                     SaveRow::MidiProfile,
-                    "File Hub · Save Active MIDI Profile · Click or Enter write · F Finder",
+                    "Save MIDI Profile · choose a destination",
                 )
             }
         };

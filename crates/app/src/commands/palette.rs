@@ -49,6 +49,7 @@ pub struct PaletteView {
     pub cursor: usize,
     pub scroll_offset: Option<usize>,
     pub total_matches: usize,
+    pub hints: Vec<(String, String)>,
 }
 
 /// Freeze action identities while the palette is open. Playback changes
@@ -174,6 +175,7 @@ impl PaletteState {
             cursor: self.list.cursor,
             scroll_offset: self.list.scroll_offset,
             total_matches: self.len(),
+            hints: Vec::new(),
         }
     }
 }

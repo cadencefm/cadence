@@ -176,6 +176,7 @@ pub struct PickerView {
     pub filter: Option<String>,
     pub searching: bool,
     pub audition: bool,
+    pub hints: Vec<(String, String)>,
 }
 
 fn audio_device_rows<'a>(
@@ -692,6 +693,7 @@ impl Picker {
                 .then(|| self.list.query.clone()),
             searching: self.searching(),
             audition: self.audition(project, workspace).is_some(),
+            hints: Vec::new(),
         }
     }
 }

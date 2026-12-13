@@ -41,6 +41,7 @@ pub struct EventInspectionView {
     pub scroll_offset: Option<usize>,
     pub summary: Vec<String>,
     pub error: Option<String>,
+    pub hints: Vec<(String, String)>,
 }
 
 /// A visible row in Arrange after collapsing any folded shared-rack lane groups.

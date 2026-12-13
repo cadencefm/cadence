@@ -1,6 +1,10 @@
 //! Fuzzy Action Palette (`` ` `` and `Cmd/Ctrl+K` -> `Mode::Palette`) GPU modal overlay.
 //! Categorized live-filtered actions with shortcut pills.
-use super::{draw_search_bar, sheet::SheetRows, OverlaySheet, SearchBarSpec};
+use super::{
+    draw_search_bar,
+    sheet::{draw_footer_hints, footer_hints_height, SheetRows},
+    OverlaySheet, SearchBarSpec,
+};
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::{Color, Theme};
@@ -19,7 +23,8 @@ fn category_color(tone: PaletteCategoryTone, theme: &Theme) -> Color {
 pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView, theme: &Theme) {
     let inner = OverlaySheet::open(dl, rect, "ACTION PALETTE", theme.accent.focus, theme).body;
     dl.with_clip(inner, |dl| {
-        let (input_row, list_area) = inner.split_top(theme.space.row_h + theme.space.sm);
+        let (input_row, rest) = inner.split_top(theme.space.row_h + theme.space.sm);
+        let (list_area, hint_rect) = rest.split_bottom(footer_hints_height(&view.hints, theme));
 
         // Shared search input box.
         let count_text = format!(
@@ -195,5 +200,6 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
                 rows.draw_scrollbar(dl, theme);
             }
         });
+        draw_footer_hints(dl, hint_rect, &view.hints, theme);
     });
 }

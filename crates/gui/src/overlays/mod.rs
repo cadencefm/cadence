@@ -294,6 +294,7 @@ pub fn draw_overlay(
             scroll,
             viewport: source,
             allow_sample_reload,
+            hints,
         } => {
             draw_scrim(dl, viewport, theme);
             hud::draw_inspect(
@@ -304,6 +305,7 @@ pub fn draw_overlay(
                     lines,
                     scroll: *scroll,
                     viewport: *source,
+                    hints,
                 },
                 *allow_sample_reload,
                 theme,
@@ -367,6 +369,7 @@ mod tests {
             summary: "Summary".into(),
             error: None,
             can_commit: true,
+            hints: Vec::new(),
         };
         let mut dl = DisplayList::new(viewport.w, viewport.h, 1.0);
         dl.begin_overlay();
@@ -402,6 +405,7 @@ mod tests {
             items: (0..24)
                 .map(|i| (format!("Channel {i:02}"), "Group".into(), i == 15))
                 .collect(),
+            hints: Vec::new(),
         };
         let mut dl_p = DisplayList::new(1000.0, 420.0, 1.0);
         dl_p.begin_overlay();
@@ -458,5 +462,147 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn overlay_footer_hints_render_without_clipping_across_ui_scales() {
+        use cadence_app::{App, DeckKind, FileHubTab, FileHubTarget, SongPropRow, StudioCommand};
+        use cadence_core::material::Project;
+        use cadence_core::mixer::{EffectKindTag, RackRef};
+        use cadence_core::runtime::AudioSnapshot;
+
+        let mut base = App::new_in_memory(Project::demo(), "footer-hints.json".into()).unwrap();
+        let snap = AudioSnapshot::default();
+        let rack_id = base.document().project().lanes[0].rack;
+        let lane_id = base.document().project().lanes[0].id;
+        let viewport = Rect::new(0.0, 0.0, 1440.0, 860.0);
+
+        type OverlayScenario = (&'static str, Box<dyn Fn(&mut App)>);
+        let scenarios: [OverlayScenario; 8] = [
+            (
+                "PresetBrowser",
+                Box::new(move |app| {
+                    app.studio(StudioCommand::BrowsePresets(Some(rack_id)))
+                        .unwrap();
+                }),
+            ),
+            (
+                "GrooveBrowser",
+                Box::new(move |app| {
+                    app.studio(StudioCommand::AddEffect {
+                        rack: RackRef::Rack(rack_id),
+                        kind: EffectKindTag::Filter,
+                    })
+                    .unwrap();
+                    let filter_id = app
+                        .document()
+                        .project()
+                        .all_effects()
+                        .find(|fx| fx.kind.tag() == EffectKindTag::Filter)
+                        .expect("filter effect")
+                        .id;
+                    app.studio(StudioCommand::BrowseFilterGrooves(Some(filter_id)))
+                        .unwrap();
+                }),
+            ),
+            (
+                "Browser",
+                Box::new(|app| {
+                    app.studio(StudioCommand::BrowseSamples).unwrap();
+                }),
+            ),
+            (
+                "Settings",
+                Box::new(|app| {
+                    app.studio(StudioCommand::OpenSettings).unwrap();
+                }),
+            ),
+            (
+                "SongProperties",
+                Box::new(|app| {
+                    app.studio(StudioCommand::SongProperties {
+                        row: SongPropRow::Title,
+                        edit: false,
+                    })
+                    .unwrap();
+                }),
+            ),
+            (
+                "Picker",
+                Box::new(move |app| {
+                    app.pointer_score(cadence_app::pointer::ScoreOp::OpenLaneReplaceRack {
+                        lane_id,
+                    })
+                    .unwrap();
+                }),
+            ),
+            (
+                "Help",
+                Box::new(|app| {
+                    app.studio(StudioCommand::HELP).unwrap();
+                }),
+            ),
+            (
+                "FileHubExport",
+                Box::new(|app| {
+                    app.studio(StudioCommand::FileHub(FileHubTarget::Tab(
+                        FileHubTab::Export,
+                    )))
+                    .unwrap();
+                }),
+            ),
+        ];
+
+        for (name, open) in scenarios {
+            let mut app_case =
+                App::new_in_memory(Project::demo(), "footer-hints.json".into()).unwrap();
+            app_case
+                .studio(StudioCommand::GoDeck(DeckKind::Arrange))
+                .unwrap();
+            open(&mut app_case);
+            let expected_hints = app_case.commands().hints();
+            assert!(
+                !expected_hints.is_empty(),
+                "{name}: expected non-empty hints"
+            );
+            let frame = app_case.frame_view(&snap, "");
+            let overlay = frame.overlay.as_ref().expect("overlay");
+
+            for scale in [0.85_f32, 1.0, 1.5] {
+                let ui = UiMetrics::for_family(
+                    viewport,
+                    scale,
+                    cadence_app::view::FontFamily::IntelOneMono,
+                );
+                let theme = Theme::cadence_dark().with_font_tokens(ui.font);
+                let mut dl = DisplayList::new(viewport.w, viewport.h, scale);
+                dl.begin_overlay();
+                draw_overlay(&mut dl, viewport, None, overlay, &ui, scale, &theme);
+                assert_eq!(
+                    dl.current_clip(),
+                    dl.viewport,
+                    "{name} @ {scale}: clip stack must stay balanced"
+                );
+                let first_hint = format!("{} {}", expected_hints[0].0, expected_hints[0].1);
+                let run = dl
+                    .overlay
+                    .texts
+                    .iter()
+                    .find(|t| t.text.contains(&first_hint))
+                    .unwrap_or_else(|| {
+                        panic!("{name} @ {scale}: expected rendered footer hint {first_hint:?}")
+                    });
+                assert!(
+                    run.rect.x >= viewport.x
+                        && run.rect.y >= viewport.y
+                        && run.rect.right() <= viewport.right()
+                        && run.rect.bottom() <= viewport.bottom(),
+                    "{name} @ {scale}: footer hint rect {:?} overflowed viewport {:?}",
+                    run.rect,
+                    viewport
+                );
+            }
+        }
+        let _ = &mut base;
     }
 }

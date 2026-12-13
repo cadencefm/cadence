@@ -63,6 +63,7 @@ pub(super) fn draw_groove_browser(
         inspector_max_w: 390.0,
         preview_error: view.preview_error.as_deref(),
         actions: &view.actions,
+        hints: &view.hints,
     };
 
     draw_split_preview_browser(dl, rect, &spec, theme, |dl, insp_inner| {

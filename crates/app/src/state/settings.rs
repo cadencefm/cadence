@@ -88,16 +88,23 @@ impl SettingsRowTarget {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DirectoryDraft {
+    pub kind: SettingsDirKind,
+    pub replace: Option<usize>,
+    pub text: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SettingsUiState {
     cursor: usize,
     scroll_offset: Option<usize>,
-    editing: Option<(SettingsDirKind, String)>,
+    editing: Option<DirectoryDraft>,
 }
 
 pub(crate) enum SettingsAction {
     Handled,
-    Submit(SettingsDirKind, String),
+    Submit(SettingsDirKind, Option<usize>, String),
     Remove(SettingsDirKind, usize),
     PickFolder(SettingsDirKind),
     ResetConfig,
@@ -166,6 +173,17 @@ impl super::OverlayStack {
         }
     }
 
+    pub(crate) fn edit_directory_entry(
+        &mut self,
+        kind: SettingsDirKind,
+        index: usize,
+        initial: String,
+    ) {
+        if matches!(self.top(), Some(super::ActiveOverlay::Settings)) {
+            self.settings.begin_directory_edit(kind, index, initial);
+        }
+    }
+
     pub(crate) fn finish_directory(&mut self) -> bool {
         self.settings.clear_editing()
     }
@@ -185,14 +203,38 @@ impl SettingsUiState {
     pub fn scroll_offset(&self) -> Option<usize> {
         self.scroll_offset
     }
-    pub(crate) fn editing(&self) -> Option<&(SettingsDirKind, String)> {
+    pub(crate) fn editing(&self) -> Option<&DirectoryDraft> {
         self.editing.as_ref()
     }
     pub(crate) fn begin_directory(&mut self, kind: SettingsDirKind) {
-        self.editing = Some((kind, String::new()));
+        self.editing = Some(DirectoryDraft {
+            kind,
+            replace: None,
+            text: String::new(),
+        });
+    }
+    pub(crate) fn begin_directory_edit(
+        &mut self,
+        kind: SettingsDirKind,
+        index: usize,
+        initial: String,
+    ) {
+        self.editing = Some(DirectoryDraft {
+            kind,
+            replace: Some(index),
+            text: initial,
+        });
     }
     pub(crate) fn clear_editing(&mut self) -> bool {
         self.editing.take().is_some()
+    }
+
+    pub(crate) fn selected_row(&self, config: &UserConfig) -> Option<SettingsRowTarget> {
+        let count = Self::row_count(config);
+        if count == 0 {
+            return None;
+        }
+        Self::rows(config).nth(self.cursor.min(count - 1))
     }
 
     pub(crate) fn open(&mut self, row: SettingsCoreRow) {
@@ -257,25 +299,25 @@ impl SettingsUiState {
     pub(crate) fn handle_key(&mut self, config: &UserConfig, key: KeyEvent) -> SettingsAction {
         use SettingsAction as Action;
         use SettingsRowTarget::{AddDir, Core, DirEntry};
-        if let Some((kind, text)) = &mut self.editing {
+        if let Some(draft) = &mut self.editing {
             match key.code {
                 crate::commands::dialog::ACCEPT if key.kind == KeyEventKind::Press => {
-                    return Action::Submit(*kind, text.clone())
+                    return Action::Submit(draft.kind, draft.replace, draft.text.clone())
                 }
                 KeyCode::Backspace => {
-                    text.pop();
+                    draft.text.pop();
                 }
                 crate::commands::CLEAR_TEXT if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    text.clear()
+                    draft.text.clear()
                 }
                 KeyCode::Char(c)
                     if !c.is_control()
                         && !key
                             .modifiers
                             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                        && text.chars().count() < 512 =>
+                        && draft.text.chars().count() < 512 =>
                 {
-                    text.push(c)
+                    draft.text.push(c)
                 }
                 _ => {}
             }

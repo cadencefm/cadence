@@ -76,6 +76,7 @@ pub(super) fn draw_preset_browser(
         inspector_max_w: 360.0,
         preview_error: view.preview_error.as_deref(),
         actions: &view.actions,
+        hints: &view.hints,
     };
 
     let cw = theme.char_width(theme.font.small);

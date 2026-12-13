@@ -173,6 +173,7 @@ pub enum OverlayView {
         scroll: usize,
         viewport: super::InspectionViewport,
         allow_sample_reload: bool,
+        hints: Vec<(String, String)>,
     },
 }
 
@@ -228,6 +229,7 @@ pub struct HelpView {
     pub scroll: usize,
     pub entries: Vec<HelpEntry>,
     pub total_entries: usize,
+    pub hints: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -248,6 +250,7 @@ pub struct SettingsView {
     pub dirty: bool,
     pub config_path: String,
     pub editing_prompt: Option<(String, String)>,
+    pub hints: Vec<(String, String)>,
 }
 
 /// Semantic accent tone for a `FileHubRowView` badge pill.
@@ -299,7 +302,7 @@ impl SaveRow {
                 "BUNDLE",
                 Focus,
                 "Export Portable Bundle",
-                "Copies all Rack Sampler audio into ./samples/ + project.json (F pick folder)",
+                "Copies all Rack Sampler audio into ./samples/ + project.json",
             ),
             Self::Preset => (
                 "REUSABLE ASSETS",
@@ -537,7 +540,7 @@ impl crate::SettingsUiState {
                     .into(),
                     value: kind.paths(config)[index].clone(),
                     value_is_path: true,
-                    detail: "Remove this folder to stop scanning it".into(),
+                    detail: "Included in asset directory scanning".into(),
                     selected: false,
                 },
             })
@@ -546,12 +549,14 @@ impl crate::SettingsUiState {
         if let Some(row) = rows.get_mut(cursor) {
             row.selected = true;
         }
-        let editing_prompt = self.editing().map(|(kind, buf)| {
-            let label = match kind {
-                crate::SettingsDirKind::SampleDirs => "ADD SAMPLE DIR",
-                crate::SettingsDirKind::PresetDirs => "ADD PRESET DIR",
+        let editing_prompt = self.editing().map(|draft| {
+            let label = match (draft.kind, draft.replace.is_some()) {
+                (crate::SettingsDirKind::SampleDirs, false) => "ADD SAMPLE DIR",
+                (crate::SettingsDirKind::SampleDirs, true) => "EDIT SAMPLE DIR",
+                (crate::SettingsDirKind::PresetDirs, false) => "ADD PRESET DIR",
+                (crate::SettingsDirKind::PresetDirs, true) => "EDIT PRESET DIR",
             };
-            (label.to_string(), buf.clone())
+            (label.to_string(), draft.text.clone())
         });
         SettingsView {
             rows,
@@ -560,24 +565,30 @@ impl crate::SettingsUiState {
             dirty: preferences.dirty(),
             config_path,
             editing_prompt,
+            hints: Vec::new(),
         }
     }
 }
 
 impl crate::view::FrameProjection<'_> {
     pub(crate) fn build_help_view(&self) -> HelpView {
-        self.overlays
+        let mut view = self
+            .overlays
             .help()
-            .view(self.overlays.card_scroll().unwrap_or_default())
+            .view(self.overlays.card_scroll().unwrap_or_default());
+        view.hints = self.commands.hints();
+        view
     }
 
     pub(crate) fn build_settings_view(&self) -> SettingsView {
-        self.overlays.settings().view(
+        let mut view = self.overlays.settings().view(
             self.hardware.preferences(),
             self.playback.document().project(),
             self.workspace.monitor_visible(),
             self.config_path.clone(),
-        )
+        );
+        view.hints = self.commands.hints();
+        view
     }
 
     pub(crate) fn build_file_hub_view(&self) -> Option<FileHubView> {
@@ -722,6 +733,7 @@ impl crate::view::FrameProjection<'_> {
                             .into()
                     }
                 };
+                let selected = hub.export_row();
                 let rows = vec![
                     FileHubRowView {
                         section: "RENDER FORMAT",
@@ -734,7 +746,7 @@ impl crate::view::FrameProjection<'_> {
                         } else {
                             "Master stereo WAV with optional Voice Rack stems".into()
                         },
-                        selected: hub.cursor == 0,
+                        selected: selected == Some(crate::file_hub::ExportRow::Mode),
                         is_action: false,
                         is_dir: false,
                     },
@@ -745,7 +757,7 @@ impl crate::view::FrameProjection<'_> {
                         label: "Time Range".into(),
                         value: scope_text,
                         detail: "Full song, loop, custom bar range or active take".into(),
-                        selected: hub.cursor == 1,
+                        selected: selected == Some(crate::file_hub::ExportRow::Scope),
                         is_action: false,
                         is_dir: false,
                     },
@@ -756,7 +768,7 @@ impl crate::view::FrameProjection<'_> {
                         label: "Sample Rate".into(),
                         value: format!("{} Hz", hub.export_sample_rate),
                         detail: "44.1, 48 or 96 kHz".into(),
-                        selected: hub.cursor == 2,
+                        selected: selected == Some(crate::file_hub::ExportRow::SampleRate),
                         is_action: false,
                         is_dir: false,
                     },
@@ -775,7 +787,7 @@ impl crate::view::FrameProjection<'_> {
                         label: "Output Path".into(),
                         value: hub.export_dest().to_owned(),
                         detail: dest_detail,
-                        selected: hub.cursor == 3,
+                        selected: selected == Some(crate::file_hub::ExportRow::OutputPath),
                         is_action: false,
                         is_dir: hub.export_mode() == crate::ExportMode::MasterAndStems,
                     },
@@ -793,7 +805,7 @@ impl crate::view::FrameProjection<'_> {
                         detail:
                             "Offline deterministic render through the production mixer & FX graph"
                                 .into(),
-                        selected: hub.cursor == 4,
+                        selected: selected == Some(crate::file_hub::ExportRow::RenderNow),
                         is_action: true,
                         is_dir: false,
                     },
@@ -1398,26 +1410,45 @@ impl super::FrameProjection<'_> {
                     self.build_radial_halo_view(snapshot)
                         .map(OverlayView::Radial)
                 } else {
-                    self.value_entry().map(OverlayView::ValueInput)
+                    self.value_entry().map(|mut v| {
+                        v.hints = self.commands.hints();
+                        OverlayView::ValueInput(v)
+                    })
                 }
             }
             ActiveOverlay::FileHub(_) => self.build_file_hub_view().map(OverlayView::FileHub),
-            ActiveOverlay::PresetBrowser(_) => {
-                self.preset_browser().map(OverlayView::PresetBrowser)
-            }
-            ActiveOverlay::GrooveBrowser(_) => {
-                self.groove_browser().map(OverlayView::GrooveBrowser)
-            }
-            ActiveOverlay::SongProperties(_) => {
-                self.song_properties().map(OverlayView::SongProperties)
-            }
-            ActiveOverlay::Palette(_) => self.palette().map(OverlayView::Palette),
-            ActiveOverlay::Browser(_) => self.sample_browser().map(OverlayView::Browser),
-            ActiveOverlay::Properties(_) => self.authoring().map(OverlayView::Authoring),
-            ActiveOverlay::Picker(_) => self.picker().map(OverlayView::Picker),
-            ActiveOverlay::ArrangementInspect => self
-                .arrangement_inspection()
-                .map(OverlayView::EventInspection),
+            ActiveOverlay::PresetBrowser(_) => self.preset_browser().map(|mut v| {
+                v.hints = self.commands.hints();
+                OverlayView::PresetBrowser(v)
+            }),
+            ActiveOverlay::GrooveBrowser(_) => self.groove_browser().map(|mut v| {
+                v.hints = self.commands.hints();
+                OverlayView::GrooveBrowser(v)
+            }),
+            ActiveOverlay::SongProperties(_) => self.song_properties().map(|mut v| {
+                v.hints = self.commands.hints();
+                OverlayView::SongProperties(v)
+            }),
+            ActiveOverlay::Palette(_) => self.palette().map(|mut v| {
+                v.hints = self.commands.hints();
+                OverlayView::Palette(v)
+            }),
+            ActiveOverlay::Browser(_) => self.sample_browser().map(|mut v| {
+                v.hints = self.commands.hints();
+                OverlayView::Browser(v)
+            }),
+            ActiveOverlay::Properties(_) => self.authoring().map(|mut v| {
+                v.hints = self.commands.hints();
+                OverlayView::Authoring(v)
+            }),
+            ActiveOverlay::Picker(_) => self.picker().map(|mut v| {
+                v.hints = self.commands.hints();
+                OverlayView::Picker(v)
+            }),
+            ActiveOverlay::ArrangementInspect => self.arrangement_inspection().map(|mut v| {
+                v.hints = self.commands.hints();
+                OverlayView::EventInspection(v)
+            }),
             ActiveOverlay::Settings => Some(OverlayView::Settings(self.build_settings_view())),
             ActiveOverlay::Card {
                 kind: OverlayCard::Help,
@@ -1448,6 +1479,7 @@ impl super::FrameProjection<'_> {
                     scroll: *scroll,
                     viewport: self.overlays.inspection_viewport(),
                     allow_sample_reload,
+                    hints: self.commands.hints(),
                 })
             }
             ActiveOverlay::Search { .. } => None,
