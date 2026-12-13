@@ -190,24 +190,24 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     assert!(app.editor().take_focused());
     app.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 7,
-        extend_mark: false,
+        modifiers: cadence_app::KeyModifiers::NONE,
     })
     .unwrap();
-    assert_eq!(app.playback().takes().cursor_bar, 7);
+    assert_eq!(app.playback().takes().cursor_bar(), 7);
     app.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 0,
-        extend_mark: false,
+        modifiers: cadence_app::KeyModifiers::NONE,
     })
     .unwrap();
-    assert_eq!(app.playback().takes().cursor_bar, 0);
+    assert_eq!(app.playback().takes().cursor_bar(), 0);
     app.apply(ViewportOp::ScrollDeck {
         target: ViewportTarget::active(DeckKind::Take),
         delta_x: 4.0,
         delta_y: 0.0,
     })
     .unwrap();
-    assert_eq!(app.playback().takes().cursor_bar, 0);
-    assert_eq!(app.playback().takes().bar_scroll_offset, Some(4));
+    assert_eq!(app.playback().takes().cursor_bar(), 0);
+    assert_eq!(app.playback().takes().bar_scroll_offset(), Some(4));
 
     // 3. Macros deck: pointer macro/binding selection & wheel scrolling pan `macro_binding_scroll` without clearing selection!
     let saw_id = app.document().project().voice_racks().next().unwrap().id;

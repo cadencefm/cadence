@@ -7,16 +7,7 @@ use winit::event::{ElementState, KeyEvent as WinitKeyEvent};
 use winit::keyboard::{Key, KeyCode as PhysicalCode, ModifiersState, NamedKey, PhysicalKey};
 
 pub fn from_winit(event: &WinitKeyEvent, mods: ModifiersState) -> Option<KeyEvent> {
-    let mut modifiers = KeyModifiers::NONE;
-    if mods.shift_key() {
-        modifiers |= KeyModifiers::SHIFT;
-    }
-    if mods.control_key() {
-        modifiers |= KeyModifiers::CONTROL;
-    }
-    if mods.alt_key() {
-        modifiers |= KeyModifiers::ALT;
-    }
+    let modifiers = KeyModifiers::from_flags(mods.shift_key(), mods.control_key(), mods.alt_key());
 
     let kind = match event.state {
         ElementState::Pressed if event.repeat => KeyEventKind::Repeat,

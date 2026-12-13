@@ -110,16 +110,11 @@ pub struct TakeBarSummary {
 
 impl super::FrameProjection<'_> {
     pub(super) fn build_take_view(&self) -> TakeDeckView {
-        let take_armed = self.playback.takes().armed;
-        let active_recording = self.playback.takes().recording().is_some();
-        let take_capped = self.playback.takes().is_capped();
-        let visual_selecting = self.playback.takes().visual_anchor.is_some();
-
-        let Some(cached) = self
-            .playback
-            .takes()
-            .summary(self.playback.transport_next())
-        else {
+        let session = self.playback.takes();
+        let take_armed = session.is_armed();
+        let active_recording = session.is_recording();
+        let take_capped = session.is_capped();
+        let Some(cached) = session.summary(self.playback.transport_next()) else {
             return TakeDeckView {
                 take_armed,
                 active_recording,
@@ -138,17 +133,8 @@ impl super::FrameProjection<'_> {
         };
 
         let total_bars = cached.bars.len();
-        let cursor_bar = self
-            .playback
-            .takes()
-            .cursor_bar
-            .min(total_bars.saturating_sub(1));
-        let mark_range = clamp_take_mark_range(
-            self.playback.takes().mark_start,
-            self.playback.takes().mark_end,
-            cursor_bar,
-            total_bars,
-        );
+        let cursor_bar = session.cursor_bar();
+        let mark_range = session.mark_range();
         let bars = cached
             .bars
             .iter()
@@ -169,9 +155,9 @@ impl super::FrameProjection<'_> {
             take_armed,
             active_recording,
             take_capped,
-            recovery_required: self.playback.takes().recovery_notice().is_some(),
+            recovery_required: session.recovery_notice().is_some(),
             review_error: cached.review_error.clone(),
-            visual_selecting,
+            visual_selecting: session.extending_mark(),
             empty: false,
             title: cached.title.clone(),
             total_bars,
@@ -180,39 +166,5 @@ impl super::FrameProjection<'_> {
             bars,
             events: cached.events.clone(),
         }
-    }
-}
-
-fn clamp_take_mark_range(
-    mark_start: Option<usize>,
-    mark_end: Option<usize>,
-    cursor_bar: usize,
-    total_bars: usize,
-) -> Option<(usize, usize)> {
-    let max_bar = total_bars.checked_sub(1)?;
-    match (mark_start, mark_end) {
-        (Some(a), Some(b)) => Some((a.min(b).min(max_bar), a.max(b).min(max_bar))),
-        (Some(a), None) => Some((
-            a.min(cursor_bar).min(max_bar),
-            a.max(cursor_bar).min(max_bar),
-        )),
-        (None, Some(b)) => Some((
-            b.min(cursor_bar).min(max_bar),
-            b.max(cursor_bar).min(max_bar),
-        )),
-        (None, None) => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clamp_take_mark_range_handles_zero_bars_without_underflow() {
-        assert_eq!(clamp_take_mark_range(Some(0), Some(3), 0, 0), None);
-        assert_eq!(clamp_take_mark_range(Some(2), None, 1, 0), None);
-        assert_eq!(clamp_take_mark_range(None, Some(1), 0, 0), None);
-        assert_eq!(clamp_take_mark_range(Some(4), Some(1), 0, 3), Some((1, 2)));
     }
 }

@@ -133,38 +133,9 @@ pub fn parse_key_stroke(input: &str) -> Result<KeyEvent> {
 
 /// Format a `(KeyCode, KeyModifiers)` pair back into a canonical stroke token.
 pub fn format_key_stroke(code: KeyCode, modifiers: KeyModifiers) -> String {
-    if modifiers.is_empty() {
-        return match code {
-            KeyCode::Char(ch) => ch.to_string(),
-            KeyCode::Enter => "Enter".into(),
-            KeyCode::Esc => "Esc".into(),
-            KeyCode::Backspace => "Backspace".into(),
-            KeyCode::Delete => "Delete".into(),
-            KeyCode::Tab => "Tab".into(),
-            KeyCode::BackTab => "BackTab".into(),
-            KeyCode::Up => "Up".into(),
-            KeyCode::Down => "Down".into(),
-            KeyCode::Left => "Left".into(),
-            KeyCode::Right => "Right".into(),
-            KeyCode::Home => "Home".into(),
-            KeyCode::End => "End".into(),
-            KeyCode::PageUp => "PageUp".into(),
-            KeyCode::PageDown => "PageDown".into(),
-        };
-    }
-
-    let mut out = String::new();
-    if modifiers.contains(KeyModifiers::CONTROL) {
-        out.push_str("Ctrl+");
-    }
-    if modifiers.contains(KeyModifiers::ALT) {
-        out.push_str("Alt+");
-    }
-    if modifiers.contains(KeyModifiers::SHIFT) {
-        out.push_str("Shift+");
-    }
+    let mut out = modifiers.prefix();
     match code {
-        KeyCode::Char(' ') => out.push_str("Space"),
+        KeyCode::Char(' ') if !modifiers.is_empty() => out.push_str("Space"),
         KeyCode::Char(ch) => out.push(ch),
         KeyCode::Enter => out.push_str("Enter"),
         KeyCode::Esc => out.push_str("Esc"),

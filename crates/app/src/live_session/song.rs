@@ -145,7 +145,7 @@ impl LiveSession {
         let mut performance = self.perf.clone();
         performance.cancel_pending_timeline();
         performance.set_segment(segment);
-        let opening = start.filter(|_| self.takes.armed && !self.takes.is_recording());
+        let opening = start.filter(|_| self.takes.is_armed() && !self.takes.is_recording());
         let landed = if opening.is_some() {
             // The newly opened journal already starts on this segment.
             performance.land_due();

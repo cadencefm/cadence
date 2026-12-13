@@ -1052,9 +1052,7 @@ impl App {
                 self.on_authored_song(AuthoredOperation::Bypass(target))
             }
             Command::Take(gesture) => {
-                if let Some(message) = self.playback.take_cursor(gesture) {
-                    self.feedback.show(message);
-                }
+                self.feedback.navigated(self.playback.take_cursor(gesture));
                 Ok(Outcome::default())
             }
             Command::Score(change) => self.on_authored_song(AuthoredOperation::Score(change)),
@@ -1351,10 +1349,7 @@ impl App {
             }
             TileUpdate::Focus(message) => {
                 self.hardware.reset_midi_pickup();
-                match message {
-                    Some(label) => self.feedback.show(label),
-                    None => self.feedback.clear(),
-                }
+                self.feedback.navigated(message);
             }
             TileUpdate::Message(message) => self.feedback.show(message),
             TileUpdate::Unchanged => {}
@@ -1482,16 +1477,10 @@ impl App {
     fn respond(&mut self, reply: Reply) -> Result<Outcome> {
         match reply {
             Reply::Back => {
-                if self
-                    .playback
-                    .performance()
-                    .pending()
-                    .iter()
-                    .any(|p| !matches!(p.change, cadence_core::live::Change::Song { .. }))
-                {
-                    return self.execute(Action::CancelPending { all: false });
+                return match self.playback.try_cancel_pending(false)? {
+                    Some(update) => Ok(self.report_live(update)),
+                    None => self.reframe(WorkspaceOp::Back),
                 }
-                return self.reframe(WorkspaceOp::Back);
             }
             Reply::Target(verb, modifiers) => {
                 if !self.reveal_target()? {
@@ -1668,13 +1657,7 @@ impl App {
                 }
             }
             Reply::KeepMarkedTake => {
-                let take = self.playback.takes();
-                let start = take.mark_start.unwrap_or(take.cursor_bar);
-                let end = take.mark_end.unwrap_or(take.cursor_bar);
-                let outcome = self.execute(Action::KeepRange {
-                    start_bar: start.min(end) + 1,
-                    end_bar: start.max(end) + 1,
-                })?;
+                let outcome = self.execute(self.playback.takes().keep_selection())?;
                 self.playback.take_cursor(TakeGesture::Finish);
                 return Ok(outcome);
             }
@@ -1800,8 +1783,7 @@ impl App {
             Reply::ReviewStage => {
                 use crate::live_session::Review;
                 match self.playback.review_stage()? {
-                    Review::Started => self.set_status("Staging live changes"),
-                    Review::Exited => self.set_status("Exited staging"),
+                    Review::Notice(message) => self.set_status(message),
                     Review::Pending => {
                         return self.respond(Reply::Radial(
                             RadialTarget::Leader(RadialLeader::Stage),
@@ -1941,10 +1923,7 @@ impl App {
         )? {
             self.finish_selection(visit.cursor);
             self.hardware.reset_midi_pickup();
-            match visit.message {
-                Some(message) => self.feedback.show(message),
-                None => self.feedback.clear(),
-            }
+            self.feedback.navigated(visit.message);
         }
         Ok(Outcome::default())
     }
@@ -2076,7 +2055,7 @@ impl App {
                 format!(
                     "Auto-record takes: {} (live take {})",
                     if armed { "on" } else { "off" },
-                    if self.playback.takes().armed {
+                    if self.playback.takes().is_armed() {
                         "armed"
                     } else {
                         "disarmed"

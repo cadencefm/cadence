@@ -6,25 +6,51 @@ pub enum PerformanceOp {
     BeginMacroAssignment(u8),
     JamKey(char),
     LaunchPart(usize),
-    LaunchBankSection { index: usize },
-    OpenBankSectionDetail { index: usize },
-    LaunchBankSlot { lane_idx: usize, slot_idx: usize },
-    SelectBankMaterial { index: usize, open: bool },
-    SelectMacro { index: u8 },
-    SelectMacroBinding { index: u8, binding: usize },
+    LaunchBankSection {
+        index: usize,
+    },
+    OpenBankSectionDetail {
+        index: usize,
+    },
+    LaunchBankSlot {
+        lane_idx: usize,
+        slot_idx: usize,
+    },
+    SelectBankMaterial {
+        index: usize,
+        open: bool,
+    },
+    SelectMacro {
+        index: u8,
+    },
+    SelectMacroBinding {
+        index: u8,
+        binding: usize,
+    },
     ActivateMacroFocused,
     SetMacroStripScroll(usize),
-    SelectTakeBar { bar_index: usize, extend_mark: bool },
-    MarqueeSelectTakeBars { start_bar: usize, end_bar: usize },
+    SelectTakeBar {
+        bar_index: usize,
+        modifiers: KeyModifiers,
+    },
+    MarqueeSelectTakeBars {
+        start_bar: usize,
+        end_bar: usize,
+    },
     KeepTakeSelection,
     ToggleTakeArmed,
     OpenTakeSave,
     OpenDevices(DevicesTab),
     SelectDevicesTab(DevicesTab),
-    SelectDevicesRow { row: usize, activate: bool },
+    SelectDevicesRow {
+        row: usize,
+        activate: bool,
+    },
 }
 
 impl PerformanceOp {
+    pub(crate) const EXTEND_TAKE: KeyModifiers = KeyModifiers::SHIFT;
+
     pub(in crate::controller::editor) fn resolve(
         self,
         project: &Project,
@@ -104,10 +130,10 @@ impl PerformanceOp {
             }
             Self::SelectTakeBar {
                 bar_index,
-                extend_mark,
+                modifiers,
             } => Reply::command(Command::Take(TakeGesture::Select {
                 bar: bar_index,
-                extend: extend_mark,
+                extend: modifiers.contains(Self::EXTEND_TAKE),
             })),
             Self::MarqueeSelectTakeBars { start_bar, end_bar } => {
                 Reply::command(Command::Take(TakeGesture::Range {

@@ -46,12 +46,10 @@ impl workspace::Workspace {
                 choice: StageChoice::Discard,
             });
         }
-        if self.focused_deck_kind() == Some(DeckKind::Take) {
-            let take = playback.takes();
-            if take.visual_anchor.is_some() || take.mark_start.is_some() || take.mark_end.is_some()
-            {
-                return Reply::command(Command::Take(TakeGesture::Clear));
-            }
+        if self.focused_deck_kind() == Some(DeckKind::Take)
+            && playback.takes().mark_range().is_some()
+        {
+            return Reply::command(Command::Take(TakeGesture::Clear));
         }
         if self.pattern_canvas_focused() && self.has_pattern_multi_selection() {
             self.clear_pattern_selection();

@@ -1232,21 +1232,20 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     assert!(c.editor().take_focused());
     c.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 1,
-        extend_mark: false,
+        modifiers: cadence_app::KeyModifiers::NONE,
     })
     .unwrap();
     c.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 1,
-        extend_mark: true,
+        modifiers: cadence_app::KeyModifiers::SHIFT,
     })
     .unwrap();
     c.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 2,
-        extend_mark: true,
+        modifiers: cadence_app::KeyModifiers::SHIFT,
     })
     .unwrap();
-    assert_eq!(c.playback().takes().mark_start, Some(1));
-    assert_eq!(c.playback().takes().mark_end, Some(2));
+    assert_eq!(c.playback().takes().mark_range(), Some((1, 2)));
     let rev_before = c.document().revision();
     c.press_keys(["Enter"]).unwrap();
     assert!(

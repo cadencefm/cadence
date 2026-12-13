@@ -101,7 +101,7 @@ fn two_phrases_in_one_unedited_take_bar_survive_enter_without_history() {
     app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
     app.apply(PerformanceOp::SelectTakeBar {
         bar_index: 0,
-        extend_mark: false,
+        modifiers: cadence_app::KeyModifiers::NONE,
     })
     .unwrap();
     app.press_keys(["Enter"]).unwrap();

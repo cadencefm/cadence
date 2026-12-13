@@ -34,6 +34,34 @@ impl KeyModifiers {
     pub const CONTROL: Self = Self(1 << 1);
     pub const ALT: Self = Self(1 << 2);
 
+    pub fn from_flags(shift: bool, control: bool, alt: bool) -> Self {
+        let mut result = Self::NONE;
+        for (held, flag) in [
+            (shift, Self::SHIFT),
+            (control, Self::CONTROL),
+            (alt, Self::ALT),
+        ] {
+            if held {
+                result |= flag;
+            }
+        }
+        result
+    }
+
+    pub(crate) fn prefix(self) -> String {
+        let mut prefix = String::new();
+        for (flag, name) in [
+            (Self::CONTROL, "Ctrl+"),
+            (Self::ALT, "Alt+"),
+            (Self::SHIFT, "Shift+"),
+        ] {
+            if self.contains(flag) {
+                prefix.push_str(name);
+            }
+        }
+        prefix
+    }
+
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }

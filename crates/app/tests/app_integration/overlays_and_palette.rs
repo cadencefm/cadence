@@ -1130,13 +1130,13 @@ fn fuzzy_action_palette_search_dynamic_items_and_jam_resume() {
     assert!(matches!(added.kind, EffectKind::Reverb(_)));
 
     // 4. Fuzzy search `"arm take"` -> arms take recording!
-    assert!(!app.playback().takes().armed);
+    assert!(!app.playback().takes().is_armed());
     app.press_keys([
         cadence_app::KeyStep::text("`arm take"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert!(app.playback().takes().armed);
+    assert!(app.playback().takes().is_armed());
 
     // 5. Dynamic project section jump from Action Palette!
     let motion_id = app

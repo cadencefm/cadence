@@ -591,7 +591,7 @@ impl Playback {
         intent: SwitchIntent,
         io: &dyn HostIo,
     ) -> Result<String> {
-        let armed = intent.resolve(|| self.takes().armed);
+        let armed = intent.resolve(|| self.takes().is_armed());
         let recording = self.takes().is_recording();
         self.session.arm_take(armed, io)?;
         let message = if armed {
@@ -613,8 +613,7 @@ impl Playback {
         &mut self,
         gesture: TakeGesture,
     ) -> Option<String> {
-        let total = self.take_bar_count();
-        self.session.navigate_take(gesture, total)
+        self.session.navigate_take(gesture, self.take_bar_count())
     }
 
     /// `Lane ▶ Node` for a lane node launch.
@@ -744,23 +743,31 @@ impl Playback {
         self.session.finish_staging(&mut self.doc, choice, cursor)
     }
 
+    /// Back falls through to navigation only when there was no live change to cancel.
+    pub(in crate::controller::dispatch) fn try_cancel_pending(
+        &mut self,
+        all: bool,
+    ) -> Result<Option<LiveUpdate>> {
+        Ok(self
+            .session
+            .cancel_pending(&mut self.doc, all)?
+            .map(|labels| LiveUpdate::Scheduled {
+                label: format!("Cancelled {}", perform::summarize_change_labels(&labels)),
+                id: None,
+            }))
+    }
+
     pub(in crate::controller::dispatch) fn cancel_pending(
         &mut self,
         all: bool,
     ) -> Result<LiveUpdate> {
-        let Some(labels) = self.session.cancel_pending(&mut self.doc, all)? else {
-            return Ok(LiveUpdate::Notice(
-                if self.performance().pending().is_empty() {
-                    "Nothing pending".to_owned()
-                } else {
-                    "Pending song edits stay · use Undo to remove them".to_owned()
-                },
-            ));
-        };
-        Ok(LiveUpdate::Scheduled {
-            label: format!("Cancelled {}", perform::summarize_change_labels(&labels)),
-            id: None,
-        })
+        Ok(self.try_cancel_pending(all)?.unwrap_or_else(|| {
+            LiveUpdate::Notice(if self.performance().pending().is_empty() {
+                "Nothing pending".to_owned()
+            } else {
+                "Pending song edits stay · use Undo to remove them".to_owned()
+            })
+        }))
     }
 
     pub(in crate::controller::dispatch) fn unstage(&mut self) -> Option<String> {

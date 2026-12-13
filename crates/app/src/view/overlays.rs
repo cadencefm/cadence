@@ -1289,7 +1289,7 @@ impl super::FrameProjection<'_> {
             | RadialTarget::NewMaterial { .. } => None,
             RadialTarget::DeckGeneric { deck } => match deck {
                 crate::layout::DeckKind::Take => Some(FocusedEntityAnchor::TakeBar(
-                    self.playback.takes().cursor_bar,
+                    self.playback.takes().cursor_bar(),
                 )),
                 _ => None,
             },

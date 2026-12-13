@@ -120,8 +120,7 @@ pub struct Staging {
 }
 
 pub(crate) enum Review {
-    Started,
-    Exited,
+    Notice(&'static str),
     Pending,
 }
 
@@ -131,6 +130,12 @@ pub(super) fn summary(changes: &[StagedChange]) -> String {
 }
 
 impl Staging {
+    pub(super) fn exit_empty(&mut self) -> Option<&'static str> {
+        self.changes
+            .take_if(|items| items.is_empty())
+            .map(|_| "Exited staging")
+    }
+
     pub(super) fn discard(&mut self) {
         self.changes = None;
     }
@@ -252,17 +257,14 @@ impl LiveSession {
     }
 
     pub(crate) fn review_staging(&mut self) -> Result<Review> {
-        match self.staging.changes() {
-            None => {
-                self.start_staging()?;
-                Ok(Review::Started)
-            }
-            Some([]) => {
-                self.staging.discard();
-                Ok(Review::Exited)
-            }
-            Some(_) => Ok(Review::Pending),
+        if !self.staging.is_active() {
+            self.start_staging()?;
+            return Ok(Review::Notice("Staging live changes"));
         }
+        Ok(self
+            .staging
+            .exit_empty()
+            .map_or(Review::Pending, Review::Notice))
     }
 
     pub(crate) fn pop_staged(&mut self) -> Option<(StagedChange, usize)> {

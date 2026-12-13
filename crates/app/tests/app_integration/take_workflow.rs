@@ -72,7 +72,7 @@ fn unarmed_play_loop_mix_and_undo_redo_never_record_a_take() {
         "auto_record_takes must default to false"
     );
     assert!(
-        !app.playback().takes().armed,
+        !app.playback().takes().is_armed(),
         "take_armed must default to false"
     );
 
@@ -94,7 +94,7 @@ fn unarmed_play_loop_mix_and_undo_redo_never_record_a_take() {
     app.apply(Action::Advance { steps: 32 }).unwrap();
 
     assert!(
-        app.playback().take_recording().is_none(),
+        app.playback().takes().recording().is_none(),
         "unarmed play must not open a take"
     );
     assert!(
@@ -140,24 +140,24 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
 
     // Arm while stopped via `t r t`: TAKE ARM badge (take_armed=true, take_recording=None).
     app.press_keys(["t", "r", "t"]).unwrap();
-    assert!(app.playback().takes().armed);
-    assert!(app.playback().take_recording().is_none());
+    assert!(app.playback().takes().is_armed());
+    assert!(app.playback().takes().recording().is_none());
     let fv_arm = snap_view(&app);
     assert!(fv_arm.chrome.take_armed);
     assert_eq!(fv_arm.chrome.take_recording, None);
 
     // Disarm via `t r t`: badge disappears.
     app.press_keys(["t", "r", "t"]).unwrap();
-    assert!(!app.playback().takes().armed);
+    assert!(!app.playback().takes().is_armed());
 
     // Start playing UNARMED, advance 1 bar, then arm mid-playback via `t r t`.
     app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::Advance { steps: 16 }).unwrap();
-    assert!(app.playback().take_recording().is_none());
+    assert!(app.playback().takes().recording().is_none());
     app.press_keys(["t", "r", "t"]).unwrap();
-    assert!(app.playback().takes().armed);
+    assert!(app.playback().takes().is_armed());
     assert!(
-        app.playback().take_recording().is_some(),
+        app.playback().takes().recording().is_some(),
         "arming while playing must immediately open a TakeJournal"
     );
 
@@ -174,8 +174,8 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
 
     // Disarm while playing seals the active take cleanly.
     app.press_keys(["t", "r", "t"]).unwrap();
-    assert!(!app.playback().takes().armed);
-    assert!(app.playback().take_recording().is_none());
+    assert!(!app.playback().takes().is_armed());
+    assert!(app.playback().takes().recording().is_none());
     assert!(
         app.playback().current_take().is_some(),
         "sealed take stays inspectable in Take deck"
@@ -197,9 +197,8 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
     assert_eq!(app.bindings().mode_name(), "STUDIO");
     assert!(app.playback().current_take().is_none());
     assert!(app.playback().takes().last_sealed_path().is_none());
-    assert_eq!(app.playback().takes().mark_start, None);
-    assert_eq!(app.playback().takes().mark_end, None);
-    assert_eq!(app.playback().takes().visual_anchor, None);
+    assert_eq!(app.playback().takes().mark_range(), None);
+    assert!(!app.playback().takes().extending_mark());
 
     let fv_empty = snap_view(&app);
     let tv = fv_empty
@@ -214,14 +213,14 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
 
     // Typed take arming and discard actions work identically.
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    assert!(app.playback().takes().armed);
+    assert!(app.playback().takes().is_armed());
     app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::Advance { steps: 16 }).unwrap();
-    assert!(app.playback().take_recording().is_some());
+    assert!(app.playback().takes().recording().is_some());
     app.apply(Action::DiscardTake).unwrap();
     assert!(app.playback().current_take().is_none());
     assert!(
-        !app.playback().takes().armed,
+        !app.playback().takes().is_armed(),
         "discarding an active playing take disarms cleanly"
     );
     app.apply(Action::Stop).unwrap();
@@ -243,11 +242,11 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
     app.press_keys(["Right"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "SETTINGS");
     assert!(app.config().auto_record_takes);
-    assert!(app.playback().takes().armed);
+    assert!(app.playback().takes().is_armed());
     app.press_keys(["Left", "Esc"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "STUDIO");
     assert!(!app.config().auto_record_takes);
-    assert!(!app.playback().takes().armed);
+    assert!(!app.playback().takes().is_armed());
 }
 
 #[test]
@@ -274,25 +273,23 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
     // Select bar 2 (0-based index 2 = B03) via PointerOp and extend mark across B03–B05 (indices 2..=4).
     app.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 2,
-        extend_mark: false,
+        modifiers: cadence_app::KeyModifiers::NONE,
     })
     .unwrap();
     app.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 2,
-        extend_mark: true,
+        modifiers: cadence_app::KeyModifiers::SHIFT,
     })
     .unwrap();
-    assert_eq!(app.playback().takes().mark_start, Some(2));
-    assert_eq!(app.playback().takes().mark_end, Some(2));
+    assert_eq!(app.playback().takes().mark_range(), Some((2, 2)));
 
     app.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 4,
-        extend_mark: true,
+        modifiers: cadence_app::KeyModifiers::SHIFT,
     })
     .unwrap();
-    assert_eq!(app.playback().takes().cursor_bar, 4);
-    assert_eq!(app.playback().takes().mark_start, Some(2));
-    assert_eq!(app.playback().takes().mark_end, Some(4));
+    assert_eq!(app.playback().takes().cursor_bar(), 4);
+    assert_eq!(app.playback().takes().mark_range(), Some((2, 4)));
 
     let fv_vis = snap_view(&app);
     let tv_vis = fv_vis
@@ -305,34 +302,37 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
         .unwrap();
     assert_eq!(tv_vis.mark_range, Some((2, 4)));
 
-    // Sweep backward past anchor (`SelectTakeBar { bar_index: 0, extend_mark: true }`) → range 0..=2!
+    // Sweep backward across the original bar and keep it anchored.
     app.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 0,
-        extend_mark: true,
+        modifiers: cadence_app::KeyModifiers::SHIFT,
     })
     .unwrap();
-    assert_eq!(app.playback().takes().cursor_bar, 0);
-    assert_eq!(app.playback().takes().mark_start, Some(0));
-    assert_eq!(app.playback().takes().mark_end, Some(2));
+    assert_eq!(app.playback().takes().cursor_bar(), 0);
+    assert_eq!(app.playback().takes().mark_range(), Some((0, 2)));
 
     // Esc clears range marks first without leaving Take deck!
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.playback().takes().mark_start, None);
-    assert_eq!(app.playback().takes().mark_end, None);
+    assert_eq!(app.playback().takes().mark_range(), None);
 
     // Mark bars 0..=1 and keep (`Enter`) into arrangement.
+    let cleared = app.status().to_owned();
     let rev_before = app.document().revision();
     app.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 0,
-        extend_mark: false,
+        modifiers: cadence_app::KeyModifiers::NONE,
     })
     .unwrap();
     app.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 1,
-        extend_mark: true,
+        modifiers: cadence_app::KeyModifiers::SHIFT,
     })
     .unwrap();
+    assert_ne!(app.status(), cleared);
+    assert_eq!(app.playback().takes().mark_range(), Some((0, 1)));
     app.press_keys(["Enter"]).unwrap();
+    assert!(!app.playback().takes().extending_mark());
+    assert_eq!(app.playback().takes().mark_range(), Some((0, 1)));
     assert!(
         app.document().revision() > rev_before,
         "Enter must keep marked take range"
@@ -579,8 +579,8 @@ fn unavailable_take_directory_keeps_arming_and_settings_atomic() {
     app.apply(cadence_app::Action::Advance { steps: 12 })
         .unwrap();
     assert!(app.apply(Action::SetTakeArmed { armed: true }).is_err());
-    assert!(!app.playback().takes().armed);
-    assert!(app.playback().take_recording().is_none());
+    assert!(!app.playback().takes().is_armed());
+    assert!(app.playback().takes().recording().is_none());
 
     let before = app.config().clone();
     let visible = app.editor().workspace().monitor_visible();
@@ -596,16 +596,16 @@ fn unavailable_take_directory_keeps_arming_and_settings_atomic() {
     assert_eq!(app.editor().workspace().monitor_visible(), visible);
     assert_eq!(app.status(), "Before settings");
     assert!(!app.config_dirty());
-    assert!(!app.playback().takes().armed);
-    assert!(app.playback().take_recording().is_none());
+    assert!(!app.playback().takes().is_armed());
+    assert!(app.playback().takes().recording().is_none());
 
     app.attach_session(dir.path().join("available"), None)
         .unwrap();
     app.apply_config(changed.clone()).unwrap();
     assert_eq!(app.config(), &changed);
     assert_eq!(app.editor().workspace().monitor_visible(), !visible);
-    assert!(app.playback().takes().armed);
-    assert_eq!(app.playback().take_recording(), Some((12, 0)));
+    assert!(app.playback().takes().is_armed());
+    assert_eq!(app.playback().takes().recording(), Some((12, 0)));
     app.apply(Action::Stop).unwrap();
 }
 
@@ -667,7 +667,7 @@ fn failed_take_saves_can_be_retried_after_stop_without_overwriting_the_performan
         cadence_formats::take::write_take_jsonl(&take).unwrap()
     );
     app.apply(Action::Play { playing: true }).unwrap();
-    assert_eq!(app.playback().take_recording(), Some((0, 0)));
+    assert_eq!(app.playback().takes().recording(), Some((0, 0)));
 }
 
 fn record_pass(app: &mut App) -> PathBuf {

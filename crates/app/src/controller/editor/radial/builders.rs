@@ -3249,14 +3249,14 @@ impl super::Menu<'_> {
         if deck == DeckKind::Take {
             let mut petals = vec![RadialPetal::action_with_badge(
                 't',
-                if self.playback.takes().armed {
+                if self.playback.takes().is_armed() {
                     "Disarm Take"
                 } else {
                     "Arm Take"
                 },
                 StudioCommand::Transport(crate::TransportCommand::ToggleTakeArmed),
                 Some(
-                    if self.playback.takes().armed {
+                    if self.playback.takes().is_armed() {
                         "ARMED"
                     } else {
                         "OFF"

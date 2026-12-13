@@ -190,24 +190,16 @@ impl crate::Playback {
                 length: a.length,
                 solo: a.solo,
             }),
-            take_armed: self.takes().armed,
+            take_armed: self.takes().is_armed(),
             take: self
-                .take_recording()
+                .takes()
+                .recording()
                 .map(|(start_step, changes)| LiveTakeSummary {
                     path: self.takes().active_path().map(PathBuf::from),
                     start_step,
                     changes,
                 }),
         }
-    }
-
-    /// True while the active take journal has hit its bounded on-disk size cap (`MAX_TAKE_BYTES`).
-    pub fn take_capped(&self) -> bool {
-        self.takes().is_capped()
-    }
-
-    pub fn take_recording(&self) -> Option<(u64, usize)> {
-        self.takes().recording()
     }
 }
 

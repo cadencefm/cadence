@@ -70,6 +70,15 @@ impl Feedback {
         status.push_str(text);
         status
     }
+
+    /// The previous interaction stops describing the workspace once navigation succeeds.
+    pub(crate) fn navigated(&mut self, message: Option<String>) {
+        match message {
+            Some(message) => self.show(message),
+            None => self.clear(),
+        }
+    }
+
     pub(crate) fn show(&mut self, message: String) {
         self.radial = None;
         self.line = Line::Message(message);

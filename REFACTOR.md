@@ -72,11 +72,15 @@ Codex continued from [8adc2c50](https://github.com/cadencefm/cadence/commit/8adc
 
 ### Resolve the initiating subject and command
 
+**Take selection and live actions based on ecb109d5.** Codex traced the Take cursor, marks, arm state and their readers through [playback](refactor/app.md#performance-and-takes), [bindings](refactor/bindings.md#evidence), [pointer input](refactor/gui.md#window-and-frame-integration) and [recording recovery](refactor/host.md#audio-midi-and-export). Fivefold Current and a disposable microphone recording exercised selection, Keep, Undo and retry on an occupied destination. The remaining review includes focus transfer across native and simulated input and visibility of active bindings.
+
+**Combined verification after the take changes.** Formatting, strict workspace and minimal Clippy, 140 debug engine tests, 1,827 workspace tests, the separately invoked timing case, 27 minimal CLI integration tests and 11 release audio invariants passed. The release build repeated Escape, reselection, Keep and Undo with input disabled. The old status cleared and the highlighted span matched the committed range.
+
 **Integrated ownership checkpoint based on eae129ac.** One private module owns [App](crates/app/src/controller/dispatch/app.rs). Public inputs submit typed data. Domain planners cannot borrow the session to execute their work. Native Quit, recovery, browser results, MIDI and scripted input now share the applicable command or observation paths. The dedicated [app ledger](refactor/app.md#input-reconstruction) records remaining work on the authority of each operation.
 
 **Verification.** Formatting and strict Clippy passed with all workspace targets and without default features. The workspace passed 1,827 tests with the manual timing case run separately. All 140 debug engine tests, 27 minimal CLI integration tests and 11 release audio invariants passed. The [release editor checks](refactor/bindings.md#evidence) used an isolated configuration, a visible maximized window, normal device output and a real control socket. No physical device interruption or recording was requested in this run.
 
-**Next review.** Trace [editor replies](crates/app/src/controller/editor.rs#L41) through [dispatch](crates/app/src/controller/dispatch/app.rs#L1482). Check private operation boundaries, competing routes, post-publication failures and the open [hint projection](refactor/bindings.md#known-failures-and-verification-targets) before signing off. Continue the cross-crate file lists.
+**Next review.** Trace [editor replies](crates/app/src/controller/editor.rs#L41) through [dispatch](crates/app/src/controller/dispatch/app.rs#L1477). Check private operation boundaries, competing routes, post-publication failures and the open [hint projection](refactor/bindings.md#known-failures-and-verification-targets) before signing off. Continue the cross-crate file lists.
 
 #### Earlier verified revisions
 

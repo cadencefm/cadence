@@ -274,7 +274,7 @@ fn armed_take_writes_minimal_undo_deltas_seals_at_stopping_end_and_recovers() {
     app.apply(Action::Advance { steps: 32 }).unwrap();
     assert!(!app.playback().playing());
     assert!(
-        app.playback().take_recording().is_none(),
+        app.playback().takes().recording().is_none(),
         "stopping end must auto-seal the take"
     );
     let take = load_take(&take_path).unwrap();

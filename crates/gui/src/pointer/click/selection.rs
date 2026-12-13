@@ -348,7 +348,9 @@ impl Click<'_> {
                     app,
                     PerformanceOp::SelectTakeBar {
                         bar_index,
-                        extend_mark: mods.shift,
+                        modifiers: cadence_app::KeyModifiers::from_flags(
+                            mods.shift, mods.ctrl, mods.alt,
+                        ),
                     },
                     outcome,
                     redraw,

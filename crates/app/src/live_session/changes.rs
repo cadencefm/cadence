@@ -560,16 +560,14 @@ impl LiveSession {
         doc: &mut Document,
         cursor: u32,
     ) -> Result<Option<LiveUpdate>> {
-        match self.staging.changes() {
-            None => Ok(None),
-            Some([]) => {
-                self.staging.discard();
-                Ok(Some(LiveUpdate::Notice("Exited staging".into())))
-            }
-            Some(_) => self
-                .finish_staging(doc, StageChoice::Fire, cursor)
-                .map(Some),
+        if !self.staging.is_active() {
+            return Ok(None);
         }
+        if let Some(message) = self.staging.exit_empty() {
+            return Ok(Some(LiveUpdate::Notice(message.into())));
+        }
+        self.finish_staging(doc, StageChoice::Fire, cursor)
+            .map(Some)
     }
 
     pub(crate) fn finish_staging(

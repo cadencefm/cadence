@@ -10,6 +10,8 @@ The window reports a batch of [visible pane capacities](../crates/gui/src/layout
 
 ## Window and frame integration
 
+**Take input based on ecb109d5.** [Keyboard translation](../crates/gui/src/keys.rs) and [bar-card clicks](../crates/gui/src/pointer/click/selection.rs#L346) send the same normalized modifier flags. The app resolves extend versus replace. Inspected the regenerated Metal recording frame with bars 2–4 highlighted. The [Take viewport](../crates/gui/src/decks/take.rs#L155) recenters on a cursor move. Re-read the visible bar before each hit in the [live case](bindings.md#evidence). Check focus after a native pointer update during scripted input.
+
 **Shutdown from 8adc2c50.** [GUI dispatch](../crates/gui/src/lib.rs#L855) uses the completed host result, including asynchronous continuation outcomes. Test the real system chooser and window termination while recording and after a failed save. Check that no queued command executes after an approved terminal result.
 
 Translate physical input once and preserve held identity on release. Verify native versus scripted events, stationary hover, window focus changes, scale changes, visible tiles and measured capacities. Follow actual response hints from the active frame into header, status or overlay presentation. Compare session commands with visual feedback and check [target selection separately from focus transfer](bindings.md#target-selection-and-focus-transfer).

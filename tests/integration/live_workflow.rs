@@ -442,7 +442,7 @@ fn a_take_replays_its_changes_and_renders_identically() {
     .unwrap();
     advance(&mut app, 8);
     assert!(
-        app.playback().take_recording().is_some(),
+        app.playback().takes().recording().is_some(),
         "playing automatically opens the always-running take journal"
     );
     let bass_lane = lane(&app, "Bass");

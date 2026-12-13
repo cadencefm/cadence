@@ -600,11 +600,14 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         take_app
             .apply(StudioCommand::GoDeck(DeckKind::Take))
             .unwrap();
-        for (bar_index, extend_mark) in [(1, false), (3, true)] {
+        for (bar_index, modifiers) in [
+            (1, cadence_app::KeyModifiers::NONE),
+            (3, cadence_app::KeyModifiers::SHIFT),
+        ] {
             take_app
                 .apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
                     bar_index,
-                    extend_mark,
+                    modifiers,
                 })
                 .unwrap();
         }

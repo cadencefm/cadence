@@ -256,7 +256,7 @@ impl TargetVerb {
                             .start_step
                     }
                     _ if scope == Take => {
-                        project.bar_map().bar_start(playback.takes().cursor_bar) as u32
+                        project.bar_map().bar_start(playback.takes().cursor_bar()) as u32
                     }
                     _ => step,
                 };
@@ -577,14 +577,14 @@ mod tests {
     #[test]
     fn midi_record_palette_action_is_independent_of_audio_and_take_recording() {
         let mut app = App::new_in_memory(Project::demo(), "midi-record.json".into()).unwrap();
-        let armed = app.playback().takes().armed;
+        let armed = app.playback().takes().is_armed();
         for expected in [true, false] {
             app.apply(crate::StudioCommand::OpenPalette).unwrap();
             app.press_keys([crate::KeyStep::text("Toggle MIDI Note + CC Recording")])
                 .unwrap();
             app.press_keys(["Enter"]).unwrap();
             assert_eq!(app.midi().recording(), expected);
-            assert_eq!(app.playback().takes().armed, armed);
+            assert_eq!(app.playback().takes().is_armed(), armed);
             assert!(!app.recording().is_active());
         }
     }

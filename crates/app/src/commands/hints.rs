@@ -15,7 +15,7 @@ use crate::*;
 #[derive(Clone, Copy, Debug, Default)]
 struct NormalHintFlags {
     recording: bool,
-    visual_take: bool,
+    marked_take: bool,
     take_armed: bool,
 }
 
@@ -225,13 +225,17 @@ impl HintList {
                 self.command(OpenSearch, "filter");
                 self.gesture("R-Click", OpenTargetPie, "pie");
             }
-            NormalScope::Take if flags.visual_take => {
-                self.add("Click", "extend range");
-                self.command(ActivateOrOpen, "keep range");
-                self.add(DialogAction::Cancel.label(), "clear marks");
-            }
             NormalScope::Take => {
-                self.gesture("Click", ActivateOrOpen, "select / keep");
+                if flags.marked_take {
+                    self.command(ActivateOrOpen, "keep range");
+                    self.add(DialogAction::Cancel.label(), "clear marks");
+                } else {
+                    self.gesture("Click", ActivateOrOpen, "select / keep");
+                }
+                self.add(
+                    format!("{}Click", pointer::PerformanceOp::EXTEND_TAKE.prefix()),
+                    "extend range",
+                );
                 self.command(Chord::SaveActive, "save take");
                 self.group([DeleteOrClear, DeleteContainer], "clear / discard");
                 self.command(
@@ -777,8 +781,8 @@ impl super::CommandView<'_> {
                 self.bindings.scope,
                 NormalHintFlags {
                     recording: self.capture.recording().is_active(),
-                    visual_take: self.playback.takes().visual_anchor.is_some(),
-                    take_armed: self.playback.takes().armed,
+                    marked_take: self.playback.takes().mark_range().is_some(),
+                    take_armed: self.playback.takes().is_armed(),
                 },
             ),
         }

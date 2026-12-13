@@ -89,7 +89,7 @@ impl super::Menu<'_> {
     }
 
     fn build_transport_leader_ring(&self) -> RadialRing {
-        let take_label = if self.playback.takes().armed {
+        let take_label = if self.playback.takes().is_armed() {
             "Disarm Take"
         } else {
             "Arm Take"

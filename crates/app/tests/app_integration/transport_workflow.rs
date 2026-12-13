@@ -178,7 +178,7 @@ fn two_press_home_pauses_at_loop_start_first_then_returns_to_song_start() {
     );
     assert_eq!(a.playback().song_step_heard(), 64, "snapped to loop start");
     assert!(
-        a.playback().take_recording().is_some(),
+        a.playback().takes().recording().is_some(),
         "take stays open on 1st Home"
     );
     assert!(
@@ -204,7 +204,7 @@ fn two_press_home_pauses_at_loop_start_first_then_returns_to_song_start() {
     assert_eq!(a.playback().transport_step(), 0);
     assert_eq!(a.playback().song_step_heard(), 0);
     assert!(
-        a.playback().take_recording().is_none(),
+        a.playback().takes().recording().is_none(),
         "take sealed on 2nd Home"
     );
     assert!(cadence_formats::take::load_take(&take_path).is_ok());

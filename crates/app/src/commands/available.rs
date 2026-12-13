@@ -271,7 +271,7 @@ impl Catalog {
         );
         self.offer(
             Group::Transport,
-            if view.playback.takes().armed {
+            if view.playback.takes().is_armed() {
                 "Disarm Take Recording"
             } else {
                 "Arm Take Recording"

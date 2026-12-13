@@ -1784,11 +1784,11 @@ fn arrange_playhead_clock_ignores_paged_bar_window_and_lens_pickers_stay_unified
     }
 
     // ToggleTakeArmed PointerOp arms & disarms Take cleanly.
-    assert!(!app.playback().takes().armed);
+    assert!(!app.playback().takes().is_armed());
     app.apply(PerformanceOp::ToggleTakeArmed).unwrap();
-    assert!(app.playback().takes().armed);
+    assert!(app.playback().takes().is_armed());
     app.apply(PerformanceOp::ToggleTakeArmed).unwrap();
-    assert!(!app.playback().takes().armed);
+    assert!(!app.playback().takes().is_armed());
 }
 
 #[test]

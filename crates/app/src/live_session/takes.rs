@@ -33,17 +33,103 @@ enum TakeRetention {
     NeedsRecovery,
 }
 
-/// Session take recording, range-marking, disk journal paths, and active growing-keeps state.
+/// A sweep keeps its anchor when the cursor crosses it. A fixed range
+/// survives subsequent cursor motion.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    #[default]
+    None,
+    Extending(usize),
+    Fixed {
+        first: usize,
+        last: usize,
+    },
+}
+
+#[derive(Default)]
+struct TakeCursor {
+    bar: usize,
+    scroll: Option<usize>,
+    mark: Mark,
+}
+
+impl TakeCursor {
+    fn marked(&self) -> Option<(usize, usize)> {
+        match self.mark {
+            Mark::None => None,
+            Mark::Extending(anchor) => Some((anchor.min(self.bar), anchor.max(self.bar))),
+            Mark::Fixed { first, last } => Some((first, last)),
+        }
+    }
+
+    fn navigate(&mut self, gesture: TakeGesture, total: usize) -> Option<String> {
+        use TakeGesture::*;
+        let Some(limit) = total.checked_sub(1) else {
+            *self = Self::default();
+            return None;
+        };
+        let scroll = self.scroll.take();
+        match gesture {
+            Select { bar, extend } => {
+                self.mark = if extend {
+                    let anchor = match self.mark {
+                        Mark::None => self.bar,
+                        Mark::Fixed { first, .. } | Mark::Extending(first) => first,
+                    };
+                    Mark::Extending(anchor.min(limit))
+                } else {
+                    Mark::None
+                };
+                self.bar = bar.min(limit);
+            }
+            Range { start, end } => {
+                let first = start.min(end).min(limit);
+                let last = start.max(end).min(limit);
+                self.mark = Mark::Fixed { first, last };
+                self.bar = last;
+                let length = last - first + 1;
+                return Some(format!(
+                    "Selected {length} take bar{} ({}–{})",
+                    if length == 1 { "" } else { "s" },
+                    first + 1,
+                    last + 1
+                ));
+            }
+            All => {
+                self.mark = Mark::Fixed {
+                    first: 0,
+                    last: limit,
+                };
+                self.bar = limit;
+                return Some(format!("Selected all {total} take bars"));
+            }
+            Move(bar) => self.bar = bar.min(limit),
+            Clear => {
+                self.mark = Mark::None;
+                return Some("Cleared take range marks".to_owned());
+            }
+            Finish => {
+                if let Some((first, last)) = self.marked() {
+                    self.mark = Mark::Fixed { first, last };
+                }
+            }
+            Scroll(delta) => {
+                self.scroll = Some(
+                    scroll
+                        .unwrap_or(self.bar)
+                        .saturating_add_signed(delta)
+                        .min(limit),
+                )
+            }
+        }
+        None
+    }
+}
+
+/// A rolling journal, its last sealed performance and their review state.
 pub struct TakeSession {
-    pub cursor_bar: usize,
-    /// Decoupled horizontal bar-card scroll offset (`None` follows `cursor_bar`).
-    pub bar_scroll_offset: Option<usize>,
-    pub mark_start: Option<usize>,
-    pub mark_end: Option<usize>,
-    /// The first bar of a Shift-selection stays fixed when the cursor crosses it.
-    pub visual_anchor: Option<usize>,
-    /// Explicit take recording arm flag (initialized from `config.auto_record_takes`, default `false`).
-    pub armed: bool,
+    cursor: TakeCursor,
+    armed: bool,
     active_retention: TakeRetention,
     last_retention: TakeRetention,
     cleanup_warning: Option<String>,
@@ -59,11 +145,7 @@ pub struct TakeSession {
 impl TakeSession {
     pub(super) fn new(armed: bool) -> Self {
         Self {
-            cursor_bar: 0,
-            bar_scroll_offset: None,
-            mark_start: None,
-            mark_end: None,
-            visual_anchor: None,
+            cursor: TakeCursor::default(),
             armed,
             active_retention: TakeRetention::Unkept,
             last_retention: TakeRetention::Unkept,
@@ -78,58 +160,46 @@ impl TakeSession {
         }
     }
 
-    fn clear_marks(&mut self) {
-        self.visual_anchor = None;
-        self.mark_start = None;
-        self.mark_end = None;
+    pub fn is_armed(&self) -> bool {
+        self.armed
     }
 
-    fn move_cursor(&mut self, bar: usize) {
-        self.cursor_bar = bar;
-        if let Some(anchor) = self.visual_anchor {
-            self.mark_start = Some(anchor.min(bar));
-            self.mark_end = Some(anchor.max(bar));
+    pub fn cursor_bar(&self) -> usize {
+        self.cursor.bar
+    }
+    pub fn bar_scroll_offset(&self) -> Option<usize> {
+        self.cursor.scroll
+    }
+    pub fn mark_range(&self) -> Option<(usize, usize)> {
+        self.cursor.marked()
+    }
+    pub fn extending_mark(&self) -> bool {
+        matches!(self.cursor.mark, Mark::Extending(_))
+    }
+
+    /// The command takes inclusive, one-based bars. Selection and review use zero-based indices.
+    pub(crate) fn keep_selection(&self) -> crate::Action {
+        let (first, last) = self
+            .cursor
+            .marked()
+            .unwrap_or((self.cursor.bar, self.cursor.bar));
+        crate::Action::KeepRange {
+            start_bar: first + 1,
+            end_bar: last + 1,
         }
-    }
-
-    fn select_bar(&mut self, bar: usize, extend: bool, total: usize) {
-        let Some(last) = total.checked_sub(1) else {
-            return;
-        };
-        if extend {
-            let anchor = self
-                .visual_anchor
-                .or(self.mark_start)
-                .unwrap_or(self.cursor_bar);
-            self.visual_anchor = Some(anchor.min(last));
-        } else {
-            self.clear_marks();
-        }
-        self.move_cursor(bar.min(last));
-    }
-
-    fn select_range(&mut self, start: usize, end: usize, total: usize) -> Option<(usize, usize)> {
-        let last = total.checked_sub(1)?;
-        let first = start.min(end).min(last);
-        let last = start.max(end).min(last);
-        self.visual_anchor = None;
-        self.mark_start = Some(first);
-        self.mark_end = Some(last);
-        self.cursor_bar = last;
-        Some((first, last))
     }
 
     pub(crate) fn is_recording(&self) -> bool {
         self.active.is_some()
     }
 
-    pub(crate) fn recording(&self) -> Option<(u64, usize)> {
+    pub fn recording(&self) -> Option<(u64, usize)> {
         self.active
             .as_ref()
             .map(|journal| (journal.start_step(), journal.len()))
     }
 
-    pub(crate) fn is_capped(&self) -> bool {
+    pub fn is_capped(&self) -> bool {
         self.active.as_ref().is_some_and(TakeJournal::is_capped)
     }
 
@@ -281,6 +351,7 @@ impl TakeSession {
     }
 
     fn start_recording(&mut self, journal: TakeJournal) {
+        self.cursor = TakeCursor::default();
         self.active = Some(journal);
         self.active_retention = TakeRetention::Unkept;
         self.bump_generation();
@@ -328,8 +399,7 @@ impl TakeSession {
         self.last_sealed_path = path;
         self.last_retention = TakeRetention::Saved;
         self.cleanup_warning = None;
-        self.cursor_bar = 0;
-        self.clear_marks();
+        self.cursor = TakeCursor::default();
         self.bump_generation();
     }
 
@@ -355,8 +425,7 @@ impl TakeSession {
         self.last_sealed_path = None;
         self.last = None;
         self.last_retention = TakeRetention::Unkept;
-        self.cursor_bar = 0;
-        self.clear_marks();
+        self.cursor = TakeCursor::default();
         if had_active && playing {
             self.armed = false;
         }
@@ -424,40 +493,7 @@ impl LiveSession {
     }
 
     pub(crate) fn navigate_take(&mut self, gesture: TakeGesture, count: usize) -> Option<String> {
-        use TakeGesture::*;
-        let take = &mut self.takes;
-        match gesture {
-            Select { bar, extend } => take.select_bar(bar, extend, count),
-            Range { start, end } => {
-                let (first, last) = take.select_range(start, end, count)?;
-                let length = last - first + 1;
-                return Some(format!(
-                    "Selected {length} take bar{} ({}–{})",
-                    if length == 1 { "" } else { "s" },
-                    first + 1,
-                    last + 1
-                ));
-            }
-            All => {
-                take.select_range(0, count.checked_sub(1)?, count)?;
-                return Some(format!("Selected all {count} take bars"));
-            }
-            Move(bar) => take.move_cursor(bar.min(count.saturating_sub(1))),
-            Scroll(delta) => {
-                let last = count.checked_sub(1)?;
-                let current = take.bar_scroll_offset.unwrap_or(take.cursor_bar);
-                take.bar_scroll_offset = Some(current.saturating_add_signed(delta).min(last));
-            }
-            Clear => {
-                take.clear_marks();
-                return Some("Cleared take range marks".to_owned());
-            }
-            Finish => take.visual_anchor = None,
-        }
-        if !matches!(gesture, Scroll(_)) {
-            take.bar_scroll_offset = None;
-        }
-        None
+        self.takes.cursor.navigate(gesture, count)
     }
 
     pub(crate) fn begin_growth(&mut self, passage: GrowingKeeps) {
@@ -482,6 +518,27 @@ mod tests {
     use cadence_core::material::{Boundary, Launchable, Project};
     use std::io::ErrorKind;
     use std::path::Path;
+
+    #[test]
+    fn take_selection_stays_inside_available_bars() {
+        use super::{TakeCursor, TakeGesture::*};
+        let mut cursor = TakeCursor::default();
+        cursor.navigate(Range { start: 4, end: 1 }, 3);
+        assert_eq!(cursor.marked(), Some((1, 2)));
+        cursor.navigate(
+            Select {
+                bar: 0,
+                extend: true,
+            },
+            3,
+        );
+        cursor.navigate(Finish, 3);
+        cursor.navigate(Move(2), 3);
+        assert_eq!(cursor.marked(), Some((0, 1)));
+        cursor.navigate(Range { start: 0, end: 3 }, 0);
+        assert_eq!(cursor.marked(), None);
+        assert_eq!(cursor.bar, 0);
+    }
 
     fn recording_on_full_disk() -> (App, std::sync::Arc<crate::MemoryHostIo>) {
         let io = std::sync::Arc::new(crate::MemoryHostIo::new("/virtual"));
@@ -534,10 +591,10 @@ mod tests {
         assert!(error.to_string().contains("Save Take"));
         assert_eq!(app.config(), &before);
         assert_eq!(app.editor().workspace().monitor_visible(), visible);
-        assert!(app.playback().takes().armed);
+        assert!(app.playback().takes().is_armed());
         assert!(app.playback().takes().active_path().is_none());
         assert!(app.playback().takes().last_sealed_path().is_none());
-        assert!(app.playback().take_recording().is_none());
+        assert!(app.playback().takes().recording().is_none());
         assert!(app.playback().takes().require_saved_recovery().is_err());
         app.apply(Action::Stop).unwrap();
         assert!(app.apply(Action::Play { playing: true }).is_err());
@@ -565,7 +622,7 @@ mod tests {
             (8, label.as_str())
         );
         app.apply(Action::Play { playing: true }).unwrap();
-        assert_eq!(app.playback().take_recording(), Some((0, 0)));
+        assert_eq!(app.playback().takes().recording(), Some((0, 0)));
     }
 
     #[test]
@@ -581,7 +638,7 @@ mod tests {
         assert!(app.apply(Action::Play { playing: true }).is_err());
         app.apply(Action::SaveTake { path: None }).unwrap();
         app.apply(Action::Play { playing: true }).unwrap();
-        assert_eq!(app.playback().take_recording(), Some((0, 0)));
+        assert_eq!(app.playback().takes().recording(), Some((0, 0)));
     }
 
     #[test]
