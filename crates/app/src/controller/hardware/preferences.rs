@@ -1,6 +1,6 @@
 //! Coordinate typed preference changes with the live session, workspace and host.
 mod store;
-use crate::{state, Action, App, Outcome, SettingsDirKind, TimingChange, TimingField as Timing};
+use crate::{Action, App, Outcome, SettingsDirKind, TimingChange, TimingField as Timing};
 use anyhow::Result;
 use cadence_core::follow::FollowMode;
 pub(crate) use store::{InputEdit, OutputEdit, Preferences};
@@ -60,7 +60,7 @@ impl App {
                 ));
             }
             SettingsDirKind::PresetDirs => {
-                self.refresh_catalogs(state::CatalogRefresh::Settings);
+                self.preset_roots_changed();
                 let count = self.presets().entries().len();
                 self.set_status(format!(
                     "Added preset dir '{trimmed}' · {count} presets discovered"
@@ -85,7 +85,7 @@ impl App {
                 ));
             }
             SettingsDirKind::PresetDirs => {
-                self.refresh_catalogs(state::CatalogRefresh::Settings);
+                self.preset_roots_changed();
                 let count = self.presets().entries().len();
                 self.set_status(format!(
                     "Removed preset dir '{removed}' · {count} presets discovered"
@@ -120,7 +120,7 @@ impl App {
             .and_then(|path| self.io.load_midi_profile(path).ok());
         self.activate_midi_profile(profile);
         if preset_dirs_changed {
-            self.refresh_catalogs(state::CatalogRefresh::Settings);
+            self.preset_roots_changed();
         }
         self.feedback.restore(prev_status);
         Ok(())

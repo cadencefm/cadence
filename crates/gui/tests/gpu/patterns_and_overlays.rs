@@ -680,7 +680,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             Arc::clone(&io) as Arc<dyn HostIo>,
         )
         .unwrap();
-        app.reload_presets();
+        app.apply(cadence_app::Action::ReloadPresets).unwrap();
         app.apply_config(cadence_core::config::UserConfig {
             recent_projects: vec!["/virtual/studio/session.json".into()],
             show_output_monitor: app.monitor_visible(),

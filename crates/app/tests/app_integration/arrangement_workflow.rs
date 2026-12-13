@@ -4244,10 +4244,13 @@ fn new_placed_lane_supports_shared_kit_defaults_new_notes_filters_kits_and_leads
         .unwrap();
 
     let mut app = empty_app();
-    app.set_preset_catalog(cadence_formats::presets::discover_from_roots(&[
-        crate::common::repo_root().join("presets"),
-        fx_dir,
-    ]));
+    app.apply(cadence_app::SessionCommand::supply_presets(
+        cadence_formats::presets::discover_from_roots(&[
+            crate::common::repo_root().join("presets"),
+            fx_dir,
+        ]),
+    ))
+    .unwrap();
 
     // 1. `p Placed lane` is #1 in the `Ctrl+N` Create Menu, so `Ctrl+N` + `Enter` opens `NEW PLACED LANE`.
     app.press_keys(["Ctrl+n"]).unwrap();

@@ -1001,7 +1001,7 @@ mod tests {
             assert_eq!(PathBuf::from(&hub.preset_path), expected_path);
         }
 
-        // Pressing Enter creates `<asset_base>/presets/` and triggers reload_presets().
+        // Saving a preset refreshes the project catalog.
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
         assert!(

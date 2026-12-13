@@ -1,4 +1,5 @@
 use crate::*;
+pub(crate) mod assets;
 pub(crate) mod document;
 pub(crate) mod follow;
 pub(crate) mod overrides;
@@ -25,6 +26,12 @@ impl Playback {
             doc,
             session: LiveSession::new(live, score, auto_record),
         })
+    }
+
+    fn publish_grooves(&mut self, catalogs: &assets::ProjectCatalogs) {
+        let bank = catalogs.compiled_bank();
+        self.doc.set_filter_grooves_bank(Arc::clone(&bank));
+        self.session.set_filter_grooves(bank);
     }
 
     pub(in crate::controller) fn document(&self) -> &Document {
@@ -153,7 +160,7 @@ impl App {
     pub fn has_pending_or_active_audition(&self) -> bool {
         self.is_any_auditioning()
             || (self.is_sample_browser()
-                && self.assets.pending_sample_action() == Some(state::SampleIntent::Audition))
+                && self.assets.pending_sample_action() == Some(assets::SampleIntent::Audition))
     }
     pub fn is_solo_auditioning(&self) -> bool {
         self.playback
@@ -265,41 +272,5 @@ impl App {
     }
     pub fn consumers(&self, id: Id) -> Vec<Consumer> {
         self.playback.doc.project().consumers(id)
-    }
-}
-
-impl App {
-    /// Install the host's explicit instrument preset catalog.
-    pub fn set_preset_catalog(&mut self, presets: PresetCatalog) {
-        self.assets.install_presets(presets);
-    }
-
-    /// Publish one compiled bank to the document and the live mixer together.
-    pub fn set_filter_grooves(
-        &mut self,
-        catalog: cadence_core::filter_patterns::FilterGrooveCatalog,
-    ) {
-        self.assets.install_grooves(catalog);
-        self.publish_grooves();
-    }
-
-    fn publish_grooves(&mut self) {
-        let bank = self.filter_grooves().compiled_bank();
-        self.playback.doc.set_filter_grooves_bank(Arc::clone(&bank));
-        self.playback.session.set_filter_grooves(bank);
-    }
-
-    pub(crate) fn refresh_catalogs(&mut self, reason: state::CatalogRefresh) {
-        let previous = self.assets.groove_generation();
-        self.assets.refresh(
-            reason,
-            self.io.as_ref(),
-            self.playback.doc.save_path(),
-            self.playback.doc.asset_base(),
-            self.hardware.config(),
-        );
-        if self.assets.groove_generation() != previous {
-            self.publish_grooves();
-        }
     }
 }

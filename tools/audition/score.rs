@@ -64,7 +64,9 @@ impl Library {
         song.bpm = Bpm::new(124.0)?;
         song.bars = BarCount::new(2)?;
         let mut app = App::new_in_memory(song, "audition.json".into())?;
-        app.set_preset_catalog(self.presets.clone());
+        app.apply(cadence_app::SessionCommand::supply_presets(
+            self.presets.clone(),
+        ))?;
         for part in parts {
             app.apply(Action::PlacedLane {
                 name: part.name.into(),

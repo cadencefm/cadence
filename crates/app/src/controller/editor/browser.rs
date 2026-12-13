@@ -1,8 +1,8 @@
 //! Bounded asynchronous sample browsing. Selection/decoding is session state;
 //! only explicit acceptance writes an instrument patch or a pending workflow.
 use super::*;
+use crate::controller::dispatch::playback::assets::{SampleIntent, SampleRequest};
 use crate::preview_browser::{FilterCommand, FilterInput, FilterListKeyOutcome, PreviewSession};
-use crate::state::{SampleIntent, SampleRequest};
 
 /// The actions offered by a browser, shared by pointer and keyboard input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

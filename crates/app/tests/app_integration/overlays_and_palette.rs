@@ -121,9 +121,10 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
         crate::common::test_os_host_io(),
     )
     .unwrap();
-    app.set_preset_catalog(cadence_formats::presets::discover_from_roots(
-        std::slice::from_ref(&presets_dir),
-    ));
+    app.apply(cadence_app::SessionCommand::supply_presets(
+        cadence_formats::presets::discover_from_roots(std::slice::from_ref(&presets_dir)),
+    ))
+    .unwrap();
     assert!(!app.dirty());
     let rev0 = app.revision();
 
@@ -469,9 +470,10 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_section_valu
 
     let save_path = dir.path().join("kit-project.json");
     let mut app = hermetic_app(project, save_path);
-    app.set_preset_catalog(cadence_formats::presets::discover_from_roots(&[
-        presets_dir,
-    ]));
+    app.apply(cadence_app::SessionCommand::supply_presets(
+        cadence_formats::presets::discover_from_roots(&[presets_dir]),
+    ))
+    .unwrap();
     app.apply(StudioCommand::OpenRack(RackRef::Rack(kit_id)))
         .unwrap();
     assert!(!app.dirty());
@@ -927,9 +929,10 @@ fn fuzzy_action_palette_search_dynamic_items_and_jam_resume() {
 
     let save_path = dir.path().join("demo.json");
     let mut app = hermetic_app(Project::demo(), save_path);
-    app.set_preset_catalog(cadence_formats::presets::discover_from_roots(&[
-        presets_dir,
-    ]));
+    app.apply(cadence_app::SessionCommand::supply_presets(
+        cadence_formats::presets::discover_from_roots(&[presets_dir]),
+    ))
+    .unwrap();
 
     // 1. Open via `Ctrl+Shift+p`, fuzzy search `"song key"` -> opens Song Properties on Key Root!
     send_key(

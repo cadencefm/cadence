@@ -112,7 +112,10 @@ fn incoming_catalogs_follow_the_asset_base_and_retain_session_roots() -> anyhow:
     })?;
     assert!(app.presets().find("voice").is_some());
     check(&app, "original", 9);
-    app.set_preset_catalog(PresetCatalog::empty());
+    app.apply(cadence_app::SessionCommand::supply_presets(
+        PresetCatalog::empty(),
+    ))
+    .unwrap();
     app.apply(Action::SavePreset {
         rack,
         path: "original/presets/variant.json".into(),
@@ -161,7 +164,10 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
         cadence::host::FormatsHostIo::default_os(),
     )
     .unwrap();
-    app.set_preset_catalog(PresetCatalog::empty());
+    app.apply(cadence_app::SessionCommand::supply_presets(
+        PresetCatalog::empty(),
+    ))
+    .unwrap();
 
     // 1. WorkflowDraft with an empty PresetCatalog ALWAYS offers bare defaults first!
     let p = Project::empty();

@@ -28,7 +28,7 @@ fn fixture(worker: Option<BrowserLoader>) -> (tempfile::TempDir, App) {
     let io = Arc::new(crate::host_io::MemoryHostIo::new(&root));
     io.insert_file(&path, std::fs::read(&path).unwrap());
     let preferences = crate::preferences::Preferences::default();
-    let catalogs = crate::state::PresetSearch::Directories(&[]).discover(
+    let catalogs = super::super::PresetSearch::Directories(&[]).discover(
         io.as_ref(),
         &project,
         &root,

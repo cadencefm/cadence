@@ -4,7 +4,8 @@ mod library;
 mod waveforms;
 pub(crate) use decoder::{SampleIntent, SampleRequest};
 
-use crate::{App, HostIo};
+use crate::{App, HostIo, Outcome};
+use anyhow::{bail, Result};
 use cadence_core::assets::{
     load_project_samples_with, SampleIssue, SampleLoadReport, ScheduleSampleLoadReport,
 };
@@ -162,13 +163,6 @@ pub(crate) enum ZoneSamples {
     Missing,
 }
 
-pub(crate) enum CatalogRefresh {
-    Project,
-    Settings,
-    Rescan,
-    PresetSaved,
-}
-
 /// Discovered sample/preset/groove catalogs, decoded sample bank, asset issues, and background sample loader.
 pub struct AssetCatalogs {
     library: SampleLibrary,
@@ -227,7 +221,7 @@ impl ResolvedSamples {
 }
 
 impl AssetCatalogs {
-    pub(super) fn sample_rows(&self) -> crate::generation::Generation {
+    pub(crate) fn sample_rows(&self) -> crate::generation::Generation {
         self.sample_rows.clone()
     }
 
@@ -272,20 +266,11 @@ impl AssetCatalogs {
         &self.catalogs.grooves
     }
 
-    pub(crate) fn install_presets(&mut self, presets: PresetCatalog) {
-        self.catalogs.presets = Presets::Explicit(Arc::new(presets));
-    }
-
     pub(crate) fn groove_generation(&self) -> crate::generation::Generation {
         self.catalogs.groove_generation.clone()
     }
 
-    pub(crate) fn install_grooves(&mut self, catalog: FilterGrooveCatalog) {
-        self.catalogs.groove_generation.invalidate();
-        self.catalogs.grooves = catalog;
-    }
-
-    pub(crate) fn install_project(&mut self, io: &dyn HostIo, catalogs: ProjectCatalogs) {
+    pub(super) fn install_project(&mut self, io: &dyn HostIo, catalogs: ProjectCatalogs) {
         self.invalidate_samples();
         self.sample_rows.invalidate();
         self.library
@@ -293,47 +278,7 @@ impl AssetCatalogs {
         self.catalogs = catalogs;
     }
 
-    pub(crate) fn refresh(
-        &mut self,
-        reason: CatalogRefresh,
-        io: &dyn HostIo,
-        project: &Path,
-        asset_base: &Path,
-        config: &UserConfig,
-    ) {
-        use CatalogRefresh::{PresetSaved, Project, Rescan, Settings};
-        match reason {
-            Project => {
-                let catalogs = self
-                    .preset_search()
-                    .discover(io, project, asset_base, config);
-                self.install_project(io, catalogs);
-            }
-            Settings | PresetSaved if matches!(self.catalogs.presets, Presets::Explicit(_)) => {}
-            Settings => {
-                let next = self
-                    .preset_search()
-                    .discover(io, project, asset_base, config);
-                // A failed search on the same song cannot silently change a sounding filter.
-                if next.grooves.warnings().is_empty() {
-                    self.catalogs = next;
-                } else {
-                    self.catalogs.presets = next.presets;
-                }
-            }
-            Rescan | PresetSaved => {
-                self.catalogs.presets = PresetSearch::Directories(&self.extra_presets)
-                    .instruments(io, project, asset_base, config);
-            }
-        }
-    }
-
-    pub(crate) fn resolve_groove_bank_path(
-        &self,
-        io: &dyn HostIo,
-        asset_base: &Path,
-        raw: &Path,
-    ) -> PathBuf {
+    fn resolve_groove_bank_path(&self, io: &dyn HostIo, asset_base: &Path, raw: &Path) -> PathBuf {
         if raw.is_relative() && !io.is_file(raw) {
             let local = asset_base.join(raw);
             if io.is_file(&local) {
@@ -440,9 +385,128 @@ impl App {
             .groove_roots(self.document().asset_base())
     }
 
-    /// Rescan instrument presets without changing the active filter bank.
-    pub fn reload_presets(&mut self) {
-        self.refresh_catalogs(CatalogRefresh::Rescan);
+    fn discover_project_catalogs(&self) -> ProjectCatalogs {
+        self.assets.preset_search().discover(
+            self.host_io(),
+            self.document().save_path(),
+            self.document().asset_base(),
+            self.config(),
+        )
+    }
+
+    fn scan_presets(&self) -> Presets {
+        PresetSearch::Directories(&self.assets.extra_presets).instruments(
+            self.host_io(),
+            self.document().save_path(),
+            self.document().asset_base(),
+            self.config(),
+        )
+    }
+
+    pub(super) fn relocate_catalogs(&mut self) {
+        let next = self.discover_project_catalogs();
+        self.assets.install_project(self.io.as_ref(), next);
+        self.playback.publish_grooves(&self.assets.catalogs);
+    }
+
+    pub(in crate::controller) fn preset_roots_changed(&mut self) {
+        if matches!(self.assets.catalogs.presets, Presets::Explicit(_)) {
+            return;
+        }
+        let next = self.discover_project_catalogs();
+        // A failed discovery on the same song must preserve the sounding bank.
+        if next.grooves.warnings().is_empty() {
+            self.assets.catalogs = next;
+            self.playback.publish_grooves(&self.assets.catalogs);
+        } else {
+            self.assets.catalogs.presets = next.presets;
+        }
+    }
+
+    pub(crate) fn preset_saved(&mut self) {
+        if matches!(self.assets.catalogs.presets, Presets::Discovered(_)) {
+            self.assets.catalogs.presets = self.scan_presets();
+        }
+    }
+
+    pub(in crate::controller::dispatch) fn supply_presets(
+        &mut self,
+        presets: PresetCatalog,
+    ) -> Result<Outcome> {
+        self.replace_presets(Presets::Explicit(Arc::new(presets)))
+    }
+
+    pub(in crate::controller::dispatch) fn apply_reload_presets(&mut self) -> Result<Outcome> {
+        let out = self.replace_presets(self.scan_presets())?;
+        let total = self.presets().entries().len();
+        self.set_status(format!(
+            "Reloaded {total} Rack preset{}",
+            if total == 1 { "" } else { "s" }
+        ));
+        Ok(out)
+    }
+
+    fn replace_presets(&mut self, presets: Presets) -> Result<Outcome> {
+        self.assets.catalogs.presets = presets;
+        let mut out = self.reconcile_preset_browser()?;
+        out.changed = true;
+        Ok(out)
+    }
+
+    /// Resolve a file before publishing any change to the live bank.
+    pub(in crate::controller::dispatch) fn load_filter_groove_bank_from_path(
+        &mut self,
+        path: &Path,
+    ) -> Result<Outcome> {
+        let resolved = self.assets.resolve_groove_bank_path(
+            self.io.as_ref(),
+            self.document().asset_base(),
+            path,
+        );
+        let catalog = self.io.load_filter_grooves_file(&resolved)?;
+        self.activate_groove_bank(catalog, "Loaded")
+    }
+
+    /// Explicit reload restores the configured priority order. If a higher
+    /// priority file is corrupt, leave the musician's active bank in place.
+    pub(in crate::controller::dispatch) fn reload_filter_groove_bank(&mut self) -> Result<Outcome> {
+        let catalog = self
+            .host_io()
+            .load_filter_grooves(&self.filter_groove_search_roots());
+        self.activate_groove_bank(catalog, "Reloaded")
+    }
+
+    fn activate_groove_bank(
+        &mut self,
+        catalog: FilterGrooveCatalog,
+        verb: &str,
+    ) -> Result<Outcome> {
+        if let Some(error) = catalog.warnings().first() {
+            bail!("Filter groove bank unchanged: {error}");
+        }
+        let count = catalog.len();
+        let status = if count == 0 && catalog.source_path().is_none() {
+            format!("{verb} Filter Groove Bank (no bank found in preset roots)")
+        } else {
+            let label = catalog
+                .source_path()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                .unwrap_or(cadence_core::filter_patterns::DEFAULT_GROOVE_BANK_FILE);
+            format!(
+                "{verb} Filter Groove Bank '{label}' ({count} groove{})",
+                if count == 1 { "" } else { "s" }
+            )
+        };
+        let mut outcome = self.cancel_active_preview_browser()?;
+        // The mixer reads this table directly. Replacing the bank leaves the
+        // prepared transport window and its event timing intact.
+        self.assets.catalogs.groove_generation.invalidate();
+        self.assets.catalogs.grooves = catalog;
+        self.playback.publish_grooves(&self.assets.catalogs);
+        self.set_status(status);
+        outcome.changed = true;
+        Ok(outcome)
     }
 }
 
@@ -465,11 +529,10 @@ mod tests {
             App::new_with_host_io(Project::empty(), "/studio/a/demo.json".into(), io.clone())
                 .unwrap();
         let external = PathBuf::from("/external");
-        app.set_preset_catalog(PresetCatalog::from_entries(
-            vec![external.clone()],
-            Vec::new(),
-            Vec::new(),
-        ));
+        app.apply(crate::SessionCommand::supply_presets(
+            PresetCatalog::from_entries(vec![external.clone()], Vec::new(), Vec::new()),
+        ))
+        .unwrap();
         app.apply_config(UserConfig::default()).unwrap();
 
         let check = |app: &App, slot| {

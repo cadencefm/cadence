@@ -1,4 +1,5 @@
 //! Project document lifecycle, sample reloading, export, and revision-checked execution.
+use super::playback::assets;
 use crate::*;
 
 use cadence_core::config::UserConfig;
@@ -8,7 +9,7 @@ struct IncomingSong {
     project: Project,
     flags: LiveFlags,
     destination: DocumentPath,
-    catalogs: state::ProjectCatalogs,
+    catalogs: assets::ProjectCatalogs,
     status: Option<String>,
     original: Option<PathBuf>,
 }
@@ -18,7 +19,7 @@ impl SessionSource {
         self,
         io: &dyn HostIo,
         config: &UserConfig,
-        search: state::PresetSearch<'_>,
+        search: assets::PresetSearch<'_>,
     ) -> Result<IncomingSong> {
         let source = self.resolve(io);
         let destination = source.destination();
@@ -153,7 +154,7 @@ impl App {
         } = source.prepare(
             io.as_ref(),
             config,
-            state::PresetSearch::Directories(&preset_dirs),
+            assets::PresetSearch::Directories(&preset_dirs),
         )?;
         let library =
             sample_roots.discover(io.as_ref(), destination.path(), catalogs.base(), config);
@@ -187,14 +188,6 @@ impl App {
         ));
         Outcome {
             samples_changed: true,
-            ..Outcome::default()
-        }
-    }
-
-    pub(super) fn apply_reload_presets(&mut self) -> Outcome {
-        self.reload_presets_with_status();
-        Outcome {
-            changed: true,
             ..Outcome::default()
         }
     }

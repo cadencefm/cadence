@@ -577,9 +577,10 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
             true,
         );
         let mut app = crate::common::app_with_sample_library(Project::demo(), save_path, lib);
-        app.set_preset_catalog(cadence_formats::presets::discover_from_roots(&[repo_root(
-        )
-        .join("presets")]));
+        app.apply(cadence_app::SessionCommand::supply_presets(
+            cadence_formats::presets::discover_from_roots(&[repo_root().join("presets")]),
+        ))
+        .unwrap();
 
         // 1. Multi-zone TR-909 kit (Split + Zoomed Dark & Light).
         app.apply(Action::CreateRack {

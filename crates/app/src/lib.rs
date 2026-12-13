@@ -84,6 +84,7 @@ pub use capture_session::MidiState;
 pub use capture_session::{CapturedAudio, RecordingState, RecordingWrite};
 use commands::palette;
 pub use commands::{Replacement, StudioCommand, TransportCommand};
+pub use controller::dispatch::playback::assets::{AssetCatalogs, SampleRoots};
 pub use controls::{Control, ControlTarget, DuckField};
 pub use devices::{
     format_buffer_latency, format_sample_rate, AudioDeckRow, AudioDevicesState, DevicesTab,
@@ -131,7 +132,7 @@ pub use radial::{
 pub use recording::{RecordingHostCommand, RecordingMode, RecordingRequest, StartRecordingOpts};
 pub use sample_deck::SampleCommand;
 pub use song_props::{SongPropRow, SongPropRowView, SongPropertiesView};
-pub use state::{AssetCatalogs, HelpUiState, SampleRoots, SampleToolbarField, SettingsUiState};
+pub use state::{HelpUiState, SampleToolbarField, SettingsUiState};
 pub use transport::Transport;
 pub use value_editor::{ValueCursorView, ValueInputView};
 pub use view::HelpTab;

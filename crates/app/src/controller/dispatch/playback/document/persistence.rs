@@ -1,8 +1,8 @@
 //! Authored state, portable media locators and project write authority.
+use super::super::assets::ResolvedSamples;
 use super::{absolute_parent_with_io, relative_path, sample_bindings_changed, Document};
 use crate::confirmation::AfterProjectSave;
 use crate::generation::Generation;
-use crate::state::ResolvedSamples;
 use crate::{App, AssetCatalogs, ConfirmAction, FileHubTab, HostIo, LiveFlags, Outcome, Project};
 use anyhow::{ensure, Context, Result};
 use cadence_core::assets::PortableBundle;
@@ -387,7 +387,7 @@ impl App {
                     let written = app.durable_document().write(&path, mode)?;
                     let change = app.playback.doc.acknowledge_save(written);
                     if change.base {
-                        app.refresh_catalogs(crate::state::CatalogRefresh::Project);
+                        app.relocate_catalogs();
                     }
                     let samples_changed = change.base || change.samples;
                     if samples_changed {

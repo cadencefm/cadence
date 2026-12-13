@@ -316,7 +316,7 @@ impl App {
         let availability = self.assets.zone_samples(rack_id, zone);
         let (midi, velocity, label) = if voice.zones.len() > 1 {
             ensure!(
-                availability != state::ZoneSamples::Missing,
+                availability != assets::ZoneSamples::Missing,
                 "Zone '{}' sample is unavailable · assign a WAV in the Sample Browser",
                 zone.name
             );
@@ -332,9 +332,9 @@ impl App {
             )
         } else {
             let midi = match availability {
-                state::ZoneSamples::Ready => zone.root_midi,
-                state::ZoneSamples::Optional => self.project().root_midi.clamp(36, 72),
-                state::ZoneSamples::Missing => {
+                assets::ZoneSamples::Ready => zone.root_midi,
+                assets::ZoneSamples::Optional => self.project().root_midi.clamp(36, 72),
+                assets::ZoneSamples::Missing => {
                     self.set_status(format!(
                         "{} has no loaded sample · choose a file in the Sample Browser",
                         rack.name

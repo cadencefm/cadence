@@ -70,7 +70,7 @@ impl App {
             None => io.current_dir()?,
         };
         let preferences = preferences::Preferences::default();
-        let catalogs = state::PresetSearch::Directories(&[]).discover(
+        let catalogs = playback::assets::PresetSearch::Directories(&[]).discover(
             io.as_ref(),
             destination.path(),
             &asset_base,
@@ -205,16 +205,6 @@ impl App {
         sample_key: cadence_core::rack::ModuleSampleKey,
     ) -> Option<&Arc<SampleData>> {
         self.assets.resolved().sample(sample_key)
-    }
-
-    pub(crate) fn reload_presets_with_status(&mut self) -> usize {
-        self.reload_presets();
-        let total = self.presets().entries().len();
-        self.feedback.show(format!(
-            "Reloaded {total} Rack preset{}",
-            if total == 1 { "" } else { "s" }
-        ));
-        total
     }
 
     pub(crate) fn reload_sample_library_from_config(&mut self) {

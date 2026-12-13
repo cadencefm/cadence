@@ -173,7 +173,7 @@ pub struct Document {
 struct AudiblePreview {
     project: Project,
     compiled: ScoreWindow,
-    original_samples: state::ResolvedSamples,
+    original_samples: assets::ResolvedSamples,
 }
 
 /// A proposed edit may need additional identities as it discovers splits or forks.
@@ -265,7 +265,7 @@ impl Document {
             coalesce_key: None,
         })
     }
-    pub(crate) fn set_filter_grooves_bank(
+    pub(super) fn set_filter_grooves_bank(
         &mut self,
         bank: Arc<[cadence_core::filter_patterns::CompiledFilterPattern]>,
     ) {
@@ -1685,7 +1685,7 @@ impl App {
     fn reset_session_for_document(
         &mut self,
         live: PreparedPlayback,
-        incoming: state::ProjectCatalogs,
+        incoming: assets::ProjectCatalogs,
     ) -> Outcome {
         self.playback.session.reset_document_context(live);
 
@@ -1758,7 +1758,7 @@ impl App {
             let incoming = base_changed.then(discover);
             let bank = incoming.as_ref().map_or_else(
                 || self.playback.doc.filter_grooves_bank(),
-                state::ProjectCatalogs::compiled_bank,
+                assets::ProjectCatalogs::compiled_bank,
             );
             let score = self.playback.doc.prepare_history(entry, bank)?;
             let previous = self.project().clone();
@@ -1835,7 +1835,7 @@ impl App {
         &mut self,
         project: Project,
         flags: LiveFlags,
-        catalogs: state::ProjectCatalogs,
+        catalogs: assets::ProjectCatalogs,
         destination: DocumentPath,
     ) -> Result<Outcome> {
         let base = catalogs.base().to_owned();

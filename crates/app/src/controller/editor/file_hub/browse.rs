@@ -743,9 +743,10 @@ impl App {
                 self.switch_file_hub_tab(hub, next);
             }
             Some(FileVerb::Reload) => {
-                self.reload_presets_with_status();
+                let out = self.apply(Action::ReloadPresets)?;
                 hub.invalidate_listing();
                 self.refresh_file_hub_entries(hub);
+                return Ok(out);
             }
             Some(FileVerb::Home) => {
                 if let Some(home) = self.io.home_dir().filter(|p| self.io.is_dir(p)) {

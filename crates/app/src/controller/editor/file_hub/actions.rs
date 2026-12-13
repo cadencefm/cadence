@@ -38,7 +38,9 @@ impl App {
     /// Load a Filter Groove Bank JSON file through FileHub (Browse tab, Import tab, or
     /// native Finder dialog), closing FileHub on success while preserving FileHub state on error.
     pub(super) fn load_file_hub_groove_bank(&mut self, path: &Path) -> Result<Outcome> {
-        let out = self.load_filter_groove_bank_from_path(path)?;
+        let out = self.apply(Action::LoadGrooveBank {
+            path: path.to_owned(),
+        })?;
         self.editor.overlays.take_file_hub();
         Ok(out)
     }

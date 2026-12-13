@@ -114,7 +114,7 @@ fn preset_and_profile_writes_respect_occupied_files_and_confirmed_content() {
 
 #[test]
 fn first_groove_export_creates_the_project_presets_directory() {
-    use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
+    use cadence_core::filter_patterns::FilterEnvPreset;
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::empty(), dir.path().join("studio.json"));
     app.apply(Action::AddEffect {
@@ -128,7 +128,14 @@ fn first_groove_export_creates_the_project_presets_directory() {
     };
     let id = device.id;
     let original = FilterEnvPreset::neutral(filter.env_pattern);
-    app.set_filter_grooves(FilterGrooveCatalog::from_grooves(vec![original.clone()]).unwrap());
+    let path = dir.path().join("source.grooves.json");
+    cadence_formats::filter_grooves::save_filter_grooves_file(
+        &path,
+        std::slice::from_ref(&original),
+        cadence_core::store::WriteMode::CreateNew,
+    )
+    .unwrap();
+    app.apply(Action::LoadGrooveBank { path }).unwrap();
     app.apply(StudioCommand::OpenEffect(id)).unwrap();
     app.press_keys(["q", "g", "s", "Ctrl+u"]).unwrap();
     assert!(!dir.path().join("presets").exists());
@@ -387,7 +394,7 @@ fn native_export_tracks_the_selected_loop_and_take() {
     app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Export))
         .unwrap();
     let full_song = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.set_filter_grooves(app.filter_grooves().clone());
+    app.apply(Action::ReloadGrooveBank).unwrap();
     assert!(app
         .finish_file_dialog(&full_song, Some(destination.clone()))
         .is_err());
@@ -591,7 +598,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
         Arc::clone(&io) as Arc<dyn HostIo>,
     )
     .unwrap();
-    app.reload_presets();
+    app.apply(cadence_app::Action::ReloadPresets).unwrap();
 
     // 1. Export tab preview copy describes the 32-bit float mix path accurately.
     app.apply(cadence_app::FileHubTarget::Tab(FileHubTab::Export))

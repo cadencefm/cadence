@@ -694,7 +694,18 @@ mod tests {
 
     #[test]
     fn preview_load_belongs_to_the_displayed_selection_and_activation_to_the_ordered_list() {
-        let mut app = demo();
+        let io = std::sync::Arc::new(MemoryHostIo::new("/studio"));
+        use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
+        io.set_filter_grooves(
+            FilterGrooveCatalog::from_grooves(vec![
+                FilterEnvPreset::neutral(0),
+                FilterEnvPreset::neutral(1),
+            ])
+            .unwrap(),
+        );
+        let mut app =
+            App::new_with_host_io(Project::demo(), "/studio/pointer-overlays.json".into(), io)
+                .unwrap();
         let rack = app.project().voice_racks().next().unwrap().id;
         app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
             .unwrap();
@@ -730,14 +741,6 @@ mod tests {
         })
         .unwrap();
         let device = app.rack(rack).unwrap().chain.last().unwrap().id;
-        use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
-        app.set_filter_grooves(
-            FilterGrooveCatalog::from_grooves(vec![
-                FilterEnvPreset::neutral(0),
-                FilterEnvPreset::neutral(1),
-            ])
-            .unwrap(),
-        );
         app.apply(crate::StudioCommand::BrowseFilterGrooves(Some(device)))
             .unwrap();
         let revision = app.revision();

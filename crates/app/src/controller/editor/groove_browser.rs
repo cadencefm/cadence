@@ -552,57 +552,6 @@ impl App {
         }
         Ok(Outcome::default())
     }
-
-    /// Resolve a file before publishing any change to the live bank.
-    pub(crate) fn load_filter_groove_bank_from_path(&mut self, path: &Path) -> Result<Outcome> {
-        let resolved = self.assets.resolve_groove_bank_path(
-            self.io.as_ref(),
-            self.document().asset_base(),
-            path,
-        );
-        let catalog = self.io.load_filter_grooves_file(&resolved)?;
-        self.activate_groove_bank(catalog, "Loaded")
-    }
-
-    /// Explicit reload restores the configured priority order. If a higher
-    /// priority file is corrupt, leave the musician's active bank in place.
-    pub(crate) fn reload_filter_groove_bank(&mut self) -> Result<Outcome> {
-        let catalog = self
-            .host_io()
-            .load_filter_grooves(&self.filter_groove_search_roots());
-        self.activate_groove_bank(catalog, "Reloaded")
-    }
-
-    fn activate_groove_bank(
-        &mut self,
-        catalog: cadence_core::filter_patterns::FilterGrooveCatalog,
-        verb: &str,
-    ) -> Result<Outcome> {
-        if let Some(error) = catalog.warnings().first() {
-            bail!("Filter groove bank unchanged: {error}");
-        }
-        let count = catalog.len();
-        let status = if count == 0 && catalog.source_path().is_none() {
-            format!("{verb} Filter Groove Bank (no bank found in preset roots)")
-        } else {
-            let label = catalog
-                .source_path()
-                .and_then(Path::file_name)
-                .and_then(|name| name.to_str())
-                .unwrap_or(cadence_core::filter_patterns::DEFAULT_GROOVE_BANK_FILE);
-            format!(
-                "{verb} Filter Groove Bank '{label}' ({count} groove{})",
-                if count == 1 { "" } else { "s" }
-            )
-        };
-        let mut outcome = self.cancel_active_preview_browser()?;
-        // The mixer reads this table directly. Replacing the bank leaves the
-        // prepared transport window and its event timing intact.
-        self.set_filter_grooves(catalog);
-        self.set_status(status);
-        outcome.changed = true;
-        Ok(outcome)
-    }
 }
 
 #[cfg(test)]

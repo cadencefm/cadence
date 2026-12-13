@@ -159,9 +159,7 @@ impl StudioCommand {
                 ))
             }
             ReloadSamples => return app.apply(Action::ReloadSamples),
-            ReloadPresets => {
-                app.reload_presets_with_status();
-            }
+            ReloadPresets => return Action::ReloadPresets.execute(app),
             BrowseSamples => return app.browse_samples(),
             Sample { target, command } => return command.execute(app, target),
             Transport(command) => return command.execute(app),

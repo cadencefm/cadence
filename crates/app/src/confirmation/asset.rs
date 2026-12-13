@@ -315,7 +315,7 @@ impl App {
                 target,
                 finished_draft,
             } => {
-                self.refresh_catalogs(crate::state::CatalogRefresh::PresetSaved);
+                self.preset_saved();
                 let mut message = format!("Saved Rack preset '{name}' → {}", target.display());
                 let outcome = if finished_draft {
                     self.finish_saved_preset(&mut message)

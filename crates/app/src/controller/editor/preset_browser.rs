@@ -143,6 +143,19 @@ impl PresetBrowserState {
         self.list.selected(self.filter())
     }
 
+    fn replace_entries(&mut self, catalog: &PresetCatalog) {
+        let selected = self.selected_item().map(|item| item.id.clone());
+        self.list.entries = build_preset_browser_entries(catalog);
+        if let Some(position) = selected.and_then(|id| {
+            self.visible_indices()
+                .into_iter()
+                .position(|i| self.list.entries[i].id == id)
+        }) {
+            self.list.cursor = position;
+        }
+        self.clamp_cursor();
+    }
+
     pub(crate) fn clamp_cursor(&mut self) {
         let count = self.visible_count();
         self.list.clamp_cursor(count);
@@ -445,34 +458,19 @@ impl App {
                 }
                 self.preview_browser_selection()
             }
-            Some(PresetVerb::Reload) => {
-                let prev_selected_id = self
-                    .overlays()
-                    .preset_browser()
-                    .and_then(|pb| pb.selected_item().map(|i| i.id.clone()));
-                let count = self.reload_presets_with_status();
-                let entries = build_preset_browser_entries(self.presets());
-                if let Some(pb) = self.editor.overlays.preset_browser_mut() {
-                    pb.list.entries = entries;
-                    if let Some(prev_id) = prev_selected_id {
-                        let vis = pb.visible_indices();
-                        if let Some(pos) = vis
-                            .iter()
-                            .position(|&idx| pb.list.entries[idx].id == prev_id)
-                        {
-                            pb.list.cursor = pos;
-                        }
-                    }
-                    pb.clamp_cursor();
-                }
-                let out = self.preview_browser_selection()?;
-                self.set_status(format!("Reloaded {count} presets"));
-                Ok(out)
-            }
+            Some(PresetVerb::Reload) => self.apply(Action::ReloadPresets),
             Some(PresetVerb::Save) => self.activate_browser_action(BrowserAction::Save),
             Some(PresetVerb::Audition) => self.activate_browser_action(BrowserAction::Audition),
             None => Ok(Outcome::default()),
         }
+    }
+
+    pub(in crate::controller) fn reconcile_preset_browser(&mut self) -> Result<Outcome> {
+        let Some(browser) = self.editor.overlays.preset_browser_mut() else {
+            return Ok(Outcome::default());
+        };
+        browser.replace_entries(self.assets.current().presets());
+        self.preview_browser_selection()
     }
 
     pub fn preset_browser_view(&self) -> Option<PresetBrowserView> {

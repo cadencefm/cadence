@@ -1,10 +1,4 @@
 //! Cohesive state sub-structs, workspace modality, and unified [`OverlayStack`] owned by [`App`].
-mod assets;
-pub use assets::{AssetCatalogs, SampleRoots};
-pub(crate) use assets::{
-    CatalogRefresh, PresetSearch, ProjectCatalogs, ResolvedSamples, SampleIntent, SampleRequest,
-    ZoneSamples,
-};
 mod overlay_identity;
 use crate::generation::Generation;
 pub use overlay_identity::OverlayStamp;

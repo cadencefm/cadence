@@ -1463,9 +1463,10 @@ fn main() {
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/iron-circuit/project.json");
-        app.set_preset_catalog(cadence_formats::presets::discover_from_roots(&[repo_root(
-        )
-        .join("presets")]));
+        app.apply(cadence_app::SessionCommand::supply_presets(
+            cadence_formats::presets::discover_from_roots(&[repo_root().join("presets")]),
+        ))
+        .unwrap();
         let step = 404;
         app.observe_transport(step, step + 1, true, false);
         open_rack_by_name(&mut app, "Acid 303");

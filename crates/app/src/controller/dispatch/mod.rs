@@ -73,6 +73,7 @@ pub(crate) enum Request {
         to_module: u16,
         to_port: InPort,
     },
+    SupplyPresets(PresetCatalog),
     InstallPreset(Id, RackPreset),
     ZoneTemplate(Id, zones::AddZoneTemplate),
     ZonePreset(Id, String),
@@ -138,6 +139,11 @@ impl From<document::Write> for SessionCommand {
 }
 
 impl SessionCommand {
+    /// Use an explicit preset library across project changes until the next rescan.
+    pub fn supply_presets(presets: PresetCatalog) -> Self {
+        Self(Request::SupplyPresets(presets))
+    }
+
     /// Set performance mode explicitly, independent of the current shortcut context.
     pub fn jam(enabled: bool) -> Self {
         Self(Request::Jam(enabled))
@@ -196,6 +202,7 @@ impl SessionCommand {
                 frame,
                 gesture,
             } => app.move_slice(target, index, frame, gesture),
+            Request::SupplyPresets(presets) => app.supply_presets(presets),
             Request::InstallPreset(rack, preset) => {
                 app.on_authored_song(|app| app.apply_loaded_rack_preset(rack, preset))
             }
@@ -266,6 +273,7 @@ impl Action {
             Action::InspectArrangementEvent { event } => app.apply_inspect_arrangement_event(event),
             Action::InspectAssets => Ok(app.apply_inspect_assets()),
             Action::LoadGrooveBank { path } => app.load_filter_groove_bank_from_path(&path),
+            Action::ReloadPresets => app.apply_reload_presets(),
             Action::ReloadGrooveBank => app.reload_filter_groove_bank(),
             Action::SaveBundle { dir } => app.apply_save_bundle(dir),
             Action::Inspect { node } => Ok(Outcome {
@@ -310,7 +318,6 @@ impl Action {
             Action::SetArrangeView { view } => app.set_arrange_view(view),
             Action::SelectArrangementEvent { event } => app.select_arrangement_event(event),
             Action::ReloadSamples => Ok(app.apply_reload_samples()),
-            Action::ReloadPresets => Ok(app.apply_reload_presets()),
             Action::SavePreset { rack, path } => app.apply_save_preset(rack, path),
             Action::SelectNode { node } => navigation::select_node(app, node),
             Action::SelectLane { lane } => navigation::open_lane(app, lane),

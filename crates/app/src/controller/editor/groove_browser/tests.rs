@@ -225,9 +225,12 @@ fn changed_source_or_destination_invalidates_a_pending_replacement() {
 
     app.begin_save_filter_groove(FILTER).unwrap();
     enter_name(&mut app, "Reply");
-    let original = app.filter_grooves().clone();
-    app.set_filter_grooves(changed.clone());
-    app.set_filter_grooves(original);
+    app.apply(Action::ReloadGrooveBank).unwrap();
+    io.insert_filter_grooves_file(EXTERNAL, local);
+    app.apply(Action::LoadGrooveBank {
+        path: EXTERNAL.into(),
+    })
+    .unwrap();
     assert!(app.press_keys(["y"]).is_err());
     assert_eq!(
         io.saved_filter_grooves(LOCAL).unwrap().grooves(),
@@ -265,9 +268,11 @@ fn bundled_presets_and_missing_slots_cannot_be_exported_as_local_grooves() {
     assert_eq!(io.file_paths().len(), 1);
 
     let mut example = session(&io, "/studio/examples/track");
-    example.set_filter_grooves(bank(&[(3, 17)]));
+    io.set_filter_grooves(bank(&[(3, 17)]));
+    example.apply(Action::ReloadGrooveBank).unwrap();
     assert!(example.begin_save_filter_groove(FILTER).is_err());
-    example.set_filter_grooves(bank(&[(7, 49)]));
+    io.set_filter_grooves(bank(&[(7, 49)]));
+    example.apply(Action::ReloadGrooveBank).unwrap();
     example.begin_save_filter_groove(FILTER).unwrap();
     enter_name(&mut example, "Call");
     assert_eq!(

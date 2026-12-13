@@ -775,7 +775,7 @@ mod tests {
                 8_000,
             )
             .unwrap();
-        app.set_filter_grooves(cadence_core::filter_patterns::FilterGrooveCatalog::empty());
+        app.apply(cadence_app::Action::ReloadGrooveBank).unwrap();
         assert!(execute_export_request(&mut app, &stems).is_err());
         assert!(!stems.path().exists());
 
