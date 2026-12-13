@@ -3,7 +3,6 @@ mod focus;
 use super::*;
 use cadence_core::mixer::{normalize_duck_recovery_ms, DUCK_RECOVERY_MAX_MS, DUCK_RECOVERY_MIN_MS};
 use cadence_core::params::{resolve_control_for_rack, ControlResolveError};
-use std::collections::HashSet;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ControlTarget {
@@ -546,58 +545,6 @@ impl workspace::Workspace {
     }
 }
 
-/// Walk reachable `TransformOp::Control` stages in main-before-side DFS order from `roots`.
-/// When `include_bypassed` is `false`, bypassed bypassable stages are skipped cleanly while
-/// traversing into their `main` input (matching compiler evaluation semantics).
-pub(crate) fn walk_chain_control_stages(
-    project: &Project,
-    roots: impl IntoIterator<Item = Id>,
-    include_bypassed: bool,
-    mut on_control: impl FnMut(Id, &str, Id, bool),
-) {
-    let mut pending: Vec<Id> = roots.into_iter().collect();
-    pending.reverse();
-    let mut seen = HashSet::new();
-    while let Some(node_id) = pending.pop() {
-        if !seen.insert(node_id) {
-            continue;
-        }
-        let Some(node) = project.node(node_id) else {
-            continue;
-        };
-        match &node.body {
-            NodeBody::Apply {
-                op,
-                bypassed,
-                main,
-                side,
-            } => {
-                if *bypassed && op.can_bypass() && !include_bypassed {
-                    pending.push(*main);
-                    continue;
-                }
-                if let TransformOp::Control { target } = op {
-                    if let Some(&curve) = side.first() {
-                        on_control(node.id, target.as_str(), curve, *bypassed);
-                    }
-                }
-                if matches!(
-                    op,
-                    TransformOp::Every { .. } | TransformOp::Concat | TransformOp::Stack
-                ) {
-                    // Push side before main so LIFO pop visits main before side branches.
-                    for &s in side.iter().rev() {
-                        pending.push(s);
-                    }
-                }
-                pending.push(*main);
-            }
-            NodeBody::Variation { base, .. } => pending.push(*base),
-            _ => {}
-        }
-    }
-}
-
 /// Descendant `TransformOp::Control` stage reachable from lanes naming a Voice Rack.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RackControlStage {
@@ -609,42 +556,44 @@ pub(crate) struct RackControlStage {
     pub lane_names: Vec<String>,
 }
 
-/// Collect all `TransformOp::Control` stages reachable from lanes naming `rack_id`,
-/// recording lane provenance so duplicate `Control · <target>` rows can be disambiguated.
+/// Collect all `TransformOp::Control` stages reachable from lanes naming `rack_id`
+/// (across base definitions and active scoped `node_overrides`), recording lane provenance
+/// so duplicate `Control · <target>` rows can be disambiguated.
 pub(crate) fn rack_control_stages(project: &Project, rack_id: Id) -> Vec<RackControlStage> {
     let mut by_stage: std::collections::BTreeMap<Id, RackControlStage> =
         std::collections::BTreeMap::new();
+    let scopes = project.active_override_scopes();
+    let options = cadence_core::material::DagWalkOptions {
+        include_bypassed: true,
+        follow_all_sides: false,
+    };
     for lane in project.lanes.iter().filter(|l| l.rack == rack_id) {
-        let roots = lane
-            .placements
-            .iter()
-            .map(|p| p.node)
-            .chain(lane.launch.iter().map(|l| l.node))
-            .chain(
-                project
-                    .sheet_items()
-                    .filter(|item| item.lane() == lane.id)
-                    .filter_map(|item| item.as_play().map(|p| p.node)),
-            );
-        walk_chain_control_stages(
-            project,
-            roots,
-            true,
-            |stage_id, target, curve_id, bypassed| {
-                let entry = by_stage
-                    .entry(stage_id)
-                    .or_insert_with(|| RackControlStage {
-                        stage_id,
-                        target_name: target.to_string(),
-                        curve_id,
-                        bypassed,
-                        lane_names: Vec::new(),
-                    });
-                if !entry.lane_names.contains(&lane.name) {
-                    entry.lane_names.push(lane.name.clone());
+        let roots = project.lane_root_nodes(lane);
+        for &scope in &scopes {
+            project.visit_note_dag_in(roots.iter().copied(), scope, options, |node| {
+                if let NodeBody::Apply {
+                    op: TransformOp::Control { target },
+                    bypassed,
+                    side,
+                    ..
+                } = &node.body
+                {
+                    if let Some(&curve_id) = side.first() {
+                        let entry = by_stage.entry(node.id).or_insert_with(|| RackControlStage {
+                            stage_id: node.id,
+                            target_name: target.clone(),
+                            curve_id,
+                            bypassed: *bypassed,
+                            lane_names: Vec::new(),
+                        });
+                        if !entry.lane_names.contains(&lane.name) {
+                            entry.lane_names.push(lane.name.clone());
+                        }
+                    }
                 }
-            },
-        );
+                std::ops::ControlFlow::Continue(())
+            });
+        }
     }
     by_stage.into_values().collect()
 }
@@ -1696,6 +1645,76 @@ mod tests {
                 .unwrap(),
             orig_phase,
             "one Undo must revert coalesced PlacementPhase nudges"
+        );
+    }
+
+    #[test]
+    fn rack_control_stages_discovers_controls_introduced_by_section_node_overrides() {
+        let mut p = Project::empty();
+        p.bars = cadence_core::domain::BarCount::new(1).unwrap();
+        p.racks.push(cadence_core::mixer::Rack::voice(
+            10,
+            "Lead",
+            cadence_core::rack::RackPatch::default_synth(),
+        ));
+        p.nodes.push(cadence_core::material::Node::named(
+            1,
+            "Base",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![cadence_core::music::NoteEvent::degree(0, 1)],
+            },
+        ));
+        p.nodes.push(cadence_core::material::Node::named(
+            2,
+            "Sweep",
+            NodeBody::Values {
+                period: 4,
+                unit: ValueUnit::Normalized,
+                mode: cadence_core::params::ValueMode::Hold,
+                points: vec![cadence_core::material::ValuePoint {
+                    step: 0,
+                    value: 0.75,
+                }],
+            },
+        ));
+        p.nodes.push(cadence_core::material::Node::named(
+            4,
+            "AltBase",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![cadence_core::music::NoteEvent::degree(0, 5)],
+            },
+        ));
+        p.nodes.push(cadence_core::material::Node::named(
+            3,
+            "OverrideCtrl",
+            NodeBody::Apply {
+                op: TransformOp::Control {
+                    target: "cutoff".into(),
+                },
+                bypassed: false,
+                main: 4,
+                side: vec![2],
+            },
+        ));
+        let mut lane = cadence_core::material::Lane::new(20, "Lead", 10);
+        lane.placements.push(Placement::new(100, 1, 0, 16));
+        p.lanes.push(lane);
+
+        let mut sec = cadence_core::material::Section::new(30, "Drop", 16);
+        sec.node_overrides.push((1, 3));
+        p.sections.push(sec);
+        p.instances
+            .push(cadence_core::material::SectionInstance::new(40, 30, 0));
+        p.validate().unwrap();
+
+        let stages = rack_control_stages(&p, 10);
+        assert!(
+            stages
+                .iter()
+                .any(|s| s.stage_id == 3 && s.target_name == "cutoff" && s.curve_id == 2),
+            "rack_control_stages must include TransformOp::Control introduced via section override: {stages:?}"
         );
     }
 }

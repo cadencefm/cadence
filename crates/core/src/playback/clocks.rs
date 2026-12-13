@@ -1,8 +1,8 @@
 //! One traversal for point markers and intervals in a placement's source editors.
 use super::consuming_nodes;
 use crate::material::{
-    eval, Id, NodeBody, NodeType, Placement, Played, Project, TransformOp, MAX_DEPTH,
-    MAX_LITERAL_STEPS, MAX_NODES,
+    eval, Id, NodeBody, NodeOverrideScope, NodeType, Placement, Played, Project, TransformOp,
+    MAX_DEPTH, MAX_LITERAL_STEPS, MAX_NODES,
 };
 use crate::params::{NodeParam, ParamRef, ValueMode};
 use anyhow::{ensure, Context, Result};
@@ -94,28 +94,38 @@ impl<'a> ClockMap<'a> {
         from: Id,
         time: f64,
         step: Option<u64>,
+        scope: Option<NodeOverrideScope>,
         out: &mut Vec<f64>,
     ) -> Result<()> {
         out.clear();
         let mut walk = Walk::new();
-        self.visit(from, Clock::at(time), step, 0, &mut walk, &mut |_, c| {
-            if !out.iter().any(|t| (*t - c.time).abs() < CLOCK_EPSILON) {
-                out.push(c.time);
-            }
-        })
+        self.visit(
+            from,
+            Clock::at(time),
+            step,
+            scope,
+            0,
+            &mut walk,
+            &mut |_, c| {
+                if !out.iter().any(|t| (*t - c.time).abs() < CLOCK_EPSILON) {
+                    out.push(c.time);
+                }
+            },
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn visit(
         &self,
         from: Id,
         clock: Clock,
         step: Option<u64>,
+        scope: Option<NodeOverrideScope>,
         depth: usize,
         walk: &mut Walk,
         emit: &mut impl FnMut(&[Hop], Clock),
     ) -> Result<()> {
         let project = self.project;
-        let scope = step.and_then(|s| project.override_scope_at(s));
         let (from, _) = project.resolve_node_override(scope, from);
         ensure!(depth < MAX_DEPTH, "Playback projection exceeds node depth");
         if !self.reads(from) || !walk.seen.insert((from, walk.path.clone())) {
@@ -130,8 +140,9 @@ impl<'a> ClockMap<'a> {
             return Ok(());
         }
         let body = &project.node(from).context("Node missing")?.body;
-        let mut descend =
-            |child, next, walk: &mut Walk| self.visit(child, next, step, depth + 1, walk, emit);
+        let mut descend = |child, next, walk: &mut Walk| {
+            self.visit(child, next, step, scope, depth + 1, walk, emit)
+        };
         let mut hop = Hop {
             node: from,
             concat_entry: 0,
@@ -249,6 +260,7 @@ impl<'a> ClockMap<'a> {
 
     fn include_step(
         &self,
+        played: &Played<'_>,
         placement: &Placement,
         step: u32,
         period: f64,
@@ -256,6 +268,11 @@ impl<'a> ClockMap<'a> {
         walk: &mut Walk,
     ) -> Result<bool> {
         let start = placement.pattern_time(i64::from(step)) as f64;
+        let step_u64 = u64::from(step);
+        let owner = self
+            .project
+            .conductor_owner(step_u64, placement.context, played.instance);
+        let scope = self.project.override_scope_for(owner);
         let mut offset = 0.0;
         let mut found = false;
         // Faster clocks may traverse several reversed cells in one song step.
@@ -264,7 +281,8 @@ impl<'a> ClockMap<'a> {
             self.visit(
                 placement.node,
                 Clock::at(start + offset),
-                Some(u64::from(step)),
+                Some(step_u64),
+                scope,
                 0,
                 walk,
                 &mut |path, clock| {
@@ -373,10 +391,14 @@ impl SourcePass {
         let clocks = ClockMap::new(project, node, live);
         let mut readers = BTreeMap::new();
         let mut walk = Walk::new();
+        let anchor_u64 = u64::from(anchor);
+        let anchor_owner = project.conductor_owner(anchor_u64, placement.context, played.instance);
+        let anchor_scope = project.override_scope_for(anchor_owner);
         clocks.visit(
             placement.node,
             Clock::at(placement.pattern_time(i64::from(anchor)) as f64),
-            Some(u64::from(anchor)),
+            Some(anchor_u64),
+            anchor_scope,
             0,
             &mut walk,
             &mut |path, clock| {
@@ -415,8 +437,9 @@ impl SourcePass {
             for reader in readers.values_mut() {
                 reader.current = None;
             }
-            let mut include =
-                |step| clocks.include_step(placement, step, period, &mut readers, &mut walk);
+            let mut include = |step| {
+                clocks.include_step(played, placement, step, period, &mut readers, &mut walk)
+            };
             for step in anchor..played.until {
                 if !include(step)? {
                     break;

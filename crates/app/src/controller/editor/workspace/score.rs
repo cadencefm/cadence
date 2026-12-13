@@ -569,7 +569,12 @@ impl Workspace {
         let sheets = project.sheets();
         let at = sheets.at(lane, u64::from(step))?;
         let hidden = if at.is_silence() {
-            project.occluded_placement_under_silence(project.lane(lane)?, at.id(), step)
+            project.occluded_placement_under_silence(
+                project.lane(lane)?,
+                at.id(),
+                at.instance,
+                step,
+            )
         } else {
             None
         };

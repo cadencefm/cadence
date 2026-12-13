@@ -23,7 +23,8 @@ mod tests;
 
 use compile::ScoreBuilder;
 pub use eval::{
-    eval_value_points, ConductorAnchor, EvalContext, Inheritance, OutGainMode, ParamTime,
+    eval_value_points, ConductorAnchor, DagWalkOptions, EvalContext, Inheritance, OutGainMode,
+    ParamTime,
 };
 pub use types::MAX_DERIVED_OFFSET;
 

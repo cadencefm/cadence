@@ -418,7 +418,7 @@ fn prepared_effect_handoff_topological_buses_muted_return_solo_preview_and_pdc()
     });
     score.rack_mut(4).unwrap().chain.push(delay);
     let mut prepared = prepare_effects_for_score(&score, RATE);
-    let mut retired = Vec::with_capacity(MAX_EFFECT_DEVICES);
+    let mut retired = RetiredEffectSink::new();
     assert_no_heap_operations(|| {
         mix.adopt_prepared(&score, false, &mut prepared, &mut retired);
         mix.update_controls(&score, 0.0, 0.0, score.bpm);
@@ -1107,9 +1107,9 @@ fn adopt_effect_kind_hot_swap_across_all_eight_effects_performs_zero_heap_ops() 
     let mut mix = MixerEngine::new(&base, RATE);
     assert_eq!(mix.allocated_effect_count(), 1);
 
-    // Pre-build one ScoreWindow, one PreparedEffect, and one pre-sized retirement queue
+    // Pre-build one ScoreWindow, one PreparedEffect, and one fixed-capacity retirement sink
     // per EffectKindTag strictly off the RT thread.
-    let mut swaps: Vec<(ScoreWindow, Vec<PreparedEffect>, Vec<ActiveEffect>)> = EffectKindTag::ALL
+    let mut swaps: Vec<(ScoreWindow, Vec<PreparedEffect>, RetiredEffectSink)> = EffectKindTag::ALL
         .iter()
         .map(|&tag| {
             let mut s = stereo_score();
@@ -1118,7 +1118,7 @@ fn adopt_effect_kind_hot_swap_across_all_eight_effects_performs_zero_heap_ops() 
                 .chain
                 .push(tag.default_device(device_id));
             let prep = prepare_effects_for_score(&s, RATE);
-            (s, prep, Vec::with_capacity(MAX_EFFECT_DEVICES))
+            (s, prep, RetiredEffectSink::new())
         })
         .collect();
 
@@ -1871,7 +1871,7 @@ fn adopt_prepared_replaces_live_effect_on_non_boundary_fresh_preparation() {
     // Supply a freshly prepared replacement ONLY for Reverb (902) with `boundary = false`
     // (as produced by coalesced remove+re-add or sample-rate rebuilds).
     let mut prepared = vec![PreparedEffect::new(902, EffectKindTag::Reverb, RATE)];
-    let mut retired = Vec::with_capacity(MAX_EFFECT_DEVICES);
+    let mut retired = RetiredEffectSink::new();
     assert_no_heap_operations(|| {
         mix.adopt_prepared(&score, false, &mut prepared, &mut retired);
     });
@@ -2480,4 +2480,42 @@ fn rack_meter_reports_retriggered_phase_and_lane_gated_envelope_without_allocati
         close(tail.modulator_output(42).unwrap(), -1.);
         close(tail.modulator_output(7).unwrap(), 0.);
     });
+}
+
+#[test]
+fn adopt_prepared_under_full_uncollected_retirement_sink_never_allocates_or_drops_on_rt() {
+    use cadence_core::mixer::EffectKindTag;
+
+    let mut base = stereo_score();
+    base.rack_mut(1)
+        .unwrap()
+        .chain
+        .push(EffectDevice::delay(77));
+    let mut mix = MixerEngine::new(&base, RATE);
+    assert_eq!(mix.allocated_effect_count(), 1);
+
+    // Pre-allocate an empty retirement sink (simulating a saturated / uncollected sink)
+    // and a replacement effect off-RT.
+    let mut next_score = stereo_score();
+    next_score
+        .rack_mut(1)
+        .unwrap()
+        .chain
+        .push(EffectKindTag::Reverb.default_device(77));
+    let mut prepared = prepare_effects_for_score(&next_score, RATE);
+    let mut saturated = RetiredEffectSink::empty();
+
+    assert_no_heap_operations(|| {
+        mix.adopt_prepared(&next_score, false, &mut prepared, &mut saturated);
+        let mut sources = [[0.0_f32; 2]; MAX_RACKS];
+        sources[0] = [0.25, -0.25];
+        for _ in 0..64 {
+            let y = mix.process(&sources, [0.0; 2], [0.0; 2]);
+            assert!(y[0].is_finite() && y[1].is_finite());
+        }
+    });
+    assert!(saturated.is_empty());
+    assert_eq!(mix.allocated_effect_count(), 1);
+    drop(prepared);
+    drop(saturated);
 }

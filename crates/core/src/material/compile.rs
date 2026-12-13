@@ -217,7 +217,7 @@ impl Project {
         }
     }
 
-    fn active_override_scopes(&self) -> Vec<Option<super::NodeOverrideScope>> {
+    pub fn active_override_scopes(&self) -> Vec<Option<super::NodeOverrideScope>> {
         let mut scopes: Vec<Option<super::NodeOverrideScope>> = vec![None];
         for sec in &self.sections {
             if !sec.node_overrides.is_empty() {
@@ -232,7 +232,7 @@ impl Project {
         scopes
     }
 
-    fn lane_root_nodes(&self, lane: &Lane) -> Vec<Id> {
+    pub fn lane_root_nodes(&self, lane: &Lane) -> Vec<Id> {
         let mut roots: Vec<Id> = lane
             .placements
             .iter()
@@ -266,46 +266,21 @@ impl Project {
             }
             let roots = self.lane_root_nodes(lane);
             for &scope in &scopes {
-                let mut seen = HashSet::new();
-                let mut pending = roots.clone();
-                while let Some(raw_id) = pending.pop() {
-                    let (node_id, _) = self.resolve_node_override(scope, raw_id);
-                    if !seen.insert(node_id) {
-                        continue;
-                    }
-                    let Some(node) = self.node(node_id) else {
-                        continue;
-                    };
-                    match &node.body {
+                if self.visit_note_dag_in(
+                    roots.iter().copied(),
+                    scope,
+                    super::eval::DagWalkOptions::ACTIVE_NOTE_STAGES,
+                    |node| match &node.body {
                         NodeBody::Apply {
-                            op,
-                            bypassed,
-                            main,
-                            side,
-                        } => {
-                            if *bypassed && op.can_bypass() {
-                                pending.push(*main);
-                                continue;
-                            }
-                            if let TransformOp::Control { target } = op {
-                                if resolve_control_for_rack(target, patch).ok() == Some(voice_param)
-                                {
-                                    return true;
-                                }
-                            }
-                            pending.push(*main);
-                            if matches!(
-                                op,
-                                TransformOp::Every { .. }
-                                    | TransformOp::Concat
-                                    | TransformOp::Stack
-                            ) {
-                                pending.extend_from_slice(side);
-                            }
+                            op: TransformOp::Control { target },
+                            ..
+                        } if resolve_control_for_rack(target, patch).ok() == Some(voice_param) => {
+                            std::ops::ControlFlow::Break(())
                         }
-                        NodeBody::Variation { base, .. } => pending.push(*base),
-                        _ => {}
-                    }
+                        _ => std::ops::ControlFlow::Continue(()),
+                    },
+                ) {
+                    return true;
                 }
             }
         }
@@ -315,6 +290,10 @@ impl Project {
     /// Check all reachable non-bypassed `TransformOp::Control` transforms against their lane
     /// Voice Racks, reporting structured unresolved, ambiguous, duplicate-target, or over-limit
     /// diagnostics.
+    ///
+    /// Mutually-exclusive `Every` / `Concat` branches and independent `Stack` voices each
+    /// validate their own per-note control chain against outer controls rather than falsely
+    /// colliding across sibling branches.
     pub fn check_control_warnings(&self) -> Vec<ControlWarning> {
         let mut warnings = Vec::new();
         let scopes = self.active_override_scopes();
@@ -329,150 +308,217 @@ impl Project {
 
             for &scope in &scopes {
                 for &root in &roots {
-                    let mut seen_nodes = HashSet::new();
-                    let mut pending = vec![root];
-                    let mut resolved_targets: Vec<InstrumentParam> = Vec::new();
-                    while let Some(raw_id) = pending.pop() {
-                        let (node_id, _) = self.resolve_node_override(scope, raw_id);
-                        if !seen_nodes.insert(node_id) {
-                            continue;
-                        }
-                        let Some(node) = self.node(node_id) else {
-                            continue;
-                        };
-                        match &node.body {
-                            NodeBody::Apply {
-                                op,
-                                bypassed,
-                                main,
-                                side,
-                            } => {
-                                if *bypassed && op.can_bypass() {
-                                    pending.push(*main);
-                                    continue;
-                                }
-                                if let TransformOp::Control { target } = op {
-                                    match resolve_control_for_rack(target, voice) {
-                                        Ok(param) => {
-                                            if resolved_targets.contains(&param) {
-                                                let resolved = param.short_label();
-                                                let message = format!(
-                                                "Lane '{}' node '{}' control '{}' resolves to the same target ({resolved}) as another control in the chain",
-                                                lane.name,
-                                                node.display_name(),
-                                                target,
-                                            );
-                                                push_unique_warning(
-                                                    &mut warnings,
-                                                    ControlWarning {
-                                                        lane_id: lane.id,
-                                                        lane_name: lane.name.clone(),
-                                                        node_id: Some(node.id),
-                                                        node_name: Some(node.display_name()),
-                                                        rack_id: rack.id,
-                                                        rack_name: rack.name.clone(),
-                                                        target: Some(target.clone()),
-                                                        kind: ControlWarningKind::DuplicateTarget {
-                                                            resolved: resolved.to_string(),
-                                                        },
-                                                        message,
-                                                    },
-                                                );
-                                            } else {
-                                                resolved_targets.push(param);
-                                                if resolved_targets.len() > MAX_LINKS {
-                                                    let message = format!(
-                                                    "Lane '{}' chain exceeds maximum of {MAX_LINKS} per-note controls",
-                                                    lane.name
-                                                );
-                                                    push_unique_warning(
-                                                    &mut warnings,
-                                                    ControlWarning {
-                                                        lane_id: lane.id,
-                                                        lane_name: lane.name.clone(),
-                                                        node_id: Some(node.id),
-                                                        node_name: Some(node.display_name()),
-                                                        rack_id: rack.id,
-                                                        rack_name: rack.name.clone(),
-                                                        target: Some(target.clone()),
-                                                        kind: ControlWarningKind::ExceedsMaxLinks {
-                                                            limit: MAX_LINKS,
-                                                        },
-                                                        message,
-                                                    },
-                                                );
-                                                }
-                                            }
-                                        }
-                                        Err(ControlResolveError::NotFound) => {
-                                            let message = format!(
-                                            "Lane '{}' node '{}' control '{}' does not match any automatable parameter on '{}'",
-                                            lane.name,
-                                            node.display_name(),
-                                            target,
-                                            rack.name
-                                        );
-                                            push_unique_warning(
-                                                &mut warnings,
-                                                ControlWarning {
-                                                    lane_id: lane.id,
-                                                    lane_name: lane.name.clone(),
-                                                    node_id: Some(node.id),
-                                                    node_name: Some(node.display_name()),
-                                                    rack_id: rack.id,
-                                                    rack_name: rack.name.clone(),
-                                                    target: Some(target.clone()),
-                                                    kind: ControlWarningKind::Unresolved,
-                                                    message,
-                                                },
-                                            );
-                                        }
-                                        Err(ControlResolveError::Ambiguous(matches)) => {
-                                            let message = format!(
-                                            "Lane '{}' node '{}' control '{}' is ambiguous on '{}' (matches: {})",
-                                            lane.name,
-                                            node.display_name(),
-                                            target,
-                                            rack.name,
-                                            matches.join(", ")
-                                        );
-                                            push_unique_warning(
-                                                &mut warnings,
-                                                ControlWarning {
-                                                    lane_id: lane.id,
-                                                    lane_name: lane.name.clone(),
-                                                    node_id: Some(node.id),
-                                                    node_name: Some(node.display_name()),
-                                                    rack_id: rack.id,
-                                                    rack_name: rack.name.clone(),
-                                                    target: Some(target.clone()),
-                                                    kind: ControlWarningKind::Ambiguous { matches },
-                                                    message,
-                                                },
-                                            );
-                                        }
-                                    }
-                                }
-                                pending.push(*main);
-                                if matches!(
-                                    op,
-                                    TransformOp::Every { .. }
-                                        | TransformOp::Concat
-                                        | TransformOp::Stack
-                                ) {
-                                    pending.extend_from_slice(side);
-                                }
-                            }
-                            NodeBody::Variation { base, .. } => {
-                                pending.push(*base);
-                            }
-                            _ => {}
-                        }
-                    }
+                    let mut path_targets = Vec::new();
+                    let mut active_stack = Vec::new();
+                    self.check_control_branch(
+                        lane,
+                        rack,
+                        voice,
+                        scope,
+                        root,
+                        &mut path_targets,
+                        &mut active_stack,
+                        &mut warnings,
+                    );
                 }
             }
         }
         warnings
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_control_branch(
+        &self,
+        lane: &Lane,
+        rack: &Rack,
+        voice: &crate::rack::RackPatch,
+        scope: Option<super::NodeOverrideScope>,
+        raw_id: Id,
+        resolved_targets: &mut Vec<InstrumentParam>,
+        active_stack: &mut Vec<Id>,
+        warnings: &mut Vec<ControlWarning>,
+    ) {
+        if active_stack.len() >= super::MAX_DEPTH {
+            return;
+        }
+        let (node_id, _) = self.resolve_node_override(scope, raw_id);
+        if active_stack.contains(&node_id) {
+            return;
+        }
+        let Some(node) = self.node(node_id) else {
+            return;
+        };
+        active_stack.push(node_id);
+        let saved_len = resolved_targets.len();
+        match &node.body {
+            NodeBody::Apply {
+                op,
+                bypassed,
+                main,
+                side,
+            } => {
+                if *bypassed && op.can_bypass() {
+                    self.check_control_branch(
+                        lane,
+                        rack,
+                        voice,
+                        scope,
+                        *main,
+                        resolved_targets,
+                        active_stack,
+                        warnings,
+                    );
+                } else {
+                    if let TransformOp::Control { target } = op {
+                        match resolve_control_for_rack(target, voice) {
+                            Ok(param) => {
+                                if resolved_targets.contains(&param) {
+                                    let resolved = param.short_label();
+                                    let message = format!(
+                                        "Lane '{}' node '{}' control '{}' resolves to the same target ({resolved}) as another control in the chain",
+                                        lane.name,
+                                        node.display_name(),
+                                        target,
+                                    );
+                                    push_unique_warning(
+                                        warnings,
+                                        ControlWarning {
+                                            lane_id: lane.id,
+                                            lane_name: lane.name.clone(),
+                                            node_id: Some(node.id),
+                                            node_name: Some(node.display_name()),
+                                            rack_id: rack.id,
+                                            rack_name: rack.name.clone(),
+                                            target: Some(target.clone()),
+                                            kind: ControlWarningKind::DuplicateTarget {
+                                                resolved: resolved.to_string(),
+                                            },
+                                            message,
+                                        },
+                                    );
+                                } else {
+                                    resolved_targets.push(param);
+                                    if resolved_targets.len() > MAX_LINKS {
+                                        let message = format!(
+                                            "Lane '{}' chain exceeds maximum of {MAX_LINKS} per-note controls",
+                                            lane.name
+                                        );
+                                        push_unique_warning(
+                                            warnings,
+                                            ControlWarning {
+                                                lane_id: lane.id,
+                                                lane_name: lane.name.clone(),
+                                                node_id: Some(node.id),
+                                                node_name: Some(node.display_name()),
+                                                rack_id: rack.id,
+                                                rack_name: rack.name.clone(),
+                                                target: Some(target.clone()),
+                                                kind: ControlWarningKind::ExceedsMaxLinks {
+                                                    limit: MAX_LINKS,
+                                                },
+                                                message,
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                            Err(ControlResolveError::NotFound) => {
+                                let message = format!(
+                                    "Lane '{}' node '{}' control '{}' does not match any automatable parameter on '{}'",
+                                    lane.name,
+                                    node.display_name(),
+                                    target,
+                                    rack.name
+                                );
+                                push_unique_warning(
+                                    warnings,
+                                    ControlWarning {
+                                        lane_id: lane.id,
+                                        lane_name: lane.name.clone(),
+                                        node_id: Some(node.id),
+                                        node_name: Some(node.display_name()),
+                                        rack_id: rack.id,
+                                        rack_name: rack.name.clone(),
+                                        target: Some(target.clone()),
+                                        kind: ControlWarningKind::Unresolved,
+                                        message,
+                                    },
+                                );
+                            }
+                            Err(ControlResolveError::Ambiguous(matches)) => {
+                                let message = format!(
+                                    "Lane '{}' node '{}' control '{}' is ambiguous on '{}' (matches: {})",
+                                    lane.name,
+                                    node.display_name(),
+                                    target,
+                                    rack.name,
+                                    matches.join(", ")
+                                );
+                                push_unique_warning(
+                                    warnings,
+                                    ControlWarning {
+                                        lane_id: lane.id,
+                                        lane_name: lane.name.clone(),
+                                        node_id: Some(node.id),
+                                        node_name: Some(node.display_name()),
+                                        rack_id: rack.id,
+                                        rack_name: rack.name.clone(),
+                                        target: Some(target.clone()),
+                                        kind: ControlWarningKind::Ambiguous { matches },
+                                        message,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    let branch_base_len = resolved_targets.len();
+                    self.check_control_branch(
+                        lane,
+                        rack,
+                        voice,
+                        scope,
+                        *main,
+                        resolved_targets,
+                        active_stack,
+                        warnings,
+                    );
+                    resolved_targets.truncate(branch_base_len);
+                    if matches!(
+                        op,
+                        TransformOp::Every { .. } | TransformOp::Concat | TransformOp::Stack
+                    ) {
+                        for &branch in side {
+                            self.check_control_branch(
+                                lane,
+                                rack,
+                                voice,
+                                scope,
+                                branch,
+                                resolved_targets,
+                                active_stack,
+                                warnings,
+                            );
+                            resolved_targets.truncate(branch_base_len);
+                        }
+                    }
+                }
+            }
+            NodeBody::Variation { base, .. } => {
+                self.check_control_branch(
+                    lane,
+                    rack,
+                    voice,
+                    scope,
+                    *base,
+                    resolved_targets,
+                    active_stack,
+                    warnings,
+                );
+            }
+            _ => {}
+        }
+        resolved_targets.truncate(saved_len);
+        active_stack.pop();
     }
 
     pub fn compile(&self) -> Result<ScoreWindow> {

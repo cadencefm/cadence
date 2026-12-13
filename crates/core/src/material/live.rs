@@ -249,21 +249,8 @@ impl Project {
         {
             return Ok(());
         }
-        let local = (song_step as i64 - i64::from(place.start_step)) as u32;
         let owner = played.instance;
-        let source = |local_step: u32| {
-            let at_step = i64::from(place.start_step) + i64::from(local_step);
-            super::compile::StepSource {
-                time: place.pattern_time(at_step),
-                song_step: u64::try_from(at_step).ok(),
-                owner,
-                exception: place
-                    .exceptions
-                    .iter()
-                    .find(|o| o.step == local_step)
-                    .map(|o| o.events.as_slice()),
-            }
-        };
+        let song_step_u32 = song_step as u32;
         let mut sounding = Vec::with_capacity(4);
         self.sounding_events(
             lane,
@@ -272,8 +259,9 @@ impl Project {
             Some(place.id),
             &place.voice,
             song_step % 2 == 1,
-            source(local),
-            (song_step > u64::from(played.from)).then(|| source(local - 1)),
+            super::compile::placement_step_source(place, owner, song_step_u32),
+            (song_step > u64::from(played.from))
+                .then(|| super::compile::placement_step_source(place, owner, song_step_u32 - 1)),
             ctx.live_values,
             &mut sounding,
         )?;

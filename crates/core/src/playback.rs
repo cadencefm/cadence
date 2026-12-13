@@ -176,7 +176,7 @@ pub fn pattern_playback_live(
             project.node(node).context("Audition node missing")?;
             if request.scope == PlaybackScope::Definition && clocks.reads(node) {
                 let time = step.rem_euclid(length as f64);
-                clocks.positions(node, time, None, &mut projected)?;
+                clocks.positions(node, time, None, None, &mut projected)?;
                 for &pt in &projected {
                     result
                         .markers
@@ -214,12 +214,9 @@ pub fn pattern_playback_live(
                         {
                             let pt = pattern_time as f64 + sub_frac;
                             if clocks.reads(ov.entry.node) {
-                                clocks.positions(
-                                    ov.entry.node,
-                                    pt,
-                                    song_time.map(|st| st.floor() as u64),
-                                    &mut projected,
-                                )?;
+                                let at = song_time.map(|st| st.floor() as u64);
+                                let scope = at.and_then(|s| project.override_scope_at(s));
+                                clocks.positions(ov.entry.node, pt, at, scope, &mut projected)?;
                                 for &clock in &projected {
                                     let mut point = marker(clock, period, PlaybackUse::Override);
                                     point.lane = Some(lane.id);
@@ -262,10 +259,17 @@ pub fn pattern_playback_live(
                     if matches!(request.scope, PlaybackScope::Placement(_)) {
                         add_use(PlaybackUse::Placement, local_time);
                     } else if clocks.reads(place.node) {
+                        let at_step = time.floor() as u64;
+                        let scope = project.override_scope_for(project.conductor_owner(
+                            at_step,
+                            place.context,
+                            played.instance,
+                        ));
                         clocks.positions(
                             place.node,
                             pattern_time,
-                            Some(time.floor() as u64),
+                            Some(at_step),
+                            scope,
                             &mut projected,
                         )?;
                         for &clock in &projected {
@@ -283,7 +287,7 @@ pub fn pattern_playback_live(
                         let aud_time =
                             ((live.transport_step - aud.anchor) % aud.length.max(1) as u64) as f64
                                 + sub_frac;
-                        clocks.positions(aud.node, aud_time, None, &mut projected)?;
+                        clocks.positions(aud.node, aud_time, None, None, &mut projected)?;
                         for &clock in &projected {
                             result
                                 .markers
@@ -293,10 +297,17 @@ pub fn pattern_playback_live(
                 }
                 if let Some(time) = song_time {
                     let at_step = Some(time.floor() as u64);
+                    let at_scope = at_step.and_then(|s| project.override_scope_at(s));
                     if let Some((harmony_node, h_step)) = project.harmony_at(time.floor() as u64) {
                         if clocks.reads(harmony_node) {
                             let h_time = h_step as f64 + (time - time.floor());
-                            clocks.positions(harmony_node, h_time, at_step, &mut projected)?;
+                            clocks.positions(
+                                harmony_node,
+                                h_time,
+                                at_step,
+                                at_scope,
+                                &mut projected,
+                            )?;
                             for &clock in &projected {
                                 result
                                     .markers
@@ -306,7 +317,13 @@ pub fn pattern_playback_live(
                     }
                     for modulation in &project.modulations {
                         if clocks.reads(modulation.node) {
-                            clocks.positions(modulation.node, time, at_step, &mut projected)?;
+                            clocks.positions(
+                                modulation.node,
+                                time,
+                                at_step,
+                                at_scope,
+                                &mut projected,
+                            )?;
                             for &clock in &projected {
                                 let mut point = marker(clock, period, PlaybackUse::Modulation);
                                 point.modulation = Some(modulation.id);
@@ -318,7 +335,13 @@ pub fn pattern_playback_live(
                         if let EffectKind::Filter(patch) = dev.kind {
                             if let Some(env_pat) = patch.env_node_id {
                                 if clocks.reads(env_pat) {
-                                    clocks.positions(env_pat, time, at_step, &mut projected)?;
+                                    clocks.positions(
+                                        env_pat,
+                                        time,
+                                        at_step,
+                                        at_scope,
+                                        &mut projected,
+                                    )?;
                                     for &clock in &projected {
                                         let mut point =
                                             marker(clock, period, PlaybackUse::Modulation);
@@ -711,5 +734,100 @@ mod tests {
         )
         .unwrap();
         assert!(past_end.markers.is_empty());
+    }
+
+    #[test]
+    fn clock_map_respects_placement_context_own_vs_instance_on_pickups() {
+        use crate::material::{
+            ContextMode, Item, Lane, Node, NodeBody, Placement, Section, SectionInstance,
+        };
+        use crate::music::NoteEvent;
+        use crate::rack::RackPatch;
+
+        let mut p = Project::empty();
+        p.bars = crate::domain::BarCount::new(4).unwrap(); // 64 steps: Verse 0..32, Chorus 32..64
+        p.racks.push(crate::mixer::Rack::voice(
+            10,
+            "Lead",
+            RackPatch::default_synth(),
+        ));
+        p.nodes.push(Node::named(
+            1,
+            "Base",
+            NodeBody::Notes {
+                length_steps: 8,
+                events: vec![NoteEvent::degree(0, 1)],
+            },
+        ));
+        p.nodes.push(Node::named(
+            2,
+            "VerseAlt",
+            NodeBody::Notes {
+                length_steps: 8,
+                events: vec![NoteEvent::degree(0, 5)],
+            },
+        ));
+        p.nodes.push(Node::named(
+            3,
+            "ChorusAlt",
+            NodeBody::Notes {
+                length_steps: 8,
+                events: vec![NoteEvent::degree(0, 7)],
+            },
+        ));
+        p.lanes.push(Lane::new(20, "Lead", 10));
+
+        // Verse (0..32) overrides node 1 -> VerseAlt (2).
+        let mut verse = Section::new(30, "Verse", 32);
+        verse.node_overrides.push((1, 2));
+        // Chorus (32..64) overrides node 1 -> ChorusAlt (3), and has a pickup starting at -4 (song step 28, inside Verse!)
+        // with ContextMode::Own so the pickup uses Chorus's override (ChorusAlt = 3), NOT Verse's (VerseAlt = 2).
+        let mut chorus = Section::new(31, "Chorus", 32);
+        chorus.node_overrides.push((1, 3));
+        let mut pickup = Placement::in_section(90, 1, -4, 12);
+        pickup.context = ContextMode::Own;
+        chorus.items.push(Item::Play {
+            lane: 20,
+            placement: pickup,
+        });
+        p.sections.push(verse);
+        p.sections.push(chorus);
+        p.instances.push(SectionInstance::new(40, 30, 0));
+        p.instances.push(SectionInstance::new(41, 31, 32));
+        p.validate().unwrap();
+
+        let flags = LiveFlags::default();
+        // At song step 29 (inside Verse's span, covered by Chorus's ContextMode::Own pickup):
+        let chorus_alt = pattern_playback(
+            &p,
+            &flags,
+            PlaybackRequest {
+                node: 3, // ChorusAlt
+                scope: PlaybackScope::Definition,
+                preferred_placement: None,
+                clock: PlaybackClock::Song { step: 29.0 },
+            },
+        )
+        .unwrap();
+        let verse_alt = pattern_playback(
+            &p,
+            &flags,
+            PlaybackRequest {
+                node: 2, // VerseAlt
+                scope: PlaybackScope::Definition,
+                preferred_placement: None,
+                clock: PlaybackClock::Song { step: 29.0 },
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            chorus_alt.markers.len(),
+            1,
+            "ContextMode::Own pickup at step 29 must follow Chorus's override (ChorusAlt)"
+        );
+        assert!(
+            verse_alt.markers.is_empty(),
+            "ContextMode::Own pickup at step 29 must not resolve Verse's override (VerseAlt)"
+        );
     }
 }

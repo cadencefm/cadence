@@ -1103,7 +1103,7 @@ impl AudioRuntime {
                     samples.map(Box::new)
                 },
                 prepared_effects,
-                retired_effects: Vec::with_capacity(MAX_EFFECT_DEVICES),
+                retired_effects: crate::mix_engine::RetiredEffectSink::new(),
                 generation,
             },
             ProjectPublication::merge_from_previous,

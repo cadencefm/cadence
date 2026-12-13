@@ -428,18 +428,21 @@ pub fn inspect_event(
         event_by_key(project, compiled, flags, key)?.context("Scheduled event no longer exists")?;
     let step_u64 = u64::from(note.key.song_step);
     let sheets = project.sheets();
-    let owner = sheets
-        .at(note.lane, step_u64)
-        .and_then(|played| {
-            played
-                .as_play()
-                .map(|place| project.conductor_owner(step_u64, place.context, played.instance))
-        })
-        .unwrap_or_else(|| project.conductor_at(step_u64));
-    let override_scope = project.override_scope_for(owner);
-    let mut ctx = project.definition_context();
-    ctx.song_step = Some(step_u64);
-    ctx.override_scope = override_scope;
+    let ctx = if let Some(played) = sheets.at(note.lane, step_u64) {
+        if let Some(place) = played.as_play() {
+            project.placement_context(place, played.instance, step_u64, &[])
+        } else {
+            let mut ctx = project.definition_context();
+            ctx.song_step = Some(step_u64);
+            ctx.override_scope = project.override_scope_at(step_u64);
+            ctx
+        }
+    } else {
+        let mut ctx = project.definition_context();
+        ctx.song_step = Some(step_u64);
+        ctx.override_scope = project.override_scope_at(step_u64);
+        ctx
+    };
     let sources =
         project.trace_source_tree(&ctx, note.node, note.pattern_time, note.local_exception)?;
     Ok(ArrangementInspection { note, sources })

@@ -187,8 +187,12 @@ impl Project {
 
         match &played.kind {
             PlayedKind::Silence { id: silence_id, .. } => {
-                let underlying =
-                    self.occluded_placement_under_silence(lane, *silence_id, song_step);
+                let underlying = self.occluded_placement_under_silence(
+                    lane,
+                    *silence_id,
+                    played.instance,
+                    song_step,
+                );
                 let (ctx, root_node, pattern_time, stages) = if let Some((block, place)) =
                     underlying
                         .as_ref()
@@ -522,14 +526,111 @@ impl Project {
                             tree_children,
                         })
                     }
+                    TransformOp::Swing { amount } => {
+                        let mut tree_children = vec![(
+                            *main,
+                            roles.first().map_or("Notes", |(_, r)| *r).to_string(),
+                            stage_time,
+                        )];
+                        if stage_time.rem_euclid(2) == 0 {
+                            if let Some(prev_ctx) =
+                                self.prev_step_eval_context(ctx, *main, stage_time)
+                            {
+                                let prev_shift = self
+                                    .effective_node_param(
+                                        &prev_ctx,
+                                        effective_node,
+                                        NodeParam::SwingAmount,
+                                        *amount,
+                                    )
+                                    .clamp(
+                                        *super::SWING_AMOUNT.start(),
+                                        *super::SWING_AMOUNT.end(),
+                                    );
+                                if prev_shift > 0.0 {
+                                    let mut prev = Vec::with_capacity(4);
+                                    self.evaluate_notes_events_memoized(
+                                        &prev_ctx,
+                                        *main,
+                                        stage_time - 1,
+                                        1,
+                                        memo,
+                                        &mut prev,
+                                    )?;
+                                    if prev.iter().any(|ev| {
+                                        f64::from(ev.offset) + f64::from(prev_shift) >= 1.0
+                                    }) {
+                                        tree_children.push((
+                                            *main,
+                                            "Swing carry-over".into(),
+                                            stage_time - 1,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        Ok(StageChildren {
+                            bypassed: false,
+                            chain_next: Some((*main, stage_time)),
+                            chain_sides: Vec::new(),
+                            tree_children,
+                        })
+                    }
+                    TransformOp::Ratchet { count } => {
+                        let mut tree_children = vec![(
+                            *main,
+                            roles.first().map_or("Notes", |(_, r)| *r).to_string(),
+                            stage_time,
+                        )];
+                        if let Some(prev_ctx) = self.prev_step_eval_context(ctx, *main, stage_time)
+                        {
+                            let prev_n = (self
+                                .effective_node_param(
+                                    &prev_ctx,
+                                    effective_node,
+                                    NodeParam::RatchetCount,
+                                    f32::from(*count),
+                                )
+                                .round() as i32)
+                                .clamp(
+                                    i32::from(*super::RATCHET_COUNT.start()),
+                                    i32::from(*super::RATCHET_COUNT.end()),
+                                ) as u8;
+                            if prev_n > 1 {
+                                let mut prev = Vec::with_capacity(4);
+                                self.evaluate_notes_events_memoized(
+                                    &prev_ctx,
+                                    *main,
+                                    stage_time - 1,
+                                    1,
+                                    memo,
+                                    &mut prev,
+                                )?;
+                                if prev.iter().any(|ev| {
+                                    f64::from(ev.offset) + f64::from(prev_n - 1) / f64::from(prev_n)
+                                        >= 1.0
+                                }) {
+                                    tree_children.push((
+                                        *main,
+                                        "Ratchet carry-over".into(),
+                                        stage_time - 1,
+                                    ));
+                                }
+                            }
+                        }
+                        Ok(StageChildren {
+                            bypassed: false,
+                            chain_next: Some((*main, stage_time)),
+                            chain_sides: Vec::new(),
+                            tree_children,
+                        })
+                    }
                     TransformOp::Follow
                     | TransformOp::Mask
                     | TransformOp::Transpose { .. }
                     | TransformOp::Velocity { .. }
                     | TransformOp::Shape
                     | TransformOp::NotesFromValues { .. }
-                    | TransformOp::Swing { .. }
-                    | TransformOp::Ratchet { .. }
                     | TransformOp::Chance { .. }
                     | TransformOp::RangeFold { .. }
                     | TransformOp::Stack => {
@@ -568,7 +669,9 @@ impl Project {
         let mut visited = HashSet::new();
 
         while let Some((authored_node, stage_time, depth)) = pending.pop() {
-            if !visited.insert((authored_node, stage_time)) {
+            let (effective_node, override_scope) =
+                self.resolve_node_override(ctx.override_scope, authored_node);
+            if !visited.insert((effective_node, stage_time)) {
                 continue;
             }
             ensure!(
@@ -579,8 +682,6 @@ impl Project {
                 depth < MAX_DEPTH,
                 "Stage trace exceeds dependency depth {MAX_DEPTH}"
             );
-            let (effective_node, override_scope) =
-                self.resolve_node_override(ctx.override_scope, authored_node);
             let node = self
                 .node(effective_node)
                 .with_context(|| format!("Missing node {effective_node}"))?;
@@ -672,7 +773,10 @@ impl Project {
             if matches!(
                 node.body,
                 NodeBody::Apply {
-                    op: TransformOp::TimeScale { .. } | TransformOp::Arp { .. },
+                    op: TransformOp::TimeScale { .. }
+                        | TransformOp::Arp { .. }
+                        | TransformOp::Swing { .. }
+                        | TransformOp::Ratchet { .. },
                     ..
                 }
             ) {
@@ -781,7 +885,7 @@ impl Project {
         depth: usize,
         time: i64,
         displaced: bool,
-        visited: &mut HashSet<Id>,
+        visited: &mut HashSet<(Id, i64)>,
         memo: &mut EvalMemo,
         sources: &mut Vec<SourcePoint>,
     ) -> Result<()> {
@@ -793,7 +897,7 @@ impl Project {
         let (node, _) = self.resolve_node_override(ctx.override_scope, authored_node);
         let definition = self.node(node).context("Source node missing")?;
         let period = self.editor_period(node)?;
-        let reference_only = !visited.insert(node);
+        let reference_only = !visited.insert((node, time));
         let step = i128::from(time).rem_euclid(period as i128) as usize;
         sources.push(SourcePoint {
             node,
@@ -1793,5 +1897,258 @@ mod tests {
         assert_eq!(trace5.stages[0].stage_time, 1);
         assert_eq!(trace5.stages[1].node_name, "ConcatNode");
         assert_eq!(trace5.sounding_notes[0].midi, 62);
+    }
+
+    #[test]
+    fn every_and_concat_branches_do_not_falsely_warn_duplicate_control_target() {
+        let mut p = Project::empty();
+        p.bars = crate::domain::BarCount::new(1).unwrap();
+        p.racks
+            .push(Rack::voice(10, "Synth", RackPatch::default_synth()));
+        p.nodes.push(Node::named(
+            1,
+            "Base",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![NoteEvent::degree(0, 1)],
+            },
+        ));
+        p.nodes.push(Node::named(
+            2,
+            "CurveA",
+            NodeBody::Values {
+                period: 4,
+                unit: ValueUnit::Normalized,
+                mode: ValueMode::Hold,
+                points: vec![ValuePoint {
+                    step: 0,
+                    value: 0.25,
+                }],
+            },
+        ));
+        p.nodes.push(Node::named(
+            3,
+            "CurveB",
+            NodeBody::Values {
+                period: 4,
+                unit: ValueUnit::Normalized,
+                mode: ValueMode::Hold,
+                points: vec![ValuePoint {
+                    step: 0,
+                    value: 0.85,
+                }],
+            },
+        ));
+        p.nodes.push(Node::named(
+            4,
+            "CtrlA",
+            NodeBody::Apply {
+                op: TransformOp::Control {
+                    target: "cutoff".into(),
+                },
+                bypassed: false,
+                main: 1,
+                side: vec![2],
+            },
+        ));
+        p.nodes.push(Node::named(
+            5,
+            "CtrlB",
+            NodeBody::Apply {
+                op: TransformOp::Control {
+                    target: "cutoff".into(),
+                },
+                bypassed: false,
+                main: 1,
+                side: vec![3],
+            },
+        ));
+        // Mutually exclusive Every(2, CtrlA, CtrlB) targeting the same param on distinct cycles.
+        p.nodes.push(Node::named(
+            6,
+            "AltEvery",
+            NodeBody::Apply {
+                op: TransformOp::Every { interval: 2 },
+                bypassed: false,
+                main: 4,
+                side: vec![5],
+            },
+        ));
+        let mut lane = Lane::new(20, "Lead", 10);
+        lane.placements.push(Placement::new(100, 6, 0, 16));
+        p.lanes.push(lane);
+        p.validate().unwrap();
+
+        let warnings = p.check_control_warnings();
+        assert!(
+            !warnings.iter().any(|w| matches!(
+                w.kind,
+                crate::material::ControlWarningKind::DuplicateTarget { .. }
+            )),
+            "mutually exclusive Every branches must not emit DuplicateTarget: {warnings:?}"
+        );
+
+        // Wrapping AltEvery with an OUTER Control("cutoff") DOES genuinely collide with CtrlA/CtrlB.
+        p.nodes.push(Node::named(
+            7,
+            "OuterCtrl",
+            NodeBody::Apply {
+                op: TransformOp::Control {
+                    target: "cutoff".into(),
+                },
+                bypassed: false,
+                main: 6,
+                side: vec![2],
+            },
+        ));
+        p.lanes[0].placements[0].node = 7;
+        p.validate().unwrap();
+        let nested_warnings = p.check_control_warnings();
+        assert!(
+            nested_warnings.iter().any(|w| matches!(
+                w.kind,
+                crate::material::ControlWarningKind::DuplicateTarget { .. }
+            )),
+            "outer Control wrapping branch Control on same target must emit DuplicateTarget"
+        );
+    }
+
+    #[test]
+    fn inspect_event_and_trace_agree_under_section_key_harmony_carryover_and_multi_clock_parents() {
+        use crate::arrangement_view::{arrangement_notes, inspect_event, ArrangementRequest};
+
+        // 1. Section key + conductor harmony parity between inspect_event and trace_step.
+        let mut p = Project::empty();
+        p.bars = crate::domain::BarCount::new(1).unwrap();
+        p.root_midi = 60; // C4
+        p.scale = vec![0, 2, 4, 5, 7, 9, 11];
+        p.racks
+            .push(Rack::voice(10, "Lead", RackPatch::default_synth()));
+        p.nodes.push(Node::named(
+            1,
+            "Base",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![
+                    NoteEvent::degree(0, 1),
+                    NoteEvent::degree(1, 3).with_offset(0.75),
+                ],
+            },
+        ));
+        // Stack reading shared parent `Base` at two distinct clocks (0 and Shift(+1)) + Swing carry-over!
+        p.nodes.push(Node::named(
+            2,
+            "Shifted",
+            NodeBody::Apply {
+                op: TransformOp::Shift { steps: 1 },
+                bypassed: false,
+                main: 1,
+                side: Vec::new(),
+            },
+        ));
+        p.nodes.push(Node::named(
+            3,
+            "Stacked",
+            NodeBody::Apply {
+                op: TransformOp::Stack,
+                bypassed: false,
+                main: 1,
+                side: vec![2],
+            },
+        ));
+        p.nodes.push(Node::named(
+            4,
+            "Swung",
+            NodeBody::Apply {
+                op: TransformOp::Swing { amount: 0.40 },
+                bypassed: false,
+                main: 3,
+                side: Vec::new(),
+            },
+        ));
+        p.nodes.push(Node::named(
+            5,
+            "SecHarm",
+            NodeBody::Values {
+                period: 4,
+                unit: ValueUnit::Degrees,
+                mode: ValueMode::Hold,
+                points: vec![ValuePoint {
+                    step: 0,
+                    value: 2.0,
+                }],
+            },
+        ));
+        let mut lane = Lane::new(20, "Lead", 10);
+        lane.placements.push(Placement::new(100, 4, 0, 16));
+        p.lanes.push(lane);
+
+        let mut sec = Section::new(30, "Verse", 16);
+        sec.conductor.key = Some(crate::material::Key {
+            root_midi: 65, // F4 (shifted +5 semitones from song C4)
+            scale: vec![0, 2, 4, 5, 7, 9, 11],
+        });
+        sec.conductor.harmony = Some(5); // +2 degrees
+        p.sections.push(sec);
+        p.instances.push(SectionInstance::new(40, 30, 0));
+        p.validate().unwrap();
+
+        let flags = LiveFlags::default();
+        let compiled = p.compile_with_flags(&flags).unwrap();
+        let proj = arrangement_notes(
+            &p,
+            &compiled,
+            &flags,
+            ArrangementRequest {
+                start_step: 0,
+                step_count: 16,
+                lane: Some(20),
+            },
+        )
+        .unwrap();
+
+        // Find the Swing carry-over note landing on step 2 (from odd step 1 offset 0.75 + 0.40 = 1.15).
+        let carry_note = proj
+            .notes
+            .iter()
+            .find(|n| n.key.song_step == 2)
+            .expect("carry-over note on step 2");
+        let insp = inspect_event(&p, &compiled, &flags, carry_note.key).unwrap();
+        let step_trace = p.trace_step(20, 2, &[]).unwrap();
+
+        // Both inspect_event and trace_step see section key F4 + harmony +2 -> root 65, harmony 2.
+        assert_eq!(step_trace.key_root_midi, 65);
+        assert_eq!(step_trace.harmony_offset, 2);
+        // Swing carry-over traces `Stacked` (3) at step 1 (time 1) in addition to time 2.
+        assert!(
+            insp.sources
+                .iter()
+                .any(|s| s.node == 3 && s.time == 1 && s.role == "Swing carry-over"),
+            "inspect_event must trace Swing carry-over from time 1: {:?}",
+            insp.sources
+        );
+        // Multi-clock shared parent `Base` (1) is traced as a full non-reference entry at BOTH time 1 and time 0!
+        let base_non_ref_times: Vec<i64> = insp
+            .sources
+            .iter()
+            .filter(|s| s.node == 1 && !s.reference_only)
+            .map(|s| s.time)
+            .collect();
+        assert!(
+            base_non_ref_times.contains(&1) && base_non_ref_times.contains(&0),
+            "shared parent read at multiple clocks must not collapse distinct times into reference_only: {:?}",
+            insp.sources
+        );
+        // Verified key + harmony applied to evaluated value inside inspect_event (not song C4 / 0 harmony):
+        let root_src = insp
+            .sources
+            .iter()
+            .find(|s| s.node == 4 && s.time == 2)
+            .expect("root Swung source");
+        assert_eq!(
+            Some(&root_src.value),
+            step_trace.stages.last().map(|s| &s.output),
+            "inspect_event must evaluate under the same section key & harmony as trace_step"
+        );
     }
 }

@@ -473,6 +473,16 @@ fn add_covered(covered: &mut Vec<(u32, u32)>, from: u32, until: u32) {
     *covered = merged;
 }
 
+enum LaneSheetEntry<'a> {
+    SectionItem {
+        sheet: Sheet,
+        instance: &'a SectionInstance,
+        item: &'a Item,
+        abs_start: i32,
+    },
+    SongPlacement(&'a Placement),
+}
+
 impl Project {
     /// What every lane plays or silences once the sheets lie over one another.
     pub fn sheets(&self) -> Sheets<'_> {
@@ -483,6 +493,35 @@ impl Project {
                 .map(|lane| (lane.id, self.played(lane)))
                 .collect(),
         }
+    }
+
+    /// Every sheet entry for `lane` in exact descending sheet precedence:
+    /// later instance (`Instance > Section`) > earlier instance (`Instance > Section`) > `Song`.
+    fn lane_sheet_layers<'a>(&'a self, lane: &'a Lane) -> Vec<LaneSheetEntry<'a>> {
+        let mut instances_desc: Vec<(&SectionInstance, &Section)> =
+            self.placed_sections().collect();
+        instances_desc.sort_by_key(|(inst, _)| std::cmp::Reverse(inst.start_step));
+
+        let mut layers = Vec::new();
+        for (instance, section) in instances_desc {
+            for (sheet, items) in [
+                (Sheet::Instance, &instance.overrides),
+                (Sheet::Section, &section.items),
+            ] {
+                for item in items.iter().filter(|item| item.lane() == lane.id) {
+                    layers.push(LaneSheetEntry::SectionItem {
+                        sheet,
+                        instance,
+                        item,
+                        abs_start: instance.start_step as i32 + item.start_step(),
+                    });
+                }
+            }
+        }
+        for placement in &lane.placements {
+            layers.push(LaneSheetEntry::SongPlacement(placement));
+        }
+        layers
     }
 
     /// What one lane plays or silences, in song order.
@@ -496,139 +535,140 @@ impl Project {
             (from < until).then_some((from as u32, until as u32))
         };
 
-        // Process instances in descending `start_step` order, layering each instance's
-        // `Sheet::Instance` overrides ahead of its `Sheet::Section` items. This preserves
-        // `Instance > Section` within each instance while ensuring later instances
-        // consistently beat earlier instances across overlaps (such as a negative pickup
-        // beating an earlier instance's tail or silence override).
-        let mut instances_desc: Vec<(&SectionInstance, &Section)> =
-            self.placed_sections().collect();
-        instances_desc.sort_by_key(|(inst, _)| std::cmp::Reverse(inst.start_step));
-
         let mut played: Vec<Played<'a>> = Vec::new();
         let mut covered: Vec<(u32, u32)> = Vec::new();
 
-        let mut layer_items = |sheet: Sheet, instance: &'a SectionInstance, items: &'a [Item]| {
-            let inst_at = InstanceAt::from(instance);
-            for item in items.iter().filter(|item| item.lane() == lane.id) {
-                let abs_start = instance.start_step as i32 + item.start_step();
-                let Some((raw_from, raw_until)) = clip(abs_start, item.length_steps()) else {
-                    continue;
-                };
-                let visible = showing_through(raw_from, raw_until, &covered);
-                if visible.is_empty() {
-                    continue;
+        for entry in self.lane_sheet_layers(lane) {
+            match entry {
+                LaneSheetEntry::SectionItem {
+                    sheet,
+                    instance,
+                    item,
+                    abs_start,
+                } => {
+                    let Some((raw_from, raw_until)) = clip(abs_start, item.length_steps()) else {
+                        continue;
+                    };
+                    let visible = showing_through(raw_from, raw_until, &covered);
+                    if visible.is_empty() {
+                        continue;
+                    }
+                    let inst_at = InstanceAt::from(instance);
+                    let (kind, item_phase) = match item {
+                        Item::Play { placement, .. } => (
+                            PlayedKind::Play(Cow::Owned(
+                                item.placed(instance.start_step)
+                                    .expect("Item::Play always yields a Placement"),
+                            )),
+                            Some(placement.phase),
+                        ),
+                        Item::Silence {
+                            id, length_steps, ..
+                        } => (
+                            PlayedKind::Silence {
+                                id: *id,
+                                start_step: abs_start,
+                                length_steps: *length_steps,
+                            },
+                            None,
+                        ),
+                    };
+                    for (from, until) in visible {
+                        played.push(Played {
+                            kind: kind.clone(),
+                            from,
+                            until,
+                            sheet,
+                            instance: Some(inst_at),
+                            item_phase,
+                        });
+                        add_covered(&mut covered, from, until);
+                    }
                 }
-                let (kind, item_phase) = match item {
-                    Item::Play { placement, .. } => (
-                        PlayedKind::Play(Cow::Owned(
-                            item.placed(instance.start_step)
-                                .expect("Item::Play always yields a Placement"),
-                        )),
-                        Some(placement.phase),
-                    ),
-                    Item::Silence {
-                        id, length_steps, ..
-                    } => (
-                        PlayedKind::Silence {
-                            id: *id,
-                            start_step: abs_start,
-                            length_steps: *length_steps,
-                        },
-                        None,
-                    ),
-                };
-                for (from, until) in visible {
-                    played.push(Played {
-                        kind: kind.clone(),
-                        from,
-                        until,
-                        sheet,
-                        instance: Some(inst_at),
-                        item_phase,
-                    });
-                    add_covered(&mut covered, from, until);
+                LaneSheetEntry::SongPlacement(placement) => {
+                    let Some((raw_from, raw_until)) =
+                        clip(placement.start_step, placement.length_steps)
+                    else {
+                        continue;
+                    };
+                    for (from, until) in showing_through(raw_from, raw_until, &covered) {
+                        played.push(Played {
+                            kind: PlayedKind::Play(Cow::Borrowed(placement)),
+                            from,
+                            until,
+                            sheet: Sheet::Song,
+                            instance: None,
+                            item_phase: None,
+                        });
+                    }
                 }
-            }
-        };
-
-        // Precedence from highest to lowest:
-        // later instance (Instance > Section) > earlier instance (Instance > Section) > Song.
-        // Both `Play` and `Silence` items add to `covered`, blocking lower layers.
-        for &(instance, section) in &instances_desc {
-            layer_items(Sheet::Instance, instance, &instance.overrides);
-            layer_items(Sheet::Section, instance, &section.items);
-        }
-
-        for placement in &lane.placements {
-            let Some((raw_from, raw_until)) = clip(placement.start_step, placement.length_steps)
-            else {
-                continue;
-            };
-            for (from, until) in showing_through(raw_from, raw_until, &covered) {
-                played.push(Played {
-                    kind: PlayedKind::Play(Cow::Borrowed(placement)),
-                    from,
-                    until,
-                    sheet: Sheet::Song,
-                    instance: None,
-                    item_phase: None,
-                });
             }
         }
         played.sort_by_key(|p| p.from);
         played
     }
 
-    /// Return the placed block directly occluded beneath explicit silence `silence_id` on `lane`
-    /// at `song_step`, following exact sheet precedence (`descending-start Instance > Section > Song`).
-    /// Returns `None` if no lower sheet covers `song_step` or if another silence lies immediately below.
+    /// Return the placed block directly occluded beneath explicit silence `(silence_id, silence_instance)`
+    /// on `lane` at `song_step`, following exact sheet precedence (`descending-start Instance > Section > Song`)
+    /// within `[0, arrangement_steps)`. Returns `None` if no lower sheet covers `song_step` or if another
+    /// silence lies immediately below.
     pub fn occluded_placement_under_silence(
         &self,
         lane: &Lane,
         silence_id: Id,
+        silence_instance: Option<InstanceAt>,
         song_step: u32,
     ) -> Option<Block> {
+        let song_steps = self.arrangement_steps() as i64;
         let step_i64 = i64::from(song_step);
+        if step_i64 < 0 || step_i64 >= song_steps {
+            return None;
+        }
         let covers = |abs_start: i32, length: u32| -> bool {
-            let from = i64::from(abs_start);
-            let until = from + i64::from(length);
+            let from = i64::from(abs_start).max(0);
+            let until = (i64::from(abs_start) + i64::from(length)).min(song_steps);
             (from..until).contains(&step_i64)
         };
-        let mut instances_desc: Vec<(&SectionInstance, &Section)> =
-            self.placed_sections().collect();
-        instances_desc.sort_by_key(|(inst, _)| std::cmp::Reverse(inst.start_step));
 
         let mut passed_silence = false;
-        for (instance, section) in instances_desc {
-            for (items, home) in [
-                (&instance.overrides, Home::Instance(instance.into())),
-                (&section.items, Home::Section(instance.into())),
-            ] {
-                for item in items.iter().filter(|item| item.lane() == lane.id) {
-                    let abs_start = instance.start_step as i32 + item.start_step();
+        for entry in self.lane_sheet_layers(lane) {
+            match entry {
+                LaneSheetEntry::SectionItem {
+                    sheet,
+                    instance,
+                    item,
+                    abs_start,
+                } => {
                     if !covers(abs_start, item.length_steps()) {
                         continue;
                     }
+                    let inst_at = InstanceAt::from(instance);
                     if !passed_silence {
-                        if item.id() == silence_id {
+                        if item.id() == silence_id && Some(inst_at) == silence_instance {
                             passed_silence = true;
                         }
                         continue;
                     }
+                    let home = match sheet {
+                        Sheet::Instance => Home::Instance(inst_at),
+                        Sheet::Section => Home::Section(inst_at),
+                        Sheet::Song => Home::Song,
+                    };
                     return item
                         .as_play()
                         .map(|_| block_from_item(item, instance, home));
                 }
+                LaneSheetEntry::SongPlacement(placement) => {
+                    if !passed_silence {
+                        return None;
+                    }
+                    if covers(placement.start_step, placement.length_steps) {
+                        return self.block(placement.id, None);
+                    }
+                }
             }
         }
-        if !passed_silence {
-            return None;
-        }
-        lane.placements
-            .iter()
-            .find(|p| covers(p.start_step, p.length_steps))
-            .and_then(|p| self.block(p.id, None))
+        None
     }
 }
 
@@ -859,5 +899,117 @@ mod tests {
         assert_eq!(updated.as_play().unwrap().start_step, 120);
         assert_eq!(updated.as_play().unwrap().context, ContextMode::Own);
         assert_eq!(updated.as_play().unwrap().voice, place.voice);
+    }
+
+    #[test]
+    fn repeated_section_silence_resolves_each_instance_occluded_placement_independently() {
+        let mut p = Project::empty();
+        p.bars = crate::domain::BarCount::new(4).unwrap(); // 64 steps
+        p.racks
+            .push(Rack::voice(10, "Lead", RackPatch::default_synth()));
+        p.nodes.push(Node::named(
+            1,
+            "NoteA",
+            NodeBody::Notes {
+                length_steps: 1,
+                events: vec![NoteEvent::degree(0, 1)],
+            },
+        ));
+        p.nodes.push(Node::named(
+            2,
+            "NoteB",
+            NodeBody::Notes {
+                length_steps: 1,
+                events: vec![NoteEvent::degree(0, 5)],
+            },
+        ));
+        let mut lane = Lane::new(20, "Lead", 10);
+        // Two distinct song placements under the two visits of Section 30:
+        lane.placements.push(Placement::new(101, 1, 0, 32)); // under Visit 1 (steps 0..32)
+        lane.placements.push(Placement::new(102, 2, 32, 32)); // under Visit 2 (steps 32..64)
+        p.lanes.push(lane);
+
+        // One Section (30) containing ONE shared Item::Silence (id = 500) at local 0..16,
+        // instantiated TWICE at start 0 (inst 40) and start 32 (inst 41).
+        let mut sec = Section::new(30, "Hook", 32);
+        sec.items.push(Item::Silence {
+            id: 500,
+            lane: 20,
+            start_step: 0,
+            length_steps: 16,
+        });
+        p.sections.push(sec);
+        p.instances.push(SectionInstance::new(40, 30, 0));
+        p.instances.push(SectionInstance::new(41, 30, 32));
+        p.validate().unwrap();
+
+        let sheets = p.sheets();
+        let at_v1 = sheets.at(20, 4).unwrap();
+        let at_v2 = sheets.at(20, 36).unwrap();
+        assert!(at_v1.is_silence() && at_v2.is_silence());
+        assert_eq!(at_v1.id(), 500);
+        assert_eq!(at_v2.id(), 500);
+
+        let lane_ref = p.lane(20).unwrap();
+        let under_v1 = p
+            .occluded_placement_under_silence(lane_ref, 500, at_v1.instance, 4)
+            .expect("Visit 1 silence must uncover Song placement 101");
+        let under_v2 = p
+            .occluded_placement_under_silence(lane_ref, 500, at_v2.instance, 36)
+            .expect("Visit 2 silence must uncover Song placement 102");
+        assert_eq!(under_v1.id(), 101);
+        assert_eq!(under_v2.id(), 102);
+
+        // Out-of-bounds song step beyond arrangement length returns None.
+        assert!(p
+            .occluded_placement_under_silence(lane_ref, 500, at_v2.instance, 64)
+            .is_none());
+    }
+
+    #[test]
+    fn mid_span_occluded_placement_does_not_carry_over_feel_from_occluded_prior_step() {
+        let mut p = Project::empty();
+        p.bars = crate::domain::BarCount::new(1).unwrap(); // 16 steps
+        p.feel = Some(0.45); // heavy swing carries late odd-step notes into the next even step
+        p.racks
+            .push(Rack::voice(10, "Lead", RackPatch::default_synth()));
+        p.nodes.push(Node::named(
+            1,
+            "LateHit",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![
+                    // Odd step 1 with offset 0.70 + 0.45 swing = 1.15 -> carries into step 2!
+                    NoteEvent::degree(1, 1).with_offset(0.70),
+                ],
+            },
+        ));
+        let mut lane = Lane::new(20, "Lead", 10);
+        lane.placements.push(Placement::new(100, 1, 0, 16));
+        p.lanes.push(lane);
+
+        // Silence step 1 specifically so placement 100 is visible on [0..1) and [2..16).
+        let mut sec = Section::new(30, "S", 16);
+        sec.items.push(Item::Silence {
+            id: 500,
+            lane: 20,
+            start_step: 1,
+            length_steps: 1,
+        });
+        p.sections.push(sec);
+        p.instances.push(SectionInstance::new(40, 30, 0));
+        p.validate().unwrap();
+
+        let compiled = p.compile().unwrap();
+        let compiled_at_2 = compiled.step_events(2);
+        let resolved_at_2 = p.resolve_placement(100, 2).unwrap();
+        assert!(
+            compiled_at_2.is_empty(),
+            "compiled step 2 must have no feel carry-over from occluded step 1"
+        );
+        assert!(
+            resolved_at_2.events.is_empty(),
+            "resolve_placement(step 2) must match compile() and omit feel carry-over from occluded step 1"
+        );
     }
 }

@@ -1,7 +1,7 @@
 //! Lock-free shared audio state, command mailboxes, and atomic score publication.
 use super::capture::CaptureGate;
 use super::*;
-use crate::mix_engine::{score_effect_specs, ActiveEffect, PreparedEffect};
+use crate::mix_engine::{score_effect_specs, PreparedEffect};
 use cadence_core::mixer::{EffectKindTag, MAX_EFFECT_DEVICES, MAX_RACK_MODULATORS};
 use cadence_core::rack::{
     CompiledZoneGraph, RackPatch, RackZone, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
@@ -214,9 +214,9 @@ pub(super) struct ProjectPublication {
     /// Control-thread pre-allocated insert effects handed into `MixerEngine::adopt_prepared`
     /// with zero RT allocations and zero RT drops.
     pub(super) prepared_effects: Vec<PreparedEffect>,
-    /// Pre-sized (`capacity >= MAX_EFFECT_DEVICES`) retirement sink filled by the RT thread
-    /// with evicted [`ActiveEffect`] instances and dropped off-RT via `AtomicBoxSlot::reclaim`.
-    pub(super) retired_effects: Vec<ActiveEffect>,
+    /// Fixed-capacity retirement sink filled by the RT thread with evicted
+    /// [`ActiveEffect`] instances and dropped off-RT via `AtomicBoxSlot::reclaim`.
+    pub(super) retired_effects: crate::mix_engine::RetiredEffectSink,
     pub(super) generation: u64,
 }
 

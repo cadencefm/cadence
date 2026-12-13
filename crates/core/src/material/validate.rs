@@ -181,53 +181,43 @@ impl Project {
     /// periodic (no active `Chance`, `Arp(Random)`, or `NoteEvent.probability < 1.0`).
     /// Returns `None` when any active reachable node depends on unwrapped clock time or is missing.
     pub fn strictly_periodic_period(&self, node_id: Id) -> Option<u64> {
-        let mut pending = vec![node_id];
-        let mut seen = HashSet::new();
-        while let Some(id) = pending.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            let node = self.node(id)?;
-            match &node.body {
-                NodeBody::Notes { events, .. } => {
-                    if events.iter().any(|ev| ev.probability < 1.0) {
-                        return None;
+        self.node(node_id)?;
+        let stopped = self.visit_note_dag_in(
+            std::iter::once(node_id),
+            None,
+            super::eval::DagWalkOptions::ACTIVE_FULL_SUBGRAPH,
+            |node| {
+                let non_periodic = match &node.body {
+                    NodeBody::Notes { events, .. } => events.iter().any(|ev| ev.probability < 1.0),
+                    NodeBody::Variation { base, changes } => {
+                        self.node(*base).is_none()
+                            || changes
+                                .iter()
+                                .any(|c| c.events.iter().any(|ev| ev.probability < 1.0))
                     }
+                    NodeBody::Apply { op, main, side, .. } => {
+                        self.node(*main).is_none()
+                            || side.iter().any(|&s| self.node(s).is_none())
+                            || matches!(
+                                op,
+                                TransformOp::Chance { .. }
+                                    | TransformOp::Arp {
+                                        mode: ArpMode::Random,
+                                        ..
+                                    }
+                            )
+                    }
+                    _ => false,
+                };
+                if non_periodic {
+                    std::ops::ControlFlow::Break(())
+                } else {
+                    std::ops::ControlFlow::Continue(())
                 }
-                NodeBody::Variation { base, changes } => {
-                    if changes
-                        .iter()
-                        .any(|c| c.events.iter().any(|ev| ev.probability < 1.0))
-                    {
-                        return None;
-                    }
-                    pending.push(*base);
-                }
-                NodeBody::Apply {
-                    op,
-                    bypassed,
-                    main,
-                    side,
-                } => {
-                    if *bypassed && op.can_bypass() {
-                        pending.push(*main);
-                        continue;
-                    }
-                    if matches!(
-                        op,
-                        TransformOp::Chance { .. }
-                            | TransformOp::Arp {
-                                mode: ArpMode::Random,
-                                ..
-                            }
-                    ) {
-                        return None;
-                    }
-                    pending.push(*main);
-                    pending.extend_from_slice(side);
-                }
-                _ => {}
-            }
+            },
+        );
+        if stopped {
+            return None;
         }
         let period = self.node_period(node_id).ok()?;
         (period > 0 && i64::try_from(period).is_ok()).then_some(period)

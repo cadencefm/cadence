@@ -2163,7 +2163,15 @@ impl Project {
             self.node_type(place.node)? == NodeType::Notes,
             "Placement node is not Notes"
         );
-        self.sample_placement_step(lane, place, block.home.instance(), local_step, flags)
+        let sheets = self.sheets();
+        self.sample_placement_step(
+            &sheets,
+            lane,
+            place,
+            block.home.instance(),
+            local_step,
+            flags,
+        )
     }
 
     /// Resolve every in-bounds step of a block (on Song, Section, or Instance sheet)
@@ -2185,6 +2193,7 @@ impl Project {
             self.node_type(place.node)? == NodeType::Notes,
             "Placement node is not Notes"
         );
+        let sheets = self.sheets();
         let song_steps = self.arrangement_steps() as i64;
         let owner = block.home.instance();
         let mut samples = Vec::with_capacity(place.length_steps as usize);
@@ -2193,13 +2202,15 @@ impl Project {
             if song_step_i64 < 0 || song_step_i64 >= song_steps {
                 continue;
             }
-            samples.push(self.sample_placement_step(lane, place, owner, local_step, flags)?);
+            samples
+                .push(self.sample_placement_step(&sheets, lane, place, owner, local_step, flags)?);
         }
         Ok(samples)
     }
 
     fn sample_placement_step(
         &self,
+        sheets: &super::sheets::Sheets<'_>,
         lane: &Lane,
         place: &Placement,
         sheet_owner: Option<InstanceAt>,
@@ -2215,18 +2226,14 @@ impl Project {
             .ok()
             .context("Placement step falls outside song clock")?;
         let pattern_time = place.pattern_time(song_step_i64);
-        let source = |ls: u32| {
-            let at_step = i64::from(place.start_step) + i64::from(ls);
-            super::compile::StepSource {
-                time: place.pattern_time(at_step),
-                song_step: u64::try_from(at_step).ok(),
-                owner: sheet_owner,
-                exception: place
-                    .exceptions
-                    .iter()
-                    .find(|o| o.step == ls)
-                    .map(|o| o.events.as_slice()),
+        let prev_visible = match sheets.at(lane.id, u64::from(song_step)) {
+            Some(played)
+                if played.instance == sheet_owner
+                    && played.as_play().is_some_and(|p| p.id == place.id) =>
+            {
+                song_step > played.from
             }
+            _ => local_step > 0 && song_step > 0,
         };
         let mut sounding = Vec::with_capacity(4);
         self.sounding_events(
@@ -2236,8 +2243,9 @@ impl Project {
             Some(place.id),
             &place.voice,
             song_step % 2 == 1,
-            source(local_step),
-            (local_step > 0 && song_step > 0).then(|| source(local_step - 1)),
+            super::compile::placement_step_source(place, sheet_owner, song_step),
+            prev_visible
+                .then(|| super::compile::placement_step_source(place, sheet_owner, song_step - 1)),
             &[],
             &mut sounding,
         )?;
@@ -2586,14 +2594,48 @@ impl Project {
     pub fn inheritance(&self, id: Id) -> Inheritance {
         self.inheritance_in(id, None)
     }
+}
 
-    /// What the chain under `id` inherits in `scope` (honoring scoped `node_overrides`).
-    pub fn inheritance_in(&self, id: Id, scope: Option<NodeOverrideScope>) -> Inheritance {
-        let mut inherits = Inheritance {
-            harmony: true,
-            feel: true,
-        };
-        let mut pending = vec![id];
+/// Traversal policy for [`Project::visit_note_dag_in`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DagWalkOptions {
+    /// Invoke the visitor for bypassed bypassable stages (still descending only into `main`).
+    pub include_bypassed: bool,
+    /// Descend into all side inputs (`Value` / `Rhythm` / `Control` curves) in addition to Note branches.
+    pub follow_all_sides: bool,
+}
+
+impl DagWalkOptions {
+    /// Active Note-stage traversal: skip bypassed bypassable stages and descend into `main` plus
+    /// Note branches (`Every`, `Concat`, `Stack`).
+    pub const ACTIVE_NOTE_STAGES: Self = Self {
+        include_bypassed: false,
+        follow_all_sides: false,
+    };
+
+    /// Full active-subgraph traversal: skip bypassed bypassable stages and descend into `main`
+    /// plus every side input.
+    pub const ACTIVE_FULL_SUBGRAPH: Self = Self {
+        include_bypassed: false,
+        follow_all_sides: true,
+    };
+}
+
+impl Project {
+    /// Canonical scope-aware DFS traversal over reachable material stages in deterministic
+    /// main-before-side order, honoring `resolve_node_override`, bypassable stage skipping,
+    /// `Variation` bases, and branch inputs.
+    ///
+    /// Returns `true` if `visit` requested early stop via `ControlFlow::Break(())`.
+    pub fn visit_note_dag_in(
+        &self,
+        roots: impl IntoIterator<Item = Id>,
+        scope: Option<NodeOverrideScope>,
+        options: DagWalkOptions,
+        mut visit: impl FnMut(&Node) -> std::ops::ControlFlow<()>,
+    ) -> bool {
+        let mut pending: Vec<Id> = roots.into_iter().collect();
+        pending.reverse();
         let mut seen = HashSet::new();
         while let Some(raw_id) = pending.pop() {
             let (node_id, _) = self.resolve_node_override(scope, raw_id);
@@ -2611,88 +2653,107 @@ impl Project {
                     side,
                 } => {
                     if *bypassed && op.can_bypass() {
+                        if options.include_bypassed && visit(node).is_break() {
+                            return true;
+                        }
                         pending.push(*main);
                         continue;
                     }
-                    match op {
-                        TransformOp::Follow => {
-                            inherits.harmony = false;
-                            pending.push(*main);
+                    if visit(node).is_break() {
+                        return true;
+                    }
+                    let follow_sides = options.follow_all_sides
+                        || matches!(
+                            op,
+                            TransformOp::Every { .. } | TransformOp::Concat | TransformOp::Stack
+                        );
+                    if follow_sides {
+                        for &s in side.iter().rev() {
+                            pending.push(s);
                         }
-                        TransformOp::Swing { .. } => {
-                            inherits.feel = false;
-                            pending.push(*main);
-                        }
-                        TransformOp::NotesFromValues { .. } => {}
-                        TransformOp::Every { .. } | TransformOp::Concat | TransformOp::Stack => {
-                            pending.push(*main);
-                            pending.extend_from_slice(side);
-                        }
-                        _ => {
-                            pending.push(*main);
-                        }
+                    }
+                    if options.follow_all_sides
+                        || !matches!(op, TransformOp::NotesFromValues { .. })
+                    {
+                        pending.push(*main);
                     }
                 }
                 NodeBody::Variation { base, .. } => {
+                    if visit(node).is_break() {
+                        return true;
+                    }
                     pending.push(*base);
                 }
-                _ => {}
+                _ => {
+                    if visit(node).is_break() {
+                        return true;
+                    }
+                }
             }
         }
+        false
+    }
+
+    /// What the chain under `id` inherits in `scope` (honoring scoped `node_overrides`).
+    pub fn inheritance_in(&self, id: Id, scope: Option<NodeOverrideScope>) -> Inheritance {
+        let mut inherits = Inheritance {
+            harmony: true,
+            feel: true,
+        };
+        self.visit_note_dag_in(
+            std::iter::once(id),
+            scope,
+            DagWalkOptions::ACTIVE_NOTE_STAGES,
+            |node| {
+                if let NodeBody::Apply { op, .. } = &node.body {
+                    match op {
+                        TransformOp::Follow => inherits.harmony = false,
+                        TransformOp::Swing { .. } => inherits.feel = false,
+                        _ => {}
+                    }
+                }
+                if !inherits.harmony && !inherits.feel {
+                    std::ops::ControlFlow::Break(())
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                }
+            },
+        );
         inherits
     }
 
     /// True when the chain under `id` plays any degree-pitched note (which follows key and harmony).
     pub fn plays_degree_notes(&self, id: Id) -> bool {
+        self.plays_degree_notes_in(id, None)
+    }
+
+    /// True when the chain under `id` in `scope` plays any degree-pitched note.
+    pub fn plays_degree_notes_in(&self, id: Id, scope: Option<NodeOverrideScope>) -> bool {
         let has_degree = |events: &[NoteEvent]| {
             events.iter().any(|ev| {
                 !ev.pitch.is_absolute() || ev.chord.iter().any(|t| !t.pitch.is_absolute())
             })
         };
-        let mut pending = vec![id];
-        let mut seen = HashSet::new();
-        while let Some(node_id) = pending.pop() {
-            if !seen.insert(node_id) {
-                continue;
-            }
-            let Some(node) = self.node(node_id) else {
-                continue;
-            };
-            match &node.body {
-                NodeBody::Notes { events, .. } => {
-                    if has_degree(events) {
-                        return true;
-                    }
+        self.visit_note_dag_in(
+            std::iter::once(id),
+            scope,
+            DagWalkOptions::ACTIVE_NOTE_STAGES,
+            |node| match &node.body {
+                NodeBody::Notes { events, .. } if has_degree(events) => {
+                    std::ops::ControlFlow::Break(())
                 }
-                NodeBody::Variation { base, changes } => {
-                    if changes.iter().any(|c| has_degree(&c.events)) {
-                        return true;
-                    }
-                    pending.push(*base);
+                NodeBody::Variation { changes, .. }
+                    if changes.iter().any(|c| has_degree(&c.events)) =>
+                {
+                    std::ops::ControlFlow::Break(())
                 }
                 NodeBody::Apply {
-                    op,
-                    bypassed,
-                    main,
-                    side,
-                } => {
-                    if *bypassed && op.can_bypass() {
-                        pending.push(*main);
-                        continue;
-                    }
-                    match op {
-                        TransformOp::NotesFromValues { .. } => return true,
-                        TransformOp::Every { .. } | TransformOp::Concat | TransformOp::Stack => {
-                            pending.push(*main);
-                            pending.extend_from_slice(side);
-                        }
-                        _ => pending.push(*main),
-                    }
-                }
-                _ => {}
-            }
-        }
-        false
+                    op: TransformOp::NotesFromValues { .. },
+                    ..
+                } => std::ops::ControlFlow::Break(()),
+                _ => std::ops::ControlFlow::Continue(()),
+            },
+        )
     }
 
     /// Extract a literal `Rhythm` node from a `Notes` node (source or derived).

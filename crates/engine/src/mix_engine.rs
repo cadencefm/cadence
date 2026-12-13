@@ -483,6 +483,58 @@ impl PreparedEffect {
     }
 }
 
+/// Fixed-capacity heap-boxed retirement sink for evicted [`ActiveEffect`] instances.
+///
+/// Pre-allocated strictly off the audio thread to `MAX_EFFECT_DEVICES` slots so
+/// [`MixerEngine::adopt_prepared`] moves evicted effects off-RT with zero heap
+/// allocations and zero audio-thread drops.
+pub(crate) struct RetiredEffectSink {
+    slots: Box<[Option<ActiveEffect>]>,
+    len: usize,
+}
+
+impl RetiredEffectSink {
+    pub(crate) fn new() -> Self {
+        let mut slots = Vec::with_capacity(MAX_EFFECT_DEVICES);
+        slots.resize_with(MAX_EFFECT_DEVICES, || None);
+        Self {
+            slots: slots.into_boxed_slice(),
+            len: 0,
+        }
+    }
+
+    pub(crate) fn empty() -> Self {
+        Self {
+            slots: Box::new([]),
+            len: 0,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Store `effect` for off-RT reclamation without allocating.
+    /// Returns `Err(effect)` untouched if every slot is already occupied so the RT
+    /// thread never allocates and never drops an effect on the audio callback.
+    #[inline]
+    pub(crate) fn try_push(&mut self, effect: ActiveEffect) -> Result<(), ActiveEffect> {
+        if let Some(slot) = self.slots.get_mut(self.len) {
+            *slot = Some(effect);
+            self.len += 1;
+            Ok(())
+        } else {
+            Err(effect)
+        }
+    }
+}
+
 struct EffectSlot {
     id: Option<u64>,
     effect: Option<ActiveEffect>,
@@ -1007,7 +1059,7 @@ impl MixerEngine {
             test_sources: vec![[[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_RACKS].into_boxed_slice(),
         });
         let mut prepared = prepare_effects_for_score(score, sample_rate);
-        let mut retired = Vec::new();
+        let mut retired = RetiredEffectSink::empty();
         mixer.adopt_prepared(score, true, &mut prepared, &mut retired);
         mixer
     }
@@ -1065,23 +1117,23 @@ impl MixerEngine {
             })
         });
         let mut retired = if evicting {
-            Vec::with_capacity(MAX_EFFECT_DEVICES)
+            RetiredEffectSink::new()
         } else {
-            Vec::new()
+            RetiredEffectSink::empty()
         };
         self.adopt_prepared(score, boundary, &mut [], &mut retired);
     }
 
     /// Zero-alloc, zero-drop RT adoption of a new `ScoreWindow`: keeps unchanged
     /// live effects in place, moves newly prepared [`ActiveEffect`] instances out of
-    /// `prepared`, and pushes evicted instances into `retired` (pre-sized off-RT to
-    /// `>= MAX_EFFECT_DEVICES`) for off-RT deallocation.
+    /// `prepared`, and moves evicted instances into fixed-capacity `retired` for off-RT
+    /// deallocation.
     pub(crate) fn adopt_prepared(
         &mut self,
         score: &ScoreWindow,
         boundary: bool,
         prepared: &mut [PreparedEffect],
-        retired: &mut Vec<ActiveEffect>,
+        retired: &mut RetiredEffectSink,
     ) {
         let mut wanted = [(None::<u64>, EffectKindTag::Eq); MAX_EFFECT_DEVICES];
         let mut wanted_count = 0usize;
@@ -1111,11 +1163,12 @@ impl MixerEngine {
                 }
             } else {
                 if let Some(old) = slot.effect.take() {
-                    debug_assert!(
-                        retired.len() < retired.capacity(),
-                        "retired_effects must be pre-sized off-RT to >= MAX_EFFECT_DEVICES"
-                    );
-                    retired.push(old);
+                    if let Err(kept) = retired.try_push(old) {
+                        // Retirement sink is full (e.g. uncollected prior publication): keep
+                        // the existing effect in place rather than allocating or dropping on RT.
+                        slot.effect = Some(kept);
+                        continue;
+                    }
                 }
                 slot.id = None;
                 slot.bypassed = false;

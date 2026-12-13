@@ -12,7 +12,7 @@ use cadence_core::dsp::{
     control_stride_mask, one_pole_decay_ms, stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES,
     TAIL_SILENCE_FLOOR_F32,
 };
-use cadence_core::mixer::{RackRef, RackRole, MAX_EFFECT_DEVICES, MAX_RACKS};
+use cadence_core::mixer::{RackRef, RackRole, MAX_RACKS};
 use cadence_core::runtime::{sort_sample_bank, RackActivityTelemetry};
 use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow};
 use std::sync::atomic::{fence, Ordering};
@@ -125,7 +125,7 @@ impl Engine {
                 project: None,
                 samples: None,
                 prepared_effects: Vec::new(),
-                retired_effects: Vec::with_capacity(MAX_EFFECT_DEVICES),
+                retired_effects: crate::mix_engine::RetiredEffectSink::new(),
                 generation: project_generation,
             }),
             project_generation,
@@ -234,7 +234,7 @@ impl Engine {
                 project: Some(Box::new(score)),
                 samples: samples.map(Box::new),
                 prepared_effects,
-                retired_effects: Vec::with_capacity(MAX_EFFECT_DEVICES),
+                retired_effects: crate::mix_engine::RetiredEffectSink::new(),
                 generation: self.project_generation,
             },
             ProjectPublication::merge_from_previous,

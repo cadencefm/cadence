@@ -76,10 +76,11 @@ impl crate::view::FrameProjection<'_> {
         let step = query_time.max(0.0).floor() as u64;
         let frac = (query_time - query_time.floor()).clamp(0.0, 0.9999);
 
-        let mut active_roots: Vec<(Id, f64)> = Vec::new();
+        let mut active_roots: Vec<(Id, f64, Option<cadence_core::material::NodeOverrideScope>)> =
+            Vec::new();
         if let Some(aud) = self.playback.performance().audition {
             if aud.rack == rack_id {
-                active_roots.push((aud.node, query_time));
+                active_roots.push((aud.node, query_time, None));
             }
             if aud.solo {
                 // While solo auditioning, arranged lanes are silent.
@@ -116,14 +117,23 @@ impl crate::view::FrameProjection<'_> {
                                     + i64::from(state.entry.offset_steps)
                             }
                         };
-                        active_roots.push((state.entry.node, pat_step as f64 + frac));
+                        active_roots.push((
+                            state.entry.node,
+                            pat_step as f64 + frac,
+                            project.override_scope_at(step),
+                        ));
                         continue;
                     }
                 }
                 if let Some(played) = sheets.at(lane.id, step) {
                     if let Some(place) = played.as_play() {
                         let pat_time = place.pattern_time(step as i64) as f64 + frac;
-                        active_roots.push((place.node, pat_time));
+                        let scope = project.override_scope_for(project.conductor_owner(
+                            step,
+                            place.context,
+                            played.instance,
+                        ));
+                        active_roots.push((place.node, pat_time, scope));
                     }
                 }
             }
@@ -136,65 +146,79 @@ impl crate::view::FrameProjection<'_> {
     fn collect_chain_control_values(
         &self,
         rack: &cadence_core::rack::RackPatch,
-        active_roots: &[(Id, f64)],
+        active_roots: &[(Id, f64, Option<cadence_core::material::NodeOverrideScope>)],
         out: &mut HashMap<InstrumentParam, f32>,
     ) {
+        use cadence_core::material::{DagWalkOptions, NodeBody, TransformOp};
         if active_roots.is_empty() {
             return;
         }
         let project = self.playback.document().project();
-        for &(root_id, pat_time) in active_roots {
-            crate::controls::walk_chain_control_stages(
-                project,
+        for &(root_id, pat_time, scope) in active_roots {
+            project.visit_note_dag_in(
                 std::iter::once(root_id),
-                false,
-                |_stage_id, target, curve_id, _bypassed| {
-                    if let Ok(param) = resolve_control_for_rack(target, rack) {
-                        if let std::collections::hash_map::Entry::Vacant(e) = out.entry(param) {
-                            if let Some(val) = project
-                                .value_at(curve_id, pat_time)
-                                .ok()
-                                .filter(|v| v.is_finite())
-                                .map(|v| v.clamp(0.0, 1.0))
-                            {
-                                e.insert(val);
+                scope,
+                DagWalkOptions::ACTIVE_NOTE_STAGES,
+                |node| {
+                    if let NodeBody::Apply {
+                        op: TransformOp::Control { target },
+                        side,
+                        ..
+                    } = &node.body
+                    {
+                        if let Some(&curve_id) = side.first() {
+                            if let Ok(param) = resolve_control_for_rack(target, rack) {
+                                if let std::collections::hash_map::Entry::Vacant(e) =
+                                    out.entry(param)
+                                {
+                                    if let Some(val) = project
+                                        .value_at(curve_id, pat_time)
+                                        .ok()
+                                        .filter(|v| v.is_finite())
+                                        .map(|v| v.clamp(0.0, 1.0))
+                                    {
+                                        e.insert(val);
+                                    }
+                                }
                             }
                         }
                     }
+                    std::ops::ControlFlow::Continue(())
                 },
             );
         }
     }
 
     fn collect_rack_control_pills(&self, rack_id: Id) -> HashMap<InstrumentParam, Vec<String>> {
+        use cadence_core::material::{DagWalkOptions, NodeBody, TransformOp};
         let mut out: HashMap<InstrumentParam, Vec<String>> = HashMap::new();
         let project = self.playback.document().project();
         let Some(patch) = project.voice_patch(rack_id) else {
             return out;
         };
+        let scopes = project.active_override_scopes();
         for lane in project.lanes.iter().filter(|l| l.rack == rack_id) {
-            let roots = lane
-                .placements
-                .iter()
-                .map(|p| p.node)
-                .chain(lane.launch.iter().map(|l| l.node))
-                .chain(
-                    project
-                        .sheet_items()
-                        .filter(|item| item.lane() == lane.id)
-                        .filter_map(|item| item.as_play().map(|p| p.node)),
-                );
+            let roots = project.lane_root_nodes(lane);
             let mut lane_targets: HashSet<InstrumentParam> = HashSet::new();
-            crate::controls::walk_chain_control_stages(
-                project,
-                roots,
-                false,
-                |_stage_id, target, _curve_id, _bypassed| {
-                    if let Ok(param) = resolve_control_for_rack(target, patch) {
-                        lane_targets.insert(param);
-                    }
-                },
-            );
+            for &scope in &scopes {
+                project.visit_note_dag_in(
+                    roots.iter().copied(),
+                    scope,
+                    DagWalkOptions::ACTIVE_NOTE_STAGES,
+                    |node| {
+                        if let NodeBody::Apply {
+                            op: TransformOp::Control { target },
+                            ..
+                        } = &node.body
+                        {
+                            if let Ok(param) = resolve_control_for_rack(target, patch) {
+                                lane_targets.insert(param);
+                            }
+                        }
+                        std::ops::ControlFlow::Continue(())
+                    },
+                );
+            }
             if !lane_targets.is_empty() {
                 let pill = format!("Ctrl:{}", lane.name);
                 for param in lane_targets {
