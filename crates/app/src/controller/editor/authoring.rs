@@ -3,6 +3,17 @@ use super::*;
 use crate::controller::dispatch::authoring::Submission;
 use crate::drafts::{Creation, SheetAction, WorkflowContext, WorkflowOutcome};
 
+/// Narrow outcome of resolving an authoring property sheet action.
+pub(in crate::controller) enum SheetOutcome {
+    Done,
+    Dismiss,
+    PresentSheet(Box<PropertySheet>),
+    SubmitSheet(Box<Submission>),
+    BrowseSample(browser::BrowserTarget),
+    ChooseFolder,
+    Audition(AuditionRequest),
+}
+
 impl crate::Editor {
     pub(crate) fn workflow_context(
         &self,
@@ -93,15 +104,12 @@ impl crate::Editor {
         ))
     }
 
-    pub(in crate::controller) fn begin_create(&self) -> Reply {
-        Reply::PresentSheet(Box::new(PropertySheet::create(Some(self.origin()))))
+    pub(in crate::controller) fn begin_create(&self) -> Box<PropertySheet> {
+        Box::new(PropertySheet::create(Some(self.origin())))
     }
 
-    pub(in crate::controller) fn begin_authoring(&self, draft: Draft) -> Result<Reply> {
-        Ok(Reply::PresentSheet(Box::new(PropertySheet::material(
-            draft,
-            Some(self.origin()),
-        ))))
+    pub(in crate::controller) fn begin_authoring(&self, draft: Draft) -> Box<PropertySheet> {
+        Box::new(PropertySheet::material(draft, Some(self.origin())))
     }
 
     pub(in crate::controller) fn begin_workflow(
@@ -109,7 +117,7 @@ impl crate::Editor {
         playback: &Playback,
         assets: &AssetCatalogs,
         kind: WorkflowKind,
-    ) -> Result<Reply> {
+    ) -> Result<Box<PropertySheet>> {
         let context = self.workflow_context(playback, assets);
         self.begin_workflow_with_context(playback, assets, kind, context)
     }
@@ -154,12 +162,12 @@ impl crate::Editor {
         assets: &AssetCatalogs,
         kind: WorkflowKind,
         context: WorkflowContext,
-    ) -> Result<Reply> {
+    ) -> Result<Box<PropertySheet>> {
         let draft = self.draft_for(playback, assets, kind, context)?;
-        Ok(Reply::PresentSheet(Box::new(PropertySheet::for_workflow(
+        Ok(Box::new(PropertySheet::for_workflow(
             draft,
             Some(self.origin()),
-        ))))
+        )))
     }
     pub(in crate::controller) fn rack_workflow(
         &self,
@@ -167,7 +175,7 @@ impl crate::Editor {
         assets: &AssetCatalogs,
         rack: RackRef,
         kind: WorkflowKind,
-    ) -> Result<Reply> {
+    ) -> Result<Box<PropertySheet>> {
         let mut context = self.workflow_context(playback, assets);
         context.rack = Some(rack);
         self.begin_workflow_with_context(playback, assets, kind, context)
@@ -179,7 +187,7 @@ impl crate::Editor {
         assets: &AssetCatalogs,
         node: Option<Id>,
         address: Option<ParamRef>,
-    ) -> Result<Reply> {
+    ) -> Result<Box<PropertySheet>> {
         let mut ctx = self.workflow_context(playback, assets);
         ctx.node = node.or(ctx.node);
         ctx.mod_target = address.or(ctx.mod_target);
@@ -189,17 +197,17 @@ impl crate::Editor {
         self.begin_workflow_with_context(playback, assets, WorkflowKind::Modulation, ctx)
     }
 
-    pub(super) fn resolve_sheet(
+    pub(in crate::controller) fn resolve_sheet(
         &self,
         playback: &Playback,
         assets: &AssetCatalogs,
         action: SheetAction,
         origin: Option<Navigation>,
-    ) -> Result<Reply> {
+    ) -> Result<SheetOutcome> {
         let project = playback.document().project();
         Ok(match action {
-            SheetAction::Continue => Reply::Done,
-            SheetAction::Cancel => Reply::Dismiss,
+            SheetAction::Continue => SheetOutcome::Done,
+            SheetAction::Cancel => SheetOutcome::Dismiss,
             SheetAction::Create(choice) => {
                 let sheet = match choice {
                     Creation::Source(kind) => {
@@ -219,14 +227,16 @@ impl crate::Editor {
                         PropertySheet::for_workflow(draft, origin)
                     }
                 };
-                Reply::PresentSheet(Box::new(sheet))
+                SheetOutcome::PresentSheet(Box::new(sheet))
             }
             SheetAction::Submit(submission) => {
-                Reply::SubmitSheet(Box::new(Submission::Material(submission)))
+                SheetOutcome::SubmitSheet(Box::new(Submission::Material(submission)))
             }
             SheetAction::Workflow(outcome) => match outcome {
-                WorkflowOutcome::ChooseSample => Reply::Browse(browser::BrowserTarget::Workflow),
-                WorkflowOutcome::BrowseFolder => Reply::ChooseFolder,
+                WorkflowOutcome::ChooseSample => {
+                    SheetOutcome::BrowseSample(browser::BrowserTarget::Workflow)
+                }
+                WorkflowOutcome::BrowseFolder => SheetOutcome::ChooseFolder,
                 WorkflowOutcome::AuditionPreset(preset_id) => {
                     let (name, patch) = match &preset_id {
                         Some(id) => {
@@ -250,17 +260,17 @@ impl crate::Editor {
                             )
                         }
                     };
-                    Reply::Audition(AuditionRequest::Preset {
+                    SheetOutcome::Audition(AuditionRequest::Preset {
                         preset_id,
                         patch,
                         name,
                     })
                 }
                 WorkflowOutcome::Submit(plan) => {
-                    Reply::SubmitSheet(Box::new(Submission::Workflow(plan)))
+                    SheetOutcome::SubmitSheet(Box::new(Submission::Workflow(plan)))
                 }
-                WorkflowOutcome::Continue => Reply::Done,
-                WorkflowOutcome::Cancel => Reply::Dismiss,
+                WorkflowOutcome::Continue => SheetOutcome::Done,
+                WorkflowOutcome::Cancel => SheetOutcome::Dismiss,
             },
         })
     }

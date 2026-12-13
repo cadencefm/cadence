@@ -1,59 +1,21 @@
 //! Composition root. Only this module owns the complete session.
+use super::parameters::{Change, ParamPlan};
+use super::session::IncomingSong;
 use super::zones::{ZoneAddition, ZoneEdit};
 use super::EditDecision;
 use super::{
-    self as dispatch, material,
+    self as dispatch,
     playback::{self, Playback},
-    ExplicitTake, RegionChange,
+    ExplicitTake,
 };
-use super::{parameters::Change, session::IncomingSong};
 use crate::browser::BrowserTarget;
 use crate::controller::dispatch::playback::assets::{SampleIntent, SampleRequest};
-use crate::controller::dispatch::SelectionEdit;
-use crate::controller::{
-    editor::{Editor, Reply},
-    hardware::Hardware,
-};
-use crate::live_session::{LiveUpdate, MixFlag, SwitchIntent};
+use crate::controller::{editor::Editor, hardware::Hardware};
+use crate::live_session::LiveUpdate;
 use crate::perform::TakeDestination;
 use crate::workspace::{PlacementVisit, Visit};
 use crate::*;
 use cadence_core::config::UserConfig;
-
-/// A staged undo never enters the authored document. A kept passage
-/// extension is issued only by the live performance.
-enum AuthoredOperation {
-    Action(Action),
-    Parameter(HandGesture),
-    RecordNote {
-        note: u8,
-        velocity: cadence_core::domain::Velocity,
-        lane: Option<Id>,
-    },
-    Controller(midi::ControlMove),
-    Score(ScoreGesture),
-    Zone {
-        rack: Id,
-        zone: u16,
-        flag: MixFlag,
-        intent: SwitchIntent,
-    },
-    Bypass(BypassTarget),
-    Selection(SelectionEdit),
-    Sample(sample_deck::SampleEdit),
-    Browse(BrowserTarget),
-    ZoneEdit(Id, u16, ZoneEdit),
-    ZoneAddition(Id, ZoneAddition),
-    Timing(TimingChange),
-    InstallPreset(Id, Box<cadence_core::presets::RackPreset>),
-    SaveGroove(Id),
-    Submit(Box<super::authoring::Submission>),
-    Clipboard(clipboard::ClipboardOp),
-    Land(bounce::SampleLandingSpec),
-    Save(document::ProjectWrite),
-    History(HistoryStep),
-    Extend(overrides::KeepExtension),
-}
 
 struct SuspendedPreview {
     browser: crate::controller::editor::SuspendedView,
@@ -203,7 +165,7 @@ impl App {
                     self.feedback.show(message);
                 }
                 if let Some(extension) = extension {
-                    match self.on_authored_song(AuthoredOperation::Extend(extension)) {
+                    match self.with_authored_song(|app| app.playback.extend_passage(extension)) {
                         Ok(growth) => outcome.merge(growth),
                         Err(error) => self
                             .feedback
@@ -370,7 +332,9 @@ impl App {
             self.editor.graph_focused(),
         )?;
         let mut outcome = match plan {
-            Plan::Command(action) => self.execute(action)?,
+            Plan::Author(op) => self.execute_song_op(op)?,
+            Plan::Session(op) => self.execute_session(op)?,
+            Plan::Hardware(op) => self.execute_hardware(op)?,
             Plan::Save(save) => return self.save_asset(save),
             Plan::Write(edit) => self.publish(edit)?,
         };
@@ -390,7 +354,7 @@ impl App {
         let result = self
             .fields()
             .submit(state)
-            .and_then(|reply| self.respond(reply));
+            .and_then(|sub| self.execute_value_submission(sub));
         self.editor.finish_value(&result);
         match result {
             Ok(outcome) => Ok(outcome),
@@ -586,10 +550,172 @@ impl App {
         )
     }
 
-    /// Resolve each input once. Reconcile the visible windows after either
-    /// acceptance or rejection, without handing a caller an execution context.
-    pub fn apply(&mut self, command: impl Into<Command>) -> Result<Outcome> {
-        let result = self.dispatch(command.into());
+    /// Pure read-only inspection of a node and its musical context.
+    pub fn inspect_node(&self, node: Option<Id>) -> NodeInspection {
+        NodeInspection::read(self.document(), self.editor.workspace(), node)
+    }
+
+    /// Pure read-only inspection of resolved sample assets for the current score.
+    pub fn inspect_assets(&self) -> AssetsInspection {
+        self.assets.inspect_assets(self.document().compiled())
+    }
+
+    /// Execute a workspace, viewport, selection, or navigation transition.
+    /// Structurally cannot mutate the document, cancel a preview trial, or touch host I/O.
+    pub fn view(&mut self, op: impl Into<ViewOp>) -> Result<Outcome> {
+        let result = self.execute_view(op.into());
+        self.sync_viewports();
+        result
+    }
+
+    /// Execute a live performance, transport, loop, mix-flag, audition, or take-cursor transition.
+    /// Preserves active browser preview trials and never acquires document-commit authority.
+    pub fn live(&mut self, op: impl Into<LiveOp>) -> Result<Outcome> {
+        let result = self.execute_live(op.into());
+        self.sync_viewports();
+        result
+    }
+
+    /// Execute an authored song mutation through the single transactional publication boundary.
+    /// Suspends any active browser preview trial (restoring it on error) before committing.
+    pub fn author(&mut self, op: impl Into<SongOp>) -> Result<Outcome> {
+        let result = self.execute_authored(op.into());
+        self.sync_viewports();
+        result
+    }
+
+    /// Execute a hardware, MIDI, audio-input, or recording-capture operation.
+    /// Preserves active browser preview trials and cannot mutate the document.
+    pub fn hardware(&mut self, op: impl Into<HardwareOp>) -> Result<Outcome> {
+        let result = self.execute_hardware(op.into());
+        self.sync_viewports();
+        result
+    }
+
+    /// Execute a session persistence, asset-catalog, export, bounce, dialog, or quit operation.
+    /// Only this capability holds [`HostIo`], document-replacement, and quit authority.
+    pub fn session(&mut self, op: impl Into<SessionOp>) -> Result<Outcome> {
+        let result = self.execute_session(op.into());
+        self.sync_viewports();
+        result
+    }
+
+    /// Execute a material/pattern canvas pointer operation.
+    pub fn pointer_material(&mut self, op: pointer::MaterialOp) -> Result<Outcome> {
+        let result = self.execute_material_pointer(op);
+        self.sync_viewports();
+        result
+    }
+
+    /// Execute a score/arrangement/orbit pointer operation.
+    pub fn pointer_score(&mut self, op: pointer::ScoreOp) -> Result<Outcome> {
+        let result = self.execute_score_pointer(op);
+        self.sync_viewports();
+        result
+    }
+
+    /// Execute a mixer strip pointer operation.
+    pub fn pointer_mixer(&mut self, op: pointer::MixerOp) -> Result<Outcome> {
+        let result = self.execute_mixer_pointer(op);
+        self.sync_viewports();
+        result
+    }
+
+    /// Execute a Sound Rack chain pointer operation.
+    pub fn pointer_chain(&mut self, op: pointer::ChainOp) -> Result<Outcome> {
+        let result = self.execute_chain_pointer(op);
+        self.sync_viewports();
+        result
+    }
+
+    /// Execute an object-deck control pointer operation.
+    pub fn pointer_control(&mut self, op: pointer::ControlOp) -> Result<Outcome> {
+        let result = self.execute_control_pointer(op);
+        self.sync_viewports();
+        result
+    }
+
+    /// Execute a continuous pointer drag/scrub operation.
+    pub fn pointer_drag(&mut self, op: pointer::DragOp) -> Result<Outcome> {
+        let result = self.execute_drag_pointer(op);
+        self.sync_viewports();
+        result
+    }
+
+    /// Execute a source-addressed lens pointer operation (graph, sound rack, or sample deck).
+    pub fn pointer_lens(&mut self, op: pointer::LensOp) -> Result<Outcome> {
+        let result = self.execute_lens_pointer(op);
+        self.sync_viewports();
+        result
+    }
+
+    /// Execute a performance/bank/macro/take/devices pointer operation.
+    pub fn pointer_performance(&mut self, op: pointer::PerformanceOp) -> Result<Outcome> {
+        let result = self.execute_performance_pointer(op);
+        self.sync_viewports();
+        result
+    }
+
+    /// Execute a modal overlay, sheet, or radial ring pointer operation.
+    pub fn pointer_overlay(&mut self, op: pointer::OverlayOp) -> Result<Outcome> {
+        let result = self.execute_overlay_pointer(op);
+        self.sync_viewports();
+        result
+    }
+
+    /// Handle a decoded keyboard event.
+    pub fn key(&mut self, key: impl Into<DecodedKey>) -> Result<Outcome> {
+        let result = self.press(key.into());
+        self.sync_viewports();
+        result
+    }
+
+    /// Execute a named Studio command from the command catalog or palette.
+    pub fn studio(&mut self, command: StudioCommand) -> Result<Outcome> {
+        let result = self.execute_studio(command);
+        self.sync_viewports();
+        result
+    }
+
+    /// Execute an inline sample-browser action.
+    pub fn browser(&mut self, action: BrowserAction) -> Result<Outcome> {
+        let result = self
+            .editor
+            .browser_action(self.document(), action)
+            .and_then(|outcome| self.execute_browser_action(outcome));
+        self.sync_viewports();
+        result
+    }
+
+    /// Open a contextual radial menu for `target`.
+    pub fn open_menu(&mut self, target: RadialTarget, origin: RadialOrigin) -> Result<Outcome> {
+        let result = self.open_radial(target, origin);
+        self.sync_viewports();
+        result
+    }
+
+    /// Begin a pointer drag gesture so subsequent parameter edits coalesce into one undo entry.
+    pub fn begin_drag(&mut self) {
+        self.playback.finish_gesture();
+        self.editor.begin_drag(self.playback.document().revision());
+    }
+
+    /// End the active pointer drag gesture.
+    pub fn end_drag(&mut self) {
+        self.editor.end_drag();
+        self.playback.finish_gesture();
+    }
+
+    /// Toggle mute or solo on a lane, rack, or rack zone using the target's true authority domain.
+    pub fn toggle_mix(&mut self, target: MixTarget, flag: MixFlag) -> Result<Outcome> {
+        let result = self.change_mix(target, flag, SwitchIntent::Toggle);
+        self.sync_viewports();
+        result
+    }
+
+    /// Toggle bypass on a transform stage, module, effect, or rack modulator.
+    pub fn toggle_bypass(&mut self, target: BypassTarget) -> Result<Outcome> {
+        let result = self.execute_toggle_bypass(target);
         self.sync_viewports();
         result
     }
@@ -650,27 +776,41 @@ impl App {
 
     fn perform_midi(&mut self, op: midi::Operation) -> Result<(Outcome, String)> {
         use cadence_core::midi_map::MidiFeedback;
-        use midi::{Operation, Turn};
+        use midi::{MidiTransportOp, Operation, Turn};
         let (mut out, line1, line2) = match op {
             Operation::Unmapped => return Ok((Outcome::default(), "unmapped".into())),
-            Operation::Command(command, label) => {
-                let launch = match command.as_ref() {
-                    Command::Action(Action::Launch { lane, entry, .. }) => {
-                        Some(self.playback.lane_launch_label(*lane, entry.node))
+            Operation::Launch { lane, entry } => {
+                let name = self.playback.lane_launch_label(lane, entry.node);
+                let out = self.execute_live(LiveOp::Launch {
+                    lane,
+                    entry,
+                    at: None,
+                })?;
+                (out, "Launch Slot".into(), name)
+            }
+            Operation::Transport { op, label } => {
+                let out = match op {
+                    MidiTransportOp::Play => self.execute_live(LiveOp::Play { playing: true })?,
+                    MidiTransportOp::PlayPause => self.play_or_stop_preview()?,
+                    MidiTransportOp::Stop => self.execute_live(LiveOp::Stop)?,
+                    MidiTransportOp::ToggleRecord => self.toggle_midi_record()?,
+                    MidiTransportOp::ClearLoop => {
+                        self.execute_live(LiveOp::Loop(LoopChange::Clear))?
                     }
-                    _ => None,
+                    MidiTransportOp::LoopSection => self
+                        .execute_studio(StudioCommand::Transport(TransportCommand::LoopSection))?,
+                    MidiTransportOp::KeepAllOverrides => {
+                        self.execute_authored(ParamOp::KeepOverride { lane: None }.into())?
+                    }
                 };
-                let out = self.dispatch(*command)?;
-                if let Some(name) = launch {
-                    (out, "Launch Slot".into(), name)
-                } else if let Some(action) = label {
-                    (out, action.label().into(), self.status().to_owned())
-                } else {
-                    return Ok((out, self.status().to_owned()));
-                }
+                (out, label.into(), self.status().to_owned())
             }
             Operation::Switch { lane, flag, intent } => {
-                let out = self.change_mix(MixTarget::Lane(lane), flag, intent)?;
+                let out = self.execute_live(LiveOp::Mix {
+                    target: LiveMixTarget::Lane(lane),
+                    flag,
+                    intent,
+                })?;
                 let (name, state) = self.midi_surface().switch_display(lane, flag);
                 (out, name, state)
             }
@@ -679,12 +819,15 @@ impl App {
                     return Ok((Outcome::default(), String::new()));
                 };
                 let name = section.name.clone();
-                let out = self.dispatch(StudioCommand::JumpSection(section.id).into())?;
+                let out = self.execute_live(LiveOp::JumpSection {
+                    section: section.id,
+                    at: None,
+                })?;
                 (out, format!("Section {}", index + 1), name)
             }
             Operation::Tap => {
                 if let Some(bpm) = self.hardware.tap() {
-                    let out = self.execute(Action::SetTempo { bpm })?;
+                    let out = self.execute_authored(ScoreEdit::SetTempo { bpm }.into())?;
                     self.set_status(format!("Tap Tempo → {bpm:.1} BPM"));
                     (out, "Tap Tempo".into(), format!("{bpm:.1} BPM"))
                 } else {
@@ -701,32 +844,32 @@ impl App {
                     self.hardware.step_device_row(delta);
                     Outcome::default()
                 } else {
-                    let reply = self.editor.navigate(
+                    let nav = self.editor.navigate(
                         self.playback.document(),
                         &self.assets,
                         navigation::Motion::By(delta),
                     );
-                    self.respond(reply)?
+                    self.execute_navigate(nav)?
                 };
                 let (name, value) = self.midi_surface().selection_display(self.status());
                 (out, name, value)
             }
             Operation::Confirm => {
-                let reply = if self.editor.macros_focused() {
-                    Reply::Learn(None)
+                let out = if self.editor.macros_focused() {
+                    self.midi_learn(None)?
                 } else if self.editor.devices_focused() {
-                    self.editor.device_verb(
+                    let dev = self.editor.device_verb(
                         &self.playback,
                         &self.assets,
                         &self.hardware,
                         commands::TargetVerb::ActivateOrOpen,
-                    )?
+                    )?;
+                    self.execute_device_verb(dev)?
                 } else if self.editor.deck_focused() {
-                    Reply::OpenCurrent
+                    self.execute_open_current()?
                 } else {
-                    Reply::command(StudioCommand::PlayOrStopPreview)
+                    self.play_or_stop_preview()?
                 };
-                let out = self.respond(reply)?;
                 (out, "Confirm".into(), self.status().to_owned())
             }
             Operation::Control {
@@ -759,7 +902,7 @@ impl App {
                     position,
                     continuous,
                 };
-                let mut out = self.on_authored_song(AuthoredOperation::Controller(change))?;
+                let mut out = self.with_authored_song(|app| app.apply_controller(change))?;
                 let display = self.midi_surface().controller_label(
                     address,
                     position,
@@ -780,11 +923,8 @@ impl App {
                 let lane = attack.lane_id;
                 let mut out = self.hardware.press_note(channel, attack);
                 let label = if self.midi().recording() {
-                    match self.on_authored_song(AuthoredOperation::RecordNote {
-                        note,
-                        velocity,
-                        lane,
-                    }) {
+                    match self.with_authored_song(|app| app.record_midi_note(note, velocity, lane))
+                    {
                         Ok(recorded) => out.merge(recorded),
                         Err(error) => self.set_status(format!("MIDI Rec skipped: {error:#}")),
                     }
@@ -901,7 +1041,8 @@ impl App {
                 .map(|(t, _)| t)
         });
         let Some(target) = target else {
-            return self.respond(Reply::Message("No MIDI target selected to unlearn".into()));
+            self.set_status("No MIDI target selected to unlearn");
+            return Ok(Outcome::default());
         };
         let result = self.hardware.unlearn(self.io.as_ref(), target);
         Ok(self.device_outcome(result))
@@ -948,7 +1089,7 @@ impl App {
     }
 
     pub fn press_key(&mut self, stroke: &str) -> Result<Outcome> {
-        self.apply(DecodedKey {
+        self.key(DecodedKey {
             event: parse_key_stroke(stroke)?,
             sustain: false,
         })
@@ -962,7 +1103,7 @@ impl App {
         KeySequence::from_steps(steps)?
             .0
             .into_iter()
-            .map(|key| self.apply(key))
+            .map(|key| self.key(key))
             .collect()
     }
 
@@ -986,95 +1127,29 @@ impl App {
                 key,
                 decoded.sustain,
             )
-            .and_then(|reply| self.respond(reply));
+            .and_then(|route| self.execute_key_route(route));
         self.editor.finish_key(before);
         result
     }
 
-    fn dispatch(&mut self, command: Command) -> Result<Outcome> {
-        match command {
-            Command::BeginDrag => {
-                self.playback.finish_gesture();
-                self.editor.begin_drag(self.playback.document().revision());
-                Ok(Outcome::default())
-            }
-            Command::EndDrag => {
-                self.editor.end_drag();
-                self.playback.finish_gesture();
-                Ok(Outcome::default())
-            }
-            Command::Key(key) => self.press(key),
-            Command::Midi(event) => self.midi_input(event),
-            Command::ArmFromHere => {
-                self.playback.arm_from_here();
-                Ok(Outcome::default())
-            }
-            Command::OpenMenu(target, origin) => self.respond(Reply::Radial(target, origin)),
-            Command::Recover {
-                checkpoint,
-                project,
-                flags,
-            } => self.recover(&checkpoint, *project, flags),
-            Command::WriteProjectCopy(path) => {
-                self.save_document(document::SaveRequest::Copy(path))
-            }
-            Command::SupplyPresets(presets) => {
-                self.assets.supply_presets(presets);
-                if self.editor.reconcile_presets(self.assets.presets()) {
-                    self.preview_browser_selection()
-                } else {
-                    Ok(Outcome::default())
+    fn execute_toggle_bypass(&mut self, target: BypassTarget) -> Result<Outcome> {
+        if let BypassTarget::Module { rack, zone, module } = target {
+            if let Some(module_ref) = self
+                .document()
+                .authored_project()
+                .voice_patch(rack)
+                .and_then(|v| v.zone(zone))
+                .and_then(|z| z.module(module))
+            {
+                if !module_ref.kind.tag().is_bypassable() {
+                    return self.execute_live(LiveOp::toggle_mix(
+                        LiveMixTarget::Rack(RackRef::Rack(rack)),
+                        MixFlag::Mute,
+                    ));
                 }
-            }
-            Command::FileSelection { request, path } => {
-                let reply =
-                    self.editor
-                        .consume_dialog(&request, self.dialog_context(), path.clone())?;
-                let outcome = self.respond(reply)?;
-                if let Some(path) = path {
-                    self.editor.accept_dialog_path(&path);
-                }
-                Ok(outcome)
-            }
-            Command::Confirm(verb) => self.confirm(verb),
-            Command::Action(action) => self.execute(action),
-            Command::Browser(action) => {
-                let reply = self.editor.browser_action(self.document(), action)?;
-                self.respond(reply)
-            }
-            Command::ToggleMute(target) => {
-                self.change_mix(target, MixFlag::Mute, SwitchIntent::Toggle)
-            }
-            Command::ToggleSolo(target) => {
-                self.change_mix(target, MixFlag::Solo, SwitchIntent::Toggle)
-            }
-            Command::ToggleBypass(target) => {
-                self.on_authored_song(AuthoredOperation::Bypass(target))
-            }
-            Command::Take(gesture) => {
-                self.feedback.navigated(self.playback.take_cursor(gesture));
-                Ok(Outcome::default())
-            }
-            Command::Score(change) => self.on_authored_song(AuthoredOperation::Score(change)),
-            Command::Workspace(operation) => self.reframe(operation),
-            Command::Pointer(operation) => self.pointer(operation),
-            Command::Studio(command) => {
-                let reply = command.resolve(
-                    &mut self.editor,
-                    &self.playback,
-                    &self.assets,
-                    self.hardware.capture().devices().tab,
-                )?;
-                self.respond(reply)
-            }
-            Command::Parameter(change) => {
-                self.on_authored_song(AuthoredOperation::Parameter(change))
-            }
-            Command::Cursor(cursor) => {
-                self.move_cursor(cursor);
-                Ok(Outcome::default())
             }
         }
+        self.execute_authored(RackOp::Bypass(target, SwitchIntent::Toggle).into())
     }
 
     /// The active lenses expose selection and geometry. Workspace transitions
@@ -1206,7 +1281,7 @@ impl App {
                 .context("Preset no longer available")?
                 .to_preset(),
             Import(path) => match self.file_defaults().listing.identify(&path)? {
-                Kind::Take => return self.execute(Action::LoadTake { path }),
+                Kind::Take => return self.execute_session(SessionOp::LoadTake { path }),
                 Kind::Json => {
                     if self.document().dirty() {
                         self.io
@@ -1220,7 +1295,7 @@ impl App {
                     let outcome = if matches!(kind, Kind::MidiProfile) {
                         self.load_midi_profile_from_path(&path)?
                     } else {
-                        self.execute(Action::LoadGrooveBank { path })?
+                        self.execute_session(SessionOp::LoadGrooveBank { path })?
                     };
                     self.editor.finish_import();
                     return Ok(outcome);
@@ -1233,8 +1308,7 @@ impl App {
             },
         };
         let rack = self.voice_target(None)?;
-        let out =
-            self.on_authored_song(AuthoredOperation::InstallPreset(rack, Box::new(preset)))?;
+        let out = self.with_authored_song(|app| app.install_preset(rack, preset))?;
         self.editor.finish_import();
         if self.editor.detail_rack() != Some(RackRef::Rack(rack)) || !self.editor.deck_focused() {
             if let Err(error) = self.visit(Visit::Rack(RackRef::Rack(rack))) {
@@ -1357,35 +1431,6 @@ impl App {
         Ok(Outcome::default())
     }
 
-    fn pointer(&mut self, operation: PointerOp) -> Result<Outcome> {
-        use pointer::{OverlayOp, SheetOp, ViewportOp};
-        let scrolling = matches!(
-            operation,
-            PointerOp::Viewport(ViewportOp::ScrollDeck { .. } | ViewportOp::ScrollGraph { .. })
-                | PointerOp::Overlay(OverlayOp::Sheet(_, SheetOp::Scroll(_)))
-        );
-        let anchors = (!scrolling).then(|| self.editor.workspace().viewport_anchors());
-        if !matches!(operation, PointerOp::Drag(_)) && !self.editor.input().drag().is_active() {
-            self.playback.finish_gesture();
-        }
-        let before = self.document().revision();
-        let result = self
-            .editor
-            .resolve_pointer(
-                operation,
-                &self.playback,
-                &self.assets,
-                self.hardware.config(),
-            )
-            .and_then(|reply| self.respond(reply));
-        self.editor
-            .finish_pointer(before, self.playback.document().revision(), anchors);
-        if let Err(error) = &result {
-            self.feedback.show(format!("{error:#}"));
-        }
-        result
-    }
-
     fn dismiss(&mut self) -> Result<Outcome> {
         use state::Dismissal;
         if let Some(top) = self.editor.overlays().top() {
@@ -1454,12 +1499,12 @@ impl App {
                 frames,
             })?;
         }
-        let reply = command.resolve(&mut self.editor, &self.playback, &self.assets, target)?;
-        self.respond(reply)
+        let outcome = command.resolve(&mut self.editor, &self.playback, &self.assets, target)?;
+        self.execute_sample_outcome(outcome)
     }
 
     fn reveal_target(&mut self) -> Result<bool> {
-        let Some(reply) = self.editor.pointed_subject(
+        let Some(outcome) = self.editor.pointed_subject(
             self.playback.document(),
             &self.assets,
             Parameters::for_edit(
@@ -1470,445 +1515,8 @@ impl App {
         ) else {
             return Ok(false);
         };
-        self.respond(reply)?;
+        self.execute_reveal_outcome(outcome)?;
         Ok(true)
-    }
-
-    fn respond(&mut self, reply: Reply) -> Result<Outcome> {
-        match reply {
-            Reply::Back => {
-                return match self.playback.try_cancel_pending(false)? {
-                    Some(update) => Ok(self.report_live(update)),
-                    None => self.reframe(WorkspaceOp::Back),
-                }
-            }
-            Reply::Target(verb, modifiers) => {
-                if !self.reveal_target()? {
-                    return Ok(Outcome::default());
-                }
-                if self
-                    .editor
-                    .workspace()
-                    .focused_canvas()
-                    .is_some_and(|c| verb.suspends_follow(c))
-                {
-                    self.interrupt_follow();
-                }
-                let reply = verb.resolve(
-                    &mut self.editor,
-                    &self.playback,
-                    &self.assets,
-                    &self.hardware,
-                    modifiers,
-                )?;
-                return self.respond(reply);
-            }
-            Reply::RadialTarget => {
-                let (target, origin) = self.commands().menu().radial_target_from_hover_or_focus();
-                if !self.reveal_target()? {
-                    return Ok(Outcome::default());
-                }
-                return self.respond(Reply::Radial(target, origin));
-            }
-            Reply::Radial(target, origin) => {
-                if target == RadialTarget::Leader(RadialLeader::Lens) {
-                    if let Some(tile) = self
-                        .editor
-                        .workspace()
-                        .hovered_context()
-                        .and_then(|h| h.tile)
-                    {
-                        self.reframe(WorkspaceOp::FocusTile(tile))?;
-                    }
-                }
-                let (menu, prompt) = self.commands().menu().start(target, origin);
-                self.editor.show_radial(menu);
-                self.feedback.show_radial(prompt);
-            }
-            Reply::Petal(command) => {
-                if !command.retain_menu() {
-                    self.dismiss()?;
-                }
-                let reply = command.resolve(&mut self.editor, &self.playback, &self.assets)?;
-                return self.respond(reply);
-            }
-            Reply::BindRing(address, label) => {
-                let child = self
-                    .commands()
-                    .menu()
-                    .build_param_bind_ring(address, &label);
-                if let Some(prompt) = self.editor.enter_binding_ring(child) {
-                    self.feedback.show_radial(prompt)
-                }
-            }
-            Reply::NoteEntry(node, step, field) => {
-                let reply = self
-                    .fields()
-                    .begin_note_sculpt_value_input(node, step, field)?;
-                return self.respond(reply);
-            }
-            Reply::Unlearn => return self.unlearn_midi_target(),
-            Reply::Done => {}
-            Reply::LeaveFollow(label) => {
-                self.finish_selection(workspace::CursorEffect::LeaveFollow);
-                if let Some(label) = label {
-                    self.feedback.show(label);
-                }
-            }
-            Reply::Seek(step) => {
-                self.move_cursor(Cursor::Score(None, step));
-                return self.execute(Action::CueSelection {
-                    play: self.playback.playing(),
-                });
-            }
-            Reply::ReplaceLaneRack(id) => {
-                let reply = self
-                    .editor
-                    .open_replace_lane_rack(self.playback.document(), id)?;
-                return self.respond(reply);
-            }
-            Reply::AssignMacro(index) => {
-                self.move_cursor(Cursor::Macro(index.into()));
-                self.set_status(format!(
-                    "Drag to a dial or fader to assign M{}",
-                    usize::from(index) + 1
-                ));
-            }
-            Reply::MacroPosition { index, value } => {
-                self.move_cursor(Cursor::MacroBinding {
-                    index,
-                    binding: None,
-                });
-                return self
-                    .dispatch(HandGesture::Position(ParamRef::Macro { index }, value).into());
-            }
-            Reply::Scrub { index, norm } => {
-                let reply = self.editor.scrub_petal(index, norm);
-                return self.respond(reply);
-            }
-            Reply::Zoom(zoom) => {
-                if let Some(message) = self.editor.zoom_focused(&self.playback, &self.assets, zoom)
-                {
-                    self.feedback.show(message);
-                }
-            }
-            Reply::ScrollDevices(delta) => self.hardware.scroll_device_rows(delta),
-            Reply::Card(motion) => {
-                self.editor
-                    .navigate_card(self.playback.document(), &self.assets, motion)
-            }
-            Reply::SampleFolder(path) => self
-                .feedback
-                .show(self.editor.apply_workflow_sample_folder(path)?),
-            Reply::ChooseFolder => return self.issue_dialog(file_hub::DialogTarget::Workflow),
-            Reply::SubmitSheet(submission) => {
-                let result = self.on_authored_song(AuthoredOperation::Submit(submission));
-                return match result {
-                    Ok(outcome) => Ok(outcome),
-                    Err(error) => {
-                        let message = format!("{error:#}");
-                        self.editor.sheet_outcome(Some(&message));
-                        self.feedback.show(message);
-                        Ok(Outcome::default())
-                    }
-                };
-            }
-            Reply::PresentSheet(sheet) => {
-                let mut out = self.cancel_active_preview_browser()?;
-                self.feedback.show(self.editor.show_properties(sheet));
-                out.merge(self.hardware.release_held());
-                return Ok(out);
-            }
-            Reply::ReleaseNotes => return Ok(self.hardware.release_held()),
-            Reply::Message(message) => self.feedback.show(message),
-            Reply::Command(command) => return self.dispatch(command),
-            Reply::Offer(picker) => {
-                let reply = self.editor.open_picker(*picker);
-                return self.respond(reply);
-            }
-            Reply::Visit(visit) => return self.visit(visit),
-            Reply::ControlVisit(visit, target) => {
-                let out = self.visit(visit)?;
-                self.editor.reveal_parameter(
-                    self.playback.document(),
-                    Parameters::for_edit(
-                        &self.playback,
-                        &self.assets,
-                        self.editor.workspace().arrange().step,
-                    ),
-                    target,
-                );
-                return Ok(out);
-            }
-            Reply::Audition(request) => return self.audition(request),
-            Reply::Clipboard(op) => return self.on_authored_song(AuthoredOperation::Clipboard(op)),
-            Reply::Select(edit) => {
-                return self.on_authored_song(AuthoredOperation::Selection(edit))
-            }
-            Reply::SelectDevice { row, activate } => {
-                if self.hardware.select_device_row(row).is_some() && activate {
-                    let reply = self.editor.device_verb(
-                        &self.playback,
-                        &self.assets,
-                        &self.hardware,
-                        commands::TargetVerb::ActivateOrOpen,
-                    )?;
-                    return self.respond(reply);
-                }
-            }
-            Reply::KeepMarkedTake => {
-                let outcome = self.execute(self.playback.takes().keep_selection())?;
-                self.playback.take_cursor(TakeGesture::Finish);
-                return Ok(outcome);
-            }
-            Reply::LaunchPart(slot) => {
-                let lane = self
-                    .editor
-                    .input()
-                    .lane_layer()
-                    .context("Lane layer closed")?;
-                let entry = self.playback.lane_launch_at(lane, slot)?;
-                let out = self.execute(Action::Launch {
-                    lane,
-                    entry,
-                    at: None,
-                })?;
-                self.editor.consume_lane_layer();
-                return Ok(out);
-            }
-            Reply::ActivateMacro => {
-                let reply = self.editor.macro_verb(
-                    &self.playback,
-                    &self.assets,
-                    commands::TargetVerb::ActivateOrOpen,
-                )?;
-                return self.respond(reply);
-            }
-            Reply::Control(row, action) => {
-                let parameters = Parameters::for_edit(
-                    &self.playback,
-                    &self.assets,
-                    self.editor.workspace().arrange().step,
-                );
-                let reply =
-                    self.editor
-                        .control_row(self.playback.document(), parameters, row, action)?;
-                return self.respond(reply);
-            }
-            Reply::OpenCurrent => {
-                let reply = self.editor.open_current(&self.playback, &self.assets)?;
-                return self.respond(reply);
-            }
-            Reply::Browse(target) => {
-                return self.on_authored_song(AuthoredOperation::Browse(target))
-            }
-            Reply::OpenParameter(address) => {
-                let request = self
-                    .fields()
-                    .begin_param_value_input(address, String::new())?;
-                return self.respond(request);
-            }
-            Reply::Prompt(input, label) => {
-                if self
-                    .editor
-                    .present_value(input, self.playback.document().project())
-                {
-                    self.interrupt_follow();
-                }
-                self.feedback.show(label);
-                return Ok(self.hardware.release_held());
-            }
-            Reply::SubmitField => return self.submit_field(),
-            Reply::Dismiss => return self.dismiss(),
-            Reply::Jam(enabled) => return self.change_performance_mode(enabled),
-            Reply::Help(tab, scroll) => {
-                let entries = self.commands().studio_shortcuts().help_entries();
-                let reply = self.editor.open_help_overlay(entries, tab, scroll);
-                return self.respond(reply);
-            }
-            Reply::Palette => {
-                let palette = self.commands().palette();
-                self.editor.open_palette(palette);
-                self.feedback.clear();
-            }
-            Reply::ResetPickup(label) => {
-                self.hardware.reset_midi_pickup();
-                self.feedback.show(label.into());
-            }
-            Reply::Presets(rack) => return self.browse_presets(rack),
-            Reply::Grooves(device) => return self.browse_grooves(device),
-            Reply::Setting(change) => return self.change_preference(change),
-            Reply::ResetConfig => {
-                self.activate_config(self.hardware.reset_preferences())?;
-                self.reload_sample_library_from_config();
-                self.feedback.show("Settings reset to defaults".into());
-                if let Some(key) = self.commands().shortcut_hint(StudioCommand::SaveConfig) {
-                    self.feedback.append(&format!(" · {key} saves config.json"));
-                }
-            }
-            Reply::CyclePicker => {
-                let reply = self
-                    .editor
-                    .open_cycle_boundary_picker(self.playback.document())?;
-                return self.respond(reply);
-            }
-            Reply::SettingsFolder(kind) => {
-                return self.issue_dialog(file_hub::DialogTarget::Settings(kind))
-            }
-            Reply::SaveProject => return self.save_document(document::SaveRequest::Current(None)),
-            Reply::NewProject => return self.request_new_project(),
-            Reply::JamNote {
-                key,
-                midi,
-                velocity,
-                sustain,
-            } => {
-                let project = self.document().project();
-                let Some(attack) = self.editor.jam_attack(project, midi, velocity, sustain)? else {
-                    return self.audition(AuditionRequest::JamNote { midi, velocity });
-                };
-                self.assets.rack_samples_ready(project, attack.rack_id)?;
-                return Ok(self.hardware.play_jam_key(key, attack));
-            }
-            Reply::FireStage => {
-                let update = self
-                    .playback
-                    .fire_from_jam(self.editor.workspace().arrange().step)?;
-                return Ok(update.map(|u| self.report_live(u)).unwrap_or_default());
-            }
-            Reply::ClearLaneFlag(flag) => {
-                let update = self.playback.clear_every_lane_flag(flag)?;
-                return Ok(self.report_live(update));
-            }
-            Reply::ReviewStage => {
-                use crate::live_session::Review;
-                match self.playback.review_stage()? {
-                    Review::Notice(message) => self.set_status(message),
-                    Review::Pending => {
-                        return self.respond(Reply::Radial(
-                            RadialTarget::Leader(RadialLeader::Stage),
-                            self.editor.workspace().radial_origin(),
-                        ))
-                    }
-                }
-            }
-            Reply::Learn(address) => return self.midi_learn(address),
-            Reply::MidiRecord => {
-                self.playback.finish_gesture();
-                let update = self.hardware.toggle_midi_record(self.playback.playing());
-                let mut out = self.device_outcome(update);
-                self.sync_midi_feedback(&mut out);
-                return Ok(out);
-            }
-            Reply::Picked(choice) => {
-                let mut out = if self.playback.is_any_auditioning() {
-                    self.stop_audition()?
-                } else {
-                    Outcome::default()
-                };
-                let next = self
-                    .editor
-                    .activate_pick(&self.playback, &self.assets, *choice)?;
-                out.merge(self.respond(next)?);
-                return Ok(out);
-            }
-            Reply::PickerCancelled(message) => {
-                let out = if self.playback.is_any_auditioning() {
-                    self.stop_audition()?
-                } else {
-                    Outcome::default()
-                };
-                self.feedback.show(message.into());
-                return Ok(out);
-            }
-            Reply::Device(choice) => return self.request_device(choice),
-            Reply::ZoneEdit(rack, zone, change) => {
-                return self.on_authored_song(AuthoredOperation::ZoneEdit(rack, zone, change))
-            }
-            Reply::ZoneAddition(rack, change) => {
-                return self.on_authored_song(AuthoredOperation::ZoneAddition(rack, change))
-            }
-            Reply::SaveGroove(id) => {
-                let Some(device) =
-                    id.or_else(|| self.editor.active_filter_device(self.document().project()))
-                else {
-                    self.set_status("Select a Filter effect first");
-                    return Ok(Outcome::default());
-                };
-                return self.on_authored_song(AuthoredOperation::SaveGroove(device));
-            }
-            Reply::InstallPreset(rack, preset) => {
-                return self.on_authored_song(AuthoredOperation::InstallPreset(rack, preset))
-            }
-            Reply::Preview => return self.preview_browser_selection(),
-            Reply::KeepTrial(label) => {
-                let out = self.cancel_active_preview_browser()?;
-                self.feedback.show(label);
-                return Ok(out);
-            }
-            Reply::SampleIntent(intent) => return self.sample_intent(intent),
-            Reply::SelectSample { request, accept } => {
-                if self.editor.overlays().browser().is_some()
-                    && self.assets.request_sample(&self.io, request)?
-                {
-                    self.editor.sample_selection_result(None);
-                    return if accept {
-                        self.sample_intent(SampleIntent::Accept)
-                    } else {
-                        self.audition(AuditionRequest::EndPreview)
-                    };
-                }
-            }
-            Reply::SampleCommand(target, command) => return self.sample_command(target, command),
-            Reply::Devices { tab, open } => {
-                if open {
-                    self.reframe(WorkspaceOp::OpenDeck(DeckKind::Midi))?;
-                }
-                self.feedback.show(self.hardware.show_device_tab(tab));
-                self.move_cursor(Cursor::Control(0));
-            }
-            Reply::File(op) => return self.file_operation(op),
-            Reply::Files(change) => {
-                let outcome = if matches!(change, file_hub::Navigation::Reload) {
-                    self.reload_presets()?
-                } else {
-                    Outcome::default()
-                };
-                let sources = file_hub::Listing {
-                    io: self.io.as_ref(),
-                    doc: self.playback.document(),
-                    config: self.hardware.config(),
-                    assets: &self.assets,
-                };
-                let reply = self.editor.browse_files(&sources, change)?;
-                let mut out = outcome;
-                out.merge(self.respond(reply)?);
-                return Ok(out);
-            }
-            Reply::Hub(target) => {
-                let (hub, label) = target.prepare(&self.file_defaults());
-                self.editor.open_file_hub(hub);
-                self.feedback.show(label);
-            }
-            Reply::Quit => return Ok(self.request_quit()),
-            Reply::Timing(change) => {
-                return self.on_authored_song(AuthoredOperation::Timing(change))
-            }
-            Reply::LatencyTrim(ms) => {
-                return self.request_device(preferences::InputEdit::Latency(ms).into())
-            }
-            Reply::SampleEdit(edit) => {
-                return self.on_authored_song(AuthoredOperation::Sample(edit))
-            }
-            Reply::SampleSeek { frame, frames } => self.editor.seek_sample(frame, frames),
-            Reply::SampleSetting(setting) => self
-                .feedback
-                .show(self.editor.change_sample_setting(setting)),
-            Reply::ExportGroove(plan) => {
-                return self.publish_groove(document::GrooveRequest::Submit(Arc::new(plan)))
-            }
-        }
-        Ok(Outcome::default())
     }
 
     fn visit(&mut self, destination: Visit) -> Result<Outcome> {
@@ -2036,21 +1644,21 @@ impl App {
                 )
             }
             Effect::Preset(index) => {
-                return self.dispatch(StudioCommand::LayoutPreset(index).into())
+                return self.execute_studio(StudioCommand::LayoutPreset(index))
             }
             Effect::Monitor(visible) => {
-                out = self.execute(Action::SetMonitor { visible })?;
+                out = self.execute_view(ViewOp::set_monitor(visible))?;
                 self.hardware.remember_monitor(visible);
                 return Ok(out);
             }
             Effect::Follow(mode) => {
-                out = self.execute(Action::SetFollow {
-                    enabled: mode == cadence_core::follow::FollowMode::Active,
-                })?;
+                out = self.execute_live(LiveOp::set_follow(
+                    mode == cadence_core::follow::FollowMode::Active,
+                ))?;
                 format!("Default follow: {}", mode.label())
             }
             Effect::RecordTakes(armed) => {
-                out = self.execute(Action::SetTakeArmed { armed })?;
+                out = self.execute_live(LiveOp::set_take_armed(armed))?;
                 self.hardware.remember_take_arming(armed);
                 format!(
                     "Auto-record takes: {} (live take {})",
@@ -2063,7 +1671,11 @@ impl App {
                 )
             }
             Effect::ProjectTiming(change) => {
-                return self.on_authored_song(AuthoredOperation::Timing(change))
+                return self.with_authored_song(|app| {
+                    change
+                        .plan(app.document().authored_project())
+                        .and_then(|plan| app.publish_optional(plan))
+                })
             }
         };
         self.feedback.show(label);
@@ -2235,26 +1847,16 @@ impl App {
         Ok(app)
     }
 
-    fn apply_inspect_assets(&self) -> Outcome {
-        Outcome {
-            inspection: Some(InspectionReport::Assets(
-                self.assets.inspect_assets(self.document().compiled()),
-            )),
-            ..Outcome::default()
-        }
-    }
-
-    fn apply_reload_samples(&mut self) -> Outcome {
+    fn apply_reload_samples(&mut self) -> Result<Outcome> {
+        let mut out = self.cancel_active_preview_browser()?;
         self.assets.invalidate_samples();
         self.sync_loaded_samples();
         self.set_status(format!(
             "Reloaded samples · {} unavailable",
             self.assets.resolved().issues().len()
         ));
-        Outcome {
-            samples_changed: true,
-            ..Outcome::default()
-        }
+        out.samples_changed = true;
+        Ok(out)
     }
 
     fn save_asset(&mut self, save: dispatch::AssetSave) -> Result<Outcome> {
@@ -2375,7 +1977,7 @@ impl App {
 
     fn request_new_project(&mut self) -> Result<Outcome> {
         if !self.document().dirty() {
-            return self.execute(Action::New { title: None });
+            return self.apply_new(None);
         }
         self.editor.open_confirm_overlay(ConfirmAction::New(None));
         self.set_status("Save unsaved changes before starting a new project?");
@@ -2482,12 +2084,15 @@ impl App {
             MixTarget::Lane(id) => self.playback.switch_lane(id, flag, intent)?,
             MixTarget::Rack(rack) => self.playback.switch_rack(rack, flag, intent)?,
             MixTarget::Zone { rack, zone } => {
-                return self.on_authored_song(AuthoredOperation::Zone {
-                    rack,
-                    zone,
-                    flag,
-                    intent,
-                });
+                return self.execute_authored(
+                    RackOp::SetZoneSwitch {
+                        rack,
+                        zone,
+                        flag,
+                        intent,
+                    }
+                    .into(),
+                );
             }
         };
         Ok(self.report_live(update))
@@ -2609,7 +2214,12 @@ impl App {
         request: &BounceRequest,
         duration_sec: f64,
     ) -> Result<Outcome> {
-        self.on_authored_song(AuthoredOperation::Land(request.landing(duration_sec)))
+        let landing = request.landing(duration_sec);
+        self.with_authored_song(|app| {
+            app.durable_document()
+                .plan_landing(landing)
+                .and_then(|edit| app.publish(edit))
+        })
     }
 
     fn publish_optional(&mut self, edit: Option<document::SongEdit>) -> Result<Outcome> {
@@ -2961,7 +2571,8 @@ impl App {
             Decision::Save(after) => {
                 self.save_document(document::SaveRequest::Current(Some(after)))
             }
-            Decision::Run(action) => self.execute(action),
+            Decision::Session(op) => self.execute_session(op),
+            Decision::Author(op) => self.execute_authored(op),
             Decision::Quit => {
                 self.playback
                     .finish_take_for_exit(self.hardware.capture().recording(), self.io.as_ref())?;
@@ -3086,7 +2697,11 @@ impl App {
         };
         let path = landing.output_path.clone();
         let result = self
-            .on_authored_song(AuthoredOperation::Land(landing))
+            .with_authored_song(|app| {
+                app.durable_document()
+                    .plan_landing(landing)
+                    .and_then(|edit| app.publish(edit))
+            })
             .with_context(|| format!("WAV saved at {}", path.display()));
         if let Err(error) = &result {
             self.report_recording_error(format!("{error:#}"));
@@ -3204,7 +2819,7 @@ impl App {
                     ));
             }
             SavePlan::Write(write, after) => {
-                let mut out = self.on_authored_song(AuthoredOperation::Save(write))?;
+                let mut out = self.with_authored_song(|app| app.publish_project(write))?;
                 let next = match after {
                     AfterSave::Hub => self.editor.complete_project_save(),
                     AfterSave::Direct(after) => after,
@@ -3275,16 +2890,6 @@ impl App {
             ),
             DocumentPath::Suggested(untitled_path),
         )
-    }
-
-    /// Apply an [`Action`] after verifying an optional expected document revision.
-    pub fn apply_checked(
-        &mut self,
-        expected_revision: Option<u64>,
-        action: Action,
-    ) -> Result<Outcome> {
-        self.check_revision(expected_revision)?;
-        self.apply(action)
     }
 
     pub fn check_revision(&self, expected_revision: Option<u64>) -> Result<()> {
@@ -3367,8 +2972,8 @@ impl App {
             return Ok(Outcome::default());
         }
         match self.assets.poll_sample(&self.io) {
-            Some(SampleIntent::Accept) => self.apply(BrowserAction::Load),
-            Some(SampleIntent::Audition) => self.apply(BrowserAction::Audition),
+            Some(SampleIntent::Accept) => self.browser(BrowserAction::Load),
+            Some(SampleIntent::Audition) => self.browser(BrowserAction::Audition),
             None => Ok(Outcome::default()),
         }
     }
@@ -3428,14 +3033,14 @@ impl App {
         let chosen = self.assets.chosen_sample(self.io.as_ref())?;
         let mut out = match target {
             BrowserTarget::Workflow | BrowserTarget::NewSampler => {
-                let reply = self.editor.draft_sample(
+                let outcome = self.editor.draft_sample(
                     &self.playback,
                     &self.assets,
                     chosen.locator,
                     chosen.name,
                     matches!(target, BrowserTarget::NewSampler),
                 )?;
-                self.respond(reply)?
+                self.execute_sheet_outcome(outcome)?
             }
             BrowserTarget::AssignModule {
                 rack,
@@ -3488,12 +3093,12 @@ impl App {
 
     fn show_groove_export(&mut self, device: Id) -> Result<Outcome> {
         let prompt = self.durable_document().prepare_groove_export(device)?;
-        let reply = self.fields().begin_save_filter_groove_input(
+        let value = self.fields().begin_save_filter_groove_input(
             prompt.save,
             prompt.current,
             prompt.initial,
         )?;
-        self.respond(reply)
+        Ok(self.present_prompt(value))
     }
 
     fn publish_groove(&mut self, request: document::GrooveRequest) -> Result<Outcome> {
@@ -3574,68 +3179,14 @@ impl App {
         Ok(outcome)
     }
 
-    /// A rejected command restores the trial only while it still owns the
-    /// browser and the same authored revision.
-    fn on_authored_song(&mut self, operation: AuthoredOperation) -> Result<Outcome> {
+    /// Run an authored-song mutation after suspending any active browser preview trial.
+    /// A rejected transition restores the trial while the browser and authored revision stay intact.
+    fn with_authored_song(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> Result<Outcome>,
+    ) -> Result<Outcome> {
         let preview = self.suspend_preview()?;
-        let result = match operation {
-            AuthoredOperation::InstallPreset(rack, preset) => self.install_preset(rack, *preset),
-            AuthoredOperation::SaveGroove(device) => self.show_groove_export(device),
-            AuthoredOperation::Submit(submission) => self.submit_sheet(*submission),
-            AuthoredOperation::Timing(change) => change
-                .plan(self.document().authored_project())
-                .and_then(|plan| self.publish_optional(plan)),
-            AuthoredOperation::ZoneEdit(id, zone, change) => {
-                self.edit_zone(Some(id), Some(zone), change)
-            }
-            AuthoredOperation::ZoneAddition(id, change) => self.add_zone(Some(id), change),
-            AuthoredOperation::Browse(target) => self.browse_samples(target),
-            AuthoredOperation::Sample(edit) => self
-                .durable_document()
-                .plan_sample(self.editor.workspace(), self.editor.input().drag(), edit)
-                .and_then(|plan| self.apply_edit_decision(plan)),
-            AuthoredOperation::Selection(edit) => self
-                .selection_plan()
-                .plan(edit)
-                .and_then(|plan| self.apply_edit_decision(plan)),
-            AuthoredOperation::Clipboard(op) => self.apply_clipboard(op),
-            AuthoredOperation::Action(action) => self.execute(action),
-            AuthoredOperation::Zone {
-                rack,
-                zone,
-                flag,
-                intent,
-            } => self
-                .document()
-                .zone_switch(rack, zone, flag, intent)
-                .and_then(|edit| self.publish(edit)),
-            AuthoredOperation::Bypass(target) => self.change_bypass(target, SwitchIntent::Toggle),
-            AuthoredOperation::Land(spec) => self
-                .durable_document()
-                .plan_landing(spec)
-                .and_then(|edit| self.publish(edit)),
-            AuthoredOperation::Save(write) => self.publish_project(write),
-            AuthoredOperation::History(step) => self.change_history(step),
-            AuthoredOperation::Score(change) => self
-                .score_planner()
-                .plan(change)
-                .and_then(|plan| self.publish_optional(plan)),
-            AuthoredOperation::RecordNote {
-                note,
-                velocity,
-                lane,
-            } => self.record_midi_note(note, velocity, lane),
-            AuthoredOperation::Controller(control) => self.apply_controller(control),
-            AuthoredOperation::Parameter(change) => {
-                let plan = self.parameters().gesture(
-                    change,
-                    self.editor.input().drag(),
-                    self.editor.workspace().arrange(),
-                );
-                plan.and_then(|change| self.apply_parameter(change))
-            }
-            AuthoredOperation::Extend(extension) => self.playback.extend_passage(extension),
-        };
+        let result = run(self);
         let Some(preview) = preview else {
             return result;
         };
@@ -3656,60 +3207,87 @@ impl App {
         }
     }
 
-    fn execute(&mut self, action: Action) -> Result<Outcome> {
-        match action {
-            // Transport, live mix and inspection can follow a trial. File
-            // operations decide when to adopt a successfully prepared result.
-            Action::GetState => Ok(Outcome::default()),
-            // History suspends a browser trial only when stepping the document.
-            Action::Undo => match self.playback.unstage() {
-                Some(message) => {
-                    self.feedback.show(message);
-                    Ok(Outcome::default())
-                }
-                None => self.on_authored_song(AuthoredOperation::History(HistoryStep::Undo)),
-            },
-            Action::Redo => self.on_authored_song(AuthoredOperation::History(HistoryStep::Redo)),
-            Action::InspectArrangementEvent { event } => {
+    fn execute_view(&mut self, op: ViewOp) -> Result<Outcome> {
+        match op {
+            ViewOp::Workspace(operation) => self.reframe(operation),
+            ViewOp::Viewport(operation) => self.execute_viewport_pointer(operation),
+            ViewOp::Cursor(cursor) => {
+                self.move_cursor(cursor);
+                Ok(Outcome::default())
+            }
+            ViewOp::SetArrangeView { view } => {
+                self.editor.show_score(self.playback.document(), view)?;
+                self.set_status(format!("Score · {}", view.label()));
+                Ok(Outcome::default())
+            }
+            ViewOp::SelectArrangementEvent { event } => {
+                let label = self.editor.select_event(self.playback.document(), event)?;
+                self.finish_selection(workspace::CursorEffect::LeaveFollow);
+                self.feedback.show(label);
+                Ok(Outcome::default())
+            }
+            ViewOp::InspectArrangementEvent { event } => {
                 self.editor.inspect_event(self.playback.document(), event)
             }
-            Action::InspectAssets => Ok(self.apply_inspect_assets()),
-            Action::LoadGrooveBank { path } => self.change_groove_bank(Some(&path)),
-            Action::ReloadPresets => self.reload_presets(),
-            Action::ReloadGrooveBank => self.change_groove_bank(None),
-            Action::SaveBundle { dir } => Ok(Outcome {
-                bundle: Some(self.save_bundle(&dir)?),
-                ..Outcome::default()
-            }),
-            Action::Inspect { node } => Ok(Outcome {
-                inspection: Some(InspectionReport::Node(Box::new(NodeInspection::read(
-                    self.document(),
-                    self.editor.workspace(),
-                    node,
-                )))),
-                ..Outcome::default()
-            }),
-            Action::SetLaneMuted { lane, muted } => self.change_mix(
-                MixTarget::Lane(lane),
-                MixFlag::Mute,
-                SwitchIntent::Set(muted),
-            ),
-            Action::SetLaneSolo { lane, solo } => self.change_mix(
-                MixTarget::Lane(lane),
-                MixFlag::Solo,
-                SwitchIntent::Set(solo),
-            ),
-            Action::SetRackMuted { rack, muted } => self.change_mix(
-                MixTarget::Rack(rack),
-                MixFlag::Mute,
-                SwitchIntent::Set(muted),
-            ),
-            Action::SetRackSolo { rack, solo } => self.change_mix(
-                MixTarget::Rack(rack),
-                MixFlag::Solo,
-                SwitchIntent::Set(solo),
-            ),
-            Action::ClearMeters { rack } => {
+            ViewOp::SelectNode { node } => self.visit(Visit::Node(node)),
+            ViewOp::SelectLane { lane } => self.visit(Visit::LaneRack(lane)),
+            ViewOp::SelectPlacement { placement } => {
+                self.visit(Visit::Placement(PlacementVisit::Named(placement)))
+            }
+            ViewOp::SelectRack { rack } => self.visit(Visit::Rack(rack)),
+            ViewOp::SelectEffect { device } => self.visit(Visit::Effect(device)),
+            ViewOp::OpenLocalScope { placement } => self.visit(Visit::LocalScope(placement)),
+            ViewOp::ZoneSelect { rack, zone } => {
+                let rack = self.voice_target(rack)?;
+                let project = self.playback.document().authored_project();
+                let idx = project
+                    .voice_patch(rack)
+                    .and_then(|voice| voice.find_zone(&zone))
+                    .with_context(|| format!("Zone '{zone}' not found"))?;
+                self.feedback.show(self.editor.choose_zone(
+                    project,
+                    rack,
+                    workspace::ZoneChoice::Index(idx),
+                )?);
+                Ok(Outcome::default())
+            }
+            ViewOp::ZoneStep { rack, delta } => {
+                let rack = self.voice_target(rack)?;
+                self.feedback.show(self.editor.choose_zone(
+                    self.playback.document().authored_project(),
+                    rack,
+                    workspace::ZoneChoice::Step(delta),
+                )?);
+                Ok(Outcome::default())
+            }
+        }
+    }
+
+    fn execute_live(&mut self, op: LiveOp) -> Result<Outcome> {
+        match op {
+            LiveOp::Play { playing } => self.play(playing),
+            LiveOp::Stop => self.stop(),
+            LiveOp::StopAudition => self.stop_audition(),
+            LiveOp::AudioPanic => self.apply_audio_panic(),
+            LiveOp::Advance { steps } => Ok(self.advance(steps)),
+            LiveOp::CueSelection { play } => {
+                self.cue(self.editor.workspace().arrange().step as usize, play, None)
+            }
+            LiveOp::CueSong { step, play } => self.cue(step, play, None),
+            LiveOp::CueBar { bar } => self.cue_bar(bar),
+            LiveOp::Follow(intent) => Ok(self.change_follow(intent)),
+            LiveOp::Mix {
+                target,
+                flag,
+                intent,
+            } => {
+                let update = match target {
+                    LiveMixTarget::Lane(id) => self.playback.switch_lane(id, flag, intent)?,
+                    LiveMixTarget::Rack(rack) => self.playback.switch_rack(rack, flag, intent)?,
+                };
+                Ok(self.report_live(update))
+            }
+            LiveOp::ClearMeters { rack } => {
                 self.set_status(match rack {
                     Some(r) => format!(
                         "Cleared peak/clip hold on {}",
@@ -3725,815 +3303,233 @@ impl App {
                     ..Outcome::default()
                 })
             }
-            Action::Play { playing } => self.play(playing),
-            Action::Stop => self.stop(),
-            Action::StopAudition => self.stop_audition(),
-            Action::AudioPanic => self.apply_audio_panic(),
-            Action::Advance { steps } => Ok(self.advance(steps)),
-            Action::CueSelection { play } => {
-                self.cue(self.editor.workspace().arrange().step as usize, play, None)
-            }
-            Action::CueSong { step, play } => self.cue(step, play, None),
-            Action::CueBar { bar } => self.cue_bar(bar),
-            Action::SetFollow { enabled } => Ok(self.change_follow(SwitchIntent::Set(enabled))),
-            Action::ToggleFollow => Ok(self.change_follow(SwitchIntent::Toggle)),
-            Action::Save { path } => self.save_document(document::SaveRequest::Explicit(path)),
-            Action::SaveTake { path } => {
-                let destination = match path {
-                    Some(path) => TakeDestination::Explicit(ExplicitTake(path)),
-                    None => TakeDestination::Proposed(TakeDestination::suggested_path(
-                        self.document(),
-                        self.io.as_ref(),
-                    )?),
-                };
-                self.save_take(destination)
-            }
-            Action::DiscardTake => self.change_take(perform::TakeRequest::Discard),
-            Action::Load { path } => self.open_source(SessionSource::Open(path)),
-            Action::ImportExternal { path } => self.open_source(SessionSource::Import(path)),
-            Action::New { title } => self.apply_new(title),
-            Action::Export { path, bars } => {
-                self.request_export(file_hub::export::Export::explicit(
-                    path,
-                    bars,
-                    self.hardware.effective_audio_sample_rate(0),
-                ))
-            }
-
-            // Resolve targets and build edits only after suspending the trial.
-            // The guard keeps the match exhaustive for every action below.
-            _ if self.editor.overlays().is_preview_browser() => {
-                self.on_authored_song(AuthoredOperation::Action(action))
-            }
-            Action::SetArrangeView { view } => {
-                self.editor.show_score(self.playback.document(), view)?;
-                self.set_status(format!("Score · {}", view.label()));
-                Ok(Outcome::default())
-            }
-            Action::SelectArrangementEvent { event } => {
-                let label = self.editor.select_event(self.playback.document(), event)?;
-                self.finish_selection(workspace::CursorEffect::LeaveFollow);
-                self.feedback.show(label);
-                Ok(Outcome::default())
-            }
-            Action::ReloadSamples => Ok(self.apply_reload_samples()),
-            Action::SavePreset { rack, path } => {
-                self.save_asset(dispatch::AssetSave::ExplicitPreset { rack, path })
-            }
-            Action::SelectNode { node } => self.visit(Visit::Node(node)),
-            Action::SelectLane { lane } => self.visit(Visit::LaneRack(lane)),
-            Action::SelectPlacement { placement } => {
-                self.visit(Visit::Placement(PlacementVisit::Named(placement)))
-            }
-            Action::SelectRack { rack } => self.visit(Visit::Rack(rack)),
-            Action::SelectEffect { device } => self.visit(Visit::Effect(device)),
-            Action::Edit { edit } => {
-                self.publish(document::SongEdit::single(self.document(), edit))
-            }
-            Action::Transaction { edits } => self.publish(document::SongEdit::transaction(edits)),
-            Action::CreateNode { name, body } => {
-                self.publish(self.document().apply_create_node(name, body, None)?)
-            }
-            Action::RenameNode { node, name } => {
-                self.publish(self.document().apply_rename_node(node, name)?)
-            }
-            Action::DeleteNode { node } => self.publish(self.document().delete_node_safe(node)?),
-            Action::ResizeNode { node, length } => {
-                self.publish(self.document().apply_resize_node(node, length)?)
-            }
-            Action::SetNodeBypass { node, bypassed } => {
-                self.change_bypass(BypassTarget::Node(node), SwitchIntent::Set(bypassed))
-            }
-            Action::SetNote { node, step, events } => {
-                self.publish(self.document().apply_set_note(node, step, events)?)
-            }
-            Action::SetRhythm { node, step, active } => {
-                self.publish(self.document().apply_set_rhythm(node, step, active)?)
-            }
-            Action::SetValue { node, step, value } => {
-                self.publish(self.document().apply_set_value(node, step, value)?)
-            }
-            Action::SetValueMode { node, mode } => {
-                self.publish(self.document().value_mode_edit(node, Some(mode))?)
-            }
-            Action::VaryNode { base, name } => {
-                self.publish(self.document().apply_vary_node(base, name)?)
-            }
-            Action::DetachNode { node, name } => {
-                self.publish(self.document().apply_detach_node(node, name)?)
-            }
-            Action::SetVariationStep { node, step, events } => self.publish(
-                self.document()
-                    .apply_set_variation_step(node, step, events)?,
-            ),
-            Action::ForkNode { source, name } => {
-                self.publish(self.document().apply_fork_node(source, name, None)?)
-            }
-            Action::FreezeNode {
-                source,
-                name,
-                start,
-                length,
-            } => self.publish(
-                self.document()
-                    .apply_freeze_node(source, name, start, length)?,
-            ),
-            Action::ExtractRhythm { source, name } => {
-                self.publish(self.document().apply_extract_rhythm(source, name)?)
-            }
-            Action::ExtractContour { source, name } => {
-                self.publish(self.document().apply_extract_contour(source, name)?)
-            }
-            Action::Wrap {
-                site,
-                transform,
-                side,
-                name,
-            } => self.publish(self.document().apply_wrap(site, transform, side, name)?),
-            Action::Unwrap { site, stage } => {
-                self.publish(self.document().apply_unwrap(site, stage)?)
-            }
-            Action::ReorderChain {
-                site,
-                stage,
-                direction,
-            } => self.publish_optional(
-                self.document()
-                    .apply_reorder_chain(site, stage, direction)?,
-            ),
-            Action::CreateRack { name, role, sound } => self.create_rack(name, role, sound),
-            Action::CreateLane { name, rack } => {
-                self.publish(self.document().apply_create_lane(name, rack)?)
-            }
-            Action::UpdateLane { lane, rack, voice } => {
-                self.publish_optional(self.document().apply_update_lane(lane, rack, voice)?)
-            }
-            Action::PlacedLane {
-                name,
-                sound,
-                length_steps,
-                events,
-                start_step,
-                duration_steps,
-                phase,
-                voice,
-            } => {
-                let sound = match sound {
-                    PlacedSound::Rack(id) => material::LaneSound::Rack(id),
-                    PlacedSound::New(choice) => material::LaneSound::Voice(
-                        self.assets
-                            .materialize_sound_choice(self.io.as_ref(), &choice, false)?,
-                    ),
-                };
-                self.publish(
-                    self.document()
-                        .apply_placed_lane(material::PlacedLaneSpec {
-                            name,
-                            sound,
-                            length_steps,
-                            events,
-                            start_step,
-                            duration_steps,
-                            phase,
-                            voice,
-                        })?,
-                )
-            }
-            Action::PlaceNode {
-                lane,
-                node,
-                start_step,
-                length_steps,
-                phase,
-                offset_steps,
-                context,
-                voice,
-            } => self.publish(self.document().apply_place_node(material::PlaceNodeSpec {
-                lane,
-                node,
-                start_step,
-                length_steps,
-                phase,
-                offset_steps,
-                context,
-                voice,
-            })?),
-            Action::SetException {
-                placement,
-                step,
-                events,
-            } => self.publish(
-                self.document()
-                    .apply_set_exception(placement, step, events)?,
-            ),
-            Action::SetParam { address, value } => {
-                self.apply_parameter(self.parameters().write_value(address, value, None, false)?)
-            }
-            Action::SetRackPatch { rack, patch } => self.publish(document::SongEdit::new(
-                vec![Edit::ReplaceRackVoice {
-                    id: rack,
-                    voice: patch,
-                }],
-                "Updated Rack patch".into(),
-            )),
-            Action::RackAddModule {
-                rack,
-                zone,
-                kind,
-                name,
-            } => self.publish(
-                self.document()
-                    .apply_rack_add_module(rack, zone, kind, name)?,
-            ),
-            Action::RackRemoveModule { rack, zone, module } => self.publish(
-                self.document()
-                    .apply_rack_remove_module(rack, zone, module)?,
-            ),
-            Action::RackRenameModule {
-                rack,
-                zone,
-                module,
-                name,
-            } => self.publish(
-                self.document()
-                    .apply_rack_rename_module(rack, zone, module, name)?,
-            ),
-            Action::RackSetModuleBypass {
-                rack,
-                zone,
-                module,
-                bypassed,
-            } => self.change_bypass(
-                BypassTarget::Module { rack, zone, module },
-                SwitchIntent::Set(bypassed),
-            ),
-            Action::RackSetZoneMuted { rack, zone, muted } => self.change_mix(
-                MixTarget::Zone { rack, zone },
-                MixFlag::Mute,
-                SwitchIntent::Set(muted),
-            ),
-            Action::RackSetZoneSolo { rack, zone, solo } => self.change_mix(
-                MixTarget::Zone { rack, zone },
-                MixFlag::Solo,
-                SwitchIntent::Set(solo),
-            ),
-            Action::RackConnectCable {
-                rack,
-                zone,
-                from_module,
-                to_module,
-                to_port,
-                amount,
-            } => self.publish(self.document().apply_rack_connect_cable(
-                rack,
-                zone,
-                from_module,
-                to_module,
-                to_port,
-                amount,
-            )?),
-            Action::RackDisconnectCable { rack, zone, cable } => {
-                let edit = self
-                    .document()
-                    .apply_rack_disconnect_cable(rack, zone, cable)?;
-                let outcome = self.publish(edit)?;
-                if let Some(undo) = self.commands().shortcut_hint(StudioCommand::Undo) {
-                    self.feedback.append(&format!(" · {undo} undoes"));
-                }
-                Ok(outcome)
-            }
-            Action::RackPinControl { rack, pin } => {
-                self.publish(self.document().apply_rack_pin_control(rack, pin)?)
-            }
-            Action::RackUnpinControl { rack, index } => {
-                self.publish(self.document().apply_rack_unpin_control(rack, index)?)
-            }
-            Action::RackAddModulator { rack, kind, name } => {
-                self.publish(self.document().apply_rack_add_modulator(rack, kind, name)?)
-            }
-            Action::RackRemoveModulator { rack, modulator } => self.publish(
-                self.document()
-                    .apply_rack_remove_modulator(rack, modulator)?,
-            ),
-            Action::RackSetModulatorBypass {
-                rack,
-                modulator,
-                bypassed,
-            } => self.change_bypass(
-                BypassTarget::RackMod { rack, modulator },
-                SwitchIntent::Set(bypassed),
-            ),
-            Action::RackSetModulatorTriggerLane {
-                rack,
-                modulator,
-                lane,
-            } => self.publish(
-                self.document()
-                    .apply_rack_set_modulator_trigger_lane(rack, modulator, lane)?,
-            ),
-            Action::RackAddModLink {
-                rack,
-                from_mod,
-                target,
-                amount,
-            } => self.publish(
-                self.document()
-                    .apply_rack_add_mod_link(rack, from_mod, target, amount)?,
-            ),
-            Action::RackRemoveModLink { rack, link } => {
-                self.publish(self.document().apply_rack_remove_mod_link(rack, link)?)
-            }
-            Action::LoadPreset { rack, preset } => self.load_preset(rack, &preset),
-            Action::RenameRack { rack, name } => {
-                self.publish(self.document().apply_rename_rack(rack, name)?)
-            }
-            Action::RenameLane { lane, name } => {
-                self.publish(self.document().apply_rename_lane(lane, name)?)
-            }
-            Action::ReorderLane { lane, target_index } => {
-                self.publish(self.document().apply_reorder_lane(lane, target_index)?)
-            }
-            Action::DeleteRack { rack } => self.publish(self.document().delete_rack_safe(rack)?),
-            Action::DeleteLane { lane } => self.publish(self.document().delete_lane_safe(lane)?),
-            Action::DeletePlacement { placement } => self.publish(
-                self.document()
-                    .apply_delete_placement(self.editor.workspace().arrange(), placement)?,
-            ),
-            Action::DeleteSection { section } => {
-                self.publish(self.document().delete_section(section)?)
-            }
-            Action::DeleteModulation { modulation } => {
-                self.publish(self.document().apply_delete_modulation(modulation)?)
-            }
-            Action::DeleteDuck { duck } => self.publish(self.document().apply_delete_duck(duck)?),
-            Action::UpdateDuck {
-                duck,
-                name,
-                source_lane,
-                target,
-                depth,
-                recovery_ms,
-            } => self.publish_optional(self.document().apply_update_duck(
-                duck,
-                name,
-                source_lane,
-                target,
-                depth,
-                recovery_ms,
-            )?),
-            Action::AddEffect { rack, kind } => {
-                self.publish(self.document().apply_add_effect(rack, kind)?)
-            }
-            Action::DeleteEffect { device } => {
-                self.publish(self.document().apply_delete_effect(device)?)
-            }
-            Action::MoveEffect {
-                device,
-                rack,
-                position,
-            } => self.publish(self.document().apply_move_effect(device, rack, position)?),
-            Action::SetEffectBypass { device, bypassed } => {
-                self.change_bypass(BypassTarget::Effect(device), SwitchIntent::Set(bypassed))
-            }
-            Action::RenameEffect { device, name } => {
-                self.publish(self.document().apply_rename_effect(device, name)?)
-            }
-            Action::AddLaunchable { lane, entry } => {
-                self.publish(self.document().add_launchable(lane, entry)?)
-            }
-            Action::DropLaunchable { lane, node } => {
-                self.publish(self.document().drop_launchable(lane, node)?)
-            }
-            Action::Launch { lane, entry, at } => self
+            LiveOp::Loop(change) => self.change_loop(change),
+            LiveOp::RestartLoop => self.restart_loop(),
+            LiveOp::JumpSection { section, at } => self.jump_section(section, at),
+            LiveOp::Launch { lane, entry, at } => self
                 .playback
                 .gate(lane, Some(entry), at)
                 .map(|update| self.report_live(update)),
-            Action::Release { lane, at } => self
+            LiveOp::Release { lane, at } => self
                 .playback
                 .gate(lane, None, at)
                 .map(|update| self.report_live(update)),
-            Action::ReleaseAll { at } => self
+            LiveOp::ReleaseAll { at } => self
                 .playback
                 .release_all(at)
                 .map(|update| self.report_live(update)),
-            Action::ToggleLane { lane, at } => self
+            LiveOp::ToggleLane { lane, at } => self
                 .playback
                 .toggle_lane(lane, at)
                 .map(|update| self.report_live(update)),
-            Action::CancelPending { all } => self
+            LiveOp::CancelPending { all } => self
                 .playback
                 .cancel_pending(all)
                 .map(|update| self.report_live(update)),
-            Action::SetTakeArmed { armed } => self.arm_take(SwitchIntent::Set(armed)),
-            Action::ToggleTakeArmed => self.arm_take(SwitchIntent::Toggle),
-            Action::LoadTake { path } => self.change_take(perform::TakeRequest::Load(path)),
-            Action::KeepOverride { lane } => self.publish(self.playback.plan_keep(lane)?),
-            Action::JumpSection { section, at } => self.jump_section(section, at),
-            Action::KeepRange { start_bar, end_bar } => {
-                self.apply_edit_decision(self.playback.keep_take_range(
-                    self.editor.workspace().arrange().step,
-                    start_bar,
-                    end_bar,
-                )?)
-            }
-            Action::Stage => {
+            LiveOp::Stage => {
                 let message = self.playback.start_stage()?;
                 self.set_status(message);
                 Ok(Outcome::default())
             }
-            Action::FinishStaging { choice } => {
+            LiveOp::FinishStaging { choice } => {
                 let update = self
                     .playback
                     .finish_stage(choice, self.editor.workspace().arrange().step)?;
                 self.editor.close_stage_review();
                 Ok(self.report_live(update))
             }
-            Action::SetRackOutput { rack, output } => {
-                self.publish(self.document().apply_set_rack_output(rack, output)?)
-            }
-            Action::SetRackSend {
-                rack,
-                target,
-                amount,
-            } => self.publish(self.document().apply_set_rack_send(rack, target, amount)?),
-            Action::CreateSection {
-                name,
-                start_step,
-                length_steps,
-            } => self.publish(self.document().apply_create_section(
-                name,
-                start_step,
-                length_steps,
-            )?),
-            Action::PlaceSection {
-                section,
-                start_step,
-            } => self.publish(self.document().apply_place_section(section, start_step)?),
-            Action::UnplaceSection { instance } => {
-                self.publish(self.document().apply_unplace_section(instance)?)
-            }
-            Action::MoveSectionInstance {
-                instance,
-                start_step,
-            } => self.publish(
-                self.document()
-                    .apply_move_section_instance(instance, start_step)?,
-            ),
-            Action::RenameSection { section, name } => {
-                self.publish(self.document().apply_rename_section(section, name)?)
-            }
-            Action::ResizeSection {
-                section,
-                length_steps,
-            } => self.publish(
-                self.document()
-                    .apply_resize_section(section, length_steps)?,
-            ),
-            Action::SetSectionKey { section, key } => {
-                self.publish(self.document().apply_set_section_key(section, key)?)
-            }
-            Action::SetSectionHarmony { section, harmony } => self.publish(
-                self.document()
-                    .apply_set_section_harmony(section, harmony)?,
-            ),
-            Action::SetSectionTempo { section, bpm } => {
-                self.publish(self.document().apply_set_section_tempo(section, bpm)?)
-            }
-            Action::SetSectionTimeSignature {
-                section,
-                time_signature,
-            } => self.publish(
-                self.document()
-                    .apply_set_section_time_signature(section, time_signature)?,
-            ),
-            Action::SetSectionFeel { section, amount } => {
-                self.publish(self.document().apply_set_section_feel(section, amount)?)
-            }
-            Action::SetSectionValue {
-                section,
-                address,
-                value,
-            } => self.publish_optional(self.score_planner().plan(ScoreGesture::Pin {
-                pin: ScorePin::section(section, address),
-                value,
-            })?),
-            Action::SetInstanceConductor {
-                instance,
-                conductor,
-            } => self.publish(
-                self.document()
-                    .apply_set_instance_conductor(instance, conductor)?,
-            ),
-            Action::SetInstanceValue {
-                instance,
-                address,
-                value,
-            } => self.publish_optional(self.score_planner().plan(ScoreGesture::Pin {
-                pin: ScorePin::instance(instance, address),
-                value,
-            })?),
-            Action::SetSectionNodeOverride {
-                section,
-                target,
-                replacement,
-            } => self.publish(self.document().apply_set_section_node_override(
-                section,
-                target,
-                replacement,
-            )?),
-            Action::SetInstanceNodeOverride {
-                instance,
-                target,
-                replacement,
-            } => self.publish(self.document().apply_set_instance_node_override(
-                instance,
-                target,
-                replacement,
-            )?),
-            Action::CaptureSection { section, at_step } => {
-                self.apply_edit_decision(self.document().capture_section(
-                    self.editor.workspace().arrange().step,
-                    section,
-                    at_step,
-                )?)
-            }
-            Action::DetachSection { section, at_step } => {
-                self.apply_edit_decision(self.document().detach_section(
-                    self.editor.workspace().arrange().step,
-                    section,
-                    at_step,
-                )?)
-            }
-            Action::OwnSectionBlock { placement } => {
-                self.publish(self.score_planner().own_section_block(placement)?)
-            }
-            Action::RevertSectionBlock { placement } => {
-                self.publish(self.score_planner().revert_section_block(placement)?)
-            }
-            Action::OpenLocalScope { placement } => self.visit(Visit::LocalScope(placement)),
-            Action::SilenceLane {
-                lane,
-                start_step,
-                length_steps,
-                section,
-                instance,
-            } => self.publish(self.document().apply_silence_lane(
-                lane,
-                start_step,
-                length_steps,
-                section,
-                instance,
-            )?),
-            Action::UpdatePlacement {
-                placement,
-                node,
-                start_step,
-                length_steps,
-                phase,
-                offset_steps,
-                context,
-                voice,
-            } => self.publish_optional(self.document().apply_update_placement(
-                self.editor.workspace().arrange(),
-                material::UpdatePlacementSpec {
-                    placement,
-                    node,
-                    start_step,
-                    length_steps,
-                    phase,
-                    offset_steps,
-                    context,
-                    voice,
-                },
-            )?),
-            Action::SetTempo { bpm } => self.publish(self.document().apply_set_tempo(bpm)?),
-            Action::SetTimeSignature { time_signature } => {
-                self.publish(self.document().apply_set_time_signature(time_signature)?)
-            }
-            Action::SetBars { bars } => self.publish(self.document().apply_set_bars(bars)?),
-            Action::SetKey { root_midi, scale } => {
-                self.publish(self.document().apply_set_key(root_midi, scale)?)
-            }
-            Action::SetTitle { title } => self.publish(self.document().apply_set_title(title)?),
-            Action::SetTiming {
-                launch,
-                edits,
-                late_tolerance_steps,
-            } => self.publish_optional(
-                TimingChange::Set {
-                    launch,
-                    edits,
-                    late_tolerance_steps,
-                }
-                .plan(self.document().authored_project())?,
-            ),
-            Action::SetFilterEnvSource { device, node } => {
-                self.publish(self.document().apply_set_filter_env_source(
-                    device,
-                    node,
-                    self.assets.filter_grooves().len(),
-                )?)
-            }
-            Action::SetSongHarmony { node } => {
-                self.publish(self.document().set_song_harmony(node)?)
-            }
-            Action::SetSongFeel { amount } => {
-                self.publish(self.document().set_song_feel(amount, false)?)
-            }
-            Action::SetEndRule { rule } => {
-                let label = match rule {
-                    EndRule::Loop => "loop to the start",
-                    EndRule::Stop => "stop",
-                    EndRule::Continue => "keep playing",
-                };
-                self.publish(document::SongEdit::new(
-                    vec![Edit::SetEndRule { end: rule }],
-                    format!("At the end the song will {label}"),
-                ))
-            }
-            Action::ToggleLoop => self.change_loop(transport::LoopChange::Toggle),
-            Action::DisableLoop => self.change_loop(transport::LoopChange::Disable),
-            Action::ClearLoop => self.change_loop(transport::LoopChange::Clear),
-            Action::SetLoopRegion {
-                start_step,
-                length_steps,
-            } => self.change_loop(transport::LoopChange::Span {
-                start: start_step,
-                length: length_steps,
-            }),
-            Action::LoopSection { section } => {
-                self.change_loop(transport::LoopChange::Section(section))
-            }
-            Action::AddModulation { name, target, node } => {
-                self.publish(self.document().apply_add_modulation(name, target, node)?)
-            }
-            Action::AddDuck {
-                name,
-                source_lane,
-                target,
-                depth,
-                recovery_ms,
-            } => self.publish(self.document().apply_add_duck(
-                name,
-                source_lane,
-                target,
-                depth,
-                recovery_ms,
-            )?),
-            Action::RestartAudio => self.apply_restart_audio(),
-            Action::RescanAudio => self.apply_rescan_audio(),
-            Action::RestartLoop => self.restart_loop(),
-            Action::SetDeck { visible } => self.reframe(WorkspaceOp::SetDeckVisible(visible)),
-            Action::PinDeck { pinned } => self.reframe(WorkspaceOp::SetPinned(pinned)),
-            Action::SetMonitor { visible } => self.reframe(WorkspaceOp::SetMonitor(visible)),
-            Action::Audition { node, length } => {
+            LiveOp::Audition { node, length } => {
                 self.audition(AuditionRequest::Node { node, length })
             }
-            Action::ZoneSelect { rack, zone } => {
-                let rack = self.voice_target(rack)?;
-                let project = self.playback.document().authored_project();
-                let idx = project
-                    .voice_patch(rack)
-                    .and_then(|voice| voice.find_zone(&zone))
-                    .with_context(|| format!("Zone '{zone}' not found"))?;
-                self.feedback.show(self.editor.choose_zone(
-                    project,
-                    rack,
-                    workspace::ZoneChoice::Index(idx),
-                )?);
+            LiveOp::LiveValue { target, value } => {
+                let change = self.parameters().live_change(target, value)?;
+                self.apply_parameter(change)
+            }
+            LiveOp::ReleaseLiveValues => {
+                let change = self.parameters().release_all();
+                self.apply_parameter(change)
+            }
+            LiveOp::ArmFromHere => {
+                self.playback.arm_from_here();
                 Ok(Outcome::default())
             }
-            Action::ZoneStep { rack, delta } => {
-                let rack = self.voice_target(rack)?;
-                self.feedback.show(self.editor.choose_zone(
-                    self.playback.document().authored_project(),
-                    rack,
-                    workspace::ZoneChoice::Step(delta),
-                )?);
+            LiveOp::TakeArmed(intent) => self.arm_take(intent),
+            LiveOp::Take(gesture) => {
+                self.feedback.navigated(self.playback.take_cursor(gesture));
                 Ok(Outcome::default())
             }
-            Action::ZoneAdd {
-                rack,
-                name,
-                midi,
-                sample_path,
-            } => self.add_zone(
-                rack,
-                ZoneAddition::Pad {
-                    name,
-                    midi,
-                    path: sample_path,
-                },
-            ),
-            Action::ZoneDuplicate { rack, name } => {
-                self.edit_zone(rack, None, ZoneEdit::Duplicate(name))
-            }
-            Action::ZoneRemove { rack } => self.edit_zone(rack, None, ZoneEdit::Remove),
-            Action::ZoneSetSample { rack, path } => {
-                self.edit_zone(rack, None, ZoneEdit::Sample(path))
-            }
-            Action::ZoneLoadPreset { rack, preset } => {
-                self.edit_zone(rack, None, ZoneEdit::Preset(preset))
-            }
-            Action::ZoneRename { rack, name } => self.edit_zone(rack, None, ZoneEdit::Rename(name)),
-            Action::ZoneSetRange {
-                rack,
-                low_midi,
-                high_midi,
-                root_midi,
-            } => self.edit_zone(rack, None, ZoneEdit::Range(low_midi, high_midi, root_midi)),
-            Action::ZoneSetVelocity {
-                rack,
-                low_vel,
-                high_vel,
-            } => self.edit_zone(rack, None, ZoneEdit::Velocity(low_vel, high_vel)),
-            Action::ZoneSetChoke { rack, choke_group } => self.edit_zone(
-                rack,
-                None,
-                ZoneEdit::Field {
-                    value: crate::zones::ParsedZoneField::ChokeGroup(choke_group),
-                    repeat: None,
-                },
-            ),
-            Action::ZoneImportFolder { rack, folder } => {
-                self.add_zone(rack, ZoneAddition::Folder(folder))
-            }
-            Action::SetSamplerRegion {
-                rack,
-                zone,
-                module,
-                sample_start,
-                sample_end,
-                loop_mode,
-                loop_start,
-                loop_end,
-                loop_xfade_ms,
-            } => self.publish(self.durable_document().edit_sample_region(
-                module_sample_key(rack, zone, module),
-                RegionChange {
-                    sample_start,
-                    sample_end,
-                    loop_mode,
-                    loop_start,
-                    loop_end,
-                    loop_xfade_ms,
-                },
-                None,
-            )?),
-            Action::SetSamplerSlices {
-                rack,
-                zone,
-                module,
-                slices,
-            } => self.publish(
-                self.durable_document()
-                    .apply_set_sampler_slices(rack, zone, module, slices)?,
-            ),
-            Action::SliceToRackKit {
-                rack,
-                zone,
-                module,
-                replace_existing,
-                create_node,
-                choke_group,
-                kit_name,
-            } => {
-                let plan = self.durable_document().slice_to_kit(
-                    module_sample_key(rack, zone, module),
-                    self.editor.workspace().arrange().step,
-                    replace_existing,
-                    create_node,
-                    choke_group,
-                    kit_name,
-                )?;
-                self.publish(plan)
-            }
-            Action::WriteSampleRiffMetadata { rack, zone, module } => {
-                let message = self
-                    .durable_document()
-                    .write_sample_metadata(module_sample_key(rack, zone, module))?;
-                self.assets.invalidate_samples();
-                self.sync_loaded_samples();
+        }
+    }
+
+    fn execute_authored(&mut self, op: SongOp) -> Result<Outcome> {
+        if matches!(op, SongOp::History(HistoryStep::Undo)) {
+            if let Some(message) = self.playback.unstage() {
                 self.feedback.show(message);
-                Ok(Outcome {
-                    samples_changed: true,
-                    ..Outcome::default()
-                })
+                return Ok(Outcome::default());
             }
-            Action::ProcessSample {
-                rack,
-                zone,
-                module,
-                edit,
-            } => {
-                let plan = self.durable_document().process_sample(
-                    module_sample_key(rack, zone, module),
-                    edit,
-                    self.editor.workspace().sample().cursor_frame(),
-                )?;
+        }
+        self.with_authored_song(|app| app.execute_song_op(op))
+    }
+
+    fn execute_song_op(&mut self, op: SongOp) -> Result<Outcome> {
+        match op {
+            SongOp::Material(edit) => {
+                let plan = edit.plan(self.document())?;
+                self.publish_optional(plan)
+            }
+            SongOp::Score(edit) => {
+                let decision = match edit {
+                    ScoreEdit::PlacedLane {
+                        name,
+                        sound: PlacedSound::New(choice),
+                        length_steps,
+                        events,
+                        start_step,
+                        duration_steps,
+                        phase,
+                        voice,
+                    } => {
+                        let voice_patch = self.assets.materialize_sound_choice(
+                            self.io.as_ref(),
+                            &choice,
+                            false,
+                        )?;
+                        EditDecision::Write(self.document().apply_placed_lane(
+                            dispatch::material::PlacedLaneSpec {
+                                name,
+                                sound: dispatch::material::LaneSound::Voice(voice_patch),
+                                length_steps,
+                                events,
+                                start_step,
+                                duration_steps,
+                                phase,
+                                voice,
+                            },
+                        )?)
+                    }
+                    other => self.score_planner().plan_edit(other)?,
+                };
+                self.apply_edit_decision(decision)
+            }
+            SongOp::Rack(op) => self.execute_rack_op(op),
+            SongOp::Sample(op) => {
+                let plan = self
+                    .durable_document()
+                    .plan_sample_op(self.editor.workspace(), op)?;
                 self.publish(plan)
             }
-            Action::Bounce {
+            SongOp::Param(op) => {
+                let plan = self.parameters().plan_param_op(
+                    op,
+                    &self.playback,
+                    self.editor.workspace().arrange(),
+                    self.editor.input().drag(),
+                )?;
+                match plan {
+                    ParamPlan::Change(change) => self.apply_parameter(change),
+                    ParamPlan::Decision(decision) => self.apply_edit_decision(decision),
+                }
+            }
+            SongOp::History(step) => self.change_history(step),
+        }
+    }
+
+    fn execute_rack_op(&mut self, op: RackOp) -> Result<Outcome> {
+        use dispatch::mixer::RackPlan;
+        match op.plan(self.document(), self.assets.filter_grooves().len())? {
+            RackPlan::Edit(edit) => self.publish_optional(edit),
+            RackPlan::DisconnectCable(edit) => {
+                let outcome = self.publish(edit)?;
+                if let Some(undo) = self.commands().shortcut_hint(StudioCommand::Undo) {
+                    self.feedback.append(&format!(" · {undo} undoes"));
+                }
+                Ok(outcome)
+            }
+            RackPlan::Bypass(target, intent) => self.change_bypass(target, intent),
+            RackPlan::CreateRack { name, role, sound } => self.create_rack(name, role, sound),
+            RackPlan::LoadPreset { rack, preset } => self.load_preset(rack, &preset),
+            RackPlan::InstallPreset { rack, preset } => self.install_preset(rack, *preset),
+            RackPlan::ZoneEdit { rack, change } => self.edit_zone(rack, None, change),
+            RackPlan::ZoneAddition { rack, addition } => self.add_zone(rack, addition),
+        }
+    }
+
+    fn execute_hardware(&mut self, op: HardwareOp) -> Result<Outcome> {
+        match op {
+            HardwareOp::Midi(event) => self.midi_input(event),
+            HardwareOp::RestartAudio => self.apply_restart_audio(),
+            HardwareOp::RescanAudio => self.apply_rescan_audio(),
+            HardwareOp::ConfigureAudioInput {
+                device,
+                mode,
+                latency_ms,
+                monitor,
+            } => {
+                use preferences::InputEdit;
+                let device_edit = match device {
+                    AudioInputDeviceChoice::Unchanged => None,
+                    AudioInputDeviceChoice::Disabled => Some(InputEdit::Device(None)),
+                    AudioInputDeviceChoice::Named(name) => Some(InputEdit::Device(Some(name))),
+                };
+                let edits = [
+                    device_edit,
+                    mode.map(InputEdit::Mode),
+                    latency_ms.map(InputEdit::Latency),
+                    monitor.map(InputEdit::Monitor),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                self.request_device(devices::DeviceChoice::Input(edits))
+            }
+            HardwareOp::CycleInputMonitor => self.request_device(
+                preferences::InputEdit::Monitor(self.config().audio_input_monitor.cycle(1)).into(),
+            ),
+            HardwareOp::SetMidiProfile { profile } => {
+                self.request_device(devices::DeviceChoice::Profile(profile))
+            }
+            HardwareOp::SetMidiPadMode { mode } => {
+                self.request_device(devices::DeviceChoice::PadMode(mode))
+            }
+            HardwareOp::SetMidiPickup { enabled } => {
+                self.request_device(devices::DeviceChoice::Pickup(enabled))
+            }
+            HardwareOp::ToggleAudioRecord => self.toggle_recording(),
+            HardwareOp::StartAudioRecord(opts) => self.start_recording(opts),
+            HardwareOp::StopAudioRecord => self.stop_recording(),
+            HardwareOp::CancelAudioRecord => Ok(self.cancel_recording()),
+        }
+    }
+
+    fn execute_session(&mut self, op: SessionOp) -> Result<Outcome> {
+        match op {
+            SessionOp::New { title } => self.apply_new(title),
+            SessionOp::Open { path } => self.open_source(SessionSource::Open(path)),
+            SessionOp::ImportExternal { path } => self.open_source(SessionSource::Import(path)),
+            SessionOp::Save { path } => self.save_document(document::SaveRequest::Explicit(path)),
+            SessionOp::WriteProjectCopy(path) => {
+                self.save_document(document::SaveRequest::Copy(path))
+            }
+            SessionOp::Recover {
+                checkpoint,
+                project,
+                flags,
+            } => self.recover(&checkpoint, *project, flags),
+            SessionOp::SaveBundle { dir } => Ok(Outcome {
+                bundle: Some(self.save_bundle(&dir)?),
+                ..Outcome::default()
+            }),
+            SessionOp::SavePreset { rack, path } => {
+                self.save_asset(dispatch::AssetSave::ExplicitPreset { rack, path })
+            }
+            SessionOp::Export { path, bars } => {
+                self.request_export(file_hub::export::Export::explicit(
+                    path,
+                    bars,
+                    self.hardware.effective_audio_sample_rate(0),
+                ))
+            }
+            SessionOp::Bounce {
                 scope,
                 name,
                 create_lane,
@@ -4557,91 +3553,61 @@ impl App {
                     ..Outcome::default()
                 })
             }
-            Action::ToggleAudioRecord => self.toggle_recording(),
-            Action::StartAudioRecord {
-                mode,
-                target,
-                place_in_arrange,
-                bars,
-                name,
-            } => self.start_recording(StartRecordingOpts {
-                mode,
-                target,
-                place_in_arrange,
-                bars,
-                name,
-            }),
-            Action::StopAudioRecord => self.stop_recording(),
-            Action::CancelAudioRecord => Ok(self.cancel_recording()),
-            Action::CycleInputMonitor => self.request_device(
-                preferences::InputEdit::Monitor(self.config().audio_input_monitor.cycle(1)).into(),
-            ),
-            Action::SetMidiProfile { profile } => {
-                self.request_device(devices::DeviceChoice::Profile(profile))
+            SessionOp::LoadTake { path } => self.change_take(perform::TakeRequest::Load(path)),
+            SessionOp::SaveTake { path } => {
+                let destination = match path {
+                    Some(path) => TakeDestination::Explicit(ExplicitTake(path)),
+                    None => TakeDestination::Proposed(TakeDestination::suggested_path(
+                        self.document(),
+                        self.io.as_ref(),
+                    )?),
+                };
+                self.save_take(destination)
             }
-            Action::SetMidiPadMode { mode } => {
-                self.request_device(devices::DeviceChoice::PadMode(mode))
+            SessionOp::DiscardTake => self.change_take(perform::TakeRequest::Discard),
+            SessionOp::ReloadSamples => self.apply_reload_samples(),
+            SessionOp::ReloadPresets => self.reload_presets(),
+            SessionOp::LoadGrooveBank { path } => self.change_groove_bank(Some(&path)),
+            SessionOp::ReloadGrooveBank => self.change_groove_bank(None),
+            SessionOp::SupplyPresets(presets) => {
+                self.assets.supply_presets(presets);
+                if self.editor.reconcile_presets(self.assets.presets()) {
+                    self.preview_browser_selection()
+                } else {
+                    Ok(Outcome::default())
+                }
             }
-            Action::SetMidiPickup { enabled } => {
-                self.request_device(devices::DeviceChoice::Pickup(enabled))
+            SessionOp::WriteSampleRiffMetadata { rack, zone, module } => {
+                let mut out = self.cancel_active_preview_browser()?;
+                let message = self
+                    .durable_document()
+                    .write_sample_metadata(module_sample_key(rack, zone, module))?;
+                self.assets.invalidate_samples();
+                self.sync_loaded_samples();
+                self.feedback.show(message);
+                out.samples_changed = true;
+                Ok(out)
             }
-            Action::ConfigureAudioInput {
-                device,
-                mode,
-                latency_ms,
-                monitor,
-            } => {
-                use preferences::InputEdit;
-                let edits = [
-                    device.map(InputEdit::Device),
-                    mode.map(InputEdit::Mode),
-                    latency_ms.map(InputEdit::Latency),
-                    monitor.map(InputEdit::Monitor),
-                ]
-                .into_iter()
-                .flatten()
-                .collect();
-                self.request_device(devices::DeviceChoice::Input(edits))
+            SessionOp::FileSelection { request, path } => {
+                let dialog =
+                    self.editor
+                        .consume_dialog(&request, self.dialog_context(), path.clone())?;
+                let outcome = self.execute_dialog_outcome(dialog)?;
+                if let Some(path) = path {
+                    self.editor.accept_dialog_path(&path);
+                }
+                Ok(outcome)
             }
-            Action::SetMacro { index, value } => {
-                self.apply_parameter(self.parameters().write_macro(index, value, None)?)
-            }
-            Action::LiveValue { target, value } => {
-                self.apply_parameter(self.parameters().live_change(target, value)?)
-            }
-            Action::ReleaseLiveValues => self.apply_parameter(self.parameters().release_all()),
-            Action::KeepLiveValue { target, flatten } => {
-                self.apply_parameter(self.parameters().keep_values(
-                    Some(target),
-                    flatten,
-                    self.document().transaction_ids(),
-                )?)
-            }
-            Action::KeepAllLiveValues { flatten } => self.apply_parameter(
-                self.parameters()
-                    .keep_values(None, flatten, self.document().transaction_ids())?,
-            ),
-            Action::RenameMacro { index, name } => {
-                self.apply_parameter(self.parameters().apply_rename_macro(index, name)?)
-            }
-            Action::BindMacro {
-                index,
-                target,
-                min,
-                max,
-            } => self.apply_parameter(
-                self.parameters()
-                    .apply_bind_macro(index, target, min, max)?,
-            ),
-            Action::UnbindMacro { index, binding } => {
-                self.apply_parameter(self.parameters().apply_unbind_macro(index, binding)?)
-            }
-            Action::ClearMacro { index } => {
-                self.apply_parameter(self.parameters().apply_clear_macro(index)?)
-            }
+            SessionOp::Confirm(verb) => self.confirm(verb),
+            SessionOp::Quit => Ok(self.request_quit()),
         }
     }
 }
+
+mod menu;
+mod outcomes;
+mod studio;
+mod target;
 
 #[cfg(test)]
 mod material_tests;

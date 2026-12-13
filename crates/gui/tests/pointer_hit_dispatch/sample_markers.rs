@@ -5,11 +5,11 @@ use cadence_app::pointer::WorkspaceOp;
 fn sample_twins(tmp: &TempDirGuard) -> (App, TileId, TileId, SplitId) {
     let mut app = sample_app(tmp);
     if app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
     let first = app.layout().focus();
-    app.apply(WorkspaceOp::ToggleTilePin(first)).unwrap();
-    app.apply(WorkspaceOp::SplitTile {
+    app.view(WorkspaceOp::ToggleTilePin(first)).unwrap();
+    app.view(WorkspaceOp::SplitTile {
         tile: first,
         axis: SplitAxis::Horizontal,
         kind: Some(DeckKind::Sample),
@@ -29,10 +29,10 @@ fn sample_twins(tmp: &TempDirGuard) -> (App, TileId, TileId, SplitId) {
             _ => None,
         })
         .unwrap();
-    app.apply(WorkspaceOp::ResizeSplit { split, ratio: 0.35 })
+    app.view(WorkspaceOp::ResizeSplit { split, ratio: 0.35 })
         .unwrap();
-    app.apply(WorkspaceOp::FocusTile(first)).unwrap();
-    app.apply(ViewportOp::ZoomDeckHorizontal {
+    app.view(WorkspaceOp::FocusTile(first)).unwrap();
+    app.view(ViewportOp::ZoomDeckHorizontal {
         target: ViewportTarget::tile(first, DeckKind::Sample),
         factor: 1.5,
         anchor: None,
@@ -134,7 +134,7 @@ fn crop_loop_and_slice_use_the_initiating_waveform_across_redraws() {
             last_dl.hits(),
         );
         assert!(!app.editor().input().drag().is_active());
-        app.apply(Action::Undo).unwrap();
+        app.author(cadence_app::HistoryStep::Undo).unwrap();
         assert_eq!(app.document().project(), &before);
     }
 }
@@ -151,9 +151,9 @@ fn pending_marker_rejects_a_resized_source_and_active_marker_stops_at_focus_loss
         if active {
             ctrl.handle_event(move_to([x + 12.0, y]), &mut app, &frame, dl.hits());
             assert!(app.editor().input().drag().is_active());
-            app.apply(WorkspaceOp::FocusTile(second)).unwrap();
+            app.view(WorkspaceOp::FocusTile(second)).unwrap();
         } else {
-            app.apply(WorkspaceOp::ResizeSplit { split, ratio: 0.52 })
+            app.view(WorkspaceOp::ResizeSplit { split, ratio: 0.52 })
                 .unwrap();
         }
         let before = app.document().revision();
@@ -182,7 +182,7 @@ fn replaced_slice_list_rejects_retained_and_refreshed_motion() {
         ctrl.handle_event(button([x, y], true), &mut app, &frame, dl.hits());
         ctrl.handle_event(move_to([x + 12.0, y]), &mut app, &frame, dl.hits());
         assert!(app.editor().input().drag().is_active());
-        app.apply(Action::SetSamplerSlices {
+        app.author(cadence_app::SampleSongOp::SetSamplerSlices {
             rack: smp.rack_id,
             zone: smp.zone_id,
             module: smp.module_id,
@@ -212,7 +212,7 @@ fn first_visible_slice_edits_its_authored_marker_and_preserves_hidden_cues() {
     let mut app = sample_app(&tmp);
     let (before, _) = render_frame(&app);
     let view = find_sample_view(&before);
-    let crop = |end| Action::SetSamplerRegion {
+    let crop = |end| cadence_app::SampleSongOp::SetSamplerRegion {
         rack: view.rack_id,
         zone: view.zone_id,
         module: view.module_id,
@@ -223,7 +223,7 @@ fn first_visible_slice_edits_its_authored_marker_and_preserves_hidden_cues() {
         loop_mode: None,
         loop_xfade_ms: None,
     };
-    app.apply(crop(None)).unwrap();
+    app.author(crop(None)).unwrap();
     let (frame, dl) = render_frame(&app);
     let visible = find_sample_view(&frame);
     assert_eq!(visible.slices.len(), 1);
@@ -259,7 +259,7 @@ fn first_visible_slice_edits_its_authored_marker_and_preserves_hidden_cues() {
     };
     assert_eq!(module.slices[0].frame, view.slices[0].frame);
 
-    app.apply(crop(Some(12000))).unwrap();
+    app.author(crop(Some(12000))).unwrap();
     let (cropped, dl) = render_frame(&app);
     assert!(find_sample_view(&cropped).slices.is_empty());
     assert!(!dl

@@ -122,53 +122,70 @@ impl Click<'_> {
             ..
         } = self;
         if let Some(op) = self.graph_pick(false).or_else(|| self.sound_pick(false)) {
-            apply_op(app, op, outcome, redraw);
+            record_outcome(app.pointer_lens(op), outcome, redraw);
             return true;
         }
         match target {
             HitTarget::Arrange(ArrangeHit::SectionBand { instance_id }) => {
-                apply_op(
-                    app,
-                    ScoreOp::SelectArrangeSection { instance_id },
+                record_outcome(
+                    app.pointer_score(ScoreOp::SelectArrangeSection { instance_id }),
                     outcome,
                     redraw,
                 );
                 true
             }
             HitTarget::Arrange(ArrangeHit::FormSectionCard { section_id, .. }) => {
-                apply_op(
-                    app,
-                    ScoreOp::SelectFormSection { section_id },
+                record_outcome(
+                    app.pointer_score(ScoreOp::SelectFormSection { section_id }),
                     outcome,
                     redraw,
                 );
                 true
             }
             HitTarget::Arrange(ArrangeHit::LaneHeader { lane_id }) => {
-                apply_op(app, ScoreOp::SelectArrangeLane { lane_id }, outcome, redraw);
+                record_outcome(
+                    app.pointer_score(ScoreOp::SelectArrangeLane { lane_id }),
+                    outcome,
+                    redraw,
+                );
                 true
             }
             HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id }) => {
                 match resolve_arrange_lane_row_at(lane_id, bounds, pos[0], tile, frame) {
                     Some((step, Some((placement_id, start_step)))) => {
-                        apply_op(
-                            app,
-                            ScoreOp::SelectArrangePlacement {
+                        record_outcome(
+                            app.pointer_score(ScoreOp::SelectArrangePlacement {
                                 lane_id,
                                 placement_id,
                                 start_step,
-                            },
+                            }),
                             outcome,
                             redraw,
                         );
-                        apply_op(app, ScoreOp::SeekArrangeStep { step }, outcome, redraw);
+                        record_outcome(
+                            app.pointer_score(ScoreOp::SeekArrangeStep { step }),
+                            outcome,
+                            redraw,
+                        );
                     }
                     Some((step, None)) => {
-                        apply_op(app, ScoreOp::SelectArrangeLane { lane_id }, outcome, redraw);
-                        apply_op(app, ScoreOp::SeekArrangeStep { step }, outcome, redraw);
+                        record_outcome(
+                            app.pointer_score(ScoreOp::SelectArrangeLane { lane_id }),
+                            outcome,
+                            redraw,
+                        );
+                        record_outcome(
+                            app.pointer_score(ScoreOp::SeekArrangeStep { step }),
+                            outcome,
+                            redraw,
+                        );
                     }
                     None => {
-                        apply_op(app, ScoreOp::SelectArrangeLane { lane_id }, outcome, redraw);
+                        record_outcome(
+                            app.pointer_score(ScoreOp::SelectArrangeLane { lane_id }),
+                            outcome,
+                            redraw,
+                        );
                     }
                 }
                 true
@@ -195,26 +212,24 @@ impl Click<'_> {
                 } else {
                     placement_step_at_x(bounds, pos[0], start_step, length_steps)
                 };
-                apply_op(
-                    app,
-                    ScoreOp::SelectArrangePlacement {
+                record_outcome(
+                    app.pointer_score(ScoreOp::SelectArrangePlacement {
                         lane_id,
                         placement_id,
                         start_step,
-                    },
+                    }),
                     outcome,
                     redraw,
                 );
                 true
             }
             HitTarget::Pattern(PatternHit::NoteBar { step, voice, midi }) => {
-                apply_op(
-                    app,
-                    MaterialOp::ClickPatternNoteCell {
+                record_outcome(
+                    app.pointer_material(MaterialOp::ClickPatternNoteCell {
                         step,
                         midi,
                         voice: Some(voice),
-                    },
+                    }),
                     outcome,
                     redraw,
                 );
@@ -224,16 +239,19 @@ impl Click<'_> {
                 PatternHit::NoteResizeRight { step, voice, .. }
                 | PatternHit::VelocityStem { step, voice },
             ) => {
-                apply_op(
-                    app,
-                    MaterialOp::SelectPatternNote { step, voice },
+                record_outcome(
+                    app.pointer_material(MaterialOp::SelectPatternNote { step, voice }),
                     outcome,
                     redraw,
                 );
                 true
             }
             HitTarget::Pattern(PatternHit::ValuePoint { index: step }) => {
-                apply_op(app, MaterialOp::SelectPatternStep { step }, outcome, redraw);
+                record_outcome(
+                    app.pointer_material(MaterialOp::SelectPatternStep { step }),
+                    outcome,
+                    redraw,
+                );
                 true
             }
             HitTarget::Pattern(PatternHit::PianoRollBody) => {
@@ -242,18 +260,21 @@ impl Click<'_> {
                     let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, tile);
                     if let Some(midi) = pattern_midi_at_y(bounds, pos[1], pat, v_zoom, pitch_scroll)
                     {
-                        apply_op(
-                            app,
-                            MaterialOp::ClickPatternNoteCell {
+                        record_outcome(
+                            app.pointer_material(MaterialOp::ClickPatternNoteCell {
                                 step,
                                 midi,
                                 voice: None,
-                            },
+                            }),
                             outcome,
                             redraw,
                         );
                     } else {
-                        apply_op(app, MaterialOp::SelectPatternStep { step }, outcome, redraw);
+                        record_outcome(
+                            app.pointer_material(MaterialOp::SelectPatternStep { step }),
+                            outcome,
+                            redraw,
+                        );
                     }
                 }
                 true
@@ -261,42 +282,68 @@ impl Click<'_> {
             HitTarget::Pattern(PatternHit::StepRuler | PatternHit::ValueCanvas) => {
                 if let Some(pat) = find_pattern_view_for_tile(frame, tile) {
                     let step = pattern_step_at_x(bounds, pos[0], pat);
-                    apply_op(app, MaterialOp::SelectPatternStep { step }, outcome, redraw);
+                    record_outcome(
+                        app.pointer_material(MaterialOp::SelectPatternStep { step }),
+                        outcome,
+                        redraw,
+                    );
                 }
                 true
             }
             HitTarget::Rack(RackHit::ControlRow(row))
             | HitTarget::Effect(EffectHit::ControlRow(row)) => {
-                apply_op(app, ControlOp::SelectControlRow(row), outcome, redraw);
+                record_outcome(
+                    app.pointer_control(ControlOp::SelectControlRow(row)),
+                    outcome,
+                    redraw,
+                );
                 true
             }
             HitTarget::Mixer(MixerHit::Strip(rack)) => {
-                apply_op(app, MixerOp::SelectMixerRack(rack), outcome, redraw);
+                record_outcome(
+                    app.pointer_mixer(MixerOp::SelectMixerRack(rack)),
+                    outcome,
+                    redraw,
+                );
                 true
             }
             HitTarget::Mixer(MixerHit::Fader(rack)) => {
-                apply_op(app, MixerOp::SelectMixerRack(rack), outcome, redraw);
-                apply_op(
-                    app,
-                    MixerOp::SelectMixerSlot(MixerSlot::Fader),
+                record_outcome(
+                    app.pointer_mixer(MixerOp::SelectMixerRack(rack)),
+                    outcome,
+                    redraw,
+                );
+                record_outcome(
+                    app.pointer_mixer(MixerOp::SelectMixerSlot(MixerSlot::Fader)),
                     outcome,
                     redraw,
                 );
                 true
             }
             HitTarget::Mixer(MixerHit::Pan(rack)) => {
-                apply_op(app, MixerOp::SelectMixerRack(rack), outcome, redraw);
-                apply_op(
-                    app,
-                    MixerOp::SelectMixerSlot(MixerSlot::Pan),
+                record_outcome(
+                    app.pointer_mixer(MixerOp::SelectMixerRack(rack)),
+                    outcome,
+                    redraw,
+                );
+                record_outcome(
+                    app.pointer_mixer(MixerOp::SelectMixerSlot(MixerSlot::Pan)),
                     outcome,
                     redraw,
                 );
                 true
             }
             HitTarget::Mixer(MixerHit::DetailRow { rack, slot }) => {
-                apply_op(app, MixerOp::SelectMixerRack(rack), outcome, redraw);
-                apply_op(app, MixerOp::SelectMixerSlot(slot), outcome, redraw);
+                record_outcome(
+                    app.pointer_mixer(MixerOp::SelectMixerRack(rack)),
+                    outcome,
+                    redraw,
+                );
+                record_outcome(
+                    app.pointer_mixer(MixerOp::SelectMixerSlot(slot)),
+                    outcome,
+                    redraw,
+                );
                 true
             }
             HitTarget::Sample(SampleHit::SliceFlag(index)) => {
@@ -304,54 +351,57 @@ impl Click<'_> {
                 true
             }
             HitTarget::Bank(BankHit::MaterialRow(index)) => {
-                apply_op(
-                    app,
-                    PerformanceOp::SelectBankMaterial { index, open: false },
+                record_outcome(
+                    app.pointer_performance(PerformanceOp::SelectBankMaterial {
+                        index,
+                        open: false,
+                    }),
                     outcome,
                     redraw,
                 );
                 true
             }
             HitTarget::Macros(MacroHit::Dial(index)) => {
-                apply_op(app, PerformanceOp::SelectMacro { index }, outcome, redraw);
+                record_outcome(
+                    app.pointer_performance(PerformanceOp::SelectMacro { index }),
+                    outcome,
+                    redraw,
+                );
                 true
             }
             HitTarget::Macros(MacroHit::BindingRow {
                 macro_index,
                 binding_index,
             }) => {
-                apply_op(
-                    app,
-                    PerformanceOp::SelectMacroBinding {
+                record_outcome(
+                    app.pointer_performance(PerformanceOp::SelectMacroBinding {
                         index: macro_index,
                         binding: binding_index,
-                    },
+                    }),
                     outcome,
                     redraw,
                 );
                 true
             }
             HitTarget::Devices(DevicesHit::Row(row)) => {
-                apply_op(
-                    app,
-                    PerformanceOp::SelectDevicesRow {
+                record_outcome(
+                    app.pointer_performance(PerformanceOp::SelectDevicesRow {
                         row,
                         activate: false,
-                    },
+                    }),
                     outcome,
                     redraw,
                 );
                 true
             }
             HitTarget::Take(TakeHit::BarCard(bar_index)) => {
-                apply_op(
-                    app,
-                    PerformanceOp::SelectTakeBar {
+                record_outcome(
+                    app.pointer_performance(PerformanceOp::SelectTakeBar {
                         bar_index,
                         modifiers: cadence_app::KeyModifiers::from_flags(
                             mods.shift, mods.ctrl, mods.alt,
                         ),
-                    },
+                    }),
                     outcome,
                     redraw,
                 );
@@ -390,15 +440,27 @@ impl Click<'_> {
             HitTarget::Arrange(
                 ArrangeHit::LaneMute { lane_id } | ArrangeHit::LaneSolo { lane_id },
             ) => {
-                apply_op(app, ScoreOp::SelectArrangeLane { lane_id }, outcome, redraw);
+                record_outcome(
+                    app.pointer_score(ScoreOp::SelectArrangeLane { lane_id }),
+                    outcome,
+                    redraw,
+                );
             }
             HitTarget::Pattern(
                 PatternHit::NoteBar { step, .. } | PatternHit::RhythmPad { step },
             ) => {
-                apply_op(app, MaterialOp::SelectPatternStep { step }, outcome, redraw);
+                record_outcome(
+                    app.pointer_material(MaterialOp::SelectPatternStep { step }),
+                    outcome,
+                    redraw,
+                );
             }
             HitTarget::Mixer(MixerHit::Mute(rack) | MixerHit::Solo(rack)) => {
-                apply_op(app, MixerOp::SelectMixerRack(rack), outcome, redraw);
+                record_outcome(
+                    app.pointer_mixer(MixerOp::SelectMixerRack(rack)),
+                    outcome,
+                    redraw,
+                );
             }
             _ => {}
         }

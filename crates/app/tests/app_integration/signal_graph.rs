@@ -5,9 +5,7 @@ use super::common::{demo_app, empty_app};
 use cadence_app::view::{DeckView, GraphDeckView, GraphEdgeKind, GraphTarget};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::StudioCommand;
-use cadence_app::{
-    Action, App, ChainSite, ControlTarget, DeckKind, Detail, GraphMode, PlacedSound,
-};
+use cadence_app::{App, ChainSite, ControlTarget, DeckKind, Detail, GraphMode, PlacedSound};
 use cadence_core::material::{NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots};
 use cadence_core::mixer::{EffectKind, FilterPatch, OutParam, RackRef, RackRole, RackSend};
 use cadence_core::music::NoteEvent;
@@ -39,7 +37,7 @@ fn select_graph_target(app: &mut App, target: GraphTarget) {
     for (c, col) in g.columns.iter().enumerate() {
         for (r, node) in col.nodes.iter().enumerate() {
             if node.target == target {
-                app.apply(crate::common::focused_source(app).graph(
+                app.pointer_lens(crate::common::focused_source(app).graph(
                     cadence_app::pointer::GraphOp::SelectNode {
                         col: c,
                         row: r,
@@ -60,7 +58,7 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
 
     // Add a Bus rack, a Return rack, and an insert Effect on Saw rack so all node kinds exist.
     let saw_rack = app.document().project().racks[0].id;
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "MusicGrp".into(),
         role: RackRole::Bus,
         sound: None,
@@ -74,7 +72,7 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
         .find(|r| r.name == "MusicGrp")
         .unwrap()
         .id;
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "VerbRet".into(),
         role: RackRole::Return,
         sound: None,
@@ -88,7 +86,7 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
         .find(|r| r.name == "VerbRet")
         .unwrap()
         .id;
-    app.apply(Action::AddEffect {
+    app.author(cadence_app::RackOp::AddEffect {
         rack: RackRef::Rack(saw_rack),
         kind: cadence_core::mixer::EffectKindTag::Filter,
     })
@@ -158,7 +156,7 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
         app.editor().graph_focused(),
         "routing from Signal Graph stays in Graph"
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document().project().rack(saw_rack).unwrap().out.output,
         orig_saw_output
@@ -182,7 +180,7 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
         app.editor().graph_focused(),
         "routing from an Effect node in Signal Graph stays in Graph"
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document().project().rack(saw_rack).unwrap().out.output,
         orig_saw_output
@@ -277,7 +275,7 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
             .any(|s| s.target == ret_id && s.amount > 0.40),
         "Unlinking a cable on an Effect node must not remove parent rack sends"
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(app
         .document()
         .project()
@@ -327,7 +325,7 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
         .all(|s| s.target != ret_id));
 
     // Single Undo restores both the Duck and the Send.
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(app
         .document()
         .project()
@@ -348,7 +346,7 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
 #[test]
 fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
     let mut app = empty_app();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Melody".into()),
         body: NodeBody::Notes {
             length_steps: 4,
@@ -356,7 +354,7 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
         },
     })
     .unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Harmony".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Degrees,
@@ -376,7 +374,7 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
     })
     .unwrap();
     let harmony_id = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Pulse".into()),
         body: NodeBody::Rhythm {
             steps: (0..16).map(|i| i % 4 == 0).collect(),
@@ -386,20 +384,21 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
     let pulse_id = app.editor().workspace().selection().node().unwrap();
 
     // Add a Filter insert on Master and open its Effect deck.
-    app.apply(Action::AddEffect {
+    app.author(cadence_app::RackOp::AddEffect {
         rack: RackRef::Master,
         kind: cadence_core::mixer::EffectKindTag::Filter,
     })
     .unwrap();
     let fx_id = app.document().project().master.chain[0].id;
-    app.apply(StudioCommand::OpenRack(RackRef::Master)).unwrap();
+    app.studio(StudioCommand::OpenRack(RackRef::Master))
+        .unwrap();
     let fx_row = app
         .controls()
         .rows()
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx_id))
         .expect("Filter insert row on Master rack");
-    app.apply(cadence_app::Cursor::Control(fx_row)).unwrap();
+    app.view(cadence_app::Cursor::Control(fx_row)).unwrap();
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.editor().workspace().detail(), Detail::Effect(fx_id));
 
@@ -409,12 +408,12 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
         .iter()
         .position(|c| c.group == "ENVELOPE" && c.label == "Source")
         .expect("Filter env Source control");
-    app.apply(cadence_app::Cursor::Control(src_row)).unwrap();
+    app.view(cadence_app::Cursor::Control(src_row)).unwrap();
 
     // Cycle through every candidate via cadence_app::pointer::DragOp::NudgeControlRow — never errors and skips Values(Degrees).
     let mut seen = Vec::new();
     for _ in 0..8 {
-        app.apply(cadence_app::pointer::DragOp::NudgeControlRow {
+        app.pointer_drag(cadence_app::pointer::DragOp::NudgeControlRow {
             row: src_row,
             delta: 1,
         })
@@ -434,12 +433,12 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
     assert!(seen.contains(&Some(pulse_id)));
 
     // Set Filter env source to Pulse and verify Signal Graph renders a Modulation cable directly to the Filter FX node.
-    app.apply(Action::SetFilterEnvSource {
+    app.author(cadence_app::RackOp::SetFilterEnvSource {
         device: fx_id,
         node: Some(pulse_id),
     })
     .unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     let g = graph_view(&app);
     assert!(
         g.edges.iter().any(|e| {
@@ -504,12 +503,12 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     let control_curve_id = control_stage.body.side_sources()[0];
 
     // 1. Bind M1 to Saw Filter Cutoff and Saw Pan; verify Macro cables in `e`/`x`/`X`.
-    app.apply(Action::RenameMacro {
+    app.author(cadence_app::ParamOp::RenameMacro {
         index: 0,
         name: "GraphMacro".into(),
     })
     .unwrap();
-    app.apply(Action::BindMacro {
+    app.author(cadence_app::ParamOp::BindMacro {
         index: 0,
         target: ParamRef::Module {
             rack: saw_id,
@@ -521,7 +520,7 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
         max: 0.9,
     })
     .unwrap();
-    app.apply(Action::BindMacro {
+    app.author(cadence_app::ParamOp::BindMacro {
         index: 0,
         target: ParamRef::Out {
             rack: RackRef::Rack(saw_id),
@@ -532,7 +531,7 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     })
     .unwrap();
 
-    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     select_graph_target(&mut app, GraphTarget::Macro(0));
     let g_mac = graph_view(&app);
     assert!(
@@ -553,7 +552,7 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     assert_eq!(app.editor().workspace().macros().binding(), Some(1));
 
     // Return to gG on M1 -> `x` unbinds one binding; `X` unlinks all remaining cables atomically.
-    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     select_graph_target(&mut app, GraphTarget::Macro(0));
     app.press_keys([
         cadence_app::KeyStep::text("x/Pan"),
@@ -570,7 +569,7 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
             .len(),
         1
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document()
             .project()
@@ -590,7 +589,7 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
         .unwrap()
         .bindings
         .is_empty());
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document()
             .project()
@@ -624,7 +623,7 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     assert_eq!(app.editor().workspace().selection().lane(), Some(lead_lane));
 
     // 3. Non-Master `BusRoute` on Saw (-> Music) is editable via `e` -> opens bus route picker!
-    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     select_graph_target(&mut app, GraphTarget::Rack(RackRef::Rack(saw_id)));
     // Saw has BusRoute (Saw -> Music) and MacroBindings (M1 -> Cutoff / Pan).
     app.press_keys([
@@ -649,7 +648,7 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
         target: echo_ret,
         amount: 0.0,
     });
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::UpdateRackMeta {
             id: saw_id,
             name: None,
@@ -712,7 +711,7 @@ fn select_composition_node(app: &mut App, name: &str) {
     let view = composition_view(app);
     for (col, column) in view.columns.iter().enumerate() {
         if let Some(row) = column.nodes.iter().position(|n| n.name == name) {
-            app.apply(crate::common::focused_source(app).graph(
+            app.pointer_lens(crate::common::focused_source(app).graph(
                 cadence_app::pointer::GraphOp::SelectNode {
                     col,
                     row,
@@ -728,7 +727,7 @@ fn select_composition_node(app: &mut App, name: &str) {
 
 fn composition_song() -> App {
     let mut app = empty_app();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Harmony".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Degrees,
@@ -748,7 +747,7 @@ fn composition_song() -> App {
     })
     .unwrap();
     let harmony = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: "Lead".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 8,
@@ -769,13 +768,13 @@ fn composition_song() -> App {
         .placements[0]
         .id;
     let lead_motif = app.document().project().placement(lead_pl).unwrap().1.node;
-    app.apply(Action::RenameNode {
+    app.author(cadence_app::MaterialEdit::RenameNode {
         node: lead_motif,
         name: Some("Lead motif".into()),
     })
     .unwrap();
 
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: "Bass".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 8,
@@ -796,34 +795,34 @@ fn composition_song() -> App {
         .placements[0]
         .id;
     let bass_motif = app.document().project().placement(bass_pl).unwrap().1.node;
-    app.apply(Action::RenameNode {
+    app.author(cadence_app::MaterialEdit::RenameNode {
         node: bass_motif,
         name: Some("Bass motif".into()),
     })
     .unwrap();
 
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(lead_pl),
         transform: TransformOp::Follow,
         side: vec![harmony],
         name: Some("Lead motif follow".into()),
     })
     .unwrap();
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(lead_pl),
         transform: TransformOp::Swing { amount: 0.18 },
         side: Vec::new(),
         name: Some("Lead motif swing".into()),
     })
     .unwrap();
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(bass_pl),
         transform: TransformOp::Follow,
         side: vec![harmony],
         name: Some("Bass motif follow".into()),
     })
     .unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Spare".into()),
         body: NodeBody::Notes {
             length_steps: 4,
@@ -831,8 +830,8 @@ fn composition_song() -> App {
         },
     })
     .unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
-    app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+    app.studio(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.studio(StudioCommand::SetGraphMode(GraphMode::Composition))
         .unwrap();
     app
 }
@@ -979,7 +978,7 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
         "unnamed 1-pointer wrap must collapse inline onto Bass lane"
     );
     // Naming the wrap promotes it to a visible STAGE 2 card; `x` unwraps it cleanly.
-    app.apply(Action::RenameNode {
+    app.author(cadence_app::MaterialEdit::RenameNode {
         node: chance_id,
         name: Some("Bass motif chance".into()),
     })
@@ -1020,7 +1019,7 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
         .iter()
         .position(|c| c.title == "LANES")
         .unwrap();
-    app.apply(crate::common::focused_source(&app).graph(
+    app.pointer_lens(crate::common::focused_source(&app).graph(
         cadence_app::pointer::GraphOp::SelectNode {
             col: lane_col,
             row: 1,
@@ -1059,7 +1058,8 @@ fn the_composition_graph_marks_what_is_sounding_while_playing() {
         sounding(&mut app).is_empty(),
         "nothing sounds while stopped"
     );
-    app.apply(Action::Play { playing: true }).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
     let playing = sounding(&mut app);
     for name in ["Harmony", "Lead motif", "Lead motif swing", "Lead", "Bass"] {
         assert!(

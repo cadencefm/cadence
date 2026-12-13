@@ -284,13 +284,15 @@ mod tests {
             })
             .unwrap();
             let arm = app
-                .apply(Action::StartAudioRecord {
-                    mode: Some(mode),
-                    target: Some(BounceTarget::NewSampler),
-                    bars: None,
-                    name: None,
-                    place_in_arrange: Some(false),
-                })
+                .hardware(crate::HardwareOp::StartAudioRecord(
+                    crate::StartRecordingOpts {
+                        mode: Some(mode),
+                        target: Some(BounceTarget::NewSampler),
+                        bars: None,
+                        name: None,
+                        place_in_arrange: Some(false),
+                    },
+                ))
                 .unwrap();
             let Some(RecordingHostCommand::Arm { request }) = arm.recording_command else {
                 panic!("expected an arm request")
@@ -298,34 +300,44 @@ mod tests {
             app.recording_input().claim(&request).unwrap();
             let before = app.config().clone();
             let saved = io.saved_config();
-            let change = |device, mode| Action::ConfigureAudioInput {
+            let change = |device, mode| crate::HardwareOp::ConfigureAudioInput {
                 device,
                 mode,
                 latency_ms: Some(4.0),
                 monitor: Some(InputMonitorMode::On),
             };
-            assert!(app.apply(change(Some(None), None)).is_err());
-            assert!(app.apply(change(Some(Some("Other".into())), None)).is_err());
             assert!(app
-                .apply(change(None, Some(AudioInputMode::MonoRight)))
+                .hardware(change(crate::AudioInputDeviceChoice::Disabled, None))
                 .is_err());
-            assert!(app.apply(Action::RestartAudio).is_err());
+            assert!(app
+                .hardware(change(
+                    crate::AudioInputDeviceChoice::Named("Other".into()),
+                    None
+                ))
+                .is_err());
+            assert!(app
+                .hardware(change(
+                    crate::AudioInputDeviceChoice::Unchanged,
+                    Some(AudioInputMode::MonoRight)
+                ))
+                .is_err());
+            assert!(app.hardware(crate::HardwareOp::RestartAudio).is_err());
             assert!(app.apply_config(UserConfig::default()).is_err());
-            app.apply(StudioCommand::GoDevices(DevicesTab::Audio))
+            app.studio(StudioCommand::GoDevices(DevicesTab::Audio))
                 .unwrap();
-            app.apply(crate::pointer::PerformanceOp::SelectDevicesRow {
+            app.pointer_performance(crate::pointer::PerformanceOp::SelectDevicesRow {
                 row: AudioDeckRow::Output as usize,
                 activate: true,
             })
             .unwrap();
             assert!(app.press_key("Enter").is_err());
-            app.apply(crate::pointer::PerformanceOp::SelectDevicesRow {
+            app.pointer_performance(crate::pointer::PerformanceOp::SelectDevicesRow {
                 row: AudioDeckRow::SampleRate as usize,
                 activate: true,
             })
             .unwrap();
             assert!(app.press_keys(["Down", "Enter"]).is_err());
-            app.apply(crate::pointer::PerformanceOp::SelectDevicesRow {
+            app.pointer_performance(crate::pointer::PerformanceOp::SelectDevicesRow {
                 row: AudioDeckRow::BufferSize as usize,
                 activate: true,
             })
@@ -334,15 +346,17 @@ mod tests {
             assert_eq!(app.config(), &before);
             assert_eq!(io.saved_config(), saved);
 
-            let update = app.apply(change(None, None)).unwrap();
+            let update = app
+                .hardware(change(crate::AudioInputDeviceChoice::Unchanged, None))
+                .unwrap();
             assert_eq!(
                 update.audio_input_reconfigure.unwrap().monitor,
                 InputMonitorMode::On
             );
             assert_eq!(app.config().audio_input_latency_ms, 4.0);
             assert!(app.recording().is_active());
-            app.apply(Action::StopAudioRecord).unwrap();
-            assert!(app.apply(Action::RestartAudio).is_err());
+            app.hardware(crate::HardwareOp::StopAudioRecord).unwrap();
+            assert!(app.hardware(crate::HardwareOp::RestartAudio).is_err());
         }
     }
 }

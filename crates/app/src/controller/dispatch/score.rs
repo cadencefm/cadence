@@ -598,4 +598,213 @@ impl ScorePlanner<'_> {
             ),
         )
     }
+
+    pub(super) fn plan_edit(&self, op: ScoreEdit) -> Result<EditDecision> {
+        let doc = self.document;
+        let opt = |res: Result<Option<SongEdit>>| -> Result<EditDecision> {
+            Ok(res?.map_or(EditDecision::Unchanged, EditDecision::Write))
+        };
+        let one = |res: Result<SongEdit>| -> Result<EditDecision> { res.map(EditDecision::Write) };
+        match op {
+            ScoreEdit::CreateLane { name, rack } => one(doc.apply_create_lane(name, rack)),
+            ScoreEdit::UpdateLane { lane, rack, voice } => {
+                opt(doc.apply_update_lane(lane, rack, voice))
+            }
+            ScoreEdit::RenameLane { lane, name } => one(doc.apply_rename_lane(lane, name)),
+            ScoreEdit::ReorderLane { lane, target_index } => {
+                one(doc.apply_reorder_lane(lane, target_index))
+            }
+            ScoreEdit::DeleteLane { lane } => one(doc.delete_lane_safe(lane)),
+            ScoreEdit::PlacedLane {
+                name,
+                sound: PlacedSound::Rack(id),
+                length_steps,
+                events,
+                start_step,
+                duration_steps,
+                phase,
+                voice,
+            } => one(doc.apply_placed_lane(material::PlacedLaneSpec {
+                name,
+                sound: material::LaneSound::Rack(id),
+                length_steps,
+                events,
+                start_step,
+                duration_steps,
+                phase,
+                voice,
+            })),
+            ScoreEdit::PlacedLane {
+                sound: PlacedSound::New(_),
+                ..
+            } => unreachable!("new rack sound materialized before ScorePlanner::plan_edit"),
+            ScoreEdit::PlaceNode {
+                lane,
+                node,
+                start_step,
+                length_steps,
+                phase,
+                offset_steps,
+                context,
+                voice,
+            } => one(doc.apply_place_node(material::PlaceNodeSpec {
+                lane,
+                node,
+                start_step,
+                length_steps,
+                phase,
+                offset_steps,
+                context,
+                voice,
+            })),
+            ScoreEdit::UpdatePlacement {
+                placement,
+                node,
+                start_step,
+                length_steps,
+                phase,
+                offset_steps,
+                context,
+                voice,
+            } => opt(doc.apply_update_placement(
+                self.score,
+                material::UpdatePlacementSpec {
+                    placement,
+                    node,
+                    start_step,
+                    length_steps,
+                    phase,
+                    offset_steps,
+                    context,
+                    voice,
+                },
+            )),
+            ScoreEdit::DeletePlacement { placement } => {
+                one(doc.apply_delete_placement(self.score, placement))
+            }
+            ScoreEdit::SetException {
+                placement,
+                step,
+                events,
+            } => one(doc.apply_set_exception(placement, step, events)),
+            ScoreEdit::SilenceLane {
+                lane,
+                start_step,
+                length_steps,
+                section,
+                instance,
+            } => one(doc.apply_silence_lane(lane, start_step, length_steps, section, instance)),
+            ScoreEdit::CreateSection {
+                name,
+                start_step,
+                length_steps,
+            } => one(doc.apply_create_section(name, start_step, length_steps)),
+            ScoreEdit::PlaceSection {
+                section,
+                start_step,
+            } => one(doc.apply_place_section(section, start_step)),
+            ScoreEdit::UnplaceSection { instance } => one(doc.apply_unplace_section(instance)),
+            ScoreEdit::MoveSectionInstance {
+                instance,
+                start_step,
+            } => one(doc.apply_move_section_instance(instance, start_step)),
+            ScoreEdit::RenameSection { section, name } => {
+                one(doc.apply_rename_section(section, name))
+            }
+            ScoreEdit::ResizeSection {
+                section,
+                length_steps,
+            } => one(doc.apply_resize_section(section, length_steps)),
+            ScoreEdit::DeleteSection { section } => one(doc.delete_section(section)),
+            ScoreEdit::SetSectionKey { section, key } => {
+                one(doc.apply_set_section_key(section, key))
+            }
+            ScoreEdit::SetSectionHarmony { section, harmony } => {
+                one(doc.apply_set_section_harmony(section, harmony))
+            }
+            ScoreEdit::SetSectionTempo { section, bpm } => {
+                one(doc.apply_set_section_tempo(section, bpm))
+            }
+            ScoreEdit::SetSectionTimeSignature {
+                section,
+                time_signature,
+            } => one(doc.apply_set_section_time_signature(section, time_signature)),
+            ScoreEdit::SetSectionFeel { section, amount } => {
+                one(doc.apply_set_section_feel(section, amount))
+            }
+            ScoreEdit::SetSectionValue {
+                section,
+                address,
+                value,
+            } => opt(self.plan(ScoreGesture::Pin {
+                pin: ScorePin::section(section, address),
+                value,
+            })),
+            ScoreEdit::SetInstanceConductor {
+                instance,
+                conductor,
+            } => one(doc.apply_set_instance_conductor(instance, conductor)),
+            ScoreEdit::SetInstanceValue {
+                instance,
+                address,
+                value,
+            } => opt(self.plan(ScoreGesture::Pin {
+                pin: ScorePin::instance(instance, address),
+                value,
+            })),
+            ScoreEdit::SetSectionNodeOverride {
+                section,
+                target,
+                replacement,
+            } => one(doc.apply_set_section_node_override(section, target, replacement)),
+            ScoreEdit::SetInstanceNodeOverride {
+                instance,
+                target,
+                replacement,
+            } => one(doc.apply_set_instance_node_override(instance, target, replacement)),
+            ScoreEdit::CaptureSection { section, at_step } => {
+                doc.capture_section(self.score.step, section, at_step)
+            }
+            ScoreEdit::DetachSection { section, at_step } => {
+                doc.detach_section(self.score.step, section, at_step)
+            }
+            ScoreEdit::OwnSectionBlock { placement } => one(self.own_section_block(placement)),
+            ScoreEdit::RevertSectionBlock { placement } => {
+                one(self.revert_section_block(placement))
+            }
+            ScoreEdit::SetTempo { bpm } => one(doc.apply_set_tempo(bpm)),
+            ScoreEdit::SetTimeSignature { time_signature } => {
+                one(doc.apply_set_time_signature(time_signature))
+            }
+            ScoreEdit::SetBars { bars } => one(doc.apply_set_bars(bars)),
+            ScoreEdit::SetKey { root_midi, scale } => one(doc.apply_set_key(root_midi, scale)),
+            ScoreEdit::SetTitle { title } => one(doc.apply_set_title(title)),
+            ScoreEdit::SetTiming {
+                launch,
+                edits,
+                late_tolerance_steps,
+            } => opt(TimingChange::Set {
+                launch,
+                edits,
+                late_tolerance_steps,
+            }
+            .plan(doc.authored_project())),
+            ScoreEdit::SetSongHarmony { node } => one(doc.set_song_harmony(node)),
+            ScoreEdit::SetSongFeel { amount } => one(doc.set_song_feel(amount, false)),
+            ScoreEdit::SetEndRule { rule } => {
+                let label = match rule {
+                    EndRule::Loop => "loop to the start",
+                    EndRule::Stop => "stop",
+                    EndRule::Continue => "keep playing",
+                };
+                Ok(EditDecision::Write(SongEdit::new(
+                    vec![Edit::SetEndRule { end: rule }],
+                    format!("At the end the song will {label}"),
+                )))
+            }
+            ScoreEdit::AddLaunchable { lane, entry } => one(doc.add_launchable(lane, entry)),
+            ScoreEdit::DropLaunchable { lane, node } => one(doc.drop_launchable(lane, node)),
+            ScoreEdit::Gesture(gesture) => opt(self.plan(gesture)),
+        }
+    }
 }

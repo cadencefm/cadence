@@ -9,8 +9,26 @@ use cadence_core::midi_map::{
 use cadence_core::runtime::MidiMessage;
 use std::time::Instant;
 
+/// Narrow transport/performance operations a hardware MIDI transport button can trigger.
+pub(in crate::controller) enum MidiTransportOp {
+    Play,
+    PlayPause,
+    Stop,
+    ToggleRecord,
+    ClearLoop,
+    LoopSection,
+    KeepAllOverrides,
+}
+
 pub(in crate::controller) enum Operation {
-    Command(Box<Command>, Option<Transport>),
+    Launch {
+        lane: Id,
+        entry: cadence_core::material::Launchable,
+    },
+    Transport {
+        op: MidiTransportOp,
+        label: &'static str,
+    },
     Section(usize),
     Switch {
         lane: Id,
@@ -41,12 +59,6 @@ pub(in crate::controller) struct ControlMove {
     pub continuous: bool,
 }
 
-impl Operation {
-    pub(super) fn command(command: impl Into<Command>) -> Self {
-        Self::Command(Box::new(command.into()), None)
-    }
-}
-
 impl Surface<'_> {
     pub(super) fn mapping(&self, mapping: &MidiMapping, message: MidiMessage) -> Option<Operation> {
         let raw = match message {
@@ -67,11 +79,10 @@ impl Surface<'_> {
             } if raw != 0 => {
                 let lane = self.project.lanes.get(lane_index)?;
                 let entry = *lane.launch.get(slot_index)?;
-                Operation::command(Action::Launch {
+                Operation::Launch {
                     lane: lane.id,
                     entry,
-                    at: None,
-                })
+                }
             }
             MidiTarget::LaunchSection { .. } | MidiTarget::LaunchLaneSlot { .. } => return None,
             MidiTarget::MuteLane { lane_index } | MidiTarget::SoloLane { lane_index } => {
@@ -107,19 +118,27 @@ impl Surface<'_> {
         }
         let op = match action {
             NavigateControl => {
-                let delta = mapping
-                    .mode
-                    .decode_relative_delta(raw)
-                    .unwrap_or(if raw >= 64 { 1 } else { -1 });
+                let delta = match mapping.mode {
+                    MidiValueMode::RelativeSigned | MidiValueMode::RelativeOffset64 => {
+                        mapping.mode.decode_relative_delta(raw)?
+                    }
+                    _ => {
+                        if raw >= 64 {
+                            1
+                        } else {
+                            -1
+                        }
+                    }
+                };
                 return Some(Operation::Navigate(
                     isize::from(delta) * if mapping.invert { -1 } else { 1 },
                 ));
             }
-            PlayPause => StudioCommand::PlayOrStopPreview.into(),
-            Stop => Action::Stop.into(),
-            Record => StudioCommand::ToggleMidiRecord.into(),
-            LoopToggle if self.playback.playing_loop().is_some() => Action::ClearLoop.into(),
-            LoopToggle => StudioCommand::Transport(TransportCommand::LoopSection).into(),
+            PlayPause => MidiTransportOp::PlayPause,
+            Stop => MidiTransportOp::Stop,
+            Record => MidiTransportOp::ToggleRecord,
+            LoopToggle if self.playback.playing_loop().is_some() => MidiTransportOp::ClearLoop,
+            LoopToggle => MidiTransportOp::LoopSection,
             TapTempo => return Some(Operation::Tap),
             PrevSection | NextSection => {
                 let count = self.project.sections.len();
@@ -134,9 +153,12 @@ impl Surface<'_> {
                 }));
             }
             ConfirmControl => return Some(Operation::Confirm),
-            KeepLive => StudioCommand::KeepAllOverrides.into(),
+            KeepLive => MidiTransportOp::KeepAllOverrides,
         };
-        Some(Operation::Command(Box::new(op), Some(action)))
+        Some(Operation::Transport {
+            op,
+            label: action.label(),
+        })
     }
 
     pub(in crate::controller) fn controller_label(

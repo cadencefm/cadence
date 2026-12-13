@@ -729,38 +729,40 @@ impl super::Listing<'_> {
 }
 
 impl FileHubState {
-    pub(super) fn browse_key(&mut self, doc: &Document, key: KeyEvent) -> Result<super::Reply> {
-        use super::{Navigation, Reply};
+    pub(super) fn browse_key(&mut self, doc: &Document, key: KeyEvent) -> Result<super::Outcome> {
+        use super::{Navigation, Outcome};
         use crate::commands::browser::FileVerb;
         Ok(match FileVerb::resolve(self.tab, key) {
-            Some(FileVerb::PreviousTab) => Reply::Files(Navigation::Tab(self.tab.cycle(-1))),
-            Some(FileVerb::NextTab) => Reply::Files(Navigation::Tab(self.tab.cycle(1))),
-            Some(FileVerb::Reload) => Reply::Files(Navigation::Reload),
-            Some(FileVerb::Home) => Reply::Files(Navigation::Home),
-            Some(FileVerb::Project) => Reply::Files(Navigation::Folder(doc.asset_base().clone())),
-            Some(FileVerb::Parent) => Reply::Files(Navigation::Parent),
+            Some(FileVerb::PreviousTab) => Outcome::Navigate(Navigation::Tab(self.tab.cycle(-1))),
+            Some(FileVerb::NextTab) => Outcome::Navigate(Navigation::Tab(self.tab.cycle(1))),
+            Some(FileVerb::Reload) => Outcome::Navigate(Navigation::Reload),
+            Some(FileVerb::Home) => Outcome::Navigate(Navigation::Home),
+            Some(FileVerb::Project) => {
+                Outcome::Navigate(Navigation::Folder(doc.asset_base().clone()))
+            }
+            Some(FileVerb::Parent) => Outcome::Navigate(Navigation::Parent),
             Some(FileVerb::Open) => return self.activate(doc),
-            None => Reply::Done,
+            None => Outcome::Done,
         })
     }
 
-    pub(super) fn open_entry(&self) -> super::Reply {
-        use super::{Navigation, Operation, Reply};
+    pub(super) fn open_entry(&self) -> super::Outcome {
+        use super::{Navigation, Operation, Outcome};
         let Some(entry) = self.entries.get(self.cursor) else {
-            return Reply::Done;
+            return Outcome::Done;
         };
         match entry.kind {
-            FileEntryKind::NewProject => Reply::NewProject,
-            FileEntryKind::ParentDir => Reply::Files(Navigation::Parent),
-            FileEntryKind::Dir => Reply::Files(Navigation::Folder(entry.path.clone())),
-            FileEntryKind::Bundle => Reply::File(Operation::Project(PortableBundle::project_path(
-                &entry.path,
-            ))),
-            FileEntryKind::Take => Reply::command(Action::LoadTake {
-                path: entry.path.clone(),
-            }),
-            FileEntryKind::ExternalImport(_) => Reply::File(Operation::Project(entry.path.clone())),
-            FileEntryKind::RackPreset => Reply::File(match &entry.preset_id {
+            FileEntryKind::NewProject => Outcome::NewProject,
+            FileEntryKind::ParentDir => Outcome::Navigate(Navigation::Parent),
+            FileEntryKind::Dir => Outcome::Navigate(Navigation::Folder(entry.path.clone())),
+            FileEntryKind::Bundle => Outcome::File(Operation::Project(
+                PortableBundle::project_path(&entry.path),
+            )),
+            FileEntryKind::Take => Outcome::LoadTake(entry.path.clone()),
+            FileEntryKind::ExternalImport(_) => {
+                Outcome::File(Operation::Project(entry.path.clone()))
+            }
+            FileEntryKind::RackPreset => Outcome::File(match &entry.preset_id {
                 Some(id) => Operation::PresetId(id.clone()),
                 None => Operation::Import(entry.path.clone()),
             }),
@@ -768,7 +770,7 @@ impl FileHubState {
             | FileEntryKind::Example
             | FileEntryKind::FilterGrooveBank
             | FileEntryKind::MidiProfile
-            | FileEntryKind::Json => Reply::File(Operation::Import(entry.path.clone())),
+            | FileEntryKind::Json => Outcome::File(Operation::Import(entry.path.clone())),
         }
     }
 }
@@ -798,7 +800,7 @@ mod tests {
         );
         let mut app =
             App::new_with_host_io(Project::demo(), "/studio/song.json".into(), io).unwrap();
-        app.apply(crate::StudioCommand::FileHub(crate::FileHubTarget::Tab(
+        app.studio(crate::StudioCommand::FileHub(crate::FileHubTarget::Tab(
             FileHubTab::Browse,
         )))
         .unwrap();
@@ -808,7 +810,7 @@ mod tests {
         assert_eq!(hub.entries[hub.cursor].kind, FileEntryKind::Json);
         app.press_key("Enter").unwrap();
         assert_eq!(app.assets().filter_grooves().grooves(), &[groove]);
-        app.apply(crate::StudioCommand::FileHub(crate::FileHubTarget::Tab(
+        app.studio(crate::StudioCommand::FileHub(crate::FileHubTarget::Tab(
             FileHubTab::Import,
         )))
         .unwrap();
@@ -828,7 +830,7 @@ mod tests {
         let mut app =
             App::new_with_host_io(Project::empty(), PathBuf::from("/music/session.json"), io)
                 .unwrap();
-        app.apply(crate::StudioCommand::FileHub(crate::FileHubTarget::Tab(
+        app.studio(crate::StudioCommand::FileHub(crate::FileHubTarget::Tab(
             FileHubTab::Quick,
         )))
         .unwrap();
@@ -879,7 +881,7 @@ mod tests {
             ..app.config().clone()
         })
         .unwrap();
-        app.apply(crate::StudioCommand::FileHub(crate::FileHubTarget::Tab(
+        app.studio(crate::StudioCommand::FileHub(crate::FileHubTarget::Tab(
             FileHubTab::Quick,
         )))
         .unwrap();

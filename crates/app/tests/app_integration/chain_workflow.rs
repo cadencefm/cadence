@@ -4,7 +4,7 @@
 use crate::common::empty_app;
 use cadence_app::authoring::DraftField;
 use cadence_app::StudioCommand;
-use cadence_app::{workflow::SoundChoice, Action, App, ChainSite, PlacedSound};
+use cadence_app::{workflow::SoundChoice, App, ChainSite, PlacedSound};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
     Id, NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
@@ -16,7 +16,7 @@ use cadence_core::rack::RackTemplate;
 /// An empty project with one lane, `Pad`, playing an inline 4-step `Notes` node on its placement.
 fn pad_app() -> (App, Id, Id, Id) {
     let mut app = empty_app();
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: "Pad".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 4,
@@ -48,7 +48,7 @@ fn wrap_adds_inline_transforms_and_rebinds_the_placement_in_one_undo_step() {
     let (mut app, _, placement, motif) = pad_app();
     let revision = app.document().revision();
 
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Swing { amount: 0.3 },
         side: Vec::new(),
@@ -78,7 +78,7 @@ fn wrap_adds_inline_transforms_and_rebinds_the_placement_in_one_undo_step() {
         }
     );
 
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Chance {
             probability: 0.5,
@@ -93,14 +93,14 @@ fn wrap_adds_inline_transforms_and_rebinds_the_placement_in_one_undo_step() {
         ["Notes", "Swing 30%", "Chance 50%"]
     );
 
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(chain_names(&app, placement), ["Notes", "Swing 30%"]);
     assert_eq!(
         app.document().project().nodes.len(),
         2,
         "the transform went with the undo"
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(chain_names(&app, placement), ["Notes"]);
     assert_eq!(app.document().project().nodes.len(), 1);
 }
@@ -108,7 +108,7 @@ fn wrap_adds_inline_transforms_and_rebinds_the_placement_in_one_undo_step() {
 #[test]
 fn wrap_replaces_main_input_for_mask_and_every() {
     let (mut app, _, placement, motif) = pad_app();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Gate".into()),
         body: NodeBody::Rhythm {
             steps: vec![true, false, true, false],
@@ -116,7 +116,7 @@ fn wrap_replaces_main_input_for_mask_and_every() {
     })
     .unwrap();
     let gate = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Answer".into()),
         body: NodeBody::Notes {
             length_steps: 4,
@@ -127,7 +127,7 @@ fn wrap_replaces_main_input_for_mask_and_every() {
     let answer = app.editor().workspace().selection().node().unwrap();
 
     // Typed Action::Wrap connects the site's current node as main input for multi-source transforms (`Mask`, `Every`).
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Mask,
         side: vec![gate],
@@ -151,7 +151,7 @@ fn wrap_replaces_main_input_for_mask_and_every() {
         }
     );
 
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Every { interval: 4 },
         side: vec![answer],
@@ -180,7 +180,7 @@ fn wrap_replaces_main_input_for_mask_and_every() {
 #[test]
 fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_ones() {
     let (mut app, _, placement, motif) = pad_app();
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Swing { amount: 0.3 },
         side: Vec::new(),
@@ -196,7 +196,7 @@ fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_one
         .node;
 
     // A second lane's placement plays the same transform.
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: "Echo".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 4,
@@ -208,7 +208,7 @@ fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_one
     })
     .unwrap();
     let echo_pl = app.document().project().lanes[1].placements[0].id;
-    app.apply(Action::UpdatePlacement {
+    app.author(cadence_app::ScoreEdit::UpdatePlacement {
         placement: echo_pl,
         node: Some(swing),
         start_step: None,
@@ -220,7 +220,7 @@ fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_one
     })
     .unwrap();
 
-    app.apply(Action::Unwrap {
+    app.author(cadence_app::MaterialEdit::Unwrap {
         site: ChainSite::Placement(placement),
         stage: swing,
     })
@@ -232,7 +232,7 @@ fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_one
     );
     assert!(app.status().contains("still used elsewhere"));
 
-    app.apply(Action::Unwrap {
+    app.author(cadence_app::MaterialEdit::Unwrap {
         site: ChainSite::Placement(echo_pl),
         stage: swing,
     })
@@ -244,7 +244,7 @@ fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_one
     );
 
     // A named transform stays unused in the Bank when unwrapped from its sole reader.
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Swing { amount: 0.25 },
         side: Vec::new(),
@@ -258,7 +258,7 @@ fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_one
         .unwrap()
         .1
         .node;
-    app.apply(Action::Unwrap {
+    app.author(cadence_app::MaterialEdit::Unwrap {
         site: ChainSite::Placement(placement),
         stage: saved_swing,
     })
@@ -270,7 +270,7 @@ fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_one
     assert!(app.status().contains("kept unused in Bank"));
 
     let source = app
-        .apply(Action::Unwrap {
+        .author(cadence_app::MaterialEdit::Unwrap {
             site: ChainSite::Placement(placement),
             stage: motif,
         })
@@ -295,7 +295,7 @@ fn unwrap_collects_unnamed_transforms_only_when_unreferenced_and_keeps_named_one
 #[test]
 fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
     let (mut app, _, placement, _) = pad_app();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Line".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Degrees,
@@ -315,7 +315,7 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
     })
     .unwrap();
     let line = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Gate".into()),
         body: NodeBody::Rhythm {
             steps: vec![true, false, true, false],
@@ -323,7 +323,7 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
     })
     .unwrap();
     let gate = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Played".into()),
         body: NodeBody::Apply {
             op: TransformOp::NotesFromValues {
@@ -338,7 +338,7 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
     })
     .unwrap();
     let played = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::UpdatePlacement {
+    app.author(cadence_app::ScoreEdit::UpdatePlacement {
         placement,
         node: Some(played),
         start_step: None,
@@ -352,7 +352,7 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
     let before = app.document().project().clone();
 
     let refused = app
-        .apply(Action::Unwrap {
+        .author(cadence_app::MaterialEdit::Unwrap {
             site: ChainSite::Placement(placement),
             stage: played,
         })
@@ -367,14 +367,14 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
 #[test]
 fn the_material_rack_lists_the_chain_and_edits_it_in_place() {
     let (mut app, _lane, placement, _) = pad_app();
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Swing { amount: 0.3 },
         side: Vec::new(),
         name: None,
     })
     .unwrap();
-    app.apply(StudioCommand::OpenPlacement(placement)).unwrap();
+    app.studio(StudioCommand::OpenPlacement(placement)).unwrap();
     let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "test");
     let mr = fv
         .decks
@@ -388,7 +388,7 @@ fn the_material_rack_lists_the_chain_and_edits_it_in_place() {
     assert_eq!(stage_names, ["Notes", "Swing 30%"]);
 
     // Wrapping a new Chance stage onto the placement appends cleanly and updates chain order.
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Chance {
             probability: 0.25,
@@ -411,7 +411,7 @@ fn the_material_rack_lists_the_chain_and_edits_it_in_place() {
         .unwrap()
         .1
         .node;
-    app.apply(Action::SetParam {
+    app.author(cadence_app::ParamOp::SetParam {
         address: cadence_core::params::ParamRef::Node {
             node: chance_node,
             param: cadence_core::params::NodeParam::ChanceProb,
@@ -423,7 +423,7 @@ fn the_material_rack_lists_the_chain_and_edits_it_in_place() {
         chain_names(&app, placement),
         ["Notes", "Swing 30%", "Chance 30%"]
     );
-    app.apply(Action::Unwrap {
+    app.author(cadence_app::MaterialEdit::Unwrap {
         site: ChainSite::Placement(placement),
         stage: chance_node,
     })
@@ -438,7 +438,7 @@ fn the_material_rack_lists_the_chain_and_edits_it_in_place() {
         .unwrap()
         .1
         .node;
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Node(swing_node),
         transform: TransformOp::Ratchet { count: 3 },
         side: Vec::new(),
@@ -454,7 +454,7 @@ fn the_material_rack_lists_the_chain_and_edits_it_in_place() {
 #[test]
 fn a_shared_chain_row_says_how_many_pointers_read_it() {
     let (mut app, _lane, placement, _) = pad_app();
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Swing { amount: 0.3 },
         side: Vec::new(),
@@ -468,7 +468,7 @@ fn a_shared_chain_row_says_how_many_pointers_read_it() {
         .unwrap()
         .1
         .node;
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: "Echo".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 4,
@@ -480,7 +480,7 @@ fn a_shared_chain_row_says_how_many_pointers_read_it() {
     })
     .unwrap();
     let echo_pl = app.document().project().lanes[1].placements[0].id;
-    app.apply(Action::UpdatePlacement {
+    app.author(cadence_app::ScoreEdit::UpdatePlacement {
         placement: echo_pl,
         node: Some(swing),
         start_step: None,
@@ -491,7 +491,7 @@ fn a_shared_chain_row_says_how_many_pointers_read_it() {
         voice: None,
     })
     .unwrap();
-    app.apply(StudioCommand::OpenPlacement(placement)).unwrap();
+    app.studio(StudioCommand::OpenPlacement(placement)).unwrap();
     let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "test");
     let mr = fv
         .decks
@@ -509,7 +509,7 @@ fn a_shared_chain_row_says_how_many_pointers_read_it() {
 #[test]
 fn the_typed_wrap_action_takes_a_site_and_replaces_the_main_input() {
     let (mut app, _, placement, motif) = pad_app();
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Swing { amount: 0.3 },
         side: Vec::new(),
@@ -525,7 +525,7 @@ fn the_typed_wrap_action_takes_a_site_and_replaces_the_main_input() {
         .node;
 
     // Between the swing and the motif, targeting the intermediate node directly.
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Node(swing),
         transform: TransformOp::Chance {
             probability: 0.5,
@@ -560,7 +560,7 @@ fn the_typed_wrap_action_takes_a_site_and_replaces_the_main_input() {
         }
     );
 
-    app.apply(Action::Unwrap {
+    app.author(cadence_app::MaterialEdit::Unwrap {
         site: ChainSite::Node(swing),
         stage: chance,
     })
@@ -568,25 +568,26 @@ fn the_typed_wrap_action_takes_a_site_and_replaces_the_main_input() {
     assert_eq!(chain_names(&app, placement), ["Notes", "Swing 30%"]);
     assert!(app.document().project().node(chance).is_none());
 
-    let named = Action::Wrap {
+    let named = cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Reverse,
         side: Vec::new(),
         name: Some("Backwards".into()),
     };
-    app.apply(named).unwrap();
+    app.author(named).unwrap();
     assert_eq!(chain_names(&app, placement).last().unwrap(), "Backwards");
 }
 
 #[test]
 fn a_new_derivation_left_without_a_name_is_named_after_its_input() {
     let (mut app, _, _, motif) = pad_app();
-    app.apply(Action::RenameNode {
+    app.author(cadence_app::MaterialEdit::RenameNode {
         node: motif,
         name: Some("Pad motif".into()),
     })
     .unwrap();
-    app.apply(Action::SelectNode { node: motif }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: motif })
+        .unwrap();
     app.press_keys(["D"]).unwrap();
     let form = app.projection(&Default::default()).authoring().unwrap();
     assert_eq!(form.field, DraftField::Name);
@@ -614,7 +615,8 @@ fn a_new_derivation_left_without_a_name_is_named_after_its_input() {
     );
 
     // A second one takes the next free name.
-    app.apply(Action::SelectNode { node: motif }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: motif })
+        .unwrap();
     app.press_keys(["D", "Enter", "t", "Enter", "7", "Enter"])
         .unwrap();
     let second = app.editor().workspace().selection().node().unwrap();

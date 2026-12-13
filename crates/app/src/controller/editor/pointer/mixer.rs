@@ -1,6 +1,6 @@
 use super::*;
 
-/// Mixer commands dispatched through [`App::apply`].
+/// Mixer commands dispatched through [`App::pointer_mixer`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum MixerOp {
     SelectMixerRack(RackRef),
@@ -11,34 +11,40 @@ pub enum MixerOp {
     OpenRackEffect { rack: RackRef, slot: usize },
 }
 
+/// Mixer pointer clicks can only select strips/slots, visit a rack/effect, or toggle live mute/solo.
+pub(in crate::controller) enum MixerOutcome {
+    Done,
+    Message(String),
+    Cursor(Cursor),
+    Visit(crate::workspace::Visit),
+    ToggleMix(RackRef, MixFlag),
+}
+
 impl MixerOp {
-    pub(in crate::controller::editor) fn resolve(
+    pub(in crate::controller) fn resolve(
         self,
         project: &Project,
         workspace: &mut crate::workspace::Workspace,
-    ) -> Result<Reply> {
-        Ok(match self {
+    ) -> MixerOutcome {
+        use crate::workspace::Visit;
+        match self {
             Self::SelectMixerRack(rack) => {
                 if !workspace.select_mixer_strip(project, rack) {
-                    return Ok(Reply::Done);
+                    return MixerOutcome::Done;
                 }
                 workspace.follow_selection(project);
-                Reply::Message(workspace.mixer_slot_status(project))
+                MixerOutcome::Message(workspace.mixer_slot_status(project))
             }
-            Self::SelectMixerSlot(slot) => Reply::command(Cursor::Mixer(slot)),
-            Self::OpenRack(rack) => Reply::command(StudioCommand::OpenRack(rack)),
-            Self::ToggleRackMute(rack) => {
-                Reply::command(Command::ToggleMute(MixTarget::Rack(rack)))
-            }
-            Self::ToggleRackSolo(rack) => {
-                Reply::command(Command::ToggleSolo(MixTarget::Rack(rack)))
-            }
+            Self::SelectMixerSlot(slot) => MixerOutcome::Cursor(Cursor::Mixer(slot)),
+            Self::OpenRack(rack) => MixerOutcome::Visit(Visit::Rack(rack)),
+            Self::ToggleRackMute(rack) => MixerOutcome::ToggleMix(rack, MixFlag::Mute),
+            Self::ToggleRackSolo(rack) => MixerOutcome::ToggleMix(rack, MixFlag::Solo),
             Self::OpenRackEffect { rack, slot } => project
                 .rack_chain(rack)
                 .and_then(|chain| chain.get(slot))
-                .map_or(Reply::Done, |device| {
-                    Reply::command(StudioCommand::OpenEffect(device.id))
+                .map_or(MixerOutcome::Done, |device| {
+                    MixerOutcome::Visit(Visit::Effect(device.id))
                 }),
-        })
+        }
     }
 }

@@ -178,12 +178,12 @@ impl TakeSession {
     }
 
     /// The command takes inclusive, one-based bars. Selection and review use zero-based indices.
-    pub(crate) fn keep_selection(&self) -> crate::Action {
+    pub(crate) fn keep_selection(&self) -> crate::ParamOp {
         let (first, last) = self
             .cursor
             .marked()
             .unwrap_or((self.cursor.bar, self.cursor.bar));
-        crate::Action::KeepRange {
+        crate::ParamOp::KeepRange {
             start_bar: first + 1,
             end_bar: last + 1,
         }
@@ -513,7 +513,7 @@ impl LiveSession {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Action, App};
+    use crate::App;
     use cadence_core::config::UserConfig;
     use cadence_core::material::{Boundary, Launchable, Project};
     use std::io::ErrorKind;
@@ -551,8 +551,8 @@ mod tests {
         })
         .unwrap();
         io.fail_next_take_seal(ErrorKind::StorageFull);
-        app.apply(Action::Play { playing: true }).unwrap();
-        app.apply(crate::Action::Advance { steps: 8 }).unwrap();
+        app.live(crate::LiveOp::Play { playing: true }).unwrap();
+        app.live(crate::LiveOp::Advance { steps: 8 }).unwrap();
         (app, io)
     }
 
@@ -562,7 +562,7 @@ mod tests {
         let lane = &app.document().project().lanes[0];
         let entry = Launchable::new(lane.placements[0].node);
         let label = app.playback().lane_launch_label(lane.id, entry.node);
-        app.apply(Action::Launch {
+        app.live(crate::LiveOp::Launch {
             lane: lane.id,
             entry,
             at: Some(Boundary::Now),
@@ -596,21 +596,21 @@ mod tests {
         assert!(app.playback().takes().last_sealed_path().is_none());
         assert!(app.playback().takes().recording().is_none());
         assert!(app.playback().takes().require_saved_recovery().is_err());
-        app.apply(Action::Stop).unwrap();
-        assert!(app.apply(Action::Play { playing: true }).is_err());
+        app.live(crate::LiveOp::Stop).unwrap();
+        assert!(app.live(crate::LiveOp::Play { playing: true }).is_err());
         assert!(!app.playback().playing());
-        assert!(!app.apply(crate::StudioCommand::Quit).unwrap().quit);
-        app.apply(crate::StudioCommand::DiscardTake).unwrap();
+        assert!(!app.studio(crate::StudioCommand::Quit).unwrap().quit);
+        app.studio(crate::StudioCommand::DiscardTake).unwrap();
         assert!(app.bindings().confirming());
         app.press_keys(["Esc"]).unwrap();
-        app.apply(Action::LoadTake {
+        app.session(crate::SessionOp::LoadTake {
             path: "other.take.jsonl".into(),
         })
         .unwrap();
         assert!(app.bindings().confirming());
         app.press_keys(["Esc"]).unwrap();
         let path = Path::new("rescued.take.jsonl");
-        app.apply(Action::SaveTake {
+        app.session(crate::SessionOp::SaveTake {
             path: Some(path.into()),
         })
         .unwrap();
@@ -621,53 +621,56 @@ mod tests {
             (saved.events[0].at, saved.events[0].label.as_str()),
             (8, label.as_str())
         );
-        app.apply(Action::Play { playing: true }).unwrap();
+        app.live(crate::LiveOp::Play { playing: true }).unwrap();
         assert_eq!(app.playback().takes().recording(), Some((0, 0)));
     }
 
     #[test]
     fn stop_still_halts_playback_when_the_take_cannot_be_written() {
         let (mut app, _) = recording_on_full_disk();
-        let outcome = app.apply(Action::Stop).unwrap();
+        let outcome = app.live(crate::LiveOp::Stop).unwrap();
         assert!(!app.playback().playing());
         assert!(outcome
             .transport
             .contains(&crate::TransportIntent::Play { playing: false }));
         assert!(app.status().contains("Save Take"));
         assert_eq!(app.playback().current_take().unwrap().end_step, 8);
-        assert!(app.apply(Action::Play { playing: true }).is_err());
-        app.apply(Action::SaveTake { path: None }).unwrap();
-        app.apply(Action::Play { playing: true }).unwrap();
+        assert!(app.live(crate::LiveOp::Play { playing: true }).is_err());
+        app.session(crate::SessionOp::SaveTake { path: None })
+            .unwrap();
+        app.live(crate::LiveOp::Play { playing: true }).unwrap();
         assert_eq!(app.playback().takes().recording(), Some((0, 0)));
     }
 
     #[test]
     fn quit_never_drops_a_failed_take_even_without_events() {
         let (mut app, _) = recording_on_full_disk();
-        assert!(!app.apply(crate::StudioCommand::Quit).unwrap().quit);
+        assert!(!app.studio(crate::StudioCommand::Quit).unwrap().quit);
         assert!(app.status().contains("Save Take"));
         assert!(app.playback().current_take().unwrap().events.is_empty());
-        assert!(!app.apply(crate::StudioCommand::Quit).unwrap().quit);
-        app.apply(crate::Action::DiscardTake).unwrap();
+        assert!(!app.studio(crate::StudioCommand::Quit).unwrap().quit);
+        app.session(crate::SessionOp::DiscardTake).unwrap();
         assert!(app.bindings().confirming());
         app.press_keys(["y"]).unwrap();
         assert!(app.playback().current_take().is_none());
-        assert!(app.apply(crate::StudioCommand::Quit).unwrap().quit);
+        assert!(app.studio(crate::StudioCommand::Quit).unwrap().quit);
     }
 
     #[test]
     fn confirming_project_discard_still_protects_the_take() {
         let (mut app, _) = recording_on_full_disk();
-        app.apply(Action::SetTempo { bpm: 137.0 }).unwrap();
-        assert!(!app.apply(crate::StudioCommand::Quit).unwrap().quit);
+        app.author(crate::ScoreEdit::SetTempo { bpm: 137.0 })
+            .unwrap();
+        assert!(!app.studio(crate::StudioCommand::Quit).unwrap().quit);
         assert!(app.bindings().confirming());
         assert!(app.press_keys(["y"]).is_err());
         assert!(app.playback().takes().require_saved_recovery().is_err());
         assert!(app.document().dirty());
-        assert!(!app.apply(crate::StudioCommand::Quit).unwrap().quit);
-        app.apply(Action::SaveTake { path: None }).unwrap();
+        assert!(!app.studio(crate::StudioCommand::Quit).unwrap().quit);
+        app.session(crate::SessionOp::SaveTake { path: None })
+            .unwrap();
         assert!(app.playback().takes().require_saved_recovery().is_ok());
-        app.apply(crate::StudioCommand::Quit).unwrap();
+        app.studio(crate::StudioCommand::Quit).unwrap();
         assert!(app.press_keys(["y"]).unwrap()[0].quit);
     }
 }

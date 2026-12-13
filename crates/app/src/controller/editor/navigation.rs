@@ -3,13 +3,37 @@ use super::*;
 #[cfg(test)]
 use cadence_core::domain::{NoteGate, Velocity};
 
+/// Narrow outcome of edge/step navigation across the focused lens.
+pub(in crate::controller) enum NavigateOutcome {
+    Done,
+    LeaveFollow,
+    Cursor(Cursor),
+    SelectDevice(devices::Row),
+    TakeMove(usize),
+}
+
+/// Narrow outcome of opening/activating the focused subject on the current lens.
+pub(in crate::controller) enum OpenCurrentOutcome {
+    Done,
+    Message(String),
+    ReleaseNotes,
+    OpenNode(Id),
+    OpenPlacement(Id),
+    OpenEffect(Id),
+    OpenParameter(ParamRef),
+    Prompt(value_editor::ValuePrompt),
+    Audition(AuditionRequest),
+    Select(SelectionEdit),
+    ControlOpen(control::ControlOpenOutcome),
+}
+
 impl crate::workspace::Workspace {
     pub(super) fn navigate(
         &mut self,
         doc: &Document,
         assets: &AssetCatalogs,
         motion: Motion,
-    ) -> Reply {
+    ) -> NavigateOutcome {
         use Motion::*;
         let project = doc.project();
         let choose = |at: usize| match motion {
@@ -40,7 +64,7 @@ impl crate::workspace::Workspace {
                     By(delta) => self.step_bank_material(&nodes, delta),
                 };
                 self.browse_material(id);
-                return Reply::LeaveFollow(None);
+                return NavigateOutcome::LeaveFollow;
             }
             (Some(DeckKind::Rack), Edge(end)) if self.rack_ui().tab == RackTab::Patchbay => {
                 if let Detail::Rack(RackRef::Rack(id)) = self.detail() {
@@ -48,10 +72,12 @@ impl crate::workspace::Workspace {
                 }
             }
             (Some(kind), _) if kind.is_object() => {
-                return Reply::command(Cursor::Control(choose(self.control_cursor())))
+                return NavigateOutcome::Cursor(Cursor::Control(choose(self.control_cursor())))
             }
             (Some(DeckKind::Pattern), _) => {
-                return Reply::command(Cursor::Step(choose(self.pattern_state().position.step())))
+                return NavigateOutcome::Cursor(Cursor::Step(choose(
+                    self.pattern_state().position.step(),
+                )))
             }
             (Some(DeckKind::Sample), Edge(end)) => {
                 if let Some((rack, zone, module)) = self.resolve_sample_deck_target(project) {
@@ -78,7 +104,7 @@ impl crate::workspace::Workspace {
                 } else {
                     project.arrangement_steps().saturating_sub(1) as u32
                 };
-                return Reply::command(Cursor::Score(None, step));
+                return NavigateOutcome::Cursor(Cursor::Score(None, step));
             }
             (Some(DeckKind::Arrange), By(_)) => {
                 let groups = self.arrange().visible_groups(project);
@@ -89,7 +115,7 @@ impl crate::workspace::Workspace {
                     .unwrap_or_default();
                 if let Some(next) = groups.get(choose(current).min(groups.len().saturating_sub(1)))
                 {
-                    return Reply::command(Cursor::Lane(next.primary_lane_id));
+                    return NavigateOutcome::Cursor(Cursor::Lane(next.primary_lane_id));
                 }
             }
             (Some(DeckKind::Mixer), _) => {
@@ -103,24 +129,21 @@ impl crate::workspace::Workspace {
                 }
             }
             (Some(DeckKind::Midi), Edge(end)) => {
-                return Reply::SelectDevice {
-                    row: if end {
-                        devices::Row::Last
-                    } else {
-                        devices::Row::First
-                    },
-                    activate: false,
-                }
+                return NavigateOutcome::SelectDevice(if end {
+                    devices::Row::Last
+                } else {
+                    devices::Row::First
+                })
             }
             (Some(DeckKind::Graph), Edge(end)) => self.graph_edge(project, end),
-            (Some(DeckKind::Take), Edge(_)) => {
-                return Reply::command(Command::Take(TakeGesture::Move(choose(0))))
+            (Some(DeckKind::Take), Edge(_)) => return NavigateOutcome::TakeMove(choose(0)),
+            (Some(DeckKind::Macros), Edge(_)) => {
+                return NavigateOutcome::Cursor(Cursor::Macro(choose(0)))
             }
-            (Some(DeckKind::Macros), Edge(_)) => return Reply::command(Cursor::Macro(choose(0))),
             (Some(DeckKind::Macros), By(delta)) => self.step_macro(project, delta),
             _ => {}
         }
-        Reply::Done
+        NavigateOutcome::Done
     }
 }
 
@@ -135,30 +158,30 @@ impl crate::Editor {
         &mut self,
         playback: &Playback,
         assets: &AssetCatalogs,
-    ) -> Result<Reply> {
+    ) -> Result<OpenCurrentOutcome> {
         let document = playback.document();
         let parameters = Parameters::for_edit(playback, assets, self.workspace().arrange().step);
         let project = document.project();
         let w = self.workspace();
         let controls = Controls::new(w, parameters, document.flags());
-        let reply = match w.focused_deck_kind() {
-            Some(DeckKind::Bank) => Reply::command(StudioCommand::OpenNode(
-                w.selection().node().context("Create a node first")?,
-            )),
+        let out = match w.focused_deck_kind() {
+            Some(DeckKind::Bank) => {
+                OpenCurrentOutcome::OpenNode(w.selection().node().context("Create a node first")?)
+            }
             Some(DeckKind::Arrange) if w.evaluated_arrange_canvas() => {
-                return self.open_arrangement_inspection(document)
+                self.open_arrangement_inspection(document)?;
+                OpenCurrentOutcome::ReleaseNotes
             }
             Some(DeckKind::Arrange) => {
                 if let Some(id) = w.selection().placement() {
-                    Reply::command(StudioCommand::OpenPlacement(id))
+                    OpenCurrentOutcome::OpenPlacement(id)
                 } else if let Some(lane) = w.selection().lane() {
-                    return self.open_place_existing_on_lane_picker(
-                        document,
-                        lane,
-                        w.arrange().step,
-                    );
+                    let step = w.arrange().step;
+                    OpenCurrentOutcome::Message(
+                        self.open_place_existing_on_lane_picker(document, lane, step)?,
+                    )
                 } else {
-                    Reply::Select(SelectionEdit::AddLane)
+                    OpenCurrentOutcome::Select(SelectionEdit::AddLane)
                 }
             }
             Some(DeckKind::Pattern) => {
@@ -172,57 +195,65 @@ impl crate::Editor {
                     NodeBody::Apply { .. } if w.pattern_scope() == EditScope::Definition => {
                         let sources = node.body.sources();
                         let source = sources.get(cursor.source()).context("No selected source")?;
-                        Reply::command(StudioCommand::OpenNode(*source))
+                        OpenCurrentOutcome::OpenNode(*source)
                     }
-                    NodeBody::Values { .. } => {
-                        return value_editor::Fields::new(playback, w, assets)
-                            .begin_value_input(String::new())
-                    }
-                    NodeBody::Rhythm { .. } => Reply::Select(SelectionEdit::Step {
+                    NodeBody::Values { .. } => OpenCurrentOutcome::Prompt(
+                        value_editor::Fields::new(playback, w, assets)
+                            .begin_value_input(String::new())?,
+                    ),
+                    NodeBody::Rhythm { .. } => OpenCurrentOutcome::Select(SelectionEdit::Step {
                         node: node.id,
                         step: cursor.step(),
                         change: editing::StepEdit::Toggle,
                     }),
-                    _ => Reply::Audition(AuditionRequest::CurrentNote),
+                    _ => OpenCurrentOutcome::Audition(AuditionRequest::CurrentNote),
                 }
             }
             Some(DeckKind::Mixer) => {
                 if let Some(address) = controls.focused_mixer_parameter() {
-                    return Ok(Reply::OpenParameter(address));
+                    return Ok(OpenCurrentOutcome::OpenParameter(address));
                 }
                 match w.mixer().slot() {
                     MixerSlot::Insert(idx) => w
                         .mixer_focused_insert(project, idx)
-                        .map_or(Reply::Done, |id| {
-                            Reply::command(StudioCommand::OpenEffect(id))
-                        }),
+                        .map_or(OpenCurrentOutcome::Done, OpenCurrentOutcome::OpenEffect),
                     MixerSlot::Output => {
                         if let RackRef::Rack(rack) = w.selection().rack() {
-                            return self.open_graph_route_rack_picker(document, rack);
+                            OpenCurrentOutcome::Message(
+                                self.open_graph_route_rack_picker(document, rack)?,
+                            )
                         } else {
-                            Reply::Done
+                            OpenCurrentOutcome::Done
                         }
                     }
                     MixerSlot::Duck(idx) => {
                         if let Some(id) = w.mixer_focused_duck(project, idx) {
-                            return value_editor::Fields::new(playback, w, assets)
-                                .begin_duck_value_input(id, DuckField::Depth);
+                            OpenCurrentOutcome::Prompt(
+                                value_editor::Fields::new(playback, w, assets)
+                                    .begin_duck_value_input(id, DuckField::Depth)?,
+                            )
                         } else {
-                            Reply::Done
+                            OpenCurrentOutcome::Done
                         }
                     }
-                    MixerSlot::Fader | MixerSlot::Pan | MixerSlot::Send(_) => Reply::Done,
+                    MixerSlot::Fader | MixerSlot::Pan | MixerSlot::Send(_) => {
+                        OpenCurrentOutcome::Done
+                    }
                 }
             }
             Some(DeckKind::Rack | DeckKind::Effect) => {
                 let Some(control) = controls.selected() else {
-                    return Ok(Reply::Done);
+                    return Ok(OpenCurrentOutcome::Done);
                 };
-                self.open_control_target(playback, assets, control.target)?
+                OpenCurrentOutcome::ControlOpen(self.open_control_target(
+                    playback,
+                    assets,
+                    control.target,
+                )?)
             }
-            _ => Reply::Done,
+            _ => OpenCurrentOutcome::Done,
         };
-        Ok(reply)
+        Ok(out)
     }
 }
 
@@ -541,19 +572,19 @@ mod tests {
         project.lanes.push(wide_lane);
 
         let mut app = App::new_in_memory(project, "kit-octave.json".into()).unwrap();
-        app.apply(crate::StudioCommand::OpenRack(RackRef::Rack(kit_id)))
+        app.studio(crate::StudioCommand::OpenRack(RackRef::Rack(kit_id)))
             .unwrap();
         assert_eq!(app.editor().note_octave(), 4);
 
         // Selecting an empty Kit node immediately snaps keyboard octave to 2 (C2 Kick).
-        app.apply(Action::SelectNode {
+        app.view(crate::ViewOp::SelectNode {
             node: empty_node_id,
         })
         .unwrap();
         assert_eq!(app.editor().note_octave(), 2);
 
         // Painting a note at MIDI 36 writes C2 Kick immediately in modeless Studio mode.
-        app.apply(crate::pointer::DragOp::PaintPatternNote {
+        app.pointer_drag(crate::pointer::DragOp::PaintPatternNote {
             step: 0,
             midi: 36,
             gate: 0.9,
@@ -570,28 +601,28 @@ mod tests {
 
         // Selecting a non-empty Kit node preserves existing octave when not empty,
         // while syncing explicitly onto kit range snaps octave 4 down to 2.
-        app.apply(StudioCommand::ToggleJam).unwrap();
+        app.studio(StudioCommand::ToggleJam).unwrap();
         choose_octave(&mut app, 4);
-        app.apply(StudioCommand::LeaveJam).unwrap();
-        app.apply(Action::SelectNode {
+        app.studio(StudioCommand::LeaveJam).unwrap();
+        app.view(crate::ViewOp::SelectNode {
             node: nonempty_node_id,
         })
         .unwrap();
         assert_eq!(app.editor().note_octave(), 4);
-        app.apply(StudioCommand::ToggleJam).unwrap();
-        app.apply(StudioCommand::LeaveJam).unwrap();
+        app.studio(StudioCommand::ToggleJam).unwrap();
+        app.studio(StudioCommand::LeaveJam).unwrap();
         assert_eq!(app.editor().note_octave(), 2);
 
         // On TR-808 (36..=51), octave 3 (48..=59) overlaps the kit range and is preserved.
-        app.apply(crate::StudioCommand::OpenRack(RackRef::Rack(wide_kit_id)))
+        app.studio(crate::StudioCommand::OpenRack(RackRef::Rack(wide_kit_id)))
             .unwrap();
-        app.apply(Action::SelectNode { node: wide_node_id })
+        app.view(crate::ViewOp::SelectNode { node: wide_node_id })
             .unwrap();
-        app.apply(StudioCommand::ToggleJam).unwrap();
+        app.studio(StudioCommand::ToggleJam).unwrap();
         choose_octave(&mut app, 3);
-        app.apply(StudioCommand::LeaveJam).unwrap();
-        app.apply(StudioCommand::ToggleJam).unwrap();
-        app.apply(StudioCommand::LeaveJam).unwrap();
+        app.studio(StudioCommand::LeaveJam).unwrap();
+        app.studio(StudioCommand::ToggleJam).unwrap();
+        app.studio(StudioCommand::LeaveJam).unwrap();
         assert_eq!(app.editor().note_octave(), 3);
     }
 
@@ -649,14 +680,14 @@ mod tests {
         }
         project.lanes.push(lane);
         let mut app = App::new_in_memory(project, "kit-clock.json".into()).unwrap();
-        app.apply(StudioCommand::ToggleJam).unwrap();
+        app.studio(StudioCommand::ToggleJam).unwrap();
         choose_octave(&mut app, 4);
-        app.apply(StudioCommand::LeaveJam).unwrap();
+        app.studio(StudioCommand::LeaveJam).unwrap();
         for node in [4, 7, 8] {
-            app.apply(Action::SelectNode { node }).unwrap();
+            app.view(crate::ViewOp::SelectNode { node }).unwrap();
             assert_eq!(app.editor().note_octave(), 4);
         }
-        app.apply(Action::SelectNode { node: 6 }).unwrap();
+        app.view(crate::ViewOp::SelectNode { node: 6 }).unwrap();
         assert_eq!(app.editor().note_octave(), 2);
     }
 
@@ -706,12 +737,12 @@ mod tests {
             .expect("second demo voice rack")
             .id;
 
-        app.apply(crate::StudioCommand::OpenRack(RackRef::Rack(other_rack)))
+        app.studio(crate::StudioCommand::OpenRack(RackRef::Rack(other_rack)))
             .unwrap();
-        app.apply(crate::StudioCommand::GoDeck(DeckKind::Arrange))
+        app.studio(crate::StudioCommand::GoDeck(DeckKind::Arrange))
             .unwrap();
         let block = app.document().project().placement(pl0_id).unwrap();
-        app.apply(crate::Cursor::Score(
+        app.view(crate::Cursor::Score(
             Some(block.0.id),
             block.1.start_step as u32,
         ))

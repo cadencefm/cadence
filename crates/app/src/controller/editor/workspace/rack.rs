@@ -726,7 +726,7 @@ mod tests {
     use crate::pointer::SoundOp;
     use crate::view::{AudioSnapshot, DeckView};
     use crate::StudioCommand;
-    use crate::{Action, App, EntityRef, ParamRef};
+    use crate::{App, EntityRef, ParamRef};
 
     #[test]
     fn a_missing_zone_cannot_delete_the_current_selection() {
@@ -737,9 +737,9 @@ mod tests {
             .selection()
             .voice_rack(app.document().project())
             .unwrap();
-        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+        app.studio(StudioCommand::OpenRack(RackRef::Rack(rack)))
             .unwrap();
-        app.apply(Action::ZoneDuplicate {
+        app.author(crate::RackOp::ZoneDuplicate {
             rack: Some(rack),
             name: Some("Spare".into()),
         })
@@ -748,7 +748,7 @@ mod tests {
         let selected = *app.editor().workspace().rack_ui();
         let missing = app.document().zone_ids(rack).unwrap().allocate().unwrap();
         assert!(app
-            .apply(crate::StudioCommand::DeleteEntity(EntityRef::Zone {
+            .studio(crate::StudioCommand::DeleteEntity(EntityRef::Zone {
                 rack,
                 zone: missing
             }))
@@ -766,30 +766,34 @@ mod tests {
             .selection()
             .voice_rack(app.document().project())
             .unwrap();
-        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+        app.studio(StudioCommand::OpenRack(RackRef::Rack(rack)))
             .unwrap();
-        app.apply(Action::ZoneDuplicate {
+        app.author(crate::RackOp::ZoneDuplicate {
             rack: Some(rack),
             name: Some("Spare".into()),
         })
         .unwrap();
         let first = app.layout().focus();
-        app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+        app.studio(StudioCommand::SetRackTab(RackTab::Zones))
             .unwrap();
-        app.apply(crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackZone(0)))
-            .unwrap();
-        app.apply(crate::WorkspaceOp::ToggleTilePin(first)).unwrap();
-        app.apply(crate::WorkspaceOp::SplitTile {
+        app.pointer_lens(
+            crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackZone(0)),
+        )
+        .unwrap();
+        app.view(crate::WorkspaceOp::ToggleTilePin(first)).unwrap();
+        app.view(crate::WorkspaceOp::SplitTile {
             tile: first,
             axis: SplitAxis::Vertical,
             kind: Some(DeckKind::Rack),
         })
         .unwrap();
         let second = app.layout().focus();
-        app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+        app.studio(StudioCommand::SetRackTab(RackTab::Zones))
             .unwrap();
-        app.apply(crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackZone(1)))
-            .unwrap();
+        app.pointer_lens(
+            crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackZone(1)),
+        )
+        .unwrap();
         let frame = app.frame_view(&AudioSnapshot::default(), "");
         for (tile, index) in [(first, 0), (second, 1)] {
             let DeckView::Rack(view) = &frame.decks.iter().find(|d| d.id == tile).unwrap().view
@@ -815,18 +819,20 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), "rack.json".into()).unwrap();
         let rack = app.document().project().voice_racks().next().unwrap().id;
         let other = app.document().project().voice_racks().nth(1).unwrap().id;
-        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+        app.studio(StudioCommand::OpenRack(RackRef::Rack(rack)))
             .unwrap();
-        app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
+        app.studio(StudioCommand::SetRackTab(RackTab::Patchbay))
             .unwrap();
         let cable = app.document().project().voice_patch(rack).unwrap().zones[0].cables[0].id;
-        app.apply(crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackCable(cable)))
-            .unwrap();
-        app.apply(crate::WorkspaceOp::ToggleTilePin(app.layout().focus()))
+        app.pointer_lens(
+            crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackCable(cable)),
+        )
+        .unwrap();
+        app.view(crate::WorkspaceOp::ToggleTilePin(app.layout().focus()))
             .unwrap();
         let before = *app.editor().workspace().rack_ui();
         assert_eq!(before.patchbay_cable_id, Some(cable));
-        app.apply(Action::ZoneDuplicate {
+        app.author(crate::RackOp::ZoneDuplicate {
             rack: Some(other),
             name: Some("Spare".into()),
         })

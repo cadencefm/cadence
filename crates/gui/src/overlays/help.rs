@@ -405,7 +405,7 @@ mod tests {
                     "help.json".into(),
                 )
                 .unwrap();
-                app.apply(cadence_app::StudioCommand::OpenHelp {
+                app.studio(cadence_app::StudioCommand::OpenHelp {
                     tab: Some(tab),
                     scroll: 0,
                 })

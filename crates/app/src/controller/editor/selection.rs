@@ -238,11 +238,11 @@ mod tests {
         project.sections.push(chorus);
         project.instances.push(SectionInstance::new(60, 50, 16));
         let mut app = App::new_in_memory(project, "harmony.json".into()).unwrap();
-        app.apply(Action::OpenLocalScope {
+        app.view(crate::ViewOp::OpenLocalScope {
             placement: Some(40),
         })
         .unwrap();
-        app.apply(MaterialOp::MarqueeSelectPatternNotes {
+        app.pointer_material(MaterialOp::MarqueeSelectPatternNotes {
             start_step: 0,
             end_step: 16,
             min_midi: 0,
@@ -265,7 +265,7 @@ mod tests {
         );
         assert_eq!(app.editor().workspace().material_position().step(), 0);
         assert_eq!(app.document().revision(), before);
-        app.apply(crate::pointer::DragOp::MovePatternMultiNotes {
+        app.pointer_drag(crate::pointer::DragOp::MovePatternMultiNotes {
             delta_step: 1,
             delta_midi: 0,
         })
@@ -284,7 +284,7 @@ mod tests {
                 .unwrap()
                 .is_empty());
         }
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         for step in [1, 17] {
             assert_eq!(
                 app.editor()

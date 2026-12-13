@@ -205,7 +205,7 @@ mod tests {
     use crate::StudioCommand;
     use crate::{
         layout::{Deck, SplitAxis, Target, WorkspacePreset},
-        Action, DeckKind,
+        DeckKind,
     };
     use cadence_core::runtime::AudioSnapshot;
     use std::path::Path;
@@ -227,12 +227,12 @@ mod tests {
                 .map(|(_, fx)| Deck::new(DeckKind::Effect, Target::Effect(fx.id))),
         );
         let mut app = App::new_in_memory(project, "afterglow.json".into()).unwrap();
-        app.apply(crate::WorkspaceOp::ApplyWorkspacePreset(
+        app.view(crate::WorkspaceOp::ApplyWorkspacePreset(
             WorkspacePreset::Compose,
         ))
         .unwrap();
         for deck in targets {
-            app.apply(crate::WorkspaceOp::SplitTile {
+            app.view(crate::WorkspaceOp::SplitTile {
                 tile: app.layout().focus(),
                 axis: SplitAxis::Horizontal,
                 kind: Some(deck.kind),
@@ -240,17 +240,17 @@ mod tests {
             .unwrap();
             match deck.target {
                 Target::Rack(rack) => {
-                    app.apply(StudioCommand::OpenRack(rack)).unwrap();
+                    app.studio(StudioCommand::OpenRack(rack)).unwrap();
                 }
                 Target::Effect(device) => {
-                    app.apply(StudioCommand::OpenEffect(device)).unwrap();
+                    app.studio(StudioCommand::OpenEffect(device)).unwrap();
                 }
                 _ => {}
             }
-            app.apply(crate::WorkspaceOp::ToggleTilePin(app.layout().focus()))
+            app.view(crate::WorkspaceOp::ToggleTilePin(app.layout().focus()))
                 .unwrap();
         }
-        app.apply(Action::Play { playing: true }).unwrap();
+        app.live(crate::LiveOp::Play { playing: true }).unwrap();
         (
             app,
             AudioSnapshot {
@@ -275,7 +275,7 @@ mod tests {
         };
         let written = app.parameters().read_param_normalized(hovered).unwrap();
         let live = if written > 0.5 { 0.1 } else { 0.9 };
-        app.apply(Action::LiveValue {
+        app.live(crate::LiveOp::LiveValue {
             target: hovered,
             value: Some(live),
         })
@@ -394,7 +394,7 @@ mod tests {
             .push(Rack::voice(3, "Voice", RackPatch::default_synth()));
         let mut app = App::new_in_memory(project, "shared-branches.json".into()).unwrap();
         let first = app.layout().find_kind(DeckKind::Pattern).unwrap();
-        app.apply(crate::WorkspaceOp::SplitTile {
+        app.view(crate::WorkspaceOp::SplitTile {
             tile: first,
             axis: SplitAxis::Horizontal,
             kind: Some(DeckKind::Pattern),
@@ -402,20 +402,20 @@ mod tests {
         .unwrap();
         let second = app.layout().focus();
         for tile in [first, second] {
-            app.apply(MaterialOp::SelectMaterialStage {
+            app.pointer_material(MaterialOp::SelectMaterialStage {
                 tile,
                 node_id: OUTPUT,
                 step: None,
             })
             .unwrap();
-            app.apply(MaterialOp::SetMaterialRackTab {
+            app.pointer_material(MaterialOp::SetMaterialRackTab {
                 tile,
                 tab: MaterialRackTab::Patchbay,
             })
             .unwrap();
-            app.apply(crate::WorkspaceOp::ToggleTilePin(tile)).unwrap();
+            app.view(crate::WorkspaceOp::ToggleTilePin(tile)).unwrap();
         }
-        app.apply(Action::Play { playing: true }).unwrap();
+        app.live(crate::LiveOp::Play { playing: true }).unwrap();
         (
             app,
             AudioSnapshot {

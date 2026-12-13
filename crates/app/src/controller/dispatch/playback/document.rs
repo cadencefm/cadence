@@ -75,7 +75,7 @@ impl History {
 
 /// Which way to move through undo history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HistoryStep {
+pub enum HistoryStep {
     Undo,
     Redo,
 }

@@ -153,21 +153,23 @@ mod tests {
     fn a_recording_fault_survives_navigation_and_new_feedback() {
         let mut app =
             crate::App::new_in_memory(crate::Project::demo(), "feedback.json".into()).unwrap();
-        app.apply(crate::Action::ConfigureAudioInput {
-            device: Some(Some("Input".into())),
+        app.hardware(crate::HardwareOp::ConfigureAudioInput {
+            device: crate::AudioInputDeviceChoice::Named("Input".into()),
             mode: None,
-            monitor: None,
             latency_ms: None,
+            monitor: None,
         })
         .unwrap();
         let out = app
-            .apply(crate::Action::StartAudioRecord {
-                mode: Some(crate::RecordingMode::Free),
-                name: None,
-                target: Some(crate::BounceTarget::NewSampler),
-                place_in_arrange: Some(false),
-                bars: None,
-            })
+            .hardware(crate::HardwareOp::StartAudioRecord(
+                crate::StartRecordingOpts {
+                    mode: Some(crate::RecordingMode::Free),
+                    name: None,
+                    target: Some(crate::BounceTarget::NewSampler),
+                    place_in_arrange: Some(false),
+                    bars: None,
+                },
+            ))
             .unwrap();
         let Some(crate::RecordingHostCommand::Arm { request }) = out.recording_command else {
             panic!("arm capture")

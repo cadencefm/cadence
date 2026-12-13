@@ -3,7 +3,7 @@
 //! bus routing, `ParamRef::Send` modulation, and unified parameter operations.
 use cadence_app::view::{DeckView, GraphEdgeKind, GraphTarget};
 use cadence_app::StudioCommand;
-use cadence_app::{Action, App, ChainSite, ControlTarget, DeckKind, Detail, MemoryHostIo, RackTab};
+use cadence_app::{App, ChainSite, ControlTarget, DeckKind, Detail, MemoryHostIo, RackTab};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::EnvMode;
 use cadence_core::material::{
@@ -337,7 +337,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     assert!(app.ready(), "synthetic zone sample must load cleanly");
 
     // 1. Typed `Action::SetParam` addresses zone & module parameters directly.
-    app.apply(Action::SetParam {
+    app.author(cadence_app::ParamOp::SetParam {
         address: ParamRef::Module {
             rack: 10,
             zone: 1,
@@ -347,7 +347,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         value: 1200.0,
     })
     .unwrap();
-    app.apply(Action::SetParam {
+    app.author(cadence_app::ParamOp::SetParam {
         address: ParamRef::Zone {
             rack: 10,
             zone: 1,
@@ -356,7 +356,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         value: 6.0,
     })
     .unwrap();
-    app.apply(Action::SetParam {
+    app.author(cadence_app::ParamOp::SetParam {
         address: ParamRef::Zone {
             rack: 10,
             zone: 2,
@@ -541,7 +541,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     );
 
     // 3. Typed Actions: BindMacro, SetMacro, AddModulation, Wrap(TransformOp::Control) on zone/module targets!
-    app.apply(Action::BindMacro {
+    app.author(cadence_app::ParamOp::BindMacro {
         index: 0,
         target: ParamRef::Module {
             rack: 10,
@@ -553,12 +553,12 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         max: 0.9,
     })
     .unwrap();
-    app.apply(Action::SetMacro {
+    app.author(cadence_app::ParamOp::SetMacro {
         index: 0,
         value: 0.5,
     })
     .unwrap();
-    app.apply(Action::BindMacro {
+    app.author(cadence_app::ParamOp::BindMacro {
         index: 1,
         target: ParamRef::Module {
             rack: 10,
@@ -570,7 +570,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         max: 0.5,
     })
     .unwrap();
-    app.apply(Action::BindMacro {
+    app.author(cadence_app::ParamOp::BindMacro {
         index: 2,
         target: ParamRef::Module {
             rack: 10,
@@ -582,7 +582,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         max: 0.75,
     })
     .unwrap();
-    app.apply(Action::AddModulation {
+    app.author(cadence_app::ParamOp::AddModulation {
         name: "BDMod".into(),
         target: ParamRef::Module {
             rack: 10,
@@ -593,7 +593,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         node: 21,
     })
     .unwrap();
-    app.apply(Action::AddModulation {
+    app.author(cadence_app::ParamOp::AddModulation {
         name: "BDVcoMod".into(),
         target: ParamRef::Module {
             rack: 10,
@@ -604,7 +604,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         node: 21,
     })
     .unwrap();
-    app.apply(Action::AddModulation {
+    app.author(cadence_app::ParamOp::AddModulation {
         name: "SMPMod".into(),
         target: ParamRef::Module {
             rack: 10,
@@ -615,7 +615,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         node: 22,
     })
     .unwrap();
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(50),
         transform: TransformOp::Control {
             target: "BD.Filter.cutoff".into(),
@@ -624,7 +624,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         name: None,
     })
     .unwrap();
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(50),
         transform: TransformOp::Control {
             target: "BD.VCO.tune".into(),
@@ -633,7 +633,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         name: None,
     })
     .unwrap();
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(50),
         transform: TransformOp::Control {
             target: "SMP.Sampler.sample_start".into(),
@@ -660,7 +660,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
 
     // Verify Signal Graph renders Macro + Modulation edges targeting parent Sound Rack!
     let snap = AudioSnapshot::default();
-    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     let fv_graph = app.frame_view(&snap, "test");
     let graph_view = fv_graph
         .decks
@@ -693,17 +693,17 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     );
 
     // 4. MIDI Learn + Live MIDI CC Recording on a ParamRef::Module control in the Rack Panel!
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(10)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(10)))
         .unwrap();
-    app.apply(Action::ZoneSelect {
+    app.view(cadence_app::ViewOp::ZoneSelect {
         rack: Some(10),
         zone: "BD".into(),
     })
     .unwrap();
-    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+    app.studio(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
     // Pill 0 is always Rack overview, so pill 1 = VCO (#1), pill 2 = Filter (#2).
-    app.apply(cadence_app::Cursor::Panel(2)).unwrap();
+    app.view(cadence_app::Cursor::Panel(2)).unwrap();
     let bd_cutoff_addr = ParamRef::Module {
         rack: 10,
         zone: 1,
@@ -716,7 +716,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Param(a) if a == bd_cutoff_addr))
         .expect("Cutoff control on BD Filter Panel");
-    app.apply(cadence_app::Cursor::Control(cutoff_idx)).unwrap();
+    app.view(cadence_app::Cursor::Control(cutoff_idx)).unwrap();
     // Live modulated readout in RackLensView reflects Macro 1 on BD Cutoff!
     let fv_inst = app.frame_view(&snap, "test");
     let rack_deck = fv_inst
@@ -738,8 +738,8 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     );
 
     // Arm MIDI Learn on BD Cutoff, send CC 74, verify mapping + live CC dispatch + Live CC Recording!
-    app.apply(cadence_app::StudioCommand::MidiLearn).unwrap();
-    app.apply(MidiMessage::Control {
+    app.studio(cadence_app::StudioCommand::MidiLearn).unwrap();
+    app.hardware(MidiMessage::Control {
         channel: 0,
         controller: 74,
         value: 100,
@@ -753,28 +753,30 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     );
     // Toggle MIDI CC Recording, start transport, sweep CC 74 across current value (soft-takeover
     // pickup) then move to 40 -> records direct Rack module modulation!
-    app.apply(cadence_app::StudioCommand::ToggleMidiRecord)
+    app.studio(cadence_app::StudioCommand::ToggleMidiRecord)
         .unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
     let cur_cc = (app
         .parameters()
         .read_param_normalized(bd_cutoff_addr)
         .unwrap()
         * 127.0)
         .round() as u8;
-    app.apply(MidiMessage::Control {
+    app.hardware(MidiMessage::Control {
         channel: 0,
         controller: 74,
         value: cur_cc,
     })
     .unwrap();
-    app.apply(MidiMessage::Control {
+    app.hardware(MidiMessage::Control {
         channel: 0,
         controller: 74,
         value: 40,
     })
     .unwrap();
-    app.apply(Action::Play { playing: false }).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: false })
+        .unwrap();
     assert!(
         app.document().project().modulations.iter().any(|m| {
             m.target
@@ -791,12 +793,13 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     // 5. Pruning: deleting zone 2 (SMP) via `Action::ZoneRemove` must cleanly prune SMP's MacroBinding
     // and Modulation without failing project validation, while rack-agnostic Control transforms
     // report a warning via `check_control_warnings`.
-    app.apply(Action::ZoneSelect {
+    app.view(cadence_app::ViewOp::ZoneSelect {
         rack: Some(10),
         zone: "SMP".into(),
     })
     .unwrap();
-    app.apply(Action::ZoneRemove { rack: Some(10) }).unwrap();
+    app.author(cadence_app::RackOp::ZoneRemove { rack: Some(10) })
+        .unwrap();
     app.document().project().validate().unwrap();
     assert!(
         app.document()
@@ -836,12 +839,12 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     );
 
     // Deleting Filter module via `Action::RackRemoveModule` must cleanly prune Filter's Macro and Modulations!
-    app.apply(Action::ZoneSelect {
+    app.view(cadence_app::ViewOp::ZoneSelect {
         rack: Some(10),
         zone: "BD".into(),
     })
     .unwrap();
-    app.apply(Action::RackRemoveModule {
+    app.author(cadence_app::RackOp::RemoveModule {
         rack: 10,
         zone: 1,
         module: 2,
@@ -884,7 +887,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
 
     // Swapping zone 1 from VCO synth -> Sampler via `Action::ZoneLoadPreset` must prune VCO-only
     // MacroBinding and Modulation while flagging BD.VCO.tune as an unresolved Control warning!
-    app.apply(Action::ZoneLoadPreset {
+    app.author(cadence_app::RackOp::ZoneLoadPreset {
         rack: Some(10),
         preset: "blank".into(),
     })
@@ -934,7 +937,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     let mut app =
         App::new_with_host_io(project, PathBuf::from("/virtual/project.json"), io).unwrap();
 
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(10)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(10)))
         .unwrap();
     assert_eq!(app.editor().workspace().rack_ui().tab, RackTab::Panel);
 
@@ -947,7 +950,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     assert_eq!(app.editor().workspace().rack_ui().tab, RackTab::Panel);
 
     // Step from Rack overview (pill 0) -> VCO (pill 1) -> Filter (pill 2) on BD zone (`z1`) and verify Drive control!
-    app.apply(cadence_app::Cursor::Panel(2)).unwrap();
+    app.view(cadence_app::Cursor::Panel(2)).unwrap();
     let drive_addr = ParamRef::Module {
         rack: 10,
         zone: 1,
@@ -960,7 +963,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Param(a) if a == drive_addr))
         .expect("Drive control on BD Filter Panel");
-    app.apply(cadence_app::Cursor::Control(drive_idx)).unwrap();
+    app.view(cadence_app::Cursor::Control(drive_idx)).unwrap();
 
     // Undo coalescing on continuous pointer drag: 4 drag updates => ONE undo step!
     let read_drive = |app: &App| {
@@ -977,15 +980,15 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     };
     let base_drive = read_drive(&app);
     let base_norm = app.parameters().read_param_normalized(drive_addr).unwrap();
-    app.apply(cadence_app::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for step in 1..=4 {
-        app.apply(cadence_app::pointer::DragOp::SetParamNormalized {
+        app.pointer_drag(cadence_app::pointer::DragOp::SetParamNormalized {
             address: drive_addr,
             norm: (base_norm + step as f32 * 0.04).min(1.0),
         })
         .unwrap();
     }
-    app.apply(cadence_app::Command::EndDrag).unwrap();
+    app.end_drag();
     let nudged_drive = read_drive(&app);
     assert!(nudged_drive > base_drive + 0.02);
     app.press_keys(["Ctrl+z"]).unwrap();
@@ -998,7 +1001,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     // Switch to Zones tab (`v r`), select SMP zone (`SelectRackZone`), switch to Panel (`v w`) on SMP zone!
     app.press_keys(["v", "r"]).unwrap();
     assert_eq!(app.editor().workspace().rack_ui().tab, RackTab::Zones);
-    app.apply(
+    app.pointer_lens(
         app.frame_view(&Default::default(), "test")
             .focused_lens_source()
             .unwrap()
@@ -1012,7 +1015,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     // Collect every ModuleParam exposed across all 5 module pills (slots 1..=5 after pill 0 Rack overview) of SMP (`Sampler`, `Filter`, `VCA`, `Amp Env`, `Out`).
     let mut exposed = Vec::new();
     for slot in 1..=5 {
-        app.apply(cadence_app::Cursor::Panel(slot)).unwrap();
+        app.view(cadence_app::Cursor::Panel(slot)).unwrap();
         for c in app.controls().rows() {
             if let ControlTarget::Param(ParamRef::Module {
                 rack: 10,
@@ -1057,13 +1060,13 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
     let mut app = crate::common::app_with_os_io(p, proj_path, lib);
 
     // Create two Bus racks: SubBus and MasterBus.
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "SubBus".into(),
         role: RackRole::Bus,
         sound: None,
     })
     .unwrap();
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "MasterBus".into(),
         role: RackRole::Bus,
         sound: None,
@@ -1102,12 +1105,12 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
         .unwrap()
         .name
         .clone();
-    app.apply(Action::SetRackOutput {
+    app.author(cadence_app::RackOp::SetRackOutput {
         rack: first_voice_id,
         output: RackRef::Rack(sub_id),
     })
     .unwrap();
-    app.apply(Action::SetRackOutput {
+    app.author(cadence_app::RackOp::SetRackOutput {
         rack: sub_id,
         output: RackRef::Rack(master_bus_id),
     })
@@ -1119,7 +1122,7 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
 
     // Self-loop and 2-hop cycle are rejected with clear errors!
     let self_err = app
-        .apply(Action::SetRackOutput {
+        .author(cadence_app::RackOp::SetRackOutput {
             rack: sub_id,
             output: RackRef::Rack(sub_id),
         })
@@ -1131,7 +1134,7 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
         "self-loop error: {self_err}"
     );
     let cycle_err = app
-        .apply(Action::SetRackOutput {
+        .author(cadence_app::RackOp::SetRackOutput {
             rack: master_bus_id,
             output: RackRef::Rack(sub_id),
         })
@@ -1143,7 +1146,7 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
     );
 
     // UI RackOutput cycler on MasterBus excludes SubBus (would form cycle!) and MasterBus itself.
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(master_bus_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(master_bus_id)))
         .unwrap();
     let out_idx = app
         .controls()
@@ -1160,7 +1163,7 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
 
     // Signal Graph renders SubBus -> MasterBus and MasterBus -> Master routing cables!
     let snap = AudioSnapshot::default();
-    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     let fv = app.frame_view(&snap, "test");
     let gv = fv
         .decks
@@ -1229,7 +1232,7 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
         .unwrap()
         .id;
 
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("SendRamp".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Normalized,
@@ -1290,7 +1293,7 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
         .unwrap()
         .name
         .clone();
-    app.apply(Action::AddModulation {
+    app.author(cadence_app::ParamOp::AddModulation {
         name: "SendAuto".into(),
         target: ParamRef::Send {
             rack: RackRef::Rack(src_rack),
@@ -1309,7 +1312,7 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
     assert!((compiled.resolve_mixer_param(target, 8.0) - 0.9).abs() < 1e-4);
 
     // 3. Projects to MixerDeckView, Detail::Rack controls, and GraphDeckView.
-    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     let mview = app
         .frame_view(&AudioSnapshot::default(), "ready")
         .decks
@@ -1332,7 +1335,7 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
         "MixerDeckView must project live modulated Send amount"
     );
 
-    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     let graph = app
         .frame_view(&AudioSnapshot::default(), "ready")
         .decks
@@ -1363,14 +1366,14 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
     );
 
     // 4. Enter on Send row in Detail::Rack opens unified ValueInput, and `Action::SetParam` writes it too.
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(src_rack)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(src_rack)))
         .unwrap();
     let controls = app.controls().rows();
     let send_row = controls
         .iter()
         .position(|c| c.group == "SENDS" && c.controlled)
         .expect("modulated Send row in Detail::Rack");
-    app.apply(cadence_app::Cursor::Control(send_row)).unwrap();
+    app.view(cadence_app::Cursor::Control(send_row)).unwrap();
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "VALUE ENTRY");
     assert!(app
@@ -1381,7 +1384,7 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
         .contains("SEND"));
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "STUDIO");
-    app.apply(Action::SetParam {
+    app.author(cadence_app::ParamOp::SetParam {
         address: ParamRef::Send {
             rack: RackRef::Rack(src_rack),
             target: ret_rack,
@@ -1426,10 +1429,11 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
     });
     app.apply_config(fixture).unwrap();
     app.set_config_persist_on_change(false);
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(cadence_app::StudioCommand::ToggleMidiRecord)
+    app.live(cadence_app::LiveOp::Play { playing: true })
         .unwrap();
-    let _ = app.apply(MidiMessage::Control {
+    app.studio(cadence_app::StudioCommand::ToggleMidiRecord)
+        .unwrap();
+    let _ = app.hardware(MidiMessage::Control {
         channel: 0,
         controller: 91,
         value: 100,
@@ -1449,7 +1453,7 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
 #[test]
 fn step_gate_reaches_64_step_ceiling_on_pointer_resize() {
     let mut app = App::new_in_memory(Project::demo(), "gate_ceiling.json".into()).unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("LongGate".into()),
         body: NodeBody::Notes {
             length_steps: 4,
@@ -1465,8 +1469,9 @@ fn step_gate_reaches_64_step_ceiling_on_pointer_resize() {
         .find(|n| n.name_str() == Some("LongGate"))
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: node_id }).unwrap();
-    app.apply(cadence_app::pointer::DragOp::SetPatternNoteGate {
+    app.view(cadence_app::ViewOp::SelectNode { node: node_id })
+        .unwrap();
+    app.pointer_drag(cadence_app::pointer::DragOp::SetPatternNoteGate {
         step: 0,
         voice: 0,
         gate: 80.0,

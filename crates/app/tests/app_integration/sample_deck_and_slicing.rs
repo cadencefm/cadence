@@ -6,7 +6,7 @@ use cadence_app::layout::DeckKind;
 use cadence_app::pointer::{ViewportOp, ViewportTarget};
 use cadence_app::view::DeckView;
 use cadence_app::workflow::SoundChoice;
-use cadence_app::{Action, App, RackTab, SampleToolbarField};
+use cadence_app::{App, RackTab, SampleToolbarField};
 use cadence_core::material::Project;
 use cadence_core::mixer::RackRole;
 use cadence_core::rack::{ModuleKind, RackTemplate, SampleLoopMode};
@@ -93,7 +93,7 @@ fn app_with_temp_sampler(wav_name: &str, with_cues: bool) -> (tempfile::TempDir,
         crate::common::test_os_host_io(),
     )
     .unwrap();
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "Break".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Sampler {
@@ -144,13 +144,13 @@ fn riff_cue_slices_import_into_sampler_and_normal_nav_never_mutates() {
     // Non-mutating pointer scroll, zoom, fit (`F`), and slice selection MUST NEVER mutate project!
     let before = app.document().project().clone();
     let rev = app.document().revision();
-    app.apply(ViewportOp::ZoomDeckHorizontal {
+    app.view(ViewportOp::ZoomDeckHorizontal {
         anchor: None,
         target: ViewportTarget::active(DeckKind::Sample),
         factor: 2.0,
     })
     .unwrap();
-    app.apply(ViewportOp::ScrollDeck {
+    app.view(ViewportOp::ScrollDeck {
         target: ViewportTarget::active(DeckKind::Sample),
         delta_x: 1.0,
         delta_y: 0.0,
@@ -161,7 +161,7 @@ fn riff_cue_slices_import_into_sampler_and_normal_nav_never_mutates() {
     assert_eq!(app.document().revision(), rev);
 
     // Select slice 3 (`Snare`) via pointer and audition active slice (`a` / `A`)!
-    app.apply(
+    app.pointer_lens(
         crate::common::focused_source(&app)
             .sample(cadence_app::pointer::SampleOp::SelectSampleSlice { index: 2 }),
     )
@@ -196,7 +196,7 @@ fn removing_and_restoring_a_cue_cannot_retarget_its_open_rename_prompt() {
     app.press_keys(["g", "5", "r"]).unwrap();
     assert!(app.bindings().editing_value());
     let view = find_sample_view(&app);
-    app.apply(Action::SetSamplerSlices {
+    app.author(cadence_app::SampleSongOp::SetSamplerSlices {
         rack: view.rack_id,
         zone: view.zone_id,
         module: view.module_id,
@@ -213,7 +213,7 @@ fn removing_and_restoring_a_cue_cannot_retarget_its_open_rename_prompt() {
         .unwrap()
         .error
         .is_some());
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     let before = app.document().project().clone();
     let revision = app.document().revision();
     app.press_keys([
@@ -244,8 +244,8 @@ fn sample_toolbar_prompts_cannot_move_to_an_identical_pinned_twin() {
         let (_dir, mut app) = app_with_temp_sampler("twins.wav", true);
         app.press_keys(["g", "5"]).unwrap();
         let first = app.layout().focus();
-        app.apply(WorkspaceOp::ToggleTilePin(first)).unwrap();
-        app.apply(WorkspaceOp::SplitTile {
+        app.view(WorkspaceOp::ToggleTilePin(first)).unwrap();
+        app.view(WorkspaceOp::SplitTile {
             tile: first,
             axis: SplitAxis::Horizontal,
             kind: Some(DeckKind::Sample),
@@ -258,7 +258,7 @@ fn sample_toolbar_prompts_cannot_move_to_an_identical_pinned_twin() {
         let entry = SampleOp::OpenSampleToolbarValueInput {
             field_idx: field.index(),
         };
-        app.apply(source.sample(entry.clone())).unwrap();
+        app.pointer_lens(source.sample(entry.clone())).unwrap();
         app.press_keys([cadence_app::KeyStep::text("35")]).unwrap();
         assert!(app
             .projection(&Default::default())
@@ -266,7 +266,7 @@ fn sample_toolbar_prompts_cannot_move_to_an_identical_pinned_twin() {
             .unwrap()
             .live_preview
             .is_some());
-        app.apply(WorkspaceOp::FocusTile(first)).unwrap();
+        app.view(WorkspaceOp::FocusTile(first)).unwrap();
         let revision = app.document().revision();
         let prior = app.editor().workspace().sample().sensitivity();
         app.press_keys(["Enter"]).unwrap();
@@ -283,7 +283,7 @@ fn sample_toolbar_prompts_cannot_move_to_an_identical_pinned_twin() {
             .frame_view(&AudioSnapshot::default(), "test")
             .focused_lens_source()
             .unwrap();
-        app.apply(source.sample(entry)).unwrap();
+        app.pointer_lens(source.sample(entry)).unwrap();
         app.press_keys([
             cadence_app::KeyStep::text("35"),
             cadence_app::KeyStep::stroke("Enter"),
@@ -331,7 +331,7 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
     assert!(find_sample_view(&app).slices.is_empty());
 
     // Position waveform cursor in middle via pointer, then press `c` — creates 2 regions
-    app.apply(
+    app.pointer_lens(
         crate::common::focused_source(&app)
             .sample(cadence_app::pointer::SampleOp::SetSampleCursor { frame: 44_100 }),
     )
@@ -353,7 +353,7 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
 
     // Drag slice marker directly via always-live cadence_app::pointer::SampleOp::MoveSampleSlice
     let before_frame = find_sample_view(&app).slices[1].frame;
-    app.apply(crate::common::focused_source(&app).sample(
+    app.pointer_lens(crate::common::focused_source(&app).sample(
         cadence_app::pointer::SampleOp::MoveSampleSlice {
             index: 1,
             frame: before_frame + 512,
@@ -367,7 +367,7 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
     );
 
     // Drag crop and loop flags directly (SetSampleLoop auto-enables Forward loop) + step LoopMode knob/switch
-    app.apply(crate::common::focused_source(&app).sample(
+    app.pointer_lens(crate::common::focused_source(&app).sample(
         cadence_app::pointer::SampleOp::SetSampleCrop {
             start: Some(2_048),
             end: None,
@@ -375,7 +375,7 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
     ))
     .unwrap();
     assert!(find_sample_view(&app).sample_start > 0);
-    app.apply(crate::common::focused_source(&app).sample(
+    app.pointer_lens(crate::common::focused_source(&app).sample(
         cadence_app::pointer::SampleOp::SetSampleLoop {
             start: Some(4_096),
             end: None,
@@ -389,7 +389,7 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
         .selection()
         .voice_rack(app.document().project())
         .unwrap();
-    app.apply(cadence_app::pointer::DragOp::SetParamNormalized {
+    app.pointer_drag(cadence_app::pointer::DragOp::SetParamNormalized {
         address: cadence_core::params::ParamRef::Module {
             rack: rack_id,
             zone: 1,
@@ -407,7 +407,7 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
         .iter()
         .position(|&f| f == SampleToolbarField::SnapZero)
         .unwrap();
-    app.apply(crate::common::focused_source(&app).sample(
+    app.pointer_lens(crate::common::focused_source(&app).sample(
         cadence_app::pointer::SampleOp::NudgeSampleToolbar {
             field_idx: snap_idx,
             delta: 1,
@@ -419,7 +419,7 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
         .iter()
         .position(|&f| f == SampleToolbarField::Sensitivity)
         .unwrap();
-    app.apply(crate::common::focused_source(&app).sample(
+    app.pointer_lens(crate::common::focused_source(&app).sample(
         cadence_app::pointer::SampleOp::NudgeSampleToolbar {
             field_idx: sens_idx,
             delta: 1,
@@ -507,7 +507,7 @@ fn slice_to_rack_kit_creates_chromatic_kit_node_and_undoes_atomically() {
     }
 
     // Single `u` (Undo) cleanly reverts the ENTIRE Slice-to-Kit + Node + Lane + Placement transaction!
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &snapshot_before);
 
     // Typed SliceToRackKit replacing the existing Sampler rack without creating a node.
@@ -534,14 +534,14 @@ fn slice_to_rack_kit_creates_chromatic_kit_node_and_undoes_atomically() {
         })
         .collect();
     slices[0].label = Some("Boom".into());
-    app.apply(Action::SetSamplerSlices {
+    app.author(cadence_app::SampleSongOp::SetSamplerSlices {
         rack: target_rack,
         zone: zone_id,
         module: mod_id,
         slices,
     })
     .unwrap();
-    app.apply(Action::SliceToRackKit {
+    app.author(cadence_app::SampleSongOp::SliceToRackKit {
         rack: target_rack,
         zone: zone_id,
         module: mod_id,
@@ -606,7 +606,7 @@ fn offline_sample_ops_trim_normalize_reverse_fade_write_portable_wavs_and_undo_c
         Arc::clone(&io) as Arc<dyn HostIo>,
     )
     .unwrap();
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "EditTrack".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Sampler {
@@ -654,7 +654,7 @@ fn offline_sample_ops_trim_normalize_reverse_fade_write_portable_wavs_and_undo_c
         "normalized peak {norm_peak} should match -0.5 dBFS"
     );
     assert_eq!(norm_smp.slices.len(), 3);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &before_proj);
 
     // 2. Reverse via `Q → e → 3` reverses audio AND labeled slice regions!
@@ -666,7 +666,7 @@ fn offline_sample_ops_trim_normalize_reverse_fade_write_portable_wavs_and_undo_c
     assert_eq!(rev_smp.slices[0].label.as_deref(), Some("Snare"));
     assert_eq!(rev_smp.slices[1].label.as_deref(), Some("Hat"));
     assert_eq!(rev_smp.slices[2].label.as_deref(), Some("Kick"));
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &before_proj);
 
     // 3. Crop middle `[frames/4 .. frames*3/4]` and Trim via `T` shortcut:
@@ -678,7 +678,7 @@ fn offline_sample_ops_trim_normalize_reverse_fade_write_portable_wavs_and_undo_c
         .find(|r| r.name == "EditTrack")
         .unwrap()
         .id;
-    app.apply(Action::SetSamplerRegion {
+    app.author(cadence_app::SampleSongOp::SetSamplerRegion {
         rack: rack_id,
         zone: 1,
         module: 1,
@@ -715,12 +715,12 @@ fn offline_sample_ops_trim_normalize_reverse_fade_write_portable_wavs_and_undo_c
     assert_eq!(trim_data.frames, frames / 2);
     assert_eq!(trim_data.meta.slices.len(), 2);
     // Two undos revert Trim then Crop back to exact original project.
-    app.apply(Action::Undo).unwrap();
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &before_proj);
 
     // 4. Typed offline fade-in & fade-out (50ms) via Action::ProcessSample.
-    app.apply(Action::ProcessSample {
+    app.author(cadence_app::SampleSongOp::ProcessSample {
         rack: rack_id,
         zone: 1,
         module: 1,
@@ -749,7 +749,7 @@ fn offline_sample_ops_trim_normalize_reverse_fade_write_portable_wavs_and_undo_c
         .fold(0.0_f32, |a, &s| a.max(s.abs()));
     assert!(mid_peak > 0.10, "fade-in must leave interior audio intact");
 
-    app.apply(Action::ProcessSample {
+    app.author(cadence_app::SampleSongOp::ProcessSample {
         rack: rack_id,
         zone: 1,
         module: 1,
@@ -799,7 +799,7 @@ fn sample_deck_live_recording_monitor_targets_active_zone_and_lands_back_in_samp
     })
     .unwrap();
     app.set_config_persist_on_change(false);
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "VocalSlot".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Template(RackTemplate::Sampler)),

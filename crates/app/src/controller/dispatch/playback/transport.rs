@@ -117,7 +117,8 @@ impl crate::Playback {
     }
 }
 
-pub(in crate::controller::dispatch) enum LoopChange {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopChange {
     Clear,
     Disable,
     Toggle,

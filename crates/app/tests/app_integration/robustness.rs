@@ -4,7 +4,7 @@ use super::common::hermetic_app;
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::StudioCommand;
-use cadence_app::{Action, App, RackTab};
+use cadence_app::{App, RackTab};
 use cadence_core::material::{Edit, NodeBody, NodeValue, Project};
 use cadence_core::mixer::{RackRef, RackRole};
 use cadence_core::rack::RackTemplate;
@@ -19,21 +19,21 @@ fn midi_messages_never_panic_including_out_of_range_program_changes() {
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
     // Program changes 0..=127 must never panic, even past SECTION_KEYS.len() (10)
     for program in 0..=127u8 {
-        let _ = app.apply(MidiMessage::ProgramChange {
+        let _ = app.hardware(MidiMessage::ProgramChange {
             channel: 0,
             program,
         });
     }
     for note in 0..=127u8 {
-        let _ = app.apply(MidiMessage::NoteOn {
+        let _ = app.hardware(MidiMessage::NoteOn {
             channel: 0,
             note,
             velocity: 100,
         });
-        let _ = app.apply(MidiMessage::NoteOff { channel: 0, note });
+        let _ = app.hardware(MidiMessage::NoteOff { channel: 0, note });
     }
     for cc in 0..=127u8 {
-        let _ = app.apply(MidiMessage::Control {
+        let _ = app.hardware(MidiMessage::Control {
             channel: 0,
             controller: cc,
             value: 64,
@@ -63,7 +63,8 @@ fn pinned_placement_with_focused_derived_node_ignores_x() {
         .find(|n| !n.body.sources().is_empty())
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: derived }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: derived })
+        .unwrap();
     app.press_keys(["j"]).unwrap();
     // Pressing `x` on the derived node must NOT delete the pinned Placement
     app.press_keys(["x"]).unwrap();
@@ -83,17 +84,17 @@ fn unhandled_alt_and_ctrl_chords_do_nothing_and_repeat_is_guarded() {
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
     let before = app.document().project().clone();
     // Stray Alt-z does not open Layout Pie (`z`); Ctrl-x on Arrange with selected placement cuts (so test an unbound chord like Ctrl+l)
-    app.apply(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::ALT))
+    app.key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::ALT))
         .unwrap();
     assert!(!app.editor().is_window_prefix());
-    app.apply(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL))
         .unwrap();
     assert_eq!(app.document().project(), &before);
 
     // Repeat on `\`, `?`, `a`, `P` does nothing
     for ch in ['\\', '?', 'a', 'P'] {
         let out = app
-            .apply(KeyEvent::new_with_kind(
+            .key(KeyEvent::new_with_kind(
                 KeyCode::Char(ch),
                 KeyModifiers::NONE,
                 KeyEventKind::Repeat,
@@ -111,7 +112,7 @@ fn quit_rules_bare_q_ignored_ctrl_c_cancels_or_prompts_and_help_returns_to_jam()
 
     // Bare `q` does not quit (opens Target Pie, Esc closes)
     let out = app
-        .apply(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
         .unwrap();
     assert!(!out.quit);
     app.press_keys(["Esc"]).unwrap();
@@ -120,7 +121,7 @@ fn quit_rules_bare_q_ignored_ctrl_c_cancels_or_prompts_and_help_returns_to_jam()
     app.press_keys(["Ctrl+j", "?", "Esc"]).unwrap();
     assert!(app.bindings().jamming());
     for _ in 0..2 {
-        if let Ok(out) = app.apply(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)) {
+        if let Ok(out) = app.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)) {
             assert!(!out.quit);
         }
     }
@@ -128,7 +129,7 @@ fn quit_rules_bare_q_ignored_ctrl_c_cancels_or_prompts_and_help_returns_to_jam()
 
     // Ctrl-c cancels Jam back to Normal without quitting
     let out = app
-        .apply(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
         .unwrap();
     assert!(!out.quit);
     assert!(!app.bindings().jamming());
@@ -136,37 +137,39 @@ fn quit_rules_bare_q_ignored_ctrl_c_cancels_or_prompts_and_help_returns_to_jam()
 
     // Ctrl-c in Studio is CUA Copy (never quits); Ctrl-q on dirty doc asks before quitting, where only y, Enter and Esc work
     let out = app
-        .apply(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
         .unwrap();
     assert!(!out.quit && !app.bindings().confirming());
-    app.apply(Action::SetTempo { bpm: 138.0 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 138.0 })
+        .unwrap();
     let out = app
-        .apply(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL))
+        .key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL))
         .unwrap();
     assert!(!out.quit);
     assert!(app.bindings().confirming());
     // `q` and `s` are ignored in Confirm
     let out = app
-        .apply(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
         .unwrap();
     assert!(!out.quit && app.bindings().confirming());
     // Esc cancels, then Undo returns to clean doc
-    app.apply(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+    app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
     assert!(!app.bindings().confirming());
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(!app.document().dirty());
 
     // `request_quit` on clean doc quits directly; on dirty doc prompts, `y` confirms
-    let out = app.apply(cadence_app::StudioCommand::Quit).unwrap();
+    let out = app.studio(cadence_app::StudioCommand::Quit).unwrap();
     assert!(out.quit);
 
-    app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 140.0 })
+        .unwrap();
     assert!(app.document().dirty());
-    let out = app.apply(cadence_app::StudioCommand::Quit).unwrap();
+    let out = app.studio(cadence_app::StudioCommand::Quit).unwrap();
     assert!(!out.quit && app.bindings().confirming());
     let out = app
-        .apply(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE))
         .unwrap();
     assert!(out.quit);
 }
@@ -184,12 +187,12 @@ fn document_replacement_resets_performance_tracks_save_path_and_seals_take_on_sh
     p2.title = cadence_core::domain::SongName::parse("Second Song").unwrap();
 
     let mut app1 = hermetic_app(p1.clone(), first.clone());
-    app1.apply(cadence_app::Action::Save {
+    app1.session(cadence_app::SessionOp::Save {
         path: (first).to_owned(),
     })
     .unwrap();
     let mut app2 = hermetic_app(p2.clone(), second.clone());
-    app2.apply(cadence_app::Action::Save {
+    app2.session(cadence_app::SessionOp::Save {
         path: (second).to_owned(),
     })
     .unwrap();
@@ -197,13 +200,15 @@ fn document_replacement_resets_performance_tracks_save_path_and_seals_take_on_sh
     // Open while performing silences the old song and seals the active take
     let mut app = hermetic_app(p1, first.clone());
     app.attach_session(session_takes, None).unwrap();
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
     let open_take_path = app.playback().takes().active_path().unwrap().to_path_buf();
-    app.apply(Action::Advance { steps: 16 }).unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
+        .unwrap();
 
     let out = app
-        .apply(Action::Load {
+        .session(cadence_app::SessionOp::Open {
             path: second.clone(),
         })
         .unwrap();
@@ -215,11 +220,12 @@ fn document_replacement_resets_performance_tracks_save_path_and_seals_take_on_sh
     assert!(load_take(&open_take_path).is_ok());
 
     // Undo across Open restores first file's save path so saving writes to `first`
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().save_path(), &first);
-    app.apply(Action::SetTempo { bpm: 144.0 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 144.0 })
+        .unwrap();
     let restored_path = app.document().save_path().clone();
-    app.apply(Action::Save {
+    app.session(cadence_app::SessionOp::Save {
         path: restored_path,
     })
     .unwrap();
@@ -227,14 +233,16 @@ fn document_replacement_resets_performance_tracks_save_path_and_seals_take_on_sh
     assert_eq!(load_project(&second).unwrap().bpm.as_f64(), 136.0);
 
     // `Action::New` starts untitled with a fresh default path (never overwriting `first`)
-    app.apply(Action::New { title: None }).unwrap();
+    app.session(cadence_app::SessionOp::New { title: None })
+        .unwrap();
     assert!(app.document().is_untitled());
     assert_ne!(app.document().save_path(), &first);
 
     // Quitting mid-take via shutdown() leaves a loadable take on disk
-    app.apply(Action::Play { playing: true }).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
     let shutdown_take = app.playback().takes().active_path().unwrap().to_path_buf();
-    app.apply(Action::Advance { steps: 8 }).unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 8 }).unwrap();
     let out = app.shutdown();
     assert!(!app.playback().playing());
     assert!(out.audition.as_ref().is_some_and(|a| a.is_stop()));
@@ -262,16 +270,20 @@ fn armed_take_writes_minimal_undo_deltas_seals_at_stopping_end_and_recovers() {
 
     let mut app = hermetic_app(project, dir.path().join("stop.json"));
     app.attach_session(session_takes, None).unwrap();
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
     let take_path = app.playback().takes().active_path().unwrap().to_path_buf();
 
     // Edit tempo and undo mid-take: journal must store compact Edits, never Replace!
-    app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
-    app.apply(Action::Advance { steps: 16 }).unwrap();
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 140.0 })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
+        .unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     // Advance past the 2-bar stopping end (32 steps): transport stops and seals the take!
-    app.apply(Action::Advance { steps: 32 }).unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 32 })
+        .unwrap();
     assert!(!app.playback().playing());
     assert!(
         app.playback().takes().recording().is_none(),
@@ -296,7 +308,7 @@ fn armed_take_writes_minimal_undo_deltas_seals_at_stopping_end_and_recovers() {
     // Crash-recovery restore marks dirty without touching disk and is undoable back to disk.
     let mut recovered = app.document().project().clone();
     recovered.bpm = cadence_core::domain::Bpm::new(152.0).unwrap();
-    app.apply(cadence_app::Command::Recover {
+    app.session(cadence_app::SessionOp::Recover {
         checkpoint: app.document().save_path().clone(),
         project: Box::new(recovered),
         flags: app.document().flags().clone(),
@@ -304,7 +316,7 @@ fn armed_take_writes_minimal_undo_deltas_seals_at_stopping_end_and_recovers() {
     .unwrap();
     assert!(app.document().dirty());
     assert_eq!(app.document().project().bpm.as_f64(), 152.0);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project().bpm.as_f64(), 136.0);
 }
 
@@ -320,10 +332,12 @@ fn bad_projects_and_takes_are_rejected_without_panicking() {
     // Valid take with trailing garbage after end record must be rejected
     let valid_take = dir.path().join("take.jsonl");
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(Action::Advance { steps: 16 }).unwrap();
-    app.apply(Action::SaveTake {
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
+        .unwrap();
+    app.session(cadence_app::SessionOp::SaveTake {
         path: Some(valid_take.clone()),
     })
     .unwrap();
@@ -356,7 +370,7 @@ fn bad_projects_and_takes_are_rejected_without_panicking() {
         .unwrap()
         .id;
     assert!(app
-        .apply(Action::Edit {
+        .author(cadence_app::MaterialEdit::Edit {
             edit: Edit::SetValue {
                 node: val_node,
                 step: 0,
@@ -365,7 +379,7 @@ fn bad_projects_and_takes_are_rejected_without_panicking() {
         })
         .is_err());
     assert!(app
-        .apply(Action::Edit {
+        .author(cadence_app::MaterialEdit::Edit {
             edit: Edit::SetValue {
                 node: val_node,
                 step: 0,
@@ -396,7 +410,8 @@ fn pointer_normalized_value_point_drags_clamp_cleanly() {
         })
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: val_node }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: val_node })
+        .unwrap();
     let initial = match app
         .editor()
         .workspace()
@@ -407,7 +422,7 @@ fn pointer_normalized_value_point_drags_clamp_cleanly() {
         NodeValue::Value(v) => v,
         other => panic!("expected Value, got {other:?}"),
     };
-    app.apply(cadence_app::pointer::DragOp::SetValuePoint {
+    app.pointer_drag(cadence_app::pointer::DragOp::SetValuePoint {
         index: 0,
         value: 1.85,
     })
@@ -430,7 +445,7 @@ fn pointer_normalized_value_point_drags_clamp_cleanly() {
         (high - 1.0).abs() < 1e-6,
         "normalized value drag must clamp cleanly at 1.0, got {high}"
     );
-    app.apply(cadence_app::pointer::DragOp::SetValuePoint {
+    app.pointer_drag(cadence_app::pointer::DragOp::SetValuePoint {
         index: 0,
         value: -0.75,
     })
@@ -494,7 +509,7 @@ fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
     let rack_id = app.document().project().voice_racks().next().unwrap().id;
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
     let initial_patch = app
         .document()
@@ -502,20 +517,20 @@ fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
         .voice_patch(rack_id)
         .unwrap()
         .clone();
-    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+    app.studio(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
     let cutoff_param = InstrumentParam::parse_for_rack("cutoff", &initial_patch, false).unwrap();
     let cutoff_addr = cadence_core::params::ParamRef::from_voice(rack_id, cutoff_param);
     let base_norm = app.parameters().read_param_normalized(cutoff_addr).unwrap();
-    app.apply(cadence_app::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for step in 1..=6 {
-        app.apply(cadence_app::pointer::DragOp::SetParamNormalized {
+        app.pointer_drag(cadence_app::pointer::DragOp::SetParamNormalized {
             address: cutoff_addr,
             norm: (base_norm + step as f32 * 0.05).min(1.0),
         })
         .unwrap();
     }
-    app.apply(cadence_app::Command::EndDrag).unwrap();
+    app.end_drag();
     let before_cutoff = initial_patch.read_param_native(cutoff_param).unwrap();
     let after_cutoff = app
         .document()
@@ -526,7 +541,7 @@ fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
         .unwrap();
     assert!(after_cutoff > before_cutoff * 1.4);
     // One single undo restores exact pre-drag cutoff
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document().project().voice_patch(rack_id).unwrap(),
         &initial_patch
@@ -602,11 +617,12 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
 
     // 1. Ctrl-r does not fire Redo while inside Command/Palette or Help overlays.
-    app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 140.0 })
+        .unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project().bpm.as_f64(), 136.0);
     app.press_keys([cadence_app::KeyStep::text("`")]).unwrap();
-    app.apply(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
         .unwrap();
     assert_eq!(
         app.document().project().bpm.as_f64(),
@@ -616,7 +632,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     app.press_keys(["Esc"]).unwrap();
 
     app.press_keys(["?"]).unwrap();
-    app.apply(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
         .unwrap();
     assert_eq!(
         app.document().project().bpm.as_f64(),
@@ -636,12 +652,12 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
         .voice
         .transpose
         .unwrap_or(0);
-    app.apply(cadence_app::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for _ in 0..4 {
-        app.apply(cadence_app::pointer::ScoreOp::NudgeLaneTranspose { lane_id, delta: 1 })
+        app.pointer_score(cadence_app::pointer::ScoreOp::NudgeLaneTranspose { lane_id, delta: 1 })
             .unwrap();
     }
-    app.apply(cadence_app::Command::EndDrag).unwrap();
+    app.end_drag();
     assert_eq!(
         app.document()
             .project()
@@ -652,7 +668,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
             .unwrap_or(0),
         init_tr + 4
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document()
             .project()
@@ -677,15 +693,15 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
         lane: lane_id,
         slot: VoiceSlotParam::Dynamics,
     };
-    app.apply(cadence_app::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for step in 1..=4 {
-        app.apply(cadence_app::pointer::DragOp::SetParamNormalized {
+        app.pointer_drag(cadence_app::pointer::DragOp::SetParamNormalized {
             address: dyn_addr,
             norm: (0.45 - step as f32 * 0.05).clamp(0.0, 1.0),
         })
         .unwrap();
     }
-    app.apply(cadence_app::Command::EndDrag).unwrap();
+    app.end_drag();
     assert!(
         app.document()
             .project()
@@ -696,7 +712,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
             .unwrap_or(1.0)
             < init_dyn - 0.02
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(
         (app.document()
             .project()
@@ -710,7 +726,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
             < 1e-4
     );
 
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "LoopSamp".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Template(RackTemplate::Sampler)),
@@ -722,7 +738,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
         .selection()
         .voice_rack(app.document().project())
         .unwrap();
-    app.apply(cadence_app::Cursor::Panel(1)).unwrap();
+    app.view(cadence_app::Cursor::Panel(1)).unwrap();
     let loop_row = app
         .controls()
         .rows()
@@ -737,15 +753,15 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
             )
         })
         .unwrap();
-    app.apply(cadence_app::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for _ in 0..2 {
-        app.apply(cadence_app::pointer::DragOp::NudgeControlRow {
+        app.pointer_drag(cadence_app::pointer::DragOp::NudgeControlRow {
             row: loop_row,
             delta: 1,
         })
         .unwrap();
     }
-    app.apply(cadence_app::Command::EndDrag).unwrap();
+    app.end_drag();
     let loop_mode_of = |app: &App| {
         app.document()
             .project()
@@ -758,7 +774,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
             .loop_mode
     };
     assert_eq!(loop_mode_of(&app), SampleLoopMode::PingPong);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         loop_mode_of(&app),
         SampleLoopMode::Off,
@@ -772,7 +788,7 @@ fn frame_controls_report_authored_values_and_previous_frames_remain_immutable() 
     use cadence_core::{mixer::OutParam, params::ParamRef, runtime::AudioSnapshot};
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("controls.json"));
-    app.apply(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+    app.view(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
         WorkspacePreset::Mix,
     ))
     .unwrap();
@@ -784,7 +800,7 @@ fn frame_controls_report_authored_values_and_previous_frames_remain_immutable() 
     let before = app.frame_view(&snapshot, "ready");
     let original = app.parameters().read_param_normalized(address).unwrap();
     assert_eq!(before.control_norm(address), Some(original));
-    app.apply(cadence_app::pointer::DragOp::SetParamNormalized {
+    app.pointer_drag(cadence_app::pointer::DragOp::SetParamNormalized {
         address,
         norm: 0.875,
     })
@@ -792,7 +808,7 @@ fn frame_controls_report_authored_values_and_previous_frames_remain_immutable() 
     let after = app.frame_view(&snapshot, "ready");
     assert_eq!(after.control_norm(address), Some(0.875));
     assert_eq!(before.control_norm(address), Some(original));
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.frame_view(&snapshot, "ready").control_norm(address),
         Some(original)

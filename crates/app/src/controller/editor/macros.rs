@@ -1,12 +1,23 @@
 //! Resolve the focused macro or one of its parameter bindings.
 use super::*;
+/// Narrow outcome of resolving a target verb on the Macros deck.
+pub(in crate::controller) enum MacroVerbOutcome {
+    Done,
+    Message(String),
+    RenameMacro(u8),
+    OpenParameter(ParamRef),
+    Follow(links::ParamFollow),
+    Author(ParamOp),
+    ClearLiveValue(ParamRef),
+}
+
 impl Editor {
     pub(in crate::controller) fn macro_verb(
         &mut self,
         playback: &Playback,
         assets: &AssetCatalogs,
         verb: commands::TargetVerb,
-    ) -> Result<Reply> {
+    ) -> Result<MacroVerbOutcome> {
         use commands::TargetVerb::*;
         let workspace = self.workspace();
         let parameters = Parameters::for_edit(playback, assets, workspace.arrange().step);
@@ -15,43 +26,44 @@ impl Editor {
         let slot = parameters.project().macro_control(index);
         let param = ParamRef::Macro { index };
         Ok(match verb {
-            ComposeOrCreate => return self.open_macro_bind_picker(parameters, index),
-            RenameOrProperties => {
-                Reply::command(StudioCommand::RenameEntity(EntityRef::Macro(index)))
+            ComposeOrCreate => {
+                MacroVerbOutcome::Message(self.open_macro_bind_picker(parameters, index)?)
             }
-            DeleteContainer => Reply::command(Action::ClearMacro { index }),
+            RenameOrProperties => MacroVerbOutcome::RenameMacro(index),
+            DeleteContainer => MacroVerbOutcome::Author(ParamOp::ClearMacro { index }),
             DeleteOrClear if binding.is_some() || slot.is_some_and(|m| !m.bindings.is_empty()) => {
-                Reply::command(Action::UnbindMacro { index, binding })
+                MacroVerbOutcome::Author(ParamOp::UnbindMacro { index, binding })
             }
-            DeleteOrClear if slot.is_some() => Reply::command(Action::ClearMacro { index }),
-            DeleteOrClear => Reply::Message(format!("M{} is already empty", index + 1)),
+            DeleteOrClear if slot.is_some() => {
+                MacroVerbOutcome::Author(ParamOp::ClearMacro { index })
+            }
+            DeleteOrClear => MacroVerbOutcome::Message(format!("M{} is already empty", index + 1)),
             ActivateOrOpen | ExactValueEntry => {
                 if let Some(binding) = binding {
                     let target = slot
                         .and_then(|m| m.bindings.get(binding))
                         .context("Macro binding missing")?
                         .target;
-                    return links::follow_parameter(playback.document(), target);
+                    MacroVerbOutcome::Follow(links::follow_parameter(playback.document(), target)?)
                 } else {
-                    Reply::OpenParameter(param)
+                    MacroVerbOutcome::OpenParameter(param)
                 }
             }
-            MuteOrBypass | ResetDefault if binding.is_some() => parameters.macro_range(
-                index,
-                binding.context("Select a binding")?,
-                verb == ResetDefault,
-            )?,
+            MuteOrBypass | ResetDefault if binding.is_some() => {
+                MacroVerbOutcome::Author(parameters.macro_range(
+                    index,
+                    binding.context("Select a binding")?,
+                    verb == ResetDefault,
+                )?)
+            }
             ResetDefault if parameters.live_value(param).is_some() => {
-                Reply::command(Action::LiveValue {
-                    target: param,
-                    value: None,
-                })
+                MacroVerbOutcome::ClearLiveValue(param)
             }
             ResetDefault if slot.is_none() => {
-                Reply::Message(format!("M{} is already at 0%", index + 1))
+                MacroVerbOutcome::Message(format!("M{} is already at 0%", index + 1))
             }
-            ResetDefault => Reply::command(Action::SetMacro { index, value: 0.0 }),
-            _ => Reply::Done,
+            ResetDefault => MacroVerbOutcome::Author(ParamOp::SetMacro { index, value: 0.0 }),
+            _ => MacroVerbOutcome::Done,
         })
     }
 }
@@ -62,19 +74,19 @@ impl Parameters<'_> {
         index: u8,
         binding: usize,
         reset: bool,
-    ) -> Result<Reply> {
+    ) -> Result<ParamOp> {
         let b = self
             .project()
             .macro_control(index)
             .and_then(|m| m.bindings.get(binding))
             .context("Macro binding missing")?;
         let (min, max) = if reset { (0.0, 1.0) } else { (b.max, b.min) };
-        Ok(Reply::command(Action::BindMacro {
+        Ok(ParamOp::BindMacro {
             index,
             target: b.target,
             min,
             max,
-        }))
+        })
     }
 
     pub(crate) fn macro_slot_status(&self, index: u8, selected: Option<usize>) -> String {
@@ -135,12 +147,12 @@ mod tests {
     fn pinned_macro_gestures_ride_while_explicit_song_edits_write_the_base() {
         let mut app = App::new_in_memory(Project::demo(), "pinned-macro.json".into()).unwrap();
         let target = ParamRef::Macro { index: 0 };
-        app.apply(Action::SetMacro {
+        app.author(crate::ParamOp::SetMacro {
             index: 0,
             value: 0.15,
         })
         .unwrap();
-        app.apply(Action::SetSectionValue {
+        app.author(crate::ScoreEdit::SetSectionValue {
             section: app.document().project().sections[0].id,
             address: target,
             value: Some(0.4),
@@ -148,26 +160,26 @@ mod tests {
         .unwrap();
         assert!(app.document().project().driver(target).is_none());
         let revision = app.document().revision();
-        app.apply(DragOp::SetMacroValue {
+        app.pointer_drag(DragOp::SetMacroValue {
             index: 0,
             value: 0.7,
         })
         .unwrap();
         assert_eq!(app.playback().performance().live_value(target), Some(0.7));
-        app.apply(Action::LiveValue {
+        app.live(crate::LiveOp::LiveValue {
             target,
             value: None,
         })
         .unwrap();
-        app.apply(crate::HandGesture::Position(target, 0.6))
+        app.author(crate::HandGesture::Position(target, 0.6))
             .unwrap();
         assert_eq!(app.playback().performance().live_value(target), Some(0.6));
-        app.apply(Action::LiveValue {
+        app.live(crate::LiveOp::LiveValue {
             target,
             value: None,
         })
         .unwrap();
-        app.apply(crate::pointer::ControlOp::OpenParamValueInput {
+        app.pointer_control(crate::pointer::ControlOp::OpenParamValueInput {
             address: crate::ParamRef::Macro { index: 0 },
         })
         .unwrap();
@@ -177,7 +189,7 @@ mod tests {
         assert_eq!(app.document().revision(), revision);
         assert_eq!(app.parameters().read_param_native(target), Some(0.15));
 
-        app.apply(Action::SetMacro {
+        app.author(crate::ParamOp::SetMacro {
             index: 0,
             value: 0.25,
         })
@@ -191,12 +203,12 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), "dial.json".into()).unwrap();
         let target = ParamRef::Macro { index: 0 };
         assert!(app
-            .apply(Action::SetMacro {
+            .author(crate::ParamOp::SetMacro {
                 index: 0,
                 value: 2.0
             })
             .is_err());
-        app.apply(crate::HandGesture::Position(
+        app.author(crate::HandGesture::Position(
             crate::ParamRef::Macro { index: 0 },
             2.0,
         ))
@@ -205,7 +217,7 @@ mod tests {
         let revision = app.document().revision();
         for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert!(app
-                .apply(crate::HandGesture::Position(
+                .author(crate::HandGesture::Position(
                     crate::ParamRef::Macro { index: 0 },
                     value
                 ))

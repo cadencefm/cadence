@@ -260,13 +260,29 @@ impl SongPropertiesState {
             summary,
         }
     }
+}
 
+/// Narrow outcome of interacting with the song properties overlay.
+pub(in crate::controller) enum SongPropsOutcome {
+    Done,
+    Dismiss,
+    Message(String),
+    Prompt(value_editor::ValuePrompt),
+    OpenParameter(ParamRef),
+    OpenCyclePicker,
+    Hand(HandGesture),
+    ScoreEdit(ScoreEdit),
+    Select(SelectionEdit),
+    Timing(TimingChange),
+}
+
+impl SongPropertiesState {
     pub(in crate::controller::editor) fn handle_key(
         &mut self,
         playback: &Playback,
         fields: &value_editor::Fields<'_>,
         key: KeyEvent,
-    ) -> Result<Reply> {
+    ) -> Result<SongPropsOutcome> {
         use commands::PropertyVerb;
         let repeat = key.kind == KeyEventKind::Repeat;
         if let Some(buf) = self.title_buf.as_mut() {
@@ -274,16 +290,18 @@ impl SongPropertiesState {
             match key.code {
                 commands::dialog::CANCEL => {
                     self.title_buf = None;
-                    return Ok(Reply::Message("Song rename cancelled".into()));
+                    return Ok(SongPropsOutcome::Message("Song rename cancelled".into()));
                 }
                 commands::dialog::ACCEPT if !repeat => {
                     let name = match drafts::form::validate_printable_name("Song title", buf, LIMIT)
                     {
                         Ok(name) => name,
-                        Err(error) => return Ok(Reply::Message(format!("{error:#}"))),
+                        Err(error) => return Ok(SongPropsOutcome::Message(format!("{error:#}"))),
                     };
                     self.title_buf = None;
-                    return Ok(Reply::command(Action::SetTitle { title: name }));
+                    return Ok(SongPropsOutcome::ScoreEdit(ScoreEdit::SetTitle {
+                        title: name,
+                    }));
                 }
                 commands::CLEAR_TEXT if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     buf.clear()
@@ -302,24 +320,24 @@ impl SongPropertiesState {
                 }
                 _ => {}
             }
-            return Ok(Reply::Done);
+            return Ok(SongPropsOutcome::Done);
         }
         if key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
         {
-            return Ok(Reply::Done);
+            return Ok(SongPropsOutcome::Done);
         }
         if key.code == commands::dialog::CANCEL {
-            return Ok(Reply::Dismiss);
+            return Ok(SongPropsOutcome::Dismiss);
         }
         let Some(binding) =
             commands::resolve_property_binding(commands::OverlaySubMode::Browse, key.code)
         else {
-            return Ok(Reply::Done);
+            return Ok(SongPropsOutcome::Done);
         };
         if repeat && !binding.repeatable {
-            return Ok(Reply::Done);
+            return Ok(SongPropsOutcome::Done);
         }
         match binding.verb {
             PropertyVerb::Navigate(movement) => {
@@ -328,12 +346,12 @@ impl SongPropertiesState {
                     &SongPropRow::ALL.map(SongPropRow::group),
                     movement,
                 );
-                Ok(Reply::Done)
+                Ok(SongPropsOutcome::Done)
             }
-            PropertyVerb::PickCycleBoundary if self.row() == SongPropRow::LaunchQuantize => Ok(
-                Reply::command(StudioCommand::Transport(TransportCommand::OpenCyclePicker)),
-            ),
-            PropertyVerb::PickCycleBoundary => Ok(Reply::Done),
+            PropertyVerb::PickCycleBoundary if self.row() == SongPropRow::LaunchQuantize => {
+                Ok(SongPropsOutcome::OpenCyclePicker)
+            }
+            PropertyVerb::PickCycleBoundary => Ok(SongPropsOutcome::Done),
             PropertyVerb::ActivateRow => self.activate(playback.document().project(), fields),
             PropertyVerb::Adjust(direction) => Ok(self.row().nudge(
                 playback.document().project(),
@@ -349,21 +367,27 @@ impl SongPropertiesState {
         &mut self,
         project: &Project,
         fields: &value_editor::Fields<'_>,
-    ) -> Result<Reply> {
+    ) -> Result<SongPropsOutcome> {
         match self.row() {
             SongPropRow::Title => {
                 self.title_buf = Some(project.title.to_string());
-                Ok(Reply::Message("Rename Song".into()))
+                Ok(SongPropsOutcome::Message("Rename Song".into()))
             }
-            SongPropRow::Tempo => Ok(Reply::OpenParameter(ParamRef::Song {
+            SongPropRow::Tempo => Ok(SongPropsOutcome::OpenParameter(ParamRef::Song {
                 slot: ConductorSlotParam::Tempo,
             })),
-            SongPropRow::TimeSignature => {
-                fields.begin_song_time_signature_value_input(String::new())
-            }
-            SongPropRow::KeyRoot => fields.begin_song_key_root_value_input(String::new()),
-            SongPropRow::Bars => fields.begin_song_bars_value_input(String::new()),
-            SongPropRow::LateTolerance => fields.begin_late_tolerance_value_input(String::new()),
+            SongPropRow::TimeSignature => fields
+                .begin_song_time_signature_value_input(String::new())
+                .map(SongPropsOutcome::Prompt),
+            SongPropRow::KeyRoot => fields
+                .begin_song_key_root_value_input(String::new())
+                .map(SongPropsOutcome::Prompt),
+            SongPropRow::Bars => fields
+                .begin_song_bars_value_input(String::new())
+                .map(SongPropsOutcome::Prompt),
+            SongPropRow::LateTolerance => fields
+                .begin_late_tolerance_value_input(String::new())
+                .map(SongPropsOutcome::Prompt),
             row => Ok(row.nudge(project, 1, false, false)),
         }
     }
@@ -385,13 +409,13 @@ impl SongPropRow {
         Some(ParamRef::Song { slot })
     }
 
-    fn nudge(self, p: &Project, direction: i8, coarse: bool, repeat: bool) -> Reply {
+    fn nudge(self, p: &Project, direction: i8, coarse: bool, repeat: bool) -> SongPropsOutcome {
         let steps = if coarse { 3 } else { 1 };
         let change = match self {
-            Self::Title => return Reply::Done,
+            Self::Title => return SongPropsOutcome::Done,
             Self::Tempo | Self::Feel => {
-                return self.parameter().map_or(Reply::Done, |address| {
-                    Reply::command(HandGesture::Nudge {
+                return self.parameter().map_or(SongPropsOutcome::Done, |address| {
+                    SongPropsOutcome::Hand(HandGesture::Nudge {
                         address,
                         direction,
                         coarse,
@@ -434,7 +458,7 @@ impl SongPropRow {
                     .unwrap_or_default();
                 let next = (at as isize + isize::from(direction)).rem_euclid(choices.len() as isize)
                     as usize;
-                return Reply::command(Action::SetSongHarmony {
+                return SongPropsOutcome::ScoreEdit(ScoreEdit::SetSongHarmony {
                     node: choices[next],
                 });
             }
@@ -443,61 +467,67 @@ impl SongPropRow {
                 SongChange::Bars(p.bars.get().saturating_add_signed(delta).clamp(1, MAX_BARS) as u32)
             }
             Self::EndRule => {
-                return Reply::command(Action::SetEndRule {
+                return SongPropsOutcome::ScoreEdit(ScoreEdit::SetEndRule {
                     rule: p.end.cycle(direction.into()),
                 })
             }
             Self::LaunchQuantize => {
-                return Reply::Timing(TimingChange::Nudge(
+                return SongPropsOutcome::Timing(TimingChange::Nudge(
                     TimingField::Launch,
                     direction.into(),
                     repeat,
                 ))
             }
             Self::EditTiming => {
-                return Reply::Timing(TimingChange::Nudge(
+                return SongPropsOutcome::Timing(TimingChange::Nudge(
                     TimingField::Edits,
                     direction.into(),
                     false,
                 ))
             }
             Self::LateTolerance => {
-                return Reply::Timing(TimingChange::Nudge(
+                return SongPropsOutcome::Timing(TimingChange::Nudge(
                     TimingField::Tolerance,
                     direction.into(),
                     repeat,
                 ))
             }
         };
-        Reply::Select(SelectionEdit::Song { change, repeat })
+        SongPropsOutcome::Select(SelectionEdit::Song { change, repeat })
     }
 
-    pub(in crate::controller::editor) fn reset(self, p: &Project) -> Reply {
+    pub(in crate::controller::editor) fn reset(self, p: &Project) -> SongPropsOutcome {
         let defaults = Project::default();
         match self {
-            Self::Title => Reply::Done,
-            Self::Tempo | Self::Feel => self
-                .parameter()
-                .map_or(Reply::Done, |a| Reply::command(HandGesture::Reset(a))),
-            Self::TimeSignature => Reply::command(Action::SetTimeSignature {
+            Self::Title => SongPropsOutcome::Done,
+            Self::Tempo | Self::Feel => self.parameter().map_or(SongPropsOutcome::Done, |a| {
+                SongPropsOutcome::Hand(HandGesture::Reset(a))
+            }),
+            Self::TimeSignature => SongPropsOutcome::ScoreEdit(ScoreEdit::SetTimeSignature {
                 time_signature: defaults.time_signature,
             }),
-            Self::KeyRoot => Reply::command(Action::SetKey {
+            Self::KeyRoot => SongPropsOutcome::ScoreEdit(ScoreEdit::SetKey {
                 root_midi: defaults.root_midi,
                 scale: p.scale.clone(),
             }),
-            Self::Scale => Reply::command(Action::SetKey {
+            Self::Scale => SongPropsOutcome::ScoreEdit(ScoreEdit::SetKey {
                 root_midi: p.root_midi,
                 scale: defaults.scale,
             }),
-            Self::Harmony => Reply::command(Action::SetSongHarmony { node: None }),
-            Self::Bars => Reply::command(Action::SetBars {
+            Self::Harmony => SongPropsOutcome::ScoreEdit(ScoreEdit::SetSongHarmony { node: None }),
+            Self::Bars => SongPropsOutcome::ScoreEdit(ScoreEdit::SetBars {
                 bars: defaults.bars.get() as u32,
             }),
-            Self::EndRule => Reply::command(Action::SetEndRule { rule: defaults.end }),
-            Self::LaunchQuantize => Reply::Timing(TimingChange::Reset(TimingField::Launch)),
-            Self::EditTiming => Reply::Timing(TimingChange::Reset(TimingField::Edits)),
-            Self::LateTolerance => Reply::Timing(TimingChange::Reset(TimingField::Tolerance)),
+            Self::EndRule => {
+                SongPropsOutcome::ScoreEdit(ScoreEdit::SetEndRule { rule: defaults.end })
+            }
+            Self::LaunchQuantize => {
+                SongPropsOutcome::Timing(TimingChange::Reset(TimingField::Launch))
+            }
+            Self::EditTiming => SongPropsOutcome::Timing(TimingChange::Reset(TimingField::Edits)),
+            Self::LateTolerance => {
+                SongPropsOutcome::Timing(TimingChange::Reset(TimingField::Tolerance))
+            }
         }
     }
 }

@@ -298,51 +298,21 @@ impl crate::view::FrameProjection<'_> {
         cache: &mut LiveParamCache,
     ) -> Option<f32> {
         let project = self.playback.document().project();
-        let step = query_time.max(0.0).floor() as u64;
         let live_values = self.playback.performance().live_values();
-
+        let frames = address.as_voice().map_or(0, |(rack, ip)| {
+            self.parameters.total_frames_for_voice_param(rack, ip)
+        });
         // Direct out-gain modulation (and any live value riding it) compiles to
         // multiplicative `OutGainScale` via `evaluate_rack_gain_scale_at`.
         // The fader trim itself still follows section values and macro fan-out.
-        let direct_gain_scale = address.is_out_gain() && project.driver(address).is_some();
-
-        if !direct_gain_scale {
-            if self.playback.performance().live_value(address).is_some() {
-                return project.resolve_param_at(address, Some(step), live_values);
-            }
-            if let Some(value) = project.modulation_at(address, query_time, live_values) {
-                return Some(value);
-            }
-        }
-
-        if let Some(native) = project.section_value_at(address, step) {
-            if direct_gain_scale {
-                let frames = address.as_voice().map_or(0, |(rack, ip)| {
-                    self.parameters.total_frames_for_voice_param(rack, ip)
-                });
-                return project
-                    .normalize_param_native_with_frames(address, native, frames)
-                    .map(|v| v.clamp(0.0, 1.0));
-            }
-            return project.resolve_param_at(address, Some(step), live_values);
-        }
-
-        if let Some((mac, binding)) = project.controlling_macro(address) {
-            if let Some(driven) = self
-                .parameters
-                .live_macro_modulation_at(mac.index, query_time)
-            {
-                return Some(binding.evaluate(driven.value).clamp(0.0, 1.0));
-            }
-            if direct_gain_scale {
-                let x = project.resolve_param_at(
-                    ParamRef::Macro { index: mac.index },
-                    Some(step),
-                    live_values,
-                )?;
-                return Some(binding.evaluate(x).clamp(0.0, 1.0));
-            }
-            return project.resolve_param_at(address, Some(step), live_values);
+        if let Some(value) = project.resolve_dynamic_param_at(
+            address,
+            cadence_core::material::ParamTime::Continuous(query_time),
+            live_values,
+            cadence_core::material::OutGainMode::FaderTrimOnly,
+            frames,
+        ) {
+            return Some(value);
         }
 
         if let Some((rack_id, inst_param)) = address.as_voice() {

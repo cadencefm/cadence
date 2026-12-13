@@ -3,8 +3,8 @@
 mod changes;
 pub(crate) use changes::{LiveUpdate, SectionRequest, StagedLanding};
 mod staging;
-pub use staging::Staging;
-pub(crate) use staging::{MixFlag, Review, SwitchIntent};
+pub(crate) use staging::Review;
+pub use staging::{MixFlag, Staging, SwitchIntent};
 mod clock;
 mod song;
 pub(crate) use song::{PreparedPlayback, Ride, SuspendedPlayback};
@@ -271,7 +271,7 @@ impl LiveSession {
 
 #[cfg(test)]
 mod document_context_tests {
-    use crate::{Action, App, ExportSummary, Project};
+    use crate::{App, ExportSummary, Project};
 
     #[test]
     fn export_feedback_and_pending_from_here_end_at_a_document_boundary() {
@@ -288,14 +288,14 @@ mod document_context_tests {
         });
         assert!(app.status().contains("first.wav"));
         assert_eq!(app.playback().last_export().unwrap().files_written, 1);
-        app.apply(crate::Command::ArmFromHere).unwrap();
-        app.apply(Action::New {
+        app.live(crate::LiveOp::ArmFromHere).unwrap();
+        app.session(crate::SessionOp::New {
             title: Some("Second".into()),
         })
         .unwrap();
         assert!(!app.playback().is_from_here_armed());
         assert!(app.playback().last_export().is_none());
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert!(app.playback().last_export().is_none());
     }
 }

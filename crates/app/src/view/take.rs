@@ -1,5 +1,5 @@
 //! Semantic Take deck view: bar-by-bar strip of heard performance, override/edit
-//! markers, loop indicators, and range selection for `Action::KeepRange` / `Alt+c`.
+//! markers, loop indicators, and range selection for `ParamOp::KeepRange` / `Alt+c`.
 pub use crate::live_session::TakeEventMarker;
 
 #[derive(Clone, Debug)]

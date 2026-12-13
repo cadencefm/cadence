@@ -329,8 +329,8 @@ impl crate::workspace::Workspace {
 mod tests {
     use super::*;
     use crate::{
-        Action, ConductorSlotParam, Lane, Node, NodeBody, OutParam, Placement, Rack, RackPatch,
-        RackRef, TransformOp, VoiceSlotParam,
+        ConductorSlotParam, Lane, Node, NodeBody, OutParam, Placement, Rack, RackPatch, RackRef,
+        TransformOp, VoiceSlotParam,
     };
     use cadence_core::music::NoteEvent;
 
@@ -393,7 +393,7 @@ mod tests {
             project.lanes.push(lane);
         }
         let mut app = App::new_in_memory(project, "ghosts.json".into()).unwrap();
-        app.apply(crate::Cursor::Lane(10)).unwrap();
+        app.view(crate::Cursor::Lane(10)).unwrap();
         app
     }
 
@@ -472,13 +472,13 @@ mod tests {
         let transpose = VoiceSlotParam::Transpose;
         let mut original = ghosts(&app, 0, 64);
         let revision = app.document().revision();
-        app.apply(Action::LiveValue {
+        app.live(crate::LiveOp::LiveValue {
             target: pan,
             value: Some(0.9),
         })
         .unwrap();
         assert_eq!(ghosts(&app, 0, 64), original);
-        app.apply(Action::LiveValue {
+        app.live(crate::LiveOp::LiveValue {
             target: ParamRef::Lane {
                 lane: 11,
                 slot: transpose,
@@ -490,7 +490,7 @@ mod tests {
             note.midi += 12;
         }
         assert_eq!(ghosts(&app, 0, 64), original);
-        app.apply(Action::LiveValue {
+        app.live(crate::LiveOp::LiveValue {
             target: ParamRef::Song {
                 slot: ConductorSlotParam::Feel,
             },
@@ -499,13 +499,13 @@ mod tests {
         .unwrap();
         assert_matches_arrangement(&app, 0, 64);
         assert_matches_arrangement(&app, 1000, 64);
-        app.apply(Action::CueSong {
+        app.live(crate::LiveOp::CueSong {
             step: 17,
             play: true,
         })
         .unwrap();
         assert_matches_arrangement(&app, 0, 64);
-        app.apply(Action::Launch {
+        app.live(crate::LiveOp::Launch {
             lane: 11,
             entry: Launchable::new(2),
             at: Some(Boundary::Now),
@@ -513,19 +513,11 @@ mod tests {
         .unwrap();
         assert!(!app.playback().performance().pending().is_empty());
         assert_matches_arrangement(&app, 17, 64);
-        app.apply(Action::Advance { steps: 1 }).unwrap();
+        app.live(crate::LiveOp::Advance { steps: 1 }).unwrap();
         assert!(app.playback().performance().lane_state(11).is_some());
         assert_matches_arrangement(&app, 17, 64);
-        app.apply(Action::SetLaneSolo {
-            lane: 12,
-            solo: true,
-        })
-        .unwrap();
-        app.apply(Action::SetLaneMuted {
-            lane: 13,
-            muted: true,
-        })
-        .unwrap();
+        app.live(crate::LiveOp::set_lane_solo(12, true)).unwrap();
+        app.live(crate::LiveOp::set_lane_muted(13, true)).unwrap();
         assert_matches_arrangement(&app, 17, 64);
         assert_eq!(app.document().revision(), revision);
     }
@@ -543,7 +535,7 @@ mod tests {
                 slot: VoiceSlotParam::Transpose,
             },
         ] {
-            app.apply(Action::BindMacro {
+            app.author(crate::ParamOp::BindMacro {
                 index: 0,
                 target,
                 min: 0.5,
@@ -552,14 +544,14 @@ mod tests {
             .unwrap();
         }
         let original = ghosts(&app, 0, 32);
-        app.apply(Action::LiveValue {
+        app.live(crate::LiveOp::LiveValue {
             target: ParamRef::Macro { index: 0 },
             value: Some(1.0),
         })
         .unwrap();
         assert_ne!(ghosts(&app, 0, 32), original);
         assert_matches_arrangement(&app, 0, 32);
-        app.apply(Action::Audition {
+        app.live(crate::LiveOp::Audition {
             node: 2,
             length: Some(16),
         })
@@ -654,8 +646,8 @@ mod tests {
             SectionInstance::new(22, 20, 16),
         ];
         let mut app = App::new_in_memory(project, "ghosts.json".into()).unwrap();
-        app.apply(crate::Cursor::Lane(11)).unwrap();
-        app.apply(crate::Action::SelectPlacement { placement: 51 })
+        app.view(crate::Cursor::Lane(11)).unwrap();
+        app.view(crate::ViewOp::SelectPlacement { placement: 51 })
             .unwrap();
         let read = |scope, visit, song_step| {
             let at = MaterialOccurrence {

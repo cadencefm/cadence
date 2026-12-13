@@ -542,7 +542,7 @@ mod tests {
         });
 
         let mut app = App::new_in_memory(project, "demo.json".into()).unwrap();
-        app.apply(StudioCommand::GoDeck(crate::layout::DeckKind::Mixer))
+        app.studio(StudioCommand::GoDeck(crate::layout::DeckKind::Mixer))
             .unwrap();
 
         let snap_mid = AudioSnapshot {
@@ -638,7 +638,7 @@ mod tests {
         });
 
         let mut app = App::new_in_memory(project, "headroom.json".into()).unwrap();
-        app.apply(StudioCommand::GoDeck(crate::layout::DeckKind::Mixer))
+        app.studio(StudioCommand::GoDeck(crate::layout::DeckKind::Mixer))
             .unwrap();
         let snap = AudioSnapshot {
             playing: true,
@@ -731,13 +731,13 @@ mod tests {
         use crate::MixerSlot;
 
         let mut app = App::new_in_memory(mixer_project(), "mixers.json".into()).unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
         let first = app.layout().focus();
         let strip = app.controls().mixer_racks().next().unwrap();
-        app.apply(MixerOp::SelectMixerRack(strip)).unwrap();
-        app.apply(crate::Cursor::Mixer(MixerSlot::Pan)).unwrap();
-        app.apply(WorkspaceOp::ToggleTilePin(first)).unwrap();
-        app.apply(WorkspaceOp::SplitTile {
+        app.pointer_mixer(MixerOp::SelectMixerRack(strip)).unwrap();
+        app.view(crate::Cursor::Mixer(MixerSlot::Pan)).unwrap();
+        app.view(WorkspaceOp::ToggleTilePin(first)).unwrap();
+        app.view(WorkspaceOp::SplitTile {
             tile: first,
             axis: SplitAxis::Horizontal,
             kind: Some(DeckKind::Mixer),
@@ -758,9 +758,9 @@ mod tests {
                 crate::view::PaneCapacity::Mixer(super::MixerCapacity::new(5, 4, true)),
             )],
         );
-        app.apply(MixerOp::SelectMixerRack(RackRef::Master))
+        app.pointer_mixer(MixerOp::SelectMixerRack(RackRef::Master))
             .unwrap();
-        app.apply(WorkspaceOp::ToggleTilePin(second)).unwrap();
+        app.view(WorkspaceOp::ToggleTilePin(second)).unwrap();
 
         let mixer = |app: &App, id| {
             let frame = app.frame_view(&AudioSnapshot::default(), "");
@@ -783,7 +783,7 @@ mod tests {
         };
         let pan = |app: &mut App, tile, delta_x, delta_y| {
             use crate::pointer::{ViewportOp, ViewportTarget};
-            app.apply(ViewportOp::ScrollDeck {
+            app.view(ViewportOp::ScrollDeck {
                 target: ViewportTarget::at(&hover(tile)).unwrap(),
                 delta_x,
                 delta_y,
@@ -812,7 +812,7 @@ mod tests {
         );
         assert_eq!(mixer(&app, second).bank_scroll, 0);
 
-        app.apply(WorkspaceOp::FocusTile(first)).unwrap();
+        app.view(WorkspaceOp::FocusTile(first)).unwrap();
         assert_eq!(app.editor().workspace().selection().rack(), strip);
         assert_eq!(app.editor().workspace().mixer().page_size(), 1);
         assert_eq!(app.editor().workspace().mixer().slot(), MixerSlot::Pan);
@@ -821,10 +821,10 @@ mod tests {
         assert_eq!(mixer(&app, second).hovered_chip_scroll, Some((strip, 1)));
         assert_eq!(mixer(&app, first).hovered_chip_scroll, None);
         assert_eq!(mixer(&app, first).detail_scroll, 3);
-        app.apply(WorkspaceOp::ToggleTilePin(second)).unwrap();
+        app.view(WorkspaceOp::ToggleTilePin(second)).unwrap();
         assert_eq!(mixer(&app, second).selected_index, 0);
         assert_eq!(mixer(&app, second).focused_slot, MixerSlot::Fader);
-        app.apply(WorkspaceOp::CloseTile(second)).unwrap();
+        app.view(WorkspaceOp::CloseTile(second)).unwrap();
         let before = *app.editor().workspace().mixer();
         app.observe_pointer(crate::pointer::PointerObservation::Contact(hover(first)));
         pan(&mut app, second, -2.0, -2.0);
@@ -843,7 +843,7 @@ mod tests {
         let project = mixer_project();
         let r0_id = project.racks[0].id;
         let mut app = App::new_in_memory(project, "scroll.json".into()).unwrap();
-        app.apply(StudioCommand::GoDeck(crate::layout::DeckKind::Mixer))
+        app.studio(StudioCommand::GoDeck(crate::layout::DeckKind::Mixer))
             .unwrap();
         app.observe_panes(
             Default::default(),
@@ -854,7 +854,7 @@ mod tests {
         );
         assert_eq!(app.editor().workspace().mixer().page_size(), 5);
         assert_eq!(app.editor().workspace().mixer().detail_rows(), 3);
-        app.apply(crate::pointer::MixerOp::SelectMixerRack(RackRef::Rack(
+        app.pointer_mixer(crate::pointer::MixerOp::SelectMixerRack(RackRef::Rack(
             r0_id,
         )))
         .unwrap();
@@ -878,7 +878,7 @@ mod tests {
             crate::MixerSlot::Fader
         );
         assert_eq!(get_mixer(&app).detail_scroll, 0);
-        app.apply(crate::pointer::MixerOp::SelectMixerSlot(
+        app.pointer_mixer(crate::pointer::MixerOp::SelectMixerSlot(
             crate::MixerSlot::Pan,
         ))
         .unwrap();
@@ -888,7 +888,7 @@ mod tests {
         );
 
         // Select Output (row 4 in chip bay), scrolling the 3-row chip window to offset 2.
-        app.apply(crate::pointer::MixerOp::SelectMixerSlot(
+        app.pointer_mixer(crate::pointer::MixerOp::SelectMixerSlot(
             crate::MixerSlot::Output,
         ))
         .unwrap();
@@ -899,7 +899,7 @@ mod tests {
         assert_eq!(get_mixer(&app).detail_scroll, 2);
 
         // Select FX0 (row 0) -> chip window scrolls smoothly back to 0.
-        app.apply(crate::pointer::MixerOp::SelectMixerSlot(
+        app.pointer_mixer(crate::pointer::MixerOp::SelectMixerSlot(
             crate::MixerSlot::Insert(0),
         ))
         .unwrap();
@@ -908,19 +908,19 @@ mod tests {
             crate::MixerSlot::Insert(0)
         );
         assert_eq!(get_mixer(&app).detail_scroll, 0);
-        app.apply(crate::pointer::MixerOp::SelectMixerSlot(
+        app.pointer_mixer(crate::pointer::MixerOp::SelectMixerSlot(
             crate::MixerSlot::Insert(2),
         ))
         .unwrap();
         assert_eq!(get_mixer(&app).detail_scroll, 0);
-        app.apply(crate::pointer::MixerOp::SelectMixerSlot(
+        app.pointer_mixer(crate::pointer::MixerOp::SelectMixerSlot(
             crate::MixerSlot::Output,
         ))
         .unwrap();
         assert_eq!(get_mixer(&app).detail_scroll, 2);
 
         // Select Master directly: bank_scroll stays 0 while Master is selected, detail_scroll resets!
-        app.apply(crate::pointer::MixerOp::SelectMixerRack(RackRef::Master))
+        app.pointer_mixer(crate::pointer::MixerOp::SelectMixerRack(RackRef::Master))
             .unwrap();
         let m_master = get_mixer(&app);
         assert_eq!(
@@ -934,7 +934,7 @@ mod tests {
         let m_before_end = get_mixer(&app);
         let first_ref = m_before_end.racks[0].rack;
         let last_non_master_ref = m_before_end.racks[m_before_end.racks.len() - 2].rack;
-        app.apply(crate::pointer::MixerOp::SelectMixerRack(
+        app.pointer_mixer(crate::pointer::MixerOp::SelectMixerRack(
             last_non_master_ref,
         ))
         .unwrap();
@@ -944,7 +944,7 @@ mod tests {
         assert_eq!(m_end.bank_scroll, bank_len - 5);
 
         // Select first strip -> bank_scroll returns cleanly to 0.
-        app.apply(crate::pointer::MixerOp::SelectMixerRack(first_ref))
+        app.pointer_mixer(crate::pointer::MixerOp::SelectMixerRack(first_ref))
             .unwrap();
         let m_start = get_mixer(&app);
         assert_eq!(m_start.selected_index, 0);

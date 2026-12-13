@@ -14,15 +14,15 @@ fn output_is_a_focusable_tile_and_stale_title_hits_cannot_zoom_a_sibling() {
     let mut app = demo_app();
     let before = app.layout().focus();
     let revision = app.document().revision();
-    app.apply(Action::SetMonitor { visible: true }).unwrap();
+    app.view(crate::ViewOp::set_monitor(true)).unwrap();
     let output = app.layout().find_kind(DeckKind::Output).unwrap();
     assert_eq!(app.layout().focus(), before);
-    app.apply(StudioCommand::GoDeck(DeckKind::Output)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Output)).unwrap();
     assert_eq!(app.layout().find_kind(DeckKind::Output), Some(output));
     assert_eq!(app.layout().focus(), before);
     assert!(app.layout().is_pinned(output));
 
-    app.apply(WorkspaceOp::ToggleTileZoom(output)).unwrap();
+    app.view(WorkspaceOp::ToggleTileZoom(output)).unwrap();
     assert_eq!(app.layout().focus(), output);
     assert!(app.layout().zoomed());
     assert!(
@@ -30,7 +30,7 @@ fn output_is_a_focusable_tile_and_stale_title_hits_cannot_zoom_a_sibling() {
             .chrome
             .show_compact_meter
     );
-    app.apply(WorkspaceOp::ToggleTileZoom(output)).unwrap();
+    app.view(WorkspaceOp::ToggleTileZoom(output)).unwrap();
     assert!(!app.layout().zoomed());
     app.press_keys(["Tab"]).unwrap();
     assert_eq!(app.layout().focus(), before);
@@ -41,9 +41,9 @@ fn output_is_a_focusable_tile_and_stale_title_hits_cannot_zoom_a_sibling() {
     app.press_keys(["z", "z"]).unwrap();
     assert!(!app.layout().zoomed());
 
-    app.apply(WorkspaceOp::CloseTile(output)).unwrap();
+    app.view(WorkspaceOp::CloseTile(output)).unwrap();
     let survivor = app.layout().focus();
-    app.apply(WorkspaceOp::ToggleTileZoom(output)).unwrap();
+    app.view(WorkspaceOp::ToggleTileZoom(output)).unwrap();
     assert_eq!(app.layout().focus(), survivor);
     assert!(!app.layout().zoomed());
     assert!(!app.editor().workspace().monitor_visible());
@@ -54,7 +54,7 @@ fn output_is_a_focusable_tile_and_stale_title_hits_cannot_zoom_a_sibling() {
 fn horizontal_and_vertical_zoom_bounds_frame_view_projection_and_reset() {
     let mut app = demo_app();
     let zoom_horizontal = |app: &mut App, kind, factor| {
-        app.apply(ViewportOp::ZoomDeckHorizontal {
+        app.view(ViewportOp::ZoomDeckHorizontal {
             target: ViewportTarget::active(kind),
             factor,
             anchor: None,
@@ -62,7 +62,7 @@ fn horizontal_and_vertical_zoom_bounds_frame_view_projection_and_reset() {
         .unwrap();
     };
     let zoom_vertical = |app: &mut App, kind, factor| {
-        app.apply(ViewportOp::ZoomDeckVertical {
+        app.view(ViewportOp::ZoomDeckVertical {
             target: ViewportTarget::active(kind),
             factor,
         })
@@ -92,7 +92,8 @@ fn horizontal_and_vertical_zoom_bounds_frame_view_projection_and_reset() {
         .find(|n| app.document().project().node_period(n.id).unwrap() >= 16)
         .expect("demo node with >= 16 steps")
         .id;
-    app.apply(Action::SelectNode { node: long_node }).unwrap();
+    app.view(crate::ViewOp::SelectNode { node: long_node })
+        .unwrap();
     zoom_horizontal(&mut app, DeckKind::Pattern, 2.0);
     assert!((app.editor().workspace().pattern_state().pattern_zoom() - 2.0).abs() < 1e-4);
     zoom_vertical(&mut app, DeckKind::Pattern, 10.0);
@@ -125,7 +126,7 @@ fn horizontal_and_vertical_zoom_bounds_frame_view_projection_and_reset() {
         (app.editor().workspace().sample().v_zoom() - crate::state::SAMPLE_V_ZOOM_MIN).abs() < 1e-6
     );
 
-    app.apply(crate::WorkspaceOp::SplitTile {
+    app.view(crate::WorkspaceOp::SplitTile {
         tile: app.layout().focus(),
         axis: SplitAxis::Horizontal,
         kind: Some(DeckKind::Graph),
@@ -193,7 +194,7 @@ fn horizontal_and_vertical_zoom_bounds_frame_view_projection_and_reset() {
         DeckKind::Sample,
         DeckKind::Graph,
     ] {
-        app.apply(ViewportOp::ResetDeckZoom {
+        app.view(ViewportOp::ResetDeckZoom {
             target: ViewportTarget::active(deck),
         })
         .unwrap();
@@ -222,13 +223,14 @@ fn coalesced_fader_and_param_pair_drags_collapse_into_single_undo_steps() {
         .gain;
 
     // 1. Explicit drag session: 10 fader moves -> 1 Undo
-    app.apply(crate::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for i in 1..=10 {
         let norm = (i as f32) * 0.08;
-        app.apply(DragOp::SetRackFader { rack: r, norm }).unwrap();
+        app.pointer_drag(DragOp::SetRackFader { rack: r, norm })
+            .unwrap();
     }
     assert_eq!(app.editor().input().drag().edits_committed(), 10);
-    app.apply(crate::Command::EndDrag).unwrap();
+    app.end_drag();
     assert!(!app.editor().input().drag().is_active());
     let after_drag1 = app
         .document()
@@ -240,15 +242,16 @@ fn coalesced_fader_and_param_pair_drags_collapse_into_single_undo_steps() {
     assert!((after_drag1 - initial_gain).abs() > 1e-3);
 
     // 2. Second independent drag session on same fader -> separate Undo step
-    app.apply(crate::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for i in 1..=5 {
         let norm = 0.2 + (i as f32) * 0.05;
-        app.apply(DragOp::SetRackFader { rack: r, norm }).unwrap();
+        app.pointer_drag(DragOp::SetRackFader { rack: r, norm })
+            .unwrap();
     }
-    app.apply(crate::Command::EndDrag).unwrap();
+    app.end_drag();
 
     // First Undo restores end of drag #1; second Undo restores original gain.
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert!(
         (app.document()
             .project()
@@ -260,7 +263,7 @@ fn coalesced_fader_and_param_pair_drags_collapse_into_single_undo_steps() {
             .abs()
             < 1e-5
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert!(
         (app.document()
             .project()
@@ -274,7 +277,7 @@ fn coalesced_fader_and_param_pair_drags_collapse_into_single_undo_steps() {
     );
 
     // 3. 10 sequential SetParamPairNormalized ops (2D Bode/EQ handle drag) -> 1 Undo
-    app.apply(Action::AddEffect {
+    app.author(crate::RackOp::AddEffect {
         rack: r,
         kind: cadence_core::mixer::EffectKindTag::Eq,
     })
@@ -297,21 +300,21 @@ fn coalesced_fader_and_param_pair_drags_collapse_into_single_undo_steps() {
     };
     let freq_before = app.parameters().read_param_native(addr_freq).unwrap();
     let gain_before = app.parameters().read_param_native(addr_gain).unwrap();
-    app.apply(crate::Command::BeginDrag).unwrap();
+    app.begin_drag();
 
     for i in 1..=10 {
         let t = i as f32 / 10.0;
-        app.apply(DragOp::SetParamPairNormalized {
+        app.pointer_drag(DragOp::SetParamPairNormalized {
             a: (addr_freq, 0.2 + t * 0.6),
             b: (addr_gain, 0.2 + t * 0.6),
         })
         .unwrap();
     }
-    app.apply(crate::Command::EndDrag).unwrap();
+    app.end_drag();
     assert!((app.parameters().read_param_native(addr_freq).unwrap() - freq_before).abs() > 1.0);
     assert!((app.parameters().read_param_native(addr_gain).unwrap() - gain_before).abs() > 0.5);
 
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert!((app.parameters().read_param_native(addr_freq).unwrap() - freq_before).abs() < 1e-4);
     assert!((app.parameters().read_param_native(addr_gain).unwrap() - gain_before).abs() < 1e-4);
 }
@@ -321,36 +324,35 @@ fn chrome_focus_trail_and_arrange_pointer_ops() {
     let mut app = demo_app();
 
     // Play toggle, follow cycle, clear clips
-    let out_play = app.apply(crate::StudioCommand::PlayOrStopPreview).unwrap();
+    let out_play = app.studio(crate::StudioCommand::PlayOrStopPreview).unwrap();
     assert!(app.playback().playing());
     assert!(out_play
         .transport
         .contains(&TransportIntent::Play { playing: true }));
-    app.apply(crate::StudioCommand::PlayOrStopPreview).unwrap();
+    app.studio(crate::StudioCommand::PlayOrStopPreview).unwrap();
     assert!(!app.playback().playing());
 
-    let out_clear = app
-        .apply(crate::Action::ClearMeters { rack: None })
-        .unwrap();
+    let out_clear = app.live(crate::LiveOp::ClearMeters { rack: None }).unwrap();
     assert_eq!(out_clear.clear_mixer_meters, Some(None));
 
     let follow_before = app.playback().follow_mode();
-    app.apply(crate::Action::ToggleFollow).unwrap();
+    app.live(crate::LiveOp::toggle_follow()).unwrap();
     assert_ne!(app.playback().follow_mode(), follow_before);
 
     // OpenDeck & trail breadcrumb navigation (Arrange -> Pattern -> Mixer -> Macros)
     let first_node = app.document().project().nodes[0].id;
-    app.apply(Action::SelectNode { node: first_node }).unwrap();
+    app.view(crate::ViewOp::SelectNode { node: first_node })
+        .unwrap();
     assert_eq!(
         app.editor().workspace().focused_deck_kind(),
         Some(DeckKind::Pattern)
     );
-    app.apply(WorkspaceOp::OpenDeck(DeckKind::Mixer)).unwrap();
+    app.view(WorkspaceOp::OpenDeck(DeckKind::Mixer)).unwrap();
     assert_eq!(
         app.editor().workspace().focused_deck_kind(),
         Some(DeckKind::Mixer)
     );
-    app.apply(WorkspaceOp::OpenDeck(DeckKind::Macros)).unwrap();
+    app.view(WorkspaceOp::OpenDeck(DeckKind::Macros)).unwrap();
     assert_eq!(
         app.editor().workspace().focused_deck_kind(),
         Some(DeckKind::Macros)
@@ -358,12 +360,12 @@ fn chrome_focus_trail_and_arrange_pointer_ops() {
     let trail = app.frame_view(&Default::default(), "").chrome.trail;
     assert_eq!(trail.len(), 4);
     assert_eq!(trail[0], "SCORE");
-    app.apply(WorkspaceOp::ActivateTrailCrumb(2)).unwrap();
+    app.view(WorkspaceOp::ActivateTrailCrumb(2)).unwrap();
     assert_eq!(
         app.editor().workspace().focused_deck_kind(),
         Some(DeckKind::Mixer)
     );
-    app.apply(WorkspaceOp::ActivateTrailCrumb(0)).unwrap();
+    app.view(WorkspaceOp::ActivateTrailCrumb(0)).unwrap();
     assert_eq!(
         app.editor().workspace().focused_deck_kind(),
         Some(DeckKind::Arrange)
@@ -378,19 +380,21 @@ fn chrome_focus_trail_and_arrange_pointer_ops() {
         .find(|&id| id != arrange_tile)
         .unwrap();
     let other_kind = app.layout().deck(other_tile).unwrap().kind;
-    app.apply(WorkspaceOp::FocusTile(other_tile)).unwrap();
+    app.view(WorkspaceOp::FocusTile(other_tile)).unwrap();
     assert_eq!(
         app.editor().workspace().focused_deck_kind(),
         Some(other_kind)
     );
-    app.apply(WorkspaceOp::FocusTile(arrange_tile)).unwrap();
+    app.view(WorkspaceOp::FocusTile(arrange_tile)).unwrap();
     assert_eq!(
         app.editor().workspace().focused_deck_kind(),
         Some(DeckKind::Arrange)
     );
 
     // Arrange seek, section select, lane select, mute/solo
-    let seek_out = app.apply(ScoreOp::SeekArrangeStep { step: 32 }).unwrap();
+    let seek_out = app
+        .pointer_score(ScoreOp::SeekArrangeStep { step: 32 })
+        .unwrap();
     assert_eq!(app.editor().workspace().arrange().step, 32);
     assert!(seek_out
         .transport
@@ -404,7 +408,7 @@ fn chrome_focus_trail_and_arrange_pointer_ops() {
         .first()
         .map(|inst| (inst.id, inst.start_step))
     {
-        app.apply(ScoreOp::SelectArrangeSection {
+        app.pointer_score(ScoreOp::SelectArrangeSection {
             instance_id: inst_id,
         })
         .unwrap();
@@ -412,11 +416,14 @@ fn chrome_focus_trail_and_arrange_pointer_ops() {
     }
 
     let lane_id = app.document().project().lanes[0].id;
-    app.apply(ScoreOp::SelectArrangeLane { lane_id }).unwrap();
+    app.pointer_score(ScoreOp::SelectArrangeLane { lane_id })
+        .unwrap();
     assert_eq!(app.editor().workspace().selection().lane(), Some(lane_id));
-    app.apply(ScoreOp::ToggleLaneMute { lane_id }).unwrap();
+    app.pointer_score(ScoreOp::ToggleLaneMute { lane_id })
+        .unwrap();
     assert!(app.document().flags().lane_muted(lane_id));
-    app.apply(ScoreOp::ToggleLaneSolo { lane_id }).unwrap();
+    app.pointer_score(ScoreOp::ToggleLaneSolo { lane_id })
+        .unwrap();
     assert!(app.document().flags().lane_solo(lane_id));
 
     // Placement select, move (coalesced), resize (coalesced), and double-click open
@@ -432,7 +439,7 @@ fn chrome_focus_trail_and_arrange_pointer_ops() {
                 .map(|p| (l.id, p.id, p.start_step as u32, p.length_steps))
         })
         .expect("demo song placement");
-    app.apply(ScoreOp::SelectArrangePlacement {
+    app.pointer_score(ScoreOp::SelectArrangePlacement {
         lane_id: pl_lane,
         placement_id: pl_id,
         start_step: pl_start,
@@ -443,16 +450,16 @@ fn chrome_focus_trail_and_arrange_pointer_ops() {
         Some(pl_id)
     );
 
-    app.apply(crate::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for delta in [4u32, 8, 12, 16] {
-        app.apply(DragOp::MoveArrangePlacement {
+        app.pointer_drag(DragOp::MoveArrangePlacement {
             lane_id: pl_lane,
             placement_id: pl_id,
             new_start_step: pl_start + delta,
         })
         .unwrap();
     }
-    app.apply(crate::Command::EndDrag).unwrap();
+    app.end_drag();
     assert_eq!(
         app.editor()
             .workspace()
@@ -462,7 +469,7 @@ fn chrome_focus_trail_and_arrange_pointer_ops() {
             .start_step(),
         (pl_start + 16) as i32
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.editor()
             .workspace()
@@ -473,16 +480,16 @@ fn chrome_focus_trail_and_arrange_pointer_ops() {
         pl_start as i32
     );
 
-    app.apply(crate::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for extra in [4u32, 8, 12] {
-        app.apply(DragOp::ResizeArrangePlacement {
+        app.pointer_drag(DragOp::ResizeArrangePlacement {
             lane_id: pl_lane,
             placement_id: pl_id,
             new_length_steps: pl_len + extra,
         })
         .unwrap();
     }
-    app.apply(crate::Command::EndDrag).unwrap();
+    app.end_drag();
     assert_eq!(
         app.editor()
             .workspace()
@@ -492,7 +499,7 @@ fn chrome_focus_trail_and_arrange_pointer_ops() {
             .length_steps(),
         pl_len + 12
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.editor()
             .workspace()
@@ -503,7 +510,7 @@ fn chrome_focus_trail_and_arrange_pointer_ops() {
         pl_len
     );
 
-    app.apply(ScoreOp::OpenArrangePlacement {
+    app.pointer_score(ScoreOp::OpenArrangePlacement {
         lane_id: pl_lane,
         placement_id: pl_id,
         start_step: pl_start,
@@ -520,7 +527,7 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
     let mut app = demo_app();
 
     // Create a literal Notes node and open it
-    app.apply(Action::CreateNode {
+    app.author(crate::MaterialEdit::CreateNode {
         name: Some("PointerNotes".into()),
         body: NodeBody::Notes {
             length_steps: 16,
@@ -536,15 +543,16 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
         .find(|n| n.name_str() == Some("PointerNotes"))
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(crate::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
 
     // Select step, add two chord voices, focus existing voice without removing it
-    app.apply(MaterialOp::SelectPatternStep { step: 2 })
+    app.pointer_material(MaterialOp::SelectPatternStep { step: 2 })
         .unwrap();
     assert_eq!(app.editor().workspace().material_position().step(), 2);
-    app.apply(MaterialOp::TogglePatternNote { step: 2, midi: 60 })
+    app.pointer_material(MaterialOp::TogglePatternNote { step: 2, midi: 60 })
         .unwrap();
-    app.apply(MaterialOp::TogglePatternNote { step: 2, midi: 67 })
+    app.pointer_material(MaterialOp::TogglePatternNote { step: 2, midi: 67 })
         .unwrap();
     assert_eq!(
         app.editor()
@@ -554,7 +562,7 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
             .len(),
         2
     );
-    app.apply(MaterialOp::TogglePatternNote { step: 2, midi: 60 })
+    app.pointer_material(MaterialOp::TogglePatternNote { step: 2, midi: 60 })
         .unwrap();
     assert_eq!(app.editor().workspace().material_position().voice(), 0);
     assert_eq!(
@@ -567,16 +575,16 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
     );
 
     // Coalesced gate & velocity drags
-    app.apply(crate::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for g in [1.0f32, 1.5, 2.0, 2.5] {
-        app.apply(DragOp::SetPatternNoteGate {
+        app.pointer_drag(DragOp::SetPatternNoteGate {
             step: 2,
             voice: 0,
             gate: g,
         })
         .unwrap();
     }
-    app.apply(crate::Command::EndDrag).unwrap();
+    app.end_drag();
     assert!(
         (app.editor()
             .workspace()
@@ -589,7 +597,7 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
             .abs()
             < 1e-4
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert!(
         (app.editor()
             .workspace()
@@ -603,16 +611,16 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
             < 1e-4
     );
 
-    app.apply(crate::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for v in [0.4f32, 0.6, 0.95] {
-        app.apply(DragOp::SetPatternNoteVelocity {
+        app.pointer_drag(DragOp::SetPatternNoteVelocity {
             step: 2,
             voice: 1,
             velocity: v,
         })
         .unwrap();
     }
-    app.apply(crate::Command::EndDrag).unwrap();
+    app.end_drag();
     assert!(
         (app.editor()
             .workspace()
@@ -625,7 +633,7 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
             .abs()
             < 1e-4
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert!(
         (app.editor()
             .workspace()
@@ -640,7 +648,7 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
     );
 
     // Rhythm toggle
-    app.apply(Action::CreateNode {
+    app.author(crate::MaterialEdit::CreateNode {
         name: Some("PointerRhythm".into()),
         body: NodeBody::Rhythm {
             steps: vec![false; 8],
@@ -655,15 +663,17 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
         .find(|n| n.name_str() == Some("PointerRhythm"))
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: rhythm_id }).unwrap();
-    app.apply(MaterialOp::ToggleRhythmStep { step: 3 }).unwrap();
+    app.view(crate::ViewOp::SelectNode { node: rhythm_id })
+        .unwrap();
+    app.pointer_material(MaterialOp::ToggleRhythmStep { step: 3 })
+        .unwrap();
     let NodeBody::Rhythm { steps } = &app.document().project().node(rhythm_id).unwrap().body else {
         panic!("expected rhythm");
     };
     assert!(steps[3]);
 
     // Values point drag (coalesced) + Degrees rounding validation
-    app.apply(Action::CreateNode {
+    app.author(crate::MaterialEdit::CreateNode {
         name: Some("PointerCurve".into()),
         body: NodeBody::Values {
             period: 16,
@@ -684,19 +694,20 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
         .find(|n| n.name_str() == Some("PointerCurve"))
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: curve_id }).unwrap();
-    app.apply(crate::Command::BeginDrag).unwrap();
+    app.view(crate::ViewOp::SelectNode { node: curve_id })
+        .unwrap();
+    app.begin_drag();
     for v in [0.4f32, 0.6, 0.85] {
-        app.apply(DragOp::SetValuePoint { index: 4, value: v })
+        app.pointer_drag(DragOp::SetValuePoint { index: 4, value: v })
             .unwrap();
     }
-    app.apply(crate::Command::EndDrag).unwrap();
+    app.end_drag();
     assert!((app.document().project().value_at(curve_id, 4.0).unwrap() - 0.85).abs() < 1e-4);
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert!((app.document().project().value_at(curve_id, 4.0).unwrap() - 0.25).abs() < 1e-4);
 
     // Degrees value curve rounds fractional pointer coordinates to valid integral degrees
-    app.apply(Action::CreateNode {
+    app.author(crate::MaterialEdit::CreateNode {
         name: Some("PointerDegrees".into()),
         body: NodeBody::Values {
             period: 8,
@@ -717,8 +728,9 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
         .find(|n| n.name_str() == Some("PointerDegrees"))
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: deg_id }).unwrap();
-    app.apply(DragOp::SetValuePoint {
+    app.view(crate::ViewOp::SelectNode { node: deg_id })
+        .unwrap();
+    app.pointer_drag(DragOp::SetValuePoint {
         index: 2,
         value: 3.7,
     })
@@ -726,7 +738,7 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
     assert!((app.document().project().value_at(deg_id, 2.0).unwrap() - 4.0).abs() < 1e-4);
 
     // OpenSourceNode switches Pattern target cleanly
-    app.apply(MaterialOp::OpenSourceNode { node_id: notes_id })
+    app.pointer_material(MaterialOp::OpenSourceNode { node_id: notes_id })
         .unwrap();
     assert_eq!(app.editor().workspace().selection().node(), Some(notes_id));
 }
@@ -735,22 +747,22 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
 fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
     let mut app = demo_app();
     let rack_id = app.document().project().voice_racks().next().unwrap().id;
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
 
     // Tabs, modules, zones, control rows
-    app.apply(
+    app.pointer_lens(
         crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackTab(RackTab::Patchbay)),
     )
     .unwrap();
     assert_eq!(app.editor().workspace().rack_ui().tab, RackTab::Patchbay);
-    app.apply(
-        crate::pointer::focused_test_source(&app).sound(SoundOp::SelectPatchbayNode {
+    app.pointer_lens(crate::pointer::focused_test_source(&app).sound(
+        SoundOp::SelectPatchbayNode {
             col: 0,
             row: 0,
             open: false,
-        }),
-    )
+        },
+    ))
     .unwrap();
     assert_eq!(
         app.editor()
@@ -765,16 +777,16 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
             .0,
         0
     );
-    app.apply(
-        crate::pointer::focused_test_source(&app).sound(SoundOp::SelectPatchbayNode {
+    app.pointer_lens(crate::pointer::focused_test_source(&app).sound(
+        SoundOp::SelectPatchbayNode {
             col: 0,
             row: 0,
             open: true,
-        }),
-    )
+        },
+    ))
     .unwrap();
     assert_eq!(app.editor().workspace().rack_ui().tab, RackTab::Panel);
-    app.apply(
+    app.pointer_lens(
         crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackTab(RackTab::Patchbay)),
     )
     .unwrap();
@@ -786,7 +798,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         .active_rack_zone(app.document().project(), rack_id)
         .unwrap()
         .id;
-    app.apply(Action::RackAddModule {
+    app.author(crate::RackOp::AddModule {
         rack: rack_id,
         zone: zone_id,
         kind: ModuleKindTag::Lfo,
@@ -821,7 +833,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         .unwrap()
         .cables
         .len();
-    app.apply(
+    app.pointer_lens(
         crate::pointer::focused_test_source(&app).sound(SoundOp::ConnectRackCable {
             from_module: lfo_id,
             to_module: filter_id,
@@ -846,7 +858,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         "LFO -> Filter must choose CV port automatically"
     );
 
-    app.apply(
+    app.pointer_lens(
         crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackCable(new_cable.id)),
     )
     .unwrap();
@@ -854,11 +866,11 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         app.editor().workspace().rack_ui().patchbay_cable_id,
         Some(new_cable.id)
     );
-    app.apply(
-        crate::pointer::focused_test_source(&app).sound(SoundOp::DisconnectRackCable {
+    app.pointer_lens(crate::pointer::focused_test_source(&app).sound(
+        SoundOp::DisconnectRackCable {
             cable_id: new_cable.id,
-        }),
-    )
+        },
+    ))
     .unwrap();
     assert_eq!(
         app.editor()
@@ -870,24 +882,25 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         cables_before
     );
 
-    app.apply(
+    app.pointer_lens(
         crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackTab(RackTab::Panel)),
     )
     .unwrap();
-    app.apply(crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackModule(1)))
+    app.pointer_lens(crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackModule(1)))
         .unwrap();
     assert_eq!(app.editor().workspace().rack_ui().panel_slot, 1);
-    app.apply(ControlOp::SelectControlRow(2)).unwrap();
-    app.apply(crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackZone(0)))
+    app.pointer_control(ControlOp::SelectControlRow(2)).unwrap();
+    app.pointer_lens(crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackZone(0)))
         .unwrap();
 
     // Mixer rack select, pan, mute, solo, effect open, and effect bypass
     let r = RackRef::Rack(app.document().project().racks[0].id);
-    app.apply(MixerOp::SelectMixerRack(r)).unwrap();
+    app.pointer_mixer(MixerOp::SelectMixerRack(r)).unwrap();
     assert_eq!(app.editor().workspace().selection().rack(), r);
-    app.apply(MixerOp::SelectMixerSlot(MixerSlot::Pan)).unwrap();
+    app.pointer_mixer(MixerOp::SelectMixerSlot(MixerSlot::Pan))
+        .unwrap();
     assert_eq!(app.editor().workspace().mixer().slot(), MixerSlot::Pan);
-    app.apply(DragOp::SetRackPan {
+    app.pointer_drag(DragOp::SetRackPan {
         rack: r,
         norm: 0.75,
     })
@@ -904,25 +917,26 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
             < 1e-4
     );
 
-    app.apply(MixerOp::ToggleRackMute(r)).unwrap();
+    app.pointer_mixer(MixerOp::ToggleRackMute(r)).unwrap();
     assert!(app.document().flags().rack_muted(r));
-    app.apply(MixerOp::ToggleRackSolo(r)).unwrap();
+    app.pointer_mixer(MixerOp::ToggleRackSolo(r)).unwrap();
     assert!(app.document().flags().rack_solo(r));
 
-    app.apply(Action::AddEffect {
+    app.author(crate::RackOp::AddEffect {
         rack: r,
         kind: cadence_core::mixer::EffectKindTag::Filter,
     })
     .unwrap();
     let slot_idx = app.document().project().rack_chain(r).unwrap().len() - 1;
     let dev_id = app.document().project().rack_chain(r).unwrap()[slot_idx].id;
-    app.apply(MixerOp::OpenRackEffect {
+    app.pointer_mixer(MixerOp::OpenRackEffect {
         rack: r,
         slot: slot_idx,
     })
     .unwrap();
     assert_eq!(app.editor().workspace().detail(), Detail::Effect(dev_id));
-    app.apply(ChainOp::ToggleFocusedEffectBypass).unwrap();
+    app.pointer_chain(ChainOp::ToggleFocusedEffectBypass)
+        .unwrap();
     assert!(app.document().project().device(dev_id).unwrap().1.bypassed);
 }
 
@@ -951,50 +965,52 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
     let mut app = App::new_with_host_io(Project::demo(), "/virtual/notes.json".into(), io).unwrap();
     // Put a sampler template onto the first Voice Rack and bind synthetic slices/crop
     let rack_id = app.document().project().voice_racks().next().unwrap().id;
-    app.apply(Action::SetRackPatch {
+    app.author(crate::RackOp::SetRackPatch {
         rack: rack_id,
         patch: RackPatch::from_template(RackTemplate::Sampler),
     })
     .unwrap();
-    app.apply(Action::ZoneSetSample {
+    app.author(crate::RackOp::ZoneSetSample {
         rack: Some(rack_id),
         path: "test.wav".into(),
     })
     .unwrap();
-    app.apply(crate::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(crate::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Sample)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Sample)).unwrap();
     let (rack, zone, module) = app
         .editor()
         .workspace()
         .resolve_sample_deck_target(app.document().project())
         .expect("sample target");
 
-    app.apply(
+    app.pointer_lens(
         crate::pointer::focused_test_source(&app).sample(SampleOp::SetSampleCursor { frame: 512 }),
     )
     .unwrap();
     assert_eq!(app.editor().workspace().sample().cursor_frame(), 512);
 
-    app.apply(crate::pointer::focused_test_source(&app).sample(SampleOp::SelectSampleToolbar(2)))
-        .unwrap();
+    app.pointer_lens(
+        crate::pointer::focused_test_source(&app).sample(SampleOp::SelectSampleToolbar(2)),
+    )
+    .unwrap();
     assert_eq!(
         app.editor().workspace().sample().toolbar_field(),
         SampleToolbarField::MinGap
     );
 
     // Coalesced crop & loop drags collapse cleanly
-    app.apply(crate::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for start in [100usize, 200, 300] {
-        app.apply(
-            crate::pointer::focused_test_source(&app).sample(SampleOp::SetSampleCrop {
+        app.pointer_lens(crate::pointer::focused_test_source(&app).sample(
+            SampleOp::SetSampleCrop {
                 start: Some(start),
                 end: Some(2000),
-            }),
-        )
+            },
+        ))
         .unwrap();
     }
-    app.apply(crate::Command::EndDrag).unwrap();
+    app.end_drag();
     let smp = crate::param_ops::sampler_module(
         app.document().project(),
         crate::module_sample_key(rack, zone, module),
@@ -1002,7 +1018,7 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
     .unwrap();
     assert_eq!(smp.sample_start, 300);
     assert_eq!(smp.sample_end, 2000);
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(
         crate::param_ops::sampler_module(
             app.document().project(),
@@ -1013,17 +1029,17 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
         0
     );
 
-    app.apply(crate::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for ls in [120usize, 240, 360] {
-        app.apply(
-            crate::pointer::focused_test_source(&app).sample(SampleOp::SetSampleLoop {
+        app.pointer_lens(crate::pointer::focused_test_source(&app).sample(
+            SampleOp::SetSampleLoop {
                 start: Some(ls),
                 end: Some(1500),
-            }),
-        )
+            },
+        ))
         .unwrap();
     }
-    app.apply(crate::Command::EndDrag).unwrap();
+    app.end_drag();
     let smp_loop = crate::param_ops::sampler_module(
         app.document().project(),
         crate::module_sample_key(rack, zone, module),
@@ -1032,7 +1048,7 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
     assert_eq!(smp_loop.loop_mode, SampleLoopMode::Forward);
     assert_eq!(smp_loop.loop_start, 360);
     assert_eq!(smp_loop.loop_end, 1500);
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(
         crate::param_ops::sampler_module(
             app.document().project(),
@@ -1044,28 +1060,28 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
     );
 
     // Slice select & coalesced move
-    app.apply(Action::SetSamplerSlices {
+    app.author(crate::SampleSongOp::SetSamplerSlices {
         rack,
         zone,
         module,
         slices: vec![SampleSlice::new(0, None), SampleSlice::new(400, None)],
     })
     .unwrap();
-    app.apply(
+    app.pointer_lens(
         crate::pointer::focused_test_source(&app).sample(SampleOp::SelectSampleSlice { index: 1 }),
     )
     .unwrap();
     assert_eq!(app.editor().workspace().sample().cursor_frame(), 400);
 
-    app.apply(crate::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for f in [450usize, 520, 600] {
-        app.apply(
+        app.pointer_lens(
             crate::pointer::focused_test_source(&app)
                 .sample(SampleOp::MoveSampleSlice { index: 1, frame: f }),
         )
         .unwrap();
     }
-    app.apply(crate::Command::EndDrag).unwrap();
+    app.end_drag();
     assert_eq!(
         crate::param_ops::sampler_module(
             app.document().project(),
@@ -1076,7 +1092,7 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
             .frame,
         600
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(
         crate::param_ops::sampler_module(
             app.document().project(),
@@ -1094,15 +1110,15 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     let mut app = demo_app();
 
     // Bank section launch, slot launch, material select & open
-    app.apply(PerformanceOp::LaunchBankSection { index: 0 })
+    app.pointer_performance(PerformanceOp::LaunchBankSection { index: 0 })
         .unwrap();
-    app.apply(PerformanceOp::LaunchBankSlot {
+    app.pointer_performance(PerformanceOp::LaunchBankSlot {
         lane_idx: 0,
         slot_idx: 0,
     })
     .unwrap();
     assert_eq!(app.editor().workspace().bank().lane_index(), 0);
-    app.apply(PerformanceOp::SelectBankMaterial {
+    app.pointer_performance(PerformanceOp::SelectBankMaterial {
         index: 0,
         open: true,
     })
@@ -1117,39 +1133,40 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
         rack: RackRef::Master,
         param: OutParam::Gain,
     };
-    app.apply(Action::BindMacro {
+    app.author(crate::ParamOp::BindMacro {
         index: 1,
         target: out_gain,
         min: 0.2,
         max: 0.8,
     })
     .unwrap();
-    app.apply(PerformanceOp::SelectMacro { index: 1 }).unwrap();
+    app.pointer_performance(PerformanceOp::SelectMacro { index: 1 })
+        .unwrap();
     assert_eq!(app.editor().workspace().macros().slot(), 1);
-    app.apply(crate::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for v in [0.2f32, 0.5, 0.9] {
-        app.apply(DragOp::SetMacroValue { index: 1, value: v })
+        app.pointer_drag(DragOp::SetMacroValue { index: 1, value: v })
             .unwrap();
     }
-    app.apply(crate::Command::EndDrag).unwrap();
+    app.end_drag();
     assert!((app.document().project().macro_control(1).unwrap().value - 0.9).abs() < 1e-4);
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert!(app.document().project().macro_control(1).unwrap().value < 0.01);
-    app.apply(PerformanceOp::SelectMacroBinding {
+    app.pointer_performance(PerformanceOp::SelectMacroBinding {
         index: 1,
         binding: 0,
     })
     .unwrap();
     assert_eq!(app.editor().workspace().macros().binding(), Some(0));
 
-    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     let map = app.layout().focus();
     if !app.layout().is_pinned(map) {
-        app.apply(crate::WorkspaceOp::ToggleTilePin(map)).unwrap();
+        app.view(crate::WorkspaceOp::ToggleTilePin(map)).unwrap();
     }
-    app.apply(StudioCommand::SetGraphMode(GraphMode::Signal))
+    app.studio(StudioCommand::SetGraphMode(GraphMode::Signal))
         .unwrap();
-    app.apply(
+    app.pointer_lens(
         crate::pointer::focused_test_source(&app).graph(GraphOp::SelectNode {
             col: 2,
             row: 0,
@@ -1159,14 +1176,14 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     .unwrap();
     assert_eq!(app.editor().workspace().graph().mode(), GraphMode::Signal);
     assert_eq!(app.editor().workspace().graph().signal().position().0, 2);
-    app.apply(
+    app.pointer_lens(
         crate::pointer::focused_test_source(&app).graph(GraphOp::SelectSignalCable { index: 0 }),
     )
     .unwrap();
     assert!(app.status().contains("cable"));
-    app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+    app.studio(StudioCommand::SetGraphMode(GraphMode::Composition))
         .unwrap();
-    app.apply(
+    app.pointer_lens(
         crate::pointer::focused_test_source(&app).graph(GraphOp::SelectNode {
             col: 0,
             row: 0,
@@ -1180,19 +1197,19 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     );
 
     // Devices tabs & rows
-    app.apply(StudioCommand::GoDeck(DeckKind::Midi)).unwrap();
-    app.apply(PerformanceOp::SelectDevicesTab(DevicesTab::Audio))
+    app.studio(StudioCommand::GoDeck(DeckKind::Midi)).unwrap();
+    app.pointer_performance(PerformanceOp::SelectDevicesTab(DevicesTab::Audio))
         .unwrap();
     assert_eq!(app.devices().tab, DevicesTab::Audio);
-    app.apply(PerformanceOp::SelectDevicesRow {
+    app.pointer_performance(PerformanceOp::SelectDevicesRow {
         row: 3,
         activate: false,
     })
     .unwrap();
     assert_eq!(app.devices().cursor, 3);
-    app.apply(PerformanceOp::SelectDevicesTab(DevicesTab::Midi))
+    app.pointer_performance(PerformanceOp::SelectDevicesTab(DevicesTab::Midi))
         .unwrap();
-    app.apply(PerformanceOp::SelectDevicesRow {
+    app.pointer_performance(PerformanceOp::SelectDevicesRow {
         row: 4,
         activate: true,
     })
@@ -1200,8 +1217,8 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     assert_eq!(app.midi().cursor(), 4);
 
     // Overlays: Help tabs + scroll + dismiss, Settings row select + dismiss
-    app.apply(crate::StudioCommand::HELP).unwrap();
-    app.apply(app.overlay_stamp().unwrap().respond(SheetOp::SelectTab(2)))
+    app.studio(crate::StudioCommand::HELP).unwrap();
+    app.pointer_overlay(app.overlay_stamp().unwrap().respond(SheetOp::SelectTab(2)))
         .unwrap();
     assert_eq!(
         app.projection(&Default::default())
@@ -1209,28 +1226,28 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
             .active_tab,
         2
     );
-    app.apply(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(3)))
+    app.pointer_overlay(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(3)))
         .unwrap();
     assert!(app.editor().overlays().card_scroll().unwrap() > 0);
-    app.apply(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
+    app.pointer_overlay(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
         .unwrap();
     assert!(!app.editor().show_help());
 
-    app.apply(crate::StudioCommand::OpenSettings).unwrap();
-    app.apply(app.overlay_stamp().unwrap().respond(SheetOp::SelectRow(4)))
+    app.studio(crate::StudioCommand::OpenSettings).unwrap();
+    app.pointer_overlay(app.overlay_stamp().unwrap().respond(SheetOp::SelectRow(4)))
         .unwrap();
     assert_eq!(app.editor().overlays().settings().cursor(), 4);
-    app.apply(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
+    app.pointer_overlay(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
         .unwrap();
     assert!(!app.editor().show_settings());
 
     // FileHub tabs, Native Finder ActionButton(0), & dismiss
-    app.apply(crate::StudioCommand::FileHub(crate::FileHubTarget::Tab(
+    app.studio(crate::StudioCommand::FileHub(crate::FileHubTarget::Tab(
         FileHubTab::Quick,
     )))
     .unwrap();
     let dlg_out = app
-        .apply(
+        .pointer_overlay(
             app.overlay_stamp()
                 .unwrap()
                 .respond(SheetOp::ActivateButton(0)),
@@ -1239,34 +1256,34 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     let request = dlg_out.file_dialog.unwrap();
     assert_eq!(request.description(), &FileDialogKind::OpenProject);
     assert!(app.is_file_dialog_current(&request));
-    app.apply(request.complete(None)).unwrap();
-    app.apply(app.overlay_stamp().unwrap().respond(SheetOp::SelectTab(2)))
+    app.session(request.complete(None)).unwrap();
+    app.pointer_overlay(app.overlay_stamp().unwrap().respond(SheetOp::SelectTab(2)))
         .unwrap();
     assert_eq!(
         app.editor().overlays().file_hub().map(|h| h.tab),
         Some(FileHubTab::Save)
     );
-    app.apply(app.overlay_stamp().unwrap().respond(SheetOp::SelectRow(1)))
+    app.pointer_overlay(app.overlay_stamp().unwrap().respond(SheetOp::SelectRow(1)))
         .unwrap();
     assert_eq!(
         app.editor().overlays().file_hub().map(|h| h.cursor),
         Some(1)
     );
-    app.apply(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
+    app.pointer_overlay(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
         .unwrap();
     assert!(app.editor().overlays().file_hub().is_none());
 
     // PresetBrowser category tabs & dismiss
     let rack0 = app.document().project().voice_racks().next().unwrap().id;
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack0)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack0)))
         .unwrap();
-    app.apply(crate::StudioCommand::BrowsePresets(
+    app.studio(crate::StudioCommand::BrowsePresets(
         app.editor()
             .workspace()
             .active_voice_rack(app.document().project()),
     ))
     .unwrap();
-    app.apply(app.overlay_stamp().unwrap().respond(SheetOp::SelectTab(1)))
+    app.pointer_overlay(app.overlay_stamp().unwrap().respond(SheetOp::SelectTab(1)))
         .unwrap();
     assert_eq!(
         app.projection(&Default::default())
@@ -1274,43 +1291,45 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
             .map(|v| v.active_category),
         Some("Synth")
     );
-    app.apply(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
+    app.pointer_overlay(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
         .unwrap();
     assert!(app
         .projection(&Default::default())
         .preset_browser()
         .is_none());
 
-    // Confirm dialog ActionButton(1) cancels and ActionButton(0) confirms
-    app.apply(crate::Action::SetTempo { bpm: 161.0 }).unwrap();
-    app.apply(crate::StudioCommand::Quit).unwrap();
+    // Dirty Quit confirm dialog projects [0: Save & Quit, 1: Discard & Quit, 2: Cancel]
+    app.author(crate::ScoreEdit::SetTempo { bpm: 161.0 })
+        .unwrap();
+    app.studio(crate::StudioCommand::Quit).unwrap();
     let cancel_out = app
-        .apply(
+        .pointer_overlay(
             app.overlay_stamp()
                 .unwrap()
-                .respond(SheetOp::ActivateButton(1)),
+                .respond(SheetOp::ActivateButton(2)),
         )
         .unwrap();
     assert!(!cancel_out.quit);
     assert!(!app.bindings().confirming());
-    app.apply(crate::Action::SetTempo { bpm: 161.0 }).unwrap();
-    app.apply(crate::StudioCommand::Quit).unwrap();
+    app.author(crate::ScoreEdit::SetTempo { bpm: 161.0 })
+        .unwrap();
+    app.studio(crate::StudioCommand::Quit).unwrap();
     let confirm_out = app
-        .apply(
+        .pointer_overlay(
             app.overlay_stamp()
                 .unwrap()
-                .respond(SheetOp::ActivateButton(0)),
+                .respond(SheetOp::ActivateButton(1)),
         )
         .unwrap();
     assert!(confirm_out.quit);
     assert!(!app.bindings().confirming());
 
     // Palette row selection + dismiss
-    app.apply(crate::StudioCommand::OpenPalette).unwrap();
+    app.studio(crate::StudioCommand::OpenPalette).unwrap();
     app.press_keys([crate::KeyStep::text("mix")]).unwrap();
-    app.apply(app.overlay_stamp().unwrap().respond(SheetOp::SelectRow(0)))
+    app.pointer_overlay(app.overlay_stamp().unwrap().respond(SheetOp::SelectRow(0)))
         .unwrap();
-    app.apply(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
+    app.pointer_overlay(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
         .unwrap();
     assert!(app
         .projection(&Default::default())
@@ -1320,7 +1339,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
         .is_none());
 
     // ScrollDeck on Arrange, Mixer, Graph pans viewports strictly without mutating selection!
-    app.apply(ViewportOp::ZoomDeckHorizontal {
+    app.view(ViewportOp::ZoomDeckHorizontal {
         target: ViewportTarget::active(DeckKind::Arrange),
         factor: 2.0,
         anchor: None,
@@ -1328,7 +1347,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     .unwrap();
     let step_before = app.editor().workspace().arrange().step;
     let lane_before = app.editor().workspace().selection().lane();
-    app.apply(ViewportOp::ScrollDeck {
+    app.view(ViewportOp::ScrollDeck {
         target: ViewportTarget::active(DeckKind::Arrange),
         delta_x: 2.0,
         delta_y: 1.0,
@@ -1339,7 +1358,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     assert!(app.editor().workspace().score_state().viewport_start_step > 0);
     let rack_before = app.editor().workspace().selection().rack();
     let slot_before = app.editor().workspace().mixer().slot();
-    app.apply(ViewportOp::ScrollDeck {
+    app.view(ViewportOp::ScrollDeck {
         target: ViewportTarget::active(DeckKind::Mixer),
         delta_x: 1.0,
         delta_y: 1.0,
@@ -1348,7 +1367,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     assert_eq!(app.editor().workspace().selection().rack(), rack_before);
     assert_eq!(app.editor().workspace().mixer().slot(), slot_before);
     let graph_col_before = app.editor().workspace().graph().signal().position().0;
-    app.apply(ViewportOp::ScrollDeck {
+    app.view(ViewportOp::ScrollDeck {
         target: ViewportTarget::active(DeckKind::Graph),
         delta_x: 1.0,
         delta_y: 0.0,
@@ -1373,7 +1392,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     // 1. Sample CropEnd / LoopEnd `end: Some(0)` clamps to `start + min_span` instead of teleporting to end.
     let rack_id = app.document().project().voice_racks().next().unwrap().id;
     let zone_id = app.document().project().voice_patch(rack_id).unwrap().zones[0].id;
-    app.apply(Action::RackAddModule {
+    app.author(crate::RackOp::AddModule {
         rack: rack_id,
         zone: zone_id,
         kind: cadence_core::rack::ModuleKindTag::Sampler,
@@ -1393,43 +1412,43 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
         .unwrap()
         .id;
     insert_wave(&io, 1_000);
-    app.apply(Action::ZoneSetSample {
+    app.author(crate::RackOp::ZoneSetSample {
         rack: Some(rack_id),
         path: "test.wav".into(),
     })
     .unwrap();
     crate::pointer::open_waveform(&mut app, crate::module_sample_key(rack_id, zone_id, mod_id));
-    app.apply(
+    app.pointer_lens(
         crate::pointer::focused_test_source(&app).sample(SampleOp::SetSampleCrop {
             start: Some(100),
             end: Some(800),
         }),
     )
     .unwrap();
-    app.apply(crate::Command::BeginDrag).unwrap();
-    app.apply(
+    app.begin_drag();
+    app.pointer_lens(
         crate::pointer::focused_test_source(&app).sample(SampleOp::SetSampleCrop {
             start: None,
             end: Some(0),
         }),
     )
     .unwrap();
-    app.apply(crate::Command::EndDrag).unwrap();
+    app.end_drag();
     let smp = crate::param_ops::sampler_module(
         app.document().project(),
         crate::module_sample_key(rack_id, zone_id, mod_id),
     )
     .unwrap();
     assert_eq!(smp.sample_end, 116);
-    app.apply(crate::Command::BeginDrag).unwrap();
-    app.apply(
+    app.begin_drag();
+    app.pointer_lens(
         crate::pointer::focused_test_source(&app).sample(SampleOp::SetSampleLoop {
             start: Some(100),
             end: Some(0),
         }),
     )
     .unwrap();
-    app.apply(crate::Command::EndDrag).unwrap();
+    app.end_drag();
     let smp = crate::param_ops::sampler_module(
         app.document().project(),
         crate::module_sample_key(rack_id, zone_id, mod_id),
@@ -1440,7 +1459,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     // 2. Bank 2 (lane index >= 10) menu & actions target project.lanes[lane_idx] directly.
     while app.document().project().lanes.len() < 12 {
         let idx = app.document().project().lanes.len() + 1;
-        app.apply(Action::CreateLane {
+        app.author(crate::ScoreEdit::CreateLane {
             name: format!("ExtraLane{idx}"),
             rack: rack_id,
         })
@@ -1448,7 +1467,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     }
     let lane_10_id = app.document().project().lanes[10].id;
     let lane_10_name = app.document().project().lanes[10].name.clone();
-    app.apply(OverlayOp::OpenRadial {
+    app.pointer_overlay(OverlayOp::OpenRadial {
         target: RadialTarget::Bank {
             lane_idx: 10,
             slot_idx: None,
@@ -1478,20 +1497,20 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
 
     // 3. Per-`(gesture_id, ParamRef)` coalescing & ValueInput return_mode preservation.
     let rack_ref = app.editor().workspace().selection().rack();
-    app.apply(OverlayOp::OpenRadial {
+    app.pointer_overlay(OverlayOp::OpenRadial {
         target: RadialTarget::MixerRack { rack: rack_ref },
         anchor_x: 120.0,
         anchor_y: 120.0,
     })
     .unwrap();
     let rev_before = app.document().revision();
-    app.apply(DragOp::ScrubRadialPetal {
+    app.pointer_drag(DragOp::ScrubRadialPetal {
         stamp: app.overlay_stamp().unwrap(),
         index: 0,
         norm: 0.40,
     })
     .unwrap();
-    app.apply(DragOp::ScrubRadialPetal {
+    app.pointer_drag(DragOp::ScrubRadialPetal {
         stamp: app.overlay_stamp().unwrap(),
         index: 1,
         norm: 0.75,
@@ -1510,7 +1529,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     assert!((fader_norm - 0.40).abs() < 0.02);
 
     let score = ViewportTarget::active(DeckKind::Arrange);
-    app.apply(ViewportOp::ZoomDeckHorizontal {
+    app.view(ViewportOp::ZoomDeckHorizontal {
         target: score,
         factor: 2.0,
         anchor: None,
@@ -1520,7 +1539,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     assert!(zoom_before > 1.0);
 
     // `=` on Sculpt petal opens ValueInput stacked over Radial and returns to Radial on backdrop dismiss.
-    app.apply(OverlayOp::OpenRadial {
+    app.pointer_overlay(OverlayOp::OpenRadial {
         target: RadialTarget::MixerRack { rack: rack_ref },
         anchor_x: 120.0,
         anchor_y: 120.0,
@@ -1528,22 +1547,22 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     .unwrap();
     app.press_keys(["="]).unwrap();
     assert_eq!(app.bindings().mode_name(), "VALUE ENTRY");
-    app.apply(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
+    app.pointer_overlay(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
         .unwrap();
     assert_eq!(app.bindings().mode_name(), "RADIAL");
 
     // 4. Hard modal barrier blocks background ZoomDeck* & ScrollDeck while an overlay is open.
-    app.apply(ViewportOp::ResetDeckZoom { target: score })
+    app.view(ViewportOp::ResetDeckZoom { target: score })
         .unwrap();
     assert_eq!(app.editor().workspace().score_state().zoom, zoom_before);
     let step_before = app.editor().workspace().arrange().step;
-    app.apply(ViewportOp::ZoomDeckHorizontal {
+    app.view(ViewportOp::ZoomDeckHorizontal {
         anchor: None,
         target: score,
         factor: 1.5,
     })
     .unwrap();
-    app.apply(ViewportOp::ScrollDeck {
+    app.view(ViewportOp::ScrollDeck {
         target: score,
         delta_x: 3.0,
         delta_y: 0.0,
@@ -1551,26 +1570,26 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     .unwrap();
     assert_eq!(app.editor().workspace().score_state().zoom, zoom_before);
     assert_eq!(app.editor().workspace().arrange().step, step_before);
-    app.apply(crate::StudioCommand::DismissOverlay).unwrap();
+    app.studio(crate::StudioCommand::DismissOverlay).unwrap();
 
     // 5. Non-finite zoom sanitation & full zoom reset across New document boundary.
     for (kind, factor) in [
         (DeckKind::Arrange, f32::NAN),
         (DeckKind::Pattern, f32::INFINITY),
     ] {
-        app.apply(ViewportOp::ZoomDeckVertical {
+        app.view(ViewportOp::ZoomDeckVertical {
             target: ViewportTarget::active(kind),
             factor,
         })
         .unwrap();
     }
-    app.apply(crate::pointer::ViewportOp::ScrollDeck {
+    app.view(crate::pointer::ViewportOp::ScrollDeck {
         target: crate::pointer::ViewportTarget::active(crate::DeckKind::Pattern),
         delta_x: 0.,
         delta_y: 5.,
     })
     .unwrap();
-    app.apply(ViewportOp::ZoomDeckHorizontal {
+    app.view(ViewportOp::ZoomDeckHorizontal {
         target: ViewportTarget::active(DeckKind::Rack),
         factor: 1.6,
         anchor: None,
@@ -1579,7 +1598,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     let fv = app.frame_view(&AudioSnapshot::default(), "ok");
     assert!(score_view(&fv).vertical_zoom.is_finite());
     assert!(fv.deck_zoom.pattern_v.is_finite());
-    app.apply(Action::New { title: None }).unwrap();
+    app.session(crate::SessionOp::New { title: None }).unwrap();
     assert!((app.editor().workspace().score_state().zoom - 1.0).abs() < 1e-6);
     assert!((app.editor().workspace().score_state().v_zoom - 1.0).abs() < 1e-6);
     assert!((app.editor().workspace().pattern_state().pattern_zoom() - 1.0).abs() < 1e-6);
@@ -1606,7 +1625,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
 #[test]
 fn empty_sound_design_lane_lifecycle_syncs_rack_rename_and_clip_playhead() {
     let mut app = App::new_in_memory(Project::empty(), "scratch.json".into()).unwrap();
-    app.apply(crate::WorkspaceOp::ApplyWorkspacePreset(
+    app.view(crate::WorkspaceOp::ApplyWorkspacePreset(
         WorkspacePreset::SoundDesign,
     ))
     .unwrap();
@@ -1617,7 +1636,7 @@ fn empty_sound_design_lane_lifecycle_syncs_rack_rename_and_clip_playhead() {
     );
 
     // 1. Adding the first Lane promotes the unpinned Bank placeholder to Rack in-place.
-    app.apply(ScoreOp::QuickAddLane).unwrap();
+    app.pointer_score(ScoreOp::QuickAddLane).unwrap();
     assert_eq!(
         app.layout().active_preset(),
         Some(WorkspacePreset::SoundDesign)
@@ -1635,7 +1654,7 @@ fn empty_sound_design_lane_lifecycle_syncs_rack_rename_and_clip_playhead() {
     );
 
     // 2. Renaming the freshly created lane atomically syncs its default Synth Rack.
-    app.apply(Action::RenameLane {
+    app.author(crate::ScoreEdit::RenameLane {
         lane: lane_id,
         name: "Lead".into(),
     })
@@ -1647,7 +1666,7 @@ fn empty_sound_design_lane_lifecycle_syncs_rack_rename_and_clip_playhead() {
     );
 
     // Single Undo reverts lane and Synth Rack together.
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document().project().lane(lane_id).unwrap().name,
         "Track 1"
@@ -1657,13 +1676,13 @@ fn empty_sound_design_lane_lifecycle_syncs_rack_rename_and_clip_playhead() {
         "Track 1 Synth"
     );
 
-    app.apply(crate::WorkspaceOp::ApplyWorkspacePreset(
+    app.view(crate::WorkspaceOp::ApplyWorkspacePreset(
         WorkspacePreset::Compose,
     ))
     .unwrap();
     // 3. Double-clicking an empty lane snaps clip start AND cues playhead to bar start (step 16).
     let out = app
-        .apply(ScoreOp::CreateAndPlacePatternAt { lane_id, step: 23 })
+        .pointer_score(ScoreOp::CreateAndPlacePatternAt { lane_id, step: 23 })
         .unwrap();
     assert_eq!(app.editor().workspace().arrange().step, 16);
     assert_eq!(
@@ -1686,9 +1705,9 @@ fn pattern_flat_key_readouts_and_pitch_viewport_lock_stay_consistent() {
     project.root_midi = 62; // D4 Minor (prefers flats: Bb, Eb, Db, Gb)
     project.scale = vec![0, 2, 3, 5, 7, 8, 10];
     let mut app = App::new_in_memory(project, "flat.json".into()).unwrap();
-    app.apply(ScoreOp::QuickAddLane).unwrap();
+    app.pointer_score(ScoreOp::QuickAddLane).unwrap();
     let lane_id = app.document().project().lanes[0].id;
-    app.apply(ScoreOp::CreateAndPlacePatternAt { lane_id, step: 0 })
+    app.pointer_score(ScoreOp::CreateAndPlacePatternAt { lane_id, step: 0 })
         .unwrap();
 
     // Capture natural pitch range before painting on an empty D4 Minor pattern.
@@ -1709,7 +1728,7 @@ fn pattern_flat_key_readouts_and_pitch_viewport_lock_stay_consistent() {
 
     // Painting a high flat note (Db5 = 73) freezes the vertical pitch range instead of recentering,
     // and spells voice readout in flats (`Db5`, never `C#5`).
-    app.apply(MaterialOp::TogglePatternNote { step: 0, midi: 73 })
+    app.pointer_material(MaterialOp::TogglePatternNote { step: 0, midi: 73 })
         .unwrap();
     let after = app.frame_view(&AudioSnapshot::default(), "");
     let pat_after = after
@@ -1740,8 +1759,8 @@ fn pattern_flat_key_readouts_and_pitch_viewport_lock_stay_consistent() {
 fn arrange_playhead_clock_ignores_paged_bar_window_and_lens_pickers_stay_unified() {
     let mut app = demo_app();
     // Scroll Arrange viewport forward to bar 17 while playhead stays at bar 1 (step 0).
-    app.apply(crate::Cursor::Score(None, 16 * 16)).unwrap();
-    app.apply(ViewportOp::ZoomDeckHorizontal {
+    app.view(crate::Cursor::Score(None, 16 * 16)).unwrap();
+    app.view(ViewportOp::ZoomDeckHorizontal {
         target: ViewportTarget::active(DeckKind::Arrange),
         factor: 2.0,
         anchor: None,
@@ -1785,9 +1804,11 @@ fn arrange_playhead_clock_ignores_paged_bar_window_and_lens_pickers_stay_unified
 
     // ToggleTakeArmed PointerOp arms & disarms Take cleanly.
     assert!(!app.playback().takes().is_armed());
-    app.apply(PerformanceOp::ToggleTakeArmed).unwrap();
+    app.pointer_performance(PerformanceOp::ToggleTakeArmed)
+        .unwrap();
     assert!(app.playback().takes().is_armed());
-    app.apply(PerformanceOp::ToggleTakeArmed).unwrap();
+    app.pointer_performance(PerformanceOp::ToggleTakeArmed)
+        .unwrap();
     assert!(!app.playback().takes().is_armed());
 }
 
@@ -1805,7 +1826,7 @@ fn group_note_handles_preserve_chord_intervals_at_limits_and_ignore_unselected_v
     let other = NoteEvent::midi(5, 62)
         .with_gate(NoteGate::new(1.5).unwrap())
         .with_velocity(Velocity::new(0.7).unwrap());
-    app.apply(Action::CreateNode {
+    app.author(crate::MaterialEdit::CreateNode {
         name: Some("Spread".into()),
         body: NodeBody::Notes {
             length_steps: 16,
@@ -1815,7 +1836,7 @@ fn group_note_handles_preserve_chord_intervals_at_limits_and_ignore_unselected_v
     .unwrap();
     let id = app.editor().workspace().selection().node().unwrap();
     let original = app.document().project().clone();
-    app.apply(MaterialOp::MarqueeSelectPatternNotes {
+    app.pointer_material(MaterialOp::MarqueeSelectPatternNotes {
         start_step: 0,
         end_step: 5,
         min_midi: 60,
@@ -1843,9 +1864,9 @@ fn group_note_handles_preserve_chord_intervals_at_limits_and_ignore_unselected_v
             assert!((*a - b).abs() < 1e-5, "{actual:?} != {expected:?}");
         }
     };
-    app.apply(crate::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for gate in [1.0, 0.5, 0.25] {
-        app.apply(DragOp::SetPatternNoteGate {
+        app.pointer_drag(DragOp::SetPatternNoteGate {
             step: 5,
             voice: 0,
             gate,
@@ -1853,34 +1874,34 @@ fn group_note_handles_preserve_chord_intervals_at_limits_and_ignore_unselected_v
         .unwrap();
     }
     check(&app, [2.0, 0.05, 1.05, 0.3, 0.7]);
-    app.apply(DragOp::SetPatternNoteGate {
+    app.pointer_drag(DragOp::SetPatternNoteGate {
         step: 5,
         voice: 0,
         gate: 2.0,
     })
     .unwrap();
     check(&app, [2.0, 1.0, 2.0, 0.3, 0.7]);
-    app.apply(crate::Command::EndDrag).unwrap();
-    app.apply(Action::Undo).unwrap();
+    app.end_drag();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &original);
 
-    app.apply(DragOp::SetPatternNoteGate {
+    app.pointer_drag(DragOp::SetPatternNoteGate {
         step: 0,
         voice: 1,
         gate: 64.0,
     })
     .unwrap();
     check(&app, [2.0, 63.0, 64.0, 0.3, 0.7]);
-    app.apply(Action::Undo).unwrap();
-    app.apply(DragOp::SetPatternNoteVelocity {
+    app.author(crate::HistoryStep::Undo).unwrap();
+    app.pointer_drag(DragOp::SetPatternNoteVelocity {
         step: 0,
         voice: 1,
         velocity: 0.5,
     })
     .unwrap();
     check(&app, [2.0, 0.5, 1.5, 0.5, 0.9]);
-    app.apply(Action::Undo).unwrap();
-    app.apply(DragOp::SetPatternNoteGate {
+    app.author(crate::HistoryStep::Undo).unwrap();
+    app.pointer_drag(DragOp::SetPatternNoteGate {
         step: 0,
         voice: 0,
         gate: 3.0,
@@ -1903,8 +1924,8 @@ fn score_view(frame: &crate::view::FrameView) -> &crate::view::ArrangeDeckView {
 #[test]
 fn graph_hover_and_open_require_the_original_page() {
     let mut app = demo_app();
-    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
-    app.apply(StudioCommand::SetGraphMode(GraphMode::Signal))
+    app.studio(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.studio(StudioCommand::SetGraphMode(GraphMode::Signal))
         .unwrap();
     let frame = app.frame_view(&AudioSnapshot::default(), "test");
     let source = frame.focused_lens_source().unwrap();
@@ -1922,12 +1943,12 @@ fn graph_hover_and_open_require_the_original_page() {
                 radial_target: None,
             },
         ));
-        app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+        app.studio(StudioCommand::SetGraphMode(GraphMode::Composition))
             .unwrap();
         let before = app.editor().workspace().graph().current().position();
         app.press_key("q").unwrap();
         assert!(app.editor().overlays().radial().is_none());
-        app.apply(source.clone().graph(GraphOp::SelectNode {
+        app.pointer_lens(source.clone().graph(GraphOp::SelectNode {
             col: 0,
             row: 0,
             open: true,
@@ -1941,12 +1962,12 @@ fn graph_hover_and_open_require_the_original_page() {
             app.editor().workspace().graph().current().position(),
             before
         );
-        app.apply(StudioCommand::SetGraphMode(GraphMode::Signal))
+        app.studio(StudioCommand::SetGraphMode(GraphMode::Signal))
             .unwrap();
     }
     let mut changed = app.document().project().clone();
     changed.racks.reverse();
-    app.apply(crate::Command::Recover {
+    app.session(crate::SessionOp::Recover {
         checkpoint: app.document().save_path().clone(),
         project: Box::new(changed),
         flags: LiveFlags::default(),

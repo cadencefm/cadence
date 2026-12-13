@@ -245,7 +245,6 @@ impl HostRecorder {
 mod tests {
     use super::*;
     use crate::host::{apply_outcome_with_hooks, OutcomeHooks};
-    use cadence_app::Action;
     use cadence_core::material::Project;
     use cadence_core::sampler::SampleLibrary;
     use std::time::{Duration, Instant};
@@ -290,11 +289,11 @@ mod tests {
         };
 
         let cfg_out = app
-            .apply(Action::ConfigureAudioInput {
-                device: Some(Some("Synthetic Mic".into())),
+            .hardware(cadence_app::HardwareOp::ConfigureAudioInput {
+                device: cadence_app::AudioInputDeviceChoice::Named("Synthetic Mic".into()),
                 mode: None,
-                monitor: None,
                 latency_ms: Some(0.0),
+                monitor: None,
             })
             .unwrap();
         apply_outcome_with_hooks(&mut app, Some(&mut engine), &cfg_out, &mut hooks).unwrap();
@@ -305,13 +304,15 @@ mod tests {
 
         // Seek explicitly to step 0 (Bar 1 Beat 1) while stopped, then arm quantized 1-bar capture.
         let arm_out = app
-            .apply(Action::StartAudioRecord {
-                mode: None,
-                target: None,
-                place_in_arrange: Some(true),
-                bars: Some(1),
-                name: Some("StepZeroClip".into()),
-            })
+            .hardware(cadence_app::HardwareOp::StartAudioRecord(
+                cadence_app::StartRecordingOpts {
+                    mode: None,
+                    target: None,
+                    place_in_arrange: Some(true),
+                    bars: Some(1),
+                    name: Some("StepZeroClip".into()),
+                },
+            ))
             .unwrap();
         if let Some(RecordingHostCommand::Arm { request }) = &arm_out.recording_command {
             assert_eq!(request.punch_in_abs_step, 0);

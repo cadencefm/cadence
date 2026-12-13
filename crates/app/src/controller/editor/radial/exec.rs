@@ -1,11 +1,24 @@
 //! Ring navigation and musical gestures for the active menu.
 use super::*;
 use crate::commands::performance::LiveVerb;
-use crate::controller::{dispatch::SelectionEdit, editor::Reply};
+use crate::controller::dispatch::SelectionEdit;
 use crate::editing::{NoteEdit, StepEdit, VoiceEdit};
 use crate::pointer::RingOp;
-use crate::{Action, HandGesture, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, OverlayStack};
-use anyhow::Result;
+use crate::{HandGesture, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, OverlayStack};
+
+/// Narrow outcome of keyboard, ring, or scrub interaction inside a radial menu.
+pub(in crate::controller) enum RadialOutcome {
+    Done,
+    Message(String),
+    Dismiss,
+    FireStage,
+    BindRing(ParamRef, String),
+    Petal(RadialCommand),
+    OpenParameter(ParamRef),
+    NoteEntry(Id, usize, NoteSculptField),
+    Hand(HandGesture),
+    Select(SelectionEdit),
+}
 
 impl Menu<'_> {
     pub(in crate::controller) fn start(
@@ -51,38 +64,34 @@ enum Sculpt {
 }
 
 impl OverlayStack {
-    pub(in crate::controller::editor) fn radial_key(&mut self, key: KeyEvent) -> Result<Reply> {
+    pub(in crate::controller::editor) fn radial_key(&mut self, key: KeyEvent) -> RadialOutcome {
         use crate::commands::dialog;
         let Some(menu) = self.radial() else {
-            return Ok(Reply::Done);
+            return RadialOutcome::Done;
         };
         let stage = menu.reviewing_stage();
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            return Ok(Reply::Done);
+            return RadialOutcome::Done;
         }
         if key.modifiers.contains(KeyModifiers::ALT) {
-            return Ok(
-                if key.kind == KeyEventKind::Press
-                    && stage
-                    && LiveVerb::resolve(key.code) == Some(LiveVerb::Stage)
-                {
-                    Reply::command(Action::FinishStaging {
-                        choice: StageChoice::Fire,
-                    })
-                } else {
-                    Reply::Done
-                },
-            );
+            return if key.kind == KeyEventKind::Press
+                && stage
+                && LiveVerb::resolve(key.code) == Some(LiveVerb::Stage)
+            {
+                RadialOutcome::FireStage
+            } else {
+                RadialOutcome::Done
+            };
         }
         let Some(ring) = menu.active_ring() else {
-            return Ok(Reply::Done);
+            return RadialOutcome::Done;
         };
         let repeat = key.kind == KeyEventKind::Repeat;
         let cursor = ring.clamped_cursor();
         if let KeyCode::Char(c) = key.code {
             if let Some(index) = ring.match_char(c).filter(|_| c != ' ') {
                 if repeat {
-                    return Ok(Reply::Done);
+                    return RadialOutcome::Done;
                 }
                 let op = if ring.petals.get(index).is_some_and(RadialPetal::is_sculpt) {
                     if cursor == index {
@@ -101,111 +110,121 @@ impl OverlayStack {
                 if let Some(ring) = self.radial_mut().and_then(RadialMenuState::active_ring_mut) {
                     ring.step(1)
                 }
-                return Ok(Reply::Done);
+                return RadialOutcome::Done;
             }
             dialog::PREVIOUS | dialog::BACK => {
                 if let Some(ring) = self.radial_mut().and_then(RadialMenuState::active_ring_mut) {
                     ring.step(-1)
                 }
-                return Ok(Reply::Done);
+                return RadialOutcome::Done;
             }
             KeyCode::Right | KeyCode::Left => {
-                return Ok(self.sculpt(
+                return self.sculpt(
                     None,
                     Sculpt::Nudge {
                         direction: if key.code == KeyCode::Right { 1 } else { -1 },
                         coarse: key.modifiers.contains(KeyModifiers::SHIFT),
                     },
-                ))
+                )
             }
-            _ if repeat => return Ok(Reply::Done),
+            _ if repeat => return RadialOutcome::Done,
             dialog::CANCEL => RingOp::Close,
-            dialog::RESET => return Ok(self.sculpt(None, Sculpt::Reset)),
-            dialog::EXACT => return Ok(self.sculpt(None, Sculpt::Exact)),
+            dialog::RESET => return self.sculpt(None, Sculpt::Reset),
+            dialog::EXACT => return self.sculpt(None, Sculpt::Exact),
             dialog::ACCEPT | KeyCode::Char(' ') => RingOp::Activate { index: cursor },
             KeyCode::Backspace => RingOp::Back,
-            _ => return Ok(Reply::Done),
+            _ => return RadialOutcome::Done,
         };
         self.ring_gesture(choice)
     }
 
-    pub(in crate::controller::editor) fn ring_gesture(&mut self, gesture: RingOp) -> Result<Reply> {
+    pub(in crate::controller) fn ring_gesture(&mut self, gesture: RingOp) -> RadialOutcome {
         let Some(menu) = self.radial_mut() else {
-            return Ok(Reply::Done);
+            return RadialOutcome::Done;
         };
         if gesture == RingOp::Back && menu.pop() {
-            return Ok(Reply::Done);
+            return RadialOutcome::Done;
         }
         let Some(ring) = menu.active_ring_mut() else {
-            return Ok(Reply::Done);
+            return RadialOutcome::Done;
         };
-        Ok(match gesture {
+        match gesture {
             RingOp::Hover { index } => {
                 ring.select(index);
-                Reply::Done
+                RadialOutcome::Done
             }
             RingOp::ClearHover => {
                 ring.hover_active = false;
-                Reply::Done
+                RadialOutcome::Done
             }
-            RingOp::Back | RingOp::Close => Reply::Dismiss,
+            RingOp::Back | RingOp::Close => RadialOutcome::Dismiss,
             RingOp::Reset { index } => self.sculpt(Some(index), Sculpt::Reset),
             RingOp::Bind { index } => ring
                 .select(index)
                 .and_then(RadialPetal::binding_target)
-                .map_or(Reply::Done, |(address, label)| {
-                    Reply::BindRing(address, label.to_owned())
+                .map_or(RadialOutcome::Done, |(address, label)| {
+                    RadialOutcome::BindRing(address, label.to_owned())
                 }),
             RingOp::Activate { index } => {
                 let Some(petal) = ring.select(index) else {
-                    return Ok(Reply::Done);
+                    return RadialOutcome::Done;
                 };
                 match &petal.kind {
                     RadialPetalKind::SubRing { title, petals } => {
                         let child = RadialRing::new(title.clone(), None, petals.clone());
                         menu.push(child);
-                        Reply::Done
+                        RadialOutcome::Done
                     }
                     RadialPetalKind::Sculpt { .. } | RadialPetalKind::NoteSculpt { .. } => {
                         self.sculpt(None, Sculpt::Exact)
                     }
-                    RadialPetalKind::Action { command, .. } => Reply::Petal(command.clone()),
+                    RadialPetalKind::Action { command, .. } => {
+                        RadialOutcome::Petal(command.clone())
+                    }
                 }
             }
-        })
+        }
     }
-    pub(in crate::controller::editor) fn scrub(&mut self, index: usize, norm: f32) -> Reply {
+    pub(in crate::controller::editor) fn scrub(
+        &mut self,
+        index: usize,
+        norm: f32,
+    ) -> RadialOutcome {
         self.sculpt(Some(index), Sculpt::Position(norm))
     }
-    fn sculpt(&mut self, index: Option<usize>, edit: Sculpt) -> Reply {
+    fn sculpt(&mut self, index: Option<usize>, edit: Sculpt) -> RadialOutcome {
         let Some(ring) = self.radial_mut().and_then(RadialMenuState::active_ring_mut) else {
-            return Reply::Done;
+            return RadialOutcome::Done;
         };
         let Some(petal) = (match index {
             Some(i) => ring.select(i),
             None => ring.focused_petal(),
         }) else {
-            return Reply::Done;
+            return RadialOutcome::Done;
         };
         match petal.kind {
             RadialPetalKind::Sculpt {
                 address, disabled, ..
             } => {
                 if disabled {
-                    return Reply::Message(
+                    return RadialOutcome::Message(
                         "Load a sample first before adjusting sample frame bounds".into(),
                     );
                 }
                 match edit {
-                    Sculpt::Reset => Reply::command(HandGesture::Reset(address)),
-                    Sculpt::Exact => Reply::OpenParameter(address),
-                    Sculpt::Position(norm) => Reply::command(HandGesture::Position(address, norm)),
-                    Sculpt::Nudge { direction, coarse } => Reply::command(HandGesture::Nudge {
-                        address,
-                        direction,
-                        coarse,
-                        repeat: true,
-                    }),
+                    Sculpt::Reset => RadialOutcome::Hand(HandGesture::Reset(address)),
+                    Sculpt::Exact => RadialOutcome::OpenParameter(address),
+                    Sculpt::Position(norm) => {
+                        RadialOutcome::Hand(HandGesture::Position(address, norm))
+                    }
+                    Sculpt::Nudge { direction, coarse } => {
+                        RadialOutcome::Hand(HandGesture::Nudge {
+                            address,
+                            direction,
+                            coarse,
+                            repeat: true,
+                        })
+                    }
                 }
             }
             RadialPetalKind::NoteSculpt {
@@ -214,18 +233,18 @@ impl OverlayStack {
                 field,
             } => {
                 let edit = match edit {
-                    Sculpt::Exact => return Reply::NoteEntry(node_id, step, field),
+                    Sculpt::Exact => return RadialOutcome::NoteEntry(node_id, step, field),
                     Sculpt::Reset => NoteEdit::Reset,
                     Sculpt::Nudge { direction, coarse } => NoteEdit::Nudge { direction, coarse },
                     Sculpt::Position(value) => NoteEdit::Position(value),
                 };
-                Reply::Select(SelectionEdit::Step {
+                RadialOutcome::Select(SelectionEdit::Step {
                     node: node_id,
                     step,
                     change: StepEdit::Voice(VoiceEdit::Sculpt(field, edit)),
                 })
             }
-            _ => Reply::Done,
+            _ => RadialOutcome::Done,
         }
     }
 }
@@ -384,7 +403,7 @@ mod tests {
         //    parameters without pushing/popping sub-rings; `0` resets default; `=` opens inline
         //    crown ValueInput and `Esc` returns to the radial; `Q` on a Sculpt petal opens `BIND ·`
         //    sub-ring; `Backspace` pops one ring; `Esc` cancels the whole radial.
-        app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
         assert_eq!(app.bindings().responder(), ResponderId::ActiveDeck);
 
         // `?` Help opens cleanly and returns to modeless `STUDIO` on `Esc`.
@@ -394,11 +413,8 @@ mod tests {
         assert_eq!(app.bindings().mode_name(), "STUDIO");
 
         // Summon radial on Mixer strip.
-        app.apply(crate::Command::OpenMenu(
-            RadialTarget::MixerRack { rack },
-            RadialOrigin::Keyboard,
-        ))
-        .unwrap();
+        app.open_menu(RadialTarget::MixerRack { rack }, RadialOrigin::Keyboard)
+            .unwrap();
         assert_eq!(app.bindings().responder(), ResponderId::Radial);
 
         let gain_addr = ParamRef::Out {
@@ -468,7 +484,7 @@ mod tests {
             .iter()
             .position(|row| *row == crate::SongPropRow::LaunchQuantize)
             .unwrap();
-        app.apply(
+        app.pointer_overlay(
             app.overlay_stamp()
                 .unwrap()
                 .respond(crate::pointer::SheetOp::SelectRow(launch)),
@@ -510,13 +526,12 @@ mod tests {
                 .petals[0]
                 .bindable
         };
-        app.apply(crate::Command::OpenMenu(target, RadialOrigin::Keyboard))
-            .unwrap();
+        app.open_menu(target, RadialOrigin::Keyboard).unwrap();
         assert!(bindable(&app));
         app.press_keys(["t"]).unwrap();
         assert!(!bindable(&app));
         let stamp = app.overlay_stamp().unwrap();
-        app.apply(stamp.respond(SheetOp::Ring(RingOp::Bind { index: 0 })))
+        app.pointer_overlay(stamp.respond(SheetOp::Ring(RingOp::Bind { index: 0 })))
             .unwrap();
         app.press_keys(["1"]).unwrap();
         assert_eq!(app.editor().overlays().radial().unwrap().depth(), 2);
@@ -542,7 +557,8 @@ mod tests {
             .find(|n| matches!(n.body, NodeBody::Notes { .. }))
             .unwrap()
             .id;
-        app.apply(Action::SelectNode { node: notes_id }).unwrap();
+        app.view(crate::ViewOp::SelectNode { node: notes_id })
+            .unwrap();
 
         // 1. Compose preset (`Arrange + Pattern + Rack`): focus Pattern while Rack
         //    is visible in its adjacent tile. Toggling `c` Phrase Bloom on Pattern and pressing `q`
@@ -620,7 +636,7 @@ mod tests {
         app.press_keys(["Esc"]).unwrap();
 
         // 5. Creating a new note node and toggling `c` activates `pattern_compose`.
-        app.apply(Action::CreateNode {
+        app.author(crate::MaterialEdit::CreateNode {
             name: Some("Fresh".into()),
             body: NodeBody::Notes {
                 length_steps: 4,
@@ -630,7 +646,7 @@ mod tests {
         .unwrap();
         app.press_keys(["2", "c"]).unwrap();
         assert!(app.editor().workspace().bloom().active());
-        app.apply(Action::New { title: None }).unwrap();
+        app.session(crate::SessionOp::New { title: None }).unwrap();
         assert!(!app.editor().workspace().bloom().active());
     }
 }

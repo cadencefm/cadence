@@ -43,7 +43,7 @@ impl RecoverySync {
         let checkpoint = self.0.as_mut().context("No session directory")?;
         let (project, flags) = load_session_recovery(&checkpoint.session)?
             .context("No crash-recovery snapshot found for this project")?;
-        app.apply(cadence_app::Command::Recover {
+        app.session(cadence_app::SessionOp::Recover {
             checkpoint: checkpoint.session.recovery_path(),
             project: Box::new(project),
             flags,
@@ -127,7 +127,7 @@ impl RecoverySync {
 mod tests {
     use super::*;
     use crate::host::FormatsHostIo;
-    use cadence_app::{Action, DocumentPath, Project, SoundRackRef};
+    use cadence_app::{DocumentPath, Project, SoundRackRef};
     use cadence_core::mixer::{LiveFlags, Rack};
     use cadence_core::rack::RackPatch;
     use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
@@ -147,7 +147,7 @@ mod tests {
 
     fn mute(app: &mut App, index: usize) {
         let lane = app.document().project().lanes[index].id;
-        app.apply(Action::SetLaneMuted { lane, muted: true })
+        app.live(cadence_app::LiveOp::set_lane_muted(lane, true))
             .unwrap();
     }
 
@@ -159,11 +159,11 @@ mod tests {
         let original = Project::demo();
         let path = dir.path().join("saved.json");
         let mut app = app_at(original.clone(), &path);
-        app.apply(cadence_app::StudioCommand::OpenRack(SoundRackRef::Rack(
+        app.studio(cadence_app::StudioCommand::OpenRack(SoundRackRef::Rack(
             original.lanes[0].rack,
         )))
         .unwrap();
-        app.apply(cadence_app::StudioCommand::BrowsePresets(
+        app.studio(cadence_app::StudioCommand::BrowsePresets(
             app.editor()
                 .workspace()
                 .active_voice_rack(app.document().project()),
@@ -179,7 +179,7 @@ mod tests {
         recovery
             .update(app.durable_document(), Some(start))
             .unwrap();
-        app.apply(cadence_app::Command::WriteProjectCopy(path.clone()))
+        app.session(cadence_app::SessionOp::WriteProjectCopy(path.clone()))
             .unwrap();
         let saved = cadence_formats::project::load_document(&path).unwrap();
         assert_eq!(saved.0, original);
@@ -199,7 +199,7 @@ mod tests {
         assert_eq!(project, original);
         assert_eq!(&flags, app.document().flags());
         assert_eq!(flags.muted_lanes.len(), 2);
-        app.apply(Action::Save { path }).unwrap();
+        app.session(cadence_app::SessionOp::Save { path }).unwrap();
         recovery.sync(app.durable_document()).unwrap();
         assert!(!session.has_recovery());
     }
@@ -225,14 +225,14 @@ mod tests {
             &load_session_recovery(&session).unwrap().unwrap().1,
             app.document().flags()
         );
-        app.apply(Action::New {
+        app.session(cadence_app::SessionOp::New {
             title: Some("Another song".into()),
         })
         .unwrap();
         recovery.flush_on_exit(app.durable_document()).unwrap();
         let (new_song, _) = load_session_recovery(&session).unwrap().unwrap();
         assert_eq!(new_song.title.as_str(), "Another song");
-        app.apply(Action::Undo).unwrap();
+        app.author(cadence_app::HistoryStep::Undo).unwrap();
         recovery.flush_on_exit(app.durable_document()).unwrap();
         let (restored, flags) = load_session_recovery(&session).unwrap().unwrap();
         assert_eq!(&restored, app.document().project());
@@ -298,12 +298,12 @@ mod tests {
         let mut original = app_at(project, &source.join("source.json"));
         let expected = source.join("pulse.wav").canonicalize().unwrap();
         original
-            .apply(cadence_app::StudioCommand::OpenRack(SoundRackRef::Rack(
+            .studio(cadence_app::StudioCommand::OpenRack(SoundRackRef::Rack(
                 rack_id,
             )))
             .unwrap();
         original
-            .apply(cadence_app::StudioCommand::BrowsePresets(
+            .studio(cadence_app::StudioCommand::BrowsePresets(
                 original
                     .editor()
                     .workspace()

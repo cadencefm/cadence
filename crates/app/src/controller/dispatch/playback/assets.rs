@@ -530,7 +530,7 @@ impl PreparedGrooves {
 mod tests {
     use super::*;
     use crate::App;
-    use crate::{Action, MemoryHostIo, Project};
+    use crate::{MemoryHostIo, Project};
     use cadence_core::filter_patterns::FilterEnvPreset;
 
     #[test]
@@ -546,11 +546,9 @@ mod tests {
             App::new_with_host_io(Project::empty(), "/studio/a/demo.json".into(), io.clone())
                 .unwrap();
         let external = PathBuf::from("/external");
-        app.apply(crate::Command::SupplyPresets(PresetCatalog::from_entries(
-            vec![external.clone()],
-            Vec::new(),
-            Vec::new(),
-        )))
+        app.session(crate::SessionOp::SupplyPresets(
+            PresetCatalog::from_entries(vec![external.clone()], Vec::new(), Vec::new()),
+        ))
         .unwrap();
         app.apply_config(UserConfig::default()).unwrap();
 
@@ -571,17 +569,26 @@ mod tests {
             ));
         };
         check(&app, 1);
-        app.apply(Action::SetTempo { bpm: 142.0 }).unwrap();
-        app.apply(Action::Save {
+        app.author(crate::ScoreEdit::SetTempo { bpm: 142.0 })
+            .unwrap();
+        app.session(crate::SessionOp::Save {
             path: "/studio/b/demo.json".into(),
         })
         .unwrap();
         check(&app, 2);
-        assert!(app.apply(Action::Undo).unwrap().samples_changed);
+        assert!(
+            app.author(crate::HistoryStep::Undo)
+                .unwrap()
+                .samples_changed
+        );
         check(&app, 1);
-        assert!(app.apply(Action::Redo).unwrap().samples_changed);
+        assert!(
+            app.author(crate::HistoryStep::Redo)
+                .unwrap()
+                .samples_changed
+        );
         check(&app, 2);
-        app.apply(Action::ReloadPresets).unwrap();
+        app.session(crate::SessionOp::ReloadPresets).unwrap();
         assert_eq!(
             app.assets().presets().roots(),
             &[PathBuf::from("/studio/b/presets")]

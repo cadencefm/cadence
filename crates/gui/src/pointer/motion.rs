@@ -4,14 +4,18 @@ use super::marquee::step_marquee_drag;
 use super::*;
 mod control;
 pub(super) use control::ControlDrag;
+use control::ControlStep;
 mod material;
 pub(super) use material::MaterialDrag;
+use material::MaterialStep;
 mod score;
 pub(super) use score::ScoreDrag;
+use score::ScoreStep;
 mod sample;
 pub(super) use sample::SampleDrag;
 mod workspace;
 pub(super) use workspace::WorkspaceDrag;
+use workspace::WorkspaceStep;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Timeline {
@@ -89,38 +93,6 @@ pub(super) struct Motion<'a> {
     pub hits: &'a HitMap,
 }
 
-mod output {
-    use super::*;
-    pub(super) struct Output<'a> {
-        app: &'a mut App,
-        result: &'a mut Outcome,
-        redraw: &'a mut bool,
-    }
-
-    impl<'a> Output<'a> {
-        pub(super) fn new(app: &'a mut App, result: &'a mut Outcome, redraw: &'a mut bool) -> Self {
-            Self {
-                app,
-                result,
-                redraw,
-            }
-        }
-
-        pub(super) fn emit(&mut self, op: impl Into<cadence_app::Command>) {
-            apply_op(self.app, op, self.result, self.redraw);
-        }
-
-        pub(super) fn changed(&self) -> bool {
-            self.result.changed
-        }
-
-        pub(super) fn redraw(&mut self) {
-            *self.redraw = true;
-        }
-    }
-}
-use output::Output;
-
 impl Motion<'_> {
     pub(super) fn apply(
         self,
@@ -129,16 +101,46 @@ impl Motion<'_> {
         outcome: &mut Outcome,
         redraw: &mut bool,
     ) {
-        let mut out = Output::new(app, outcome, redraw);
         let Self {
             pos, frame, hits, ..
         } = self;
         match drag {
-            ActiveDrag::Control(drag) => drag.step(self, &mut out),
-            ActiveDrag::Material(_, drag) => drag.step(self, &mut out),
-            ActiveDrag::Score(_, drag) => drag.step(self, &mut out),
-            ActiveDrag::Sample(drag) => drag.step(self, &mut out),
-            ActiveDrag::Workspace(drag) => drag.step(self, &mut out),
+            ActiveDrag::Control(drag) => drag.step(self, &mut |step| match step {
+                ControlStep::Drag(op) => {
+                    record_outcome(app.pointer_drag(op), outcome, redraw);
+                }
+                ControlStep::Lens(op) => {
+                    record_outcome(app.pointer_lens(op), outcome, redraw);
+                }
+            }),
+            ActiveDrag::Material(_, drag) => drag.step(self, &mut |step| match step {
+                MaterialStep::Drag(op) => record_outcome(app.pointer_drag(op), outcome, redraw),
+                MaterialStep::Material(op) => {
+                    record_outcome(app.pointer_material(op), outcome, redraw)
+                }
+                MaterialStep::Redraw => {
+                    *redraw = true;
+                    false
+                }
+            }),
+            ActiveDrag::Score(_, drag) => drag.step(self, &mut |step| match step {
+                ScoreStep::Drag(op) => {
+                    record_outcome(app.pointer_drag(op), outcome, redraw);
+                }
+                ScoreStep::Score(op) => {
+                    record_outcome(app.pointer_score(op), outcome, redraw);
+                }
+                ScoreStep::Redraw => *redraw = true,
+            }),
+            ActiveDrag::Sample(drag) => drag.step(self, &mut |op| {
+                record_outcome(app.pointer_lens(op), outcome, redraw);
+            }),
+            ActiveDrag::Workspace(drag) => drag.step(self, &mut |step| match step {
+                WorkspaceStep::View(op) => {
+                    record_outcome(app.view(op), outcome, redraw);
+                }
+                WorkspaceStep::Redraw => *redraw = true,
+            }),
             ActiveDrag::PatchCable(cable) => {
                 cable.move_to(pos);
                 *redraw = true;

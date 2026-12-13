@@ -7,8 +7,7 @@ use cadence_app::view::{DeckView, HelpTab, OverlayView, PatternContentView, UiMo
 use cadence_app::workflow::SoundChoice;
 use cadence_app::StudioCommand;
 use cadence_app::{
-    Action, App, ChainSite, ControlTarget, DeckKind, ExportSummary, FileHubTab, PlacedSound,
-    SongPropRow,
+    App, ChainSite, ControlTarget, DeckKind, ExportSummary, FileHubTab, PlacedSound, SongPropRow,
 };
 use cadence_core::config::ThemeId;
 use cadence_core::domain::{NoteGate, Velocity};
@@ -37,17 +36,17 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
             App::new_in_memory(Project::demo(), PathBuf::from("patterns_overlays.json")).unwrap();
         let seed_id = section_id_named(&app, "Seed");
         let motion_id = section_id_named(&app, "Motion");
-        app.apply(Action::DeleteSection { section: seed_id })
+        app.author(cadence_app::ScoreEdit::DeleteSection { section: seed_id })
             .unwrap();
-        app.apply(Action::DeleteSection { section: motion_id })
+        app.author(cadence_app::ScoreEdit::DeleteSection { section: motion_id })
             .unwrap();
-        app.apply(Action::CreateSection {
+        app.author(cadence_app::ScoreEdit::CreateSection {
             name: "Intro".into(),
             start_step: 0,
             length_steps: 4 * 16,
         })
         .unwrap();
-        app.apply(Action::CreateSection {
+        app.author(cadence_app::ScoreEdit::CreateSection {
             name: "Drop".into(),
             start_step: 4 * 16,
             length_steps: 4 * 16,
@@ -55,7 +54,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         .unwrap();
         // Build a sparse Notes node exercising sub-step subdivision (`×2`), probability (`?65%`),
         // and retrigger (`r3`) step badges.
-        app.apply(Action::CreateNode {
+        app.author(cadence_app::MaterialEdit::CreateNode {
             name: Some("SparseSparkle".into()),
             body: NodeBody::Notes {
                 length_steps: 16,
@@ -116,7 +115,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
                 gate: NoteGate::new(0.75).unwrap(),
             },
         ];
-        app.apply(Action::CreateNode {
+        app.author(cadence_app::MaterialEdit::CreateNode {
             name: Some("ChordVisual".into()),
             body: NodeBody::Notes {
                 length_steps: 16,
@@ -125,9 +124,11 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         })
         .unwrap();
         let chord_id = node_id_named(&app, "ChordVisual");
-        app.apply(Action::SelectNode { node: chord_id }).unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
-        app.apply(cadence_app::Cursor::Voice(1)).unwrap();
+        app.view(cadence_app::ViewOp::SelectNode { node: chord_id })
+            .unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+            .unwrap();
+        app.view(cadence_app::Cursor::Voice(1)).unwrap();
         app.press_keys(["c"]).unwrap();
         let fv_edit = app.frame_view(&snap, STATUS);
         assert_eq!(fv_edit.chrome.mode_kind, UiModeKind::Compose);
@@ -180,7 +181,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         );
 
         // 2. Values Pattern Deck: literal `VALUES` vs derived `DERIVED` pill
-        app.apply(Action::CreateNode {
+        app.author(cadence_app::MaterialEdit::CreateNode {
             name: Some("SweepCurve".into()),
             body: NodeBody::Values {
                 unit: ValueUnit::Normalized,
@@ -204,10 +205,12 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         })
         .unwrap();
         let sweep_id = node_id_named(&app, "SweepCurve");
-        app.apply(Action::SelectNode { node: sweep_id }).unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
+        app.view(cadence_app::ViewOp::SelectNode { node: sweep_id })
+            .unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+            .unwrap();
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
         let fv_val_lit = app.frame_view(&snap, STATUS);
         assert!(fv_val_lit.decks.iter().any(|d| matches!(
@@ -217,7 +220,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         )));
         let px_val_lit = render_checked(gpu, "pat-04-values-literal.png", &fv_val_lit, &dark, 0.20);
 
-        app.apply(Action::CreateNode {
+        app.author(cadence_app::MaterialEdit::CreateNode {
             name: Some("ShiftedSweep".into()),
             body: NodeBody::Apply {
                 op: TransformOp::Shift { steps: 4 },
@@ -228,7 +231,8 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         })
         .unwrap();
         let shifted_id = node_id_named(&app, "ShiftedSweep");
-        app.apply(Action::SelectNode { node: shifted_id }).unwrap();
+        app.view(cadence_app::ViewOp::SelectNode { node: shifted_id })
+            .unwrap();
         let fv_val_drv = app.frame_view(&snap, STATUS);
         assert!(fv_val_drv.decks.iter().any(|d| matches!(
             &d.view,
@@ -238,21 +242,21 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         let px_val_drv = render_checked(gpu, "pat-05-values-derived.png", &fv_val_drv, &dark, 0.20);
         assert!(frame_diff_ratio(&px_val_lit, &px_val_drv) > 0.002);
         if app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
 
         // 3. JAM mode electric violet HUD (Dark & Light)
-        app.apply(cadence_app::StudioCommand::ToggleJam).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleJam).unwrap();
         let fv_jam = app.frame_view(&snap, STATUS);
         assert_eq!(fv_jam.chrome.mode_kind, UiModeKind::Jam);
         let px_jam_dark = render_checked(gpu, "pat-06-jam-violet-dark.png", &fv_jam, &dark, 0.20);
         let px_jam_light =
             render_checked(gpu, "pat-07-jam-violet-light.png", &fv_jam, &light, 0.20);
         assert_ne!(px_jam_dark, px_jam_light);
-        app.apply(cadence_app::StudioCommand::LeaveJam).unwrap();
+        app.studio(cadence_app::StudioCommand::LeaveJam).unwrap();
 
         // 4. Song Properties modal: browse vs Edit sub-mode Scale update (Dark & Light)
-        app.apply(StudioCommand::SongProperties {
+        app.studio(StudioCommand::SongProperties {
             row: SongPropRow::Title,
             edit: false,
         })
@@ -269,13 +273,13 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
             &dark,
             0.15,
         );
-        app.apply(StudioCommand::SongProperties {
+        app.studio(StudioCommand::SongProperties {
             row: SongPropRow::Scale,
             edit: false,
         })
         .unwrap();
         let next_scale = cycle_scale(&scale_before, 1).intervals.to_vec();
-        app.apply(Action::SetKey {
+        app.author(cadence_app::ScoreEdit::SetKey {
             root_midi: app.document().project().root_midi,
             scale: next_scale,
         })
@@ -308,10 +312,12 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         // 5. Pattern Deck: sparse step badges (`×2`, `?65%`, `r3`) & `Variation` step delta highlights
         // First Esc exits Song Properties edit mode; second Esc closes the overlay.
         app.press_keys(["Esc", "Esc"]).unwrap();
-        app.apply(Action::SelectNode { node: sparse_id }).unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
+        app.view(cadence_app::ViewOp::SelectNode { node: sparse_id })
+            .unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+            .unwrap();
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
         let fv_sparse = app.frame_view(&snap, STATUS);
         assert!(
@@ -348,7 +354,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
             0.20,
         );
 
-        app.apply(Action::CreateNode {
+        app.author(cadence_app::MaterialEdit::CreateNode {
             name: Some("ChordVar".into()),
             body: NodeBody::Variation {
                 base: chord_id,
@@ -369,10 +375,12 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         })
         .unwrap();
         let var_id = node_id_named(&app, "ChordVar");
-        app.apply(Action::SelectNode { node: var_id }).unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
+        app.view(cadence_app::ViewOp::SelectNode { node: var_id })
+            .unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+            .unwrap();
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
         let fv_var = app.frame_view(&snap, STATUS);
         assert!(
@@ -398,11 +406,11 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         render_checked(gpu, "pat-11-variation-light.png", &fv_var, &light, 0.20);
         assert!(frame_diff_ratio(&px_sparse_dark, &px_var_dark) > 0.005);
         if app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
 
         // 6. Fuzzy Action Palette: empty, fuzzy filtered (Dark & Light), CMD passthrough
-        app.apply(StudioCommand::OpenPalette).unwrap();
+        app.studio(StudioCommand::OpenPalette).unwrap();
         let px_pal_empty = render_checked(
             gpu,
             "ov-07-palette-empty.png",
@@ -410,7 +418,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
             &dark,
             0.15,
         );
-        app.apply(StudioCommand::OpenPalette).unwrap();
+        app.studio(StudioCommand::OpenPalette).unwrap();
         app.press_keys([cadence_app::KeyStep::text("song key")])
             .unwrap();
         let fv_pal_fuzzy = app.frame_view(&snap, STATUS);
@@ -428,7 +436,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
             &light,
             0.15,
         );
-        app.apply(StudioCommand::OpenPalette).unwrap();
+        app.studio(StudioCommand::OpenPalette).unwrap();
         app.press_keys([cadence_app::KeyStep::text("bpm 136")])
             .unwrap();
         let px_pal_cmd = render_checked(
@@ -444,7 +452,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
 
         // 7. Rack Panel Rotary Knob Grid + ValueInput popover on Cutoff with live preview (Dark & Light)
         let rack_id = app.document().project().voice_racks().next().unwrap().id;
-        app.apply(StudioCommand::OpenRack(cadence_core::mixer::RackRef::Rack(
+        app.studio(StudioCommand::OpenRack(cadence_core::mixer::RackRef::Rack(
             rack_id,
         )))
         .unwrap();
@@ -462,7 +470,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
                 )
             })
             .expect("Cutoff control");
-        app.apply(cadence_app::Cursor::Control(cutoff_idx)).unwrap();
+        app.view(cadence_app::Cursor::Control(cutoff_idx)).unwrap();
         let fv_inst_edit = app.frame_view(&snap, STATUS);
         assert_eq!(fv_inst_edit.chrome.mode_kind, UiModeKind::Normal);
         render_checked(
@@ -523,7 +531,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         assert!(frame_diff_ratio(&px_pick_search, &px_pick_commit) > 0.0002);
         app.press_keys(["Esc", "Esc"]).unwrap();
 
-        app.apply(Action::SetTiming {
+        app.author(cadence_app::ScoreEdit::SetTiming {
             launch: Some(Boundary::Cycle { node: node0_id }),
             edits: Some(EditTiming::Launch),
             late_tolerance_steps: None,
@@ -535,7 +543,8 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         );
 
         // 9. Pattern Derive 16-ops overlay (with Cycle pill active in Chrome)
-        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+            .unwrap();
         app.press_keys([
             cadence_app::KeyStep::text("dDeriveTest"),
             cadence_app::KeyStep::stroke("Enter"),
@@ -574,10 +583,10 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         let mut take_app = crate::common::app_with_sample_library(Project::demo(), save_path, lib);
 
         take_app
-            .apply(Action::SetTakeArmed { armed: true })
+            .live(cadence_app::LiveOp::set_take_armed(true))
             .unwrap();
         take_app
-            .apply(StudioCommand::GoDeck(DeckKind::Take))
+            .studio(StudioCommand::GoDeck(DeckKind::Take))
             .unwrap();
         render_checked(
             gpu,
@@ -593,19 +602,27 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             0.15,
         );
 
-        take_app.apply(Action::Play { playing: true }).unwrap();
-        take_app.apply(Action::Advance { steps: 16 }).unwrap();
-        take_app.apply(Action::SetTempo { bpm: 142.0 }).unwrap();
-        take_app.apply(Action::Advance { steps: 64 }).unwrap();
         take_app
-            .apply(StudioCommand::GoDeck(DeckKind::Take))
+            .live(cadence_app::LiveOp::Play { playing: true })
+            .unwrap();
+        take_app
+            .live(cadence_app::LiveOp::Advance { steps: 16 })
+            .unwrap();
+        take_app
+            .author(cadence_app::ScoreEdit::SetTempo { bpm: 142.0 })
+            .unwrap();
+        take_app
+            .live(cadence_app::LiveOp::Advance { steps: 64 })
+            .unwrap();
+        take_app
+            .studio(StudioCommand::GoDeck(DeckKind::Take))
             .unwrap();
         for (bar_index, modifiers) in [
             (1, cadence_app::KeyModifiers::NONE),
             (3, cadence_app::KeyModifiers::SHIFT),
         ] {
             take_app
-                .apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
+                .pointer_performance(cadence_app::pointer::PerformanceOp::SelectTakeBar {
                     bar_index,
                     modifiers,
                 })
@@ -631,18 +648,18 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         );
 
         take_app
-            .apply(Action::SetTakeArmed { armed: false })
+            .live(cadence_app::LiveOp::set_take_armed(false))
             .unwrap();
-        take_app.apply(Action::Stop).unwrap();
+        take_app.live(cadence_app::LiveOp::Stop).unwrap();
         take_app
-            .apply(Action::CreateRack {
+            .author(cadence_app::RackOp::CreateRack {
                 name: "DrumBox".into(),
                 role: cadence_core::mixer::RackRole::Voice,
                 sound: Some(SoundChoice::Template(RackTemplate::Sampler)),
             })
             .unwrap();
-        take_app.apply(cadence_app::Cursor::Panel(1)).unwrap();
-        take_app.apply(cadence_app::Cursor::Control(0)).unwrap();
+        take_app.view(cadence_app::Cursor::Panel(1)).unwrap();
+        take_app.view(cadence_app::Cursor::Control(0)).unwrap();
         take_app
             .press_keys([
                 cadence_app::KeyStep::stroke("Enter"),
@@ -696,7 +713,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             Arc::clone(&io) as Arc<dyn HostIo>,
         )
         .unwrap();
-        app.apply(cadence_app::Action::ReloadPresets).unwrap();
+        app.session(cadence_app::SessionOp::ReloadPresets).unwrap();
         app.apply_config(cadence_core::config::UserConfig {
             recent_projects: vec!["/virtual/studio/session.json".into()],
             show_output_monitor: app.editor().workspace().monitor_visible(),
@@ -706,19 +723,32 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         app.set_config_persist_on_change(false);
         let snap = build_snapshot(app.document().project(), 24);
 
-        app.apply(cadence_app::StudioCommand::FileHub(
+        app.studio(cadence_app::StudioCommand::FileHub(
             cadence_app::FileHubTarget::Tab(FileHubTab::Quick),
         ))
         .unwrap();
+        let fv_quick = app.frame_view(&snap, STATUS);
+        render_checked(gpu, "ov-19-filehub-quick.png", &fv_quick, &dark, 0.20);
+        let mut fv_quick_85 = fv_quick.clone();
+        fv_quick_85.chrome.ui_scale = 0.85;
         render_checked(
             gpu,
-            "ov-19-filehub-quick.png",
-            &app.frame_view(&snap, STATUS),
+            "ov-19-filehub-quick-85-dark.png",
+            &fv_quick_85,
             &dark,
             0.20,
         );
+        let mut fv_quick_150 = fv_quick.clone();
+        fv_quick_150.chrome.ui_scale = 1.50;
+        render_checked(
+            gpu,
+            "ov-19-filehub-quick-150-light.png",
+            &fv_quick_150,
+            &light,
+            0.20,
+        );
 
-        app.apply(cadence_app::StudioCommand::FileHub(
+        app.studio(cadence_app::StudioCommand::FileHub(
             cadence_app::FileHubTarget::Tab(FileHubTab::Browse),
         ))
         .unwrap();
@@ -751,7 +781,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             0.15,
         );
 
-        app.apply(cadence_app::StudioCommand::FileHub(
+        app.studio(cadence_app::StudioCommand::FileHub(
             cadence_app::FileHubTarget::Tab(FileHubTab::Import),
         ))
         .unwrap();
@@ -763,7 +793,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             0.20,
         );
 
-        app.apply(cadence_app::StudioCommand::FileHub(
+        app.studio(cadence_app::StudioCommand::FileHub(
             cadence_app::FileHubTarget::Tab(FileHubTab::Export),
         ))
         .unwrap();
@@ -795,8 +825,8 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         })
         .unwrap();
         app.set_config_persist_on_change(false);
-        app.apply(StudioCommand::OpenSettings).unwrap();
-        app.apply(
+        app.studio(StudioCommand::OpenSettings).unwrap();
+        app.pointer_overlay(
             app.overlay_stamp()
                 .unwrap()
                 .respond(cadence_app::pointer::SheetOp::SelectRow(2)),
@@ -833,7 +863,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         })
         .unwrap();
         app.set_config_persist_on_change(false);
-        app.apply(
+        app.pointer_overlay(
             app.overlay_stamp()
                 .unwrap()
                 .respond(cadence_app::pointer::SheetOp::SelectRow(15)),
@@ -866,7 +896,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
 
         // 5. Wrapped Sample Assets Inspect overlay on a narrow `1024×680` viewport
         gpu.resize(1024, 680);
-        take_app.apply(StudioCommand::OpenPalette).unwrap();
+        take_app.studio(StudioCommand::OpenPalette).unwrap();
         take_app
             .press_keys([cadence_app::KeyStep::text(
                 "Inspect Sample Assets & Readiness",
@@ -889,7 +919,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         // 6. Help overlay: zero-ellipsis & zero-missing-glyph across ALL tabs at 1440×860 & 1100×720
         gpu.resize(DEFAULT_W, DEFAULT_H);
         for (tab_idx, tab) in HelpTab::ALL.iter().copied().enumerate() {
-            app.apply(StudioCommand::OpenHelp {
+            app.studio(StudioCommand::OpenHelp {
                 tab: Some(tab),
                 scroll: 0,
             })
@@ -917,7 +947,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         }
 
         // Scroll `All` tab to confirm variable-height scroll window changes frame
-        app.apply(StudioCommand::OpenHelp {
+        app.studio(StudioCommand::OpenHelp {
             tab: Some(HelpTab::All),
             scroll: 0,
         })
@@ -929,7 +959,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             &dark,
             0.25,
         );
-        app.apply(StudioCommand::OpenHelp {
+        app.studio(StudioCommand::OpenHelp {
             tab: Some(HelpTab::All),
             scroll: 30,
         })
@@ -944,7 +974,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         assert_ne!(px_all_top, px_all_scrolled);
 
         // `Navigate` tab (Dark & Light)
-        app.apply(StudioCommand::OpenHelp {
+        app.studio(StudioCommand::OpenHelp {
             tab: Some(HelpTab::Navigate),
             scroll: 0,
         })
@@ -956,7 +986,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         assert_ne!(px_nav_dark, px_nav_light);
 
         // `Sound & FX` tab at `1100×720` (Dark & Light via HeadlessGpu::resize)
-        app.apply(StudioCommand::OpenHelp {
+        app.studio(StudioCommand::OpenHelp {
             tab: Some(HelpTab::SoundFx),
             scroll: 0,
         })
@@ -990,7 +1020,7 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
         let mut app =
             App::new_in_memory(Project::empty(), PathBuf::from("lane_placement_chain.json"))
                 .unwrap();
-        app.apply(Action::PlacedLane {
+        app.author(cadence_app::ScoreEdit::PlacedLane {
             name: "Ghost".into(),
             sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
             length_steps: 4,
@@ -1001,7 +1031,7 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
             voice: VoiceSlots::default(),
         })
         .unwrap();
-        app.apply(Action::PlacedLane {
+        app.author(cadence_app::ScoreEdit::PlacedLane {
             name: "Hats".into(),
             sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
             length_steps: 8,
@@ -1025,7 +1055,7 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
             },
         })
         .unwrap();
-        app.apply(Action::CreateNode {
+        app.author(cadence_app::MaterialEdit::CreateNode {
             name: Some("CtrlSweep".into()),
             body: NodeBody::Values {
                 unit: ValueUnit::Normalized,
@@ -1045,7 +1075,7 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
 
         // Named shared TimeScale transform (`×2`), bypassed Velocity stage (`BYP`),
         // and an unresolved Control stage (`⚠ CTRL` + warning banner).
-        app.apply(Action::Wrap {
+        app.author(cadence_app::MaterialEdit::Wrap {
             site: ChainSite::Placement(hats_placement),
             transform: TransformOp::TimeScale { num: 3, den: 1 },
             side: Vec::new(),
@@ -1053,12 +1083,12 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
         })
         .unwrap();
         let triplet_id = node_id_named(&app, "TripletDrive");
-        app.apply(Action::AddLaunchable {
+        app.author(cadence_app::ScoreEdit::AddLaunchable {
             lane: ghost_lane,
             entry: cadence_core::material::Launchable::new(triplet_id),
         })
         .unwrap();
-        app.apply(Action::Wrap {
+        app.author(cadence_app::MaterialEdit::Wrap {
             site: ChainSite::Placement(hats_placement),
             transform: TransformOp::Velocity { scale: 0.72 },
             side: Vec::new(),
@@ -1066,12 +1096,12 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
         })
         .unwrap();
         let vel_id = node_id_named(&app, "VelDip");
-        app.apply(Action::SetNodeBypass {
+        app.author(cadence_app::MaterialEdit::SetNodeBypass {
             node: vel_id,
             bypassed: true,
         })
         .unwrap();
-        app.apply(Action::Wrap {
+        app.author(cadence_app::MaterialEdit::Wrap {
             site: ChainSite::Placement(hats_placement),
             transform: TransformOp::Control {
                 target: "missing_param".into(),
@@ -1083,7 +1113,7 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
         // Set ContextMode::Own on the placement so ContextMode renders visibly in Placement detail.
         let mut p_edit = app.document().project().lane(hats_lane).unwrap().placements[0].clone();
         p_edit.context = ContextMode::Own;
-        app.apply(Action::Edit {
+        app.author(cadence_app::MaterialEdit::Edit {
             edit: cadence_core::material::Edit::PutPlacement {
                 lane: hats_lane,
                 placement: p_edit,
@@ -1095,7 +1125,7 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
 
         // 1. Material Rack (`Panel`) + Score inline Placement bar + `Compare` overlay + `Trace step`:
         //    multi-stage chain (`TripletDrive` ×2, bypassed `VelDip`, `BadCtrl` ← side curve).
-        app.apply(StudioCommand::OpenPlacement(hats_placement))
+        app.studio(StudioCommand::OpenPlacement(hats_placement))
             .unwrap();
         let pat_tile = app
             .frame_view(&snap, STATUS)
@@ -1104,9 +1134,11 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
             .find(|d| d.kind == DeckKind::Pattern)
             .expect("Material Rack tile")
             .id;
-        app.apply(cadence_app::pointer::MaterialOp::ToggleMaterialTrace { tile: pat_tile })
-            .unwrap();
-        app.apply(cadence_app::pointer::ScoreOp::ToggleScoreCompare)
+        app.pointer_material(cadence_app::pointer::MaterialOp::ToggleMaterialTrace {
+            tile: pat_tile,
+        })
+        .unwrap();
+        app.pointer_score(cadence_app::pointer::ScoreOp::ToggleScoreCompare)
             .unwrap();
         let fv_panel = app.frame_view(&snap, STATUS);
         let pat_view = fv_panel
@@ -1183,7 +1215,7 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
         );
 
         // 2. Material Rack (`Patchbay` DAG rendered via `cable_graph.rs` SPOT).
-        app.apply(cadence_app::pointer::MaterialOp::SetMaterialRackTab {
+        app.pointer_material(cadence_app::pointer::MaterialOp::SetMaterialRackTab {
             tile: pat_tile,
             tab: cadence_app::MaterialRackTab::Patchbay,
         })
@@ -1206,14 +1238,14 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
             &light,
             0.12,
         );
-        app.apply(cadence_app::pointer::MaterialOp::SetMaterialRackTab {
+        app.pointer_material(cadence_app::pointer::MaterialOp::SetMaterialRackTab {
             tile: pat_tile,
             tab: cadence_app::MaterialRackTab::Panel,
         })
         .unwrap();
 
         // 3. Lane focus opens Sound Rack + Score inline `Lane` bar.
-        app.apply(StudioCommand::InspectLane(hats_lane)).unwrap();
+        app.studio(StudioCommand::InspectLane(hats_lane)).unwrap();
         let fv_lane = app.frame_view(&snap, STATUS);
         let px_lane = render_checked(
             gpu,
@@ -1225,14 +1257,16 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
         assert!(frame_diff_ratio(&px_panel_dark, &px_lane) > 0.005);
 
         // 4. Standalone `Orbit` Lens opened by activating a Section (Dark, Light, and `150%` scale).
-        app.apply(Action::CreateSection {
+        app.author(cadence_app::ScoreEdit::CreateSection {
             name: "Groove".into(),
             start_step: 0,
             length_steps: 64,
         })
         .unwrap();
-        app.apply(cadence_app::pointer::PerformanceOp::OpenBankSectionDetail { index: 0 })
-            .unwrap();
+        app.pointer_performance(cadence_app::pointer::PerformanceOp::OpenBankSectionDetail {
+            index: 0,
+        })
+        .unwrap();
         let fv_sec_orbit = app.frame_view(&snap, STATUS);
         let orbit_sec = fv_sec_orbit
             .decks
@@ -1280,9 +1314,9 @@ fn gpu_renders_capsule_radial_tether_sculpt_petals_bind_subring_and_leaders() {
 
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("radial_overlays.json")).unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
 
         let rack_id = app.document().project().racks[0].id;
@@ -1293,14 +1327,14 @@ fn gpu_renders_capsule_radial_tether_sculpt_petals_bind_subring_and_leaders() {
         };
         // Bind Macro M1 to Fader so the root Mixer Capsule Radial renders modulated Fader (M1 badge + delta span)
         // alongside bipolar center-outward Pan and contextual Action / SubRing (`▸`) petals.
-        app.apply(Action::BindMacro {
+        app.author(cadence_app::ParamOp::BindMacro {
             index: 0,
             target: gain_addr,
             min: 0.25,
             max: 0.90,
         })
         .unwrap();
-        app.apply(Action::SetMacro {
+        app.author(cadence_app::ParamOp::SetMacro {
             index: 0,
             value: 0.68,
         })
@@ -1313,7 +1347,7 @@ fn gpu_renders_capsule_radial_tether_sculpt_petals_bind_subring_and_leaders() {
             .find(|r| r.role() == cadence_core::mixer::RackRole::Return)
             .map(|r| r.id)
         {
-            app.apply(Action::SetParam {
+            app.author(cadence_app::ParamOp::SetParam {
                 address: ParamRef::Send {
                     rack,
                     target: ret_id,
@@ -1328,10 +1362,10 @@ fn gpu_renders_capsule_radial_tether_sculpt_petals_bind_subring_and_leaders() {
         let px_closed = render_checked(gpu, "rad-00-mixer-closed.png", &fv_closed, &dark, 0.15);
 
         // 1. Viewport-clamped Capsule Radial near top-left edge -> dashed quadratic Bézier tether + Sculpt capsules (Dark & Studio Light).
-        app.apply(cadence_app::Command::OpenMenu(
+        app.open_menu(
             cadence_app::RadialTarget::MixerRack { rack },
             cadence_app::RadialOrigin::Pointer { x: 56.0, y: 88.0 },
-        ))
+        )
         .unwrap();
         let fv_root_dark = app.frame_view(&snap, STATUS);
         assert!(matches!(fv_root_dark.overlay, Some(OverlayView::Radial(_))));
@@ -1409,13 +1443,15 @@ fn gpu_renders_arrange_and_pattern_multi_selection_highlights() {
             .find(|n| matches!(n.body, NodeBody::Notes { .. }))
             .unwrap()
             .id;
-        app.apply(Action::SelectNode { node: notes_id }).unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
+        app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+            .unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+            .unwrap();
 
         let fv_base = app.frame_view(&snap, STATUS);
         let px_base = render_checked(gpu, "pat-multi-select-00-base.png", &fv_base, &dark, 0.15);
 
-        app.apply(
+        app.pointer_material(
             cadence_app::pointer::MaterialOp::MarqueeSelectPatternNotes {
                 start_step: 0,
                 end_step: 7,
@@ -1424,7 +1460,7 @@ fn gpu_renders_arrange_and_pattern_multi_selection_highlights() {
             },
         )
         .unwrap();
-        app.apply(cadence_app::pointer::ScoreOp::MarqueeSelectArrange {
+        app.pointer_score(cadence_app::pointer::ScoreOp::MarqueeSelectArrange {
             start_row: 0,
             end_row: 2,
             start_step: 0,
@@ -1491,7 +1527,7 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
             .expect("init Shared Ground app");
 
         // 1. 6-ring `Shared Ground` `Detail::Section` (`~Chorus`, pass #1).
-        app.apply(cadence_app::pointer::ScoreOp::OpenArrangeSection {
+        app.pointer_score(cadence_app::pointer::ScoreOp::OpenArrangeSection {
             instance_id: chorus_inst1,
         })
         .unwrap();
@@ -1506,7 +1542,7 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
 
         // 2. 6-ring `Shared Ground` `Detail::Placement` (`Bass` in `~Chorus`):
         //    identical canonical ring order & lane colors, highlighting `Bass` hero ring in place.
-        app.apply(cadence_app::pointer::ScoreOp::SelectOrbitPlacement {
+        app.pointer_score(cadence_app::pointer::ScoreOp::SelectOrbitPlacement {
             lane_id: bass_lane_id,
             placement_id: chorus_bass_pl_id,
             start_step: 128,
@@ -1537,11 +1573,8 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
 
         // 3. Soloing `Bass` (`SetLaneSolo`) lights the `Bass` `[S]` badge in `Arrange` and dims
         //    non-soloed `Conductor Orbit` rings while keeping canonical lane order & colors.
-        app.apply(Action::SetLaneSolo {
-            lane: bass_lane_id,
-            solo: true,
-        })
-        .unwrap();
+        app.live(cadence_app::LiveOp::set_lane_solo(bass_lane_id, true))
+            .unwrap();
         let fv_solo = app.frame_view(&snap, STATUS);
         let px_solo = render_checked(
             gpu,
@@ -1551,16 +1584,13 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
             0.12,
         );
         assert!(frame_diff_ratio(&px_pl, &px_solo) > 0.001);
-        app.apply(Action::SetLaneSolo {
-            lane: bass_lane_id,
-            solo: false,
-        })
-        .unwrap();
+        app.live(cadence_app::LiveOp::set_lane_solo(bass_lane_id, false))
+            .unwrap();
 
         // 4. `Workflow` `DraftView` sheet (`NEW PLACED LANE`) with `Cmd/Ctrl+Enter commit`
         //    and clickable `[Commit]` / `[Cancel]` pills in the footer.
         app.press_keys(["Ctrl+n"]).unwrap();
-        app.apply(
+        app.pointer_overlay(
             app.overlay_stamp()
                 .unwrap()
                 .respond(cadence_app::pointer::SheetOp::ActivateRow(0)),
@@ -1603,8 +1633,9 @@ fn gpu_inspect_last_page_fits_narrow_cards_across_text_scales() {
                     ..Default::default()
                 })
                 .unwrap();
-                app.apply(Action::SelectNode { node: 4 }).unwrap();
-                app.apply(StudioCommand::OpenPalette).unwrap();
+                app.view(cadence_app::ViewOp::SelectNode { node: 4 })
+                    .unwrap();
+                app.studio(StudioCommand::OpenPalette).unwrap();
                 app.press_keys([cadence_app::KeyStep::text("Inspect Node Dependencies")])
                     .unwrap();
                 app.press_keys(["Enter"]).unwrap();

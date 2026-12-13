@@ -219,12 +219,10 @@ impl crate::workspace::Workspace {
         assets: &AssetCatalogs,
         key: ModuleSampleKey,
         frame: usize,
-    ) -> Reply {
-        let Some(smp) = crate::param_ops::sampler_module(document.project(), key) else {
-            return Reply::Done;
-        };
+    ) -> Option<String> {
+        let smp = crate::param_ops::sampler_module(document.project(), key)?;
         let Some(sample) = assets.resolved().sample(key) else {
-            return Reply::Message(SAMPLE_REQUIRED.into());
+            return Some(SAMPLE_REQUIRED.into());
         };
         self.seek_sample(frame, sample.frames);
         let frames = sample.frames;
@@ -242,7 +240,7 @@ impl crate::workspace::Workspace {
         } else {
             "FREE"
         };
-        Reply::Message(format!(
+        Some(format!(
             "Sample · {time_str} (f{cursor}){slice_hint} · {snap}"
         ))
     }
@@ -287,12 +285,31 @@ pub(in crate::controller) enum SliceEdit {
     Clear,
 }
 
-pub(in crate::controller) fn assign_sample(key: ModuleSampleKey) -> Reply {
-    Reply::Browse(browser::BrowserTarget::AssignModule {
+/// Sample deck interactions can only audition slices, browse/assign media,
+/// edit sample regions/slices/processing, update sample toolbar settings, or write RIFF metadata.
+pub(in crate::controller) enum SampleOutcome {
+    Done,
+    Message(String),
+    Audition(AuditionRequest),
+    Browse(browser::BrowserTarget),
+    SampleEdit(SampleEdit),
+    SampleSetting(workspace::SampleSetting),
+    Author(Box<SongOp>),
+    WriteMetadata(ModuleSampleKey),
+    Prompt(Box<value_editor::ValueInput>, String),
+    OpenRadial {
+        target: RadialTarget,
+        origin: RadialOrigin,
+    },
+    Command(ModuleSampleKey, SampleCommand),
+}
+
+pub(in crate::controller) fn assign_sample(key: ModuleSampleKey) -> browser::BrowserTarget {
+    browser::BrowserTarget::AssignModule {
         rack: key.rack_id,
         zone_id: key.zone_id,
         module_id: Some(key.module_id),
-    })
+    }
 }
 
 /// A sample gesture reads one validated module and its decoded buffer.
@@ -325,7 +342,7 @@ impl<'a> SampleLens<'a> {
         start: Option<usize>,
         end: Option<usize>,
         drag: PointerDragSession,
-    ) -> Reply {
+    ) -> SampleEdit {
         let sampler = self.sampler;
         let sample = self.sample;
         let handles = region.handles(
@@ -357,28 +374,31 @@ impl<'a> SampleLens<'a> {
                 ..Default::default()
             },
         };
-        Reply::SampleEdit(SampleEdit::Region {
+        SampleEdit::Region {
             target: self.key,
             change,
-        })
+        }
     }
 
-    pub(super) fn nudge(&self, dir: i8, coarse: bool, repeat: bool) -> Result<Reply> {
+    pub(super) fn nudge(&self, dir: i8, coarse: bool, repeat: bool) -> Result<SampleOutcome> {
         let ui = self.workspace.sample();
         let target = self.key;
         Ok(match ui.toolbar_field() {
-            SampleToolbarField::SnapZero if repeat => Reply::Done,
-            SampleToolbarField::LoopXfade => Reply::command(HandGesture::Nudge {
-                address: ParamRef::Module {
-                    rack: target.rack_id,
-                    zone: target.zone_id,
-                    module: target.module_id,
-                    param: ModuleParam::LoopXfade,
-                },
-                direction: dir,
-                coarse,
-                repeat,
-            }),
+            SampleToolbarField::SnapZero if repeat => SampleOutcome::Done,
+            SampleToolbarField::LoopXfade => SampleOutcome::Author(Box::new(
+                HandGesture::Nudge {
+                    address: ParamRef::Module {
+                        rack: target.rack_id,
+                        zone: target.zone_id,
+                        module: target.module_id,
+                        param: ModuleParam::LoopXfade,
+                    },
+                    direction: dir,
+                    coarse,
+                    repeat,
+                }
+                .into(),
+            )),
             SampleToolbarField::Cursor => {
                 let sample = self.sample.context(SAMPLE_REQUIRED)?;
                 let frames = sample.frames;
@@ -400,7 +420,7 @@ impl<'a> SampleLens<'a> {
                 } else {
                     current.saturating_add(distance)
                 };
-                Reply::SampleEdit(SampleEdit::Marker {
+                SampleOutcome::SampleEdit(SampleEdit::Marker {
                     target,
                     index: marker.index,
                     frame,
@@ -409,11 +429,11 @@ impl<'a> SampleLens<'a> {
             }
             _ => ui
                 .nudged_setting(dir, coarse)
-                .map_or(Reply::Done, Reply::SampleSetting),
+                .map_or(SampleOutcome::Done, SampleOutcome::SampleSetting),
         })
     }
 
-    pub(super) fn reset(&self) -> Reply {
+    pub(super) fn reset(&self) -> SampleOutcome {
         let ui = self.workspace.sample();
         let ModuleSampleKey {
             rack_id: rack,
@@ -421,36 +441,42 @@ impl<'a> SampleLens<'a> {
             module_id: module,
         } = self.key;
         match ui.toolbar_field() {
-            SampleToolbarField::LoopXfade => Reply::command(HandGesture::Reset(ParamRef::Module {
-                rack,
-                zone,
-                module,
-                param: ModuleParam::LoopXfade,
-            })),
-            SampleToolbarField::Cursor => Reply::command(Action::SetSamplerRegion {
-                rack,
-                zone,
-                module,
-                sample_start: Some(0),
-                sample_end: Some(0),
-                loop_mode: Some(SampleLoopMode::Off),
-                loop_start: Some(0),
-                loop_end: Some(0),
-                loop_xfade_ms: None,
-            }),
+            SampleToolbarField::LoopXfade => SampleOutcome::Author(Box::new(
+                HandGesture::Reset(ParamRef::Module {
+                    rack,
+                    zone,
+                    module,
+                    param: ModuleParam::LoopXfade,
+                })
+                .into(),
+            )),
+            SampleToolbarField::Cursor => SampleOutcome::Author(Box::new(
+                SampleSongOp::SetSamplerRegion {
+                    rack,
+                    zone,
+                    module,
+                    sample_start: Some(0),
+                    sample_end: Some(0),
+                    loop_mode: Some(SampleLoopMode::Off),
+                    loop_start: Some(0),
+                    loop_end: Some(0),
+                    loop_xfade_ms: None,
+                }
+                .into(),
+            )),
             _ => ui
                 .default_setting()
-                .map_or(Reply::Done, Reply::SampleSetting),
+                .map_or(SampleOutcome::Done, SampleOutcome::SampleSetting),
         }
     }
 
-    pub(super) fn cycle_loop(&self) -> Reply {
+    pub(super) fn cycle_loop(&self) -> SampleSongOp {
         let ModuleSampleKey {
             rack_id: rack,
             zone_id: zone,
             module_id: module,
         } = self.key;
-        Reply::command(Action::SetSamplerRegion {
+        SampleSongOp::SetSamplerRegion {
             rack,
             zone,
             module,
@@ -460,7 +486,7 @@ impl<'a> SampleLens<'a> {
             loop_start: None,
             loop_end: None,
             loop_xfade_ms: None,
-        })
+        }
     }
 }
 
@@ -477,33 +503,43 @@ impl SampleCommand {
         playback: &Playback,
         assets: &AssetCatalogs,
         key: ModuleSampleKey,
-    ) -> Result<Reply> {
+    ) -> Result<SampleOutcome> {
         let ModuleSampleKey {
             rack_id: rack,
             zone_id: zone,
             module_id: module,
         } = key;
         Ok(match self {
-            Self::Audition => Reply::Audition(AuditionRequest::Slice(key)),
-            Self::DetectHits => Reply::SampleEdit(SampleEdit::Slices(key, SliceEdit::Detect)),
-            Self::Grid => Reply::SampleEdit(SampleEdit::Slices(key, SliceEdit::Grid)),
-            Self::ClearSlices => Reply::SampleEdit(SampleEdit::Slices(key, SliceEdit::Clear)),
-            Self::RenameSlice(index) => {
-                value_editor::Fields::new(playback, editor.workspace(), assets)
-                    .begin_rename_sample_slice(rack, zone, module, index)?
+            Self::Audition => SampleOutcome::Audition(AuditionRequest::Slice(key)),
+            Self::DetectHits => {
+                SampleOutcome::SampleEdit(SampleEdit::Slices(key, SliceEdit::Detect))
             }
-            Self::Process(edit) => Reply::command(Action::ProcessSample {
+            Self::Grid => SampleOutcome::SampleEdit(SampleEdit::Slices(key, SliceEdit::Grid)),
+            Self::ClearSlices => {
+                SampleOutcome::SampleEdit(SampleEdit::Slices(key, SliceEdit::Clear))
+            }
+            Self::RenameSlice(index) => {
+                let prompt = value_editor::Fields::new(playback, editor.workspace(), assets)
+                    .begin_rename_sample_slice(rack, zone, module, index)?;
+                SampleOutcome::Prompt(prompt.input, prompt.status)
+            }
+            Self::Process(edit) => SampleOutcome::Author(Box::new(
+                SampleSongOp::ProcessSample {
+                    rack,
+                    zone,
+                    module,
+                    edit,
+                }
+                .into(),
+            )),
+            Self::WriteMetadata => SampleOutcome::WriteMetadata(key),
+            Self::BuildKit => SampleOutcome::Message(editor.open_slice_to_kit_picker(
+                playback.document(),
+                assets,
                 rack,
                 zone,
                 module,
-                edit,
-            }),
-            Self::WriteMetadata => {
-                Reply::command(Action::WriteSampleRiffMetadata { rack, zone, module })
-            }
-            Self::BuildKit => {
-                editor.open_slice_to_kit_picker(playback.document(), assets, rack, zone, module)?
-            }
+            )?),
         })
     }
 }
@@ -547,7 +583,7 @@ mod tests {
     fn sampler_crossfade_uses_the_same_domain_for_region_edits_and_nudges() {
         let (mut app, (rack, zone, module)) = sampler_session();
         let set = |app: &mut App, ms| {
-            app.apply(Action::SetSamplerRegion {
+            app.author(crate::SampleSongOp::SetSamplerRegion {
                 rack,
                 zone,
                 module,
@@ -573,7 +609,7 @@ mod tests {
             coarse,
             repeat: false,
         };
-        app.apply(nudge(true)).unwrap();
+        app.author(nudge(true)).unwrap();
         assert_eq!(
             crate::param_ops::sampler_module(
                 app.document().project(),
@@ -595,10 +631,10 @@ mod tests {
                 max
             );
         }
-        app.apply(HandGesture::Reset(address)).unwrap();
+        app.author(HandGesture::Reset(address)).unwrap();
         let initial = cadence_core::rack::SamplerParams::default().loop_xfade_ms;
         for (coarse, expected) in [(false, initial + 1.0), (true, initial + 6.0)] {
-            app.apply(nudge(coarse)).unwrap();
+            app.author(nudge(coarse)).unwrap();
             assert_eq!(
                 crate::param_ops::sampler_module(
                     app.document().project(),
@@ -614,7 +650,7 @@ mod tests {
     #[test]
     fn enabling_a_loop_sustains_the_voice_and_preserves_explicit_handles() {
         let (mut app, (rack, zone, module)) = sampler_session();
-        app.apply(Action::SetSamplerRegion {
+        app.author(crate::SampleSongOp::SetSamplerRegion {
             rack,
             zone,
             module,

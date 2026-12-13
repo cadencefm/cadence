@@ -441,7 +441,7 @@ impl DurableDocument<'_> {
             .with_context(|| format!("Could not load processed WAV saved at {}", path.display()))
     }
 
-    /// Execute `Action::WriteSampleRiffMetadata`: losslessly rewrite RIFF `inst`/`smpl`/`cue `/`LIST/adtl/labl`
+    /// Execute `SessionOp::WriteSampleRiffMetadata`: losslessly rewrite RIFF `inst`/`smpl`/`cue `/`LIST/adtl/labl`
     /// chunks inside the source WAV file via `HostIo` without touching audio PCM/compressed frames.
     pub(in crate::controller::dispatch) fn write_sample_metadata(
         &self,

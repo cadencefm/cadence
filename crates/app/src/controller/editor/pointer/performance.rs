@@ -1,6 +1,6 @@
 use super::*;
 
-/// Performance commands dispatched through [`App::apply`].
+/// Performance commands dispatched through [`App::pointer_performance`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum PerformanceOp {
     BeginMacroAssignment(u8),
@@ -48,41 +48,59 @@ pub enum PerformanceOp {
     },
 }
 
+/// Typed outcome of resolving a performance/bank/macro/takes/devices pointer operation.
+pub(in crate::controller) enum PerformanceOutcome {
+    Done,
+    LeaveFollow(Option<String>),
+    AssignMacro(u8),
+    Jam(super::super::input::jam::JamOutcome),
+    LaunchPart(usize),
+    JumpSection(Id),
+    OpenSection(Id),
+    OpenNode(Id),
+    Live(LiveOp),
+    Cursor(Cursor),
+    ActivateMacro,
+    KeepMarkedTake,
+    SaveTake,
+    OpenDevices(DevicesTab),
+    SetDevicesTab(DevicesTab),
+    SelectDevice { row: devices::Row, activate: bool },
+}
+
 impl PerformanceOp {
     pub(crate) const EXTEND_TAKE: KeyModifiers = KeyModifiers::SHIFT;
 
-    pub(in crate::controller::editor) fn resolve(
+    pub(in crate::controller) fn resolve(
         self,
         project: &Project,
         workspace: &mut crate::workspace::Workspace,
         input: &mut Input,
         overlays: &OverlayStack,
-    ) -> Result<Reply> {
+    ) -> Result<PerformanceOutcome> {
         let bank = commands::performance::PerformanceBank::new(project, input);
         Ok(match self {
-            Self::BeginMacroAssignment(index) => Reply::AssignMacro(index),
+            Self::BeginMacroAssignment(index) => PerformanceOutcome::AssignMacro(index),
             Self::JamKey(key) => {
                 ensure!(
                     input.mode() == WorkspaceMode::Jam && overlays.is_empty(),
                     "Jam is inactive"
                 );
-                input.jam_key(
+                PerformanceOutcome::Jam(input.jam_key(
                     project,
                     KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE),
                     false,
-                )?
+                )?)
             }
-            Self::LaunchPart(slot) => Reply::LaunchPart(slot),
-            Self::LaunchBankSection { index } => {
-                bank.sections().nth(index).map_or(Reply::Done, |id| {
-                    Reply::command(StudioCommand::JumpSection(id))
-                })
-            }
-            Self::OpenBankSectionDetail { index } => {
-                bank.sections().nth(index).map_or(Reply::Done, |id| {
-                    Reply::command(StudioCommand::OpenSection(id))
-                })
-            }
+            Self::LaunchPart(slot) => PerformanceOutcome::LaunchPart(slot),
+            Self::LaunchBankSection { index } => bank
+                .sections()
+                .nth(index)
+                .map_or(PerformanceOutcome::Done, PerformanceOutcome::JumpSection),
+            Self::OpenBankSectionDetail { index } => bank
+                .sections()
+                .nth(index)
+                .map_or(PerformanceOutcome::Done, PerformanceOutcome::OpenSection),
             Self::LaunchBankSlot { lane_idx, slot_idx } => {
                 let Some(slot) = workspace.focus_bank_slot(
                     project,
@@ -91,11 +109,11 @@ impl PerformanceOp {
                         slot: slot_idx,
                     },
                 ) else {
-                    return Ok(Reply::Done);
+                    return Ok(PerformanceOutcome::Done);
                 };
                 workspace.follow_selection(project);
-                slot.entry.map_or(Reply::Done, |entry| {
-                    Reply::command(Action::Launch {
+                slot.entry.map_or(PerformanceOutcome::Done, |entry| {
+                    PerformanceOutcome::Live(LiveOp::Launch {
                         lane: slot.lane,
                         entry,
                         at: None,
@@ -107,46 +125,48 @@ impl PerformanceOp {
                     .search_query()
                     .unwrap_or_else(|| workspace.bank().query());
                 let Some(id) = query.visible_nodes(project).nth(index).map(|node| node.id) else {
-                    return Ok(Reply::Done);
+                    return Ok(PerformanceOutcome::Done);
                 };
                 workspace.pick_bank_material();
                 if open {
-                    Reply::command(StudioCommand::OpenNode(id))
+                    PerformanceOutcome::OpenNode(id)
                 } else {
                     workspace.browse_material(Some(id));
                     workspace.follow_selection(project);
-                    Reply::LeaveFollow(None)
+                    PerformanceOutcome::LeaveFollow(None)
                 }
             }
-            Self::SelectMacro { index } => Reply::command(Cursor::Macro(index.into())),
-            Self::SelectMacroBinding { index, binding } => Reply::command(Cursor::MacroBinding {
-                index,
-                binding: Some(binding),
-            }),
-            Self::ActivateMacroFocused => Reply::ActivateMacro,
+            Self::SelectMacro { index } => PerformanceOutcome::Cursor(Cursor::Macro(index.into())),
+            Self::SelectMacroBinding { index, binding } => {
+                PerformanceOutcome::Cursor(Cursor::MacroBinding {
+                    index,
+                    binding: Some(binding),
+                })
+            }
+            Self::ActivateMacroFocused => PerformanceOutcome::ActivateMacro,
             Self::SetMacroStripScroll(first) => {
                 workspace.scroll_macro_strip(first);
-                Reply::Done
+                PerformanceOutcome::Done
             }
             Self::SelectTakeBar {
                 bar_index,
                 modifiers,
-            } => Reply::command(Command::Take(TakeGesture::Select {
+            } => PerformanceOutcome::Live(LiveOp::Take(TakeGesture::Select {
                 bar: bar_index,
                 extend: modifiers.contains(Self::EXTEND_TAKE),
             })),
             Self::MarqueeSelectTakeBars { start_bar, end_bar } => {
-                Reply::command(Command::Take(TakeGesture::Range {
+                PerformanceOutcome::Live(LiveOp::Take(TakeGesture::Range {
                     start: start_bar,
                     end: end_bar,
                 }))
             }
-            Self::KeepTakeSelection => Reply::KeepMarkedTake,
-            Self::ToggleTakeArmed => Reply::command(Action::ToggleTakeArmed),
-            Self::OpenTakeSave => Reply::command(StudioCommand::FileHub(FileHubTarget::SaveTake)),
-            Self::OpenDevices(tab) => Reply::command(StudioCommand::GoDevices(tab)),
-            Self::SelectDevicesTab(tab) => Reply::command(StudioCommand::SetDevicesTab(tab)),
-            Self::SelectDevicesRow { row, activate } => Reply::SelectDevice {
+            Self::KeepTakeSelection => PerformanceOutcome::KeepMarkedTake,
+            Self::ToggleTakeArmed => PerformanceOutcome::Live(LiveOp::toggle_take_armed()),
+            Self::OpenTakeSave => PerformanceOutcome::SaveTake,
+            Self::OpenDevices(tab) => PerformanceOutcome::OpenDevices(tab),
+            Self::SelectDevicesTab(tab) => PerformanceOutcome::SetDevicesTab(tab),
+            Self::SelectDevicesRow { row, activate } => PerformanceOutcome::SelectDevice {
                 row: devices::Row::At(row),
                 activate,
             },

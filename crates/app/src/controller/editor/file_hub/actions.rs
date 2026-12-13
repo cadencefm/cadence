@@ -25,21 +25,21 @@ impl Listing<'_> {
 }
 
 impl FileHubState {
-    pub(super) fn activate(&mut self, doc: &Document) -> Result<Reply> {
+    pub(super) fn activate(&mut self, doc: &Document) -> Result<Outcome> {
         Ok(match self.tab {
             FileHubTab::Save => {
                 let row = self.save_row().context("Select a save destination")?;
                 let path = self.path_for(row, doc).to_owned();
                 match row {
                     SaveRow::Project | SaveRow::ProjectAs => {
-                        Reply::File(Operation::SaveProject(path))
+                        Outcome::File(Operation::SaveProject(path))
                     }
-                    SaveRow::Bundle => Reply::command(Action::SaveBundle { dir: path }),
-                    SaveRow::Preset => Reply::File(Operation::SaveAsset(AssetSave::Preset(path))),
+                    SaveRow::Bundle => Outcome::SaveBundle(path),
+                    SaveRow::Preset => Outcome::File(Operation::SaveAsset(AssetSave::Preset(path))),
                     SaveRow::MidiProfile => {
-                        Reply::File(Operation::SaveAsset(AssetSave::Profile(path)))
+                        Outcome::File(Operation::SaveAsset(AssetSave::Profile(path)))
                     }
-                    SaveRow::Take => Reply::File(Operation::SaveTake(
+                    SaveRow::Take => Outcome::File(Operation::SaveTake(
                         crate::perform::TakeDestination::Proposed(path),
                     )),
                 }
@@ -49,20 +49,22 @@ impl FileHubState {
         })
     }
 
-    pub(super) fn save_key(&mut self, doc: &Document, key: KeyEvent) -> Result<Reply> {
+    pub(super) fn save_key(&mut self, doc: &Document, key: KeyEvent) -> Result<Outcome> {
         let hub = self;
         let Some(binding) = crate::commands::resolve_file_hub_save_binding(key.code) else {
-            return Ok(Reply::Done);
+            return Ok(Outcome::Done);
         };
         if key.kind == KeyEventKind::Repeat && !binding.repeatable {
-            return Ok(Reply::Done);
+            return Ok(Outcome::Done);
         }
         use crate::commands::FileHubSaveVerb;
         match binding.verb {
             FileHubSaveVerb::PrevTab => {
-                return Ok(Reply::Files(Navigation::Tab(hub.tab.cycle(-1))))
+                return Ok(Outcome::Navigate(Navigation::Tab(hub.tab.cycle(-1))))
             }
-            FileHubSaveVerb::NextTab => return Ok(Reply::Files(Navigation::Tab(hub.tab.cycle(1)))),
+            FileHubSaveVerb::NextTab => {
+                return Ok(Outcome::Navigate(Navigation::Tab(hub.tab.cycle(1))))
+            }
             FileHubSaveVerb::NextRow => {
                 hub.cursor = (hub.cursor + 1).min(hub.row_count().saturating_sub(1));
             }
@@ -77,10 +79,10 @@ impl FileHubState {
             }
             FileHubSaveVerb::RunRow => return hub.activate(doc),
         }
-        Ok(Reply::Done)
+        Ok(Outcome::Done)
     }
 
-    pub(super) fn export_key(&mut self, key: KeyEvent) -> Result<Reply> {
+    pub(super) fn export_key(&mut self, key: KeyEvent) -> Result<Outcome> {
         let hub = self;
         let sub_mode = if hub.editing_export {
             crate::commands::OverlaySubMode::Edit
@@ -89,14 +91,14 @@ impl FileHubState {
         };
         let Some(binding) = crate::commands::resolve_file_hub_export_binding(sub_mode, key.code)
         else {
-            return Ok(Reply::Done);
+            return Ok(Outcome::Done);
         };
         if key.kind == KeyEventKind::Repeat && !binding.repeatable {
-            return Ok(Reply::Done);
+            return Ok(Outcome::Done);
         }
         Ok(hub.export_verb(binding.verb))
     }
-    fn export_verb(&mut self, verb: commands::FileHubExportVerb) -> Reply {
+    fn export_verb(&mut self, verb: commands::FileHubExportVerb) -> Outcome {
         let hub = self;
         let adjust_row = |hub: &mut FileHubState, dir: isize| match hub.cursor {
             0 => hub.toggle_export_mode(),
@@ -112,14 +114,18 @@ impl FileHubState {
             FileHubExportVerb::PrevRow => {
                 hub.cursor = hub.cursor.saturating_sub(1);
             }
-            FileHubExportVerb::PrevTab => return Reply::Files(Navigation::Tab(hub.tab.cycle(-1))),
-            FileHubExportVerb::NextTab => return Reply::Files(Navigation::Tab(hub.tab.cycle(1))),
+            FileHubExportVerb::PrevTab => {
+                return Outcome::Navigate(Navigation::Tab(hub.tab.cycle(-1)))
+            }
+            FileHubExportVerb::NextTab => {
+                return Outcome::Navigate(Navigation::Tab(hub.tab.cycle(1)))
+            }
             FileHubExportVerb::EnterEditOrPath => {
                 if hub.cursor == 3 {
                     hub.editing_field = Some(hub.export_dest().to_owned());
                 } else {
                     hub.editing_export = true;
-                    return Reply::Message("File Hub · Edit export options".into());
+                    return Outcome::Message("File Hub · Edit export options".into());
                 }
             }
             FileHubExportVerb::AdjustOption(dir) => {
@@ -144,7 +150,7 @@ impl FileHubState {
                 } else if hub.cursor == 4 {
                     hub.editing_export = false;
                     let target = export::Destination::Suggested(PathBuf::from(hub.export_dest()));
-                    return Reply::File(Operation::Export(export::Export::from_hub(
+                    return Outcome::File(Operation::Export(export::Export::from_hub(
                         hub,
                         hub.export_mode(),
                         target,
@@ -154,6 +160,6 @@ impl FileHubState {
                 }
             }
         }
-        Reply::Done
+        Outcome::Done
     }
 }

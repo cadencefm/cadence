@@ -856,7 +856,7 @@ mod tests {
         use crate::metrics::UiMetrics;
         use cadence_app::pointer::SheetOp;
         use cadence_app::view::{OverlayView, ThemeId};
-        use cadence_app::{Action, App};
+        use cadence_app::App;
         use cadence_core::material::Project;
 
         let compact = Rect::new(0., 0., 372., 260.);
@@ -873,8 +873,9 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-            app.apply(Action::SelectNode { node: 4 }).unwrap();
-            app.apply(cadence_app::StudioCommand::OpenPalette).unwrap();
+            app.view(cadence_app::ViewOp::SelectNode { node: 4 })
+                .unwrap();
+            app.studio(cadence_app::StudioCommand::OpenPalette).unwrap();
             app.press_keys([cadence_app::KeyStep::text("Inspect Node Dependencies")])
                 .unwrap();
             app.press_keys(["Enter"]).unwrap();
@@ -920,12 +921,12 @@ mod tests {
             assert_eq!(offset(&app), end);
             app.press_keys(["Up"]).unwrap();
             assert_eq!(offset(&app), end - 1);
-            app.apply(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(1)))
+            app.pointer_overlay(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(1)))
                 .unwrap();
             assert_eq!(offset(&app), end);
             app.press_keys(["0"]).unwrap();
             assert_eq!(offset(&app), 0);
-            app.apply(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(1000)))
+            app.pointer_overlay(app.overlay_stamp().unwrap().respond(SheetOp::Scroll(1000)))
                 .unwrap();
             assert_eq!(offset(&app), end);
             apply_pane_metrics(&mut app, wide);

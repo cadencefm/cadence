@@ -960,13 +960,13 @@ mod tests {
             .find(|n| matches!(n.body, NodeBody::Notes { .. }))
             .unwrap()
             .id;
-        app.apply(cadence_app::Action::SelectNode { node }).unwrap();
+        app.view(cadence_app::ViewOp::SelectNode { node }).unwrap();
         assert!(app
             .replace_midi_input(MidiPort::Connected("Keys".into()))
             .is_empty());
-        app.apply(cadence_app::StudioCommand::ToggleMidiRecord)
+        app.studio(cadence_app::StudioCommand::ToggleMidiRecord)
             .unwrap();
-        app.apply(cadence_app::Action::Play { playing: true })
+        app.live(cadence_app::LiveOp::Play { playing: true })
             .unwrap();
         let note = |note| {
             MidiInputEvent::Message(MidiMessage::NoteOn {
@@ -976,7 +976,7 @@ mod tests {
             })
         };
         let gap = |n| MidiInputEvent::Lost(NonZeroU64::new(n).unwrap());
-        app.apply(note(60)).unwrap();
+        app.hardware(note(60)).unwrap();
         let mut hooks = GuiOutcomeHooks {
             last_midi_change: Instant::now(),
             midi_in: None,

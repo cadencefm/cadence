@@ -6,7 +6,6 @@ mod sheet_gestures;
 use super::*;
 use cadence_app::pointer::ViewportTarget;
 use cadence_app::view::RackTab;
-use cadence_app::Action;
 use cadence_core::material::Project;
 use cadence_core::runtime::AudioSnapshot;
 use std::path::PathBuf;
@@ -170,13 +169,13 @@ fn double_click_window_and_distance_thresholds() {
 #[test]
 fn drag_slop_promotion_shift_fine_precision_and_single_undo() {
     let mut app = demo_app();
-    app.apply(WorkspaceOp::OpenDeck(DeckKind::Mixer)).unwrap();
+    app.view(WorkspaceOp::OpenDeck(DeckKind::Mixer)).unwrap();
     let ch = RackRef::Rack(app.document().project().racks[0].id);
     let gain_addr = ParamRef::Out {
         rack: ch,
         param: OutParam::Gain,
     };
-    app.apply(DragOp::SetRackFader {
+    app.pointer_drag(DragOp::SetRackFader {
         rack: ch,
         norm: 0.5,
     })
@@ -275,7 +274,7 @@ fn drag_slop_promotion_shift_fine_precision_and_single_undo() {
     );
 
     // Single Undo reverts the entire 6-step drag cleanly!
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!((app.parameters().read_param_normalized(gain_addr).unwrap() - start_norm).abs() < 1e-4);
 
     // Identical 60 px drag WITH Shift held moves exactly `0.1x` (10x fine precision) as far!
@@ -308,9 +307,9 @@ fn drag_slop_promotion_shift_fine_precision_and_single_undo() {
 fn magnetic_patchbay_port_snapping_and_overlay_rendering() {
     let mut app = demo_app();
     let rack_id = app.document().project().voice_racks().next().unwrap().id;
-    app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
-    app.apply(
+    app.pointer_lens(
         app.frame_view(&Default::default(), "test")
             .focused_lens_source()
             .unwrap()
@@ -616,13 +615,13 @@ fn right_click_returns_anchored_radial_without_mutating_toggles() {
 fn effect_2d_eq_handle_drag_updates_freq_and_gain_atomically() {
     let mut app = demo_app();
     let ch = RackRef::Rack(app.document().project().racks[0].id);
-    app.apply(Action::AddEffect {
+    app.author(cadence_app::RackOp::AddEffect {
         rack: ch,
         kind: cadence_core::mixer::EffectKindTag::Eq,
     })
     .unwrap();
     let eq_id = app.document().project().racks[0].chain.last().unwrap().id;
-    app.apply(cadence_app::StudioCommand::OpenEffect(eq_id))
+    app.studio(cadence_app::StudioCommand::OpenEffect(eq_id))
         .unwrap();
     let frame = snapshot_frame(&app);
 
@@ -669,7 +668,7 @@ fn effect_2d_eq_handle_drag_updates_freq_and_gain_atomically() {
     assert!(app.parameters().read_param_normalized(addr_gain).unwrap() > gain_before + 0.15);
 
     // One Undo reverses both MidFreq and Mid gain atomically.
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(
         (app.parameters().read_param_normalized(addr_freq).unwrap() - freq_before).abs() < 1e-4
     );
@@ -682,9 +681,9 @@ fn effect_2d_eq_handle_drag_updates_freq_and_gain_atomically() {
 fn patchbay_node_double_click_opens_module_in_panel_tab() {
     let mut app = demo_app();
     let rack_id = app.document().project().voice_racks().next().unwrap().id;
-    app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
-    app.apply(
+    app.pointer_lens(
         app.frame_view(&Default::default(), "test")
             .focused_lens_source()
             .unwrap()
@@ -841,7 +840,7 @@ fn exercise_score_drag(px_per_step: f32, move_steps: u32, resize_steps: u32) {
         find_placement(&app, pl_id).0,
         (pl_start + move_steps) as i32
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(find_placement(&app, pl_id).0, pl_start as i32);
 
     let edge_x = 100.0 + (pl_len as f32 * px_per_step).max(48.0) - 4.0;
@@ -861,14 +860,14 @@ fn exercise_score_drag(px_per_step: f32, move_steps: u32, resize_steps: u32) {
     );
     assert!(resize_res.outcome.changed);
     assert_eq!(find_placement(&app, pl_id).1, pl_len + resize_steps);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(find_placement(&app, pl_id).1, pl_len);
 }
 
 #[test]
 fn control_row_and_macro_dial_scrub_and_hover_overlay_balance() {
     let mut app = demo_app();
-    app.apply(WorkspaceOp::OpenDeck(DeckKind::Macros)).unwrap();
+    app.view(WorkspaceOp::OpenDeck(DeckKind::Macros)).unwrap();
     let frame = snapshot_frame(&app);
     let full = Rect::new(0.0, 0.0, 1200.0, 800.0);
     let mut hits = HitMap::default();
@@ -990,7 +989,7 @@ fn chrome_click_and_overlay_backdrop_dismiss_and_non_finite_rect_guard() {
     assert!(app.playback().playing());
 
     // Open Help overlay and dismiss by clicking Backdrop.
-    app.apply(cadence_app::StudioCommand::HELP).unwrap();
+    app.studio(cadence_app::StudioCommand::HELP).unwrap();
     let help_frame = snapshot_frame(&app);
     assert!(help_frame.overlay.is_some());
     let help = build_display_list(&help_frame, full.w, full.h, 1.0, &Theme::cadence_dark());
@@ -1052,7 +1051,7 @@ fn non_destructive_radial_petal_click_piano_roll_zoom_hit_shift_wheel_and_hover_
     let initial_gain = app.parameters().read_param_normalized(gain_addr).unwrap();
 
     // 1. Single Left-Click on a Sculpt RadialHit::Petal focuses petal without jumping value.
-    app.apply(OverlayOp::OpenRadial {
+    app.pointer_overlay(OverlayOp::OpenRadial {
         target: RadialTarget::MixerRack { rack: ch },
         anchor_x: 420.0,
         anchor_y: 360.0,
@@ -1130,7 +1129,7 @@ fn non_destructive_radial_petal_click_piano_roll_zoom_hit_shift_wheel_and_hover_
     assert!(right_res.radial.is_none());
 
     // 4. `Shift+Wheel` remaps 1D vertical wheel delta_y into horizontal Arrange scroll.
-    app.apply(ViewportOp::ZoomDeckHorizontal {
+    app.view(ViewportOp::ZoomDeckHorizontal {
         target: ViewportTarget::active(DeckKind::Arrange),
         factor: 2.0 / app.editor().workspace().score_state().zoom,
         anchor: None,
@@ -1185,7 +1184,7 @@ fn non_destructive_radial_petal_click_piano_roll_zoom_hit_shift_wheel_and_hover_
 #[test]
 fn marking_menu_ray_flick_sculpt_park_subring_chain_and_sibling_reanchor() {
     let mut app = demo_app();
-    app.apply(WorkspaceOp::OpenDeck(DeckKind::Mixer)).unwrap();
+    app.view(WorkspaceOp::OpenDeck(DeckKind::Mixer)).unwrap();
     let ch0 = RackRef::Rack(app.document().project().racks[0].id);
     let ch_sibling = RackRef::Master;
     let gain0_addr = ParamRef::Out {
@@ -1306,7 +1305,7 @@ fn marking_menu_ray_flick_sculpt_park_subring_chain_and_sibling_reanchor() {
         "explicit Left-Drag on parked Sculpt petal must scrub Fader gain"
     );
     // Single Undo reverts the entire Left-Drag scrub!
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(
         (app.parameters().read_param_normalized(gain0_addr).unwrap() - gain0_before).abs() < 1e-4
     );
@@ -1418,8 +1417,9 @@ fn middle_click_toggles_phrase_bloom_or_target_pie_middle_drag_grab_pans_and_thr
         .find(|n| matches!(n.body, cadence_core::material::NodeBody::Notes { .. }))
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
-    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Pattern))
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
+    app.studio(cadence_app::StudioCommand::GoDeck(DeckKind::Pattern))
         .unwrap();
     let pat_frame = snapshot_frame(&app);
     let pat_dl = build_display_list(&pat_frame, 1440.0, 900.0, 1.0, &theme);
@@ -1461,9 +1461,9 @@ fn middle_click_toggles_phrase_bloom_or_target_pie_middle_drag_grab_pans_and_thr
     assert_eq!(app.bindings().mode_name(), "STUDIO");
 
     // 3. Middle-Drag (>= 4px) on Arrange grab-pans the canvas with `PointerCursorKind::Grabbing`!
-    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Arrange))
+    app.studio(cadence_app::StudioCommand::GoDeck(DeckKind::Arrange))
         .unwrap();
-    app.apply(ViewportOp::ZoomDeckHorizontal {
+    app.view(ViewportOp::ZoomDeckHorizontal {
         target: ViewportTarget::active(DeckKind::Arrange),
         factor: 2.0 / app.editor().workspace().score_state().zoom,
         anchor: None,
@@ -1609,7 +1609,7 @@ fn key_hold_cursor_pie_flick_tap_park_alt_reset_alt_duplicate_and_conductor_orbi
     assert!(app.editor().overlays().radial().is_none());
 
     // Hold `G`, flick >= 18px straight up (sector 0 = Arrange / first petal), and release `G` -> fires & closes!
-    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Mixer))
+    app.studio(cadence_app::StudioCommand::GoDeck(DeckKind::Mixer))
         .unwrap();
     let mix_frame = snapshot_frame(&app);
     let mix_dl = build_display_list(&mix_frame, 1440.0, 900.0, 1.0, &theme);
@@ -1643,14 +1643,14 @@ fn key_hold_cursor_pie_flick_tap_park_alt_reset_alt_duplicate_and_conductor_orbi
     );
 
     // 2. Hover-first `HoveredContext` + `Alt+Left-Click` reset on Mixer Fader.
-    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Mixer))
+    app.studio(cadence_app::StudioCommand::GoDeck(DeckKind::Mixer))
         .unwrap();
     let ch0 = RackRef::Rack(app.document().project().racks[0].id);
     let gain_addr = ParamRef::Out {
         rack: ch0,
         param: OutParam::Gain,
     };
-    app.apply(DragOp::SetRackFader {
+    app.pointer_drag(DragOp::SetRackFader {
         rack: ch0,
         norm: 0.25,
     })
@@ -1694,9 +1694,9 @@ fn key_hold_cursor_pie_flick_tap_park_alt_reset_alt_duplicate_and_conductor_orbi
 
     // 3. Standalone `Orbit` Lens phase handle circular angular drag rotates `offset_steps` and `Alt+Click` resets to 0.
     let placement_id = app.document().project().lanes[0].placements[0].id;
-    app.apply(cadence_app::StudioCommand::OpenPlacement(placement_id))
+    app.studio(cadence_app::StudioCommand::OpenPlacement(placement_id))
         .unwrap();
-    app.apply(ScoreOp::OpenOrbitLens { instance_id: None })
+    app.pointer_score(ScoreOp::OpenOrbitLens { instance_id: None })
         .unwrap();
     let of = snapshot_frame(&app);
     let odl = build_display_list(&of, 1440.0, 900.0, 1.0, &theme);
@@ -1789,10 +1789,10 @@ fn bank_material_click_and_double_click_never_jump_scroll_and_preview_then_open_
 
     assert!(app.document().project().nodes.len() >= 9);
     let initial_node = app.document().project().nodes[0].id;
-    app.apply(Action::SelectNode { node: initial_node })
+    app.view(cadence_app::ViewOp::SelectNode { node: initial_node })
         .unwrap();
     let material = app.layout().find_kind(DeckKind::Pattern).unwrap();
-    app.apply(WorkspaceOp::SplitTile {
+    app.view(WorkspaceOp::SplitTile {
         tile: material,
         axis: SplitAxis::Horizontal,
         kind: Some(DeckKind::Bank),
@@ -1992,7 +1992,7 @@ fn arrange_overview_and_roll_resolve_hovered_placement_and_lane_for_q_right_clic
 
     // 2. Switch Arrange to `Lane Roll` (`v -> r`) on lane 1 and verify hover/Right-Click over bar 1
     //    resolves `ArrangePlacement { lane_id: 1, placement_id: 1, start_step: 0 }`!
-    app.apply(ScoreOp::SelectArrangeLane { lane_id: 1 })
+    app.pointer_score(ScoreOp::SelectArrangeLane { lane_id: 1 })
         .unwrap();
     app.press_keys(["v", "r"]).unwrap();
     let f_roll = snapshot_frame(&app);
@@ -2097,7 +2097,7 @@ fn pie_key_ray_ignores_stray_right_release_and_macro_dial_hover_q_matches_right_
 
     // 2. On `DeckKind::Macros`, hovering `MacroHit::Dial(2)` and pressing `Q` opens
     //    `RadialTarget::MacroSlot { index: 2 }` — matching `Right-Click`!
-    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Macros))
+    app.studio(cadence_app::StudioCommand::GoDeck(DeckKind::Macros))
         .unwrap();
     let fm = snapshot_frame(&app);
     let dlm = build_display_list(&fm, 1440.0, 900.0, 1.0, &theme);
@@ -2140,12 +2140,13 @@ fn piano_roll_ruler_enharmonics_orbit_leader_lines_and_radial_badges_render_clea
         .find(|n| matches!(n.body, cadence_core::material::NodeBody::Notes { .. }))
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
-    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Pattern))
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
+    app.studio(cadence_app::StudioCommand::GoDeck(DeckKind::Pattern))
         .unwrap();
     app.press_keys(["z", "s"]).unwrap(); // Only Pattern pane so Base texts come purely from Chrome + Pattern
 
-    app.apply(Action::SetKey {
+    app.author(cadence_app::ScoreEdit::SetKey {
         root_midi: 53, // F3 Minor -> prefers flats (`Db`, `Eb`, `Gb`, `Ab`, `Bb`)
         scale: cadence_core::music::named_scale("minor").unwrap(),
     })
@@ -2164,7 +2165,7 @@ fn piano_roll_ruler_enharmonics_orbit_leader_lines_and_radial_badges_render_clea
         "Piano Roll in F Minor must not mix sharp pitch ruler labels: {flat_texts:?}"
     );
 
-    app.apply(Action::SetKey {
+    app.author(cadence_app::ScoreEdit::SetKey {
         root_midi: 52, // E3 Major -> prefers sharps (`C#`, `D#`, `F#`, `G#`, `A#`)
         scale: cadence_core::music::named_scale("major").unwrap(),
     })
@@ -2191,7 +2192,7 @@ fn piano_roll_ruler_enharmonics_orbit_leader_lines_and_radial_badges_render_clea
     // 2. `LENS · SOUND RACK` renders full `"ACTIVE"` badge without `"ACTI…"` ellipsis truncation,
     //    and Rack VCO discrete `Wave` sculpt petal omits redundant `"STEP"` badge!
     let rack_id = app.document().project().voice_racks().next().unwrap().id;
-    app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
     app.press_keys(["v"]).unwrap();
     let f_lens = snapshot_frame(&app);
@@ -2220,14 +2221,14 @@ fn piano_roll_ruler_enharmonics_orbit_leader_lines_and_radial_badges_render_clea
         .find(|m| matches!(m.kind, cadence_core::rack::ModuleKind::Vco(_)))
         .unwrap()
         .id;
-    app.apply(cadence_app::Command::OpenMenu(
+    app.open_menu(
         cadence_app::RadialTarget::RackModule {
             rack_id,
             zone_id,
             module_id: vco_id,
         },
         cadence_app::RadialOrigin::Keyboard,
-    ))
+    )
     .unwrap();
     let f_vco = snapshot_frame(&app);
     let dl_vco = build_display_list(&f_vco, 1440.0, 900.0, 1.0, &theme);
@@ -2245,7 +2246,7 @@ fn piano_roll_ruler_enharmonics_orbit_leader_lines_and_radial_badges_render_clea
 
     // 3. Activating section (`Motion`, 3 concurrent lanes) opens standalone `Orbit` Lens with
     //    3 clickable part callout pills and angled leader-line curve strokes with balanced clip stacks.
-    app.apply(ScoreOp::OpenArrangeSection { instance_id: 2 })
+    app.pointer_score(ScoreOp::OpenArrangeSection { instance_id: 2 })
         .unwrap();
     let f_orbit = snapshot_frame(&app);
     let dl_orbit = build_display_list(&f_orbit, 1440.0, 900.0, 1.0, &theme);
@@ -2283,7 +2284,7 @@ fn bsp_workspace_preset_gutter_resize_header_dock_and_tile_controls() {
     app.press_keys(["z", "d", "1"]).unwrap();
     let f1 = snapshot_frame(&app);
     assert_eq!(f1.active_preset, Some(WorkspacePreset::Compose));
-    app.apply(WorkspaceOp::SplitTile {
+    app.view(WorkspaceOp::SplitTile {
         tile: app.layout().find_kind(DeckKind::Pattern).unwrap(),
         axis: SplitAxis::Horizontal,
         kind: Some(DeckKind::Rack),
@@ -2550,7 +2551,7 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
 
     // Create a clean empty 16-step literal Notes pattern to exercise free polyphonic paint.
     let prev_max = app.document().project().max_id();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Chord Idea".into()),
         body: NodeBody::Notes {
             length_steps: 16,
@@ -2566,9 +2567,10 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
         .find(|n| n.id > prev_max)
         .expect("created Chord Idea")
         .id;
-    app.apply(Action::SelectNode { node: idea_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: idea_id })
+        .unwrap();
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
 
     let f0 = snapshot_frame(&app);
@@ -2611,7 +2613,7 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
     );
 
     // Single Undo removes the entire swept paint gesture atomically.
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(matches!(
         &app.document().project().node(idea_id).unwrap().body,
         NodeBody::Notes { events, .. } if events.is_empty()
@@ -2678,7 +2680,7 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
     // 2. Clear Pitch Row removes only pitch A, keeping pitch B intact; Undo restores both.
     let (root_midi, scale) = app.document().project().key_at(0);
     let midi_a = stacked[0].pitch.midi(root_midi, scale);
-    app.apply(MaterialOp::ClearPatternPitchRow {
+    app.pointer_material(MaterialOp::ClearPatternPitchRow {
         node_id: idea_id,
         midi: midi_a,
     })
@@ -2689,7 +2691,7 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
     };
     assert_eq!(after_row_clear.len(), 1);
     assert!(after_row_clear[0].chord.is_empty());
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
 
     // 3. Right-click `+ Stage` in Material Rack strip -> opens BranchPattern 8-petal radial;
     //    left-click `+ Stage` -> opens searchable MaterialAddStage picker.
@@ -2739,7 +2741,7 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
     app.press_keys(["Esc"]).unwrap();
 
     // Create a non-destructive Transpose +12 branch wired to `idea_id`.
-    app.apply(MaterialOp::BranchPatternNode {
+    app.pointer_material(MaterialOp::BranchPatternNode {
         tile: Some(pat_tile),
         node_id: idea_id,
         preset: BranchPatternPreset::TransposeUpOctave,
@@ -2833,10 +2835,10 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
 
     // 5. Pin branched child, split sibling Pattern tile (tree auto-collapses), and navigate tile 2 to parent!
     if app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
-    app.apply(WorkspaceOp::ToggleTilePin(pat_tile)).unwrap();
-    app.apply(WorkspaceOp::SplitTile {
+    app.view(WorkspaceOp::ToggleTilePin(pat_tile)).unwrap();
+    app.view(WorkspaceOp::SplitTile {
         tile: pat_tile,
         axis: SplitAxis::Horizontal,
         kind: Some(DeckKind::Pattern),
@@ -2852,7 +2854,7 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
             .any(|d| d.id == sibling_tile && d.kind == DeckKind::Pattern),
         "sibling Pattern tile starts as independent Material Rack lens"
     );
-    app.apply(MaterialOp::SelectPatternNodeInTile {
+    app.pointer_material(MaterialOp::SelectPatternNodeInTile {
         tile: sibling_tile,
         node_id: idea_id,
     })
@@ -2981,7 +2983,7 @@ fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
     );
 
     // Single Undo removes the created pattern + placement atomically; redo restores it for next steps.
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(app
         .document()
         .project()
@@ -2989,7 +2991,7 @@ fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
         .unwrap()
         .placements
         .is_empty());
-    app.apply(Action::Redo).unwrap();
+    app.author(cadence_app::HistoryStep::Redo).unwrap();
     assert_eq!(
         app.document()
             .project()
@@ -2999,16 +3001,16 @@ fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
             .len(),
         1
     );
-    app.apply(Action::SelectNode {
+    app.view(cadence_app::ViewOp::SelectNode {
         node: created_node_id,
     })
     .unwrap();
 
     // 3. Clicking `+ New` in Pattern Material Tree opens the `NewMaterial` radial (never a giant form).
-    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Pattern))
+    app.studio(cadence_app::StudioCommand::GoDeck(DeckKind::Pattern))
         .unwrap();
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
     let f2 = snapshot_frame(&app);
     let pat_tile = f2.focused;
@@ -3042,7 +3044,7 @@ fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
             && new_rad.petals.iter().any(|p| p.label.contains("Values")),
         "NewMaterial radial must offer Notes, Rhythm, and Values root creators"
     );
-    app.apply(cadence_app::StudioCommand::DismissOverlay)
+    app.studio(cadence_app::StudioCommand::DismissOverlay)
         .unwrap();
 
     // 4. Right-clicking a Material Rack stage chip opens MaterialNode radial (not Note editing radial).
@@ -3076,11 +3078,11 @@ fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
         "MaterialNode radial must offer material actions, not Note editing petals: {:?}",
         mat_rad.petals.iter().map(|p| &p.label).collect::<Vec<_>>()
     );
-    app.apply(cadence_app::StudioCommand::DismissOverlay)
+    app.studio(cadence_app::StudioCommand::DismissOverlay)
         .unwrap();
 
     // 5. Quantized note-tail drag snaps by default (`0.25`/`0.5`/`1.0`), while Alt allows free continuous gate.
-    app.apply(DragOp::PaintPatternNote {
+    app.pointer_drag(DragOp::PaintPatternNote {
         step: 0,
         midi: 60,
         gate: 1.0,
@@ -3211,10 +3213,10 @@ fn arrange_form_rail_sibling_pass_fork_and_mixer_routing_gutter() {
     }
 
     let mut app = App::new_in_memory(project, "form-and-routing.json".into()).unwrap();
-    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Arrange))
+    app.studio(cadence_app::StudioCommand::GoDeck(DeckKind::Arrange))
         .unwrap();
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
     let theme = Theme::cadence_dark();
     let mut ctrl = PointerController::new();
@@ -3301,7 +3303,7 @@ fn arrange_form_rail_sibling_pass_fork_and_mixer_routing_gutter() {
         .iter()
         .position(|p| p.label.contains("Fork Pass"))
         .expect("Fork Pass (Δ PASS) petal on repeated section placement");
-    app.apply(OverlayOp::OpenRadial {
+    app.pointer_overlay(OverlayOp::OpenRadial {
         target: cadence_app::RadialTarget::ArrangePlacement {
             lane_id,
             placement_id: chorus_item_id,
@@ -3311,7 +3313,7 @@ fn arrange_form_rail_sibling_pass_fork_and_mixer_routing_gutter() {
         anchor_y: 300.0,
     })
     .unwrap();
-    app.apply(
+    app.pointer_overlay(
         app.overlay_stamp()
             .unwrap()
             .respond(SheetOp::Ring(RingOp::Activate { index: fork_idx })),
@@ -3387,10 +3389,10 @@ fn arrange_form_rail_sibling_pass_fork_and_mixer_routing_gutter() {
     assert!(snapshot_frame(&app).decks[0].show_form);
 
     // 5. Mixer routing gutter renders bus/send cables and clickable output pins.
-    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Mixer))
+    app.studio(cadence_app::StudioCommand::GoDeck(DeckKind::Mixer))
         .unwrap();
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
     let fm = snapshot_frame(&app);
     let dlm = build_display_list(&fm, 1440.0, 900.0, 1.0, &theme);
@@ -3420,7 +3422,7 @@ fn song_graph_follow_sync_mode_pills_and_cross_tile_macro_assign() {
     let mut ctrl = PointerController::new();
 
     // 1. Switch to Song Map preset with the graph, Score and Material Rack.
-    app.apply(WorkspaceOp::ApplyWorkspacePreset(WorkspacePreset::SongMap))
+    app.view(WorkspaceOp::ApplyWorkspacePreset(WorkspacePreset::SongMap))
         .unwrap();
     let f0 = snapshot_frame(&app);
     let dl0 = build_display_list(&f0, 1440.0, 900.0, 1.0, &theme);
@@ -3529,8 +3531,8 @@ fn song_graph_follow_sync_mode_pills_and_cross_tile_macro_assign() {
         .find(|d| d.kind == DeckKind::Arrange)
         .unwrap()
         .id;
-    app.apply(WorkspaceOp::FocusTile(score_tile)).unwrap();
-    app.apply(Action::SelectRack {
+    app.view(WorkspaceOp::FocusTile(score_tile)).unwrap();
+    app.view(cadence_app::ViewOp::SelectRack {
         rack: first_rack_ref,
     })
     .unwrap();
@@ -3555,7 +3557,7 @@ fn song_graph_follow_sync_mode_pills_and_cross_tile_macro_assign() {
     );
 
     // 4. Cross-tile Macro `⊕` drag-to-bind: tile Macros beside Rack and drag M1 `⊕` onto a Rack dial.
-    app.apply(WorkspaceOp::ApplyWorkspacePreset(
+    app.view(WorkspaceOp::ApplyWorkspacePreset(
         WorkspacePreset::SoundDesign,
     ))
     .unwrap();
@@ -3565,7 +3567,7 @@ fn song_graph_follow_sync_mode_pills_and_cross_tile_macro_assign() {
         .find(|d| d.kind == DeckKind::Rack)
         .expect("Rack tile")
         .id;
-    app.apply(WorkspaceOp::SplitTile {
+    app.view(WorkspaceOp::SplitTile {
         tile: rack_tile_sd,
         axis: SplitAxis::Horizontal,
         kind: Some(DeckKind::Macros),
@@ -3652,7 +3654,7 @@ fn song_graph_follow_sync_mode_pills_and_cross_tile_macro_assign() {
     );
 
     // Single Undo removes the cross-tile Macro binding cleanly.
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document()
             .project()
@@ -3668,9 +3670,10 @@ fn deck_controls_preserve_follow_exit_kit_grid_sync_mixer_slot_and_target_hovere
     let theme = Theme::cadence_dark();
 
     // 1. Clicking an Arrange lane header preserves active Playhead Follow.
-    app.apply(Action::SetFollow { enabled: true }).unwrap();
+    app.live(cadence_app::LiveOp::set_follow(true)).unwrap();
     let lane_id = app.document().project().lanes[0].id;
-    app.apply(ScoreOp::SelectArrangeLane { lane_id }).unwrap();
+    app.pointer_score(ScoreOp::SelectArrangeLane { lane_id })
+        .unwrap();
     assert_eq!(
         app.playback().follow_mode(),
         cadence_core::follow::FollowMode::Active,
@@ -3679,9 +3682,9 @@ fn deck_controls_preserve_follow_exit_kit_grid_sync_mixer_slot_and_target_hovere
 
     // 2. Clicking a Rack zone bar pill exits Kit Grid back into that zone's circuit view.
     let rack_id = app.document().project().voice_racks().next().unwrap().id;
-    app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
-    app.apply(
+    app.pointer_lens(
         app.frame_view(&Default::default(), "test")
             .focused_lens_source()
             .unwrap()
@@ -3689,7 +3692,7 @@ fn deck_controls_preserve_follow_exit_kit_grid_sync_mixer_slot_and_target_hovere
     )
     .unwrap();
     assert!(app.editor().workspace().rack_ui().kit_grid);
-    app.apply(
+    app.pointer_lens(
         app.frame_view(&Default::default(), "test")
             .focused_lens_source()
             .unwrap()
@@ -3703,20 +3706,20 @@ fn deck_controls_preserve_follow_exit_kit_grid_sync_mixer_slot_and_target_hovere
 
     // 3. Selecting Mixer Insert(N) updates both mixer_slot and status to the exact clicked FX.
     let master = RackRef::Master;
-    app.apply(Action::AddEffect {
+    app.author(cadence_app::RackOp::AddEffect {
         rack: master,
         kind: cadence_core::mixer::EffectKindTag::Eq,
     })
     .unwrap();
-    app.apply(Action::AddEffect {
+    app.author(cadence_app::RackOp::AddEffect {
         rack: master,
         kind: cadence_core::mixer::EffectKindTag::Limiter,
     })
     .unwrap();
     let last_idx = app.document().project().master.chain.len() - 1;
     let last_name = app.document().project().master.chain[last_idx].name.clone();
-    app.apply(MixerOp::SelectMixerRack(master)).unwrap();
-    app.apply(MixerOp::SelectMixerSlot(MixerSlot::Insert(last_idx)))
+    app.pointer_mixer(MixerOp::SelectMixerRack(master)).unwrap();
+    app.pointer_mixer(MixerOp::SelectMixerSlot(MixerSlot::Insert(last_idx)))
         .unwrap();
     assert_eq!(
         app.editor().workspace().mixer().slot(),
@@ -3729,13 +3732,13 @@ fn deck_controls_preserve_follow_exit_kit_grid_sync_mixer_slot_and_target_hovere
     );
 
     // 4. Hovering an unfocused Pattern tile body and opening Q radial targets that Pattern, not Arrange.
-    app.apply(WorkspaceOp::ApplyWorkspacePreset(
+    app.view(WorkspaceOp::ApplyWorkspacePreset(
         cadence_app::layout::WorkspacePreset::Compose,
     ))
     .unwrap();
     let arrange_tile = app.layout().find_kind(DeckKind::Arrange).expect("Arrange");
     let pattern_tile = app.layout().find_kind(DeckKind::Pattern).expect("Pattern");
-    app.apply(WorkspaceOp::FocusTile(arrange_tile)).unwrap();
+    app.view(WorkspaceOp::FocusTile(arrange_tile)).unwrap();
     let frame = snapshot_frame(&app);
     let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &theme);
     let pat_body = dl
@@ -3774,14 +3777,14 @@ fn piano_roll_empty_click_add_tile_picker_maximized_pill_and_take_arm_button_wor
     let mut ctrl = PointerController::default();
 
     // 1. Single Left-Click on empty PianoRollBody moves step cursor & pitch anchor.
-    app.apply(WorkspaceOp::ApplyWorkspacePreset(
+    app.view(WorkspaceOp::ApplyWorkspacePreset(
         cadence_app::layout::WorkspacePreset::Compose,
     ))
     .unwrap();
     let pat_tile = app.layout().find_kind(DeckKind::Pattern).expect("Pattern");
-    app.apply(WorkspaceOp::FocusTile(pat_tile)).unwrap();
+    app.view(WorkspaceOp::FocusTile(pat_tile)).unwrap();
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
     let f_zoom = snapshot_frame(&app);
     let dl_zoom = build_display_list(&f_zoom, 1440.0, 900.0, 1.0, &theme);
@@ -3867,7 +3870,7 @@ fn piano_roll_empty_click_add_tile_picker_maximized_pill_and_take_arm_button_wor
     app.press_keys(["Esc"]).unwrap();
 
     // 4. Take deck exposes clickable [● Arm Take] button that toggles take_armed live.
-    app.apply(WorkspaceOp::OpenDeck(DeckKind::Take)).unwrap();
+    app.view(WorkspaceOp::OpenDeck(DeckKind::Take)).unwrap();
     let f_take = snapshot_frame(&app);
     let dl_take = build_display_list(&f_take, 1440.0, 900.0, 1.0, &theme);
     let arm_btn = dl_take
@@ -3947,7 +3950,7 @@ fn mixer_bus_and_master_double_click_opens_sound_rack_chain_and_add_effect_radia
 
     use cadence_core::mixer::EffectKindTag::{Eq, Limiter};
     for (target_rack, kind) in [(bus_ref, Eq), (RackRef::Master, Limiter)] {
-        app.apply(Action::AddEffect {
+        app.author(cadence_app::RackOp::AddEffect {
             rack: target_rack,
             kind,
         })
@@ -3963,10 +3966,10 @@ fn mixer_bus_and_master_double_click_opens_sound_rack_chain_and_add_effect_radia
             .id;
 
         // (a) Double-clicking a Bus/Master Mixer strip opens its unified Sound Rack (`Detail::Rack`).
-        app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Mixer))
+        app.studio(cadence_app::StudioCommand::GoDeck(DeckKind::Mixer))
             .unwrap();
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
         let f_mix = snapshot_frame(&app);
         let dl_mix = build_display_list(&f_mix, 1440.0, 900.0, 1.0, &theme);
@@ -4024,7 +4027,7 @@ fn mixer_bus_and_master_double_click_opens_sound_rack_chain_and_add_effect_radia
             Some(RadialTarget::AddRackEffect { rack: target_rack }),
             "clicking RackHit::AddChainEffect on Bus/Master Sound Rack must open AddRackEffect radial"
         );
-        app.apply(cadence_app::StudioCommand::DismissOverlay)
+        app.studio(cadence_app::StudioCommand::DismissOverlay)
             .unwrap();
 
         // (c) Clicking `RackHit::ChainEffect(id)` focuses that Effect device IN-PLACE inside the Sound Rack.
@@ -4082,7 +4085,7 @@ fn mixer_bus_and_master_double_click_opens_sound_rack_chain_and_add_effect_radia
             Some(RadialTarget::AddRackModulator { rack: target_rack }),
             "clicking RackHit::AddModulator must open AddRackModulator radial"
         );
-        app.apply(cadence_app::StudioCommand::DismissOverlay)
+        app.studio(cadence_app::StudioCommand::DismissOverlay)
             .unwrap();
     }
 }
@@ -4091,15 +4094,15 @@ fn mixer_bus_and_master_double_click_opens_sound_rack_chain_and_add_effect_radia
 fn normalized_material_output_drags_to_mixer_and_undo_removes_only_the_wire() {
     use cadence_app::layout::WorkspacePreset;
     let mut app = demo_app();
-    app.apply(WorkspaceOp::ApplyWorkspacePreset(WorkspacePreset::Mix))
+    app.view(WorkspaceOp::ApplyWorkspacePreset(WorkspacePreset::Mix))
         .unwrap();
     let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
-    app.apply(WorkspaceOp::SetTileKind {
+    app.view(WorkspaceOp::SetTileKind {
         tile: score,
         kind: DeckKind::Pattern,
     })
     .unwrap();
-    app.apply(MaterialOp::SelectPatternNodeInTile {
+    app.pointer_material(MaterialOp::SelectPatternNodeInTile {
         tile: score,
         node_id: 7,
     })
@@ -4175,12 +4178,12 @@ fn normalized_material_output_drags_to_mixer_and_undo_removes_only_the_wire() {
     assert!(result.outcome.changed, "{:?}", app.status());
     assert_eq!(app.document().project().driver(address).unwrap().node, 7);
     assert!(app
-        .apply(ControlOp::BindControl {
+        .pointer_control(ControlOp::BindControl {
             source: BindingSource::Values(8),
             address
         })
         .is_err());
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &before);
 }
 
@@ -4202,14 +4205,14 @@ fn rack_modulator_wires_require_the_owning_rack_and_reject_duplicates() {
             param: OutParam::Pan,
         },
     };
-    assert!(app.apply(bind(RackRef::Master)).is_err());
-    app.apply(bind(rack)).unwrap();
+    assert!(app.pointer_control(bind(RackRef::Master)).is_err());
+    app.pointer_control(bind(rack)).unwrap();
     assert_eq!(
         app.document().project().rack(id).unwrap().mod_links.len(),
         1
     );
-    assert!(app.apply(bind(rack)).is_err());
-    app.apply(Action::Undo).unwrap();
+    assert!(app.pointer_control(bind(rack)).is_err());
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &project);
 }
 
@@ -4233,7 +4236,7 @@ fn compact_material_strip_keeps_selected_stage_and_adjacent_sources_reachable() 
     }
     let mut app = App::new_in_memory(project, "long-chain.json".into()).unwrap();
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-    app.apply(MaterialOp::SelectPatternNodeInTile {
+    app.pointer_material(MaterialOp::SelectPatternNodeInTile {
         tile,
         node_id: main,
     })
@@ -4264,7 +4267,7 @@ fn note_drag_project() -> (App, u64) {
     use cadence_core::domain::Velocity;
     use cadence_core::material::{NodeBody, NoteEvent};
     let mut app = demo_app();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Chord Sequence".into()),
         body: NodeBody::Notes {
             length_steps: 16,
@@ -4277,8 +4280,9 @@ fn note_drag_project() -> (App, u64) {
     })
     .unwrap();
     let id = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::SelectNode { node: id }).unwrap();
-    app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Pattern))
+    app.view(cadence_app::ViewOp::SelectNode { node: id })
+        .unwrap();
+    app.studio(cadence_app::StudioCommand::GoDeck(DeckKind::Pattern))
         .unwrap();
     (app, id)
 }
@@ -4309,11 +4313,11 @@ fn piano_roll_drag_crosses_occupied_pitches_without_losing_or_picking_up_notes()
     for group in [false, true] {
         let (mut app, id) = note_drag_project();
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
         if group {
             // Select two notes, keeping the stationary step 1 note outside the box.
-            app.apply(MaterialOp::MarqueeSelectPatternNotes {
+            app.pointer_material(MaterialOp::MarqueeSelectPatternNotes {
                 start_step: 2,
                 end_step: 4,
                 min_midi: 60,
@@ -4384,7 +4388,7 @@ fn piano_roll_drag_crosses_occupied_pitches_without_losing_or_picking_up_notes()
             vec![(2, 60, 114), (3, 60, 51), (4, 67, 102)]
         };
         assert_eq!(roll_note_positions(&app, id), expected);
-        app.apply(Action::Undo).unwrap();
+        app.author(cadence_app::HistoryStep::Undo).unwrap();
         assert_eq!(app.document().project(), &original);
     }
 }
@@ -4393,20 +4397,20 @@ fn piano_roll_drag_crosses_occupied_pitches_without_losing_or_picking_up_notes()
 fn piano_roll_drag_uses_the_pressed_tile_when_two_pattern_lenses_are_visible() {
     let (mut app, id) = note_drag_project();
     let primary = snapshot_frame(&app).focused;
-    app.apply(WorkspaceOp::ToggleTilePin(primary)).unwrap();
-    app.apply(WorkspaceOp::SplitTile {
+    app.view(WorkspaceOp::ToggleTilePin(primary)).unwrap();
+    app.view(WorkspaceOp::SplitTile {
         tile: primary,
         axis: SplitAxis::Horizontal,
         kind: Some(DeckKind::Pattern),
     })
     .unwrap();
     let sibling = snapshot_frame(&app).focused;
-    app.apply(MaterialOp::SelectPatternNodeInTile {
+    app.pointer_material(MaterialOp::SelectPatternNodeInTile {
         tile: sibling,
         node_id: id,
     })
     .unwrap();
-    app.apply(ViewportOp::ZoomDeckHorizontal {
+    app.view(ViewportOp::ZoomDeckHorizontal {
         anchor: None,
         target: ViewportTarget::tile(sibling, DeckKind::Pattern),
         factor: 2.0,
@@ -4469,7 +4473,7 @@ fn piano_roll_drag_uses_the_pressed_tile_when_two_pattern_lenses_are_visible() {
         roll_note_positions(&app, id),
         vec![(2, 60, 114), (3, 60, 51), (4, 67, 102)]
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     drag(&mut ctrl, &mut app, true);
     assert_eq!(
         app.editor()
@@ -4489,7 +4493,7 @@ fn piano_roll_drag_preserves_the_stationary_tone_when_crossing_a_chord() {
     use cadence_core::material::NoteEvent;
     use cadence_core::music::{ChordTone, Pitch};
     let (mut app, id) = note_drag_project();
-    app.apply(Action::SetNote {
+    app.author(cadence_app::MaterialEdit::SetNote {
         node: id,
         step: 1,
         events: vec![NoteEvent::midi(1, 60)
@@ -4502,7 +4506,7 @@ fn piano_roll_drag_preserves_the_stationary_tone_when_crossing_a_chord() {
     })
     .unwrap();
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
     let original = app.document().project().clone();
     let frame = snapshot_frame(&app);
@@ -4533,7 +4537,7 @@ fn piano_roll_drag_preserves_the_stationary_tone_when_crossing_a_chord() {
         roll_note_positions(&app, id),
         vec![(1, 61, 114), (1, 62, 51), (2, 60, 114), (4, 67, 102)]
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &original);
 }
 
@@ -4549,14 +4553,14 @@ fn piano_roll_drag_and_duplicate_target_the_later_hit_of_a_repeated_pitch() {
             .with_gate(NoteGate::new(0.25).unwrap())
             .with_velocity(Velocity::new(velocity).unwrap())
     };
-    app.apply(Action::SetNote {
+    app.author(cadence_app::MaterialEdit::SetNote {
         node: id,
         step: 1,
         events: vec![hit(0.0, 0.4), hit(0.5, 0.7)],
     })
     .unwrap();
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
     let original = app.document().project().clone();
     let frame = snapshot_frame(&app);
@@ -4623,7 +4627,7 @@ fn piano_roll_drag_and_duplicate_target_the_later_hit_of_a_repeated_pitch() {
             expected.insert(1, (1, 0.5, 0.7));
         }
         assert_eq!(onsets(&app), expected);
-        app.apply(Action::Undo).unwrap();
+        app.author(cadence_app::HistoryStep::Undo).unwrap();
         assert_eq!(app.document().project(), &original);
     }
     let edge = dl
@@ -4646,7 +4650,7 @@ fn piano_roll_drag_and_duplicate_target_the_later_hit_of_a_repeated_pitch() {
         .map(|e| e.gate.as_f32())
         .collect::<Vec<_>>();
     assert_eq!(lengths, [0.25, 0.75]);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     let frame = snapshot_frame(&app);
     let dl = build_display_list(&frame, 2200.0, 1200.0, 1.0, &Theme::cadence_dark());
     PointerController::new().apply_synthetic_gesture(
@@ -4661,7 +4665,7 @@ fn piano_roll_drag_and_duplicate_target_the_later_hit_of_a_repeated_pitch() {
         dl.hits(),
     );
     assert_eq!(onsets(&app), vec![(1, 0.0, 0.4), (2, 0.0, 0.9)]);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &original);
 }
 
@@ -4670,10 +4674,10 @@ fn shift_marquee_then_dragging_one_gate_resizes_the_selection_and_undoes_once() 
     use cadence_core::material::NodeBody;
     let (mut app, id) = note_drag_project();
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
     for (step, gate) in [(1, 0.5), (2, 1.5)] {
-        app.apply(DragOp::SetPatternNoteGate {
+        app.pointer_drag(DragOp::SetPatternNoteGate {
             step,
             voice: 0,
             gate,
@@ -4752,7 +4756,7 @@ fn shift_marquee_then_dragging_one_gate_resizes_the_selection_and_undoes_once() 
             .selected_notes,
         [(1, 60), (2, 60)]
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &before);
 }
 
@@ -4809,7 +4813,7 @@ fn device_readout_opens_audio_and_number_keys_select_lenses_without_replacing_th
 fn pinch_and_pan_change_only_the_hovered_score_in_a_pair_of_pinned_scores() {
     let mut app = demo_app();
     let first = app.layout().find_kind(DeckKind::Arrange).unwrap();
-    app.apply(WorkspaceOp::SplitTile {
+    app.view(WorkspaceOp::SplitTile {
         tile: first,
         axis: SplitAxis::Horizontal,
         kind: Some(DeckKind::Arrange),
@@ -4818,7 +4822,7 @@ fn pinch_and_pan_change_only_the_hovered_score_in_a_pair_of_pinned_scores() {
     let second = app.layout().focus();
     assert_ne!(first, second);
     if !app.layout().is_pinned(second) {
-        app.apply(WorkspaceOp::ToggleTilePin(second)).unwrap();
+        app.view(WorkspaceOp::ToggleTilePin(second)).unwrap();
     }
     let mut ctrl = PointerController::new();
     let mut gesture = |app: &mut App, mode: usize| {
@@ -4882,9 +4886,9 @@ fn pinch_and_pan_change_only_the_hovered_score_in_a_pair_of_pinned_scores() {
 fn promoted_group_moves_stop_on_resize_and_remain_one_undo() {
     let (mut app, _) = note_drag_project();
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
-    app.apply(MaterialOp::MarqueeSelectPatternNotes {
+    app.pointer_material(MaterialOp::MarqueeSelectPatternNotes {
         start_step: 1,
         end_step: 2,
         min_midi: 60,
@@ -4952,7 +4956,7 @@ fn promoted_group_moves_stop_on_resize_and_remain_one_undo() {
     assert!(!app.editor().input().drag().is_active());
     assert!(!pointer.is_dragging());
     assert_eq!(app.document().project(), &moved);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &initial);
 }
 
@@ -4960,7 +4964,7 @@ fn promoted_group_moves_stop_on_resize_and_remain_one_undo() {
 fn releasing_a_duplicate_after_replacing_the_score_cannot_edit_the_new_tile() {
     let mut app = demo_app();
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
     let theme = Theme::cadence_dark();
     let frame = snapshot_frame(&app);
@@ -4996,7 +5000,7 @@ fn releasing_a_duplicate_after_replacing_the_score_cannot_edit_the_new_tile() {
         dl.hits(),
     );
     assert!(pointer.is_dragging());
-    app.apply(WorkspaceOp::SetTileKind {
+    app.view(WorkspaceOp::SetTileKind {
         tile: frame.focused,
         kind: DeckKind::Bank,
     })

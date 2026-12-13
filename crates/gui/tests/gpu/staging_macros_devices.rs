@@ -4,7 +4,7 @@ use crate::common::{
 };
 use cadence_app::view::{DeckView, DevicesTab};
 use cadence_app::StudioCommand;
-use cadence_app::{Action, App, DeckKind};
+use cadence_app::{App, DeckKind};
 use cadence_core::material::{
     Boundary, Edit, Launchable, Node, NodeBody, PhaseMode, Project, TransformOp, ValuePoint,
     ValueUnit,
@@ -29,7 +29,7 @@ fn setup_macro_showcase_app() -> App {
     })
     .unwrap();
     app.set_config_persist_on_change(false);
-    app.apply(Action::SetMidiProfile {
+    app.hardware(cadence_app::HardwareOp::SetMidiProfile {
         profile: "minilab3_daw".into(),
     })
     .unwrap();
@@ -43,7 +43,7 @@ fn setup_macro_showcase_app() -> App {
         .id;
 
     let curve_id = app.document().project().max_id() + 1;
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::PutNode {
             node: Node::named(
                 curve_id,
@@ -81,7 +81,7 @@ fn setup_macro_showcase_app() -> App {
     let section1_id = app.document().project().sections[1].id;
 
     let bind = |app: &mut App, index: u8, target: ParamRef, min: f32, max: f32| {
-        app.apply(Action::BindMacro {
+        app.author(cadence_app::ParamOp::BindMacro {
             index,
             target,
             min,
@@ -94,7 +94,7 @@ fn setup_macro_showcase_app() -> App {
         bind(app, index, target, min, max);
     };
 
-    app.apply(Action::RenameMacro {
+    app.author(cadence_app::ParamOp::RenameMacro {
         index: 0,
         name: "Filter Wash".into(),
     })
@@ -121,19 +121,19 @@ fn setup_macro_showcase_app() -> App {
         0.08,
         0.82,
     );
-    app.apply(Action::SetMacro {
+    app.author(cadence_app::ParamOp::SetMacro {
         index: 0,
         value: 0.54,
     })
     .unwrap();
-    app.apply(Action::AddModulation {
+    app.author(cadence_app::ParamOp::AddModulation {
         name: "WashAuto".into(),
         target: ParamRef::Macro { index: 0 },
         node: curve_id,
     })
     .unwrap();
 
-    app.apply(Action::RenameMacro {
+    app.author(cadence_app::ParamOp::RenameMacro {
         index: 1,
         name: "Sub Punch".into(),
     })
@@ -150,13 +150,13 @@ fn setup_macro_showcase_app() -> App {
         0.90,
         0.45,
     );
-    app.apply(Action::SetMacro {
+    app.author(cadence_app::ParamOp::SetMacro {
         index: 1,
         value: 0.72,
     })
     .unwrap();
 
-    app.apply(Action::RenameMacro {
+    app.author(cadence_app::ParamOp::RenameMacro {
         index: 2,
         name: "Echo Throw".into(),
     })
@@ -181,19 +181,19 @@ fn setup_macro_showcase_app() -> App {
         0.15,
         0.88,
     );
-    app.apply(Action::SetMacro {
+    app.author(cadence_app::ParamOp::SetMacro {
         index: 2,
         value: 0.36,
     })
     .unwrap();
-    app.apply(Action::AddModulation {
+    app.author(cadence_app::ParamOp::AddModulation {
         name: "EchoAuto".into(),
         target: ParamRef::Macro { index: 2 },
         node: energy_id,
     })
     .unwrap();
 
-    app.apply(Action::RenameMacro {
+    app.author(cadence_app::ParamOp::RenameMacro {
         index: 3,
         name: "Groove & Feel".into(),
     })
@@ -228,13 +228,13 @@ fn setup_macro_showcase_app() -> App {
         0.25,
         0.75,
     );
-    app.apply(Action::SetMacro {
+    app.author(cadence_app::ParamOp::SetMacro {
         index: 3,
         value: 0.64,
     })
     .unwrap();
 
-    app.apply(Action::RenameMacro {
+    app.author(cadence_app::ParamOp::RenameMacro {
         index: 4,
         name: "Wide Space".into(),
     })
@@ -259,13 +259,13 @@ fn setup_macro_showcase_app() -> App {
         0.50,
         0.12,
     );
-    app.apply(Action::SetMacro {
+    app.author(cadence_app::ParamOp::SetMacro {
         index: 4,
         value: 0.80,
     })
     .unwrap();
 
-    app.apply(Action::RenameMacro {
+    app.author(cadence_app::ParamOp::RenameMacro {
         index: 5,
         name: "Master Dim".into(),
     })
@@ -280,19 +280,19 @@ fn setup_macro_showcase_app() -> App {
         0.88,
         0.35,
     );
-    app.apply(Action::SetMacro {
+    app.author(cadence_app::ParamOp::SetMacro {
         index: 5,
         value: 0.22,
     })
     .unwrap();
 
-    app.apply(MidiMessage::Control {
+    app.hardware(MidiMessage::Control {
         channel: 0,
         controller: 86,
         value: 69,
     })
     .unwrap();
-    app.apply(MidiMessage::Control {
+    app.hardware(MidiMessage::Control {
         channel: 0,
         controller: 87,
         value: 92,
@@ -312,7 +312,7 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
         let mut app = App::new_in_memory(project, PathBuf::from("live_staging_gpu.json")).unwrap();
         let drums_id = lane_id_named(&app, "Drums");
         let pulse_node = node_id_named(&app, "Pulse");
-        app.apply(Action::AddLaunchable {
+        app.author(cadence_app::ScoreEdit::AddLaunchable {
             lane: drums_id,
             entry: Launchable {
                 node: pulse_node,
@@ -321,19 +321,22 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
             },
         })
         .unwrap();
-        app.apply(Action::Play { playing: true }).unwrap();
+        app.live(cadence_app::LiveOp::Play { playing: true })
+            .unwrap();
         let kick_launch = app.document().project().lane(drums_id).unwrap().launch[0];
-        app.apply(Action::Launch {
+        app.live(cadence_app::LiveOp::Launch {
             lane: drums_id,
             entry: kick_launch,
             at: Some(Boundary::Now),
         })
         .unwrap();
-        app.apply(Action::Advance { steps: 12 }).unwrap();
+        app.live(cadence_app::LiveOp::Advance { steps: 12 })
+            .unwrap();
 
-        app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-        app.apply(Action::Stage).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+            .unwrap();
+        app.live(cadence_app::LiveOp::Stage).unwrap();
         let bank_lanes: Vec<_> = app
             .document()
             .project()
@@ -342,29 +345,23 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
             .map(|lane| lane.id)
             .collect();
         let lane0_launch1 = app.document().project().lane(bank_lanes[0]).unwrap().launch[1];
-        app.apply(Action::Launch {
+        app.live(cadence_app::LiveOp::Launch {
             lane: bank_lanes[0],
             entry: lane0_launch1,
             at: None,
         })
         .unwrap();
-        app.apply(Action::Release {
+        app.live(cadence_app::LiveOp::Release {
             lane: bank_lanes[2],
             at: None,
         })
         .unwrap();
-        app.apply(Action::SetLaneMuted {
-            lane: bank_lanes[1],
-            muted: true,
-        })
-        .unwrap();
-        app.apply(Action::SetLaneSolo {
-            lane: bank_lanes[0],
-            solo: true,
-        })
-        .unwrap();
+        app.live(cadence_app::LiveOp::set_lane_muted(bank_lanes[1], true))
+            .unwrap();
+        app.live(cadence_app::LiveOp::set_lane_solo(bank_lanes[0], true))
+            .unwrap();
         let section1 = app.document().project().sections[1].id;
-        app.apply(Action::JumpSection {
+        app.live(cadence_app::LiveOp::JumpSection {
             section: section1,
             at: None,
         })
@@ -374,9 +371,9 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
         assert_eq!(fv_stage.chrome.staged_count, Some(5));
         let px_stage = render_checked(gpu, "stage-01-arrange-bank.png", &fv_stage, &dark, 0.25);
 
-        app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
         let fv_bank = app.frame_view(&snap, STATUS);
         assert!(fv_bank
@@ -420,10 +417,10 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
         let bank_snap = build_snapshot(&bank_proj, 12);
         let mut bank_app = App::new_in_memory(bank_proj, PathBuf::from("bank_32.json")).unwrap();
         bank_app
-            .apply(StudioCommand::GoDeck(DeckKind::Bank))
+            .studio(StudioCommand::GoDeck(DeckKind::Bank))
             .unwrap();
         bank_app
-            .apply(cadence_app::Cursor::BankSlot { lane: 0, slot: 14 })
+            .view(cadence_app::Cursor::BankSlot { lane: 0, slot: 14 })
             .unwrap();
         let px_compact = render_checked(
             gpu,
@@ -434,7 +431,7 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
         );
         if !bank_app.layout().zoomed() {
             bank_app
-                .apply(cadence_app::StudioCommand::ToggleZoom)
+                .studio(cadence_app::StudioCommand::ToggleZoom)
                 .unwrap();
         }
         let px_zoomed = render_checked(
@@ -448,7 +445,7 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
 
         if bank_app.layout().zoomed() {
             bank_app
-                .apply(cadence_app::StudioCommand::ToggleZoom)
+                .studio(cadence_app::StudioCommand::ToggleZoom)
                 .unwrap();
         }
         let fv_mat = bank_app.frame_view(&bank_snap, STATUS);
@@ -494,25 +491,25 @@ fn gpu_renders_independently_zoomed_bank_and_macros_across_ui_scales() {
                 (DeckKind::Pattern, DeckKind::Macros),
             ] {
                 let tile = app.layout().find_kind(before).unwrap();
-                app.apply(WorkspaceOp::SetTileKind { tile, kind }).unwrap();
+                app.view(WorkspaceOp::SetTileKind { tile, kind }).unwrap();
             }
             for (kind, horizontal, vertical) in
                 [(DeckKind::Bank, 1.25, 1.25), (DeckKind::Macros, 1.5, 1.15)]
             {
                 let target = ViewportTarget::active(kind);
-                app.apply(ViewportOp::ZoomDeckHorizontal {
+                app.view(ViewportOp::ZoomDeckHorizontal {
                     target,
                     factor: horizontal,
                     anchor: None,
                 })
                 .unwrap();
-                app.apply(ViewportOp::ZoomDeckVertical {
+                app.view(ViewportOp::ZoomDeckVertical {
                     target,
                     factor: vertical,
                 })
                 .unwrap();
             }
-            app.apply(PerformanceOp::SelectMacroBinding {
+            app.pointer_performance(PerformanceOp::SelectMacroBinding {
                 index: 0,
                 binding: 2,
             })
@@ -602,7 +599,7 @@ fn gpu_renders_independently_zoomed_bank_and_macros_across_ui_scales() {
                         next_list.hits(),
                     );
                     assert_eq!(app.editor().workspace().macros().binding(), Some(3));
-                    app.apply(PerformanceOp::SelectMacroBinding {
+                    app.pointer_performance(PerformanceOp::SelectMacroBinding {
                         index: 0,
                         binding: 2,
                     })
@@ -622,10 +619,10 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
         let snap = build_snapshot(app.document().project(), 14);
 
         // 1. Zoomed 8-slot Macros console (Dark & Light)
-        app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
-        app.apply(cadence_app::Cursor::Macro(0)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
+        app.view(cadence_app::Cursor::Macro(0)).unwrap();
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
         let fv_macros = app.frame_view(&snap, STATUS);
         assert_eq!(fv_macros.chrome.active_macro_count, 6);
@@ -648,9 +645,9 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
 
         // 2. Split-pane 1D strip
         if app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
-        app.apply(cadence_app::Cursor::Macro(1)).unwrap();
+        app.view(cadence_app::Cursor::Macro(1)).unwrap();
         let px_split = render_checked(
             gpu,
             "macros-03-split-strip.png",
@@ -661,7 +658,7 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
         assert_ne!(px_split, px_dark);
 
         // 3. Deep 12-binding vertical viewport scroll
-        app.apply(Action::RenameMacro {
+        app.author(cadence_app::ParamOp::RenameMacro {
             index: 6,
             name: "Deep Matrix".into(),
         })
@@ -711,7 +708,7 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
             ),
         ];
         for (target, min, max) in deep_bindings {
-            app.apply(Action::BindMacro {
+            app.author(cadence_app::ParamOp::BindMacro {
                 index: 6,
                 target,
                 min,
@@ -719,13 +716,13 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
             })
             .unwrap();
         }
-        app.apply(Action::SetMacro {
+        app.author(cadence_app::ParamOp::SetMacro {
             index: 6,
             value: 0.62,
         })
         .unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
-        app.apply(cadence_app::pointer::PerformanceOp::SelectMacroBinding {
+        app.studio(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
+        app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectMacroBinding {
             index: 6,
             binding: 9,
         })
@@ -740,22 +737,22 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
         assert_ne!(px_scroll, px_split);
 
         // 4. A driven macro ridden by hand: the dial, its header and the top bar say so.
-        app.apply(Action::LiveValue {
+        app.live(cadence_app::LiveOp::LiveValue {
             target: ParamRef::Macro { index: 0 },
             value: Some(0.35),
         })
         .unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
-        app.apply(cadence_app::Cursor::Macro(0)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
+        app.view(cadence_app::Cursor::Macro(0)).unwrap();
         let fv_live = app.frame_view(&snap, STATUS);
         assert_eq!(fv_live.chrome.live_values, 1);
         let px_live = render_checked(gpu, "macros-05-live-value.png", &fv_live, &dark, 0.25);
         assert_ne!(px_live, px_scroll);
 
         // 5. Score/Conductor macro target badges (`LANE`, `SONG`, `SEC`, `MOD`) on M4.
-        app.apply(cadence_app::Cursor::Macro(3)).unwrap();
+        app.view(cadence_app::Cursor::Macro(3)).unwrap();
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
         let fv_score = app.frame_view(&snap, STATUS);
         render_checked(
@@ -776,7 +773,8 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
 
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("devices_gpu.json")).unwrap();
-        app.apply(Action::Play { playing: true }).unwrap();
+        app.live(cadence_app::LiveOp::Play { playing: true })
+            .unwrap();
         assert!(app
             .observe_midi_ports(
                 vec!["Arturia MiniLab 3 MIDI".into(), "Launchpad X".into()],
@@ -814,7 +812,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         ));
         app.apply_config(fixture).unwrap();
         app.set_config_persist_on_change(false);
-        app.apply(cadence_app::StudioCommand::ToggleMidiRecord)
+        app.studio(cadence_app::StudioCommand::ToggleMidiRecord)
             .unwrap();
         app.report_midi_output_error(Some("MiniLab 3 DAW output port disconnected".into()));
         app.observe_audio_inventory(AudioInventory {
@@ -861,13 +859,13 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
             last_error: None,
             input_last_error: None,
         });
-        app.apply(MidiMessage::Control {
+        app.hardware(MidiMessage::Control {
             channel: 0,
             controller: 74,
             value: 96,
         })
         .unwrap();
-        app.apply(MidiMessage::NoteOn {
+        app.hardware(MidiMessage::NoteOn {
             channel: 0,
             note: 60,
             velocity: 110,
@@ -877,10 +875,10 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         let snap = build_snapshot(app.document().project(), 16);
 
         // 1. Devices · MIDI: Device & Profile + REC·NOTE+CC + last recorded CC (Dark & Light)
-        app.apply(StudioCommand::GoDevices(DevicesTab::Midi))
+        app.studio(StudioCommand::GoDevices(DevicesTab::Midi))
             .unwrap();
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
         let fv_midi = app.frame_view(&snap, STATUS);
         assert!(fv_midi.chrome.midi_recording);
@@ -902,12 +900,12 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         assert_ne!(px_midi_dark, px_midi_light);
 
         // 2. MIDI Mappings + Learn armed
-        app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+        app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
             row: 5,
             activate: false,
         })
         .unwrap();
-        app.apply(cadence_app::StudioCommand::MidiLearn).unwrap();
+        app.studio(cadence_app::StudioCommand::MidiLearn).unwrap();
         let px_learn = render_checked(
             gpu,
             "devices-03-midi-learn-dark.png",
@@ -916,9 +914,9 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
             0.20,
         );
         assert_ne!(px_learn, px_midi_dark);
-        app.apply(cadence_app::StudioCommand::MidiLearn).unwrap();
+        app.studio(cadence_app::StudioCommand::MidiLearn).unwrap();
         if app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
 
         // 3. Devices · Audio (Healthy Dark & Light with active `● REC` & input monitoring)
@@ -932,10 +930,10 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         })
         .unwrap();
         app.set_config_persist_on_change(false);
-        app.apply(StudioCommand::GoDevices(DevicesTab::Audio))
+        app.studio(StudioCommand::GoDevices(DevicesTab::Audio))
             .unwrap();
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
         let mut healthy_snap = build_snapshot(app.document().project(), 24);
         healthy_snap.sample_rate = 48_000;
@@ -1026,7 +1024,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         overload_snap.input.peak = [0.98, 0.91];
         overload_snap.input.peak_hold = [1.0, 0.96];
         app.observe_snapshot(&overload_snap);
-        app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+        app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
             row: cadence_app::AudioDeckRow::ALL
                 .iter()
                 .position(|&row| row == cadence_app::AudioDeckRow::RestartAudio)
@@ -1069,7 +1067,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
             ..AudioHealth::default()
         };
         app.observe_snapshot(&failed_snap);
-        app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+        app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
             row: cadence_app::AudioDeckRow::ALL
                 .iter()
                 .position(|&row| row == cadence_app::AudioDeckRow::RescanDevices)

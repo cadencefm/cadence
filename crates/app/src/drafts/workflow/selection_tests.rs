@@ -1,6 +1,6 @@
 //! Authoring choices retain their typed identity while a sheet is open.
 use super::*;
-use crate::{Action, App};
+use crate::App;
 use cadence_core::material::{NodeBody, SectionInstance};
 use cadence_core::mixer::{OutParam, Rack};
 use cadence_core::params::VoiceSlotParam;
@@ -352,10 +352,10 @@ fn a_send_uses_the_same_amount_and_undo_in_a_sheet_and_a_command() {
     let mut sheet = session();
     let mut direct = session();
     sheet
-        .apply(crate::StudioCommand::OpenRack(RackRef::Rack(4)))
+        .studio(crate::StudioCommand::OpenRack(RackRef::Rack(4)))
         .unwrap();
     sheet
-        .apply(crate::StudioCommand::Workflow(WorkflowKind::Send))
+        .studio(crate::StudioCommand::Workflow(WorkflowKind::Send))
         .unwrap();
     sheet
         .press_keys([
@@ -374,7 +374,7 @@ fn a_send_uses_the_same_amount_and_undo_in_a_sheet_and_a_command() {
         .unwrap();
     let amount = 0.1234;
     direct
-        .apply(Action::SetRackSend {
+        .author(crate::RackOp::SetRackSend {
             rack: 4,
             target: 5,
             amount: Some(amount),
@@ -383,11 +383,11 @@ fn a_send_uses_the_same_amount_and_undo_in_a_sheet_and_a_command() {
     assert_eq!(sheet.document().project(), direct.document().project());
     assert_eq!(sheet.document().revision(), 1);
     sheet
-        .apply(crate::StudioCommand::Workflow(WorkflowKind::Send))
+        .studio(crate::StudioCommand::Workflow(WorkflowKind::Send))
         .unwrap();
     sheet.press_keys(["Ctrl+Enter"]).unwrap();
     assert_eq!(sheet.document().revision(), 1);
-    sheet.apply(Action::Undo).unwrap();
+    sheet.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(sheet.document().project(), &Project::demo());
 }
 
@@ -396,7 +396,7 @@ fn direct_and_sheet_modulation_materialize_a_missing_macro_in_one_edit() {
     let target = ParamRef::Macro { index: 3 };
     let mut sheet = session();
     let mut direct = session();
-    sheet.apply(crate::Action::SelectNode { node: 7 }).unwrap();
+    sheet.view(crate::ViewOp::SelectNode { node: 7 }).unwrap();
     crate::pointer::choose_petal(
         &mut sheet,
         crate::RadialTarget::FocusedParam { address: target },
@@ -413,7 +413,7 @@ fn direct_and_sheet_modulation_materialize_a_missing_macro_in_one_edit() {
         .name
         .clone();
     direct
-        .apply(Action::AddModulation {
+        .author(crate::ParamOp::AddModulation {
             name,
             target,
             node: 7,
@@ -422,11 +422,11 @@ fn direct_and_sheet_modulation_materialize_a_missing_macro_in_one_edit() {
     assert_eq!(direct.document().project(), sheet.document().project());
     for app in [&mut direct, &mut sheet] {
         assert_eq!(app.document().revision(), 1);
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(app.document().project(), &Project::demo());
     }
     assert!(direct
-        .apply(Action::AddModulation {
+        .author(crate::ParamOp::AddModulation {
             name: "Invalid".into(),
             target,
             node: 1
@@ -447,14 +447,16 @@ fn every_insert_choice_matches_the_direct_effect_on_a_return() {
         let mut sheet = session();
         let mut direct = session();
         let rack = RackRef::Rack(5);
-        sheet.apply(crate::StudioCommand::OpenRack(rack)).unwrap();
+        sheet.studio(crate::StudioCommand::OpenRack(rack)).unwrap();
         sheet
-            .apply(crate::StudioCommand::Workflow(WorkflowKind::Effect))
+            .studio(crate::StudioCommand::Workflow(WorkflowKind::Effect))
             .unwrap();
         sheet
             .press_keys([row.view.key.unwrap().to_string(), "Ctrl+Enter".into()])
             .unwrap();
-        direct.apply(Action::AddEffect { rack, kind }).unwrap();
+        direct
+            .author(crate::RackOp::AddEffect { rack, kind })
+            .unwrap();
         assert_eq!(
             sheet.document().project(),
             direct.document().project(),
@@ -469,10 +471,10 @@ fn a_lane_keeps_near_unity_dynamics_and_signed_transposition() {
     let mut sheet = session();
     let mut direct = session();
     sheet
-        .apply(crate::StudioCommand::OpenRack(RackRef::Rack(1)))
+        .studio(crate::StudioCommand::OpenRack(RackRef::Rack(1)))
         .unwrap();
     sheet
-        .apply(crate::StudioCommand::Workflow(WorkflowKind::Lane))
+        .studio(crate::StudioCommand::Workflow(WorkflowKind::Lane))
         .unwrap();
     sheet
         .press_keys([
@@ -494,13 +496,13 @@ fn a_lane_keeps_near_unity_dynamics_and_signed_transposition() {
         .unwrap();
     let lane = sheet.document().project().lanes.last().unwrap();
     direct
-        .apply(Action::CreateLane {
+        .author(crate::ScoreEdit::CreateLane {
             name: lane.name.clone(),
             rack: 1,
         })
         .unwrap();
     direct
-        .apply(Action::UpdateLane {
+        .author(crate::ScoreEdit::UpdateLane {
             lane: lane.id,
             rack: None,
             voice: Some(crate::VoiceSlots {

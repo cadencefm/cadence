@@ -1,7 +1,7 @@
 use crate::common::{demo_app, empty_app, hermetic_app_with_roots, write_synthetic_wav};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::StudioCommand;
-use cadence_app::{authoring::DraftField, Action, App, PlacedSound};
+use cadence_app::{authoring::DraftField, App, PlacedSound};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::{
     material::{ContextMode, NodeBody, PhaseMode, Project, VoiceSlots},
@@ -71,7 +71,8 @@ fn library_app(root: &Path, roots: &[PathBuf]) -> App {
 #[test]
 fn separate_modal_workflows_reuse_material_and_build_an_explicit_placement() {
     let mut a = app();
-    a.apply(Action::SetBars { bars: 4 }).unwrap();
+    a.author(cadence_app::ScoreEdit::SetBars { bars: 4 })
+        .unwrap();
     a.press_keys([
         cadence_app::KeyStep::stroke("2"),
         cadence_app::KeyStep::stroke("Ctrl+n"),
@@ -89,13 +90,13 @@ fn separate_modal_workflows_reuse_material_and_build_an_explicit_placement() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 24 })
+    a.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 24 })
         .unwrap();
     a.press_keys(["Enter", "-", "2", "Enter"]).unwrap();
-    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 32 })
+    a.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 32 })
         .unwrap();
     a.press_keys(["Enter", "2", "Enter"]).unwrap();
-    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 56 })
+    a.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 56 })
         .unwrap();
     a.press_keys([
         cadence_app::KeyStep::stroke("Enter"),
@@ -202,7 +203,7 @@ fn nested_cancel_and_overlap_rejection_leave_music_and_navigation_intact() {
         .enumerate()
         .map(|(step, deg)| NoteEvent::degree(step as u32, deg))
         .collect();
-    a.apply(Action::PlacedLane {
+    a.author(cadence_app::ScoreEdit::PlacedLane {
         name: "Existing".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 8,
@@ -214,11 +215,11 @@ fn nested_cancel_and_overlap_rejection_leave_music_and_navigation_intact() {
     })
     .unwrap();
     let existing_node = a.document().project().lanes[0].placements[0].node;
-    a.apply(Action::SelectNode {
+    a.view(cadence_app::ViewOp::SelectNode {
         node: existing_node,
     })
     .unwrap();
-    a.apply(cadence_app::Cursor::Step(7)).unwrap();
+    a.view(cadence_app::Cursor::Step(7)).unwrap();
     let before = a.document().project().clone();
     let revision = a.document().revision();
     a.press_keys([
@@ -263,7 +264,7 @@ fn new_menu_works_in_every_workspace() {
     a.press_keys(["1", "Enter"]).unwrap();
     assert_eq!(a.document().project().lanes.len(), 1);
     let lane = a.document().project().lanes[0].id;
-    a.apply(cadence_app::Cursor::Score(Some(lane), 0)).unwrap();
+    a.view(cadence_app::Cursor::Score(Some(lane), 0)).unwrap();
     a.press_keys(["Enter"]).unwrap();
     assert_eq!(a.bindings().mode_name(), "PICK");
     a.press_keys(["Esc"]).unwrap();
@@ -291,7 +292,7 @@ fn accepted_workflow_stops_audition_but_cancel_does_not() {
     ])
     .unwrap();
     let cell = a.editor().workspace().selection().node().unwrap();
-    a.apply(Action::Audition {
+    a.live(cadence_app::LiveOp::Audition {
         node: cell,
         length: Some(5),
     })
@@ -334,7 +335,7 @@ fn sample_browser_assigns_exact_duplicate_alias_only_on_accept_and_undo_restores
     wav(&first.join("tone.wav"), 800);
     wav(&second.join("tone.wav"), 1600);
     let mut a = library_app(folder.path(), &[first, second.clone()]);
-    a.apply(Action::CreateRack {
+    a.author(cadence_app::RackOp::CreateRack {
         name: "Voice".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Sampler {
@@ -344,7 +345,7 @@ fn sample_browser_assigns_exact_duplicate_alias_only_on_accept_and_undo_restores
     })
     .unwrap();
     let id = a.document().project().voice_racks().next().unwrap().id;
-    a.apply(Action::CreateNode {
+    a.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Trigger".into()),
         body: NodeBody::Notes {
             length_steps: 1,
@@ -353,13 +354,13 @@ fn sample_browser_assigns_exact_duplicate_alias_only_on_accept_and_undo_restores
     })
     .unwrap();
     let trigger = a.editor().workspace().selection().node().unwrap();
-    a.apply(Action::CreateLane {
+    a.author(cadence_app::ScoreEdit::CreateLane {
         name: "Main".into(),
         rack: id,
     })
     .unwrap();
     let lane = a.document().project().lanes[0].id;
-    a.apply(Action::PlaceNode {
+    a.author(cadence_app::ScoreEdit::PlaceNode {
         lane,
         node: trigger,
         start_step: 0,
@@ -370,7 +371,8 @@ fn sample_browser_assigns_exact_duplicate_alias_only_on_accept_and_undo_restores
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    a.apply(StudioCommand::OpenRack(RackRef::Rack(id))).unwrap();
+    a.studio(StudioCommand::OpenRack(RackRef::Rack(id)))
+        .unwrap();
     let before = a.document().project().clone();
     let revision = a.document().revision();
     assert!(!a.ready());
@@ -415,7 +417,7 @@ fn sample_browser_assigns_exact_duplicate_alias_only_on_accept_and_undo_restores
         .expect("expected Sampler module");
     assert_eq!(patch.path.as_deref(), Some("./b/tone.wav"));
     assert_eq!(patch.sample_end, 1600);
-    a.apply(Action::Undo).unwrap();
+    a.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(a.document().project(), &before);
     assert!(!a.ready());
 }
@@ -658,7 +660,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
 
     // 1. `Action::New` clears open FileHub overlay and applies `config.default_bpm` / `default_root_midi`.
     let mut a = demo_app();
-    a.apply(cadence_app::Command::SupplyPresets(
+    a.session(cadence_app::SessionOp::SupplyPresets(
         cadence_formats::presets::discover_from_roots(
             &[crate::common::repo_root().join("presets")],
         ),
@@ -671,7 +673,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
     })
     .unwrap();
     a.set_config_persist_on_change(false);
-    a.apply(cadence_app::StudioCommand::FileHub(
+    a.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Quick),
     ))
     .unwrap();
@@ -679,7 +681,8 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
         a.frame_view(&AudioSnapshot::default(), "silent").overlay,
         Some(OverlayView::FileHub(_))
     ));
-    a.apply(Action::New { title: None }).unwrap();
+    a.session(cadence_app::SessionOp::New { title: None })
+        .unwrap();
     assert!(
         a.frame_view(&AudioSnapshot::default(), "silent")
             .overlay
@@ -690,7 +693,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
     assert_eq!(a.document().project().root_midi, 62);
 
     // 2. `Action::PlacedLane` supports Rack kit presets ("tr-808").
-    a.apply(Action::PlacedLane {
+    a.author(cadence_app::ScoreEdit::PlacedLane {
         name: "EightOhEight".into(),
         sound: cadence_app::PlacedSound::New(SoundChoice::Preset("tr-808".into())),
         length_steps: 1,
@@ -711,7 +714,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
 
     // 3. `Action::CreateLane` + `Action::UpdateLane` and `Action::PlacedLane` support voice slots.
     let rack_id = a.document().project().voice_racks().next().unwrap().id;
-    a.apply(Action::CreateLane {
+    a.author(cadence_app::ScoreEdit::CreateLane {
         name: "TransposedLane".into(),
         rack: rack_id,
     })
@@ -724,7 +727,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
         .find(|l| l.name == "TransposedLane")
         .unwrap()
         .id;
-    a.apply(Action::UpdateLane {
+    a.author(cadence_app::ScoreEdit::UpdateLane {
         lane: tl_id,
         rack: None,
         voice: Some(VoiceSlots {
@@ -739,7 +742,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
     assert!((tl.voice.dynamics.unwrap() - 0.65).abs() < 1e-4);
 
     // Default VoiceSlots on PlacedLane produces empty lane voice slots.
-    a.apply(Action::PlacedLane {
+    a.author(cadence_app::ScoreEdit::PlacedLane {
         name: "DefaultPlaced".into(),
         sound: cadence_app::PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 1,
@@ -763,7 +766,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
 
     // Out-of-range voice dynamics (> 2.0) is strictly rejected.
     assert!(a
-        .apply(Action::PlacedLane {
+        .author(cadence_app::ScoreEdit::PlacedLane {
             name: "BadScale".into(),
             sound: cadence_app::PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
             length_steps: 1,
@@ -781,7 +784,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
         })
         .is_err());
 
-    a.apply(Action::PlacedLane {
+    a.author(cadence_app::ScoreEdit::PlacedLane {
         name: "ScaledPlaced".into(),
         sound: cadence_app::PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 1,
@@ -811,7 +814,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
     // 4. Picker `A` auditions candidate sounds on `Replace::Rack` (via Score inline Lane Swap picker).
     let mut demo = demo_app();
     let lane0 = demo.document().project().lanes[0].id;
-    demo.apply(cadence_app::pointer::ScoreOp::OpenLaneReplaceRack { lane_id: lane0 })
+    demo.pointer_score(cadence_app::pointer::ScoreOp::OpenLaneReplaceRack { lane_id: lane0 })
         .unwrap();
     assert!(
         demo.projection(&Default::default())

@@ -389,7 +389,7 @@ impl DurableDocument<'_> {
         )
     }
 
-    /// Execute `Action::SetSamplerSlices`.
+    /// Execute `SampleSongOp::SetSamplerSlices`.
     pub(super) fn apply_set_sampler_slices(
         &self,
         instrument: Id,
@@ -848,5 +848,68 @@ impl DurableDocument<'_> {
                 frames: new_frames,
                 reset: reset_viewport,
             }))
+    }
+
+    pub(super) fn plan_sample_op(
+        &self,
+        workspace: &workspace::Workspace,
+        op: SampleSongOp,
+    ) -> Result<SongEdit> {
+        match op {
+            SampleSongOp::SetSamplerRegion {
+                rack,
+                zone,
+                module,
+                sample_start,
+                sample_end,
+                loop_mode,
+                loop_start,
+                loop_end,
+                loop_xfade_ms,
+            } => self.edit_sample_region(
+                module_sample_key(rack, zone, module),
+                RegionChange {
+                    sample_start,
+                    sample_end,
+                    loop_mode,
+                    loop_start,
+                    loop_end,
+                    loop_xfade_ms,
+                },
+                None,
+            ),
+            SampleSongOp::SetSamplerSlices {
+                rack,
+                zone,
+                module,
+                slices,
+            } => self.apply_set_sampler_slices(rack, zone, module, slices),
+            SampleSongOp::SliceToRackKit {
+                rack,
+                zone,
+                module,
+                replace_existing,
+                create_node,
+                choke_group,
+                kit_name,
+            } => self.slice_to_kit(
+                module_sample_key(rack, zone, module),
+                workspace.arrange().step,
+                replace_existing,
+                create_node,
+                choke_group,
+                kit_name,
+            ),
+            SampleSongOp::ProcessSample {
+                rack,
+                zone,
+                module,
+                edit,
+            } => self.process_sample(
+                module_sample_key(rack, zone, module),
+                edit,
+                workspace.sample().cursor_frame(),
+            ),
+        }
     }
 }

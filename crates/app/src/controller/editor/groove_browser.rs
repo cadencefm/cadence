@@ -181,7 +181,7 @@ impl crate::Editor {
         &self,
         doc: &Document,
         assets: &AssetCatalogs,
-    ) -> Result<Reply> {
+    ) -> Result<SelectionEdit> {
         let project = doc.authored_project();
         let id = self
             .active_filter_device(project)
@@ -194,7 +194,7 @@ impl crate::Editor {
         doc: &Document,
         assets: &AssetCatalogs,
         id: Id,
-    ) -> Result<Reply> {
+    ) -> Result<SelectionEdit> {
         let project = doc.authored_project();
         let (_, dev) = project.device(id).context(FILTER_REQUIRED)?;
         let EffectKind::Filter(filter) = dev.kind else {
@@ -221,11 +221,26 @@ impl crate::Editor {
                 .context("Selected groove missing")?
                 .clone(),
         };
-        Ok(Reply::Select(SelectionEdit::ForkGroove(
-            id,
-            Box::new(preset),
-        )))
+        Ok(SelectionEdit::ForkGroove(id, Box::new(preset)))
     }
+}
+
+/// Narrow outcome of loading or forking the selected filter groove.
+pub(in crate::controller) enum GrooveLoadOutcome {
+    Message(String),
+    KeepTrial(String),
+    Select(SelectionEdit),
+}
+
+/// Narrow outcome of a keystroke in the groove browser.
+pub(in crate::controller) enum GrooveKeyOutcome {
+    Done,
+    Message(String),
+    Preview,
+    PlayOrStopPreview,
+    Action(BrowserAction),
+    Dismiss,
+    LoadGrooveBank,
 }
 
 impl GrooveBrowserState {
@@ -255,46 +270,53 @@ impl GrooveBrowserState {
         })
     }
 
-    pub(super) fn load(&self, doc: &Document, fork: bool) -> Result<Reply> {
+    pub(super) fn load(&self, doc: &Document, fork: bool) -> Result<GrooveLoadOutcome> {
         let original = self.session.checked_original(doc)?;
         let Some(selected) = self.selected_item() else {
-            return Ok(Reply::Message(
+            return Ok(GrooveLoadOutcome::Message(
                 "No matching groove · try a different filter".into(),
             ));
         };
         if fork {
-            return Ok(Reply::Select(SelectionEdit::ForkGroove(
+            return Ok(GrooveLoadOutcome::Select(SelectionEdit::ForkGroove(
                 self.device_id,
                 Box::new(selected.clone()),
             )));
         }
         if original.matches(selected.id) {
-            return Ok(Reply::KeepTrial(format!(
+            return Ok(GrooveLoadOutcome::KeepTrial(format!(
                 "Kept groove '{}' on {}",
                 selected.name, self.device_name
             )));
         }
-        Ok(Reply::Select(SelectionEdit::Groove(
+        Ok(GrooveLoadOutcome::Select(SelectionEdit::Groove(
             self.device_id,
             selected.id,
             selected.name.clone(),
         )))
     }
 
-    pub(super) fn handle_key(&mut self, key: KeyEvent) -> Reply {
+    pub(super) fn handle_key(&mut self, key: KeyEvent) -> GrooveKeyOutcome {
         use crate::commands::browser::GrooveVerb;
-        if let Some(reply) = self
-            .list
-            .handle_key(key, groove_matches_query)
-            .browser_reply("Filtering grooves")
-        {
-            return reply;
+        use crate::preview_browser::FilterListKeyOutcome;
+        match self.list.handle_key(key, groove_matches_query) {
+            FilterListKeyOutcome::Ignored => return GrooveKeyOutcome::Done,
+            FilterListKeyOutcome::SearchStarted => {
+                return GrooveKeyOutcome::Message("Filtering grooves".into())
+            }
+            FilterListKeyOutcome::PreviewChanged => return GrooveKeyOutcome::Preview,
+            FilterListKeyOutcome::ToggleTransport => return GrooveKeyOutcome::PlayOrStopPreview,
+            FilterListKeyOutcome::CommitBrowser => {
+                return GrooveKeyOutcome::Action(BrowserAction::Load)
+            }
+            FilterListKeyOutcome::CancelBrowser => return GrooveKeyOutcome::Dismiss,
+            FilterListKeyOutcome::Unhandled => {}
         }
         match GrooveVerb::resolve(key) {
-            Some(GrooveVerb::Fork) => Reply::command(BrowserAction::Fork),
-            Some(GrooveVerb::Save) => Reply::command(BrowserAction::Save),
-            Some(GrooveVerb::LoadBank) => Reply::Hub(FileHubTarget::LoadGrooveBank),
-            None => Reply::Done,
+            Some(GrooveVerb::Fork) => GrooveKeyOutcome::Action(BrowserAction::Fork),
+            Some(GrooveVerb::Save) => GrooveKeyOutcome::Action(BrowserAction::Save),
+            Some(GrooveVerb::LoadBank) => GrooveKeyOutcome::LoadGrooveBank,
+            None => GrooveKeyOutcome::Done,
         }
     }
 

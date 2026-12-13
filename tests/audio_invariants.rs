@@ -468,7 +468,7 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
         cadence::host::FormatsHostIo::default_os(),
     )
     .unwrap();
-    app.apply(cadence_app::Action::Save {
+    app.session(cadence_app::SessionOp::Save {
         path: (proj_path).to_owned(),
     })
     .unwrap();

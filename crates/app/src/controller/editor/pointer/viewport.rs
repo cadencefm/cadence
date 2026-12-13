@@ -115,7 +115,7 @@ impl ViewportTarget {
     }
 }
 
-/// Viewport commands dispatched through [`App::apply`].
+/// Viewport commands dispatched through [`App::view`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewportOp {
     ScrollDeck {
@@ -143,14 +143,23 @@ pub enum ViewportOp {
     },
 }
 
+/// Viewport scroll and zoom can only adjust view state, feedback, or deck scroll targets.
+pub(in crate::controller) enum ViewportOutcome {
+    Done,
+    Message(String),
+    LeaveFollow,
+    TakeScroll(isize),
+    ScrollDevices(isize),
+}
+
 impl ViewportOp {
-    pub(in crate::controller::editor) fn resolve(
+    pub(in crate::controller) fn resolve(
         self,
         workspace: &mut crate::workspace::Workspace,
         playback: &Playback,
         assets: &AssetCatalogs,
         input: &Input,
-    ) -> Reply {
+    ) -> ViewportOutcome {
         let (target, change) = match self {
             Self::ScrollDeck {
                 target,
@@ -191,6 +200,6 @@ impl ViewportOp {
         };
         workspace
             .zoom_at(playback, assets, target, change)
-            .map_or(Reply::Done, Reply::Message)
+            .map_or(ViewportOutcome::Done, ViewportOutcome::Message)
     }
 }

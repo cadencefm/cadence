@@ -3,8 +3,8 @@ use crate::common::{
 };
 use cadence_app::view::{DeckView, FrameView};
 use cadence_app::workflow::SoundChoice;
+use cadence_app::DeckKind;
 use cadence_app::StudioCommand;
-use cadence_app::{Action, DeckKind};
 use cadence_core::dsp::LivePeakRecorder;
 use cadence_core::material::Project;
 use cadence_core::mixer::RackRole;
@@ -87,7 +87,7 @@ fn sample_rack(tmp: &TempTestDir) -> (cadence_app::App, u64, u16, u16) {
 
     let lib = SampleLibrary::from_roots_only(&[tmp.path().join("samples")], Some(&save_path));
     let mut app = crate::common::app_with_sample_library(Project::demo(), save_path, lib);
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "BreakLoop".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Sampler {
@@ -115,8 +115,8 @@ fn sample_rack(tmp: &TempTestDir) -> (cadence_app::App, u64, u16, u16) {
 
 fn coincident_markers(tmp: &TempTestDir) -> FrameView {
     let (mut app, rack, zone, module) = sample_rack(tmp);
-    app.apply(StudioCommand::GoDeck(DeckKind::Sample)).unwrap();
-    app.apply(Action::SetSamplerRegion {
+    app.studio(StudioCommand::GoDeck(DeckKind::Sample)).unwrap();
+    app.author(cadence_app::SampleSongOp::SetSamplerRegion {
         rack,
         zone,
         module,
@@ -245,9 +245,9 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
         let (mut app, break_id, zone_id, mod_id) = sample_rack(&tmp);
         let slice2_frame = BREAK_FRAMES / 4;
 
-        app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
+        app.studio(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
             .unwrap();
-        app.apply(crate::common::focused_source(&app).sample(
+        app.pointer_lens(crate::common::focused_source(&app).sample(
             cadence_app::pointer::SampleOp::SetSampleCursor {
                 frame: slice2_frame,
             },
@@ -285,11 +285,11 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
 
         // 2. Zoomed deck + horizontal zoom + cropped end (Dark & Light)
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
-        app.apply(cadence_app::StudioCommand::ZoomViewIn).unwrap();
-        app.apply(cadence_app::StudioCommand::ZoomViewIn).unwrap();
-        app.apply(Action::SetSamplerRegion {
+        app.studio(cadence_app::StudioCommand::ZoomViewIn).unwrap();
+        app.studio(cadence_app::StudioCommand::ZoomViewIn).unwrap();
+        app.author(cadence_app::SampleSongOp::SetSamplerRegion {
             rack: break_id,
             zone: zone_id,
             module: mod_id,
@@ -302,7 +302,7 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
         })
         .unwrap();
         for frame in [0, slice2_frame] {
-            app.apply(
+            app.pointer_lens(
                 crate::common::focused_source(&app)
                     .sample(cadence_app::pointer::SampleOp::SetSampleCursor { frame }),
             )
@@ -324,13 +324,13 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
         assert_ne!(px_dark, px_light);
 
         // 3. Empty Sampler state
-        app.apply(Action::CreateRack {
+        app.author(cadence_app::RackOp::CreateRack {
             name: "BlankSlot".into(),
             role: RackRole::Voice,
             sound: Some(SoundChoice::Template(RackTemplate::Sampler)),
         })
         .unwrap();
-        app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
+        app.studio(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
             .unwrap();
         let fv_empty = app.frame_view(&snap, STATUS);
         let sv_empty = fv_empty
@@ -364,7 +364,7 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_process_menu() {
         })
         .unwrap();
         app.set_config_persist_on_change(false);
-        app.apply(Action::CreateRack {
+        app.author(cadence_app::RackOp::CreateRack {
             name: "BreakLoop".into(),
             role: RackRole::Voice,
             sound: Some(SoundChoice::Sampler {
@@ -373,17 +373,19 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_process_menu() {
             }),
         })
         .unwrap();
-        app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
+        app.studio(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
             .unwrap();
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
 
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
 
         // 1. Armed Live Recording Monitor (oscilloscope + L/R meters)
-        let arm = app.apply(Action::ToggleAudioRecord).unwrap();
+        let arm = app
+            .hardware(cadence_app::HardwareOp::ToggleAudioRecord)
+            .unwrap();
         let Some(cadence_app::RecordingHostCommand::Arm { request }) = arm.recording_command else {
             panic!("expected an arm request")
         };
@@ -474,8 +476,9 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_process_menu() {
         assert_ne!(px_rec_dark, px_rec_light);
 
         // 3. Process the sample from its context menu.
-        app.apply(Action::CancelAudioRecord).unwrap();
-        app.apply(Action::Stop).unwrap();
+        app.hardware(cadence_app::HardwareOp::CancelAudioRecord)
+            .unwrap();
+        app.live(cadence_app::LiveOp::Stop).unwrap();
         let base_snap = AudioSnapshot {
             sample_rate: 48_000,
             ..AudioSnapshot::default()

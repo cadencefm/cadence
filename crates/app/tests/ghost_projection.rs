@@ -67,14 +67,14 @@ fn song(op: TransformOp, siblings: Vec<NoteEvent>) -> Project {
 
 fn inspect(project: Project) -> App {
     let mut app = App::new_in_memory(project, "ghosts.json".into()).unwrap();
-    app.apply(ScoreOp::OpenArrangePlacement {
+    app.pointer_score(ScoreOp::OpenArrangePlacement {
         lane_id: 11,
         placement_id: 21,
         start_step: 0,
     })
     .unwrap();
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-    app.apply(MaterialOp::SelectMaterialStage {
+    app.pointer_material(MaterialOp::SelectMaterialStage {
         tile,
         node_id: 1,
         step: Some(0),
@@ -87,7 +87,7 @@ fn inspect(project: Project) -> App {
             ..
         }
     ) {
-        app.apply(cadence_app::pointer::MaterialOp::TogglePatternGhosts)
+        app.pointer_material(cadence_app::pointer::MaterialOp::TogglePatternGhosts)
             .unwrap();
     }
     app
@@ -245,10 +245,10 @@ fn pinned_occurrence_ignores_a_parallel_placement_reading_the_same_source() {
     project.lanes.push(reader);
     let mut app = inspect(project);
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-    app.apply(WorkspaceOp::ToggleTilePin(tile)).unwrap();
+    app.view(WorkspaceOp::ToggleTilePin(tile)).unwrap();
     let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
-    app.apply(WorkspaceOp::FocusTile(score)).unwrap();
-    app.apply(ScoreOp::SelectArrangePlacement {
+    app.view(WorkspaceOp::FocusTile(score)).unwrap();
+    app.pointer_score(ScoreOp::SelectArrangePlacement {
         lane_id: 13,
         placement_id: 23,
         start_step: 0,

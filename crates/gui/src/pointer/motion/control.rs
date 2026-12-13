@@ -28,8 +28,13 @@ pub(in crate::pointer) enum ControlDrag {
     },
 }
 
+pub(super) enum ControlStep {
+    Drag(DragOp),
+    Lens(LensOp),
+}
+
 impl ControlDrag {
-    pub(super) fn step(&mut self, motion: Motion, out: &mut Output) {
+    pub(super) fn step(&mut self, motion: Motion, emit: &mut impl FnMut(ControlStep)) {
         let Motion {
             pos, frame, mods, ..
         } = motion;
@@ -72,7 +77,7 @@ impl ControlDrag {
                         norm: next,
                     },
                 };
-                out.emit(op);
+                emit(ControlStep::Drag(op));
             }
             Self::Param2D {
                 addr_x,
@@ -98,10 +103,10 @@ impl ControlDrag {
                 }
                 *norm_x = next_x;
                 *norm_y = next_y;
-                out.emit(DragOp::SetParamPairNormalized {
+                emit(ControlStep::Drag(DragOp::SetParamPairNormalized {
                     a: (*addr_x, next_x),
                     b: (*addr_y, next_y),
-                });
+                }));
             }
             Self::SteppedControl {
                 kind,
@@ -119,21 +124,22 @@ impl ControlDrag {
                     let dir: i8 = if steps > 0.0 { 1 } else { -1 };
                     let count = (steps.abs() as usize).min(12);
                     for _ in 0..count {
-                        let op: PointerOp = match kind {
-                            SteppedControlKind::ControlRow(row) => DragOp::NudgeControlRow {
-                                row: *row,
-                                delta: dir,
-                            }
-                            .into(),
-                            SteppedControlKind::SampleToolbar { source, field_idx } => source
-                                .clone()
-                                .sample(SampleOp::NudgeSampleToolbar {
-                                    field_idx: *field_idx,
+                        match kind {
+                            SteppedControlKind::ControlRow(row) => {
+                                emit(ControlStep::Drag(DragOp::NudgeControlRow {
+                                    row: *row,
                                     delta: dir,
-                                })
-                                .into(),
-                        };
-                        out.emit(op);
+                                }));
+                            }
+                            SteppedControlKind::SampleToolbar { source, field_idx } => {
+                                emit(ControlStep::Lens(source.clone().sample(
+                                    SampleOp::NudgeSampleToolbar {
+                                        field_idx: *field_idx,
+                                        delta: dir,
+                                    },
+                                )));
+                            }
+                        }
                     }
                 }
             }

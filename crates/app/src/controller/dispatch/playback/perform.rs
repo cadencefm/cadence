@@ -215,8 +215,8 @@ mod tests {
     use super::*;
     use crate::view::DeckView;
     use crate::App;
+    use crate::DeckKind;
     use crate::StudioCommand;
-    use crate::{Action, DeckKind};
     use cadence_core::live::Change;
     use cadence_core::material::Boundary;
     use cadence_core::material::{NodeType, Project, ValueUnit};
@@ -254,7 +254,7 @@ mod tests {
             .expect("Saw filter module")
             .id;
         let curve_id = demo_norm_values_node(app.document().project());
-        app.apply(Action::BindMacro {
+        app.author(crate::ParamOp::BindMacro {
             index: 0,
             target: ParamRef::Module {
                 rack: saw_id,
@@ -267,7 +267,7 @@ mod tests {
         })
         .unwrap();
         let target = ParamRef::Macro { index: 0 };
-        app.apply(Action::AddModulation {
+        app.author(crate::ParamOp::AddModulation {
             name: "Sweep".into(),
             target,
             node: curve_id,
@@ -299,19 +299,19 @@ mod tests {
     fn manual_macro_ride_displays_the_written_value_it_will_restore() {
         let mut app = App::new_in_memory(Project::demo(), "macro.json".into()).unwrap();
         let target = ParamRef::Macro { index: 0 };
-        app.apply(Action::SetMacro {
+        app.author(crate::ParamOp::SetMacro {
             index: 0,
             value: 0.46,
         })
         .unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
         let revision = app.document().revision();
-        app.apply(Action::LiveValue {
+        app.live(crate::LiveOp::LiveValue {
             target,
             value: Some(0.37),
         })
         .unwrap();
-        app.apply(crate::pointer::DragOp::SetMacroValue {
+        app.pointer_drag(crate::pointer::DragOp::SetMacroValue {
             index: 0,
             value: 0.62,
         })
@@ -343,7 +343,7 @@ mod tests {
         let written = app.document().project().macro_control(0).unwrap().value;
 
         // Riding the macro is heard at once on every step, over the curve.
-        app.apply(Action::LiveValue {
+        app.live(crate::LiveOp::LiveValue {
             target,
             value: Some(0.3),
         })
@@ -360,7 +360,7 @@ mod tests {
         );
 
         // The Macros deck and the top bar say a live value is playing.
-        app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
         let slot = macro_slot(&app, 0);
         assert!(slot.live_value);
         assert!((slot.effective_value.unwrap() - 0.3).abs() < 1e-6);
@@ -368,7 +368,7 @@ mod tests {
         assert_eq!(frame.chrome.live_values, 1);
 
         // Direct Macro dial drag (`SetMacroValue`) or Radial sculpt scrub moves by live value, and `0` releases.
-        app.apply(crate::pointer::DragOp::SetMacroValue {
+        app.pointer_drag(crate::pointer::DragOp::SetMacroValue {
             index: 0,
             value: 0.31,
         })
@@ -386,7 +386,7 @@ mod tests {
         let (mut app, target) = app_with_a_driven_macro();
         let now = app.parameters().driven_now(target).unwrap();
         assert!(!now.live);
-        app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
         app.press_keys(["q", "Right", "Esc"]).unwrap();
         let expected = app
             .parameters()
@@ -405,7 +405,7 @@ mod tests {
             .node;
 
         // Ride a driven macro and verify live_state snapshot.
-        app.apply(Action::LiveValue {
+        app.live(crate::LiveOp::LiveValue {
             target: macro_target,
             value: Some(0.4),
         })
@@ -420,7 +420,7 @@ mod tests {
         assert!((snap.live_values[0].1 - 0.4).abs() < 1e-6);
 
         // Non-destructive Keep inserts a breakpoint on the driving curve and releases live value.
-        app.apply(Action::KeepLiveValue {
+        app.author(crate::ParamOp::KeepLiveValue {
             target: macro_target,
             flatten: false,
         })
@@ -430,12 +430,12 @@ mod tests {
         assert!((app.document().project().value_at(curve_id, 0.0).unwrap() - 0.4).abs() < 1e-5);
 
         // Flattening Keep removes the driving modulation, writes the constant, and releases.
-        app.apply(Action::LiveValue {
+        app.live(crate::LiveOp::LiveValue {
             target: macro_target,
             value: Some(0.65),
         })
         .unwrap();
-        app.apply(Action::KeepLiveValue {
+        app.author(crate::ParamOp::KeepLiveValue {
             target: macro_target,
             flatten: true,
         })
@@ -456,12 +456,12 @@ mod tests {
         let rev = app.document().revision();
         let tr_norm = VoiceSlotParam::Transpose.normalize(12.0);
         let feel_norm = ConductorSlotParam::Feel.normalize(0.25);
-        app.apply(Action::LiveValue {
+        app.live(crate::LiveOp::LiveValue {
             target: lane_tr,
             value: Some(tr_norm),
         })
         .unwrap();
-        app.apply(Action::LiveValue {
+        app.live(crate::LiveOp::LiveValue {
             target: song_feel,
             value: Some(feel_norm),
         })
@@ -473,7 +473,7 @@ mod tests {
         );
         assert_eq!(app.playback().performance().live_values().len(), 2);
 
-        app.apply(Action::KeepAllLiveValues { flatten: false })
+        app.author(crate::ParamOp::KeepAllLiveValues { flatten: false })
             .unwrap();
         assert!(app.playback().performance().live_values().is_empty());
         assert_eq!(
@@ -489,7 +489,7 @@ mod tests {
 
         // Missing entities are rejected cleanly.
         assert!(app
-            .apply(Action::LiveValue {
+            .live(crate::LiveOp::LiveValue {
                 target: ParamRef::Macro { index: 5 },
                 value: Some(0.5),
             })
@@ -506,7 +506,7 @@ mod tests {
             rack: RackRef::Rack(rack.id),
             param: OutParam::Pan,
         };
-        app.apply(Action::AddModulation {
+        app.author(crate::ParamOp::AddModulation {
             name: "Drift".into(),
             target: address,
             node: curve_id,
@@ -521,7 +521,7 @@ mod tests {
         let now = app.parameters().driven_now(target).unwrap().value;
 
         // The nudge that would edit the pan rides it instead, by parameter-native pan step.
-        app.apply(crate::HandGesture::Nudge {
+        app.author(crate::HandGesture::Nudge {
             address,
             direction: 1,
             coarse: true,
@@ -554,7 +554,7 @@ mod tests {
             .contains(&"LIVE".to_string()));
 
         // Reset releases it; a second reset is the ordinary reset to the default.
-        app.apply(crate::HandGesture::Reset(address)).unwrap();
+        app.author(crate::HandGesture::Reset(address)).unwrap();
         assert_eq!(app.playback().performance().live_value(target), None);
         assert_eq!(app.document().revision(), revision);
         assert!(!app
@@ -574,16 +574,16 @@ mod tests {
     fn an_armed_take_records_live_values() {
         use cadence_core::take::TakeChange;
         let (mut app, target) = app_with_a_driven_macro();
-        app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-        app.apply(Action::Play { playing: true }).unwrap();
-        app.apply(crate::Action::Advance { steps: 8 }).unwrap();
-        app.apply(Action::LiveValue {
+        app.live(crate::LiveOp::set_take_armed(true)).unwrap();
+        app.live(crate::LiveOp::Play { playing: true }).unwrap();
+        app.live(crate::LiveOp::Advance { steps: 8 }).unwrap();
+        app.live(crate::LiveOp::LiveValue {
             target,
             value: Some(0.25),
         })
         .unwrap();
-        app.apply(crate::Action::Advance { steps: 8 }).unwrap();
-        app.apply(Action::LiveValue {
+        app.live(crate::LiveOp::Advance { steps: 8 }).unwrap();
+        app.live(crate::LiveOp::LiveValue {
             target,
             value: None,
         })
@@ -616,13 +616,13 @@ mod tests {
         let node1 = project.lanes[1].placements[0].node;
         let mut app = App::new_in_memory(project, "landing-id.json".into()).unwrap();
 
-        app.apply(Action::Play { playing: true }).unwrap();
+        app.live(crate::LiveOp::Play { playing: true }).unwrap();
         // Step 18: 2 steps past bar 1 (within 4-step late tolerance of bar 1),
         // while the next 2-bar boundary lies ahead at step 32 (outside tolerance of step 0).
-        app.apply(crate::Action::Advance { steps: 18 }).unwrap();
+        app.live(crate::LiveOp::Advance { steps: 18 }).unwrap();
 
         // Queue a future 2-bar launch on lane0 (remains pending at step 32).
-        app.apply(Action::Launch {
+        app.live(crate::LiveOp::Launch {
             lane: lane0,
             entry: Launchable::new(node0),
             at: Some(Boundary::Bars { count: 2 }),
@@ -633,7 +633,7 @@ mod tests {
 
         // Trigger a Bar launch on lane1: late tolerance snaps it to step 16 (< next_step = 18),
         // so `land_due()` lands it immediately while lane0 stays pending at step 32.
-        app.apply(Action::Launch {
+        app.live(crate::LiveOp::Launch {
             lane: lane1,
             entry: Launchable::new(node1),
             at: Some(Boundary::Bar),
@@ -658,12 +658,12 @@ mod tests {
         let mut app = App::new_in_memory(project, "landed-song-bar.json".into()).unwrap();
 
         // Advance 34 bars of transport from bar 1, then schedule a loop over bars 137-144.
-        app.apply(Action::Play { playing: true }).unwrap();
-        app.apply(crate::Action::Advance { steps: 34 * 16 - 4 })
+        app.live(crate::LiveOp::Play { playing: true }).unwrap();
+        app.live(crate::LiveOp::Advance { steps: 34 * 16 - 4 })
             .unwrap();
-        app.apply(Action::SetLoopRegion {
-            start_step: 136 * 16,
-            length_steps: 8 * 16,
+        app.live(crate::LoopChange::Span {
+            start: 136 * 16,
+            length: 8 * 16,
         })
         .unwrap();
         assert!(
@@ -671,7 +671,7 @@ mod tests {
             "pending loop should report song position 137.1.1, got: {}",
             app.status()
         );
-        app.apply(crate::Action::Advance { steps: 5 }).unwrap();
+        app.live(crate::LiveOp::Advance { steps: 5 }).unwrap();
         assert!(
             app.status().contains("Landed at 137.1.1 · Looping bars 137–144"),
             "landed loop must report song bar 137.1.1 (not raw elapsed transport bar 035.1.1), got: {}",
@@ -680,7 +680,7 @@ mod tests {
         assert_eq!(app.playback().song_step_heard() / 16 + 1, 137);
 
         // Launching a lane node while playing inside bars 137-144 also reports song position (138.1.1).
-        app.apply(Action::Launch {
+        app.live(crate::LiveOp::Launch {
             lane: lane_id,
             entry: Launchable::new(node_id),
             at: Some(Boundary::Bar),
@@ -691,7 +691,7 @@ mod tests {
             "pending launch inside loop should report 138.1.1, got: {}",
             app.status()
         );
-        app.apply(crate::Action::Advance { steps: 16 }).unwrap();
+        app.live(crate::LiveOp::Advance { steps: 16 }).unwrap();
         assert!(
             app.status().contains("Landed at 138.1.1"),
             "landed launch inside loop must report song position 138.1.1, got: {}",
@@ -700,11 +700,11 @@ mod tests {
 
         // Late-tolerance snap right after cueing mid-bar to bar 137 clamps to segment start
         // rather than falling back to the end of the song.
-        app.apply(Action::Stop).unwrap();
-        app.apply(Action::Stop).unwrap();
-        app.apply(Action::Play { playing: true }).unwrap();
-        app.apply(crate::Action::Advance { steps: 1 }).unwrap();
-        app.apply(Action::CueSong {
+        app.live(crate::LiveOp::Stop).unwrap();
+        app.live(crate::LiveOp::Stop).unwrap();
+        app.live(crate::LiveOp::Play { playing: true }).unwrap();
+        app.live(crate::LiveOp::Advance { steps: 1 }).unwrap();
+        app.live(crate::LiveOp::CueSong {
             step: 136 * 16,
             play: true,
         })

@@ -1,6 +1,6 @@
 //! Exercise rejected and accepted edits against the same recording session.
 use crate::StudioCommand;
-use crate::{Action, App, StageChoice};
+use crate::{App, LiveOp, ParamOp, StageChoice};
 use cadence_core::material::{Boundary, Launchable, Project};
 use cadence_core::mixer::{LiveFlags, OutParam, RackRef};
 use cadence_core::params::ParamRef;
@@ -15,8 +15,8 @@ fn recording_at(launch: Boundary) -> App {
     project.timing.launch = launch;
     project.end = cadence_core::music::EndRule::Loop;
     let mut app = App::new_in_memory(project, "working.json".into()).unwrap();
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
+    app.live(crate::LiveOp::set_take_armed(true)).unwrap();
+    app.live(crate::LiveOp::Play { playing: true }).unwrap();
     app
 }
 
@@ -25,9 +25,9 @@ const GAIN: ParamRef = ParamRef::Out {
     param: OutParam::Gain,
 };
 
-fn launch(app: &App) -> Action {
+fn launch(app: &App) -> LiveOp {
     let lane = &app.document().project().lanes[0];
-    Action::Launch {
+    LiveOp::Launch {
         lane: lane.id,
         entry: Launchable::new(lane.placements[0].node),
         at: Some(Boundary::Now),
@@ -85,23 +85,23 @@ fn reject_window(app: &mut App, action: impl FnOnce(&mut App) -> anyhow::Result<
 #[test]
 fn rejected_rides_releases_and_keep_do_not_enter_the_take_or_history() {
     let mut app = recording();
-    let ride = || Action::LiveValue {
+    let ride = || LiveOp::LiveValue {
         target: GAIN,
         value: Some(0.36),
     };
-    reject_window(&mut app, |app| app.apply(ride()).map(drop));
-    app.apply(ride()).unwrap();
+    reject_window(&mut app, |app| app.live(ride()).map(drop));
+    app.live(ride()).unwrap();
     reject_window(&mut app, |app| {
-        app.apply(Action::ReleaseLiveValues).map(drop)
+        app.live(crate::LiveOp::ReleaseLiveValues).map(drop)
     });
-    let keep = || Action::KeepLiveValue {
+    let keep = || ParamOp::KeepLiveValue {
         target: GAIN,
         flatten: false,
     };
-    reject_window(&mut app, |app| app.apply(keep()).map(drop));
+    reject_window(&mut app, |app| app.author(keep()).map(drop));
     assert_eq!(app.playback().current_take().unwrap().events.len(), 1);
     let original = app.document().project().clone();
-    app.apply(keep()).unwrap();
+    app.author(keep()).unwrap();
     assert!(app.playback().performance().live_values().is_empty());
     let take = app.playback().current_take().unwrap();
     assert_eq!(take.events.len(), 3);
@@ -109,7 +109,7 @@ fn rejected_rides_releases_and_keep_do_not_enter_the_take_or_history() {
     let (_, state) = replay.last().unwrap();
     assert_eq!(state.project.as_ref(), app.document().project());
     assert!(state.live_values.is_empty());
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &original);
 }
 
@@ -118,33 +118,26 @@ fn staged_flags_and_launch_survive_rejection_and_fire_once() {
     // Keep the next launch beyond the first unaddressable ring. Reporting the
     // clock there must not land the batch before the cancellation attempt.
     let mut app = recording_at(Boundary::Bars { count: 5 });
-    app.apply(Action::Stage).unwrap();
+    app.live(crate::LiveOp::Stage).unwrap();
     let lane = app.document().project().lanes[1].id;
     let missing = app.document().project().max_id() + 1;
-    for action in [
-        Action::SetLaneMuted {
-            lane: missing,
-            muted: true,
-        },
-        Action::SetLaneSolo {
-            lane: missing,
-            solo: false,
-        },
-        Action::Release {
+    for op in [
+        LiveOp::set_lane_muted(missing, true),
+        LiveOp::set_lane_solo(missing, false),
+        LiveOp::Release {
             lane: missing,
             at: None,
         },
-        Action::JumpSection {
+        LiveOp::JumpSection {
             section: missing,
             at: None,
         },
     ] {
-        assert!(app.apply(action).is_err());
+        assert!(app.live(op).is_err());
         assert!(app.playback().stage().changes().unwrap().is_empty());
     }
-    app.apply(Action::SetLaneSolo { lane, solo: true }).unwrap();
-    app.apply(Action::SetLaneMuted { lane, muted: true })
-        .unwrap();
+    app.live(crate::LiveOp::set_lane_solo(lane, true)).unwrap();
+    app.live(crate::LiveOp::set_lane_muted(lane, true)).unwrap();
     app.press_key("Alt+M").unwrap();
     assert!(!app.playback().stage().effective_lane_flag(
         app.document(),
@@ -163,13 +156,12 @@ fn staged_flags_and_launch_survive_rejection_and_fire_once() {
         crate::live_session::MixFlag::Solo
     ));
     assert!(app.playback().stage().changes().unwrap().is_empty());
-    app.apply(Action::SetLaneMuted { lane, muted: true })
-        .unwrap();
-    app.apply(launch(&app)).unwrap();
-    let fire = || Action::FinishStaging {
+    app.live(crate::LiveOp::set_lane_muted(lane, true)).unwrap();
+    app.live(launch(&app)).unwrap();
+    let fire = || LiveOp::FinishStaging {
         choice: StageChoice::Fire,
     };
-    reject_window(&mut app, |app| app.apply(fire()).map(drop));
+    reject_window(&mut app, |app| app.live(fire()).map(drop));
     let next = u64::MAX - cadence_core::material::LIVE_RING_STEPS;
     app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
         absolute_step: next - 1,
@@ -177,15 +169,16 @@ fn staged_flags_and_launch_survive_rejection_and_fire_once() {
         playing: true,
         ..Default::default()
     });
-    app.apply(fire()).unwrap();
+    app.live(fire()).unwrap();
     assert!(app.playback().stage().changes().is_none());
     assert!(app.document().flags().lane_muted(lane));
     assert_eq!(app.playback().performance().pending().len(), 2);
     reject_window(&mut app, |app| {
-        app.apply(Action::CancelPending { all: true }).map(drop)
+        app.live(crate::LiveOp::CancelPending { all: true })
+            .map(drop)
     });
     let at = app.playback().performance().pending()[0].at;
-    app.apply(Action::Advance {
+    app.live(crate::LiveOp::Advance {
         steps: at + 1 - next,
     })
     .unwrap();
@@ -197,23 +190,24 @@ fn staged_flags_and_launch_survive_rejection_and_fire_once() {
 #[test]
 fn rejected_recovery_preserves_redo_and_accepted_recovery_replays() {
     let mut app = recording();
-    app.apply(Action::SetTempo { bpm: 142.0 }).unwrap();
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::ScoreEdit::SetTempo { bpm: 142.0 })
+        .unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     let mut recovered = app.document().project().clone();
     recovered.bpm = cadence_core::domain::Bpm::new(153.0).unwrap();
     let mut flags = LiveFlags::default();
     flags.set_lane_muted(recovered.lanes[0].id, true);
     reject_window(&mut app, |app| {
-        app.apply(crate::Command::Recover {
+        app.session(crate::SessionOp::Recover {
             checkpoint: app.document().save_path().clone(),
             project: Box::new(recovered.clone()),
             flags: flags.clone(),
         })
         .map(drop)
     });
-    app.apply(Action::Redo).unwrap();
+    app.author(crate::HistoryStep::Redo).unwrap();
     assert_eq!(app.document().project().bpm.as_f64(), 142.0);
-    app.apply(crate::Command::Recover {
+    app.session(crate::SessionOp::Recover {
         checkpoint: app.document().save_path().clone(),
         project: Box::new(recovered.clone()),
         flags: flags.clone(),
@@ -225,7 +219,7 @@ fn rejected_recovery_preserves_redo_and_accepted_recovery_replays() {
     let (_, state) = states.last().unwrap();
     assert_eq!(state.project.as_ref(), &recovered);
     assert_eq!(state.flags, flags);
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project().bpm.as_f64(), 142.0);
 }
 
@@ -233,10 +227,11 @@ fn rejected_recovery_preserves_redo_and_accepted_recovery_replays() {
 fn growth_retries_at_the_same_revision_and_replays_with_one_undo() {
     let mut app = recording();
     let original = app.document().project().clone();
-    app.apply(launch(&app)).unwrap();
-    app.apply(crate::Action::Advance { steps: 4 }).unwrap();
-    app.apply(Action::KeepOverride { lane: None }).unwrap();
-    app.apply(crate::Action::Advance { steps: 1 }).unwrap();
+    app.live(launch(&app)).unwrap();
+    app.live(crate::LiveOp::Advance { steps: 4 }).unwrap();
+    app.author(crate::ParamOp::KeepOverride { lane: None })
+        .unwrap();
+    app.live(crate::LiveOp::Advance { steps: 1 }).unwrap();
     let kept = app.document().revision();
     let count = app.playback().current_take().unwrap().events.len();
     let next = u64::MAX - 256;
@@ -262,9 +257,9 @@ fn growth_retries_at_the_same_revision_and_replays_with_one_undo() {
         ..Default::default()
     });
     let rack = app.document().project().lanes[0].rack;
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack)))
         .unwrap();
-    app.apply(crate::StudioCommand::BrowsePresets(
+    app.studio(crate::StudioCommand::BrowsePresets(
         app.editor()
             .workspace()
             .active_voice_rack(app.document().project()),
@@ -272,7 +267,7 @@ fn growth_retries_at_the_same_revision_and_replays_with_one_undo() {
     .unwrap();
     app.press_key("Down").unwrap();
     assert!(app.editor().overlays().is_preview_browser());
-    app.apply(crate::Action::Advance { steps: 16 }).unwrap();
+    app.live(crate::LiveOp::Advance { steps: 16 }).unwrap();
     assert!(!app.editor().overlays().is_preview_browser());
     assert_eq!(
         app.document().project().voice_patch(rack),
@@ -293,44 +288,46 @@ fn growth_retries_at_the_same_revision_and_replays_with_one_undo() {
         app.playback().performance().heard(),
         app.document().project()
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &original);
 }
 
 #[test]
 fn rejected_flag_and_history_writes_leave_pending_changes_untouched() {
     let mut app = recording();
-    app.apply(Action::SetTempo { bpm: 144.0 }).unwrap();
+    app.author(crate::ScoreEdit::SetTempo { bpm: 144.0 })
+        .unwrap();
     reject_window(&mut app, |app| {
-        app.apply(Action::SetRackMuted {
-            rack: RackRef::Master,
-            muted: true,
-        })
-        .map(drop)
+        app.live(crate::LiveOp::set_rack_muted(RackRef::Master, true))
+            .map(drop)
     });
-    reject_window(&mut app, |app| app.apply(Action::Undo).map(drop));
-    app.apply(Action::Undo).unwrap();
+    reject_window(&mut app, |app| {
+        app.author(crate::HistoryStep::Undo).map(drop)
+    });
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_ne!(app.document().project().bpm.as_f64(), 144.0);
-    reject_window(&mut app, |app| app.apply(Action::Redo).map(drop));
-    app.apply(Action::Redo).unwrap();
+    reject_window(&mut app, |app| {
+        app.author(crate::HistoryStep::Redo).map(drop)
+    });
+    app.author(crate::HistoryStep::Redo).unwrap();
     assert_eq!(app.document().project().bpm.as_f64(), 144.0);
 }
 
 #[test]
 fn arming_mid_ride_replays_the_initial_value_and_release() {
     let mut app = App::new_in_memory(Project::demo(), "held.json".into()).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(Action::LiveValue {
+    app.live(crate::LiveOp::Play { playing: true }).unwrap();
+    app.live(crate::LiveOp::LiveValue {
         target: GAIN,
         value: Some(0.4),
     })
     .unwrap();
-    app.apply(crate::Action::Advance { steps: 6 }).unwrap();
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(crate::Action::Advance { steps: 3 }).unwrap();
-    app.apply(Action::ReleaseLiveValues).unwrap();
-    app.apply(crate::Action::Advance { steps: 3 }).unwrap();
-    app.apply(Action::Stop).unwrap();
+    app.live(crate::LiveOp::Advance { steps: 6 }).unwrap();
+    app.live(crate::LiveOp::set_take_armed(true)).unwrap();
+    app.live(crate::LiveOp::Advance { steps: 3 }).unwrap();
+    app.live(crate::LiveOp::ReleaseLiveValues).unwrap();
+    app.live(crate::LiveOp::Advance { steps: 3 }).unwrap();
+    app.live(crate::LiveOp::Stop).unwrap();
     let take = app.playback().current_take().unwrap();
     let states = take.states().unwrap();
     assert_eq!(take.events.len(), 2);
@@ -346,10 +343,10 @@ fn stop_preserves_authored_changes_that_have_not_sounded_yet() {
     project.timing.edits = EditTiming::Launch;
     project.timing.launch = Boundary::Bar;
     let mut app = App::new_in_memory(project.clone(), "queued.json".into()).unwrap();
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(crate::Action::Advance { steps: 8 }).unwrap();
-    app.apply(Action::SetTitle {
+    app.live(crate::LiveOp::set_take_armed(true)).unwrap();
+    app.live(crate::LiveOp::Play { playing: true }).unwrap();
+    app.live(crate::LiveOp::Advance { steps: 8 }).unwrap();
+    app.author(crate::ScoreEdit::SetTitle {
         title: "Upcoming".into(),
     })
     .unwrap();
@@ -357,14 +354,14 @@ fn stop_preserves_authored_changes_that_have_not_sounded_yet() {
         app.playback().performance().heard().title,
         app.document().project().title
     );
-    app.apply(Action::Stop).unwrap();
+    app.live(crate::LiveOp::Stop).unwrap();
     assert_eq!(
         app.playback().performance().heard(),
         app.document().project()
     );
     assert!(app.playback().performance().pending().is_empty());
     assert!(app.playback().current_take().unwrap().events.is_empty());
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &project);
 }
 
@@ -375,23 +372,23 @@ fn mixed_pair_rejects_both_axes_and_coalesces_accepted_writes() {
         rack: RackRef::Master,
         param: OutParam::Pan,
     };
-    app.apply(Action::LiveValue {
+    app.live(crate::LiveOp::LiveValue {
         target: GAIN,
         value: Some(0.75),
     })
     .unwrap();
     let original = app.document().project().clone();
     let move_to =
-        |app: &mut App, value| app.apply(crate::HandGesture::Pair((GAIN, value), (pan, value)));
+        |app: &mut App, value| app.author(crate::HandGesture::Pair((GAIN, value), (pan, value)));
     reject_window(&mut app, |app| move_to(app, 0.4).map(drop));
     assert_eq!(app.playback().performance().live_value(GAIN), Some(0.75));
-    app.apply(crate::Command::BeginDrag).unwrap();
+    app.begin_drag();
     move_to(&mut app, 0.4).unwrap();
     move_to(&mut app, 0.3).unwrap();
-    app.apply(crate::Command::EndDrag).unwrap();
+    app.end_drag();
     assert_eq!(app.playback().performance().live_value(GAIN), Some(0.3));
     assert_ne!(app.document().project(), &original);
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &original);
     assert_eq!(app.playback().performance().live_value(GAIN), Some(0.3));
 }

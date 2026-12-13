@@ -56,15 +56,18 @@ impl crate::workspace::Workspace {
     pub(in crate::controller::editor) fn toggle_fold_shared_lanes(
         &mut self,
         project: &Project,
-    ) -> Reply {
+    ) -> String {
         let (message, changed_lane) = self.toggle_score_fold(project);
         if changed_lane {
             self.select_at_cursor(project);
         }
-        Reply::Message(message)
+        message
     }
 
-    pub(in crate::controller) fn silence_lane_at_cursor(&self, doc: &Document) -> Result<Action> {
+    pub(in crate::controller) fn silence_lane_at_cursor(
+        &self,
+        doc: &Document,
+    ) -> Result<ScoreEdit> {
         let lane = self.selection().lane().context("Create a lane first")?;
         let step = self.arrange().step;
         let project = doc.project();
@@ -77,7 +80,7 @@ impl crate::workspace::Workspace {
                     length_steps,
                 } => {
                     if *start_step < 0 {
-                        return Ok(Action::DeletePlacement { placement: *id });
+                        return Ok(ScoreEdit::DeletePlacement { placement: *id });
                     }
                     (*start_step as u32, *length_steps)
                 }
@@ -103,7 +106,7 @@ impl crate::workspace::Workspace {
             let span = project.bar_map().bar_at_step(u64::from(step));
             (span.start_step as u32, span.length_steps)
         };
-        Ok(Action::SilenceLane {
+        Ok(ScoreEdit::SilenceLane {
             lane,
             start_step,
             length_steps,

@@ -521,12 +521,12 @@ mod tests {
         let entry = project.lanes[0].launch[1];
         project.lanes[0].placements[0].id = Id::MAX - 1;
         let mut app = App::new_in_memory(project.clone(), "keep.json".into()).unwrap();
-        app.apply(Action::SetLoopRegion {
-            start_step: 16,
-            length_steps: 16,
+        app.live(crate::LoopChange::Span {
+            start: 16,
+            length: 16,
         })
         .unwrap();
-        app.apply(Action::Launch {
+        app.live(crate::LiveOp::Launch {
             lane,
             entry,
             at: Some(Boundary::Now),
@@ -535,7 +535,7 @@ mod tests {
         let before = app.playback().live_state();
         let revision = app.document().revision();
         let error = app
-            .apply(Action::KeepOverride { lane: Some(lane) })
+            .author(crate::ParamOp::KeepOverride { lane: Some(lane) })
             .unwrap_err();
         assert!(error.to_string().contains("identity space exhausted"));
         assert_eq!(app.document().revision(), revision);
@@ -566,21 +566,21 @@ mod tests {
         let node0 = project.lanes[0].placements[0].node;
         let mut app = App::new_in_memory(project, "keep-loop.json".into()).unwrap();
 
-        app.apply(Action::Play { playing: true }).unwrap();
+        app.live(crate::LiveOp::Play { playing: true }).unwrap();
         // Advance past the 4-bar song end to the start of pass 2, bar 2 (next_step = 80 -> song bar 2, step 16).
-        app.apply(crate::Action::Advance { steps: 4 * 16 + 16 })
+        app.live(crate::LiveOp::Advance { steps: 4 * 16 + 16 })
             .unwrap();
         assert_eq!(app.playback().performance().next_step, 80);
 
-        app.apply(Action::Launch {
+        app.live(crate::LiveOp::Launch {
             lane: lane0,
             entry: Launchable::new(node0),
             at: Some(Boundary::Now),
         })
         .unwrap();
-        app.apply(crate::Action::Advance { steps: 16 }).unwrap(); // next_step = 96 (pass 2, bar 3 = song step 32)
+        app.live(crate::LiveOp::Advance { steps: 16 }).unwrap(); // next_step = 96 (pass 2, bar 3 = song step 32)
 
-        app.apply(Action::KeepOverride { lane: Some(lane0) })
+        app.author(crate::ParamOp::KeepOverride { lane: Some(lane0) })
             .unwrap();
         assert_eq!(
             app.document().project().bars.get(),
@@ -600,7 +600,7 @@ mod tests {
         let id = kept.id;
 
         // Advance across the song end into pass 3: keep grows up to bar 4 (step 64) and stops.
-        app.apply(crate::Action::Advance { steps: 48 }).unwrap();
+        app.live(crate::LiveOp::Advance { steps: 48 }).unwrap();
         assert_eq!(
             app.document().project().bars.get(),
             4,

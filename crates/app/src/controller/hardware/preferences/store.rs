@@ -564,7 +564,7 @@ impl Preferences {
             .context("MIDI mapping identity space exhausted")
     }
     fn overlaps(a: &MidiMapping, b: &MidiMapping) -> bool {
-        a.target == b.target || a.source == b.source
+        a.target == b.target || a.source.overlaps(b.source)
     }
 
     fn merged_mappings(
@@ -616,8 +616,8 @@ mod tests {
             App::new_with_host_io(Project::demo(), "input.json".into(), io.clone()).unwrap();
         app.apply_config(UserConfig::default()).unwrap();
         let before = app.config().clone();
-        let result = app.apply(crate::Action::ConfigureAudioInput {
-            device: Some(Some("Line in".into())),
+        let result = app.hardware(crate::HardwareOp::ConfigureAudioInput {
+            device: crate::AudioInputDeviceChoice::Named("Line in".into()),
             mode: Some(AudioInputMode::MonoRight),
             latency_ms: Some(f32::NAN),
             monitor: Some(InputMonitorMode::On),
@@ -679,7 +679,7 @@ mod tests {
                 PathBuf::from("/virtual/second.json"),
             ]
         );
-        app.apply(crate::StudioCommand::SaveConfig).unwrap();
+        app.studio(crate::StudioCommand::SaveConfig).unwrap();
         assert_eq!(
             io.saved_config().unwrap().recent_projects,
             app.config().recent_projects
@@ -728,12 +728,12 @@ mod tests {
             App::new_with_host_io(Project::demo(), "manual.json".into(), io.clone()).unwrap();
         app.apply_config(UserConfig::default()).unwrap();
         app.set_config_persist_on_change(false);
-        app.apply(crate::StudioCommand::OpenSettings).unwrap();
+        app.studio(crate::StudioCommand::OpenSettings).unwrap();
         app.press_key("r").unwrap();
         app.persist_window_state(1230, 812, false, false);
         assert!(app.config_dirty());
         assert!(io.saved_config().is_none());
-        app.apply(crate::StudioCommand::SaveConfig).unwrap();
+        app.studio(crate::StudioCommand::SaveConfig).unwrap();
         assert!(!app.config_dirty());
         assert_eq!(io.saved_config().unwrap().window_width, Some(1230));
     }

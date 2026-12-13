@@ -3,7 +3,7 @@
 //! Take deck file flows, and File Hub project/import/export semantics.
 use super::common::{hermetic_app, snap_view};
 use cadence_app::view::{DeckView, OverlayView};
-use cadence_app::{Action, EditScope, FileDialogKind, FileHubTab, KeyCode, KeyEvent, KeyModifiers};
+use cadence_app::{EditScope, FileDialogKind, FileHubTab, KeyCode, KeyEvent, KeyModifiers};
 use cadence_core::follow::FollowMode;
 use cadence_core::material::{NodeBody, PhaseMode, Project};
 use cadence_core::music::StepCondition;
@@ -81,7 +81,7 @@ fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
         queued_state.pending.iter().any(|p| p.at == 0),
         "Shift+Enter must schedule at step 0 (Boundary::Now): {queued_state:?}"
     );
-    app.apply(Action::Advance { steps: 1 }).unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 1 }).unwrap();
     let live_state = app.playback().live_state();
     assert!(
         live_state
@@ -114,7 +114,7 @@ fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
     assert_eq!(empty.bindings().mode_name(), "STUDIO");
     assert_eq!(empty.document().project().lanes.len(), 1);
     assert_eq!(empty.document().project().voice_rack_count(), 1);
-    empty.apply(Action::Undo).unwrap();
+    empty.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(empty.document().project().lanes.is_empty());
     assert_eq!(empty.document().project().voice_rack_count(), 0);
 }
@@ -133,9 +133,10 @@ fn node_step_conditions_and_placement_reinherit_and_clear_all_exceptions() {
         .find(|n| matches!(n.body, NodeBody::Notes { .. }))
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: motif_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: motif_id })
+        .unwrap();
     app.press_keys(["2"]).unwrap();
-    app.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
+    app.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap();
     let step0_before = match &app.document().project().node(motif_id).unwrap().body {
         NodeBody::Notes { events, .. } => events.iter().find(|e| e.step == 0).cloned().unwrap(),
@@ -159,7 +160,7 @@ fn node_step_conditions_and_placement_reinherit_and_clear_all_exceptions() {
 
     // 2. `0` (ResetDefault) in `EditScope::Placement` re-inherits the focused step cleanly.
     let pl_id = app.document().project().lanes[0].placements[0].id;
-    app.apply(Action::OpenLocalScope {
+    app.view(cadence_app::ViewOp::OpenLocalScope {
         placement: Some(pl_id),
     })
     .unwrap();
@@ -168,9 +169,9 @@ fn node_step_conditions_and_placement_reinherit_and_clear_all_exceptions() {
         EditScope::Placement(pl_id)
     );
     // Create two local exceptions at steps 0 and 1 via always-live note toggle.
-    app.apply(cadence_app::pointer::MaterialOp::TogglePatternNote { step: 0, midi: 67 })
+    app.pointer_material(cadence_app::pointer::MaterialOp::TogglePatternNote { step: 0, midi: 67 })
         .unwrap();
-    app.apply(cadence_app::pointer::MaterialOp::TogglePatternNote { step: 1, midi: 69 })
+    app.pointer_material(cadence_app::pointer::MaterialOp::TogglePatternNote { step: 1, midi: 69 })
         .unwrap();
     assert_eq!(
         app.document()
@@ -184,7 +185,7 @@ fn node_step_conditions_and_placement_reinherit_and_clear_all_exceptions() {
     );
 
     // `0` on step 1 removes only step 1's exception while staying in Placement scope.
-    app.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 1 })
+    app.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 1 })
         .unwrap();
     app.press_keys(["0"]).unwrap();
     assert_eq!(
@@ -210,7 +211,7 @@ fn node_step_conditions_and_placement_reinherit_and_clear_all_exceptions() {
 
     // 3. `Q → f → x` ("Clear Exceptions") on Score clears all remaining local exceptions (undoable with `Ctrl+z`).
     app.press_keys(["1"]).unwrap();
-    app.apply(Action::SelectPlacement { placement: pl_id })
+    app.view(cadence_app::ViewOp::SelectPlacement { placement: pl_id })
         .unwrap();
     assert_eq!(
         app.editor().workspace().selection().placement(),
@@ -256,7 +257,8 @@ fn literal_node_metadata_form_rename_commands_freeze_fork_and_inspect() {
         NodeBody::Notes { events, .. } => events.iter().find(|e| e.step == 0).unwrap().pitch,
         _ => unreachable!(),
     };
-    app.apply(Action::SelectNode { node: motif_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: motif_id })
+        .unwrap();
     app.press_keys(["2", "r"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "AUTHORING");
     app.press_keys([
@@ -294,7 +296,8 @@ fn literal_node_metadata_form_rename_commands_freeze_fork_and_inspect() {
         .find(|n| n.name_str() == Some("Energy"))
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: energy_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: energy_id })
+        .unwrap();
     app.press_keys(["2", "r"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "AUTHORING");
     // Keep name (`<Enter>`), set period 32 (`Ctrl+u`, `32<Enter>`), switch ValueMode to Hold (`h`).
@@ -317,7 +320,7 @@ fn literal_node_metadata_form_rename_commands_freeze_fork_and_inspect() {
 
     // 3. Typed rename Actions update node and lane names cleanly.
     let lane0_id = app.document().project().lanes[0].id;
-    app.apply(Action::RenameNode {
+    app.author(cadence_app::MaterialEdit::RenameNode {
         node: motif_id,
         name: Some("RenamedMotif".into()),
     })
@@ -326,7 +329,7 @@ fn literal_node_metadata_form_rename_commands_freeze_fork_and_inspect() {
         app.document().project().node(motif_id).unwrap().name_str(),
         Some("RenamedMotif")
     );
-    app.apply(Action::RenameLane {
+    app.author(cadence_app::ScoreEdit::RenameLane {
         lane: lane0_id,
         name: "LeadRow".into(),
     })
@@ -338,10 +341,11 @@ fn literal_node_metadata_form_rename_commands_freeze_fork_and_inspect() {
 
     // 4. `d` standalone Fork and `Q → f → g` (or Palette) Inspect overlay from `Pattern`.
     let node_count = app.document().project().nodes.len();
-    app.apply(Action::SelectNode { node: motif_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: motif_id })
+        .unwrap();
     app.press_keys(["2", "d"]).unwrap();
     assert_eq!(app.document().project().nodes.len(), node_count + 1);
-    app.apply(cadence_app::StudioCommand::OpenPalette).unwrap();
+    app.studio(cadence_app::StudioCommand::OpenPalette).unwrap();
     app.press_keys([cadence_app::KeyStep::text("Inspect Node Dependencies")])
         .unwrap();
     app.press_keys(["Enter"]).unwrap();
@@ -363,7 +367,8 @@ fn literal_node_metadata_form_rename_commands_freeze_fork_and_inspect() {
         .unwrap()
         .id;
     let count_before_freeze = app.document().project().nodes.len();
-    app.apply(Action::SelectNode { node: derived_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: derived_id })
+        .unwrap();
     app.press_keys(["2", "q", "f", "e"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "WORKFLOW");
     // Accept prefilled Name, Start (`0`), Length (`Ctrl+u`, `16<Enter>`).
@@ -400,27 +405,30 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
         .find(|n| n.name_str() == Some("Motif"))
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: motif_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: motif_id })
+        .unwrap();
     app.press_keys(["g", "w"]).unwrap();
     let index = app
         .editor()
         .visible_nodes(app.document().project())
         .position(|node| node.id == motif_id)
         .unwrap();
-    app.apply(cadence_app::pointer::PerformanceOp::SelectBankMaterial { index, open: false })
-        .unwrap();
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
+        index,
+        open: false,
+    })
+    .unwrap();
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "CONFIRM");
     let confirm_msg = match snap_view(&app).overlay {
         Some(OverlayView::Confirm {
             title,
             message,
-            confirm_label,
-            save_label,
+            buttons,
         }) => {
             assert_eq!(title, "DELETE NODE");
-            assert_eq!(confirm_label, "Delete");
-            assert_eq!(save_label, None);
+            let labels: Vec<&str> = buttons.iter().map(|b| b.label.as_str()).collect();
+            assert_eq!(labels, vec!["Delete", "Cancel"]);
             message
         }
         other => panic!("expected Confirm overlay on Material X, got {other:?}"),
@@ -448,7 +456,8 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
         .iter()
         .map(|l| l.placements.len())
         .sum();
-    app.apply(Action::DeleteLane { lane: lane0_id }).unwrap();
+    app.author(cadence_app::ScoreEdit::DeleteLane { lane: lane0_id })
+        .unwrap();
     assert!(app.document().project().lane(lane0_id).is_none());
     let placements_after: usize = app
         .document()
@@ -462,10 +471,10 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
     assert!(app.document().project().lane(lane0_id).is_some());
 
     // 3. Delete Lane from Arrange (`1`) when NO section is under cursor (`X` -> `y`).
-    app.apply(Action::SetBars { bars: 24 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 24 })
+        .unwrap();
     app.press_keys(["1"]).unwrap();
-    app.apply(cadence_app::Cursor::Score(None, 20 * 16))
-        .unwrap(); // Past both Seed (bars 1-4) and Motion (bars 5-16) sections.
+    app.view(cadence_app::Cursor::Score(None, 20 * 16)).unwrap(); // Past both Seed (bars 1-4) and Motion (bars 5-16) sections.
     let lane_count = app.document().project().lanes.len();
     let del_lane_id = app.editor().workspace().selection().lane().unwrap();
     app.press_keys(["X"]).unwrap();
@@ -487,12 +496,14 @@ fn score_inline_lane_and_placement_rebind_rename_transpose_and_lane_reorder() {
     let pl0 = app.document().project().lanes[0].placements[0].id;
     let orig_node = app.document().project().lanes[0].placements[0].node;
     let orig_rack = app.document().project().lane(lane0).unwrap().rack;
-    app.apply(Action::SelectPlacement { placement: pl0 })
+    app.view(cadence_app::ViewOp::SelectPlacement { placement: pl0 })
         .unwrap();
     assert_eq!(app.editor().workspace().selection().placement(), Some(pl0));
 
-    app.apply(cadence_app::pointer::ScoreOp::OpenPlacementReplacePicker { placement_id: pl0 })
-        .unwrap();
+    app.pointer_score(cadence_app::pointer::ScoreOp::OpenPlacementReplacePicker {
+        placement_id: pl0,
+    })
+    .unwrap();
     assert_eq!(app.bindings().mode_name(), "PICK");
     app.press_keys(["Down", "Enter"]).unwrap();
     assert_ne!(
@@ -500,7 +511,7 @@ fn score_inline_lane_and_placement_rebind_rename_transpose_and_lane_reorder() {
         orig_node
     );
 
-    app.apply(cadence_app::pointer::ScoreOp::OpenLaneReplaceRack { lane_id: lane0 })
+    app.pointer_score(cadence_app::pointer::ScoreOp::OpenLaneReplaceRack { lane_id: lane0 })
         .unwrap();
     assert_eq!(app.bindings().mode_name(), "PICK");
     app.press_keys(["Down", "Enter"]).unwrap();
@@ -510,7 +521,7 @@ fn score_inline_lane_and_placement_rebind_rename_transpose_and_lane_reorder() {
     );
 
     // Nudge lane transpose via Score inline bar op and set dynamics via canonical ParamRef::Lane.
-    app.apply(cadence_app::pointer::ScoreOp::NudgeLaneTranspose {
+    app.pointer_score(cadence_app::pointer::ScoreOp::NudgeLaneTranspose {
         lane_id: lane0,
         delta: 12,
     })
@@ -524,7 +535,7 @@ fn score_inline_lane_and_placement_rebind_rename_transpose_and_lane_reorder() {
             .transpose,
         Some(12)
     );
-    app.apply(Action::SetParam {
+    app.author(cadence_app::ParamOp::SetParam {
         address: cadence_core::params::ParamRef::Lane {
             lane: lane0,
             slot: cadence_core::params::VoiceSlotParam::Dynamics,
@@ -543,11 +554,12 @@ fn score_inline_lane_and_placement_rebind_rename_transpose_and_lane_reorder() {
     assert!((dyn_val - 0.75).abs() < 1e-4);
 
     // 2. Arrange `r` when no section is under cursor renames focused Lane; `Edit::ReorderLane` reorders lanes cleanly!
-    app.apply(Action::SetBars { bars: 24 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 24 })
+        .unwrap();
     app.press_keys(["1"]).unwrap();
     let lane0_id = app.document().project().lanes[0].id;
     let lane1_id = app.document().project().lanes[1].id;
-    app.apply(cadence_app::Cursor::Score(Some(lane0_id), 20 * 16))
+    app.view(cadence_app::Cursor::Score(Some(lane0_id), 20 * 16))
         .unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("rSynthLead"),
@@ -559,7 +571,7 @@ fn score_inline_lane_and_placement_rebind_rename_transpose_and_lane_reorder() {
         "SynthLead"
     );
 
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: cadence_core::material::Edit::ReorderLane {
             lane: lane0_id,
             target_index: 1,
@@ -569,7 +581,7 @@ fn score_inline_lane_and_placement_rebind_rename_transpose_and_lane_reorder() {
     assert_eq!(app.document().project().lanes[0].id, lane1_id);
     assert_eq!(app.document().project().lanes[1].id, lane0_id);
 
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: cadence_core::material::Edit::ReorderLane {
             lane: lane0_id,
             target_index: 0,
@@ -593,12 +605,13 @@ fn follow_suspends_on_canvas_sculpting_and_live_transport_cue_and_cancel_all() {
         .find(|n| matches!(n.body, NodeBody::Notes { .. }))
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: motif_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: motif_id })
+        .unwrap();
     app.press_keys(["2"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "STUDIO");
-    app.apply(Action::SetFollow { enabled: true }).unwrap();
+    app.live(cadence_app::LiveOp::set_follow(true)).unwrap();
     assert_eq!(app.playback().follow_mode(), FollowMode::Active);
-    app.apply(cadence_app::pointer::DragOp::SetPatternNoteVelocity {
+    app.pointer_drag(cadence_app::pointer::DragOp::SetPatternNoteVelocity {
         step: 0,
         voice: 0,
         velocity: 0.9,
@@ -610,7 +623,7 @@ fn follow_suspends_on_canvas_sculpting_and_live_transport_cue_and_cancel_all() {
         "Pointer velocity sculpt on Pattern must suspend Follow"
     );
 
-    app.apply(Action::SetFollow { enabled: true }).unwrap();
+    app.live(cadence_app::LiveOp::set_follow(true)).unwrap();
     assert_eq!(app.playback().follow_mode(), FollowMode::Active);
     let midi0 = match &app.document().project().node(motif_id).unwrap().body {
         NodeBody::Notes { events, .. } => app
@@ -619,7 +632,7 @@ fn follow_suspends_on_canvas_sculpting_and_live_transport_cue_and_cancel_all() {
             .midi_of(events.iter().find(|e| e.step == 0).unwrap().pitch),
         _ => unreachable!(),
     };
-    app.apply(cadence_app::pointer::DragOp::MovePatternNote {
+    app.pointer_drag(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: midi0,
@@ -637,15 +650,15 @@ fn follow_suspends_on_canvas_sculpting_and_live_transport_cue_and_cancel_all() {
     assert_eq!(app.bindings().mode_name(), "STUDIO");
 
     // 2. `Backspace` cancels a queued lane launch AND `T → s → x` cancels all pending live changes.
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 4 })
+    app.live(cadence_app::LiveOp::Play { playing: true })
         .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 4 }).unwrap();
     let pending_base = app.playback().live_state().pending.len();
     let lane0_id = app.document().project().lanes[0].id;
     let lane1_id = app.document().project().lanes[1].id;
     let entry0 = app.document().project().lanes[0].launch[0];
     let entry1 = app.document().project().lanes[1].launch[0];
-    app.apply(Action::Launch {
+    app.live(cadence_app::LiveOp::Launch {
         lane: lane0_id,
         entry: entry0,
         at: None,
@@ -660,13 +673,13 @@ fn follow_suspends_on_canvas_sculpting_and_live_transport_cue_and_cancel_all() {
     );
 
     // Queue two lane launches, then cancel all at once via `T → s → x`.
-    app.apply(Action::Launch {
+    app.live(cadence_app::LiveOp::Launch {
         lane: lane0_id,
         entry: entry0,
         at: None,
     })
     .unwrap();
-    app.apply(Action::Launch {
+    app.live(cadence_app::LiveOp::Launch {
         lane: lane1_id,
         entry: entry1,
         at: None,
@@ -703,9 +716,12 @@ fn take_deck_save_load_shortcuts_and_file_hub_new_project_and_export_copy() {
     // Record a short take so Save Take has data (`T → r → t` arms take).
     app.press_keys([cadence_app::KeyStep::text("trt ")])
         .unwrap();
-    app.apply(Action::Advance { steps: 16 }).unwrap();
-    app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
-    app.apply(Action::Advance { steps: 16 }).unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
+        .unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 140.0 })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
+        .unwrap();
     app.press_keys(["t", "r", "t", "Home", "g", "e", "3"])
         .unwrap();
     assert!(app.editor().take_focused());
@@ -730,7 +746,7 @@ fn take_deck_save_load_shortcuts_and_file_hub_new_project_and_export_copy() {
     );
 
     // `Ctrl+s` saves the take directly into `takes/`.
-    app.apply(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
         .unwrap();
     assert!(
         app.status().starts_with("Saved take:"),
@@ -744,7 +760,7 @@ fn take_deck_save_load_shortcuts_and_file_hub_new_project_and_export_copy() {
     );
 
     // `Ctrl+Shift+s` on Take deck opens File Hub Save tab pre-positioned on row 5 (`Save Active Live Take`).
-    app.apply(KeyEvent::new(
+    app.key(KeyEvent::new(
         KeyCode::Char('S'),
         KeyModifiers::CONTROL | KeyModifiers::SHIFT,
     ))
@@ -792,12 +808,12 @@ fn take_deck_save_load_shortcuts_and_file_hub_new_project_and_export_copy() {
     assert!(app.document().project().nodes.is_empty());
 
     // File Hub Import tab `F` always emits unified `FileDialogKind::ImportAsset`.
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Import),
     ))
     .unwrap();
     let dlg = app
-        .apply(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
+        .key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
         .unwrap();
     assert_eq!(
         dlg.file_dialog.unwrap().description(),
@@ -834,25 +850,21 @@ fn dirty_confirm_save_and_continue_supports_named_save_and_untitled_save_as() {
     let dir = tempfile::tempdir().unwrap();
     let named_path = dir.path().join("song.json");
     let mut app = hermetic_app(Project::demo(), named_path.clone());
-    app.apply(Action::SetTempo { bpm: 132.0 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 132.0 })
+        .unwrap();
     assert!(app.document().dirty());
 
     // 1. Trigger dirty New from FileHub Quick tab: Cancel restores FileHub underneath.
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Quick),
     ))
     .unwrap();
     app.press_keys(["Enter"]).unwrap();
     match snap_view(&app).overlay {
-        Some(OverlayView::Confirm {
-            title,
-            confirm_label,
-            save_label,
-            ..
-        }) => {
+        Some(OverlayView::Confirm { title, buttons, .. }) => {
             assert_eq!(title, "UNSAVED MATERIAL");
-            assert_eq!(confirm_label, "Discard & New");
-            assert_eq!(save_label, Some("Save & New"));
+            let labels: Vec<&str> = buttons.iter().map(|b| b.label.as_str()).collect();
+            assert_eq!(labels, vec!["Save & New", "Discard & New", "Cancel"]);
             assert!(app
                 .commands()
                 .hints()
@@ -882,17 +894,14 @@ fn dirty_confirm_save_and_continue_supports_named_save_and_untitled_save_as() {
     // 3. Now we are on an untitled project: dirty it, trigger Quit -> `s` opens FileHub Save tab;
     //    saving auto-completes the pending Quit!
     let untitled_target = dir.path().join("saved_untitled.json");
-    app.apply(Action::SetTempo { bpm: 124.0 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 124.0 })
+        .unwrap();
     assert!(app.document().dirty());
-    let _ = app.apply(cadence_app::StudioCommand::Quit).unwrap();
+    let _ = app.studio(cadence_app::StudioCommand::Quit).unwrap();
     match snap_view(&app).overlay {
-        Some(OverlayView::Confirm {
-            confirm_label,
-            save_label,
-            ..
-        }) => {
-            assert_eq!(confirm_label, "Discard & Quit");
-            assert_eq!(save_label, Some("Save As…"));
+        Some(OverlayView::Confirm { buttons, .. }) => {
+            let labels: Vec<&str> = buttons.iter().map(|b| b.label.as_str()).collect();
+            assert_eq!(labels, vec!["Save As…", "Discard & Quit", "Cancel"]);
         }
         other => panic!("expected untitled Save As Confirm, got {other:?}"),
     }
@@ -903,7 +912,7 @@ fn dirty_confirm_save_and_continue_supports_named_save_and_untitled_save_as() {
     );
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
     let outcome = app
-        .apply(request.complete(Some(untitled_target.clone())))
+        .session(request.complete(Some(untitled_target.clone())))
         .unwrap();
     assert!(untitled_target.exists());
     assert!(
@@ -913,17 +922,20 @@ fn dirty_confirm_save_and_continue_supports_named_save_and_untitled_save_as() {
 
     // 4. Esc out of FileHub Save clears pending confirm action so a later Save does not Quit.
     let mut app2 = hermetic_app(Project::demo(), dir.path().join("song2.json"));
-    app2.apply(cadence_app::StudioCommand::FileHub(
+    app2.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Quick),
     ))
     .unwrap();
     app2.press_keys(["Enter"]).unwrap(); // fresh untitled blank project (not dirty, starts immediately)
-    app2.apply(Action::SetTempo { bpm: 125.0 }).unwrap();
-    let _ = app2.apply(cadence_app::StudioCommand::Quit).unwrap();
+    app2.author(cadence_app::ScoreEdit::SetTempo { bpm: 125.0 })
+        .unwrap();
+    let _ = app2.studio(cadence_app::StudioCommand::Quit).unwrap();
     app2.press_keys(["s"]).unwrap();
     app2.press_keys(["Esc"]).unwrap();
     let later_save = dir.path().join("later_save.json");
-    let later_out = app2.apply(Action::Save { path: later_save }).unwrap();
+    let later_out = app2
+        .session(cadence_app::SessionOp::Save { path: later_save })
+        .unwrap();
     assert!(
         !later_out.quit,
         "cancelling FileHub Save must clear pending confirm action"

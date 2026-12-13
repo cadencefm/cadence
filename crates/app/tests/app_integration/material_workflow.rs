@@ -3,8 +3,8 @@ use crate::common::empty_app;
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_app::StudioCommand;
 use cadence_app::{
-    workflow::SoundChoice, Action, App, ChainSite, ControlTarget, DeckKind, Detail, EditScope,
-    Focus, InspectionReport, PlacedSound, RackTab, Workspace,
+    workflow::SoundChoice, App, ChainSite, ControlTarget, DeckKind, Detail, EditScope, Focus,
+    PlacedSound, RackTab, Workspace,
 };
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::{
@@ -20,7 +20,7 @@ use cadence_core::{
 };
 
 fn key(app: &mut App, c: char, kind: KeyEventKind) -> cadence_app::Outcome {
-    app.apply(KeyEvent::new_with_kind(
+    app.key(KeyEvent::new_with_kind(
         KeyCode::Char(c),
         KeyModifiers::NONE,
         kind,
@@ -28,7 +28,7 @@ fn key(app: &mut App, c: char, kind: KeyEventKind) -> cadence_app::Outcome {
     .unwrap()
 }
 fn alt(app: &mut App, c: char, kind: KeyEventKind) -> cadence_app::Outcome {
-    app.apply(KeyEvent::new_with_kind(
+    app.key(KeyEvent::new_with_kind(
         KeyCode::Char(c),
         KeyModifiers::ALT,
         kind,
@@ -43,7 +43,7 @@ fn deg_events(degrees: &[i16]) -> Vec<NoteEvent> {
         .collect()
 }
 fn placed_synth(app: &mut App, name: &str, degrees: &[i16]) {
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: name.into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: degrees.len().max(1) as u32,
@@ -73,12 +73,12 @@ fn playable_creation_is_one_undo_and_ids_never_reuse_after_undo() {
     assert_eq!(app.document().project().lanes[0].placements.len(), 1);
     let prior = app.document().project().clone();
     let max = prior.max_id();
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &Project::empty());
-    app.apply(Action::Redo).unwrap();
+    app.author(cadence_app::HistoryStep::Redo).unwrap();
     assert_eq!(app.document().project(), &prior);
-    app.apply(Action::Undo).unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Fresh".into()),
         body: NodeBody::Notes {
             length_steps: 1,
@@ -92,7 +92,7 @@ fn playable_creation_is_one_undo_and_ids_never_reuse_after_undo() {
 fn failed_playable_and_stale_api_edits_are_atomic() {
     let mut app = empty_app();
     let initial = app.document().project().clone();
-    let result = app.apply(Action::PlacedLane {
+    let result = app.author(cadence_app::ScoreEdit::PlacedLane {
         name: "Oops".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 4,
@@ -105,16 +105,15 @@ fn failed_playable_and_stale_api_edits_are_atomic() {
     assert!(result.is_err());
     assert_eq!(app.document().project(), &initial);
     assert_eq!(app.document().revision(), 0);
-    let err = app.apply_checked(
-        Some(1),
-        Action::CreateNode {
+    let err = app.check_revision(Some(1)).and_then(|()| {
+        app.author(cadence_app::MaterialEdit::CreateNode {
             name: Some("stale".into()),
             body: NodeBody::Notes {
                 length_steps: 4,
                 events: Vec::new(),
             },
-        },
-    );
+        })
+    });
     assert!(err.is_err());
     assert_eq!(app.document().project(), &initial);
 }
@@ -135,7 +134,7 @@ fn key_and_typed_creation_paths_produce_identical_music() {
         .unwrap();
     let mut typed = empty_app();
     typed
-        .apply(Action::CreateNode {
+        .author(cadence_app::MaterialEdit::CreateNode {
             name: Some("Motif".into()),
             body: keyed.document().project().nodes[0].body.clone(),
         })
@@ -143,7 +142,7 @@ fn key_and_typed_creation_paths_produce_identical_music() {
     assert_eq!(keyed.document().project(), typed.document().project());
     let prior = keyed.document().project().clone();
     let rev = keyed.document().revision();
-    keyed.apply(Action::Inspect { node: None }).unwrap();
+    let _ = keyed.inspect_node(None);
     assert_eq!(keyed.document().project(), &prior);
     assert_eq!(keyed.document().revision(), rev);
     assert_eq!(keyed.bindings().mode_name(), "STUDIO");
@@ -151,7 +150,7 @@ fn key_and_typed_creation_paths_produce_identical_music() {
 #[test]
 fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable() {
     let mut app = empty_app();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Motif".into()),
         body: NodeBody::Notes {
             length_steps: 5,
@@ -160,7 +159,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
     })
     .unwrap();
     let source = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Chords".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Degrees,
@@ -180,7 +179,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
     })
     .unwrap();
     let chords = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Lift".into()),
         body: NodeBody::Apply {
             op: TransformOp::Follow,
@@ -191,7 +190,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
     })
     .unwrap();
     let derived = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "Lead".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
@@ -203,13 +202,13 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
         .selection()
         .voice_rack(app.document().project())
         .unwrap();
-    app.apply(Action::CreateLane {
+    app.author(cadence_app::ScoreEdit::CreateLane {
         name: "A".into(),
         rack: lead,
     })
     .unwrap();
     let lane = app.document().project().lanes.last().unwrap().id;
-    app.apply(Action::PlaceNode {
+    app.author(cadence_app::ScoreEdit::PlaceNode {
         lane,
         node: derived,
         start_step: 16,
@@ -221,7 +220,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
     })
     .unwrap();
     let placement = app.editor().workspace().selection().placement().unwrap();
-    app.apply(Action::OpenLocalScope {
+    app.view(cadence_app::ViewOp::OpenLocalScope {
         placement: Some(placement),
     })
     .unwrap();
@@ -235,7 +234,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
         .material_context(app.document().project())
         .value_at(0)
         .unwrap();
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::SetException {
             placement,
             step: 0,
@@ -263,7 +262,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
         .value_at(0)
         .unwrap();
     assert_ne!(local, before);
-    app.apply(cadence_app::pointer::DragOp::SetPatternNoteVelocity {
+    app.pointer_drag(cadence_app::pointer::DragOp::SetPatternNoteVelocity {
         step: 0,
         voice: 0,
         velocity: 0.85,
@@ -281,7 +280,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
     let n = &events[0];
     assert_eq!(n.pitch, Pitch::degree(10));
     assert!((n.velocity.as_f32() - 0.85).abs() < 1e-6);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.editor()
             .workspace()
@@ -290,7 +289,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
             .unwrap(),
         local
     );
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::SetException {
             placement,
             step: 0,
@@ -306,8 +305,9 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
         .1
         .exceptions
         .is_empty());
-    app.apply(Action::SelectNode { node: source }).unwrap();
-    app.apply(Action::Edit {
+    app.view(cadence_app::ViewOp::SelectNode { node: source })
+        .unwrap();
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::SetNote {
             node: source,
             step: 0,
@@ -327,7 +327,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
 #[test]
 fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
     let mut app = empty_app();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Motif".into()),
         body: NodeBody::Notes {
             length_steps: 5,
@@ -336,7 +336,7 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
     })
     .unwrap();
     let motif = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Chords".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Degrees,
@@ -356,7 +356,7 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
     })
     .unwrap();
     let degrees = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Lift".into()),
         body: NodeBody::Apply {
             op: TransformOp::Follow,
@@ -368,12 +368,12 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
     .unwrap();
     let derived = app.editor().workspace().selection().node().unwrap();
     // Clicking a source chip directly in the derived Pattern deck opens it; Backspace/Esc returns along trail.
-    app.apply(cadence_app::pointer::MaterialOp::OpenSourceNode { node_id: degrees })
+    app.pointer_material(cadence_app::pointer::MaterialOp::OpenSourceNode { node_id: degrees })
         .unwrap();
     assert_eq!(app.editor().workspace().selection().node(), Some(degrees));
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.editor().workspace().selection().node(), Some(derived));
-    app.apply(Action::ForkNode {
+    app.author(cadence_app::MaterialEdit::ForkNode {
         source: derived,
         name: Some("Branch".into()),
     })
@@ -391,7 +391,7 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
             ..
         }
     ));
-    app.apply(Action::FreezeNode {
+    app.author(cadence_app::MaterialEdit::FreezeNode {
         source: derived,
         name: Some("Frozen".into()),
         start: 3,
@@ -431,7 +431,7 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
 #[test]
 fn solo_audition_uses_exact_period_and_restores_non_bar_song_position() {
     let mut app = empty_app();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Motif".into()),
         body: NodeBody::Notes {
             length_steps: 5,
@@ -449,7 +449,7 @@ fn solo_audition_uses_exact_period_and_restores_non_bar_song_position() {
         ..Default::default()
     });
     let out = app
-        .apply(Action::Audition {
+        .live(cadence_app::LiveOp::Audition {
             node: id,
             length: None,
         })
@@ -474,7 +474,7 @@ fn solo_audition_uses_exact_period_and_restores_non_bar_song_position() {
         pending: false,
         ..Default::default()
     });
-    let out = app.apply(Action::StopAudition).unwrap();
+    let out = app.live(cadence_app::LiveOp::StopAudition).unwrap();
     assert_eq!(
         out.transport,
         vec![
@@ -489,7 +489,7 @@ fn solo_audition_uses_exact_period_and_restores_non_bar_song_position() {
 #[test]
 fn undo_and_deleting_audition_source_return_transport_to_song() {
     let mut app = empty_app();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Motif".into()),
         body: NodeBody::Notes {
             length_steps: 5,
@@ -505,12 +505,12 @@ fn undo_and_deleting_audition_source_return_transport_to_song() {
         pending: false,
         ..Default::default()
     });
-    app.apply(Action::Audition {
+    app.live(cadence_app::LiveOp::Audition {
         node: id,
         length: None,
     })
     .unwrap();
-    let out = app.apply(Action::Undo).unwrap();
+    let out = app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         out.transport,
         vec![
@@ -524,7 +524,7 @@ fn undo_and_deleting_audition_source_return_transport_to_song() {
         .audition
         .map(|a| a.node)
         .is_none());
-    app.apply(Action::Redo).unwrap();
+    app.author(cadence_app::HistoryStep::Redo).unwrap();
     app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
         absolute_step: 19,
         next_step: 20,
@@ -532,13 +532,13 @@ fn undo_and_deleting_audition_source_return_transport_to_song() {
         pending: false,
         ..Default::default()
     });
-    app.apply(Action::Audition {
+    app.live(cadence_app::LiveOp::Audition {
         node: id,
         length: None,
     })
     .unwrap();
     let out = app
-        .apply(Action::Edit {
+        .author(cadence_app::MaterialEdit::Edit {
             edit: Edit::RemoveNode { id },
         })
         .unwrap();
@@ -561,14 +561,15 @@ fn undo_and_deleting_audition_source_return_transport_to_song() {
 fn mute_and_solo_latch_and_ignore_repeated_keydown() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
     let lane = app.editor().workspace().selection().lane().unwrap();
     let node = app.document().project().nodes[0].id;
     alt(&mut app, 'm', KeyEventKind::Press);
     alt(&mut app, 'm', KeyEventKind::Repeat);
     alt(&mut app, 'm', KeyEventKind::Release);
     assert!(app.document().flags().lane_muted(lane));
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::SetNote {
             node,
             step: 0,
@@ -578,18 +579,19 @@ fn mute_and_solo_latch_and_ignore_repeated_keydown() {
     .unwrap();
     assert!(app.document().flags().lane_muted(lane));
     let rack = RackRef::Rack(app.document().project().racks[0].id);
-    app.apply(StudioCommand::OpenRack(rack)).unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+    app.studio(StudioCommand::OpenRack(rack)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     alt(&mut app, 's', KeyEventKind::Press);
     alt(&mut app, 's', KeyEventKind::Repeat);
     assert!(app.document().flags().rack_solo(rack));
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
     assert!(app.document().flags().rack_solo(rack));
 }
 #[test]
 fn jam_release_owns_original_instrument_and_non_release_notes_are_finite() {
     let mut app = empty_app();
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "First".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
@@ -601,7 +603,7 @@ fn jam_release_owns_original_instrument_and_non_release_notes_are_finite() {
         .selection()
         .voice_rack(app.document().project())
         .unwrap();
-    app.apply(cadence_app::StudioCommand::ToggleJam).unwrap();
+    app.studio(cadence_app::StudioCommand::ToggleJam).unwrap();
     let on = key(&mut app, 'z', KeyEventKind::Press);
     use cadence_app::LiveNoteEvent::{Off, On};
     assert!(
@@ -610,7 +612,7 @@ fn jam_release_owns_original_instrument_and_non_release_notes_are_finite() {
     assert!(key(&mut app, 'z', KeyEventKind::Repeat)
         .live_notes
         .is_empty());
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "Second".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
@@ -660,7 +662,7 @@ fn global_navigation_leaves_deck_focus_but_retains_its_target_and_context() {
 #[test]
 fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() {
     let mut app = empty_app();
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "Lead".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
@@ -672,11 +674,11 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
         .selection()
         .voice_rack(app.document().project())
         .unwrap();
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
-    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+    app.studio(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
-    app.apply(cadence_app::Cursor::Panel(1)).unwrap(); // focus VCO 1 module panel
+    app.view(cadence_app::Cursor::Panel(1)).unwrap(); // focus VCO 1 module panel
     assert!(app.controls().rows().iter().any(|c| matches!(
         c.target,
         ControlTarget::Param(ParamRef::Module {
@@ -685,7 +687,7 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
         })
     )));
     let zone_id = app.document().project().voice_patch(rack_id).unwrap().zones[0].id;
-    app.apply(Action::SetParam {
+    app.author(cadence_app::ParamOp::SetParam {
         address: ParamRef::Module {
             rack: rack_id,
             zone: zone_id,
@@ -695,7 +697,7 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
         value: 4.0,
     })
     .unwrap();
-    app.apply(Action::SetParam {
+    app.author(cadence_app::ParamOp::SetParam {
         address: ParamRef::Module {
             rack: rack_id,
             zone: zone_id,
@@ -729,7 +731,7 @@ fn instrument_links_resolve_pan_to_the_instrument_and_retained_shapes_stay_visib
     let zone = &app.document().project().voice_patch(rack_id).unwrap().zones[0];
     let zone_id = zone.id;
     let out_id = zone.out_module().unwrap().id;
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Pan".into()),
         body: NodeBody::SeededValues {
             unit: ValueUnit::Normalized,
@@ -741,7 +743,7 @@ fn instrument_links_resolve_pan_to_the_instrument_and_retained_shapes_stay_visib
     })
     .unwrap();
     let pan_node = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Control {
             target: "pan".into(),
@@ -769,7 +771,7 @@ fn instrument_links_resolve_pan_to_the_instrument_and_retained_shapes_stay_visib
             ..
         })
     ));
-    app.apply(Action::AddModulation {
+    app.author(cadence_app::ParamOp::AddModulation {
         name: "Drift".into(),
         target: ParamRef::Module {
             rack: rack_id,
@@ -789,7 +791,7 @@ fn mixer_routing_reverb_controls_and_bypass_are_independent_of_node_ownership() 
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
     let source = app.document().project().clone().nodes;
     let lead_rack = app.document().project().racks[0].id;
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "Music".into(),
         role: RackRole::Bus,
         sound: None,
@@ -803,7 +805,7 @@ fn mixer_routing_reverb_controls_and_bypass_are_independent_of_node_ownership() 
         .find(|r| r.name == "Music")
         .unwrap()
         .id;
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "Space".into(),
         role: RackRole::Return,
         sound: None,
@@ -817,26 +819,26 @@ fn mixer_routing_reverb_controls_and_bypass_are_independent_of_node_ownership() 
         .find(|r| r.name == "Space")
         .unwrap()
         .id;
-    app.apply(Action::SetRackOutput {
+    app.author(cadence_app::RackOp::SetRackOutput {
         rack: lead_rack,
         output: RackRef::Rack(music_rack),
     })
     .unwrap();
-    app.apply(Action::SetRackSend {
+    app.author(cadence_app::RackOp::SetRackSend {
         rack: lead_rack,
         target: space_rack,
         amount: Some(0.25),
     })
     .unwrap();
-    app.apply(Action::AddEffect {
+    app.author(cadence_app::RackOp::AddEffect {
         rack: RackRef::Rack(space_rack),
         kind: cadence_core::mixer::EffectKindTag::Reverb,
     })
     .unwrap();
     let id = app.document().project().all_effects().next().unwrap().id;
-    app.apply(StudioCommand::OpenEffect(id)).unwrap();
+    app.studio(StudioCommand::OpenEffect(id)).unwrap();
     let before = app.document().project().device(id).unwrap().1.clone();
-    app.apply(Action::SetEffectBypass {
+    app.author(cadence_app::RackOp::SetEffectBypass {
         device: id,
         bypassed: true,
     })
@@ -851,7 +853,7 @@ fn mixer_routing_reverb_controls_and_bypass_are_independent_of_node_ownership() 
             .read_normalized(EffectParam::Size),
         before.read_normalized(EffectParam::Size)
     );
-    app.apply(Action::SetParam {
+    app.author(cadence_app::ParamOp::SetParam {
         address: ParamRef::Effect {
             device: id,
             param: EffectParam::Size,
@@ -876,7 +878,7 @@ fn mixer_routing_reverb_controls_and_bypass_are_independent_of_node_ownership() 
 #[test]
 fn asset_diagnostics_and_reload_do_not_mutate_the_score() {
     let mut app = empty_app();
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "Missing".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Sampler {
@@ -887,13 +889,10 @@ fn asset_diagnostics_and_reload_do_not_mutate_the_score() {
     .unwrap();
     let score = app.document().project().clone();
     let revision = app.document().revision();
-    let inspect = app.apply(Action::InspectAssets).unwrap();
-    let Some(InspectionReport::Assets(report)) = inspect.inspection else {
-        panic!("expected Assets inspection report");
-    };
+    let report = app.inspect_assets();
     assert_eq!(report.issues.len(), 1);
     assert_eq!(app.assets().resolved().issues().len(), 1);
-    let out = app.apply(Action::ReloadSamples).unwrap();
+    let out = app.session(cadence_app::SessionOp::ReloadSamples).unwrap();
     assert!(out.samples_changed);
     assert_eq!(app.document().project(), &score);
     assert_eq!(app.document().revision(), revision);
@@ -905,7 +904,7 @@ fn local_edit_scope_never_compounds_lane_voice_pitch_or_velocity() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
     let lane = app.document().project().lanes[0].id;
-    app.apply(Action::UpdateLane {
+    app.author(cadence_app::ScoreEdit::UpdateLane {
         lane,
         rack: None,
         voice: Some(VoiceSlots {
@@ -916,7 +915,7 @@ fn local_edit_scope_never_compounds_lane_voice_pitch_or_velocity() {
     })
     .unwrap();
     let placement = app.editor().workspace().selection().placement().unwrap();
-    app.apply(Action::OpenLocalScope {
+    app.view(cadence_app::ViewOp::OpenLocalScope {
         placement: Some(placement),
     })
     .unwrap();
@@ -930,7 +929,7 @@ fn local_edit_scope_never_compounds_lane_voice_pitch_or_velocity() {
         panic!()
     };
     let before = before_events[0].clone();
-    app.apply(cadence_app::pointer::DragOp::SetPatternNoteVelocity {
+    app.pointer_drag(cadence_app::pointer::DragOp::SetPatternNoteVelocity {
         step: 0,
         voice: 0,
         velocity: before.velocity.as_f32() + 0.1,
@@ -994,7 +993,7 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
     let lane = app.document().project().lanes[0].id;
     let placement = app.document().project().lanes[0].placements[0].id;
     let source = app.document().project().nodes[0].clone();
-    app.apply(Action::UpdateLane {
+    app.author(cadence_app::ScoreEdit::UpdateLane {
         lane,
         rack: None,
         voice: Some(VoiceSlots {
@@ -1004,7 +1003,7 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
         }),
     })
     .unwrap();
-    app.apply(cadence_app::pointer::ScoreOp::NudgeLaneTranspose {
+    app.pointer_score(cadence_app::pointer::ScoreOp::NudgeLaneTranspose {
         lane_id: lane,
         delta: 1,
     })
@@ -1012,7 +1011,7 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
     assert_eq!(app.document().project().lanes[0].voice.transpose, Some(6));
     assert_eq!(app.document().project().lanes[0].voice.dynamics, Some(0.8));
     assert_eq!(app.document().project().nodes[0], source);
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Pan".into()),
         body: NodeBody::SeededValues {
             unit: ValueUnit::Normalized,
@@ -1024,7 +1023,7 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
     })
     .unwrap();
     let pan_node = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(placement),
         transform: TransformOp::Control {
             target: "pan".into(),
@@ -1034,7 +1033,7 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
     })
     .unwrap();
     let stage = app.document().project().lanes[0].placements[0].node;
-    app.apply(Action::Unwrap {
+    app.author(cadence_app::MaterialEdit::Unwrap {
         site: ChainSite::Placement(placement),
         stage,
     })
@@ -1047,7 +1046,7 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
         app.document().project().node(stage).is_none(),
         "unnamed unwrapped stage is collected"
     );
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "Other".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
@@ -1059,7 +1058,7 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
         .selection()
         .voice_rack(app.document().project())
         .unwrap();
-    app.apply(Action::UpdateLane {
+    app.author(cadence_app::ScoreEdit::UpdateLane {
         lane,
         rack: Some(other),
         voice: None,
@@ -1072,7 +1071,7 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
 #[test]
 fn literal_editor_keeps_conditional_notes_and_its_stored_length() {
     let mut app = empty_app();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Conditional".into()),
         body: NodeBody::Notes {
             length_steps: 5,
@@ -1084,7 +1083,7 @@ fn literal_editor_keeps_conditional_notes_and_its_stored_length() {
     let step = note(&app, id, 0)
         .unwrap()
         .with_condition(StepCondition { turn: 2, every: 3 });
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::SetNote {
             node: id,
             step: 0,
@@ -1108,7 +1107,7 @@ fn literal_editor_keeps_conditional_notes_and_its_stored_length() {
         NodeValue::Notes(vec![step])
     );
     assert!(note(&app, id, 0).is_none());
-    app.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 4 })
+    app.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 4 })
         .unwrap();
     assert_eq!(app.editor().workspace().material_position().step(), 4);
 }
@@ -1122,7 +1121,7 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
     let source = note(&app, node, 0)
         .unwrap()
         .with_condition(StepCondition { turn: 1, every: 2 });
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::SetNote {
             node,
             step: 0,
@@ -1130,7 +1129,7 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
         },
     })
     .unwrap();
-    app.apply(Action::OpenLocalScope {
+    app.view(cadence_app::ViewOp::OpenLocalScope {
         placement: Some(placement),
     })
     .unwrap();
@@ -1139,7 +1138,7 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
         .document()
         .project()
         .midi_of(source.pitch.shifted_degrees(1));
-    app.apply(cadence_app::pointer::DragOp::MovePatternNote {
+    app.pointer_drag(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: midi_from,
@@ -1176,7 +1175,8 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
 fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
     let lane = app.editor().workspace().selection().lane().unwrap();
     let original = app.document().project().lane(lane).unwrap().placements[0].clone();
     app.press_keys(["Ctrl+c", "Ctrl+v"]).unwrap();
@@ -1204,7 +1204,7 @@ fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
         1
     );
     let node = app.document().project().lanes[0].placements[0].node;
-    app.apply(Action::SelectNode { node }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node }).unwrap();
     assert_eq!(app.editor().workspace().selection().node(), Some(node));
     let first = note(&app, node, 0).unwrap();
     app.press_keys(["Ctrl+c", "Ctrl+v"]).unwrap();
@@ -1253,23 +1253,23 @@ fn shared_visit_app(events: Vec<NoteEvent>) -> App {
 fn pin_second_visit(app: &mut App) -> cadence_app::layout::TileId {
     use cadence_app::pointer::{ScoreOp, WorkspaceOp};
     let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
-    app.apply(ScoreOp::OpenArrangePlacement {
+    app.pointer_score(ScoreOp::OpenArrangePlacement {
         lane_id: 20,
         placement_id: 100,
         start_step: 16,
     })
     .unwrap();
     let material = app.layout().focus();
-    app.apply(WorkspaceOp::ToggleTilePin(material)).unwrap();
-    app.apply(WorkspaceOp::FocusTile(score)).unwrap();
-    app.apply(ScoreOp::SelectArrangePlacement {
+    app.view(WorkspaceOp::ToggleTilePin(material)).unwrap();
+    app.view(WorkspaceOp::FocusTile(score)).unwrap();
+    app.pointer_score(ScoreOp::SelectArrangePlacement {
         lane_id: 21,
         placement_id: 101,
         start_step: 0,
     })
     .unwrap();
     assert_eq!(app.controls().focus_context().lane, Some(21));
-    app.apply(WorkspaceOp::FocusTile(material)).unwrap();
+    app.view(WorkspaceOp::FocusTile(material)).unwrap();
     material
 }
 
@@ -1298,7 +1298,7 @@ fn pinned_visit_audition_follows_the_placed_phrase_and_its_sound_rack() {
     );
     let (destination, pitch, _) = projected_note(&app, tile);
     assert_eq!((destination.lane, destination.rack, pitch), (20, 10, 62));
-    app.apply(WorkspaceOp::OpenSoundRack {
+    app.view(WorkspaceOp::OpenSoundRack {
         tile,
         lane: destination.lane,
         rack: destination.rack,
@@ -1381,11 +1381,11 @@ fn pinned_visit_audition_preserves_voice_order_in_material_twins() {
     let mut app = shared_visit_app(vec![chord]);
     let lead = pin_second_visit(&mut app);
     let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
-    app.apply(WorkspaceOp::FocusTile(score)).unwrap();
+    app.view(WorkspaceOp::FocusTile(score)).unwrap();
     app.press_key("Enter").unwrap();
     let pad = app.layout().focus();
     assert_ne!(lead, pad);
-    app.apply(WorkspaceOp::ToggleTilePin(pad)).unwrap();
+    app.view(WorkspaceOp::ToggleTilePin(pad)).unwrap();
 
     // The fixed C sharp moves below degree one in D and above it in C.
     for (tile, visit, rack, index, pitch, velocity) in [
@@ -1394,8 +1394,8 @@ fn pinned_visit_audition_preserves_voice_order_in_material_twins() {
         (pad, 40, 11, 1, 61, fixed),
         (lead, 41, 10, 1, 62, degree),
     ] {
-        app.apply(WorkspaceOp::FocusTile(tile)).unwrap();
-        app.apply(MaterialOp::SelectPatternNote {
+        app.view(WorkspaceOp::FocusTile(tile)).unwrap();
+        app.pointer_material(MaterialOp::SelectPatternNote {
             step: 0,
             voice: index,
         })
@@ -1431,7 +1431,7 @@ fn pinned_visit_audition_respects_the_pickup_conductor_before_the_downbeat() {
             lane: 20,
             placement: pickup,
         });
-        app.apply(Action::Edit {
+        app.author(cadence_app::MaterialEdit::Edit {
             edit: Edit::PutInstance { instance: second },
         })
         .unwrap();
@@ -1442,14 +1442,14 @@ fn pinned_visit_audition_respects_the_pickup_conductor_before_the_downbeat() {
         assert_eq!(trace.placement, Some(102));
         assert_eq!(trace.key_root_midi, pitch);
         assert_eq!(trace.sounding_notes[0].midi, pitch);
-        app.apply(ScoreOp::OpenArrangePlacement {
+        app.pointer_score(ScoreOp::OpenArrangePlacement {
             lane_id: 20,
             placement_id: 102,
             start_step: 15,
         })
         .unwrap();
         let tile = app.layout().focus();
-        app.apply(WorkspaceOp::ToggleTilePin(tile)).unwrap();
+        app.view(WorkspaceOp::ToggleTilePin(tile)).unwrap();
         assert_eq!(app.controls().focus_context().visit, Some(41));
         let (destination, displayed, velocity) = projected_note(&app, tile);
         let heard = audition_note(&mut app);
@@ -1467,7 +1467,8 @@ fn local_scope_uses_the_focused_visit_even_when_score_selects_another_reader() {
     for placement in [None, Some(100)] {
         let mut app = shared_visit_app(deg_events(&[1]));
         let tile = pin_second_visit(&mut app);
-        app.apply(Action::OpenLocalScope { placement }).unwrap();
+        app.view(cadence_app::ViewOp::OpenLocalScope { placement })
+            .unwrap();
         assert_eq!(app.layout().focus(), tile);
         assert_eq!(
             app.editor().workspace().pattern_scope(),
@@ -1486,18 +1487,18 @@ fn fitting_either_reader_preserves_the_rack_chosen_on_focus() {
     use cadence_app::pointer::{MaterialOp, WorkspaceOp};
     let mut app = shared_visit_app(deg_events(&[1]));
     let lead = pin_second_visit(&mut app);
-    app.apply(MaterialOp::SetMaterialEditScope {
+    app.pointer_material(MaterialOp::SetMaterialEditScope {
         tile: lead,
         scope: cadence_app::MaterialEditScope::PlacementLocal(100),
     })
     .unwrap();
     let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
-    app.apply(WorkspaceOp::FocusTile(score)).unwrap();
+    app.view(WorkspaceOp::FocusTile(score)).unwrap();
     app.press_key("Enter").unwrap();
     let pad = app.layout().focus();
     assert_ne!(lead, pad);
     for (tile, rack) in [(lead, 10), (pad, 11), (score, 11), (lead, 10)] {
-        app.apply(WorkspaceOp::FocusTile(tile)).unwrap();
+        app.view(WorkspaceOp::FocusTile(tile)).unwrap();
         let before = app.controls().focus_context();
         let selected = app.editor().workspace().selection().rack();
         app.press_key("f").unwrap();
@@ -1506,7 +1507,7 @@ fn fitting_either_reader_preserves_the_rack_chosen_on_focus() {
         assert_eq!(selected, RackRef::Rack(rack));
         assert_eq!(app.editor().workspace().selection().placement(), Some(101));
     }
-    app.apply(WorkspaceOp::FocusTile(score)).unwrap();
+    app.view(WorkspaceOp::FocusTile(score)).unwrap();
     let before = (
         app.controls().focus_context(),
         app.editor().workspace().selection().rack(),
@@ -1528,7 +1529,7 @@ fn pinned_visit_audition_and_local_edits_cannot_fall_through_to_a_surviving_read
     use cadence_app::pointer::{DragOp, MaterialOp};
     let mut app = shared_visit_app(deg_events(&[1]));
     let tile = pin_second_visit(&mut app);
-    app.apply(MaterialOp::SetMaterialEditScope {
+    app.pointer_material(MaterialOp::SetMaterialEditScope {
         tile,
         scope: cadence_app::MaterialEditScope::PlacementLocal(100),
     })
@@ -1537,7 +1538,7 @@ fn pinned_visit_audition_and_local_edits_cannot_fall_through_to_a_surviving_read
         app.editor().workspace().pattern_scope(),
         EditScope::Placement(100)
     );
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::RemovePlacement { id: 100 },
     })
     .unwrap();
@@ -1546,17 +1547,17 @@ fn pinned_visit_audition_and_local_edits_cannot_fall_through_to_a_surviving_read
     assert_eq!(song.any_placement(101).unwrap().1.node, 1);
     let revision = app.document().revision();
     for kind in [DeckKind::Mixer, DeckKind::Rack] {
-        assert!(app.apply(StudioCommand::GoDeck(kind)).is_err());
+        assert!(app.studio(StudioCommand::GoDeck(kind)).is_err());
         assert_eq!(app.layout().focus(), tile);
     }
     assert!(app
-        .apply(Action::Audition {
+        .live(cadence_app::LiveOp::Audition {
             node: 1,
             length: None
         })
         .is_err());
     let audition = app.press_key("Enter");
-    let drag = app.apply(DragOp::SetPatternNoteVelocity {
+    let drag = app.pointer_drag(DragOp::SetPatternNoteVelocity {
         step: 0,
         voice: 0,
         velocity: 0.2,

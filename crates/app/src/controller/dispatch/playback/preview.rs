@@ -421,8 +421,8 @@ fn slice_preview(
 }
 
 /// The meaning of the transport toggle at the current observation.
-#[derive(Clone, Copy)]
-pub(crate) enum PlaybackToggle {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaybackToggle {
     Play,
     Pause,
     StopPreview,
@@ -434,6 +434,14 @@ impl PlaybackToggle {
             Self::Play => "Play Song",
             Self::Pause => "Pause Playback",
             Self::StopPreview => "Stop Preview",
+        }
+    }
+
+    pub(crate) fn detail(self) -> &'static str {
+        match self {
+            Self::Play => "Start song playback",
+            Self::Pause => "Pause song playback",
+            Self::StopPreview => "Stop the active audition preview",
         }
     }
 }
@@ -465,7 +473,7 @@ pub struct NodeInspection {
 }
 
 /// Pure Rust typed inspection payload emitted by [`Action::Inspect`], [`Action::InspectAssets`],
-/// and [`Action::InspectArrangementEvent`].
+/// and [`ViewOp::InspectArrangementEvent`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum InspectionReport {
     Assets(AssetsInspection),
@@ -772,8 +780,8 @@ mod tests {
     #[test]
     fn dependency_card_names_inputs_and_uses_one_based_musical_steps() {
         let mut app = App::new_in_memory(Project::demo(), "inspect.json".into()).unwrap();
-        app.apply(Action::SelectNode { node: 4 }).unwrap();
-        app.apply(crate::StudioCommand::OpenPalette).unwrap();
+        app.view(crate::ViewOp::SelectNode { node: 4 }).unwrap();
+        app.studio(crate::StudioCommand::OpenPalette).unwrap();
         app.press_keys([crate::KeyStep::text("Inspect Node Dependencies")])
             .unwrap();
         app.press_keys(["Enter"]).unwrap();
@@ -843,7 +851,7 @@ mod tests {
             (7, ["Normalized values", "65.0%"]),
             (3, ["Rest", "Hit"]),
         ] {
-            app.apply(Action::SelectNode { node }).unwrap();
+            app.view(crate::ViewOp::SelectNode { node }).unwrap();
             let text = NodeInspection::read(app.document(), app.editor().workspace(), None)
                 .format_lines(
                     app.document().project(),
@@ -867,14 +875,15 @@ mod tests {
         let mut app = App::new_in_memory(project, "audition-song-bar.json".into()).unwrap();
 
         // Cue to song bar 17 (step 256) and advance 4 steps while raw transport is still in bar 1.
-        app.apply(Action::CueSong {
+        app.live(crate::LiveOp::CueSong {
             step: 16 * 16,
             play: true,
         })
         .unwrap();
-        app.apply(crate::Action::Advance { steps: 4 }).unwrap();
+        app.live(crate::LiveOp::Advance { steps: 4 }).unwrap();
 
-        app.apply(Action::Audition { node, length: None }).unwrap();
+        app.live(crate::LiveOp::Audition { node, length: None })
+            .unwrap();
         assert!(
             app.status().contains("joins at 018.1.1"),
             "live audition must report song bar 018.1.1 (not raw transport bar 002.1.1), got: {}",
@@ -887,7 +896,7 @@ mod tests {
     fn preview_audition_survives_async_snapshot_race_toggles_and_clears_on_completion() {
         let mut app = App::new_in_memory(Project::demo(), "preview-race.json".into()).unwrap();
         let rack_id = app.document().project().racks[0].id;
-        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
             .unwrap();
 
         // 1. Pressing A starts preview audition with the chrome badge.
@@ -939,7 +948,7 @@ mod tests {
     fn space_stops_preview_audition_and_a_stops_after_focus_switch() {
         let mut app = App::new_in_memory(Project::demo(), "preview-controls.json".into()).unwrap();
         let rack_id = app.document().project().racks[0].id;
-        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
             .unwrap();
 
         // Space while stopped during active preview audition stops the preview instead of playing.
@@ -951,7 +960,7 @@ mod tests {
         assert!(!app.playback().playing());
 
         // Switching focus to Mixer (`4`) and pressing `a` stops active preview audition cleanly.
-        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
             .unwrap();
         app.press_keys(["a"]).unwrap();
         assert!(app.playback().previewing());
@@ -994,13 +1003,10 @@ mod tests {
         assert_eq!(take.bars(), 1);
         let path = PathBuf::from("empty.take.jsonl");
         io.insert_take(&path, take);
-        app.apply(Action::LoadTake { path }).unwrap();
-        app.apply(crate::Command::Take(crate::TakeGesture::Range {
-            start: 0,
-            end: 2,
-        }))
-        .unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
+        app.session(crate::SessionOp::LoadTake { path }).unwrap();
+        app.live(crate::TakeGesture::Range { start: 0, end: 2 })
+            .unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
         let snap = cadence_core::runtime::AudioSnapshot {
             input: cadence_core::runtime::AudioInputTelemetry {
                 status: cadence_core::runtime::AudioInputStatus::Running,
@@ -1021,7 +1027,7 @@ mod tests {
         ));
         let mut smp_app = App::new_in_memory(proj, "nan-scope.json".into()).unwrap();
         smp_app
-            .apply(StudioCommand::GoDeck(DeckKind::Sample))
+            .studio(StudioCommand::GoDeck(DeckKind::Sample))
             .unwrap();
         let fv_smp = smp_app.frame_view(&snap, "");
         let sample_deck = fv_smp

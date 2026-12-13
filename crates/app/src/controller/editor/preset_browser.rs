@@ -352,6 +352,24 @@ fn build_preset_browser_entries(
     all_entries
 }
 
+/// Narrow outcome of loading the selected preset from the preset browser.
+pub(in crate::controller) enum PresetLoadOutcome {
+    Message(String),
+    KeepTrial(String),
+    InstallPreset(Id, Box<RackPreset>),
+}
+
+/// Narrow outcome of a keystroke in the preset browser.
+pub(in crate::controller) enum PresetKeyOutcome {
+    Done,
+    Message(String),
+    Preview,
+    PlayOrStopPreview,
+    Action(BrowserAction),
+    Dismiss,
+    ReloadPresets,
+}
+
 impl PresetBrowserState {
     pub(super) fn open(
         doc: &Document,
@@ -384,44 +402,51 @@ impl PresetBrowserState {
         })
     }
 
-    pub(super) fn load(&self, doc: &Document) -> Result<Reply> {
+    pub(super) fn load(&self, doc: &Document) -> Result<PresetLoadOutcome> {
         let original = self.session.checked_original(doc)?;
         let Some(item) = self.selected_item() else {
-            return Ok(Reply::Message(
+            return Ok(PresetLoadOutcome::Message(
                 "No matching preset · try a different filter".into(),
             ));
         };
         if item.preset.patch == original.patch {
-            return Ok(Reply::KeepTrial(format!(
+            return Ok(PresetLoadOutcome::KeepTrial(format!(
                 "Kept current patch on {}",
                 self.rack_name
             )));
         }
-        Ok(Reply::InstallPreset(
+        Ok(PresetLoadOutcome::InstallPreset(
             self.rack_id,
             Box::new(item.preset.clone()),
         ))
     }
 
-    pub(super) fn select_category(&mut self, index: usize) -> Reply {
+    pub(super) fn select_category(&mut self, index: usize) -> bool {
         if index >= PRESET_CATEGORIES.len() {
-            return Reply::Done;
+            return false;
         }
         self.category_idx = index;
         self.list.cursor = 0;
         self.list.scroll_offset = None;
         self.clamp_cursor();
-        Reply::Preview
+        true
     }
 
-    pub(super) fn handle_key(&mut self, key: KeyEvent) -> Reply {
+    pub(super) fn handle_key(&mut self, key: KeyEvent) -> PresetKeyOutcome {
         use crate::commands::browser::PresetVerb;
-        if let Some(reply) = self
-            .list
-            .handle_key(key, self.filter())
-            .browser_reply("Filtering presets")
-        {
-            return reply;
+        use crate::preview_browser::FilterListKeyOutcome;
+        match self.list.handle_key(key, self.filter()) {
+            FilterListKeyOutcome::Ignored => return PresetKeyOutcome::Done,
+            FilterListKeyOutcome::SearchStarted => {
+                return PresetKeyOutcome::Message("Filtering presets".into())
+            }
+            FilterListKeyOutcome::PreviewChanged => return PresetKeyOutcome::Preview,
+            FilterListKeyOutcome::ToggleTransport => return PresetKeyOutcome::PlayOrStopPreview,
+            FilterListKeyOutcome::CommitBrowser => {
+                return PresetKeyOutcome::Action(BrowserAction::Load)
+            }
+            FilterListKeyOutcome::CancelBrowser => return PresetKeyOutcome::Dismiss,
+            FilterListKeyOutcome::Unhandled => {}
         }
         match PresetVerb::resolve(key) {
             Some(direction @ (PresetVerb::PreviousCategory | PresetVerb::NextCategory)) => {
@@ -431,12 +456,16 @@ impl PresetBrowserState {
                 } else {
                     1
                 };
-                self.select_category((self.category_idx + delta) % len)
+                if self.select_category((self.category_idx + delta) % len) {
+                    PresetKeyOutcome::Preview
+                } else {
+                    PresetKeyOutcome::Done
+                }
             }
-            Some(PresetVerb::Reload) => Reply::command(Action::ReloadPresets),
-            Some(PresetVerb::Save) => Reply::command(BrowserAction::Save),
-            Some(PresetVerb::Audition) => Reply::command(BrowserAction::Audition),
-            None => Reply::Done,
+            Some(PresetVerb::Reload) => PresetKeyOutcome::ReloadPresets,
+            Some(PresetVerb::Save) => PresetKeyOutcome::Action(BrowserAction::Save),
+            Some(PresetVerb::Audition) => PresetKeyOutcome::Action(BrowserAction::Audition),
+            None => PresetKeyOutcome::Done,
         }
     }
 

@@ -67,34 +67,74 @@ pub(crate) enum LinkMenuAction {
     },
 }
 
-pub(super) fn follow_parameter(doc: &Document, target: ParamRef) -> Result<Reply> {
+/// Narrow navigation target resolved when following a parameter link.
+pub(in crate::controller) enum ParamFollow {
+    SongProperties(SongPropRow),
+    EditSection(Id),
+    OpenSection(Id),
+    OpenMacro { index: u8, binding: Option<usize> },
+    OpenNode(Id),
+    InspectLane(Id),
+    OpenPlacement(Id),
+    ControlVisit(workspace::Visit, ParamRef),
+}
+
+/// Narrow outcome of opening a focused links menu.
+pub(in crate::controller) enum LinkMenuStart {
+    Done,
+    Message(String),
+    Offer(Box<picker::Picker>),
+    EditDuck(Id),
+}
+
+/// Narrow outcome of activating a links menu item.
+pub(in crate::controller) enum LinkChooseOutcome {
+    Message(String),
+    Offer(Box<picker::Picker>),
+    PresentSheet(Box<PropertySheet>),
+    Prompt(value_editor::ValuePrompt),
+    Follow(ParamFollow),
+    OpenMacro { index: u8, binding: Option<usize> },
+    OpenNode(Id),
+    OpenEffect(Id),
+    SongProperties(SongPropRow),
+    EditSection(Id),
+    EditModulation(Id),
+    Author(SongOp),
+    ToggleBypass(BypassTarget),
+    Select(SelectionEdit),
+}
+
+pub(in crate::controller) fn follow_parameter(
+    doc: &Document,
+    target: ParamRef,
+) -> Result<ParamFollow> {
     use ParamRef::*;
     doc.project().validate_address(target)?;
     Ok(match target {
-        Song { slot } => Reply::command(StudioCommand::SongProperties {
-            row: match slot {
-                ConductorSlotParam::Tempo => SongPropRow::Tempo,
-                ConductorSlotParam::Feel => SongPropRow::Feel,
-            },
-            edit: false,
+        Song { slot } => ParamFollow::SongProperties(match slot {
+            ConductorSlotParam::Tempo => SongPropRow::Tempo,
+            ConductorSlotParam::Feel => SongPropRow::Feel,
         }),
         Section { section, .. } if doc.resolve_placed_section_for_id(section).is_none() => {
-            Reply::command(StudioCommand::Workflow(WorkflowKind::EditSection(section)))
+            ParamFollow::EditSection(section)
         }
-        Section { section, .. } => Reply::command(StudioCommand::OpenSection(section)),
-        Macro { index } => Reply::command(StudioCommand::OpenMacro {
+        Section { section, .. } => ParamFollow::OpenSection(section),
+        Macro { index } => ParamFollow::OpenMacro {
             index,
             binding: None,
-        }),
-        Node { node, .. } => Reply::command(StudioCommand::OpenNode(node)),
-        Lane { lane, .. } => Reply::command(StudioCommand::InspectLane(lane)),
-        Placement { placement, .. } => Reply::command(StudioCommand::OpenPlacement(placement)),
-        Effect { device, .. } => Reply::ControlVisit(workspace::Visit::Effect(device), target),
+        },
+        Node { node, .. } => ParamFollow::OpenNode(node),
+        Lane { lane, .. } => ParamFollow::InspectLane(lane),
+        Placement { placement, .. } => ParamFollow::OpenPlacement(placement),
+        Effect { device, .. } => {
+            ParamFollow::ControlVisit(workspace::Visit::Effect(device), target)
+        }
         Rack { rack, .. } | Zone { rack, .. } | Module { rack, .. } | Cable { rack, .. } => {
-            Reply::ControlVisit(workspace::Visit::Rack(RackRef::Rack(rack)), target)
+            ParamFollow::ControlVisit(workspace::Visit::Rack(RackRef::Rack(rack)), target)
         }
         RackMod { rack, .. } | RackModLink { rack, .. } | Out { rack, .. } | Send { rack, .. } => {
-            Reply::ControlVisit(workspace::Visit::Rack(rack), target)
+            ParamFollow::ControlVisit(workspace::Visit::Rack(rack), target)
         }
     })
 }
@@ -183,7 +223,7 @@ impl Editor {
         &self,
         playback: &Playback,
         assets: &AssetCatalogs,
-    ) -> Result<Reply> {
+    ) -> Result<LinkMenuStart> {
         Links::new(self.workspace(), playback, assets).focused()
     }
     pub(super) fn execute_link_menu_action(
@@ -191,7 +231,7 @@ impl Editor {
         playback: &Playback,
         assets: &AssetCatalogs,
         action: LinkMenuAction,
-    ) -> Result<Reply> {
+    ) -> Result<LinkChooseOutcome> {
         Links::new(self.workspace(), playback, assets).choose(self, playback, assets, action)
     }
 }
@@ -261,7 +301,7 @@ impl<'a> Links<'a> {
     }
 
     /// Inspect or change links for a focused control, macro, mixer slot or material stage.
-    fn focused(&self) -> Result<Reply> {
+    fn focused(&self) -> Result<LinkMenuStart> {
         let w = self.workspace;
         if w.focused_deck_kind() == Some(DeckKind::Macros) {
             let slot = w.macros().slot();
@@ -279,7 +319,7 @@ impl<'a> Links<'a> {
         if let Some(patchbay) = controls.focused_patchbay() {
             return match patchbay.cable() {
                 Some(address) => self.open_param_links_menu(address),
-                None => Ok(Reply::Message(
+                None => Ok(LinkMenuStart::Message(
                     "Click a cable or open a module Panel to manage links".into(),
                 )),
             };
@@ -303,13 +343,13 @@ impl<'a> Links<'a> {
                 }
             }
         }
-        Ok(Reply::Message(
+        Ok(LinkMenuStart::Message(
             "Select a continuous parameter, transform, macro slot or Values node to manage links"
                 .into(),
         ))
     }
 
-    fn open_control_target_links_menu(&self, target: ControlTarget) -> Result<Reply> {
+    fn open_control_target_links_menu(&self, target: ControlTarget) -> Result<LinkMenuStart> {
         match target {
             ControlTarget::Param(addr) => self.open_param_links_menu(addr),
             ControlTarget::ModulationLink { id, .. } => self.open_modulation_item_menu(id),
@@ -325,21 +365,19 @@ impl<'a> Links<'a> {
                 {
                     self.open_param_links_menu(addr)
                 } else {
-                    Ok(Reply::Done)
+                    Ok(LinkMenuStart::Done)
                 }
             }
             ControlTarget::FilterEnvSource(dev_id) => self.open_filter_env_links_menu(dev_id),
-            ControlTarget::Duck { id, .. } => Ok(Reply::command(StudioCommand::Workflow(
-                WorkflowKind::EditDuck(id),
-            ))),
+            ControlTarget::Duck { id, .. } => Ok(LinkMenuStart::EditDuck(id)),
             ControlTarget::Effect(dev_id) => self.open_effect_links_overview_menu(dev_id),
-            _ => Ok(Reply::Message(
+            _ => Ok(LinkMenuStart::Message(
                 "Select a continuous parameter or link row to manage links".into(),
             )),
         }
     }
 
-    fn open_control_stage_menu(&self, stage: Id, curve: Id) -> Result<Reply> {
+    fn open_control_stage_menu(&self, stage: Id, curve: Id) -> Result<LinkMenuStart> {
         let Some(node) = self.project.node(stage) else {
             bail!("Control transform missing");
         };
@@ -375,11 +413,14 @@ impl<'a> Links<'a> {
                 "remove per-note control stage".into(),
             ));
         }
-        picker::Picker::links(format!("CONTROL · {target_name}"), entries)
+        Ok(LinkMenuStart::Offer(Box::new(picker::Picker::links(
+            format!("CONTROL · {target_name}"),
+            entries,
+        ))))
     }
 
     /// Manage modulation driving the selected macro slot.
-    pub(crate) fn open_macro_slot_links_menu(&self, slot: u8) -> Result<Reply> {
+    pub(crate) fn open_macro_slot_links_menu(&self, slot: u8) -> Result<LinkMenuStart> {
         let project = self.project;
         let slot1 = usize::from(slot) + 1;
         let mname = project
@@ -426,15 +467,18 @@ impl<'a> Links<'a> {
                 ));
             }
         }
-        picker::Picker::links(format!("LINKS · M{slot1} {mname}"), entries)
+        Ok(LinkMenuStart::Offer(Box::new(picker::Picker::links(
+            format!("LINKS · M{slot1} {mname}"),
+            entries,
+        ))))
     }
 
     /// Inspect, navigate or edit the active macros, modulations,
     /// Section pins, and per-note Control transforms, or add new links.
-    pub(crate) fn open_param_links_menu(&self, address: ParamRef) -> Result<Reply> {
+    pub(crate) fn open_param_links_menu(&self, address: ParamRef) -> Result<LinkMenuStart> {
         let (_, label) = self.parameters.format_macro_target(address);
         if !address.is_automatable() {
-            return Ok(Reply::Message(format!(
+            return Ok(LinkMenuStart::Message(format!(
                 "{label} is a discrete/structural parameter and cannot be modulated or macro-bound"
             )));
         }
@@ -613,10 +657,13 @@ impl<'a> Links<'a> {
             }
         }
 
-        picker::Picker::links(format!("LINKS · {label}"), entries)
+        Ok(LinkMenuStart::Offer(Box::new(picker::Picker::links(
+            format!("LINKS · {label}"),
+            entries,
+        ))))
     }
 
-    fn open_modulation_item_menu(&self, mod_id: Id) -> Result<Reply> {
+    fn open_modulation_item_menu(&self, mod_id: Id) -> Result<LinkMenuStart> {
         let m = self
             .project
             .modulations
@@ -642,10 +689,13 @@ impl<'a> Links<'a> {
                 "remove modulation".into(),
             ),
         ];
-        picker::Picker::links(format!("MODULATION · {}", m.name), entries)
+        Ok(LinkMenuStart::Offer(Box::new(picker::Picker::links(
+            format!("MODULATION · {}", m.name),
+            entries,
+        ))))
     }
 
-    fn open_filter_env_links_menu(&self, device: Id) -> Result<Reply> {
+    fn open_filter_env_links_menu(&self, device: Id) -> Result<LinkMenuStart> {
         let (_, dev) = self.project.device(device).context("Effect missing")?;
         let dev_name = dev.name.clone();
         let env_node = match dev.kind {
@@ -666,15 +716,18 @@ impl<'a> Links<'a> {
                 "revert to Groove Bank".into(),
             ));
         } else {
-            return Ok(Reply::Message("Filter Env uses Groove Bank".into()));
+            return Ok(LinkMenuStart::Message("Filter Env uses Groove Bank".into()));
         }
-        picker::Picker::links(format!("FILTER ENV · {dev_name}"), entries)
+        Ok(LinkMenuStart::Offer(Box::new(picker::Picker::links(
+            format!("FILTER ENV · {dev_name}"),
+            entries,
+        ))))
     }
 
-    fn open_effect_links_overview_menu(&self, device: Id) -> Result<Reply> {
+    fn open_effect_links_overview_menu(&self, device: Id) -> Result<LinkMenuStart> {
         let project = self.project;
         let Some((_, dev)) = project.device(device) else {
-            return Ok(Reply::Done);
+            return Ok(LinkMenuStart::Done);
         };
         let dev_name = dev.name.clone();
         let mut entries = Vec::new();
@@ -760,11 +813,14 @@ impl<'a> Links<'a> {
             format!("Open {dev_name} Effect deck"),
             "focus individual parameters to bind/mod".into(),
         ));
-        picker::Picker::links(format!("LINKS · FX {dev_name}"), entries)
+        Ok(LinkMenuStart::Offer(Box::new(picker::Picker::links(
+            format!("LINKS · FX {dev_name}"),
+            entries,
+        ))))
     }
 
     /// Inspect/jump/edit/unlink consumers on a `Values` node or attach new ones.
-    pub(crate) fn open_node_consumers_menu(&self, node_id: Id) -> Result<Reply> {
+    pub(crate) fn open_node_consumers_menu(&self, node_id: Id) -> Result<LinkMenuStart> {
         let project = self.project;
         let node = self.project.node(node_id).context("Node missing")?;
         let node_name = node.display_name();
@@ -869,11 +925,14 @@ impl<'a> Links<'a> {
         }
 
         if entries.is_empty() {
-            return Ok(Reply::Message(format!(
+            return Ok(LinkMenuStart::Message(format!(
                 "'{node_name}' has no downstream consumers"
             )));
         }
-        picker::Picker::links(format!("CONSUMERS · {node_name}"), entries)
+        Ok(LinkMenuStart::Offer(Box::new(picker::Picker::links(
+            format!("CONSUMERS · {node_name}"),
+            entries,
+        ))))
     }
 
     fn choose(
@@ -882,14 +941,16 @@ impl<'a> Links<'a> {
         playback: &Playback,
         assets: &AssetCatalogs,
         action: LinkMenuAction,
-    ) -> Result<Reply> {
+    ) -> Result<LinkChooseOutcome> {
         match action {
             LinkMenuAction::JumpToMacro { index, binding } => {
-                Ok(Reply::command(StudioCommand::OpenMacro { index, binding }))
+                Ok(LinkChooseOutcome::OpenMacro { index, binding })
             }
-            LinkMenuAction::JumpToNode(id) => Ok(Reply::command(StudioCommand::OpenNode(id))),
-            LinkMenuAction::JumpToEffect(id) => Ok(Reply::command(StudioCommand::OpenEffect(id))),
-            LinkMenuAction::JumpToParam(target) => follow_parameter(self.doc, target),
+            LinkMenuAction::JumpToNode(id) => Ok(LinkChooseOutcome::OpenNode(id)),
+            LinkMenuAction::JumpToEffect(id) => Ok(LinkChooseOutcome::OpenEffect(id)),
+            LinkMenuAction::JumpToParam(target) => {
+                follow_parameter(self.doc, target).map(LinkChooseOutcome::Follow)
+            }
             LinkMenuAction::PickMacroSlotForParam(target) => {
                 let (_, tname) = self.parameters.format_macro_target(target);
                 let mut entries = Vec::with_capacity(MAX_PROJECT_MACROS);
@@ -915,37 +976,40 @@ impl<'a> Links<'a> {
                         detail,
                     ));
                 }
-                picker::Picker::links(format!("BIND TO MACRO · {tname}"), entries)
+                Ok(LinkChooseOutcome::Offer(Box::new(picker::Picker::links(
+                    format!("BIND TO MACRO · {tname}"),
+                    entries,
+                ))))
             }
-            LinkMenuAction::BindParamToMacroSlot { target, slot } => {
-                Ok(Reply::command(Action::BindMacro {
+            LinkMenuAction::BindParamToMacroSlot { target, slot } => Ok(LinkChooseOutcome::Author(
+                ParamOp::BindMacro {
                     index: slot,
                     target,
                     min: 0.,
                     max: 1.,
-                }))
-            }
-            LinkMenuAction::UnbindMacro { index, binding } => {
-                Ok(Reply::command(Action::UnbindMacro {
+                }
+                .into(),
+            )),
+            LinkMenuAction::UnbindMacro { index, binding } => Ok(LinkChooseOutcome::Author(
+                ParamOp::UnbindMacro {
                     index,
                     binding: Some(binding),
-                }))
-            }
-            LinkMenuAction::AttachModulation { target, node } => {
-                editor.modulation_form(playback, assets, node, Some(target))
-            }
-            LinkMenuAction::EditModulation(id) => Ok(Reply::command(StudioCommand::Workflow(
-                WorkflowKind::EditModulation(id),
-            ))),
-            LinkMenuAction::UnlinkModulation(modulation) => {
-                Ok(Reply::command(Action::DeleteModulation { modulation }))
-            }
-            LinkMenuAction::ToggleControlBypass(stage) => Ok(Reply::command(
-                Command::ToggleBypass(BypassTarget::Node(stage)),
+                }
+                .into(),
             )),
-            LinkMenuAction::UnwrapControlStage { site, stage } => {
-                Ok(Reply::command(Action::Unwrap { site, stage }))
+            LinkMenuAction::AttachModulation { target, node } => editor
+                .modulation_form(playback, assets, node, Some(target))
+                .map(LinkChooseOutcome::PresentSheet),
+            LinkMenuAction::EditModulation(id) => Ok(LinkChooseOutcome::EditModulation(id)),
+            LinkMenuAction::UnlinkModulation(modulation) => Ok(LinkChooseOutcome::Author(
+                ParamOp::DeleteModulation { modulation }.into(),
+            )),
+            LinkMenuAction::ToggleControlBypass(stage) => {
+                Ok(LinkChooseOutcome::ToggleBypass(BypassTarget::Node(stage)))
             }
+            LinkMenuAction::UnwrapControlStage { site, stage } => Ok(LinkChooseOutcome::Author(
+                MaterialEdit::Unwrap { site, stage }.into(),
+            )),
             LinkMenuAction::PickSiteForControlTransform { rack, target } => {
                 let target_name = canonical_control_target_name(
                     self.project
@@ -964,7 +1028,10 @@ impl<'a> Links<'a> {
                         )
                     })
                     .collect();
-                picker::Picker::links(format!("CONTROL CHAIN · {target_name}"), entries)
+                Ok(LinkChooseOutcome::Offer(Box::new(picker::Picker::links(
+                    format!("CONTROL CHAIN · {target_name}"),
+                    entries,
+                ))))
             }
             LinkMenuAction::PickControlCurveForSite { site, rack, target } => {
                 let target_name = canonical_control_target_name(
@@ -1012,14 +1079,17 @@ impl<'a> Links<'a> {
                     "+ New inline Values curve".into(),
                     "16-step normalized Ramp curve (unnamed)".into(),
                 ));
-                picker::Picker::links(format!("CONTROL CURVE · {target_name}"), entries)
+                Ok(LinkChooseOutcome::Offer(Box::new(picker::Picker::links(
+                    format!("CONTROL CURVE · {target_name}"),
+                    entries,
+                ))))
             }
             LinkMenuAction::WrapControlAtSite {
                 site,
                 rack,
                 target,
                 curve,
-            } => Ok(Reply::Select(SelectionEdit::ControlTransform {
+            } => Ok(LinkChooseOutcome::Select(SelectionEdit::ControlTransform {
                 site,
                 rack,
                 target,
@@ -1028,32 +1098,28 @@ impl<'a> Links<'a> {
             LinkMenuAction::PinValue(pin) => {
                 value_editor::Fields::new(playback, self.workspace, assets)
                     .begin_pin_value_input(pin)
+                    .map(LinkChooseOutcome::Prompt)
             }
-            LinkMenuAction::UnlinkFilterEnv { device } => {
-                Ok(Reply::command(Action::SetFilterEnvSource {
-                    device,
-                    node: None,
-                }))
+            LinkMenuAction::UnlinkFilterEnv { device } => Ok(LinkChooseOutcome::Author(
+                RackOp::SetFilterEnvSource { device, node: None }.into(),
+            )),
+            LinkMenuAction::OpenSongHarmony => {
+                Ok(LinkChooseOutcome::SongProperties(SongPropRow::Harmony))
             }
-            LinkMenuAction::OpenSongHarmony => Ok(Reply::command(StudioCommand::SongProperties {
-                row: SongPropRow::Harmony,
-                edit: false,
-            })),
-            LinkMenuAction::UnlinkSongHarmony => {
-                Ok(Reply::command(Action::SetSongHarmony { node: None }))
-            }
-            LinkMenuAction::EditSectionHarmony(id) => Ok(Reply::command(StudioCommand::Workflow(
-                WorkflowKind::EditSection(id),
-            ))),
-            LinkMenuAction::UnlinkSectionHarmony(section) => {
-                Ok(Reply::command(Action::SetSectionHarmony {
+            LinkMenuAction::UnlinkSongHarmony => Ok(LinkChooseOutcome::Author(
+                ScoreEdit::SetSongHarmony { node: None }.into(),
+            )),
+            LinkMenuAction::EditSectionHarmony(id) => Ok(LinkChooseOutcome::EditSection(id)),
+            LinkMenuAction::UnlinkSectionHarmony(section) => Ok(LinkChooseOutcome::Author(
+                ScoreEdit::SetSectionHarmony {
                     section,
                     harmony: None,
-                }))
-            }
-            LinkMenuAction::AttachNodeAsModulation(id) => {
-                editor.modulation_form(playback, assets, Some(id), None)
-            }
+                }
+                .into(),
+            )),
+            LinkMenuAction::AttachNodeAsModulation(id) => editor
+                .modulation_form(playback, assets, Some(id), None)
+                .map(LinkChooseOutcome::PresentSheet),
             LinkMenuAction::PickSiteForCurveControl(curve_id) => {
                 let sites = self.candidate_control_sites(None);
                 let cname = self.doc.node_name(curve_id);
@@ -1070,7 +1136,10 @@ impl<'a> Links<'a> {
                         )
                     })
                     .collect();
-                picker::Picker::links(format!("CONTROL CHAIN · {cname}"), entries)
+                Ok(LinkChooseOutcome::Offer(Box::new(picker::Picker::links(
+                    format!("CONTROL CHAIN · {cname}"),
+                    entries,
+                ))))
             }
             LinkMenuAction::PickTargetForCurveControl { site, curve } => {
                 let cname = self.doc.node_name(curve);
@@ -1145,11 +1214,14 @@ impl<'a> Links<'a> {
                     }
                 }
                 if entries.is_empty() {
-                    return Ok(Reply::Message(
+                    return Ok(LinkChooseOutcome::Message(
                         "This chain has no available per-note control targets".into(),
                     ));
                 }
-                picker::Picker::links(format!("CONTROL TARGET · {cname}"), entries)
+                Ok(LinkChooseOutcome::Offer(Box::new(picker::Picker::links(
+                    format!("CONTROL TARGET · {cname}"),
+                    entries,
+                ))))
             }
         }
     }

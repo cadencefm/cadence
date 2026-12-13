@@ -97,7 +97,7 @@ impl Parameters<'_> {
         &self,
         source: BindingSource,
         address: ParamRef,
-    ) -> Result<Action> {
+    ) -> Result<SongOp> {
         let target = self.binding_target(address);
         ensure!(
             target.accepts(source),
@@ -110,12 +110,13 @@ impl Parameters<'_> {
                     usize::from(index) < MAX_PROJECT_MACROS,
                     "Macro index out of range"
                 );
-                Ok(Action::BindMacro {
+                Ok(ParamOp::BindMacro {
                     index,
                     target: address,
                     min: 0.0,
                     max: 1.0,
-                })
+                }
+                .into())
             }
             BindingSource::Values(node) => {
                 let p = self.project();
@@ -127,22 +128,24 @@ impl Parameters<'_> {
                     &self.param_label(address),
                     p.modulations.iter().map(|m| m.name.as_str()),
                 );
-                Ok(Action::AddModulation {
+                Ok(ParamOp::AddModulation {
                     name,
                     target: address,
                     node,
-                })
+                }
+                .into())
             }
             BindingSource::RackMod { rack, id } => {
                 let (_, target) = self
                     .rack_mod_target(address)
                     .context("Missing rack parameter")?;
-                Ok(Action::RackAddModLink {
+                Ok(RackOp::AddModLink {
                     rack,
                     from_mod: id,
                     target,
                     amount: 0.5,
-                })
+                }
+                .into())
             }
             BindingSource::VoiceMod { rack, zone, module } => {
                 let ParamRef::Module { module: dest, .. } = address else {
@@ -166,14 +169,15 @@ impl Parameters<'_> {
                         && c.to_port == port),
                     "These ports are already connected"
                 );
-                Ok(Action::RackConnectCable {
+                Ok(RackOp::ConnectCable {
                     rack,
                     zone,
                     from_module: module,
                     to_module: dest,
                     to_port: port,
                     amount: cable_default_amount(to.kind.tag(), port),
-                })
+                }
+                .into())
             }
         }
     }

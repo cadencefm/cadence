@@ -80,6 +80,12 @@ pub(in crate::pointer) enum MaterialDrag {
     },
 }
 
+pub(super) enum MaterialStep {
+    Drag(DragOp),
+    Material(MaterialOp),
+    Redraw,
+}
+
 impl MaterialDrag {
     pub(in crate::pointer) fn edits_document(&self) -> bool {
         match self {
@@ -97,7 +103,7 @@ impl MaterialDrag {
             | Self::ValuePoint { .. } => true,
         }
     }
-    pub(super) fn step(&mut self, motion: Motion, out: &mut Output) {
+    pub(super) fn step(&mut self, motion: Motion, emit: &mut impl FnMut(MaterialStep) -> bool) {
         let Motion {
             pos, frame, mods, ..
         } = motion;
@@ -125,16 +131,18 @@ impl MaterialDrag {
                         pattern_midi_at_y(*body_bounds, pos[1], pat, v_zoom, pitch_scroll)
                             .unwrap_or(*cur_midi);
                     if (to_step, to_midi) != (*cur_step, *cur_midi) {
-                        if !*duplicate_on_drop {
-                            out.emit(DragOp::MovePatternNote {
+                        let changed = if !*duplicate_on_drop {
+                            emit(MaterialStep::Drag(DragOp::MovePatternNote {
                                 from: *source,
                                 to_step,
                                 to_midi,
-                            });
-                        }
+                            }))
+                        } else {
+                            true
+                        };
                         // A blocked move keeps its origin, so dragging beyond an occupied
                         // step never transfers the stationary voice to the next cell.
-                        if *duplicate_on_drop || out.changed() {
+                        if changed {
                             if !*duplicate_on_drop {
                                 *source = PatternNoteSource::Dragged {
                                     step: to_step,
@@ -143,7 +151,7 @@ impl MaterialDrag {
                             }
                             *cur_step = to_step;
                             *cur_midi = to_midi;
-                            out.redraw();
+                            emit(MaterialStep::Redraw);
                         }
                     }
                 }
@@ -171,11 +179,11 @@ impl MaterialDrag {
                     return;
                 }
                 *last_emitted_gate = next;
-                out.emit(DragOp::SetPatternNoteGate {
+                emit(MaterialStep::Drag(DragOp::SetPatternNoteGate {
                     step: *step,
                     voice: *voice,
                     gate: next,
-                });
+                }));
             }
             Self::Velocity {
                 step,
@@ -195,11 +203,11 @@ impl MaterialDrag {
                     return;
                 }
                 *velocity = next;
-                out.emit(DragOp::SetPatternNoteVelocity {
+                emit(MaterialStep::Drag(DragOp::SetPatternNoteVelocity {
                     step: *step,
                     voice: *voice,
                     velocity: next,
-                });
+                }));
             }
             Self::PaintNote {
                 step,
@@ -218,11 +226,11 @@ impl MaterialDrag {
                 };
                 if !last_gate.is_finite() || (gate - *last_gate).abs() >= 0.01 {
                     *last_gate = gate;
-                    out.emit(DragOp::PaintPatternNote {
+                    emit(MaterialStep::Drag(DragOp::PaintPatternNote {
                         step: *step,
                         midi: *midi,
                         gate,
-                    });
+                    }));
                 }
             }
             Self::RulerScrub {
@@ -234,7 +242,9 @@ impl MaterialDrag {
                     let step = pattern_step_at_x(*bounds, pos[0], pat);
                     if *last_step != Some(step) {
                         *last_step = Some(step);
-                        out.emit(MaterialOp::SelectPatternStep { step });
+                        emit(MaterialStep::Material(MaterialOp::SelectPatternStep {
+                            step,
+                        }));
                     }
                 }
             }
@@ -268,10 +278,10 @@ impl MaterialDrag {
                     ValueUnit::Normalized => next,
                     ValueUnit::Degrees => next.round(),
                 };
-                out.emit(DragOp::SetValuePoint {
+                emit(MaterialStep::Drag(DragOp::SetValuePoint {
                     index: *index,
                     value: quantized,
-                });
+                }));
             }
             Self::ValueCanvas {
                 tile,
@@ -285,7 +295,10 @@ impl MaterialDrag {
                         let key = (step, value.to_bits());
                         if *last_painted != Some(key) {
                             *last_painted = Some(key);
-                            out.emit(DragOp::SetValuePoint { index: step, value });
+                            emit(MaterialStep::Drag(DragOp::SetValuePoint {
+                                index: step,
+                                value,
+                            }));
                         }
                     }
                 }
@@ -323,15 +336,17 @@ impl MaterialDrag {
                     if (target_ds, target_dm) != *applied_delta {
                         let inc_ds = target_ds - applied_delta.0;
                         let inc_dm = target_dm - applied_delta.1;
-                        if !*duplicate_on_drop {
-                            out.emit(DragOp::MovePatternMultiNotes {
+                        let changed = if !*duplicate_on_drop {
+                            emit(MaterialStep::Drag(DragOp::MovePatternMultiNotes {
                                 delta_step: inc_ds,
                                 delta_midi: inc_dm,
-                            });
-                        }
-                        if *duplicate_on_drop || out.changed() {
+                            }))
+                        } else {
+                            true
+                        };
+                        if changed {
                             *applied_delta = (target_ds, target_dm);
-                            out.redraw();
+                            emit(MaterialStep::Redraw);
                         }
                     }
                 }

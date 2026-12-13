@@ -1852,7 +1852,7 @@ fn instance_context_and_badges(
 
 #[cfg(test)]
 mod tests {
-    use crate::{Action, App, ArrangeView};
+    use crate::{App, ArrangeView};
     use cadence_core::domain::NoteGate;
     use cadence_core::material::{
         Key, Lane, Launchable, Node, NodeBody, Placement, Project, Section, SectionInstance,
@@ -1918,10 +1918,10 @@ mod tests {
             (ArrangeView::Roll, 0.25_f32),
             (ArrangeView::Roll, 0.5_f32),
         ] {
-            app.apply(crate::Action::SetArrangeView { view: mode })
+            app.view(crate::ViewOp::SetArrangeView { view: mode })
                 .unwrap();
-            app.apply(ViewportOp::ResetDeckZoom { target }).unwrap();
-            app.apply(ViewportOp::ZoomDeckHorizontal {
+            app.view(ViewportOp::ResetDeckZoom { target }).unwrap();
+            app.view(ViewportOp::ZoomDeckHorizontal {
                 target,
                 factor: zoom,
                 anchor: None,
@@ -1981,7 +1981,7 @@ mod tests {
             pending: false,
             ..Default::default()
         });
-        app.apply(Action::Launch {
+        app.live(crate::LiveOp::Launch {
             lane: lane_id,
             entry: Launchable::new(new_node_id),
             at: Some(cadence_core::material::Boundary::Now),
@@ -1994,7 +1994,7 @@ mod tests {
             pending: false,
             ..Default::default()
         });
-        app.apply(crate::Action::SetArrangeView {
+        app.view(crate::ViewOp::SetArrangeView {
             view: ArrangeView::Roll,
         })
         .unwrap();

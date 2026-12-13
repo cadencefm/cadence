@@ -131,14 +131,14 @@ mod tests {
         let shared = ScorePin::section(visit.section, address);
         let local = ScorePin::instance(visit.id, address);
         let written = app.parameters().read_param_native(address);
-        app.apply(ScoreGesture::Pin {
+        app.author(ScoreGesture::Pin {
             pin: shared,
             value: Some(0.6),
         })
         .unwrap();
         assert_eq!(local.value(app.document().project()).unwrap(), None);
         assert_eq!(app.parameters().score_pin_native(local).unwrap(), 0.6);
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: ScoreControl::Pin(local),
             direction: 1,
             coarse: false,
@@ -147,7 +147,7 @@ mod tests {
         .unwrap();
         assert!(local.value(app.document().project()).unwrap().unwrap() > 0.6);
         assert_eq!(shared.value(app.document().project()).unwrap(), Some(0.6));
-        app.apply(ScoreGesture::Reset(ScoreControl::Pin(local)))
+        app.author(ScoreGesture::Reset(ScoreControl::Pin(local)))
             .unwrap();
         assert_eq!(local.value(app.document().project()).unwrap(), None);
         assert_eq!(app.parameters().score_pin_native(local).unwrap(), 0.6);
@@ -164,7 +164,7 @@ mod tests {
         let section = project.sections[0].id;
         project.sections[0].conductor.key = Some(key);
         let mut app = App::new_in_memory(project, PathBuf::from("key.json")).unwrap();
-        app.apply(crate::ScoreGesture::Nudge {
+        app.author(crate::ScoreGesture::Nudge {
             target: ScoreControl::SectionKey(section),
             direction: 1,
             coarse: false,

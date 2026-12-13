@@ -755,7 +755,7 @@ mod tests {
         ] {
             let mut app = sampler_kit(1, 4_000);
             if a == end || b == end {
-                app.apply(Action::SetParam {
+                app.author(crate::ParamOp::SetParam {
                     address: end.0,
                     value: 0.0,
                 })
@@ -763,7 +763,7 @@ mod tests {
             }
             let initial = app.document().revision();
             let original = app.document().project().clone();
-            app.apply(crate::HandGesture::Pair(a, b)).unwrap();
+            app.author(crate::HandGesture::Pair(a, b)).unwrap();
             let current = crate::param_ops::sampler_module(
                 app.document().project(),
                 crate::module_sample_key(1, 1, 1),
@@ -774,13 +774,13 @@ mod tests {
             assert_eq!((current.loop_start, current.loop_end), bounds);
             assert_eq!(app.document().revision(), initial + 1);
             let changed = app.document().project().clone();
-            app.apply(Action::Undo).unwrap();
+            app.author(crate::HistoryStep::Undo).unwrap();
             assert_eq!(app.document().project(), &original);
-            app.apply(Action::Redo).unwrap();
+            app.author(crate::HistoryStep::Redo).unwrap();
             assert_eq!(app.document().project(), &changed);
             let revision = app.document().revision();
             assert!(app
-                .apply(Action::SetParam {
+                .author(crate::ParamOp::SetParam {
                     address: mode.0,
                     value: 1.5
                 })
@@ -910,7 +910,7 @@ mod tests {
     #[test]
     fn effect_param_units_hint_matches_delay_sixteenth_steps_and_unmaterialized_sends() {
         let mut app = App::new_in_memory(Project::demo(), "units-hint.json".into()).unwrap();
-        app.apply(Action::AddEffect {
+        app.author(crate::RackOp::AddEffect {
             rack: RackRef::Master,
             kind: cadence_core::mixer::EffectKindTag::Delay,
         })
@@ -941,7 +941,7 @@ mod tests {
         );
 
         // Verify valid unmaterialized send reads 0.0 (not None), while Return/Master sources return None.
-        app.apply(Action::CreateRack {
+        app.author(crate::RackOp::CreateRack {
             name: "FreshVerb".into(),
             role: RackRole::Return,
             sound: None,
@@ -1088,7 +1088,7 @@ mod tests {
             app.parameters().param_value_input_meta(sec_feel).2,
             "Inherited"
         );
-        app.apply(crate::HandGesture::Nudge {
+        app.author(crate::HandGesture::Nudge {
             address: sec_feel,
             direction: 1,
             coarse: false,
@@ -1096,7 +1096,7 @@ mod tests {
         })
         .unwrap();
         assert!((app.parameters().read_param_native(sec_feel).unwrap() - 0.01).abs() < 1e-5);
-        app.apply(crate::HandGesture::Reset(sec_feel)).unwrap();
+        app.author(crate::HandGesture::Reset(sec_feel)).unwrap();
         assert_eq!(app.parameters().read_param_native(sec_feel), None);
 
         let deg_addr = ParamRef::Node {
@@ -1122,12 +1122,12 @@ mod tests {
         };
         let revision = app.document().revision();
         let written = app.parameters().read_param_native(target);
-        app.apply(Action::LiveValue {
+        app.live(crate::LiveOp::LiveValue {
             target,
             value: Some(slot.normalize(12.0)),
         })
         .unwrap();
-        app.apply(crate::HandGesture::Nudge {
+        app.author(crate::HandGesture::Nudge {
             address: target,
             direction: 1,
             coarse: false,
@@ -1138,7 +1138,7 @@ mod tests {
             slot.denormalize(app.playback().performance().live_value(target).unwrap()),
             13.0
         );
-        app.apply(crate::pointer::ControlOp::OpenParamValueInput { address: target })
+        app.pointer_control(crate::pointer::ControlOp::OpenParamValueInput { address: target })
             .unwrap();
         assert_eq!(
             app.projection(&Default::default())
@@ -1155,7 +1155,7 @@ mod tests {
         );
         assert_eq!(app.parameters().read_param_native(target), written);
         assert_eq!(app.document().revision(), revision);
-        app.apply(crate::HandGesture::Reset(target)).unwrap();
+        app.author(crate::HandGesture::Reset(target)).unwrap();
         assert_eq!(app.playback().performance().live_value(target), None);
         assert_eq!(app.parameters().read_param_native(target), written);
     }
@@ -1176,7 +1176,7 @@ mod tests {
                 .caps
                 .clearable
         );
-        app.apply(crate::pointer::ControlOp::OpenParamValueInput { address: feel })
+        app.pointer_control(crate::pointer::ControlOp::OpenParamValueInput { address: feel })
             .unwrap();
         assert_eq!(
             app.projection(&Default::default())
@@ -1193,7 +1193,7 @@ mod tests {
         let tempo = ParamRef::Song {
             slot: ConductorSlotParam::Tempo,
         };
-        app.apply(crate::pointer::ControlOp::OpenParamValueInput { address: tempo })
+        app.pointer_control(crate::pointer::ControlOp::OpenParamValueInput { address: tempo })
             .unwrap();
         assert!(!app
             .projection(&Default::default())
@@ -1209,9 +1209,9 @@ mod tests {
             .iter()
             .position(|(address, _, _)| *address == feel)
             .unwrap();
-        app.apply(crate::StudioCommand::PinValue(pin.scope))
+        app.studio(crate::StudioCommand::PinValue(pin.scope))
             .unwrap();
-        app.apply(
+        app.pointer_overlay(
             app.overlay_stamp()
                 .unwrap()
                 .respond(crate::pointer::SheetOp::ActivateRow(row)),
@@ -1242,7 +1242,7 @@ mod tests {
         };
 
         // Unbound parameter nudge reports no macro override hint.
-        app.apply(crate::HandGesture::Nudge {
+        app.author(crate::HandGesture::Nudge {
             address: gain_addr,
             direction: 1,
             coarse: false,
@@ -1256,19 +1256,19 @@ mod tests {
         );
 
         // Bind Cutoff to M1 "Acid Sweep" and set dial to 50%.
-        app.apply(Action::RenameMacro {
+        app.author(crate::ParamOp::RenameMacro {
             index: 0,
             name: "Acid Sweep".into(),
         })
         .unwrap();
-        app.apply(Action::BindMacro {
+        app.author(crate::ParamOp::BindMacro {
             index: 0,
             target: cutoff_addr,
             min: 0.1,
             max: 0.9,
         })
         .unwrap();
-        app.apply(Action::SetMacro {
+        app.author(crate::ParamOp::SetMacro {
             index: 0,
             value: 0.5,
         })
@@ -1286,7 +1286,7 @@ mod tests {
                 .expect("macro live value"),
         );
 
-        app.apply(crate::HandGesture::Nudge {
+        app.author(crate::HandGesture::Nudge {
             address: cutoff_addr,
             direction: 1,
             coarse: true,
@@ -1315,34 +1315,34 @@ mod tests {
 
         // Non-finite inputs are rejected cleanly.
         assert!(app
-            .apply(crate::HandGesture::Position(gain_addr, f32::NAN))
+            .author(crate::HandGesture::Position(gain_addr, f32::NAN))
             .is_err());
         assert!(app
-            .apply(crate::HandGesture::Position(gain_addr, f32::INFINITY))
+            .author(crate::HandGesture::Position(gain_addr, f32::INFINITY))
             .is_err());
 
         // `Some(key)` coalesces consecutive writes into one Undo transaction.
-        app.apply(crate::Command::BeginDrag).unwrap();
+        app.begin_drag();
         for v in [0.25_f32, 0.45, 0.65] {
-            app.apply(crate::HandGesture::Position(gain_addr, v))
+            app.author(crate::HandGesture::Position(gain_addr, v))
                 .unwrap();
         }
-        app.apply(crate::Command::EndDrag).unwrap();
+        app.end_drag();
         assert!((app.parameters().read_param_normalized(gain_addr).unwrap() - 0.65).abs() < 1e-3);
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert!(
             (app.parameters().read_param_normalized(gain_addr).unwrap() - initial).abs() < 1e-3
         );
 
         // `None` creates distinct Undo transactions for sequential writes.
-        app.apply(crate::HandGesture::Position(gain_addr, 0.30))
+        app.author(crate::HandGesture::Position(gain_addr, 0.30))
             .unwrap();
         let mid = app.parameters().read_param_normalized(gain_addr).unwrap();
-        app.apply(crate::HandGesture::Position(gain_addr, 0.70))
+        app.author(crate::HandGesture::Position(gain_addr, 0.70))
             .unwrap();
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert!((app.parameters().read_param_normalized(gain_addr).unwrap() - mid).abs() < 1e-3);
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert!(
             (app.parameters().read_param_normalized(gain_addr).unwrap() - initial).abs() < 1e-3
         );
@@ -1352,19 +1352,19 @@ mod tests {
             rack: rack_id,
             param: RackParam::Cutoff,
         };
-        app.apply(Action::RenameMacro {
+        app.author(crate::ParamOp::RenameMacro {
             index: 0,
             name: "Sweep".into(),
         })
         .unwrap();
-        app.apply(Action::BindMacro {
+        app.author(crate::ParamOp::BindMacro {
             index: 0,
             target: cutoff_addr,
             min: 0.1,
             max: 0.9,
         })
         .unwrap();
-        app.apply(crate::HandGesture::Position(cutoff_addr, 0.4))
+        app.author(crate::HandGesture::Position(cutoff_addr, 0.4))
             .unwrap();
         assert!(
             app.status().contains("driven by M1 Sweep"),
@@ -1378,7 +1378,7 @@ mod tests {
             param: OutParam::Pan,
         };
         let curve_id = app.document().project().max_id() + 1;
-        app.apply(Action::Edit {
+        app.author(crate::MaterialEdit::Edit {
             edit: Edit::PutNode {
                 node: Node::named(
                     curve_id,
@@ -1402,7 +1402,7 @@ mod tests {
             },
         })
         .unwrap();
-        app.apply(Action::Edit {
+        app.author(crate::MaterialEdit::Edit {
             edit: Edit::PutModulation {
                 modulation: cadence_core::material::Modulation {
                     id: app.document().project().max_id() + 1,
@@ -1414,7 +1414,7 @@ mod tests {
         })
         .unwrap();
         let base_pan_before = app.parameters().read_param_native(pan_addr).unwrap();
-        app.apply(crate::HandGesture::Position(pan_addr, 0.85))
+        app.author(crate::HandGesture::Position(pan_addr, 0.85))
             .unwrap();
         assert!(
             (app.parameters().read_param_native(pan_addr).unwrap() - base_pan_before).abs() < 1e-6
@@ -1474,7 +1474,7 @@ mod tests {
             module: 1,
             param: ModuleParam::LoopMode,
         };
-        app.apply(crate::HandGesture::Position(loop_addr, 0.5))
+        app.author(crate::HandGesture::Position(loop_addr, 0.5))
             .unwrap();
         let ModuleKind::Sampler(smp) =
             &app.document().project().voice_patch(1).unwrap().zones[0].modules[0].kind
@@ -1490,17 +1490,17 @@ mod tests {
             device: 50,
             param: EffectParam::EnvPattern,
         };
-        app.apply(crate::Command::BeginDrag).unwrap();
-        app.apply(crate::HandGesture::Position(pat_addr, 0.25))
+        app.begin_drag();
+        app.author(crate::HandGesture::Position(pat_addr, 0.25))
             .unwrap();
-        app.apply(crate::HandGesture::Position(pat_addr, 0.5))
+        app.author(crate::HandGesture::Position(pat_addr, 0.5))
             .unwrap();
-        app.apply(crate::Command::EndDrag).unwrap();
+        app.end_drag();
         let EffectKind::Filter(fp) = &app.document().project().device(50).unwrap().1.kind else {
             panic!("expected filter insert");
         };
         assert_eq!(fp.env_node_id, None);
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         let EffectKind::Filter(fp_undone) = &app.document().project().device(50).unwrap().1.kind
         else {
             panic!("expected filter insert");
@@ -1511,7 +1511,7 @@ mod tests {
         let feel_addr = ParamRef::Song {
             slot: ConductorSlotParam::Feel,
         };
-        app.apply(crate::HandGesture::Position(feel_addr, 0.0))
+        app.author(crate::HandGesture::Position(feel_addr, 0.0))
             .unwrap();
         assert_eq!(app.document().project().feel, None);
     }

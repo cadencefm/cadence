@@ -388,14 +388,14 @@ mod tests {
         project.timing.launch = Boundary::Bar;
         project.timing.late_tolerance_steps = 0;
         let mut app = App::new_in_memory(project, "recording-song-bar.json".into()).unwrap();
-        app.apply(Action::CreateRack {
+        app.author(crate::RackOp::CreateRack {
             name: "Rec".into(),
             role: RackRole::Voice,
             sound: Some(workflow::SoundChoice::Template(RackTemplate::Sampler)),
         })
         .unwrap();
-        app.apply(Action::ConfigureAudioInput {
-            device: Some(Some("Built-in Mic".into())),
+        app.hardware(crate::HardwareOp::ConfigureAudioInput {
+            device: crate::AudioInputDeviceChoice::Named("Built-in Mic".into()),
             mode: None,
             latency_ms: None,
             monitor: None,
@@ -403,28 +403,30 @@ mod tests {
         .unwrap();
 
         // Cue to song bar 17 (step 256) and advance 4 steps while raw transport is in bar 1.
-        app.apply(Action::CueSong {
+        app.live(crate::LiveOp::CueSong {
             step: 16 * 16,
             play: true,
         })
         .unwrap();
-        app.apply(crate::Action::Advance { steps: 4 }).unwrap();
+        app.live(crate::LiveOp::Advance { steps: 4 }).unwrap();
 
         // Quantized (fixed 2 bars): punches in at song bar 18.1.1 (not raw 2.1.1).
-        app.apply(Action::StartAudioRecord {
-            mode: Some(RecordingMode::Quantized),
-            bars: Some(2),
-            name: None,
-            target: None,
-            place_in_arrange: None,
-        })
+        app.hardware(crate::HardwareOp::StartAudioRecord(
+            crate::StartRecordingOpts {
+                mode: Some(RecordingMode::Quantized),
+                bars: Some(2),
+                name: None,
+                target: None,
+                place_in_arrange: None,
+            },
+        ))
         .unwrap();
         assert!(
             app.status().contains("punches in at 018.1.1"),
             "quantized armed status must report song position 018.1.1, got: {}",
             app.status()
         );
-        app.apply(StudioCommand::GoDeck(DeckKind::Sample)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Sample)).unwrap();
         let frame = app.frame_view(&AudioSnapshot::default(), "ready");
         let punch_label = frame.decks.iter().find_map(|d| match &d.view {
             crate::view::DeckView::Sample(v) => v
@@ -438,16 +440,18 @@ mod tests {
             Some("018.1.1"),
             "Sample deck armed punch-in label must match song position 018.1.1"
         );
-        app.apply(Action::CancelAudioRecord).unwrap();
+        app.hardware(crate::HardwareOp::CancelAudioRecord).unwrap();
 
         // Count-in (1 bar after next boundary): punches in at song bar 019.1.1 (not raw 003.1.1).
-        app.apply(Action::StartAudioRecord {
-            mode: Some(RecordingMode::CountIn),
-            bars: None,
-            name: None,
-            target: None,
-            place_in_arrange: None,
-        })
+        app.hardware(crate::HardwareOp::StartAudioRecord(
+            crate::StartRecordingOpts {
+                mode: Some(RecordingMode::CountIn),
+                bars: None,
+                name: None,
+                target: None,
+                place_in_arrange: None,
+            },
+        ))
         .unwrap();
         assert!(
             app.status().contains("punches in at 019.1.1"),
@@ -477,22 +481,24 @@ mod tests {
         });
 
         let mut app = App::new_in_memory(project, "mixed-meter-countin.json".into()).unwrap();
-        app.apply(Action::ConfigureAudioInput {
-            device: Some(Some("Virtual In".into())),
+        app.hardware(crate::HardwareOp::ConfigureAudioInput {
+            device: crate::AudioInputDeviceChoice::Named("Virtual In".into()),
             mode: None,
             latency_ms: None,
             monitor: None,
         })
         .unwrap();
-        app.apply(Action::Play { playing: true }).unwrap();
+        app.live(crate::LiveOp::Play { playing: true }).unwrap();
         let out = app
-            .apply(Action::StartAudioRecord {
-                mode: Some(RecordingMode::CountIn),
-                bars: Some(2),
-                name: None,
-                target: None,
-                place_in_arrange: None,
-            })
+            .hardware(crate::HardwareOp::StartAudioRecord(
+                crate::StartRecordingOpts {
+                    mode: Some(RecordingMode::CountIn),
+                    bars: Some(2),
+                    name: None,
+                    target: None,
+                    place_in_arrange: None,
+                },
+            ))
             .unwrap();
         let Some(RecordingHostCommand::Arm { request }) = out.recording_command else {
             panic!("expected Arm recording command");

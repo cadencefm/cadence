@@ -236,7 +236,7 @@ fn resize_points<T: Clone>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Action, App};
+    use crate::App;
 
     #[test]
     fn doubling_then_halving_preserves_literal_data_and_undo() {
@@ -259,7 +259,7 @@ mod tests {
             },
         ] {
             let mut app = App::new_in_memory(Project::empty(), "motif.json".into()).unwrap();
-            app.apply(Action::CreateNode {
+            app.author(crate::MaterialEdit::CreateNode {
                 name: Some("Motif".into()),
                 body: body.clone(),
             })
@@ -282,7 +282,7 @@ mod tests {
                 },
             );
             assert_eq!(app.document().project().node_period(node).unwrap(), 6);
-            app.apply(crate::Cursor::Step(5)).unwrap();
+            app.view(crate::Cursor::Step(5)).unwrap();
             crate::pointer::choose_petal(
                 &mut app,
                 crate::RadialTarget::PatternStep {
@@ -301,7 +301,7 @@ mod tests {
             );
             assert_eq!(app.editor().workspace().material_position().step(), 2);
             assert_eq!(app.document().project().node(node).unwrap().body, body);
-            app.apply(Action::Undo).unwrap();
+            app.author(crate::HistoryStep::Undo).unwrap();
             assert_eq!(app.document().project().node_period(node).unwrap(), 6);
         }
     }

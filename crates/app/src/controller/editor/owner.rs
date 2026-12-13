@@ -1,5 +1,78 @@
 use super::*;
 
+/// Narrow outcome of stepping or jumping inside the Arrangement event provenance overlay.
+pub(in crate::controller) enum ProvenanceOutcome {
+    Done,
+    Visit(workspace::Visit),
+    PlayOrStopPreview,
+}
+
+/// Narrow outcome of interacting with a single control row in an object deck.
+pub(in crate::controller) enum ControlRowOutcome {
+    Done,
+    OpenCurrent,
+    StepDiscrete { address: ParamRef, delta: i8 },
+    Adjust(control::ControlAdjustOutcome),
+}
+
+/// Narrow outcome of `Select All` on the focused workspace context.
+pub(in crate::controller) enum SelectAllOutcome {
+    TakeAll,
+    CopySelection,
+    RadialTarget,
+}
+
+/// Narrow outcome of a normal-mode studio keystroke.
+pub(in crate::controller) enum StudioKeyOutcome {
+    Done,
+    Studio(StudioCommand),
+    NextTile(bool),
+    ZoomFit,
+    CancelLearn,
+    Unlearn,
+    Target(commands::TargetVerb, KeyModifiers),
+    RadialTarget,
+    Radial(RadialTarget, RadialOrigin),
+    Select(SelectionEdit),
+    Back,
+}
+
+/// Narrow outcome of a keystroke routed to the active modal sheet.
+pub(in crate::controller) enum SheetKeyOutcome {
+    Done,
+    Dismiss,
+    Message(&'static str),
+    Form(authoring::SheetOutcome),
+    SampleBrowser(browser::SampleBrowserKeyOutcome),
+    PresetBrowser(preset_browser::PresetKeyOutcome),
+    GrooveBrowser(groove_browser::GrooveKeyOutcome),
+    SongProps(song_props::SongPropsOutcome),
+    Palette(input::route::PaletteOutcome),
+    FileHub(file_hub::Outcome),
+    Picker(picker::PickerKeyOutcome),
+    Provenance(ProvenanceOutcome),
+    Help(state::HelpAction),
+    Settings(input::overlays::SettingsOutcome),
+    Inspect(input::overlays::InspectKeyOutcome),
+}
+
+/// Top-level keyboard route splitting strictly along responder ownership boundaries.
+pub(in crate::controller) enum KeyRoute {
+    Done,
+    Stop,
+    Chord(StudioCommand),
+    Confirm(ConfirmVerb),
+    Value(value_editor::ValueKeyOutcome),
+    Radial(radial::exec::RadialOutcome),
+    Sheet(SheetKeyOutcome),
+    Layer(input::jam::LayerKeyOutcome),
+    Live(input::alt::LiveKeyOutcome),
+    Jam(input::jam::JamOutcome),
+    Cancel(input::route::CancelOutcome),
+    Bloom(phrase_bloom::BloomOutcome),
+    Studio(StudioKeyOutcome),
+}
+
 pub(in crate::controller) struct SuspendedView {
     browser: state::SuspendedBrowser,
     cursor: Option<workspace::RackCheckpoint>,
@@ -145,7 +218,7 @@ impl Editor {
         path: String,
         name: String,
         create: bool,
-    ) -> Result<Reply> {
+    ) -> Result<authoring::SheetOutcome> {
         let project = playback.document().project();
         let browser = self.overlays.take_browser().context("Browser missing")?;
         if create {
@@ -156,10 +229,9 @@ impl Editor {
                 name,
                 assets.presets(),
             );
-            return Ok(Reply::PresentSheet(Box::new(PropertySheet::for_workflow(
-                draft,
-                Some(browser.original()),
-            ))));
+            return Ok(authoring::SheetOutcome::PresentSheet(Box::new(
+                PropertySheet::for_workflow(draft, Some(browser.original())),
+            )));
         }
         let draft = self.overlays.workflow_mut().context("Rack draft missing")?;
         let next = draft.set_sample(project, path, name);
@@ -284,7 +356,7 @@ impl Editor {
     pub(in crate::controller) fn open_arrangement_inspection(
         &mut self,
         document: &Document,
-    ) -> Result<Reply> {
+    ) -> Result<()> {
         let note = self
             .workspace
             .arrange()
@@ -292,14 +364,14 @@ impl Editor {
             .context("No scheduled note at this song position")?;
         self.workspace.begin_inspection(note.key);
         self.overlays.open_sheet(ActiveOverlay::ArrangementInspect);
-        Ok(Reply::ReleaseNotes)
+        Ok(())
     }
 
     pub(in crate::controller) fn provenance(
         &mut self,
         document: &Document,
         action: commands::dialog::ProvenanceAction,
-    ) -> Result<Reply> {
+    ) -> Result<ProvenanceOutcome> {
         use commands::dialog::ProvenanceAction::*;
         ensure!(
             matches!(self.overlays.top(), Some(ActiveOverlay::ArrangementInspect)),
@@ -321,20 +393,20 @@ impl Editor {
                 let score = self.workspace.arrange();
                 let key = score.event.context("No selected event")?;
                 let source = (action == Source).then_some(score.source_cursor);
-                return Ok(Reply::Visit(workspace::Visit::EventMaterial {
+                return Ok(ProvenanceOutcome::Visit(workspace::Visit::EventMaterial {
                     key,
                     source,
                 }));
             }
             Rack => {
                 let note = self.workspace.inspected_event(document)?.note;
-                return Ok(Reply::Visit(workspace::Visit::Rack(RackRef::Rack(
-                    note.rack,
-                ))));
+                return Ok(ProvenanceOutcome::Visit(workspace::Visit::Rack(
+                    RackRef::Rack(note.rack),
+                )));
             }
-            TogglePlay => return Ok(Reply::command(StudioCommand::PlayOrStopPreview)),
+            TogglePlay => return Ok(ProvenanceOutcome::PlayOrStopPreview),
         }
-        Ok(Reply::Done)
+        Ok(ProvenanceOutcome::Done)
     }
 
     pub(in crate::controller) fn show_score(
@@ -458,24 +530,26 @@ impl Editor {
         parameters: Parameters<'_>,
         row: usize,
         action: RowAction,
-    ) -> Result<Reply> {
+    ) -> Result<ControlRowOutcome> {
         use crate::controls::Adjustment;
         let rows = Controls::new(&self.workspace, parameters, document.flags()).rows();
         let Some(control) = rows.get(row) else {
-            return Ok(Reply::Done);
+            return Ok(ControlRowOutcome::Done);
         };
         let target = &control.target;
         if target
             .parameter()
             .is_some_and(|address| parameters.param_is_disabled_in_ui(address))
         {
-            return Ok(Reply::Done);
+            return Ok(ControlRowOutcome::Done);
         }
-        let reply = match action {
-            RowAction::Open => Reply::OpenCurrent,
-            RowAction::Reset => target.adjust(document, Adjustment::Reset)?,
+        let outcome = match action {
+            RowAction::Open => ControlRowOutcome::OpenCurrent,
+            RowAction::Reset => {
+                ControlRowOutcome::Adjust(target.adjust(document, Adjustment::Reset)?)
+            }
             RowAction::Click(_) if target.is_chain_item() || !target.steppable() => {
-                Reply::OpenCurrent
+                ControlRowOutcome::OpenCurrent
             }
             RowAction::Click(delta) | RowAction::Drag(delta) => {
                 if let Some(address) = target.parameter().filter(|address| {
@@ -483,21 +557,21 @@ impl Editor {
                         && address.is_discrete()
                         && !control.controlled
                 }) {
-                    Reply::command(HandGesture::StepDiscrete { address, delta })
+                    ControlRowOutcome::StepDiscrete { address, delta }
                 } else {
-                    target.adjust(
+                    ControlRowOutcome::Adjust(target.adjust(
                         document,
                         Adjustment::Nudge {
                             direction: delta,
                             coarse: false,
                             repeat: self.input.drag().is_active(),
                         },
-                    )?
+                    )?)
                 }
             }
         };
         self.workspace.focus_control(&rows, row);
-        Ok(reply)
+        Ok(outcome)
     }
 
     pub(in crate::controller) fn zoom_focused(
@@ -518,87 +592,184 @@ impl Editor {
         )
     }
 
-    pub(in crate::controller) fn resolve_pointer(
+    pub(in crate::controller) fn with_selection_sync<T>(
         &mut self,
-        op: PointerOp,
-        playback: &Playback,
-        assets: &AssetCatalogs,
-        config: &cadence_core::config::UserConfig,
-    ) -> Result<Reply> {
-        let document = playback.document();
+        document: &Document,
+        f: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
         let project = document.project();
-        let workspace = &mut self.workspace;
-        let active = self.input.drag();
-        let before = workspace.selection();
-        let result = match op {
-            PointerOp::Control(action) => action.resolve(Parameters::for_edit(
-                playback,
-                assets,
-                workspace.arrange().step,
-            )),
-            PointerOp::Mixer(action) => action.resolve(project, workspace),
-            PointerOp::Performance(action) => {
-                action.resolve(project, workspace, &mut self.input, &self.overlays)
-            }
-            PointerOp::Drag(action) => {
-                let stamp = if matches!(action, pointer::DragOp::ScrubRadialPetal { .. }) {
-                    self.overlays
-                        .stamp(document, assets, config, workspace.arrange().event)
-                } else {
-                    None
-                };
-                action.resolve(document, workspace, active, stamp)
-            }
-            PointerOp::Score(action) => action.resolve(document, workspace, active),
-            PointerOp::Chain(action) => action.resolve(project, workspace),
-            PointerOp::Viewport(action) => Ok(if self.overlays.is_empty() {
-                action.resolve(workspace, playback, assets, &self.input)
-            } else {
-                Reply::Done
-            }),
-            PointerOp::Overlay(action) => {
-                use pointer::SheetResult;
-                match action.resolve(&mut self.overlays, workspace, playback, assets, config)? {
-                    SheetResult::Resolved(reply) => Ok(reply),
-                    SheetResult::Form(action) => return self.form_result(playback, assets, action),
-                    SheetResult::Source => {
-                        return self
-                            .provenance(document, commands::dialog::ProvenanceAction::Source)
-                    }
-                    SheetResult::Ring(op) => return self.overlays.ring_gesture(op),
-                }
-            }
-            PointerOp::Material(action) => action.resolve(playback, workspace, &mut self.overlays),
-            PointerOp::Lens(action) if self.overlays.is_empty() => {
-                action.resolve(workspace, playback, assets, active)
-            }
-            PointerOp::Lens(_) => Ok(Reply::Done),
-        }?;
-        if workspace.selection() != before {
-            workspace.repair_score_event(document);
-            workspace.sync_mixer(project);
-            workspace.follow_selection(project);
+        let before = self.workspace.selection();
+        let result = f(self)?;
+        if self.workspace.selection() != before {
+            self.workspace.repair_score_event(document);
+            self.workspace.sync_mixer(project);
+            self.workspace.follow_selection(project);
             self.align_input(project, before.node());
         }
         Ok(result)
+    }
+
+    pub(in crate::controller) fn resolve_viewport_pointer(
+        &mut self,
+        op: pointer::ViewportOp,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+    ) -> Result<pointer::viewport::ViewportOutcome> {
+        self.with_selection_sync(playback.document(), |ed| {
+            Ok(if ed.overlays.is_empty() {
+                op.resolve(&mut ed.workspace, playback, assets, &ed.input)
+            } else {
+                pointer::viewport::ViewportOutcome::Done
+            })
+        })
+    }
+
+    pub(in crate::controller) fn resolve_material_pointer(
+        &mut self,
+        op: pointer::MaterialOp,
+        playback: &Playback,
+    ) -> Result<pointer::material::MaterialOutcome> {
+        self.with_selection_sync(playback.document(), |ed| {
+            op.resolve(playback, &mut ed.workspace, &mut ed.overlays)
+        })
+    }
+
+    pub(in crate::controller) fn resolve_score_pointer(
+        &mut self,
+        op: pointer::ScoreOp,
+        document: &Document,
+    ) -> Result<pointer::score::ScoreOutcome> {
+        self.with_selection_sync(document, |ed| {
+            let drag = ed.input.drag();
+            op.resolve(document, &mut ed.workspace, drag)
+        })
+    }
+
+    pub(in crate::controller) fn resolve_mixer_pointer(
+        &mut self,
+        op: pointer::MixerOp,
+        document: &Document,
+    ) -> Result<pointer::mixer::MixerOutcome> {
+        self.with_selection_sync(document, |ed| {
+            Ok(op.resolve(document.project(), &mut ed.workspace))
+        })
+    }
+
+    pub(in crate::controller) fn resolve_chain_pointer(
+        &mut self,
+        op: pointer::ChainOp,
+        document: &Document,
+    ) -> Result<pointer::sound::ChainOutcome> {
+        self.with_selection_sync(document, |ed| {
+            op.resolve(document.project(), &mut ed.workspace)
+        })
+    }
+
+    pub(in crate::controller) fn resolve_control_pointer(
+        &mut self,
+        op: pointer::ControlOp,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+    ) -> Result<pointer::control::ControlOutcome> {
+        self.with_selection_sync(playback.document(), |ed| {
+            let params = Parameters::for_edit(playback, assets, ed.workspace.arrange().step);
+            op.resolve(params)
+        })
+    }
+
+    pub(in crate::controller) fn resolve_drag_pointer(
+        &mut self,
+        op: pointer::DragOp,
+        document: &Document,
+        assets: &AssetCatalogs,
+        config: &cadence_core::config::UserConfig,
+    ) -> Result<pointer::drag::DragOutcome> {
+        self.with_selection_sync(document, |ed| {
+            let drag = ed.input.drag();
+            let stamp = if matches!(op, pointer::DragOp::ScrubRadialPetal { .. }) {
+                ed.overlays
+                    .stamp(document, assets, config, ed.workspace.arrange().event)
+            } else {
+                None
+            };
+            op.resolve(document, &mut ed.workspace, drag, stamp)
+        })
+    }
+
+    pub(in crate::controller) fn resolve_lens_pointer(
+        &mut self,
+        op: pointer::LensOp,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+    ) -> Result<pointer::lens::LensOutcome> {
+        self.with_selection_sync(playback.document(), |ed| {
+            if !ed.overlays.is_empty() {
+                return Ok(pointer::lens::LensOutcome::Done);
+            }
+            let drag = ed.input.drag();
+            op.resolve(&mut ed.workspace, playback, assets, drag)
+        })
+    }
+
+    pub(in crate::controller) fn resolve_performance_pointer(
+        &mut self,
+        op: pointer::PerformanceOp,
+        document: &Document,
+    ) -> Result<pointer::performance::PerformanceOutcome> {
+        self.with_selection_sync(document, |ed| {
+            op.resolve(
+                document.project(),
+                &mut ed.workspace,
+                &mut ed.input,
+                &ed.overlays,
+            )
+        })
+    }
+
+    pub(in crate::controller) fn resolve_overlay_pointer(
+        &mut self,
+        op: pointer::OverlayOp,
+        playback: &Playback,
+        assets: &AssetCatalogs,
+        config: &cadence_core::config::UserConfig,
+    ) -> Result<pointer::overlay::OverlayOutcome> {
+        self.with_selection_sync(playback.document(), |ed| {
+            op.resolve(
+                &mut ed.overlays,
+                &mut ed.workspace,
+                playback,
+                assets,
+                config,
+            )
+        })
+    }
+
+    pub(in crate::controller) fn ring_gesture(
+        &mut self,
+        op: pointer::RingOp,
+    ) -> radial::exec::RadialOutcome {
+        self.overlays.ring_gesture(op)
     }
 
     pub(in crate::controller) fn accept_copy(&mut self, clip: clipboard::Clip) {
         self.workspace.copy(clip);
     }
 
-    pub(in crate::controller) fn select_all(&mut self, project: &Project) -> Result<Reply> {
+    pub(in crate::controller) fn select_all(
+        &mut self,
+        project: &Project,
+    ) -> Result<SelectAllOutcome> {
         if self.take_focused() {
-            return Ok(Reply::Command(Command::Take(TakeGesture::All)));
+            return Ok(SelectAllOutcome::TakeAll);
         }
         if self.workspace.pattern_canvas_focused() {
             self.workspace.select_all_pattern_visual(project)?;
         } else if self.workspace.on_placements() {
             self.workspace.select_all_arrange_visual(project);
         } else {
-            return Ok(Reply::RadialTarget);
+            return Ok(SelectAllOutcome::RadialTarget);
         }
-        Ok(Reply::Clipboard(clipboard::ClipboardOp::CopySelection))
+        Ok(SelectAllOutcome::CopySelection)
     }
 
     pub(in crate::controller) fn observe_pointer(
@@ -786,12 +957,12 @@ impl Editor {
         doc: &Document,
         assets: &AssetCatalogs,
         motion: navigation::Motion,
-    ) -> Reply {
+    ) -> navigation::NavigateOutcome {
         let previous = self.workspace.selection().node();
-        let reply = self.workspace.navigate(doc, assets, motion);
+        let outcome = self.workspace.navigate(doc, assets, motion);
         self.workspace.follow_selection(doc.project());
         self.align_input(doc.project(), previous);
-        reply
+        outcome
     }
 
     pub(in crate::controller) fn reveal_parameter(
@@ -819,14 +990,14 @@ impl Editor {
         doc: &Document,
         lane: usize,
         slot: usize,
-    ) -> Result<Reply> {
+    ) -> Result<input::decks::BankVerbOutcome> {
         let before = self.workspace.selection().node();
         if self
             .workspace
             .focus_bank_slot(doc.project(), workspace::BankTarget::Slot { lane, slot })
             .is_none()
         {
-            return Ok(Reply::Done);
+            return Ok(input::decks::BankVerbOutcome::Done);
         }
         self.align_input(doc.project(), before);
         self.bank_verb(doc, commands::TargetVerb::AuditionTarget, false)
@@ -836,7 +1007,7 @@ impl Editor {
         &mut self,
         project: &Project,
         id: Id,
-    ) -> Result<Reply> {
+    ) -> Result<&'static str> {
         ensure!(project.node(id).is_some(), "Material missing");
         self.workspace.select_node(Some(id));
         Ok(self.open_card_overlay(OverlayCard::Inspect, 0))
@@ -856,7 +1027,11 @@ impl Editor {
         Some(title)
     }
 
-    pub(in crate::controller) fn scrub_petal(&mut self, index: usize, norm: f32) -> Reply {
+    pub(in crate::controller) fn scrub_petal(
+        &mut self,
+        index: usize,
+        norm: f32,
+    ) -> radial::exec::RadialOutcome {
         self.overlays.scrub(index, norm)
     }
 
@@ -921,12 +1096,10 @@ impl Editor {
         project: &Project,
         rack: Id,
         module: u16,
-    ) -> Reply {
+    ) -> Option<String> {
         self.workspace
             .focus_panel_module(project, rack, module)
-            .map_or(Reply::Done, |name| {
-                Reply::Message(format!("Panel · {name}"))
-            })
+            .map(|name| format!("Panel · {name}"))
     }
 
     pub(super) fn edit_patch_cable(
@@ -935,16 +1108,16 @@ impl Editor {
         rack: Id,
         zone: u16,
         cable: u16,
-    ) -> Result<Reply> {
+    ) -> Result<ParamRef> {
         ensure!(
             self.workspace
                 .select_patchbay_cable(project, rack, zone, cable),
             "Cable or zone changed"
         );
-        Ok(Reply::OpenParameter(ParamRef::Cable { rack, zone, cable }))
+        Ok(ParamRef::Cable { rack, zone, cable })
     }
 
-    pub(in crate::controller) fn open_picker(&mut self, picker: picker::Picker) -> Reply {
+    pub(in crate::controller) fn open_picker(&mut self, picker: picker::Picker) -> String {
         picker.present(&mut self.overlays)
     }
 
@@ -971,21 +1144,21 @@ impl Editor {
         hardware: &Hardware,
         key: KeyEvent,
         sustain: bool,
-    ) -> Result<Reply> {
+    ) -> Result<KeyRoute> {
         use commands::{dialog, resolve_chord_binding, resolve_confirm_binding};
         use ResponderId::*;
         let repeat = key.kind == KeyEventKind::Repeat;
         if key.code == KeyCode::Home {
             return Ok(if repeat {
-                Reply::Done
+                KeyRoute::Done
             } else {
-                Reply::command(Action::Stop)
+                KeyRoute::Stop
             });
         }
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && alt {
-            return Ok(Reply::Done);
+            return Ok(KeyRoute::Done);
         }
         let project = playback.document().project();
         let bindings = self.bindings(project, hardware.capture());
@@ -997,45 +1170,49 @@ impl Editor {
                         .overlays
                         .radial()
                         .is_some_and(RadialMenuState::reviewing_stage));
-            if let Some(reply) = self.input.layer_key(project, key, enabled) {
-                return Ok(reply);
+            if let Some(outcome) = self.input.layer_key(project, key, enabled) {
+                return Ok(KeyRoute::Layer(outcome));
             }
         }
         if ctrl {
             if let Some(binding) = resolve_chord_binding(bindings.chord, key) {
                 return Ok(if repeat && !binding.repeatable {
-                    Reply::Done
+                    KeyRoute::Done
                 } else {
-                    Reply::command(binding.verb)
+                    KeyRoute::Chord(binding.verb)
                 });
             }
         }
         match owner {
             Confirm => Ok(resolve_confirm_binding(key.code)
                 .filter(|b| !ctrl && !alt && (!repeat || b.repeatable))
-                .map_or(Reply::Done, |b| Reply::command(Command::Confirm(b.verb)))),
-            ValueEntry => self.handle_value(playback, assets, key),
-            Radial => self.overlays.radial_key(key),
-            SheetTextCapture | ModalSheet if alt => Ok(Reply::Done),
-            SheetTextCapture | ModalSheet => {
-                self.sheet_key(playback, assets, hardware.config(), key)
-            }
-            Jam | ActiveDeck if alt => self.input.live_key(project, &self.workspace, key),
-            Jam | ActiveDeck if ctrl => Ok(Reply::Done),
-            Jam => self.input.jam_key(project, key, sustain),
-            ActiveDeck if key.code == dialog::CANCEL => {
-                Ok(self.workspace.cancel_workspace(playback, bindings.learning))
-            }
+                .map_or(KeyRoute::Done, |b| KeyRoute::Confirm(b.verb))),
+            ValueEntry => Ok(KeyRoute::Value(self.handle_value(playback, assets, key))),
+            Radial => Ok(KeyRoute::Radial(self.overlays.radial_key(key))),
+            SheetTextCapture | ModalSheet if alt => Ok(KeyRoute::Done),
+            SheetTextCapture | ModalSheet => self
+                .sheet_key(playback, assets, hardware.config(), key)
+                .map(KeyRoute::Sheet),
+            Jam | ActiveDeck if alt => self
+                .input
+                .live_key(project, &self.workspace, key)
+                .map(KeyRoute::Live),
+            Jam | ActiveDeck if ctrl => Ok(KeyRoute::Done),
+            Jam => self.input.jam_key(project, key, sustain).map(KeyRoute::Jam),
+            ActiveDeck if key.code == dialog::CANCEL => Ok(KeyRoute::Cancel(
+                self.workspace.cancel_workspace(playback, bindings.learning),
+            )),
             ActiveDeck => {
                 if let Some(action) = bindings.bloom.and_then(|b| b.action(key)) {
-                    return Ok(self.workspace.bloom_action(action));
+                    return Ok(KeyRoute::Bloom(self.workspace.bloom_action(action)));
                 }
                 self.studio_key(playback.document(), assets, bindings, key)
+                    .map(KeyRoute::Studio)
             }
         }
     }
 
-    pub(in crate::controller::editor) fn toggle_composition(&mut self, project: &Project) -> Reply {
+    pub(in crate::controller) fn toggle_composition(&mut self, project: &Project) -> String {
         self.workspace.toggle_phrase_bloom(project)
     }
 
@@ -1045,29 +1222,32 @@ impl Editor {
         assets: &AssetCatalogs,
         bindings: Bindings,
         key: KeyEvent,
-    ) -> Result<Reply> {
+    ) -> Result<StudioKeyOutcome> {
         use commands::NormalVerb::*;
         if commands::unlearns_midi(bindings.learning, key) {
-            return Ok(Reply::Unlearn);
+            return Ok(StudioKeyOutcome::Unlearn);
         }
         let Some(binding) = bindings
             .studio_binding(key)
             .filter(|b| key.kind != KeyEventKind::Repeat || b.repeatable)
         else {
-            return Ok(Reply::Done);
+            return Ok(StudioKeyOutcome::Done);
         };
         Ok(match binding.verb {
-            Studio(cmd) => Reply::command(cmd),
+            Studio(cmd) => StudioKeyOutcome::Studio(cmd),
             CycleFocusNext | CycleFocusPrev => {
-                Reply::command(WorkspaceOp::NextTile(binding.verb == CycleFocusNext))
+                StudioKeyOutcome::NextTile(binding.verb == CycleFocusNext)
             }
-            FitFrameZoom => Reply::Zoom(workspace::Zoom::Fit),
-            Target(commands::TargetVerb::MidiLearn) if bindings.learning => Reply::Learn(None),
-            Target(verb) => Reply::Target(verb, key.modifiers),
-            OpenTargetPie => Reply::RadialTarget,
-            OpenLeader(leader) => {
-                Reply::Radial(RadialTarget::Leader(leader), self.workspace.radial_origin())
+            FitFrameZoom => StudioKeyOutcome::ZoomFit,
+            Target(commands::TargetVerb::MidiLearn) if bindings.learning => {
+                StudioKeyOutcome::CancelLearn
             }
+            Target(verb) => StudioKeyOutcome::Target(verb, key.modifiers),
+            OpenTargetPie => StudioKeyOutcome::RadialTarget,
+            OpenLeader(leader) => StudioKeyOutcome::Radial(
+                RadialTarget::Leader(leader),
+                self.workspace.radial_origin(),
+            ),
             OpenSearch => {
                 let origin = self.workspace.navigation(false);
                 self.reframe(doc, assets, WorkspaceOp::OpenDeck(DeckKind::Bank))?;
@@ -1076,21 +1256,21 @@ impl Editor {
                     query: input::MaterialQuery::default(),
                     origin: Box::new(origin),
                 });
-                Reply::Done
+                StudioKeyOutcome::Done
             }
             GoBack
                 if self.workspace.pattern_canvas_focused()
                     && self.workspace.has_pattern_multi_selection() =>
             {
-                Reply::Select(SelectionEdit::DeleteMaterial)
+                StudioKeyOutcome::Select(SelectionEdit::DeleteMaterial)
             }
             GoBack
                 if self.workspace.arrange_canvas_focused()
                     && self.workspace.has_arrange_multi_selection() =>
             {
-                Reply::Select(SelectionEdit::DeletePlacements)
+                StudioKeyOutcome::Select(SelectionEdit::DeletePlacements)
             }
-            GoBack => Reply::Back,
+            GoBack => StudioKeyOutcome::Back,
         })
     }
 
@@ -1099,14 +1279,14 @@ impl Editor {
         doc: &Document,
         assets: &AssetCatalogs,
         parameters: Parameters<'_>,
-    ) -> Option<Reply> {
+    ) -> Option<pointer::lens::RevealOutcome> {
         let Some(hit) = self.workspace.hovered_context() else {
-            return Some(Reply::Done);
+            return Some(pointer::lens::RevealOutcome::Done);
         };
         let previous = self.workspace.selection().node();
-        let reply = hit.reveal(&mut self.workspace, doc, assets, parameters, &self.input);
+        let outcome = hit.reveal(&mut self.workspace, doc, assets, parameters, &self.input);
         self.align_input(doc.project(), previous);
-        reply
+        outcome
     }
 
     fn sheet_key(
@@ -1115,7 +1295,7 @@ impl Editor {
         assets: &AssetCatalogs,
         config: &cadence_core::config::UserConfig,
         key: KeyEvent,
-    ) -> Result<Reply> {
+    ) -> Result<SheetKeyOutcome> {
         use commands::dialog;
         let document = playback.document();
         let fields = value_editor::Fields::new(playback, &self.workspace, assets);
@@ -1125,57 +1305,68 @@ impl Editor {
             || (self.top_overlay_captures_text()
                 && commands::normalize_chord_key(key) == (commands::CLEAR_TEXT, false));
         match self.overlays.top() {
-            Some(ActiveOverlay::Properties(_)) => self.property_key(playback, assets, key),
-            Some(ActiveOverlay::Browser(_)) => Ok(self
-                .overlays
-                .browser_mut()
-                .context("Browser closed")?
-                .handle_key(key, assets)),
-            Some(ActiveOverlay::PresetBrowser(_)) => Ok(self
-                .overlays
-                .preset_browser_mut()
-                .context("Preset browser closed")?
-                .handle_key(key)),
-            Some(ActiveOverlay::GrooveBrowser(_)) => Ok(self
-                .overlays
-                .groove_browser_mut()
-                .context("Groove browser closed")?
-                .handle_key(key)),
+            Some(ActiveOverlay::Properties(_)) => self
+                .property_key(playback, assets, key)
+                .map(SheetKeyOutcome::Form),
+            Some(ActiveOverlay::Browser(_)) => Ok(SheetKeyOutcome::SampleBrowser(
+                self.overlays
+                    .browser_mut()
+                    .context("Browser closed")?
+                    .handle_key(key, assets),
+            )),
+            Some(ActiveOverlay::PresetBrowser(_)) => Ok(SheetKeyOutcome::PresetBrowser(
+                self.overlays
+                    .preset_browser_mut()
+                    .context("Preset browser closed")?
+                    .handle_key(key),
+            )),
+            Some(ActiveOverlay::GrooveBrowser(_)) => Ok(SheetKeyOutcome::GrooveBrowser(
+                self.overlays
+                    .groove_browser_mut()
+                    .context("Groove browser closed")?
+                    .handle_key(key),
+            )),
             Some(ActiveOverlay::SongProperties(_)) => self
                 .overlays
                 .song_props_mut()
                 .context("Song properties closed")?
-                .handle_key(playback, &fields, key),
+                .handle_key(playback, &fields, key)
+                .map(SheetKeyOutcome::SongProps),
             Some(ActiveOverlay::Palette(_)) => {
                 let selection = self
                     .overlays
                     .palette_mut()
                     .context("Palette closed")?
                     .handle_key(key);
-                Ok(self.overlays.palette_selection(selection))
+                Ok(SheetKeyOutcome::Palette(
+                    self.overlays.palette_selection(selection),
+                ))
             }
             Some(ActiveOverlay::FileHub(_)) => self
                 .overlays
                 .file_hub_mut()
                 .context("File Hub closed")?
-                .handle_key(document, key),
-            Some(ActiveOverlay::Picker(_)) => {
-                self.overlays
-                    .handle_picker(document.project(), &self.workspace, key)
-            }
+                .handle_key(document, key)
+                .map(SheetKeyOutcome::FileHub),
+            Some(ActiveOverlay::Picker(_)) => self
+                .overlays
+                .handle_picker(document.project(), &self.workspace, key)
+                .map(SheetKeyOutcome::Picker),
             Some(ActiveOverlay::ArrangementInspect) => match dialog::ProvenanceAction::resolve(key)
             {
-                Some(action) => self.provenance(document, action),
-                None => Ok(Reply::Done),
+                Some(action) => self
+                    .provenance(document, action)
+                    .map(SheetKeyOutcome::Provenance),
+                None => Ok(SheetKeyOutcome::Done),
             },
             Some(
                 ActiveOverlay::Card { .. } | ActiveOverlay::Settings | ActiveOverlay::Search { .. },
-            ) if !text => Ok(Reply::Done),
-            Some(ActiveOverlay::Search { .. }) if cancel => Ok(Reply::Dismiss),
+            ) if !text => Ok(SheetKeyOutcome::Done),
+            Some(ActiveOverlay::Search { .. }) if cancel => Ok(SheetKeyOutcome::Dismiss),
             Some(ActiveOverlay::Search { .. }) => {
-                Ok(self
-                    .overlays
-                    .search_key(&mut self.workspace, document.project(), key))
+                self.overlays
+                    .search_key(&mut self.workspace, document.project(), key);
+                Ok(SheetKeyOutcome::Done)
             }
             Some(ActiveOverlay::Card {
                 kind: OverlayCard::Help,
@@ -1183,30 +1374,34 @@ impl Editor {
             }) => {
                 if cancel {
                     return Ok(if self.overlays.cancel_help_search() {
-                        Reply::Done
+                        SheetKeyOutcome::Done
                     } else {
-                        Reply::Dismiss
+                        SheetKeyOutcome::Dismiss
                     });
                 }
-                Ok(self.overlays.help_key(key))
+                Ok(SheetKeyOutcome::Help(self.overlays.help_key(key)))
             }
             Some(ActiveOverlay::Settings) => {
                 if cancel {
                     return Ok(if self.overlays.finish_directory() {
-                        Reply::Message("Directory entry cancelled".into())
+                        SheetKeyOutcome::Message("Directory entry cancelled")
                     } else {
-                        Reply::Dismiss
+                        SheetKeyOutcome::Dismiss
                     });
                 }
                 let op = self.overlays.handle_settings_key(config, key);
-                self.overlays.settings_intent(&fields, config, op)
+                self.overlays
+                    .settings_intent(&fields, config, op)
+                    .map(SheetKeyOutcome::Settings)
             }
-            Some(ActiveOverlay::Card { .. }) if cancel => Ok(Reply::Dismiss),
-            Some(ActiveOverlay::Card { .. }) => Ok(self.overlays.inspect_key(key)),
+            Some(ActiveOverlay::Card { .. }) if cancel => Ok(SheetKeyOutcome::Dismiss),
+            Some(ActiveOverlay::Card { .. }) => {
+                Ok(SheetKeyOutcome::Inspect(self.overlays.inspect_key(key)))
+            }
             Some(
                 ActiveOverlay::Confirm(_) | ActiveOverlay::ValueInput(_) | ActiveOverlay::Radial(_),
             )
-            | None => Ok(Reply::Done),
+            | None => Ok(SheetKeyOutcome::Done),
         }
     }
     pub(in crate::controller) fn handle_value(
@@ -1214,7 +1409,7 @@ impl Editor {
         playback: &Playback,
         assets: &AssetCatalogs,
         key: KeyEvent,
-    ) -> Result<Reply> {
+    ) -> value_editor::ValueKeyOutcome {
         let fields = value_editor::Fields::new(playback, &self.workspace, assets);
         self.overlays.handle_value_input(&fields, key)
     }
@@ -1280,7 +1475,7 @@ impl Editor {
         playback: &Playback,
         assets: &AssetCatalogs,
         key: KeyEvent,
-    ) -> Result<Reply> {
+    ) -> Result<authoring::SheetOutcome> {
         let sheet = self
             .overlays
             .properties_mut()
@@ -1289,12 +1484,12 @@ impl Editor {
         self.form_result(playback, assets, action)
     }
 
-    fn form_result(
+    pub(in crate::controller) fn form_result(
         &mut self,
         playback: &Playback,
         assets: &AssetCatalogs,
         action: crate::drafts::SheetAction,
-    ) -> Result<Reply> {
+    ) -> Result<authoring::SheetOutcome> {
         let origin = if matches!(action, crate::drafts::SheetAction::Create(_)) {
             self.overlays.take_top_origin()
         } else {
@@ -1343,7 +1538,7 @@ impl Editor {
         &mut self,
         kind: OverlayCard,
         scroll: usize,
-    ) -> Reply {
+    ) -> &'static str {
         let label = match kind {
             OverlayCard::Help => "Help",
             OverlayCard::Inspect => "Material dependencies",
@@ -1351,7 +1546,7 @@ impl Editor {
         };
         self.overlays
             .open_sheet(ActiveOverlay::Card { kind, scroll });
-        Reply::Message(label.into())
+        label
     }
 
     pub(in crate::controller) fn open_help_overlay(
@@ -1359,7 +1554,7 @@ impl Editor {
         entries: Vec<view::HelpEntry>,
         tab: Option<HelpTab>,
         scroll: usize,
-    ) -> Reply {
+    ) -> &'static str {
         let scroll = self.overlays.prepare_help(entries, tab, scroll);
         self.open_card_overlay(OverlayCard::Help, scroll)
     }
@@ -1369,7 +1564,7 @@ impl Editor {
         project: &Project,
         row: SongPropRow,
         edit_title: bool,
-    ) -> Reply {
+    ) -> &'static str {
         let sheet = song_props::SongPropertiesState::new(project, row, edit_title);
         let label = if sheet.editing_title() {
             "Rename Song"
@@ -1378,7 +1573,7 @@ impl Editor {
         };
         self.overlays
             .open_sheet(ActiveOverlay::SongProperties(sheet));
-        Reply::Message(label.into())
+        label
     }
 
     pub(in crate::controller) fn accept_configuration(
@@ -1401,33 +1596,37 @@ impl Editor {
         self.overlays.repair_settings(config)
     }
 
-    pub(in crate::controller) fn open_settings_row(&mut self, row: SettingsCoreRow) -> Reply {
+    pub(in crate::controller) fn open_settings_row(
+        &mut self,
+        row: SettingsCoreRow,
+    ) -> &'static str {
         self.overlays.open_settings(row);
-        Reply::Message("Settings".into())
+        "Settings"
     }
 
-    pub(in crate::controller) fn toggle_fold(&mut self, project: &Project) -> Reply {
+    pub(in crate::controller) fn toggle_fold(&mut self, project: &Project) -> String {
         self.workspace.toggle_fold_shared_lanes(project)
     }
 
-    pub(in crate::controller) fn rack_tab(&mut self, project: &Project, tab: RackTab) -> Reply {
+    pub(in crate::controller) fn rack_tab(
+        &mut self,
+        project: &Project,
+        tab: RackTab,
+    ) -> &'static str {
         self.workspace.show_rack_tab(project, tab);
-        Reply::ResetPickup(match tab {
+        match tab {
             RackTab::Patchbay => "Rack · Patchbay · Drag between ports to connect",
             RackTab::Panel => "Rack · Panel",
             RackTab::Zones => "Rack · Zones",
-        })
+        }
     }
 
-    pub(in crate::controller) fn graph_mode(&mut self, mode: GraphMode) -> Reply {
+    pub(in crate::controller) fn graph_mode(&mut self, mode: GraphMode) -> &'static str {
         self.workspace.change_graph_mode(mode);
-        Reply::Message(
-            match mode {
-                GraphMode::Signal => "Signal Graph · sound routing",
-                GraphMode::Composition => "Composition Graph · material relationships",
-            }
-            .into(),
-        )
+        match mode {
+            GraphMode::Signal => "Signal Graph · sound routing",
+            GraphMode::Composition => "Composition Graph · material relationships",
+        }
     }
 
     pub(in crate::controller) fn open_palette(&mut self, state: commands::palette::PaletteState) {
@@ -1452,9 +1651,8 @@ impl Editor {
         request: &FileDialogRequest,
         context: file_hub::DialogContext,
         path: Option<PathBuf>,
-    ) -> Result<Reply> {
-        let reply = request.consume(&mut self.overlays, &context, path)?;
-        Ok(reply)
+    ) -> Result<file_hub::DialogOutcome> {
+        request.consume(&mut self.overlays, &context, path)
     }
     pub(in crate::controller) fn accept_dialog_path(&mut self, path: &Path) {
         if let Some(hub) = self.overlays.file_hub_mut() {
@@ -1466,7 +1664,7 @@ impl Editor {
         &mut self,
         source: &file_hub::Listing<'_>,
         change: file_hub::Navigation,
-    ) -> Result<Reply> {
+    ) -> Result<file_hub::Outcome> {
         self.overlays.navigate_files(source, change)
     }
 

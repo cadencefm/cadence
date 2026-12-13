@@ -284,3 +284,12 @@ impl From<KeySequence> for Vec<KeyStep> {
             .collect()
     }
 }
+
+impl From<KeyEvent> for DecodedKey {
+    fn from(event: KeyEvent) -> Self {
+        Self {
+            event,
+            sustain: true,
+        }
+    }
+}

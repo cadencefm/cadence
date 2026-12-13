@@ -297,7 +297,7 @@ fn score_token(needle: &str, haystack: &str) -> Option<i32> {
 mod ranking_tests {
     use super::super::available::Catalog;
     use super::*;
-    use crate::{Action, App, Project};
+    use crate::{App, Project};
     use cadence_core::mixer::EffectKindTag;
 
     #[test]
@@ -305,7 +305,7 @@ mod ranking_tests {
         let mut app = App::new_in_memory(Project::demo(), "palette.json".into()).unwrap();
         let rack = app.editor().workspace().selection().rack();
         let before = app.document().project().clone();
-        app.apply(crate::StudioCommand::OpenPalette).unwrap();
+        app.studio(crate::StudioCommand::OpenPalette).unwrap();
         app.press_keys([crate::KeyStep::text("distortion")])
             .unwrap();
         let row = app
@@ -331,7 +331,7 @@ mod ranking_tests {
                 .tag(),
             EffectKindTag::Drive
         );
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(app.document().project(), &before);
     }
 

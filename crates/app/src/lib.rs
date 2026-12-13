@@ -38,7 +38,6 @@ pub use cadence_core::params::{
     ValueMode, VoiceSlotParam,
 };
 
-mod action;
 pub(crate) mod commands;
 mod confirmation;
 mod controller;
@@ -51,11 +50,13 @@ pub mod keys;
 pub mod layout;
 mod links_ui;
 mod live_session;
+pub mod ops;
 mod param_ops;
 mod preview_browser;
 mod state;
 pub mod view;
 
+pub use controller::dispatch::playback::preview::PlaybackToggle;
 pub use controller::dispatch::playback::Playback;
 pub use controller::dispatch::{BypassTarget, HandGesture, MixTarget, ScoreGesture, SpanEdge};
 use controller::dispatch::{TimingChange, TimingField};
@@ -75,7 +76,6 @@ pub(crate) use controller::{
 
 pub use workspace::{ArrangeUiState, BankUiState, Cursor, MixerUiState};
 
-pub use action::{Action, ChainSite, Command, PlacedSound, SampleEditOp};
 pub use arrangement::{ArrangeView, EventInspectionView, EventSourceView};
 pub use bounce::{BounceRequest, BounceScope, BounceTarget};
 pub use browser::{BrowserAction, BrowserEntryView, BrowserView};
@@ -110,14 +110,19 @@ pub use layout::{
     DeckKind, MaterialEditScope, MaterialRackState, MaterialRackTab, ScoreInlineFocus,
     ScoreLensState,
 };
+pub use live_session::{MixFlag, Staging, SwitchIntent, TakeGesture, TakeSession};
 pub use midi::{MidiConnectRequest, MidiLogEntry, MidiPort, Surface as MidiSurface};
+pub use ops::{
+    AudioInputDeviceChoice, ChainSite, HardwareOp, LiveMixTarget, LiveOp, MaterialEdit, ParamOp,
+    PlacedSound, RackOp, SampleEditOp, SampleSongOp, ScoreEdit, SessionOp, SongOp, ViewOp,
+};
 pub use palette::{PaletteCategoryTone, PaletteItemView, PaletteView};
 pub use param_ops::{Parameters, PinScope, ScoreControl, ScorePin};
 pub use perform::{
     LiveAuditionSummary, LivePendingItem, LiveStateSnapshot, LiveTakeSummary, StageChoice,
 };
 pub use picker::PickerView;
-pub use pointer::{BankPane, PointerDragSession, PointerOp, WorkspaceOp};
+pub use pointer::{BankPane, PointerDragSession, WorkspaceOp};
 pub use preset_browser::{PresetBrowserItemView, PresetBrowserView};
 use preview::AuditionRequest;
 pub use preview::{AssetsInspection, InspectionReport, NodeInspection};
@@ -132,7 +137,7 @@ pub use recording::{RecordingHostCommand, RecordingMode, RecordingRequest, Start
 pub use sample_deck::SampleCommand;
 pub use song_props::{SongPropRow, SongPropRowView, SongPropertiesView};
 pub use state::{HelpUiState, SampleToolbarField, SettingsUiState};
-pub use transport::Transport;
+pub use transport::{LoopChange, Transport};
 pub use value_editor::{ValueCursorView, ValueInputView};
 pub use view::HelpTab;
 pub use workspace::{FocusContext, HoverContext, MacroUiState, RackUiState, SampleDeckUiState};
@@ -141,10 +146,9 @@ pub use zones::ZoneControl;
 use cadence_core::arrangement_view::EventKey;
 use capture_session::CaptureSession;
 use confirmation::ConfirmAction;
-use document::{absolute_parent_with_io, HistoryStep};
-pub use document::{Document, DocumentPath, DurableDocument, PersistenceStamp};
+use document::absolute_parent_with_io;
+pub use document::{Document, DocumentPath, DurableDocument, HistoryStep, PersistenceStamp};
 use live_session::LiveSession;
-pub use live_session::{Staging, TakeGesture, TakeSession};
 pub use state::OverlayStack;
 use state::{ActiveOverlay, OverlayCard, WorkspaceMode};
 use workspace::Navigation;

@@ -116,7 +116,7 @@ pub fn dispatch_midi_events(
 ) -> HostPollResult {
     let mut result = HostPollResult::default();
     for event in events {
-        match app.apply(event) {
+        match app.hardware(event) {
             Ok(out) => match apply(app, &out) {
                 Ok(true) => {
                     return HostPollResult {
@@ -864,7 +864,7 @@ impl GuiApp<'_> {
     }
 
     fn request_quit(&mut self, event_loop: &ActiveEventLoop) {
-        let result = self.app.apply(cadence_app::StudioCommand::Quit);
+        let result = self.app.session(cadence_app::SessionOp::Quit);
         match result {
             Ok(out) if self.dispatch_input(&out, event_loop) => return,
             Ok(_) => {}
@@ -1457,7 +1457,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 {
                     self.set_cursor_if_changed(PointerCursorKind::Default);
                 }
-                match self.app.apply(key) {
+                match self.app.key(key) {
                     Ok(out) => {
                         if self.dispatch_input(&out, event_loop) {
                             return;
@@ -1847,7 +1847,7 @@ mod tests {
             .id;
         runner
             .app
-            .apply(cadence_app::StudioCommand::OpenRack(
+            .studio(cadence_app::StudioCommand::OpenRack(
                 cadence_core::mixer::RackRef::Rack(rack_id),
             ))
             .unwrap();
@@ -1870,7 +1870,7 @@ mod tests {
 
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("gui-live-scale.json")).unwrap();
-        app.apply(cadence_app::pointer::WorkspaceOp::SplitTile {
+        app.view(cadence_app::pointer::WorkspaceOp::SplitTile {
             tile: app.layout().find_kind(DeckKind::Pattern).unwrap(),
             axis: cadence_app::layout::SplitAxis::Horizontal,
             kind: Some(DeckKind::Rack),

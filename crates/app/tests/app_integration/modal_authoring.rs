@@ -3,7 +3,7 @@ use cadence_app::pointer::{ViewportOp, ViewportTarget};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{
     authoring::{DraftField, DraftInput},
-    Action, App, DeckKind, EditScope, Focus, PlacedSound, Workspace,
+    App, DeckKind, EditScope, Focus, PlacedSound, Workspace,
 };
 use cadence_core::{
     material::{Edit, NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots},
@@ -17,7 +17,7 @@ fn app() -> App {
     empty_app()
 }
 fn add_init_lane(app: &mut App, name: &str) {
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: name.into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 1,
@@ -55,7 +55,7 @@ fn harmony(app: &mut App) {
     ])
     .unwrap();
     for (step, val_text) in [(24, "-2"), (32, "2"), (56, "-1")] {
-        app.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step })
+        app.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step })
             .unwrap();
         app.press_keys([
             cadence_app::KeyStep::stroke("e"),
@@ -86,7 +86,7 @@ fn modal_harmony_matches_ex_and_typed_gestures_with_meaningful_undo() {
     );
     let mut typed = app();
     typed
-        .apply(Action::CreateNode {
+        .author(cadence_app::MaterialEdit::CreateNode {
             name: Some("Harmony".into()),
             body: NodeBody::Values {
                 unit: ValueUnit::Degrees,
@@ -102,7 +102,7 @@ fn modal_harmony_matches_ex_and_typed_gestures_with_meaningful_undo() {
     let id = typed.editor().workspace().selection().node().unwrap();
     for (step, value) in [(24, -2.0), (32, 2.0), (56, -1.0)] {
         typed
-            .apply(Action::Edit {
+            .author(cadence_app::MaterialEdit::Edit {
                 edit: Edit::SetValue {
                     node: id,
                     step,
@@ -266,10 +266,10 @@ fn value_navigation_never_creates_points_and_entry_errors_remain_editable() {
     harmony(&mut a);
     let before = a.document().project().clone();
     let revision = a.document().revision();
-    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 24 })
+    a.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 24 })
         .unwrap();
     assert_eq!(a.editor().workspace().material_position().step(), 24);
-    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 25 })
+    a.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 25 })
         .unwrap();
     let view = a
         .editor()
@@ -308,7 +308,7 @@ fn value_navigation_never_creates_points_and_entry_errors_remain_editable() {
         -4.0
     );
     assert_eq!(a.document().revision(), revision + 1);
-    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 26 })
+    a.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 26 })
         .unwrap();
     a.press_keys(["Enter", "9", "Esc"]).unwrap();
     assert!(
@@ -344,10 +344,10 @@ fn normalized_point_entry_nudges_interpolation_and_delete_have_explicit_scope() 
         cadence_app::KeyStep::stroke("r"),
     ])
     .unwrap();
-    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 8 })
+    a.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 8 })
         .unwrap();
     a.press_keys(["Enter", "8", "0", "%", "Enter"]).unwrap();
-    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 4 })
+    a.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 4 })
         .unwrap();
     let initial = a.document().project().clone();
     assert!(
@@ -368,7 +368,7 @@ fn normalized_point_entry_nudges_interpolation_and_delete_have_explicit_scope() 
             .authored
     );
     let revision = a.document().revision();
-    a.apply(cadence_app::pointer::DragOp::SetValuePoint {
+    a.pointer_drag(cadence_app::pointer::DragOp::SetValuePoint {
         index: 4,
         value: 0.43,
     })
@@ -406,11 +406,11 @@ fn normalized_point_entry_nudges_interpolation_and_delete_have_explicit_scope() 
     );
     a.press_keys(["Ctrl+z"]).unwrap();
     assert_eq!(a.document().project(), &initial);
-    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 8 })
+    a.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 8 })
         .unwrap();
     a.press_keys(["x"]).unwrap();
     assert_eq!(values(&a, "Sweep").len(), 1);
-    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
+    a.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap();
     let before = a.document().project().clone();
     let revision = a.document().revision();
@@ -471,13 +471,13 @@ fn mixer_strip_keys_use_decibels_and_viewport_pages_without_muting() {
     add_init_lane(&mut a, "Two");
     a.press_keys(["4"]).unwrap();
     let r0 = RackRef::Rack(a.document().project().racks[0].id);
-    a.apply(cadence_app::pointer::MixerOp::SelectMixerRack(r0))
+    a.pointer_mixer(cadence_app::pointer::MixerOp::SelectMixerRack(r0))
         .unwrap();
     let first = a.editor().workspace().selection().rack();
     let before = a.document().project().clone();
     let revision = a.document().revision();
     // Always-live Mixer Fader drag (`SetRackFader` / exact `-3dB`) drops -3 dB cleanly without muting.
-    a.apply(cadence_app::pointer::DragOp::SetRackFader {
+    a.pointer_drag(cadence_app::pointer::DragOp::SetRackFader {
         rack: first,
         norm: cadence_core::dsp::channel_gain_to_norm(cadence_core::dsp::db_to_lin(-3.0)),
     })
@@ -493,7 +493,7 @@ fn mixer_strip_keys_use_decibels_and_viewport_pages_without_muting() {
 
     let revision = a.document().revision();
     let r_before = a.editor().workspace().selection().rack();
-    a.apply(ViewportOp::ScrollDeck {
+    a.view(ViewportOp::ScrollDeck {
         target: ViewportTarget::active(DeckKind::Mixer),
         delta_x: 2.0,
         delta_y: 0.0,
@@ -504,18 +504,18 @@ fn mixer_strip_keys_use_decibels_and_viewport_pages_without_muting() {
         r_before,
         "horizontal Mixer scroll must pan bank viewport without mutating selected_rack"
     );
-    a.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
+    a.pointer_mixer(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Master,
     ))
     .unwrap();
     assert_eq!(a.editor().workspace().selection().rack(), RackRef::Master);
-    a.apply(cadence_app::pointer::MixerOp::SelectMixerRack(first))
+    a.pointer_mixer(cadence_app::pointer::MixerOp::SelectMixerRack(first))
         .unwrap();
     assert_eq!(a.editor().workspace().selection().rack(), first);
     assert_eq!(a.document().revision(), revision);
 
     let gain = |a: &App| a.document().project().rack_ref(first).unwrap().out.gain;
-    a.apply(cadence_app::pointer::DragOp::SetRackFader {
+    a.pointer_drag(cadence_app::pointer::DragOp::SetRackFader {
         rack: first,
         norm: 0.0,
     })
@@ -535,25 +535,25 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
     add_init_lane(&mut a, "One");
     a.press_keys(["4"]).unwrap();
     let rack = RackRef::Rack(a.document().project().racks[0].id);
-    a.apply(cadence_app::pointer::MixerOp::SelectMixerRack(rack))
+    a.pointer_mixer(cadence_app::pointer::MixerOp::SelectMixerRack(rack))
         .unwrap();
     let gain = |a: &App| a.document().project().rack_ref(rack).unwrap().out.gain;
 
     // 1. Mixer Fader headroom up to +6.0 dB (`norm = 1.0`) and unity reset (`0`).
     assert_eq!(gain(&a), 1.0);
-    a.apply(cadence_app::pointer::DragOp::SetRackFader {
+    a.pointer_drag(cadence_app::pointer::DragOp::SetRackFader {
         rack,
         norm: channel_gain_to_norm(db_to_lin(4.0)),
     })
     .unwrap();
     assert!((lin_to_db(gain(&a)) - 4.0).abs() < 0.05);
-    a.apply(cadence_app::pointer::DragOp::SetRackFader {
+    a.pointer_drag(cadence_app::pointer::DragOp::SetRackFader {
         rack,
         norm: channel_gain_to_norm(db_to_lin(6.0)),
     })
     .unwrap();
     assert!((lin_to_db(gain(&a)) - 6.0).abs() < 1e-4);
-    a.apply(cadence_app::pointer::DragOp::SetRackFader { rack, norm: 1.0 })
+    a.pointer_drag(cadence_app::pointer::DragOp::SetRackFader { rack, norm: 1.0 })
         .unwrap();
     assert_eq!(gain(&a), MAX_CHANNEL_GAIN);
 
@@ -577,7 +577,7 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
             )
         })
         .expect("Out Gain control on Detail::Rack");
-    a.apply(cadence_app::Cursor::Control(gain_row)).unwrap();
+    a.view(cadence_app::Cursor::Control(gain_row)).unwrap();
     let gain_ctrl = &a.controls().rows()[gain_row];
     assert_eq!(gain_ctrl.label, "Gain");
     assert_eq!(gain_ctrl.display, "+0.0 dB");
@@ -585,7 +585,7 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
 
     // Rotary knob nudging (`cadence_app::pointer::DragOp::NudgeControlRow`) up to +6.0 dB and `0` unity reset.
     for _ in 0..3 {
-        a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
+        a.pointer_drag(cadence_app::pointer::DragOp::NudgeControlRow {
             row: gain_row,
             delta: 1,
         })
@@ -594,7 +594,7 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
     assert!((lin_to_db(gain(&a)) - 3.0).abs() < 1e-4);
     assert_eq!(a.controls().rows()[gain_row].display, "+3.0 dB");
     for _ in 0..4 {
-        a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
+        a.pointer_drag(cadence_app::pointer::DragOp::NudgeControlRow {
             row: gain_row,
             delta: 1,
         })
@@ -636,13 +636,13 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
     assert_eq!(a.controls().rows()[gain_row].normalized, Some(0.0));
 
     // Stepping up from -inf on Detail::Rack enters at -60 dB cleanly.
-    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.pointer_drag(cadence_app::pointer::DragOp::NudgeControlRow {
         row: gain_row,
         delta: 1,
     })
     .unwrap();
     assert!((gain(&a) - 0.001).abs() < 1e-8);
-    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.pointer_drag(cadence_app::pointer::DragOp::NudgeControlRow {
         row: gain_row,
         delta: -1,
     })
@@ -685,7 +685,7 @@ fn unchanged_explicit_value_is_repeatable_without_a_spurious_undo() {
         1,
         "same-value entry adds no musical revision"
     );
-    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 1 })
+    a.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 1 })
         .unwrap();
     a.press_keys(["Enter", "0", "Enter"]).unwrap();
     assert_eq!(a.document().revision(), 2);
@@ -734,7 +734,7 @@ fn stopping_preserves_direct_lens_and_step_navigation() {
     a.press_keys(["4"]).unwrap();
     let rack = RackRef::Rack(a.document().project().racks[0].id);
     for home in [true, false] {
-        a.apply(Action::SetParam {
+        a.author(cadence_app::ParamOp::SetParam {
             address: ParamRef::Out {
                 rack,
                 param: OutParam::Gain,
@@ -745,7 +745,7 @@ fn stopping_preserves_direct_lens_and_step_navigation() {
         if home {
             a.press_keys(["Home"]).unwrap();
         } else {
-            a.apply(Action::Stop).unwrap();
+            a.live(cadence_app::LiveOp::Stop).unwrap();
         }
         assert!(!a.playback().playing());
         assert_eq!(
@@ -754,7 +754,7 @@ fn stopping_preserves_direct_lens_and_step_navigation() {
         );
     }
     harmony(&mut a);
-    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 24 })
+    a.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 24 })
         .unwrap();
     assert_eq!(a.editor().workspace().material_position().step(), 24);
 }
@@ -765,14 +765,14 @@ fn new_document_and_cross_document_undo_clear_pending_entry_state() {
     harmony(&mut a);
     let before = a.document().project().clone();
     a.press_keys(["Enter", "-", "9"]).unwrap();
-    a.apply(Action::New {
+    a.session(cadence_app::SessionOp::New {
         title: Some("Fresh".into()),
     })
     .unwrap();
     assert!(!a.bindings().editing_value());
     assert!(!a.bindings().authoring());
     assert_eq!(a.bindings().mode_name(), "STUDIO");
-    a.apply(Action::Undo).unwrap();
+    a.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(a.document().project(), &before);
     a.press_keys([
         cadence_app::KeyStep::stroke("Ctrl+n"),
@@ -780,7 +780,8 @@ fn new_document_and_cross_document_undo_clear_pending_entry_state() {
     ])
     .unwrap();
     assert!(a.bindings().authoring());
-    a.apply(Action::New { title: None }).unwrap();
+    a.session(cadence_app::SessionOp::New { title: None })
+        .unwrap();
     assert!(!a.bindings().authoring());
     assert_eq!(a.bindings().mode_name(), "STUDIO");
 }

@@ -1027,7 +1027,7 @@ mod tests {
     fn smart_macro_tiles_format_non_project_macros_with_native_parameter_units() {
         let mut app = App::new_in_memory(Project::demo(), "midi-unit.json".into()).unwrap();
         let rack_ref = app.editor().workspace().selection().rack();
-        app.apply(StudioCommand::OpenRack(rack_ref)).unwrap();
+        app.studio(StudioCommand::OpenRack(rack_ref)).unwrap();
         let view = app.projection(&AudioSnapshot::default()).build_midi_view();
         let cutoff_tile = view
             .macros

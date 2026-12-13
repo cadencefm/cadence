@@ -25,8 +25,13 @@ pub(in crate::pointer) enum WorkspaceDrag {
     },
 }
 
+pub(super) enum WorkspaceStep {
+    View(WorkspaceOp),
+    Redraw,
+}
+
 impl WorkspaceDrag {
-    pub(super) fn step(&mut self, motion: Motion, out: &mut Output) {
+    pub(super) fn step(&mut self, motion: Motion, emit: &mut impl FnMut(WorkspaceStep)) {
         let Motion {
             pos, frame, hits, ..
         } = motion;
@@ -57,10 +62,10 @@ impl WorkspaceDrag {
                 let clamped = cadence_app::layout::sanitize_ratio(raw);
                 if !last_ratio.is_finite() || (clamped - *last_ratio).abs() >= 0.002 {
                     *last_ratio = clamped;
-                    out.emit(WorkspaceOp::ResizeSplit {
+                    emit(WorkspaceStep::View(WorkspaceOp::ResizeSplit {
                         split: *split_id,
                         ratio: clamped,
-                    });
+                    }));
                 }
             }
             Self::TileHeaderDock {
@@ -72,7 +77,7 @@ impl WorkspaceDrag {
                 let next = resolve_tile_drop_target(*src, pos, hits);
                 if *drop_target != next {
                     *drop_target = next;
-                    out.redraw();
+                    emit(WorkspaceStep::Redraw);
                 }
             }
             Self::BindControl {
@@ -83,7 +88,7 @@ impl WorkspaceDrag {
             } => {
                 *current = pos;
                 *drop_target = binding::drop_target(*source, pos, frame, hits);
-                out.redraw();
+                emit(WorkspaceStep::Redraw);
             }
         }
     }

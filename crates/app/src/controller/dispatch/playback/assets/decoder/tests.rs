@@ -106,7 +106,7 @@ fn decoder_panic_clears_pending_intents_and_worker_can_load_next_request() {
         })
         .unwrap(),
     ));
-    app.apply(crate::StudioCommand::BrowseSamples).unwrap();
+    app.studio(crate::StudioCommand::BrowseSamples).unwrap();
     app.press_keys(["A", "Enter"]).unwrap();
     settle(&mut app);
     assert_failed_without_edit(&app, "failed unexpectedly");
@@ -136,7 +136,7 @@ fn disconnected_submitted_worker_clears_acceptance_and_retry_recreates_worker() 
         rx,
         active: Arc::new(AtomicU64::new(0)),
     }));
-    app.apply(crate::StudioCommand::BrowseSamples).unwrap();
+    app.studio(crate::StudioCommand::BrowseSamples).unwrap();
     app.press_keys(["A", "Enter"]).unwrap();
     assert!(matches!(
         app.assets().decoder.selection,
@@ -177,7 +177,7 @@ fn disconnected_enqueue_recovers_when_browser_reopens() {
         rx,
         active: Arc::new(AtomicU64::new(0)),
     }));
-    app.apply(crate::StudioCommand::BrowseSamples).unwrap();
+    app.studio(crate::StudioCommand::BrowseSamples).unwrap();
     assert_failed_without_edit(&app, "disconnected");
     app.press_keys(["Esc", "Ctrl+b"]).unwrap();
     settle(&mut app);
@@ -204,7 +204,7 @@ fn late_decode_cannot_satisfy_another_request_for_the_same_path() {
         rx,
         active: Arc::new(AtomicU64::new(0)),
     }));
-    app.apply(crate::StudioCommand::BrowseSamples).unwrap();
+    app.studio(crate::StudioCommand::BrowseSamples).unwrap();
     let obsolete = jobs.try_recv().unwrap();
     app.press_keys(["Enter", "Esc", "Ctrl+b"]).unwrap();
     let current = jobs.try_recv().unwrap();
@@ -238,7 +238,7 @@ fn late_decode_cannot_satisfy_another_request_for_the_same_path() {
 fn a_query_change_rejects_the_old_sample_hit_even_if_the_file_still_matches() {
     use crate::pointer::SheetOp;
     let (_folder, mut app) = fixture(None);
-    app.apply(crate::StudioCommand::BrowseSamples).unwrap();
+    app.studio(crate::StudioCommand::BrowseSamples).unwrap();
     settle(&mut app);
     let hit = app
         .overlay_stamp()
@@ -251,7 +251,7 @@ fn a_query_change_rejects_the_old_sample_hit_even_if_the_file_still_matches() {
         .unwrap();
     assert_eq!(view.query, "t");
     assert_eq!(view.filtered, 1);
-    app.apply(hit).unwrap();
+    app.pointer_overlay(hit).unwrap();
     assert!(app
         .projection(&Default::default())
         .sample_browser()

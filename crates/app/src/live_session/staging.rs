@@ -8,15 +8,15 @@ use cadence_core::material::{Id, Launchable, LiveFlags, Project};
 use cadence_core::mixer::RackRef;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MixFlag {
+pub enum MixFlag {
     Mute,
     Solo,
 }
 
 /// A toggle observes the latest effective switch, including an uncommitted
 /// stage. Explicit assignments, including momentary press and release, do not.
-#[derive(Clone, Copy)]
-pub(crate) enum SwitchIntent {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwitchIntent {
     Toggle,
     Set(bool),
 }

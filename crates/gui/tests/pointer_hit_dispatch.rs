@@ -19,7 +19,7 @@ use cadence_app::view::{
     PatternContentView, PatternDeckView, RackLensVisualView, RackTab, SampleDeckView,
 };
 use cadence_app::StudioCommand;
-use cadence_app::{Action, App, FileDialogKind, FileHubTab, GraphMode};
+use cadence_app::{App, FileDialogKind, FileHubTab, GraphMode};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{Edit, Node, NodeBody, Project, ValuePoint, ValueUnit};
 use cadence_core::mixer::{
@@ -378,9 +378,10 @@ fn chrome_play_follow_breadcrumb_and_deck_focus_dispatch() {
 
     // Breadcrumb trail navigation: Arrange -> Pattern -> Mixer -> Macros, then click TrailCrumb(2) -> Mixer & TrailCrumb(0) -> Arrange.
     let first_node = app.document().project().nodes[0].id;
-    app.apply(Action::SelectNode { node: first_node }).unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: first_node })
+        .unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
     assert_eq!(
         app.editor().workspace().focused_deck_kind(),
         Some(DeckKind::Macros)
@@ -416,7 +417,7 @@ fn chrome_play_follow_breadcrumb_and_deck_focus_dispatch() {
 fn output_body_focus_header_zoom_restore_and_dock() {
     let mut app = demo_app("output-focus");
     let mut ctrl = PointerController::new();
-    app.apply(Action::SetMonitor { visible: true }).unwrap();
+    app.view(cadence_app::ViewOp::set_monitor(true)).unwrap();
     let output = app.layout().find_kind(DeckKind::Output).unwrap();
     let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
     let body = HitTarget::Chrome(ChromeHit::DeckBody {
@@ -534,7 +535,7 @@ fn output_auto_meter_tracks_the_visible_tiles_when_score_is_maximized() {
         app.config().top_bar_meter,
         cadence_core::config::TopBarMeterMode::Auto
     );
-    app.apply(Action::SetMonitor { visible: true }).unwrap();
+    app.view(cadence_app::ViewOp::set_monitor(true)).unwrap();
     let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
     let header = HitTarget::Chrome(ChromeHit::TileHeader(score));
     let mut ctrl = PointerController::new();
@@ -560,7 +561,7 @@ fn output_auto_meter_tracks_the_visible_tiles_when_score_is_maximized() {
 fn arrange_ruler_mute_solo_placement_move_resize_open_and_zoom_dispatch() {
     let mut app = demo_app("arrange_dispatch");
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
     let mut ctrl = PointerController::new();
 
@@ -668,7 +669,7 @@ fn arrange_ruler_mute_solo_placement_move_resize_open_and_zoom_dispatch() {
     );
     assert!(move_res.outcome.changed);
     assert!(find_pl(&app).0 > pl_start as i32);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(find_pl(&app).0, pl_start as i32);
 
     // Resize right edge across 6 drag steps -> single Undo restores exact length.
@@ -690,7 +691,7 @@ fn arrange_ruler_mute_solo_placement_move_resize_open_and_zoom_dispatch() {
     );
     assert!(resize_res.outcome.changed);
     assert!(find_pl(&app).1 > pl_len);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(find_pl(&app).1, pl_len);
 
     // 4. Cmd/Ctrl+Wheel horizontal zoom, Alt/Option+Wheel vertical zoom, and reset.
@@ -734,7 +735,7 @@ fn arrange_ruler_mute_solo_placement_move_resize_open_and_zoom_dispatch() {
     let (after_v, _) = render_frame(&app);
     assert!(find_arrange_view(&after_v).vertical_zoom > v_before);
 
-    app.apply(ViewportOp::ResetDeckZoom {
+    app.view(ViewportOp::ResetDeckZoom {
         target: ViewportTarget::active(DeckKind::Arrange),
     })
     .unwrap();
@@ -760,7 +761,7 @@ fn arrange_ruler_mute_solo_placement_move_resize_open_and_zoom_dispatch() {
 fn full_length_value_curve_keeps_short_pulses_and_pinch_position() {
     let mut app = demo_app("automation");
     let period = 1024;
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Filter envelope".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Normalized,
@@ -832,13 +833,13 @@ fn full_length_value_curve_keeps_short_pulses_and_pinch_position() {
 fn pattern_rhythm_pad_velocity_gate_coalesced_drags_and_zoom_dispatch() {
     let mut app = demo_app("pattern_dispatch");
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
     let mut ctrl = PointerController::new();
 
     // 1. Rhythm pad toggle via rendered RhythmPad hit target.
     let rhythm_id = app.document().project().max_id() + 1;
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::PutNode {
             node: Node::named(
                 rhythm_id,
@@ -850,8 +851,10 @@ fn pattern_rhythm_pad_velocity_gate_coalesced_drags_and_zoom_dispatch() {
         },
     })
     .unwrap();
-    app.apply(Action::SelectNode { node: rhythm_id }).unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: rhythm_id })
+        .unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+        .unwrap();
 
     let (frame, dl) = render_frame(&app);
     click_target(
@@ -876,7 +879,7 @@ fn pattern_rhythm_pad_velocity_gate_coalesced_drags_and_zoom_dispatch() {
 
     // 2. Notes piano-roll velocity stem drag & gate resize with single-Undo coalescing + H/V zoom.
     let notes_id = app.document().project().max_id() + 1;
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::PutNode {
             node: Node::named(
                 notes_id,
@@ -896,7 +899,8 @@ fn pattern_rhythm_pad_velocity_gate_coalesced_drags_and_zoom_dispatch() {
         },
     })
     .unwrap();
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
 
     let read_note0 = |a: &App| -> (f32, f32) {
         let NodeBody::Notes { events, .. } = &a
@@ -928,7 +932,7 @@ fn pattern_rhythm_pad_velocity_gate_coalesced_drags_and_zoom_dispatch() {
     );
     assert!(vel_res.outcome.changed);
     assert!(read_note0(&app).0 > vel_before + 0.10);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!((read_note0(&app).0 - vel_before).abs() < 1e-4);
 
     // Drag note right-edge gate resize right across 6 steps -> coalesced single Undo.
@@ -949,7 +953,7 @@ fn pattern_rhythm_pad_velocity_gate_coalesced_drags_and_zoom_dispatch() {
     );
     assert!(gate_res.outcome.changed);
     assert!(read_note0(&app).1 > gate_before + 0.25);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!((read_note0(&app).1 - gate_before).abs() < 1e-4);
 
     // H & V wheel zoom on Pattern piano roll.
@@ -1071,21 +1075,21 @@ fn material_patchbay_gestures_preserve_pinned_siblings_and_the_panel() {
     let mut app = App::new_in_memory(project, "material-twins.json".into()).unwrap();
     let first = app.layout().find_kind(DeckKind::Pattern).unwrap();
     let open = |app: &mut App, tile| {
-        app.apply(MaterialOp::SelectMaterialStage {
+        app.pointer_material(MaterialOp::SelectMaterialStage {
             tile,
             node_id: 24,
             step: Some(4),
         })
         .unwrap();
-        app.apply(MaterialOp::SetMaterialRackTab {
+        app.pointer_material(MaterialOp::SetMaterialRackTab {
             tile,
             tab: MaterialRackTab::Patchbay,
         })
         .unwrap();
-        app.apply(WorkspaceOp::ToggleTilePin(tile)).unwrap();
+        app.view(WorkspaceOp::ToggleTilePin(tile)).unwrap();
     };
     open(&mut app, first);
-    app.apply(WorkspaceOp::SplitTile {
+    app.view(WorkspaceOp::SplitTile {
         tile: first,
         axis: SplitAxis::Horizontal,
         kind: Some(DeckKind::Pattern),
@@ -1106,7 +1110,7 @@ fn material_patchbay_gestures_preserve_pinned_siblings_and_the_panel() {
             _ => None,
         })
         .unwrap();
-    app.apply(WorkspaceOp::ResizeSplit { split, ratio: 0.27 })
+    app.view(WorkspaceOp::ResizeSplit { split, ratio: 0.27 })
         .unwrap();
     let mut ctrl = PointerController::new();
     let revision = app.document().revision();
@@ -1241,7 +1245,7 @@ fn material_patchbay_gestures_preserve_pinned_siblings_and_the_panel() {
         scroll(-1., 0.),
         "the first reverse wheel tick must move the first column"
     );
-    app.apply(MaterialOp::SelectMaterialStage {
+    app.pointer_material(MaterialOp::SelectMaterialStage {
         tile: first,
         node_id: 16,
         step: None,
@@ -1252,13 +1256,13 @@ fn material_patchbay_gestures_preserve_pinned_siblings_and_the_panel() {
     let centered = graph(&selected, first).viewport;
     assert_eq!((centered.column, centered.row), (None, None));
     assert_eq!(centered.horizontal, viewport.horizontal);
-    app.apply(ViewportOp::ScrollDeck {
+    app.view(ViewportOp::ScrollDeck {
         target: ViewportTarget::tile(first, DeckKind::Pattern),
         delta_x: 1.0,
         delta_y: -4.0,
     })
     .unwrap();
-    app.apply(MaterialOp::SetMaterialEditScope {
+    app.pointer_material(MaterialOp::SetMaterialEditScope {
         tile: first,
         scope: MaterialEditScope::SharedSection(26),
     })
@@ -1270,7 +1274,7 @@ fn material_patchbay_gestures_preserve_pinned_siblings_and_the_panel() {
         .nodes
         .iter()
         .any(|node| node.id == 25));
-    app.apply(cadence_app::StudioCommand::ZoomViewReset)
+    app.studio(cadence_app::StudioCommand::ZoomViewReset)
         .unwrap();
     let (reset, _) = render_frame(&app);
     assert_eq!(graph(&reset, first).viewport, GraphViewport::default());
@@ -1310,23 +1314,23 @@ fn wheel_and_zoom_use_the_hovered_sound_rack_twin_without_changing_focus() {
     for tab in [RackTab::Panel, RackTab::Patchbay, RackTab::Zones] {
         let mut app = demo_app("rack-wheel");
         let id = app.document().project().voice_racks().next().unwrap().id;
-        app.apply(Action::Edit {
+        app.author(cadence_app::MaterialEdit::Edit {
             edit: Edit::UpdateRackVoice {
                 id,
                 voice: RackPatch::default_synth_kit(),
             },
         })
         .unwrap();
-        app.apply(StudioCommand::OpenRack(RackRef::Rack(id)))
+        app.studio(StudioCommand::OpenRack(RackRef::Rack(id)))
             .unwrap();
         let first = app.layout().focus();
-        app.apply(WorkspaceOp::ToggleTilePin(first)).unwrap();
-        app.apply(StudioCommand::SetRackTab(tab)).unwrap();
+        app.view(WorkspaceOp::ToggleTilePin(first)).unwrap();
+        app.studio(StudioCommand::SetRackTab(tab)).unwrap();
         if tab == RackTab::Panel {
-            app.apply(cadence_app::Cursor::Panel(1)).unwrap();
+            app.view(cadence_app::Cursor::Panel(1)).unwrap();
         }
         let original = labels(&render_frame(&app).0, first);
-        app.apply(WorkspaceOp::SplitTile {
+        app.view(WorkspaceOp::SplitTile {
             tile: first,
             axis: SplitAxis::Horizontal,
             kind: Some(DeckKind::Rack),
@@ -1334,7 +1338,7 @@ fn wheel_and_zoom_use_the_hovered_sound_rack_twin_without_changing_focus() {
         .unwrap();
         let second = app.layout().focus();
         assert_ne!(first, second);
-        app.apply(StudioCommand::SetRackTab(if tab == RackTab::Panel {
+        app.studio(StudioCommand::SetRackTab(if tab == RackTab::Panel {
             RackTab::Patchbay
         } else {
             RackTab::Panel
@@ -1408,7 +1412,7 @@ fn wheel_and_zoom_use_the_hovered_sound_rack_twin_without_changing_focus() {
             assert_eq!(hovered.strip_scroll, 1, "{tab:?}");
             assert_eq!(hovered.patchbay.viewport, Default::default());
         }
-        app.apply(WorkspaceOp::FocusTile(first)).unwrap();
+        app.view(WorkspaceOp::FocusTile(first)).unwrap();
         let focused = render_frame(&app).0;
         assert_eq!(voice(&focused, first).strip_scroll, hovered.strip_scroll);
         assert_eq!(
@@ -1479,9 +1483,9 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
     };
     let mut app = App::new_in_memory(project, PathBuf::from("rack_dispatch.json")).unwrap();
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
     let mut ctrl = PointerController::new();
 
@@ -1596,7 +1600,7 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
     assert!(filt_res.outcome.changed);
     assert!(app.parameters().read_param_normalized(cutoff_addr).unwrap() > cutoff_before + 0.10);
     assert!(app.parameters().read_param_normalized(reso_addr).unwrap() > reso_before + 0.10);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(
         (app.parameters().read_param_normalized(cutoff_addr).unwrap() - cutoff_before).abs() < 1e-4
     );
@@ -1661,7 +1665,7 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
     assert_eq!(added.to_module, 2);
     assert_eq!(added.to_port, InPort::Cv);
 
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document().project().voice_patch(rack_id).unwrap().zones[0]
             .cables
@@ -1713,12 +1717,12 @@ fn effect_eq_mid_2d_handle_filter_handle_and_bypass_dispatch() {
     });
     let mut app = App::new_in_memory(project, PathBuf::from("effect_dispatch.json")).unwrap();
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
     let mut ctrl = PointerController::new();
 
     // 1. Studio EQ Mid 2D handle atomic drag + single Undo + Bypass toggle.
-    app.apply(StudioCommand::OpenEffect(eq_id)).unwrap();
+    app.studio(StudioCommand::OpenEffect(eq_id)).unwrap();
     let (frame, dl) = render_frame(&app);
     let mid_freq = ParamRef::Effect {
         device: eq_id,
@@ -1750,7 +1754,7 @@ fn effect_eq_mid_2d_handle_filter_handle_and_bypass_dispatch() {
     assert!(eq_res.outcome.changed);
     assert!(app.parameters().read_param_normalized(mid_freq).unwrap() > freq_before + 0.08);
     assert!(app.parameters().read_param_normalized(mid_gain).unwrap() > gain_before + 0.12);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!((app.parameters().read_param_normalized(mid_freq).unwrap() - freq_before).abs() < 1e-4);
     assert!((app.parameters().read_param_normalized(mid_gain).unwrap() - gain_before).abs() < 1e-4);
 
@@ -1768,7 +1772,7 @@ fn effect_eq_mid_2d_handle_filter_handle_and_bypass_dispatch() {
     assert!(find_effect_view(&after_byp).bypassed);
 
     // 2. Filter cutoff 2D handle drag + single Undo.
-    app.apply(StudioCommand::OpenEffect(filter_id)).unwrap();
+    app.studio(StudioCommand::OpenEffect(filter_id)).unwrap();
     let (frame, dl) = render_frame(&app);
     let f_cut = ParamRef::Effect {
         device: filter_id,
@@ -1800,7 +1804,7 @@ fn effect_eq_mid_2d_handle_filter_handle_and_bypass_dispatch() {
     assert!(drag_res.outcome.changed);
     assert!(app.parameters().read_param_normalized(f_cut).unwrap() > cut_before + 0.10);
     assert!(app.parameters().read_param_normalized(f_res).unwrap() > res_before + 0.10);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!((app.parameters().read_param_normalized(f_cut).unwrap() - cut_before).abs() < 1e-4);
     assert!((app.parameters().read_param_normalized(f_res).unwrap() - res_before).abs() < 1e-4);
 }
@@ -1811,7 +1815,7 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
     let ch0_id = app.document().project().racks[0].id;
     let ch0 = RackRef::Rack(ch0_id);
     let ch1 = RackRef::Rack(app.document().project().racks[1].id);
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "Verb".into(),
         role: RackRole::Return,
         sound: None,
@@ -1825,25 +1829,25 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
         .find(|r| r.name == "Verb")
         .unwrap()
         .id;
-    app.apply(Action::SetRackSend {
+    app.author(cadence_app::RackOp::SetRackSend {
         rack: ch0_id,
         target: verb_id,
         amount: Some(0.25),
     })
     .unwrap();
-    app.apply(Action::AddEffect {
+    app.author(cadence_app::RackOp::AddEffect {
         rack: ch0,
         kind: cadence_core::mixer::EffectKindTag::Eq,
     })
     .unwrap();
-    app.apply(cadence_app::pointer::DragOp::SetRackFader {
+    app.pointer_drag(cadence_app::pointer::DragOp::SetRackFader {
         rack: ch0,
         norm: 0.50,
     })
     .unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
     let mut ctrl = PointerController::new();
 
@@ -1897,7 +1901,7 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
     );
 
     // One Undo restores exact starting fader gain.
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!((app.parameters().read_param_normalized(gain_addr).unwrap() - start_gain).abs() < 1e-4);
 
     let (frame, dl) = render_frame(&app);
@@ -1919,7 +1923,7 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
         (ratio - FINE_PRECISION_SCALE).abs() < 0.04,
         "expected Shift fine precision ~0.2x, got {ratio:.3}"
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
 
     // 3. Pan drag right updates pan and coalesces into single Undo.
     let pan_addr = ParamRef::Out {
@@ -1939,7 +1943,7 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
     );
     assert!(pan_res.outcome.changed);
     assert!(app.parameters().read_param_normalized(pan_addr).unwrap() > pan_before + 0.15);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!((app.parameters().read_param_normalized(pan_addr).unwrap() - pan_before).abs() < 1e-4);
 
     // 4. Mute & Solo clicks.
@@ -1988,7 +1992,7 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
     );
     assert!(send_res.outcome.changed);
     assert!(app.parameters().read_param_normalized(send_addr).unwrap() > send_before + 0.15);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(
         (app.parameters().read_param_normalized(send_addr).unwrap() - send_before).abs() < 1e-4
     );
@@ -2031,7 +2035,7 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
     assert!(
         (app.parameters().read_param_normalized(ctrl_addr).unwrap() - ctrl_before).abs() > 0.10
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(
         (app.parameters().read_param_normalized(ctrl_addr).unwrap() - ctrl_before).abs() < 1e-4
     );
@@ -2061,7 +2065,7 @@ fn sample_app(tmp: &TempDirGuard) -> App {
         io,
     )
     .unwrap();
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "Break".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Sampler {
@@ -2078,12 +2082,12 @@ fn sample_app(tmp: &TempDirGuard) -> App {
         .find(|r| r.name == "Break")
         .unwrap()
         .id;
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
-    app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
+    app.studio(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
         .unwrap();
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
     app
 }
@@ -2129,7 +2133,7 @@ fn exercise_sample_gestures(scale: f32) {
     assert!(slice_res.outcome.changed);
     let (after_slice, _) = render_frame_at_scale(&app, scale);
     assert!(find_sample_view(&after_slice).slices[0].frame > slice0_before);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     let (after_undo, _) = render_frame_at_scale(&app, scale);
     assert_eq!(find_sample_view(&after_undo).slices[0].frame, slice0_before);
 
@@ -2148,7 +2152,7 @@ fn exercise_sample_gestures(scale: f32) {
     assert!(crop_res.outcome.changed);
     let (after_crop, _) = render_frame_at_scale(&app, scale);
     assert!(find_sample_view(&after_crop).sample_start > crop_before);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     let (after_undo, _) = render_frame_at_scale(&app, scale);
     assert_eq!(find_sample_view(&after_undo).sample_start, crop_before);
 
@@ -2167,7 +2171,7 @@ fn exercise_sample_gestures(scale: f32) {
     assert!(loop_res.outcome.changed);
     let (after_loop, _) = render_frame_at_scale(&app, scale);
     assert!(find_sample_view(&after_loop).loop_start > loop_before);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     let (after_undo, _) = render_frame_at_scale(&app, scale);
     assert_eq!(find_sample_view(&after_undo).loop_start, loop_before);
 
@@ -2223,12 +2227,12 @@ fn bank_launch_macros_dial_and_signal_graph_cable_and_zoom_dispatch() {
 fn exercise_bank_and_graph_gestures(scale: f32) {
     let mut app = demo_app("bank_macros_graph_dispatch");
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
     let mut ctrl = PointerController::new();
 
     // 1. Bank launchpad slot click launches clip cleanly.
-    app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
     let (frame, dl) = render_frame_at_scale(&app, scale);
     let launch_entry = find_first_entry(&dl, |e| {
         matches!(e.target, HitTarget::Bank(BankHit::LaunchSlot { .. }))
@@ -2243,7 +2247,7 @@ fn exercise_bank_and_graph_gestures(scale: f32) {
 
     // 2. Macros dial drag with single-Undo coalescing.
     let macro_addr = ParamRef::Macro { index: 0 };
-    app.apply(Action::BindMacro {
+    app.author(cadence_app::ParamOp::BindMacro {
         index: 0,
         target: ParamRef::Out {
             rack: RackRef::Master,
@@ -2253,7 +2257,7 @@ fn exercise_bank_and_graph_gestures(scale: f32) {
         max: 0.8,
     })
     .unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
     let (frame, dl) = render_frame_at_scale(&app, scale);
     let macro_before = app
         .parameters()
@@ -2270,14 +2274,14 @@ fn exercise_bank_and_graph_gestures(scale: f32) {
     );
     assert!(macro_res.outcome.changed);
     assert!(app.parameters().read_param_normalized(macro_addr).unwrap() > macro_before + 0.25);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(
         (app.parameters().read_param_normalized(macro_addr).unwrap() - macro_before).abs() < 1e-4
     );
 
     // 3. Signal Graph cable click + H/V wheel zoom.
-    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
-    app.apply(StudioCommand::SetGraphMode(GraphMode::Signal))
+    app.studio(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.studio(StudioCommand::SetGraphMode(GraphMode::Signal))
         .unwrap();
     let (frame, dl) = render_frame_at_scale(&app, scale);
     // Pick a cable whose source node is not at (0, 0) so we observe both focus movement and cable status.
@@ -2370,9 +2374,9 @@ fn overlays_preset_browser_tabs_backdrop_isolation_file_hub_finder_and_confirm()
 
     // 1. PresetBrowser category tab click updates active category & live preview.
     let rack0 = app.document().project().voice_racks().next().unwrap().id;
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack0)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack0)))
         .unwrap();
-    app.apply(cadence_app::StudioCommand::BrowsePresets(
+    app.studio(cadence_app::StudioCommand::BrowsePresets(
         app.editor()
             .workspace()
             .active_voice_rack(app.document().project()),
@@ -2425,12 +2429,22 @@ fn overlays_preset_browser_tabs_backdrop_isolation_file_hub_finder_and_confirm()
         "dismissing overlay via Backdrop must never trigger PlayToggle behind it"
     );
 
-    // 3. FileHub `[F] Native Finder` ActionButton(0) triggers `Outcome.file_dialog` instead of row 0.
-    app.apply(cadence_app::StudioCommand::FileHub(
+    // 3. FileHub `Native Finder · F` ActionButton(0) triggers `Outcome.file_dialog` instead of row 0.
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Quick),
     ))
     .unwrap();
     let (frame, dl) = render_frame(&app);
+    let Some(OverlayView::FileHub(hub)) = &frame.overlay else {
+        panic!("expected FileHub overlay");
+    };
+    assert_eq!(hub.actions.len(), 1);
+    assert_eq!(hub.actions[0].label, "Native Finder");
+    assert_eq!(hub.actions[0].shortcut, "F");
+    assert!(
+        dl.text_runs().any(|r| r.text.contains("Native Finder · F")),
+        "FileHub header button must render label and shortcut badge"
+    );
     let finder_res = click_target(
         &mut ctrl,
         &mut app,
@@ -2448,49 +2462,84 @@ fn overlays_preset_browser_tabs_backdrop_isolation_file_hub_finder_and_confirm()
         "Native Finder button must keep FileHub open instead of executing Quick row 0"
     );
 
-    // Dismiss FileHub, make project dirty, open Confirm Quit dialog, test Cancel (1) & Confirm (0).
-    app.apply(
+    // Dismiss FileHub, make project dirty, open Confirm Quit dialog:
+    // buttons are ordered [0=Save & Quit (S), 1=Discard & Quit (Y/Enter), 2=Cancel (Esc)].
+    app.pointer_overlay(
         app.overlay_stamp()
             .unwrap()
             .respond(cadence_app::pointer::SheetOp::Dismiss),
     )
     .unwrap();
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::SetTempo { bpm: 132.0 },
     })
     .unwrap();
     assert!(app.document().dirty());
-    let _ = app.apply(cadence_app::StudioCommand::Quit).unwrap();
+    let _ = app.studio(cadence_app::StudioCommand::Quit).unwrap();
     assert!(app.bindings().confirming());
 
     let (frame, dl) = render_frame(&app);
+    let Some(OverlayView::Confirm { buttons, .. }) = &frame.overlay else {
+        panic!("expected dirty Quit Confirm overlay");
+    };
+    let expected = [
+        ("Save & Quit", "S"),
+        ("Discard & Quit", "Y/Enter"),
+        ("Cancel", "Esc"),
+    ];
+    assert_eq!(buttons.len(), expected.len());
+    for (idx, (btn, (label, shortcut))) in buttons.iter().zip(expected).enumerate() {
+        assert_eq!(btn.label, label);
+        assert_eq!(btn.shortcut, shortcut);
+        assert!(
+            dl.text_runs().any(|r| r.text.contains(label)),
+            "Confirm button {idx} label '{label}' must render"
+        );
+        assert!(
+            dl.text_runs().any(|r| r.text.contains(shortcut)),
+            "Confirm button {idx} shortcut '{shortcut}' must render"
+        );
+    }
     let cancel_res = click_target(
+        &mut ctrl,
+        &mut app,
+        &frame,
+        &dl,
+        HitTarget::Overlay(OverlayHit::ActionButton(2)),
+    );
+    assert!(!cancel_res.outcome.quit);
+    assert!(!app.bindings().confirming());
+
+    let _ = app.studio(cadence_app::StudioCommand::Quit).unwrap();
+    let (frame, dl) = render_frame(&app);
+    let discard_res = click_target(
         &mut ctrl,
         &mut app,
         &frame,
         &dl,
         HitTarget::Overlay(OverlayHit::ActionButton(1)),
     );
-    assert!(!cancel_res.outcome.quit);
-    assert!(!app.bindings().confirming());
+    assert!(discard_res.outcome.quit);
+    assert!(app.document().dirty());
 
-    let _ = app.apply(cadence_app::StudioCommand::Quit).unwrap();
+    let _ = app.studio(cadence_app::StudioCommand::Quit).unwrap();
     let (frame, dl) = render_frame(&app);
-    let ok_res = click_target(
+    let save_res = click_target(
         &mut ctrl,
         &mut app,
         &frame,
         &dl,
         HitTarget::Overlay(OverlayHit::ActionButton(0)),
     );
-    assert!(ok_res.outcome.quit);
+    assert!(save_res.outcome.quit);
+    assert!(!app.document().dirty());
 }
 
 #[test]
 fn right_click_radial_anchors_without_mutating_toggles() {
     let mut app = demo_app("right_click_dispatch");
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
     let mut ctrl = PointerController::new();
 
@@ -2529,9 +2578,9 @@ fn right_click_radial_anchors_without_mutating_toggles() {
 #[test]
 fn right_click_mixer_radial_petal_drag_scrubs_fader_with_single_undo_and_crown_pops_back() {
     let mut app = demo_app("radial_pointer_scrub");
-    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
     let mut ctrl = PointerController::new();
 
@@ -2680,13 +2729,13 @@ fn right_click_mixer_radial_petal_drag_scrubs_fader_with_single_undo_and_crown_p
 
     // 6. Single Undo restores the exact pre-drag Fader gain (confirming all 8 drag frames
     // coalesced into ONE Undo entry) and leaves nothing further to undo.
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(
         (app.parameters().read_param_native(gain_addr).unwrap() - gain_before).abs() < 1e-4,
         "single Undo must restore pre-drag channel gain"
     );
     assert!(
-        !app.apply(Action::Undo).unwrap().changed,
+        !app.author(cadence_app::HistoryStep::Undo).unwrap().changed,
         "no residual undo entries should remain from the coalesced Sculpt petal drag"
     );
 }
@@ -2716,11 +2765,14 @@ fn record_badges_take_cards_value_canvas_insets_and_double_click_exact_edit() {
     }
 
     // 2. Take deck emits `TakeHit::BarCard`, supporting click, Shift+Click range mark, and double-click keep.
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(Action::Advance { steps: 48 }).unwrap();
-    app.apply(Action::Play { playing: false }).unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 48 })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: false })
+        .unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
     let (frame, dl) = render_frame(&app);
     assert!(dl
         .hits()
@@ -2765,7 +2817,7 @@ fn record_badges_take_cards_value_canvas_insets_and_double_click_exact_edit() {
 
     // 3. Pattern ValueCanvas hit bounds honor the 6px/8px plot inset so drags reach 0% and 100%,
     // and stationary/duplicate step-value drags deduplicate commits.
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Filter Sweep".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Normalized,
@@ -2838,7 +2890,7 @@ fn record_badges_take_cards_value_canvas_insets_and_double_click_exact_edit() {
     assert!(v15.abs() < 1e-4, "expected 0% at bottom inset, got {v15}");
 
     // 4. Double-click on Mixer Fader, Macro Dial, and Rack FilterHandle opens exact ValueInput (`=`).
-    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     let (frame, dl) = render_frame(&app);
     let ch0 = find_mixer_view(&frame).racks[0].rack;
     double_click_target(
@@ -2854,7 +2906,7 @@ fn record_badges_take_cards_value_canvas_insets_and_double_click_exact_edit() {
     ));
     app.press_keys(["Esc"]).unwrap();
 
-    app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
     let (frame, dl) = render_frame(&app);
     double_click_target(
         &mut ctrl,
@@ -2870,7 +2922,7 @@ fn record_badges_take_cards_value_canvas_insets_and_double_click_exact_edit() {
     app.press_keys(["Esc"]).unwrap();
 
     let rack_id = app.document().project().voice_racks().next().unwrap().id;
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
     let (frame, dl) = render_frame(&app);
     if let Some(fh_target) = dl.hits().entries().iter().find_map(|e| {
@@ -2891,14 +2943,14 @@ fn rack_quick_module_cards_header_focus_direct_2d_handle_drag_and_effect_semanti
     let mut ctrl = PointerController::new();
     let rack_id = app.document().project().voice_racks().next().unwrap().id;
 
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
-    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+    app.studio(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
-    app.apply(cadence_app::Cursor::Panel(0)).unwrap();
+    app.view(cadence_app::Cursor::Panel(0)).unwrap();
 
     let (frame_quick, dl_quick) = render_frame(&app);
     assert_eq!(dl_quick.current_clip(), dl_quick.viewport);
@@ -2953,7 +3005,7 @@ fn rack_quick_module_cards_header_focus_direct_2d_handle_drag_and_effect_semanti
         (app.parameters().read_param_normalized(cutoff_addr).unwrap() - cutoff_before).abs() > 1e-3,
         "dragging Quick Strip Filter card 2D handle must update that module's Cutoff"
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document().project(),
         &proj_before_filter,
@@ -2990,7 +3042,7 @@ fn rack_quick_module_cards_header_focus_direct_2d_handle_drag_and_effect_semanti
 
     // 3. Multi-control Insert Effect renders labeled semantic pods (`TIMING & FEEDBACK`, `MOD & MIX`).
     let rack_ref = RackRef::Rack(app.document().project().racks[0].id);
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::AddEffect {
             rack: rack_ref,
             index: None,
@@ -2998,7 +3050,7 @@ fn rack_quick_module_cards_header_focus_direct_2d_handle_drag_and_effect_semanti
         },
     })
     .unwrap();
-    app.apply(StudioCommand::OpenEffect(950)).unwrap();
+    app.studio(StudioCommand::OpenEffect(950)).unwrap();
     let (_, dl_fx) = render_frame(&app);
     let fx_texts: Vec<&str> = dl_fx.base.texts.iter().map(|t| t.text.as_str()).collect();
     assert!(
@@ -3006,7 +3058,7 @@ fn rack_quick_module_cards_header_focus_direct_2d_handle_drag_and_effect_semanti
         "Delay Effect deck must render TIMING & FEEDBACK and MODE & MIX semantic pods, got {fx_texts:?}"
     );
     if app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
 }
 
@@ -3019,8 +3071,9 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
     let t0 = Instant::now();
 
     // 1. Fractional wheel accumulator + 2.2:1 dominant-axis trackpad deadzone on zoomed Arrange.
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(ViewportOp::ZoomDeckHorizontal {
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
+    app.view(ViewportOp::ZoomDeckHorizontal {
         target: ViewportTarget::active(DeckKind::Arrange),
         factor: 4.0 / app.editor().workspace().score_state().zoom,
         anchor: None,
@@ -3116,7 +3169,7 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
     // 2. Dual-live Bank emits `SectionsPane`, `LaunchPane`, and `MaterialPane` simultaneously with
     //    zero `⌥` prefix clutter, and wheel scrolling over `MaterialPane` pans `bank_material_scroll`
     //    without mutating `selected_node`!
-    app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
     let sel_node0 = app.editor().workspace().selection().node();
     let (frame_bank, dl_bank) = render_frame(&app);
     assert!(
@@ -3200,7 +3253,7 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
     );
     app.press_keys(["Esc"]).unwrap();
 
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Export),
     ))
     .unwrap();
@@ -3226,7 +3279,7 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
     );
     app.press_keys(["Esc"]).unwrap();
 
-    app.apply(StudioCommand::GoDeck(DeckKind::Midi)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Midi)).unwrap();
     let (f_dev, dl_dev) = render_frame(&app);
     assert!(dl_dev
         .hits()
@@ -3249,7 +3302,7 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
     }
 
     // Empty Sampler module on Sample deck emits clickable `SampleHit::Browse` button!
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "EmptySmp".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Sampler {
@@ -3266,9 +3319,9 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
         .find(|r| r.name == "EmptySmp")
         .unwrap()
         .id;
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(empty_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(empty_id)))
         .unwrap();
-    app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
+    app.studio(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Sample))
         .unwrap();
     let (f_smp, dl_smp) = render_frame(&app);
     assert!(
@@ -3297,7 +3350,7 @@ fn dwell_free_radial_center_cancel_subring_center_back_right_click_pop_and_sculp
     use std::time::{Duration, Instant};
 
     let mut app = demo_app("dwell_free_radial_mechanics");
-    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     let ch0 = RackRef::Rack(app.document().project().racks[0].id);
     let gain_addr = ParamRef::Out {
         rack: ch0,
@@ -3573,7 +3626,7 @@ fn shift_drag_marquee_overlay_multi_note_and_multi_placement_drag_and_alt_duplic
 
     // 1. `Shift + Left-Drag` on a 1D rotary dial STILL runs `0.1×` fine-precision scrub (never marquee!).
     let rack_id = app.document().project().voice_racks().next().unwrap().id;
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
     let (f_rack, dl_rack) = render_frame(&app);
     let iv_controls = &f_rack
@@ -3597,7 +3650,7 @@ fn shift_drag_marquee_overlay_multi_note_and_multi_placement_drag_and_alt_duplic
     let dial_addr = iv_controls[ctrl_idx]
         .address
         .expect("ParamRef on continuous Rack dial");
-    app.apply(cadence_app::pointer::DragOp::SetParamNormalized {
+    app.pointer_drag(cadence_app::pointer::DragOp::SetParamNormalized {
         address: dial_addr,
         norm: 0.5,
     })
@@ -3628,8 +3681,10 @@ fn shift_drag_marquee_overlay_multi_note_and_multi_placement_drag_and_alt_duplic
         .find(|n| matches!(n.body, NodeBody::Notes { .. }))
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+        .unwrap();
     let (f_pat, mut dl_pat) = render_frame(&app);
     let roll_bounds = dl_pat
         .hits()
@@ -3726,7 +3781,7 @@ fn shift_drag_marquee_overlay_multi_note_and_multi_placement_drag_and_alt_duplic
         .clone();
     assert_ne!(moved_notes, sel_notes_before_drag);
     assert_eq!(moved_notes.len(), sel_notes_before_drag.len());
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document().project(),
         &proj_before_note_move,
@@ -3735,8 +3790,9 @@ fn shift_drag_marquee_overlay_multi_note_and_multi_placement_drag_and_alt_duplic
 
     // 3. Arrange: `Shift + Left-Drag` across 2 lanes selects placements across both lanes, and
     //    `Alt + Left-Drag` on a selected placement duplicates the multi-lane group atomically!
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(Action::Edit {
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::SetBars { bars: 32 },
     })
     .unwrap();
@@ -3807,7 +3863,7 @@ fn shift_drag_marquee_overlay_multi_note_and_multi_placement_drag_and_alt_duplic
         app.document().revision() > rev_before_dup,
         "Alt + Left-Drag on a selected placement must duplicate the multi-lane group"
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document().project(),
         &proj_before_dup,
@@ -3828,9 +3884,9 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
     // 1. Single-clicking a discrete `ParamRef` switch (`Waveform` on VCO) steps cleanly on EVERY click
     //    (even rapid consecutive clicks within double-click window without hijacking into ValueInput!).
     let rack_id = app.document().project().voice_racks().next().unwrap().id;
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
-    app.apply(
+    app.pointer_lens(
         crate::focused_source(&app).sound(cadence_app::pointer::SoundOp::SelectRackModule(1)),
     )
     .unwrap();
@@ -3974,7 +4030,7 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
             .position(|m| m.kind == Some(cadence_core::rack::ModuleKindTag::Out))
             .expect("Out module pill")
     };
-    app.apply(
+    app.pointer_lens(
         crate::focused_source(&app)
             .sound(cadence_app::pointer::SoundOp::SelectRackModule(out_slot)),
     )
@@ -4024,9 +4080,9 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
         out_before,
         "single Left-Click on Bus Out control must cycle Rack output routing target immediately"
     );
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
-    app.apply(
+    app.pointer_lens(
         crate::focused_source(&app).sound(cadence_app::pointer::SoundOp::SelectRackModule(1)),
     )
     .unwrap();
@@ -4067,7 +4123,7 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
 
     // 5. Rigid `PatternMultiNote` left-wall clamping + direction reversal without offset hysteresis,
     //    plus `Alt + Left-Drag` mid-drag ghost preview quads!
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Clamp Pair".into()),
         body: NodeBody::Notes {
             length_steps: 16,
@@ -4090,8 +4146,9 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
         },
     })
     .unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
-    app.apply(
+    app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+        .unwrap();
+    app.pointer_material(
         cadence_app::pointer::MaterialOp::MarqueeSelectPatternNotes {
             start_step: 0,
             end_step: 8,
@@ -4238,13 +4295,13 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
     // 6. Folded shared-instrument Arrange lanes (`toggle_instrument_lanes_folded`): horizontal multi-placement
     //    `Left-Drag` shifts placements in time while preserving each placement's distinct underlying `lane_id`!
     let clamp_node = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::SetBars { bars: 32 },
     })
     .unwrap();
     let shared_rack = app.document().project().lanes[0].rack;
     let lane_a = app.document().project().lanes[0].id;
-    app.apply(Action::CreateLane {
+    app.author(cadence_app::ScoreEdit::CreateLane {
         name: "Lead Layer B".into(),
         rack: shared_rack,
     })
@@ -4252,27 +4309,28 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
     let lane_b = app.editor().workspace().selection().lane().unwrap();
     let pid_a = 9_701;
     let pid_b = 9_702;
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::PutPlacement {
             lane: lane_a,
             placement: cadence_core::material::Placement::new(pid_a, clamp_node, 256, 16),
         },
     })
     .unwrap();
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::PutPlacement {
             lane: lane_b,
             placement: cadence_core::material::Placement::new(pid_b, clamp_node, 272, 16),
         },
     })
     .unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: lane_a })
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
+    app.pointer_score(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: lane_a })
         .unwrap();
     // Fold the shared-instrument group (`toggle_fold_shared_lanes`) into row 0 (`folded_count == Some(2)`)!
-    app.apply(cadence_app::StudioCommand::ToggleFoldSharedLanes)
+    app.studio(cadence_app::StudioCommand::ToggleFoldSharedLanes)
         .unwrap();
-    app.apply(cadence_app::pointer::ScoreOp::MarqueeSelectArrange {
+    app.pointer_score(cadence_app::pointer::ScoreOp::MarqueeSelectArrange {
         start_row: 0,
         end_row: 0,
         start_step: 256,
@@ -4295,7 +4353,7 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
                 .any(|id| id == pid_b)
     );
     // Scroll Arrange to bar 16 (step 256) so `pid_a` is visible on the folded row, then drag +1 bar!
-    app.apply(ViewportOp::ScrollDeck {
+    app.view(ViewportOp::ScrollDeck {
         target: ViewportTarget::active(DeckKind::Arrange),
         delta_x: 16.0,
         delta_y: 0.0,
@@ -4368,7 +4426,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     let mut ctrl = PointerController::default();
 
     // Empty views create directly through the same actions as populated views.
-    app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
     let (f_empty_bank, dl_empty_bank) = render_frame(&app);
     click_target(
         &mut ctrl,
@@ -4384,10 +4442,11 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     app.press_keys(["q"]).unwrap();
     assert!(app.projection(&Default::default()).authoring().is_none());
     assert_eq!(app.document().project().nodes.len(), 1);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(app.document().project().nodes.is_empty());
 
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
     let (f_empty_arr, dl_empty_arr) = render_frame(&app);
     click_target(
         &mut ctrl,
@@ -4399,7 +4458,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     assert!(app.projection(&Default::default()).authoring().is_none());
     assert_eq!(app.document().project().lanes.len(), 1);
     assert_eq!(app.document().project().voice_rack_count(), 1);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(app.document().project().lanes.is_empty());
     assert_eq!(app.document().project().voice_rack_count(), 0);
 
@@ -4524,7 +4583,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     top_perc.root_midi = 58;
     top_perc.choke_group = None;
     expanded_rack.zones.push(top_perc);
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::UpdateRackVoice {
             id: kit_rack_id,
             voice: expanded_rack,
@@ -4700,18 +4759,16 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         }],
         ..RackPatch::default()
     };
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::UpdateRackVoice {
             id: kit_rack_id,
             voice: pb_rack,
         },
     })
     .unwrap();
-    app.apply(
-        crate::focused_source(&app).sound(cadence_app::pointer::SoundOp::SelectRackTab(
-            RackTab::Patchbay,
-        )),
-    )
+    app.pointer_lens(crate::focused_source(&app).sound(
+        cadence_app::pointer::SoundOp::SelectRackTab(RackTab::Patchbay),
+    ))
     .unwrap();
     let (_, dl_pb) = render_frame(&app);
     // Unpatched module `4` ("Unpatched Filter") MUST still emit both output and input `PatchbayPort` hit circles!
@@ -4781,7 +4838,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         InPort::PwCv,
         "dropping a patch cable onto VCO's PwCv jack socket must connect directly to InPort::PwCv"
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     // Every Bezier curve in Patchbay (including backward `Env col 1 -> VCO col 0` and same-column `Mod VCO -> Carrier VCO`)
     // must start strictly at the source module's right-edge output jack and end strictly at the destination's left-edge input jack!
     let m1_card = find_first_entry(&dl_pb, |e| {
@@ -4847,7 +4904,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         "Patchbay inspector copy must say `Drag port to patch` without stale `c patch`"
     );
 
-    app.apply(
+    app.pointer_lens(
         crate::focused_source(&app)
             .sound(cadence_app::pointer::SoundOp::DisconnectRackCable { cable_id: 11 }),
     )
@@ -4861,14 +4918,14 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
 
     // 6. Unassigned `Sampler` Quick-card prompt & `Resonator` primary-source fallback on `PINS Quick`!
     let blank_sampler_rack = RackPatch::from_template(cadence_core::rack::RackTemplate::Sampler);
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::UpdateRackVoice {
             id: kit_rack_id,
             voice: blank_sampler_rack,
         },
     })
     .unwrap();
-    app.apply(
+    app.pointer_lens(
         crate::focused_source(&app)
             .sound(cadence_app::pointer::SoundOp::SelectRackTab(RackTab::Panel)),
     )
@@ -4914,7 +4971,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         panel_pins: Vec::new(),
         ..RackPatch::default()
     };
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::UpdateRackVoice {
             id: kit_rack_id,
             voice: resonator_only_rack,
@@ -4937,7 +4994,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
 
     // Also verify `ADD ZONE -> 8 (Blank Synth Kit)` on a rack with a full-keyboard `0..=127` zone
     // appends BD (36), SD (37), CH (42), OH (46) on their canonical drum pad keys without stacking onto MIDI 127:
-    app.apply(
+    app.pointer_lens(
         crate::focused_source(&app)
             .sound(cadence_app::pointer::SoundOp::SelectRackTab(RackTab::Zones)),
     )
@@ -4966,7 +5023,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     let mut pitch_app =
         App::new_in_memory(Project::empty(), PathBuf::from("arrange_kit_framing.json")).unwrap();
     pitch_app
-        .apply(Action::CreateNode {
+        .author(cadence_app::MaterialEdit::CreateNode {
             name: Some("LeadNotes".into()),
             body: cadence_core::material::NodeBody::Notes {
                 length_steps: 16,
@@ -4976,7 +5033,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         .unwrap();
     let lead_node = pitch_app.document().project().nodes[0].id;
     pitch_app
-        .apply(Action::CreateNode {
+        .author(cadence_app::MaterialEdit::CreateNode {
             name: Some("KitNotes".into()),
             body: cadence_core::material::NodeBody::Notes {
                 length_steps: 16,
@@ -4986,7 +5043,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         .unwrap();
     let kit_node = pitch_app.document().project().nodes[1].id;
     pitch_app
-        .apply(Action::CreateRack {
+        .author(cadence_app::RackOp::CreateRack {
             name: "LeadSynth".into(),
             role: RackRole::Voice,
             sound: Some(cadence_app::workflow::SoundChoice::Template(
@@ -4996,7 +5053,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         .unwrap();
     let lead_rack = pitch_app.document().project().racks[0].id;
     pitch_app
-        .apply(Action::CreateRack {
+        .author(cadence_app::RackOp::CreateRack {
             name: "DrumSynth".into(),
             role: RackRole::Voice,
             sound: Some(cadence_app::workflow::SoundChoice::Template(
@@ -5006,21 +5063,21 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         .unwrap();
     let kit_rack = pitch_app.document().project().racks[1].id;
     pitch_app
-        .apply(Action::CreateLane {
+        .author(cadence_app::ScoreEdit::CreateLane {
             name: "Lead".into(),
             rack: lead_rack,
         })
         .unwrap();
     let melodic_lane_id = pitch_app.document().project().lanes[0].id;
     pitch_app
-        .apply(Action::CreateLane {
+        .author(cadence_app::ScoreEdit::CreateLane {
             name: "Drums".into(),
             rack: kit_rack,
         })
         .unwrap();
     let drum_lane_id = pitch_app.document().project().lanes[1].id;
     pitch_app
-        .apply(Action::PlaceNode {
+        .author(cadence_app::ScoreEdit::PlaceNode {
             lane: melodic_lane_id,
             node: lead_node,
             start_step: 0,
@@ -5033,7 +5090,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         .unwrap();
     let melodic_pl_id = pitch_app.document().project().lanes[0].placements[0].id;
     pitch_app
-        .apply(Action::PlaceNode {
+        .author(cadence_app::ScoreEdit::PlaceNode {
             lane: drum_lane_id,
             node: kit_node,
             start_step: 0,
@@ -5046,14 +5103,14 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         .unwrap();
     let drum_pl_id = pitch_app.document().project().lanes[1].placements[0].id;
     pitch_app
-        .apply(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+        .pointer_score(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
             lane_id: melodic_lane_id,
             placement_id: melodic_pl_id,
             start_step: 0,
         })
         .unwrap();
     pitch_app
-        .apply(ViewportOp::ScrollDeck {
+        .view(ViewportOp::ScrollDeck {
             target: ViewportTarget::active(DeckKind::Pattern),
             delta_x: 0.0,
             delta_y: 15.0,
@@ -5067,7 +5124,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         15
     );
     pitch_app
-        .apply(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+        .pointer_score(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
             lane_id: drum_lane_id,
             placement_id: drum_pl_id,
             start_step: 0,
@@ -5084,7 +5141,9 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
 
     // 7. `Signal Graph` & `Composition Graph` double-click dive into `Pattern` and `Rack`!
     let mut g_app = demo_app("graph_dive_ux");
-    g_app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    g_app
+        .studio(StudioCommand::GoDeck(DeckKind::Graph))
+        .unwrap();
     let (f_sig, dl_sig) = render_frame(&g_app);
     double_click_target(
         &mut ctrl,
@@ -5099,7 +5158,9 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         "double-clicking a Pattern node in Signal Graph must dive into Pattern"
     );
 
-    g_app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    g_app
+        .studio(StudioCommand::GoDeck(DeckKind::Graph))
+        .unwrap();
     let (f_sig2, dl_sig2) = render_frame(&g_app);
     double_click_target(
         &mut ctrl,
@@ -5114,7 +5175,9 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         "double-clicking a Lane node in Signal Graph must open its Sound Rack"
     );
 
-    g_app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    g_app
+        .studio(StudioCommand::GoDeck(DeckKind::Graph))
+        .unwrap();
     let (f_sig3, dl_sig3) = render_frame(&g_app);
     double_click_target(
         &mut ctrl,
@@ -5129,9 +5192,11 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         "double-clicking a Voice Rack node in Signal Graph must dive into Rack"
     );
 
-    g_app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     g_app
-        .apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+        .studio(StudioCommand::GoDeck(DeckKind::Graph))
+        .unwrap();
+    g_app
+        .studio(StudioCommand::SetGraphMode(GraphMode::Composition))
         .unwrap();
     let (f_comp, dl_comp) = render_frame(&g_app);
     double_click_target(
@@ -5212,7 +5277,7 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
     // 1. Open `Section ~Verse` in standalone `Orbit` Lens: hovering `Bass` PartPill
     //    and pressing `S` / `W` toggles `SetLaneSolo` / `SetLaneMuted` on `Bass`
     //    instead of Mixer Rack solo/mute!
-    app.apply(cadence_app::pointer::ScoreOp::OpenArrangeSection {
+    app.pointer_score(cadence_app::pointer::ScoreOp::OpenArrangeSection {
         instance_id: verse_inst1,
     })
     .unwrap();
@@ -5277,7 +5342,7 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
 
     // 3. Select Bass placement ring in Orbit: hovering sibling `Kick` PhaseHandle
     //    and pressing `S` / `W` toggles `Kick` lane solo/mute!
-    app.apply(cadence_app::pointer::ScoreOp::SelectOrbitPlacement {
+    app.pointer_score(cadence_app::pointer::ScoreOp::SelectOrbitPlacement {
         lane_id: bass_lane,
         placement_id: verse_bass_pl,
         start_step: 0,
@@ -5319,7 +5384,7 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
     // 4. While `Pattern` is the active pane (and even with an Arrange multi-selection active),
     //    hovering an `ArrangeHit::Placement` (`Clap`) and pressing `S` / `W`
     //    toggles `SetLaneSolo` / `SetLaneMuted` on `Clap` directly!
-    app.apply(cadence_app::pointer::ScoreOp::MarqueeSelectArrange {
+    app.pointer_score(cadence_app::pointer::ScoreOp::MarqueeSelectArrange {
         start_row: 0,
         end_row: 1,
         start_step: 0,
@@ -5368,7 +5433,7 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
     //     OrbitPartPill and pressing `S` solos `Bass` AND syncs `arrange_ui.step` to `384` (never
     //     `0` or `128`), and clicking `OrbitPartPill` opens `PLACEMENT Bass Line · Bass · B25`!
     app.press_keys(["Esc"]).unwrap(); // clear Arrange multi-selection
-    app.apply(cadence_app::pointer::ScoreOp::OpenArrangeSection {
+    app.pointer_score(cadence_app::pointer::ScoreOp::OpenArrangeSection {
         instance_id: chorus_inst2,
     })
     .unwrap();
@@ -5499,7 +5564,7 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
 #[test]
 fn rack_module_bypass_and_kit_zone_mute_solo_dispatch_via_hover_and_clicks() {
     let mut app = App::new_in_memory(Project::empty(), "rack_byp_ms.json".into()).unwrap();
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "Kit".into(),
         role: RackRole::Voice,
         sound: Some(cadence_app::workflow::SoundChoice::Template(
@@ -5508,12 +5573,14 @@ fn rack_module_bypass_and_kit_zone_mute_solo_dispatch_via_hover_and_clicks() {
     })
     .unwrap();
     let rack_id = app.document().project().racks[0].id;
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
-    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+    app.studio(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
-    app.apply(crate::focused_source(&app).sound(cadence_app::pointer::SoundOp::ToggleRackKitGrid))
-        .unwrap();
+    app.pointer_lens(
+        crate::focused_source(&app).sound(cadence_app::pointer::SoundOp::ToggleRackKitGrid),
+    )
+    .unwrap();
 
     let mut ctrl = PointerController::new();
     let (frame, dl) = render_frame(&app);
@@ -5568,7 +5635,7 @@ fn rack_module_bypass_and_kit_zone_mute_solo_dispatch_via_hover_and_clicks() {
     );
 
     // 3. Open zone 0 circuit, hover a bypassable module pill, press `w` -> bypassed, then click `BYP` pill -> active.
-    app.apply(
+    app.pointer_lens(
         crate::focused_source(&app).sound(cadence_app::pointer::SoundOp::SelectRackKitZone(0)),
     )
     .unwrap();
@@ -5645,7 +5712,7 @@ fn bus_and_master_sound_rack_chain_and_add_effect_radial_dispatch() {
     use cadence_core::mixer::EffectKindTag::{Eq, Limiter};
     for (target_rack, kind) in [(bus_ref, Eq), (RackRef::Master, Limiter)] {
         // Seed one FX device on the Bus/Master chain before opening the Mixer strip.
-        app.apply(Action::AddEffect {
+        app.author(cadence_app::RackOp::AddEffect {
             rack: target_rack,
             kind,
         })
@@ -5661,9 +5728,9 @@ fn bus_and_master_sound_rack_chain_and_add_effect_radial_dispatch() {
             .id;
 
         // (a) Double-clicking the Bus/Master Mixer strip opens its unified Sound Rack.
-        app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
         let (f_mix, dl_mix) = render_frame(&app);
         let mut ctrl = PointerController::new();
@@ -5706,7 +5773,7 @@ fn bus_and_master_sound_rack_chain_and_add_effect_radial_dispatch() {
             Some(RadialTarget::AddRackEffect { rack: target_rack }),
             "RackHit::AddChainEffect must open AddRackEffect radial for {target_rack:?}"
         );
-        app.apply(cadence_app::StudioCommand::DismissOverlay)
+        app.studio(cadence_app::StudioCommand::DismissOverlay)
             .unwrap();
 
         // (c) Clicking `RackHit::ChainEffect(id)` edits that Effect IN-PLACE inside the Sound Rack.
@@ -5745,7 +5812,7 @@ fn bus_and_master_sound_rack_chain_and_add_effect_radial_dispatch() {
             Some(RadialTarget::AddRackModulator { rack: target_rack }),
             "RackHit::AddModulator must open AddRackModulator radial for {target_rack:?}"
         );
-        app.apply(cadence_app::StudioCommand::DismissOverlay)
+        app.studio(cadence_app::StudioCommand::DismissOverlay)
             .unwrap();
 
         let (f_out, dl_out) = render_frame(&app);

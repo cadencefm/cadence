@@ -456,7 +456,7 @@ impl crate::workspace::Workspace {
 
 impl Document {
     /// All project nodes eligible as a Filter rhythmic envelope trigger source,
-    /// matching `Project::validate()` and `Action::SetFilterEnvSource` (all non-Degree nodes).
+    /// matching `Project::validate()` and `RackOp::SetFilterEnvSource` (all non-Degree nodes).
     pub(crate) fn filter_env_node_candidates(&self) -> Vec<Id> {
         let project = self.project();
         let counts = project.pointer_counts();
@@ -1328,13 +1328,13 @@ mod tests {
             rack: rack0,
             param: OutParam::Pan,
         };
-        app.apply(Action::SetSectionValue {
+        app.author(crate::ScoreEdit::SetSectionValue {
             section: sec_id,
             address: gain_addr,
             value: Some(0.5),
         })
         .unwrap();
-        app.apply(Action::SetInstanceValue {
+        app.author(crate::ScoreEdit::SetInstanceValue {
             instance: inst.id,
             address: pan_addr,
             value: Some(0.0),
@@ -1348,21 +1348,21 @@ mod tests {
             .unwrap()
             .length_steps;
         let len_target = ScoreControl::SectionLength(sec_id);
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: len_target,
             direction: 1,
             coarse: false,
             repeat: false,
         })
         .unwrap();
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: len_target,
             direction: 1,
             coarse: false,
             repeat: true,
         })
         .unwrap();
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: len_target,
             direction: 1,
             coarse: false,
@@ -1377,7 +1377,7 @@ mod tests {
                 .length_steps
                 > orig_len
         );
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(
             app.document()
                 .project()
@@ -1398,21 +1398,21 @@ mod tests {
             .key
             .clone();
         let key_target = ScoreControl::SectionKey(sec_id);
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: key_target,
             direction: 1,
             coarse: false,
             repeat: false,
         })
         .unwrap();
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: key_target,
             direction: 1,
             coarse: false,
             repeat: true,
         })
         .unwrap();
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: key_target,
             direction: 1,
             coarse: false,
@@ -1428,7 +1428,7 @@ mod tests {
                 .key,
             orig_key
         );
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(
             app.document()
                 .project()
@@ -1453,21 +1453,21 @@ mod tests {
         };
         let orig_sec_val = read_sec_val(&app);
         let sec_val_target = ScoreControl::Pin(ScorePin::section(sec_id, gain_addr));
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: sec_val_target,
             direction: 1,
             coarse: false,
             repeat: false,
         })
         .unwrap();
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: sec_val_target,
             direction: 1,
             coarse: false,
             repeat: true,
         })
         .unwrap();
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: sec_val_target,
             direction: 1,
             coarse: false,
@@ -1475,7 +1475,7 @@ mod tests {
         })
         .unwrap();
         assert_ne!(read_sec_val(&app), orig_sec_val);
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(
             read_sec_val(&app),
             orig_sec_val,
@@ -1495,21 +1495,21 @@ mod tests {
         };
         let orig_inst_val = read_inst_val(&app);
         let inst_val_target = ScoreControl::Pin(ScorePin::instance(inst.id, pan_addr));
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: inst_val_target,
             direction: 1,
             coarse: false,
             repeat: false,
         })
         .unwrap();
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: inst_val_target,
             direction: 1,
             coarse: false,
             repeat: true,
         })
         .unwrap();
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: inst_val_target,
             direction: 1,
             coarse: false,
@@ -1517,7 +1517,7 @@ mod tests {
         })
         .unwrap();
         assert_ne!(read_inst_val(&app), orig_inst_val);
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(
             read_inst_val(&app),
             orig_inst_val,
@@ -1554,21 +1554,21 @@ mod tests {
             .conductor
             .time_signature;
         let ts_target = ScoreControl::SectionTimeSignature(sec_id);
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: ts_target,
             direction: 1,
             coarse: false,
             repeat: false,
         })
         .unwrap();
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: ts_target,
             direction: 1,
             coarse: false,
             repeat: true,
         })
         .unwrap();
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: ts_target,
             direction: 1,
             coarse: false,
@@ -1584,7 +1584,7 @@ mod tests {
                 .time_signature,
             orig_ts
         );
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(
             app.document()
                 .project()
@@ -1607,14 +1607,14 @@ mod tests {
             .unwrap()
             .context;
         let ctx_target = ScoreControl::PlacementContext(pl_id);
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: ctx_target,
             direction: 1,
             coarse: false,
             repeat: false,
         })
         .unwrap();
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: ctx_target,
             direction: 1,
             coarse: false,
@@ -1631,7 +1631,7 @@ mod tests {
             .unwrap()
             .context;
         assert_ne!(after_ctx, orig_ctx);
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(
             app.editor()
                 .workspace()
@@ -1654,21 +1654,21 @@ mod tests {
             .phase()
             .unwrap();
         let phase_target = ScoreControl::PlacementPhase(pl_id);
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: phase_target,
             direction: 1,
             coarse: false,
             repeat: false,
         })
         .unwrap();
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: phase_target,
             direction: 1,
             coarse: false,
             repeat: true,
         })
         .unwrap();
-        app.apply(ScoreGesture::Nudge {
+        app.author(ScoreGesture::Nudge {
             target: phase_target,
             direction: 1,
             coarse: false,
@@ -1685,7 +1685,7 @@ mod tests {
                 .unwrap(),
             orig_phase
         );
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(
             app.editor()
                 .workspace()

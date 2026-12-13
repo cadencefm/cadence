@@ -57,6 +57,61 @@ impl MidiSource {
         matches!(self, Self::PitchBend { channel } if channel.is_none_or(|c| c == ch))
     }
 
+    pub fn matches_message(self, message: crate::runtime::MidiMessage) -> bool {
+        use crate::runtime::MidiMessage;
+        match message {
+            MidiMessage::Control {
+                channel,
+                controller,
+                ..
+            } => self.matches_cc(channel, controller),
+            MidiMessage::NoteOn { channel, note, .. } | MidiMessage::NoteOff { channel, note } => {
+                self.matches_note(channel, note)
+            }
+            MidiMessage::PitchBend { channel, .. } => self.matches_pitch_bend(channel),
+            _ => false,
+        }
+    }
+
+    /// True if this binding is pinned to one MIDI channel rather than matching omni (`None`).
+    pub const fn is_exact_channel(self) -> bool {
+        match self {
+            Self::Cc { channel, .. } | Self::Note { channel, .. } | Self::PitchBend { channel } => {
+                channel.is_some()
+            }
+        }
+    }
+
+    /// True if both sources can match at least one identical incoming MIDI message
+    /// (for example an exact-channel `Some(0)` and an omni `None` binding on the same CC).
+    pub const fn overlaps(self, other: Self) -> bool {
+        const fn channels_overlap(a: Option<u8>, b: Option<u8>) -> bool {
+            match (a, b) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            }
+        }
+        match (self, other) {
+            (Self::Cc { channel: a, cc: ca }, Self::Cc { channel: b, cc: cb }) => {
+                ca == cb && channels_overlap(a, b)
+            }
+            (
+                Self::Note {
+                    channel: a,
+                    note: na,
+                },
+                Self::Note {
+                    channel: b,
+                    note: nb,
+                },
+            ) => na == nb && channels_overlap(a, b),
+            (Self::PitchBend { channel: a }, Self::PitchBend { channel: b }) => {
+                channels_overlap(a, b)
+            }
+            _ => false,
+        }
+    }
+
     pub fn short_badge(self) -> String {
         match self {
             Self::Cc { cc, .. } => format!("CC {cc}"),

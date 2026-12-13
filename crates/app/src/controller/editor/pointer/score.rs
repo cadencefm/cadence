@@ -1,7 +1,7 @@
 use super::*;
 use crate::controller::dispatch::SelectionEdit;
 
-/// Score commands dispatched through [`App::apply`].
+/// Score commands dispatched through [`App::pointer_score`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScoreOp {
     SeekArrangeStep {
@@ -106,24 +106,55 @@ pub enum ScoreOp {
     },
 }
 
+/// Typed outcome of resolving a score pointer operation.
+///
+/// Score gestures can navigate, edit arrangement/score state, and trigger live
+/// section looping or lane mix flags, never session/file/quit/hardware actions.
+pub(in crate::controller) enum ScoreOutcome {
+    Done,
+    Message(String),
+    LeaveFollow(Option<String>),
+    Seek(u32),
+    Visit(crate::workspace::Visit),
+    Cursor(Cursor),
+    View(ViewOp),
+    LoopSection(Id),
+    ToggleLaneMix {
+        lane_id: Id,
+        flag: MixFlag,
+    },
+    InspectLane(Id),
+    ReplaceLaneRack(Id),
+    ReplacePlacement(Id),
+    EditSection(Id),
+    QuickAddLane,
+    ScoreGesture(ScoreGesture),
+    NudgeLaneTranspose {
+        lane_id: Id,
+        delta: i8,
+        repeat: bool,
+    },
+    Select(SelectionEdit),
+}
+
 impl ScoreOp {
-    pub(in crate::controller::editor) fn resolve(
+    pub(in crate::controller) fn resolve(
         self,
         document: &Document,
         workspace: &mut crate::workspace::Workspace,
         drag: PointerDragSession,
-    ) -> Result<Reply> {
+    ) -> Result<ScoreOutcome> {
         use crate::workspace::{PlacementVisit, ScoreRange, Visit};
         let project = document.project();
         let nudge = |target| {
-            Reply::command(ScoreGesture::Nudge {
+            ScoreOutcome::ScoreGesture(ScoreGesture::Nudge {
                 target,
                 direction: 1,
                 coarse: false,
                 repeat: false,
             })
         };
-        let section = |id, focus| Reply::Visit(Visit::Section { id, focus });
+        let section = |id, focus| ScoreOutcome::Visit(Visit::Section { id, focus });
         let select = |workspace: &mut crate::workspace::Workspace, range| {
             let message = workspace.select_score_range(project, range).map(|count| {
                 format!(
@@ -131,29 +162,29 @@ impl ScoreOp {
                     if count == 1 { "" } else { "s" }
                 )
             });
-            Reply::LeaveFollow(message)
+            ScoreOutcome::LeaveFollow(message)
         };
         Ok(match self {
             Self::SeekArrangeStep { step } => {
                 let step = step.min(project.arrangement_steps().saturating_sub(1) as u32);
                 workspace.anchor_score_selection(project, None, step);
-                Reply::Seek(step)
+                ScoreOutcome::Seek(step)
             }
             Self::SelectArrangeSection { instance_id } => {
                 if project.instance(instance_id).is_some() {
                     section(instance_id, false)
                 } else {
-                    Reply::Done
+                    ScoreOutcome::Done
                 }
             }
             Self::OpenArrangeSection { instance_id } => section(instance_id, true),
             Self::SelectFormSection { section_id } => {
                 let instances = project.instances_of(section_id);
                 let Some(section) = project.section(section_id) else {
-                    return Ok(Reply::Done);
+                    return Ok(ScoreOutcome::Done);
                 };
                 if instances.is_empty() {
-                    return Ok(Reply::Done);
+                    return Ok(ScoreOutcome::Done);
                 }
                 let cursor = workspace.arrange().step;
                 let position = instances.iter().position(|i| {
@@ -161,13 +192,13 @@ impl ScoreOp {
                         .contains(&cursor)
                 });
                 let next = position.map_or(0, |i| (i + 1) % instances.len());
-                Reply::Visit(Visit::Section {
+                ScoreOutcome::Visit(Visit::Section {
                     id: instances[next].id,
                     focus: false,
                 })
             }
-            Self::QuickAddSection => Reply::command(ScoreGesture::AppendSection),
-            Self::ToggleScoreCompare => Reply::Message(
+            Self::QuickAddSection => ScoreOutcome::ScoreGesture(ScoreGesture::AppendSection),
+            Self::ToggleScoreCompare => ScoreOutcome::Message(
                 if workspace.toggle_score_compare() {
                     "Score Compare ON (input vs output)"
                 } else {
@@ -177,7 +208,7 @@ impl ScoreOp {
             ),
             Self::SetScoreInlineFocus(focus) => {
                 workspace.set_score_inline(focus);
-                Reply::Done
+                ScoreOutcome::Done
             }
             Self::CyclePlacementPhase { placement_id } => {
                 nudge(ScoreControl::PlacementPhase(placement_id))
@@ -185,50 +216,42 @@ impl ScoreOp {
             Self::TogglePlacementOwn { placement_id } => {
                 nudge(ScoreControl::PlacementScope(placement_id))
             }
-            Self::OpenPlacementReplacePicker { placement_id } => Reply::command(
-                StudioCommand::ReplacePlacement(placement_id, Replacement::Node),
-            ),
+            Self::OpenPlacementReplacePicker { placement_id } => {
+                ScoreOutcome::ReplacePlacement(placement_id)
+            }
             Self::OpenPlacementLocalSteps { placement_id } => {
-                Reply::command(Action::OpenLocalScope {
+                ScoreOutcome::View(ViewOp::OpenLocalScope {
                     placement: Some(placement_id),
                 })
             }
-            Self::OpenLaneReplaceRack { lane_id } => Reply::ReplaceLaneRack(lane_id),
-            Self::LoopSection { section_id } => Reply::command(Action::LoopSection {
-                section: section_id,
-            }),
+            Self::OpenLaneReplaceRack { lane_id } => ScoreOutcome::ReplaceLaneRack(lane_id),
+            Self::LoopSection { section_id } => ScoreOutcome::LoopSection(section_id),
             Self::AppendSectionPass { section_id } => {
-                Reply::command(ScoreGesture::AppendPass(section_id))
+                ScoreOutcome::ScoreGesture(ScoreGesture::AppendPass(section_id))
             }
-            Self::EditSection { section_id } => Reply::command(StudioCommand::Workflow(
-                WorkflowKind::EditSection(section_id),
-            )),
-            Self::NudgeLaneTranspose { lane_id, delta } => Reply::command(HandGesture::Nudge {
-                address: ParamRef::Lane {
-                    lane: lane_id,
-                    slot: VoiceSlotParam::Transpose,
-                },
-                direction: delta,
-                coarse: false,
+            Self::EditSection { section_id } => ScoreOutcome::EditSection(section_id),
+            Self::NudgeLaneTranspose { lane_id, delta } => ScoreOutcome::NudgeLaneTranspose {
+                lane_id,
+                delta,
                 repeat: drag.is_active(),
-            }),
-            Self::SelectArrangeLane { lane_id } => Reply::command(Cursor::Lane(lane_id)),
-            Self::OpenArrangeLane { lane_id } => {
-                Reply::command(StudioCommand::InspectLane(lane_id))
-            }
-            Self::ToggleLaneMute { lane_id } => {
-                Reply::command(Command::ToggleMute(MixTarget::Lane(lane_id)))
-            }
-            Self::ToggleLaneSolo { lane_id } => {
-                Reply::command(Command::ToggleSolo(MixTarget::Lane(lane_id)))
-            }
+            },
+            Self::SelectArrangeLane { lane_id } => ScoreOutcome::Cursor(Cursor::Lane(lane_id)),
+            Self::OpenArrangeLane { lane_id } => ScoreOutcome::InspectLane(lane_id),
+            Self::ToggleLaneMute { lane_id } => ScoreOutcome::ToggleLaneMix {
+                lane_id,
+                flag: MixFlag::Mute,
+            },
+            Self::ToggleLaneSolo { lane_id } => ScoreOutcome::ToggleLaneMix {
+                lane_id,
+                flag: MixFlag::Solo,
+            },
             Self::CreateAndPlacePatternAt { lane_id, step } => {
-                Reply::Select(SelectionEdit::CreatePlacement {
+                ScoreOutcome::Select(SelectionEdit::CreatePlacement {
                     lane: lane_id,
                     step,
                 })
             }
-            Self::QuickAddLane => Reply::command(StudioCommand::QuickAddLane),
+            Self::QuickAddLane => ScoreOutcome::QuickAddLane,
             Self::SelectOrbitPlacement {
                 lane_id,
                 placement_id,
@@ -241,9 +264,9 @@ impl ScoreOp {
                 start_step,
             } => {
                 if !workspace.pick_placement(project, lane_id, placement_id, start_step) {
-                    return Ok(Reply::Done);
+                    return Ok(ScoreOutcome::Done);
                 }
-                Reply::LeaveFollow(None)
+                ScoreOutcome::LeaveFollow(None)
             }
             Self::OpenArrangePlacement {
                 lane_id,
@@ -255,7 +278,7 @@ impl ScoreOp {
                 placement_id,
                 start_step,
                 open: true,
-            } => Reply::Visit(Visit::Placement(PlacementVisit::Hit {
+            } => ScoreOutcome::Visit(Visit::Placement(PlacementVisit::Hit {
                 lane: lane_id,
                 placement: placement_id,
                 step: start_step,
@@ -264,7 +287,7 @@ impl ScoreOp {
                 lane_id,
                 placement_id,
                 new_start_step,
-            } => Reply::Select(SelectionEdit::DuplicatePlacement {
+            } => ScoreOutcome::Select(SelectionEdit::DuplicatePlacement {
                 placement: placement_id,
                 lane: Some(lane_id),
                 step: Some(new_start_step),
@@ -296,7 +319,7 @@ impl ScoreOp {
                 items,
                 delta_lane,
                 delta_steps,
-            } => Reply::Select(SelectionEdit::Placements {
+            } => ScoreOutcome::Select(SelectionEdit::Placements {
                 items,
                 delta_lane,
                 delta_steps,
@@ -305,7 +328,9 @@ impl ScoreOp {
             Self::OpenOrbitLens { instance_id } => {
                 match instance_id.or_else(|| workspace.active_orbit_instance_id(project)) {
                     Some(id) => section(id, true),
-                    None => Reply::command(WorkspaceOp::OpenDeck(DeckKind::Orbit)),
+                    None => ScoreOutcome::View(ViewOp::Workspace(WorkspaceOp::OpenDeck(
+                        DeckKind::Orbit,
+                    ))),
                 }
             }
         })

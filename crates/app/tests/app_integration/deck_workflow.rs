@@ -3,9 +3,7 @@ use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_app::pointer::{HoveredContext, HoveredEntity};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::StudioCommand;
-use cadence_app::{
-    Action, App, ControlTarget, Detail, EditScope, Focus, PlacedSound, RackTab, Workspace,
-};
+use cadence_app::{App, ControlTarget, Detail, EditScope, Focus, PlacedSound, RackTab, Workspace};
 use cadence_core::{
     material::{
         Edit, Launchable, Node, NodeBody, PhaseMode, Project, TransformOp, ValuePoint, ValueUnit,
@@ -28,7 +26,7 @@ fn note_events(degrees: &[i16]) -> Vec<NoteEvent> {
 
 fn app() -> App {
     let mut app = empty_app();
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: "One".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 5,
@@ -40,12 +38,12 @@ fn app() -> App {
     })
     .unwrap();
     let one_node = app.document().project().lanes[0].placements[0].node;
-    app.apply(Action::RenameNode {
+    app.author(cadence_app::MaterialEdit::RenameNode {
         node: one_node,
         name: Some("One motif".into()),
     })
     .unwrap();
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: "Two".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 7,
@@ -57,13 +55,14 @@ fn app() -> App {
     })
     .unwrap();
     let two_node = app.document().project().lanes[1].placements[0].node;
-    app.apply(Action::RenameNode {
+    app.author(cadence_app::MaterialEdit::RenameNode {
         node: two_node,
         name: Some("Two motif".into()),
     })
     .unwrap();
     let one_motif = node_id(&app, "One motif");
-    app.apply(Action::SelectNode { node: one_motif }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: one_motif })
+        .unwrap();
     app
 }
 fn node_id(app: &App, name: &str) -> u64 {
@@ -91,8 +90,8 @@ fn home_stops_globally_and_preserves_entry_cursor_and_score() {
         let mut a = app();
         let before = a.document().project().clone();
         let revision = a.document().revision();
-        a.apply(cadence_app::Cursor::Score(None, 64)).unwrap();
-        a.apply(cadence_app::Cursor::Step(3)).unwrap();
+        a.view(cadence_app::Cursor::Score(None, 64)).unwrap();
+        a.view(cadence_app::Cursor::Step(3)).unwrap();
         a.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
             absolute_step: 51,
             next_step: 51 + 1,
@@ -129,7 +128,7 @@ fn home_stops_globally_and_preserves_entry_cursor_and_score() {
         assert_eq!(a.document().project(), &before);
         assert_eq!(a.document().revision(), revision);
         let repeated = a
-            .apply(KeyEvent::new_with_kind(
+            .key(KeyEvent::new_with_kind(
                 KeyCode::Home,
                 KeyModifiers::NONE,
                 KeyEventKind::Repeat,
@@ -151,20 +150,20 @@ fn end_and_start_navigation_follow_focus_without_seeking_transport() {
     });
     let before = a.document().project().clone();
     let revision = a.document().revision();
-    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 4 })
+    a.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 4 })
         .unwrap();
     assert_eq!(a.editor().workspace().material_position().step(), 4);
-    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
+    a.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap();
     assert_eq!(a.editor().workspace().material_position().step(), 0);
-    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 4 })
+    a.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 4 })
         .unwrap();
     assert_eq!(a.editor().workspace().material_position().step(), 4);
     a.press_keys(["1"]).unwrap();
     let end_step = (a.document().project().bars.get() as u32 - 1) * 16;
-    a.apply(cadence_app::Cursor::Score(None, end_step)).unwrap();
+    a.view(cadence_app::Cursor::Score(None, end_step)).unwrap();
     assert_eq!(a.editor().workspace().arrange().step, end_step);
-    a.apply(cadence_app::Cursor::Score(None, 0)).unwrap();
+    a.view(cadence_app::Cursor::Score(None, 0)).unwrap();
     assert_eq!(a.editor().workspace().arrange().step, 0);
     a.press_keys([
         cadence_app::KeyStep::text("/"),
@@ -172,7 +171,7 @@ fn end_and_start_navigation_follow_focus_without_seeking_transport() {
     ])
     .unwrap();
     let last_node_idx = a.document().project().nodes.len() - 1;
-    a.apply(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
+    a.pointer_performance(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
         index: last_node_idx,
         open: false,
     })
@@ -181,7 +180,7 @@ fn end_and_start_navigation_follow_focus_without_seeking_transport() {
         a.editor().workspace().selection().node(),
         a.document().project().nodes.last().map(|n| n.id)
     );
-    a.apply(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
+    a.pointer_performance(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
         index: 0,
         open: false,
     })
@@ -191,23 +190,23 @@ fn end_and_start_navigation_follow_focus_without_seeking_transport() {
         a.document().project().nodes.first().map(|n| n.id)
     );
     a.press_keys(["4"]).unwrap();
-    a.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
+    a.pointer_mixer(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Master,
     ))
     .unwrap();
     assert_eq!(a.editor().workspace().selection().rack(), RackRef::Master);
     let first_rack = a.controls().mixer_racks().next().unwrap();
-    a.apply(cadence_app::pointer::MixerOp::SelectMixerRack(first_rack))
+    a.pointer_mixer(cadence_app::pointer::MixerOp::SelectMixerRack(first_rack))
         .unwrap();
     assert_eq!(a.editor().workspace().selection().rack(), first_rack);
     let one = rack(&a, "One");
-    a.apply(StudioCommand::OpenRack(RackRef::Rack(one)))
+    a.studio(StudioCommand::OpenRack(RackRef::Rack(one)))
         .unwrap();
     let last_ctrl = a.controls().rows().len() - 1;
-    a.apply(cadence_app::pointer::ControlOp::SelectControlRow(last_ctrl))
+    a.pointer_control(cadence_app::pointer::ControlOp::SelectControlRow(last_ctrl))
         .unwrap();
     assert_eq!(a.editor().workspace().control_cursor(), last_ctrl);
-    a.apply(cadence_app::pointer::ControlOp::SelectControlRow(0))
+    a.pointer_control(cadence_app::pointer::ControlOp::SelectControlRow(0))
         .unwrap();
     assert_eq!(a.editor().workspace().control_cursor(), 0);
     assert_eq!(a.playback().transport_step(), 33);
@@ -222,7 +221,7 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
     let before = a.document().project().clone();
     let revision = a.document().revision();
     let one = rack(&a, "One");
-    a.apply(StudioCommand::OpenRack(RackRef::Rack(one)))
+    a.studio(StudioCommand::OpenRack(RackRef::Rack(one)))
         .unwrap();
     let target = a.editor().workspace().detail();
     assert!(matches!(target, Detail::Rack(_)));
@@ -247,7 +246,7 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
         target,
         "the pinned deck keeps its sound"
     );
-    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 1 })
+    a.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 1 })
         .unwrap();
     assert_eq!(a.editor().workspace().material_position().step(), 1);
     // Tab visits every deck on screen and comes back.
@@ -260,7 +259,7 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
         assert!(seen.contains(&focus), "{focus:?} in {seen:?}");
     }
     let one = rack(&a, "One");
-    a.apply(Action::SelectRack {
+    a.view(cadence_app::ViewOp::SelectRack {
         rack: RackRef::Rack(one),
     })
     .unwrap();
@@ -284,7 +283,7 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
         !a.editor().deck_active() && !a.editor().deck_focused(),
         "closing the deck detaches inspector focus"
     );
-    a.apply(Action::SetDeck { visible: true }).unwrap();
+    a.view(cadence_app::ViewOp::set_deck(true)).unwrap();
     assert!(a.editor().deck_active());
     assert_eq!(a.editor().workspace().detail(), target);
     a.press_keys(["z", "Esc"]).unwrap();
@@ -320,12 +319,13 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
         .find(|l| l.name == "Two")
         .unwrap()
         .id;
-    a.apply(Action::SelectRack {
+    a.view(cadence_app::ViewOp::SelectRack {
         rack: RackRef::Rack(one),
     })
     .unwrap();
-    a.apply(Action::PinDeck { pinned: true }).unwrap();
-    a.apply(Action::SelectLane { lane: two_lane }).unwrap();
+    a.view(cadence_app::ViewOp::pin_deck(true)).unwrap();
+    a.view(cadence_app::ViewOp::SelectLane { lane: two_lane })
+        .unwrap();
     a.press_keys(["2"]).unwrap();
     assert_eq!(
         a.editor()
@@ -355,14 +355,14 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
             _ => None,
         })
         .all(|id| id == one));
-    a.apply(Action::SetDeck { visible: true }).unwrap();
+    a.view(cadence_app::ViewOp::set_deck(true)).unwrap();
     let cutoff_idx = a
         .controls()
         .rows()
         .iter()
         .position(|c| c.label.eq_ignore_ascii_case("Cutoff"))
         .expect("Cutoff control on pinned rack deck");
-    a.apply(cadence_app::Cursor::Control(cutoff_idx)).unwrap();
+    a.view(cadence_app::Cursor::Control(cutoff_idx)).unwrap();
     a.press_keys([
         cadence_app::KeyStep::stroke("e"),
         cadence_app::KeyStep::text("2.4khz"),
@@ -381,7 +381,7 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
     );
     a.press_keys(["Ctrl+j"]).unwrap();
     let out = a
-        .apply(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
         .unwrap();
     let [cadence_app::LiveNoteEvent::On(note)] = out.live_notes.as_slice() else {
         panic!("expected a single note attack");
@@ -407,7 +407,7 @@ fn nested_back_restores_complete_canvas_and_control_context() {
     let mut a = app();
     let one = rack(&a, "One");
     let fx_id = a.document().project().max_id() + 1;
-    a.apply(Action::Edit {
+    a.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::AddEffect {
             rack: RackRef::Rack(one),
             device: EffectDevice::delay(fx_id),
@@ -415,8 +415,8 @@ fn nested_back_restores_complete_canvas_and_control_context() {
         },
     })
     .unwrap();
-    a.apply(cadence_app::Cursor::Score(None, 48)).unwrap();
-    a.apply(Action::CreateNode {
+    a.view(cadence_app::Cursor::Score(None, 48)).unwrap();
+    a.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Both motifs".into()),
         body: NodeBody::Apply {
             op: TransformOp::Stack,
@@ -428,8 +428,8 @@ fn nested_back_restores_complete_canvas_and_control_context() {
     .unwrap();
     a.press_keys(["/", "m", "o", "t", "i", "f", "Enter", "2"])
         .unwrap();
-    a.apply(cadence_app::Cursor::Step(3)).unwrap();
-    a.apply(cadence_app::Cursor::Source(1)).unwrap();
+    a.view(cadence_app::Cursor::Step(3)).unwrap();
+    a.view(cadence_app::Cursor::Source(1)).unwrap();
     assert_eq!(a.editor().workspace().material_position().source(), 1);
     a.press_keys(["z", "z"]).unwrap();
     assert!(a.editor().workspace().workspace_zoomed());
@@ -449,7 +449,7 @@ fn nested_back_restores_complete_canvas_and_control_context() {
         a.editor().workspace().arrange().step,
         a.editor().workspace().bank().query().as_str().to_string(),
     );
-    a.apply(Action::SelectRack {
+    a.view(cadence_app::ViewOp::SelectRack {
         rack: RackRef::Rack(one),
     })
     .unwrap();
@@ -459,15 +459,15 @@ fn nested_back_restores_complete_canvas_and_control_context() {
     );
     a.press_keys([cadence_app::KeyStep::text("zzzz")]).unwrap();
     assert!(!a.editor().workspace().deck_zoomed());
-    a.apply(StudioCommand::SetRackTab(RackTab::Panel)).unwrap();
-    a.apply(
+    a.studio(StudioCommand::SetRackTab(RackTab::Panel)).unwrap();
+    a.pointer_lens(
         crate::common::focused_source(&a).sound(cadence_app::pointer::SoundOp::SelectRackModule(1)),
     )
     .unwrap(); // focus VCO 1 module pill
-    a.apply(Action::PinDeck { pinned: true }).unwrap();
+    a.view(cadence_app::ViewOp::pin_deck(true)).unwrap();
     a.press_keys(["z", "z"]).unwrap();
     assert!(a.editor().workspace().deck_zoomed());
-    a.apply(cadence_app::Cursor::Control(
+    a.view(cadence_app::Cursor::Control(
         a.controls()
             .rows()
             .iter()
@@ -522,12 +522,12 @@ fn local_source_navigation_keeps_pinned_deck_and_deletion_sanitizes_return_state
     let mut a = app();
     let one = rack(&a, "One");
     let placement = a.document().project().lanes[0].placements[0].id;
-    a.apply(Action::SelectRack {
+    a.view(cadence_app::ViewOp::SelectRack {
         rack: RackRef::Rack(one),
     })
     .unwrap();
-    a.apply(Action::PinDeck { pinned: true }).unwrap();
-    a.apply(Action::OpenLocalScope {
+    a.view(cadence_app::ViewOp::pin_deck(true)).unwrap();
+    a.view(cadence_app::ViewOp::OpenLocalScope {
         placement: Some(placement),
     })
     .unwrap();
@@ -549,17 +549,18 @@ fn local_source_navigation_keeps_pinned_deck_and_deletion_sanitizes_return_state
         a.editor().workspace().detail(),
         Detail::Rack(RackRef::Rack(one))
     );
-    a.apply(Action::CreateRack {
+    a.author(cadence_app::RackOp::CreateRack {
         name: "Unused".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
     let unused = rack(&a, "Unused");
-    a.apply(Action::PinDeck { pinned: true }).unwrap();
+    a.view(cadence_app::ViewOp::pin_deck(true)).unwrap();
     let one_motif = node_id(&a, "One motif");
-    a.apply(Action::SelectNode { node: one_motif }).unwrap();
-    a.apply(Action::Edit {
+    a.view(cadence_app::ViewOp::SelectNode { node: one_motif })
+        .unwrap();
+    a.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::RemoveRack { id: unused },
     })
     .unwrap();
@@ -602,18 +603,18 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
     for use_search in [false, true] {
         let mut a = app();
         let placement = a.document().project().lanes[0].placements[0].id;
-        a.apply(Action::OpenLocalScope {
+        a.view(cadence_app::ViewOp::OpenLocalScope {
             placement: Some(placement),
         })
         .unwrap();
-        a.apply(cadence_app::Cursor::Step(37)).unwrap();
+        a.view(cadence_app::Cursor::Step(37)).unwrap();
         let before = a.document().project().clone();
         let revision = a.document().revision();
         if use_search {
             a.press_keys([cadence_app::KeyStep::text("/Two")]).unwrap();
         } else {
             a.press_keys(["Tab"]).unwrap();
-            a.apply(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
+            a.pointer_performance(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
                 index: 1,
                 open: false,
             })
@@ -683,12 +684,12 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
     }
     let mut a = app();
     let placement = a.document().project().lanes[1].placements[0].id;
-    a.apply(Action::OpenLocalScope {
+    a.view(cadence_app::ViewOp::OpenLocalScope {
         placement: Some(placement),
     })
     .unwrap();
     a.press_keys(["Tab"]).unwrap();
-    a.apply(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
+    a.pointer_performance(cadence_app::pointer::PerformanceOp::SelectBankMaterial {
         index: 0,
         open: false,
     })
@@ -707,7 +708,7 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
             .name_str(),
         Some("One motif")
     );
-    a.apply(Action::OpenLocalScope {
+    a.view(cadence_app::ViewOp::OpenLocalScope {
         placement: Some(placement),
     })
     .unwrap();
@@ -735,7 +736,7 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
 fn derived_source_navigation_uses_hl_chips_braces_bars_and_wb_evaluated_events() {
     let mut a = app();
     let one_motif = node_id(&a, "One motif");
-    a.apply(Action::CreateNode {
+    a.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Harmony".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Degrees,
@@ -759,7 +760,7 @@ fn derived_source_navigation_uses_hl_chips_braces_bars_and_wb_evaluated_events()
     })
     .unwrap();
     let harmony = a.editor().workspace().selection().node().unwrap();
-    a.apply(Action::CreateNode {
+    a.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Moving".into()),
         body: NodeBody::Apply {
             op: TransformOp::Follow,
@@ -783,17 +784,17 @@ fn derived_source_navigation_uses_hl_chips_braces_bars_and_wb_evaluated_events()
             radial_target: None,
         },
     ));
-    a.apply(cadence_app::pointer::MaterialOp::OpenSourceNode { node_id: harmony })
+    a.pointer_material(cadence_app::pointer::MaterialOp::OpenSourceNode { node_id: harmony })
         .unwrap();
     a.observe_pointer(cadence_app::pointer::PointerObservation::Leave);
     assert_eq!(a.editor().workspace().selection().node(), Some(harmony));
     a.press_keys(["Esc"]).unwrap();
     assert_eq!(a.editor().workspace().selection().node(), Some(moving));
     // Direct step selection via pointer updates cursor without mutating project revision.
-    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 16 })
+    a.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 16 })
         .unwrap();
     assert_eq!(a.editor().workspace().material_position().step(), 16);
-    a.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
+    a.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap();
     assert_eq!(a.editor().workspace().material_position().step(), 0);
     assert_eq!(a.document().revision(), revision);
@@ -811,7 +812,8 @@ fn a_pinned_pattern_keeps_its_target_while_its_source_opens_below_with_a_trail()
     let mut a = demo_app();
     let moving = node_id(&a, "Moving lead");
     assert_eq!(a.layout().tile_count(), 2);
-    a.apply(Action::SelectNode { node: moving }).unwrap();
+    a.view(cadence_app::ViewOp::SelectNode { node: moving })
+        .unwrap();
     a.press_keys(["z", "w"]).unwrap();
     assert!(a.layout().tiles().into_iter().any(|t| t.pinned
         && t.deck.kind == DeckKind::Pattern
@@ -848,7 +850,7 @@ fn a_placement_lens_replaces_forks_reshapes_and_deletes_only_that_placement() {
     a.press_keys(["1"]).unwrap();
     // Bass lane: one placement from bar 5 (step 64).
     let bass_lane = a.document().project().lanes[1].id;
-    a.apply(cadence_app::Cursor::Score(Some(bass_lane), 64))
+    a.view(cadence_app::Cursor::Score(Some(bass_lane), 64))
         .unwrap();
     a.press_keys(["Enter"]).unwrap();
     let id = a
@@ -871,7 +873,7 @@ fn a_placement_lens_replaces_forks_reshapes_and_deletes_only_that_placement() {
         .collect();
 
     // Open the placement replace picker from Score's inline contextual bar op.
-    a.apply(cadence_app::pointer::ScoreOp::OpenPlacementReplacePicker { placement_id: id })
+    a.pointer_score(cadence_app::pointer::ScoreOp::OpenPlacementReplacePicker { placement_id: id })
         .unwrap();
     assert_eq!(a.bindings().mode_name(), "PICK");
     let view = a.projection(&Default::default()).picker().unwrap();
@@ -910,7 +912,7 @@ fn a_placement_lens_replaces_forks_reshapes_and_deletes_only_that_placement() {
 
     // Forking the placement on Score produces a unique fork node without touching siblings.
     a.press_keys(["1"]).unwrap();
-    a.apply(cadence_app::Cursor::Score(Some(bass_lane), 64))
+    a.view(cadence_app::Cursor::Score(Some(bass_lane), 64))
         .unwrap();
     a.press_keys(["q", "f", "f"]).unwrap();
     let forked = node_of(&a);
@@ -930,13 +932,13 @@ fn a_placement_lens_replaces_forks_reshapes_and_deletes_only_that_placement() {
         (p.start_step, p.length_steps)
     };
     // Reshape Placement Start and Length directly via pointer drag ops (-16 steps), then delete & undo.
-    a.apply(cadence_app::pointer::DragOp::MoveArrangePlacement {
+    a.pointer_drag(cadence_app::pointer::DragOp::MoveArrangePlacement {
         placement_id: id,
         lane_id: bass_lane,
         new_start_step: (start - 16) as u32,
     })
     .unwrap();
-    a.apply(cadence_app::pointer::DragOp::ResizeArrangePlacement {
+    a.pointer_drag(cadence_app::pointer::DragOp::ResizeArrangePlacement {
         lane_id: bass_lane,
         placement_id: id,
         new_length_steps: length - 16,
@@ -944,7 +946,8 @@ fn a_placement_lens_replaces_forks_reshapes_and_deletes_only_that_placement() {
     .unwrap();
     let p = a.document().project().placement(id).unwrap().1;
     assert_eq!((p.start_step, p.length_steps), (start - 16, length - 16));
-    a.apply(Action::DeletePlacement { placement: id }).unwrap();
+    a.author(cadence_app::ScoreEdit::DeletePlacement { placement: id })
+        .unwrap();
     assert!(a.document().project().placement(id).is_none());
     a.press_keys(["Ctrl+z", "Ctrl+z", "Ctrl+z"]).unwrap();
     let p = a.document().project().placement(id).unwrap().1;
@@ -978,7 +981,7 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
     assert_eq!(a.editor().workspace().rack_ui().tab, RackTab::Panel);
 
     // Select Sub module pill (slot 3) directly on Rack Panel.
-    a.apply(
+    a.pointer_lens(
         crate::common::focused_source(&a).sound(cadence_app::pointer::SoundOp::SelectRackModule(3)),
     )
     .unwrap();
@@ -997,8 +1000,7 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
             )
         })
         .expect("Sub module Level control visible");
-    a.apply(cadence_app::Cursor::Control(sub_level_idx))
-        .unwrap();
+    a.view(cadence_app::Cursor::Control(sub_level_idx)).unwrap();
 
     // Set Sub Level to 0% and verify modeless nudges step 1% (delta=1) and 5% (delta=5) in STUDIO mode.
     let sub_param = InstrumentParam::Module {
@@ -1006,7 +1008,7 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
         module: 3,
         param: ModuleParam::Level,
     };
-    a.apply(Action::SetParam {
+    a.author(cadence_app::ParamOp::SetParam {
         address: ParamRef::from_voice(rack_id, sub_param),
         value: 0.0,
     })
@@ -1020,32 +1022,32 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
             .unwrap()
     };
     assert_eq!(a.bindings().mode_name(), "STUDIO");
-    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.pointer_drag(cadence_app::pointer::DragOp::NudgeControlRow {
         row: sub_level_idx,
         delta: 1,
     })
     .unwrap();
     assert!((read_sub(&a) - 0.01).abs() < 1e-5, "got {}", read_sub(&a));
-    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.pointer_drag(cadence_app::pointer::DragOp::NudgeControlRow {
         row: sub_level_idx,
         delta: 1,
     })
     .unwrap();
     assert!((read_sub(&a) - 0.02).abs() < 1e-5, "got {}", read_sub(&a));
-    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.pointer_drag(cadence_app::pointer::DragOp::NudgeControlRow {
         row: sub_level_idx,
         delta: -1,
     })
     .unwrap();
     assert!(a.editor().deck_focused());
     assert!((read_sub(&a) - 0.01).abs() < 1e-5, "got {}", read_sub(&a));
-    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.pointer_drag(cadence_app::pointer::DragOp::NudgeControlRow {
         row: sub_level_idx,
         delta: 5,
     })
     .unwrap();
     assert!((read_sub(&a) - 0.06).abs() < 1e-5, "got {}", read_sub(&a));
-    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.pointer_drag(cadence_app::pointer::DragOp::NudgeControlRow {
         row: sub_level_idx,
         delta: -5,
     })
@@ -1053,7 +1055,7 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
     assert!((read_sub(&a) - 0.01).abs() < 1e-5, "got {}", read_sub(&a));
 
     // Select VCO A (pill 1) and verify cents snapping from -1.5 ct via modeless nudges.
-    a.apply(
+    a.pointer_lens(
         crate::common::focused_source(&a).sound(cadence_app::pointer::SoundOp::SelectRackModule(1)),
     )
     .unwrap();
@@ -1072,13 +1074,13 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
             )
         })
         .expect("VCO A Fine control visible");
-    a.apply(cadence_app::Cursor::Control(fine_idx)).unwrap();
+    a.view(cadence_app::Cursor::Control(fine_idx)).unwrap();
     let fine_param = InstrumentParam::Module {
         zone: 1,
         module: 1,
         param: ModuleParam::Fine,
     };
-    a.apply(Action::SetParam {
+    a.author(cadence_app::ParamOp::SetParam {
         address: ParamRef::from_voice(rack_id, fine_param),
         value: -1.5,
     })
@@ -1091,25 +1093,25 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
             .read_param_native(fine_param)
             .unwrap()
     };
-    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.pointer_drag(cadence_app::pointer::DragOp::NudgeControlRow {
         row: fine_idx,
         delta: 1,
     })
     .unwrap();
     assert!((read_fine(&a) - (-1.0)).abs() < 1e-5);
-    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.pointer_drag(cadence_app::pointer::DragOp::NudgeControlRow {
         row: fine_idx,
         delta: 1,
     })
     .unwrap();
     assert!((read_fine(&a) - 0.0).abs() < 1e-5);
-    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.pointer_drag(cadence_app::pointer::DragOp::NudgeControlRow {
         row: fine_idx,
         delta: 1,
     })
     .unwrap();
     assert!((read_fine(&a) - 1.0).abs() < 1e-5);
-    a.apply(cadence_app::pointer::DragOp::NudgeControlRow {
+    a.pointer_drag(cadence_app::pointer::DragOp::NudgeControlRow {
         row: fine_idx,
         delta: 10,
     })
@@ -1146,13 +1148,13 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
         .unwrap()
         .id;
     let motif = node_id(&a, "Motif");
-    a.apply(Action::AddLaunchable {
+    a.author(cadence_app::ScoreEdit::AddLaunchable {
         lane: lead_lane,
         entry: Launchable::new(motif),
     })
     .unwrap();
     a.press_keys(["g", "w"]).unwrap();
-    a.apply(cadence_app::Cursor::BankSlot { lane: 0, slot: 0 })
+    a.view(cadence_app::Cursor::BankSlot { lane: 0, slot: 0 })
         .unwrap();
     a.press_keys(["Enter"]).unwrap();
     assert!(
@@ -1188,11 +1190,12 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
         .unwrap()
         .id;
     // Place cursor at bar 9 (inside Motion bars 5..16, steps 64..256).
-    b.apply(cadence_app::Cursor::Score(None, 8 * 16)).unwrap();
-    b.apply(Action::SelectNode { node: harmony_id }).unwrap();
-    b.apply(cadence_app::Command::ArmFromHere).unwrap();
+    b.view(cadence_app::Cursor::Score(None, 8 * 16)).unwrap();
+    b.view(cadence_app::ViewOp::SelectNode { node: harmony_id })
+        .unwrap();
+    b.live(cadence_app::LiveOp::ArmFromHere).unwrap();
     assert!(b.playback().is_from_here_armed());
-    b.apply(Action::Edit {
+    b.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::SetValue {
             node: harmony_id,
             step: 0,
@@ -1219,28 +1222,28 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
 
     // 4. Take deck (`G -> E -> 3`): arm take, launch slot 1 on lane 0, click/extend bar range, keep range with Enter!
     let mut c = demo_app();
-    c.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    c.apply(Action::Play { playing: true }).unwrap();
-    c.apply(cadence_app::Action::Advance { steps: 16 }).unwrap();
-    c.apply(cadence_app::pointer::PerformanceOp::LaunchBankSlot {
+    c.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    c.live(cadence_app::LiveOp::Play { playing: true }).unwrap();
+    c.live(cadence_app::LiveOp::Advance { steps: 16 }).unwrap();
+    c.pointer_performance(cadence_app::pointer::PerformanceOp::LaunchBankSlot {
         lane_idx: 0,
         slot_idx: 1,
     })
     .unwrap();
-    c.apply(cadence_app::Action::Advance { steps: 48 }).unwrap();
+    c.live(cadence_app::LiveOp::Advance { steps: 48 }).unwrap();
     c.press_keys(["g", "e", "3"]).unwrap();
     assert!(c.editor().take_focused());
-    c.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
+    c.pointer_performance(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 1,
         modifiers: cadence_app::KeyModifiers::NONE,
     })
     .unwrap();
-    c.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
+    c.pointer_performance(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 1,
         modifiers: cadence_app::KeyModifiers::SHIFT,
     })
     .unwrap();
-    c.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
+    c.pointer_performance(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 2,
         modifiers: cadence_app::KeyModifiers::SHIFT,
     })
@@ -1262,7 +1265,7 @@ fn rack_tab_hints_and_replace_node_picker_filtering() {
     let mut app = demo_app();
 
     // 1. Replace node picker (`r` on a Placement) filters strictly to NodeType::Notes.
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("NonNotesVal".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Normalized,
@@ -1281,7 +1284,7 @@ fn rack_tab_hints_and_replace_node_picker_filtering() {
         },
     })
     .unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("NonNotesRhy".into()),
         body: NodeBody::Rhythm {
             steps: vec![true, false, false, false],
@@ -1289,7 +1292,7 @@ fn rack_tab_hints_and_replace_node_picker_filtering() {
     })
     .unwrap();
     let pl_id = app.document().project().lanes[0].placements[0].id;
-    app.apply(cadence_app::pointer::ScoreOp::OpenPlacementReplacePicker {
+    app.pointer_score(cadence_app::pointer::ScoreOp::OpenPlacementReplacePicker {
         placement_id: pl_id,
     })
     .unwrap();
@@ -1309,7 +1312,7 @@ fn rack_tab_hints_and_replace_node_picker_filtering() {
     app.press_keys(["Esc"]).unwrap();
 
     // 2. Tab-aware Detail::Rack hints across Panel, Patchbay, and Zones.
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "HintSynth".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
@@ -1390,7 +1393,7 @@ fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override
     assert_eq!(lg0.launches.len(), 9);
     assert_eq!(lg0.launches[0].slot_num, 1);
 
-    app.apply(cadence_app::Cursor::BankSlot { lane: 0, slot: 14 })
+    app.view(cadence_app::Cursor::BankSlot { lane: 0, slot: 14 })
         .unwrap();
     let lg14 = bank_lane0(&app);
     assert_eq!(lg14.total_launches, 22);
@@ -1402,7 +1405,7 @@ fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override
         lg14.launch_window_start
     );
 
-    app.apply(cadence_app::Cursor::BankSlot { lane: 0, slot: 21 })
+    app.view(cadence_app::Cursor::BankSlot { lane: 0, slot: 21 })
         .unwrap();
     let lg21 = bank_lane0(&app);
     assert_eq!(lg21.launch_window_start, 13);
@@ -1414,7 +1417,7 @@ fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override
     let mut extra_nodes = Vec::new();
     for i in 0..12 {
         let nname = format!("ExtraBank{i}");
-        app.apply(Action::CreateNode {
+        app.author(cadence_app::MaterialEdit::CreateNode {
             name: Some(nname.clone()),
             body: NodeBody::Notes {
                 length_steps: 4,
@@ -1436,12 +1439,12 @@ fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override
     let target_node = *extra_nodes.last().unwrap();
     let target_slot_idx = lane1.launch.len() - 1;
     assert!(target_slot_idx >= 12);
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::PutLane { lane: lane1 },
     })
     .unwrap();
 
-    app.apply(Action::Launch {
+    app.live(cadence_app::LiveOp::Launch {
         lane: lane1_id,
         entry: Launchable {
             node: target_node,
@@ -1452,7 +1455,7 @@ fn bank_32_slot_scroll_window_tracks_cursor_and_centers_unselected_lane_override
     })
     .unwrap();
     app.press_keys(["g", "w"]).unwrap();
-    app.apply(cadence_app::Cursor::BankSlot { lane: 0, slot: 0 })
+    app.view(cadence_app::Cursor::BankSlot { lane: 0, slot: 0 })
         .unwrap(); // Keep lane 1 unselected.
     let fv_bank = app.frame_view(&snap, "ok");
     let bank = fv_bank

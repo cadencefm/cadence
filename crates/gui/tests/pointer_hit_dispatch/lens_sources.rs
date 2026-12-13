@@ -17,9 +17,9 @@ fn button([x, y]: [f32; 2], down: bool) -> PointerEvent {
 fn graph_press_cancels_when_a_lane_or_cable_is_reordered() {
     for (cable, stale_frame) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut app = demo_app("graph-press");
-        app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
         let (frame, dl) = render_frame(&app);
         let target = if cable {
@@ -37,7 +37,7 @@ fn graph_press_cancels_when_a_lane_or_cable_is_reordered() {
         let mut ctrl = PointerController::new();
         ctrl.handle_event(button(pos, true), &mut app, &frame, dl.hits());
         let lane = app.document().project().lanes[1].id;
-        app.apply(Action::ReorderLane {
+        app.author(cadence_app::ScoreEdit::ReorderLane {
             lane,
             target_index: 0,
         })
@@ -69,7 +69,7 @@ fn graph_press_cancels_when_a_lane_or_cable_is_reordered() {
 fn rack_press_never_selects_or_mutes_a_replacement_row() {
     for zone in [true, false] {
         let mut app = App::new_in_memory(Project::empty(), "kit-press.json".into()).unwrap();
-        app.apply(Action::CreateRack {
+        app.author(cadence_app::RackOp::CreateRack {
             name: "Kit".into(),
             role: RackRole::Voice,
             sound: Some(SoundChoice::Template(
@@ -78,16 +78,16 @@ fn rack_press_never_selects_or_mutes_a_replacement_row() {
         })
         .unwrap();
         let rack = app.document().project().racks[0].id;
-        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+        app.studio(StudioCommand::OpenRack(RackRef::Rack(rack)))
             .unwrap();
-        app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+        app.studio(StudioCommand::SetRackTab(RackTab::Panel))
             .unwrap();
         let hit = if zone {
-            app.apply(crate::focused_source(&app).sound(SoundOp::ToggleRackKitGrid))
+            app.pointer_lens(crate::focused_source(&app).sound(SoundOp::ToggleRackKitGrid))
                 .unwrap();
             RackHit::ZoneMute(0)
         } else {
-            app.apply(crate::focused_source(&app).sound(SoundOp::SelectRackKitZone(0)))
+            app.pointer_lens(crate::focused_source(&app).sound(SoundOp::SelectRackKitZone(0)))
                 .unwrap();
             RackHit::ModulePill(1)
         };
@@ -101,7 +101,8 @@ fn rack_press_never_selects_or_mutes_a_replacement_row() {
         } else {
             patch.zones[0].modules.swap(0, 1)
         }
-        app.apply(Action::SetRackPatch { rack, patch }).unwrap();
+        app.author(cadence_app::RackOp::SetRackPatch { rack, patch })
+            .unwrap();
         let (current, current_dl) = render_frame(&app);
         let before = (
             app.editor().workspace().rack_ui().panel_slot,
@@ -125,8 +126,8 @@ fn sample_scrub_stops_when_the_pressed_tile_disappears() {
         let tmp = TempDirGuard::new("sample-twin-scrub");
         let mut app = sample_app(&tmp);
         let first = app.layout().focus();
-        app.apply(WorkspaceOp::ToggleTilePin(first)).unwrap();
-        app.apply(WorkspaceOp::SplitTile {
+        app.view(WorkspaceOp::ToggleTilePin(first)).unwrap();
+        app.view(WorkspaceOp::SplitTile {
             tile: first,
             axis: SplitAxis::Horizontal,
             kind: Some(DeckKind::Sample),
@@ -134,7 +135,7 @@ fn sample_scrub_stops_when_the_pressed_tile_disappears() {
         .unwrap();
         let source = app.layout().focus();
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
         let (frame, dl) = render_frame(&app);
         let [x, y] = visible_hit_point(&dl, HitTarget::Sample(SampleHit::WaveformCanvas));
@@ -149,10 +150,10 @@ fn sample_scrub_stops_when_the_pressed_tile_disappears() {
             ctrl.handle_event(move_to(x + 40.0), &mut app, &frame, dl.hits());
             assert!(app.editor().workspace().sample().cursor_frame() > 0);
         }
-        app.apply(WorkspaceOp::CloseTile(source)).unwrap();
-        app.apply(WorkspaceOp::FocusTile(first)).unwrap();
+        app.view(WorkspaceOp::CloseTile(source)).unwrap();
+        app.view(WorkspaceOp::FocusTile(first)).unwrap();
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
         let cursor = app.editor().workspace().sample().cursor_frame();
         let (current, current_dl) = render_frame(&app);
@@ -190,7 +191,7 @@ fn sound_links_follow_the_selected_placement_and_back_returns_to_the_same_step()
         let occurrence = app.editor().workspace().selection().placement().unwrap();
         let before = app.document().project().clone();
         for kind in [DeckKind::Arrange, DeckKind::Pattern] {
-            app.apply(StudioCommand::GoDeck(kind)).unwrap();
+            app.studio(StudioCommand::GoDeck(kind)).unwrap();
             let tile = app.layout().focus();
             let (frame, dl) = render_frame_at_scale(&app, scale);
             let step = find_arrange_view(&frame).cursor_step;
@@ -216,7 +217,8 @@ fn sound_links_follow_the_selected_placement_and_back_returns_to_the_same_step()
 #[test]
 fn replacing_a_lens_in_the_same_tile_retires_its_stationary_hover() {
     let mut app = demo_app("lens-switch");
-    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+        .unwrap();
     let tile = app.layout().focus();
     let (frame, dl) = render_frame(&app);
     let mut pointer = PointerController::new();
@@ -267,21 +269,21 @@ fn rack_switch_context_menus_preserve_sound_and_fast_primary_clicks_each_toggle_
     ] {
         let mut app = demo_app("rack-switches");
         let rack = app.document().project().voice_racks().next().unwrap().id;
-        app.apply(Action::SetRackPatch {
+        app.author(cadence_app::RackOp::SetRackPatch {
             rack,
             patch: RackPatch::default_synth_kit(),
         })
         .unwrap();
-        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+        app.studio(StudioCommand::OpenRack(RackRef::Rack(rack)))
             .unwrap();
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
         let mut ctrl = PointerController::new();
         let switch = if matches!(switch, RackHit::ModuleBypass(_)) {
-            app.apply(crate::focused_source(&app).sound(SoundOp::SelectRackKitZone(0)))
+            app.pointer_lens(crate::focused_source(&app).sound(SoundOp::SelectRackKitZone(0)))
                 .unwrap();
-            app.apply(cadence_app::Cursor::Panel(1)).unwrap();
+            app.view(cadence_app::Cursor::Panel(1)).unwrap();
             let (_, dl) = render_frame(&app);
             dl.hits()
                 .entries()
@@ -290,7 +292,7 @@ fn rack_switch_context_menus_preserve_sound_and_fast_primary_clicks_each_toggle_
                 .unwrap()
                 .target
         } else {
-            app.apply(crate::focused_source(&app).sound(SoundOp::ToggleRackKitGrid))
+            app.pointer_lens(crate::focused_source(&app).sound(SoundOp::ToggleRackKitGrid))
                 .unwrap();
             HitTarget::Rack(switch)
         };
@@ -313,7 +315,7 @@ fn rack_switch_context_menus_preserve_sound_and_fast_primary_clicks_each_toggle_
         assert_eq!(app.document().revision(), revision);
         assert_eq!(app.document().flags(), &flags);
         assert_eq!(app.document().project(), &initial);
-        app.apply(cadence_app::StudioCommand::DismissOverlay)
+        app.studio(cadence_app::StudioCommand::DismissOverlay)
             .unwrap();
         for step in 1..=2 {
             let (frame, dl) = render_frame(&app);

@@ -332,7 +332,7 @@ mod tests {
             .racks
             .push(Rack::voice(7, "Sampler", RackPatch::default_sampler()));
         let mut app = App::new_in_memory(project, "sample-focus.json".into()).unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Sample)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Sample)).unwrap();
         let (rack, zone, module) = app
             .editor()
             .workspace()
@@ -351,7 +351,7 @@ mod tests {
                 }
             })
         );
-        app.apply(crate::pointer::focused_test_source(&app).sample(
+        app.pointer_lens(crate::pointer::focused_test_source(&app).sample(
             crate::pointer::SampleOp::SelectSampleToolbar(SampleToolbarField::LoopXfade.index()),
         ))
         .unwrap();

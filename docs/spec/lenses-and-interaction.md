@@ -79,10 +79,10 @@ Ask the command owner for the label of an action. Display only a shortcut that w
 
 ## 3. Direct Manipulation, Pointer Contract & Zero-Modal Creation
 
-### 3.1 `FrameView` + `HitMap` → `PointerOp` Boundary
+### 3.1 `FrameView` + `HitMap` → Domain Pointer Boundary
 - `cadence-gui` renders each frame strictly from immutable `(&FrameView, &Theme)` and co-emits typed `HitTarget` geometry into `HitMap` (exact clip-respecting, layer-ordered hit testing).
 - Pointer click, double-click, hover, wheel/trackpad scroll, pinch-zoom, and drag sessions live in modular per-domain pointer handlers inside `cadence-gui` that read **strictly from `FrameView` + `HitMap`** without inspecting controller or document internals.
-- Every state change crosses into `cadence-app` via typed **`PointerOp`** / command entry points, bracketed by explicit drag-session begin/end calls so continuous drags (knob turn, fader slide, note move/resize, breakpoint sculpt, cable amount) coalesce into **one atomic undo step** (or one live-value ride when driven by automation).
+- Every state change crosses into `cadence-app` via domain-scoped pointer (`pointer_*`) and capability (`view`, `live`, `studio`) entry points, bracketed by explicit drag-session begin/end calls so continuous drags (knob turn, fader slide, note move/resize, breakpoint sculpt, cable amount) coalesce into **one atomic undo step** (or one live-value ride when driven by automation).
 - **Single constant table:** Drag sensitivities, deadzones, slop radii, zoom step factors, and stepped-control increments live in one authoritative table (scaled by `ui_scale` for screen-space distances). Domain limits (velocity floor, note gate bounds, tempo/MIDI ranges) come directly from `cadence-core` constants.
 
 #### Score selection

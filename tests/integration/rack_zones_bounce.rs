@@ -6,8 +6,7 @@ use cadence_core::domain::{NoteGate, Velocity};
 
 use cadence::host::execute_bounce_request;
 use cadence_app::{
-    workflow::SoundChoice, Action, App, BounceScope, ControlTarget, DeckKind, Detail, RackTab,
-    ZoneControl,
+    workflow::SoundChoice, App, BounceScope, ControlTarget, DeckKind, Detail, RackTab, ZoneControl,
 };
 use cadence_core::material::{
     ContextMode, Lane, Node, NodeBody, PhaseMode, Placement, Project, VoiceSlots,
@@ -47,7 +46,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     let (_dir, mut app) = make_temp_demo_app();
 
     // Create a TR-808 Rack Kit and open it in the Rack deck (Zones tab).
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "Kit808".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Preset("tr-808".into())),
@@ -64,7 +63,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
         Detail::Rack(RackRef::Rack(kit_id))
     );
     assert_eq!(app.editor().workspace().rack_ui().zone_cursor, 0);
-    app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+    app.studio(StudioCommand::SetRackTab(RackTab::Zones))
         .unwrap();
     assert_eq!(app.editor().workspace().rack_ui().tab, RackTab::Zones);
 
@@ -88,7 +87,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
         .any(|c| c.group == "ZONE" && c.label == "Sample"));
 
     // Load an external synthesized drum preset into Zone 0 via `Action::ZoneLoadPreset` and verify its modular voice!
-    app.apply(Action::ZoneLoadPreset {
+    app.author(cadence_app::RackOp::ZoneLoadPreset {
         rack: Some(kit_id),
         preset: "analog-kick".into(),
     })
@@ -102,20 +101,20 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     );
 
     // Step zones via helper API and directly via pointer zone selection on Zones.
-    app.apply(cadence_app::Action::ZoneStep {
+    app.view(cadence_app::ViewOp::ZoneStep {
         rack: Some(kit_id),
         delta: 1,
     })
     .unwrap();
     assert_eq!(app.editor().workspace().rack_ui().zone_cursor, 1);
-    app.apply(cadence_app::Action::ZoneStep {
+    app.view(cadence_app::ViewOp::ZoneStep {
         rack: Some(kit_id),
         delta: -1,
     })
     .unwrap();
     assert_eq!(app.editor().workspace().rack_ui().zone_cursor, 0);
 
-    app.apply(
+    app.pointer_lens(
         app.frame_view(&Default::default(), "test")
             .focused_lens_source()
             .unwrap()
@@ -123,7 +122,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     )
     .unwrap();
     assert_eq!(app.editor().workspace().rack_ui().zone_cursor, 1);
-    app.apply(
+    app.pointer_lens(
         app.frame_view(&Default::default(), "test")
             .focused_lens_source()
             .unwrap()
@@ -134,9 +133,9 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
 
     // Adjust MIDI Low upward on a single-note pad (36..36 -> pushes high up to keep low <= high!).
     let low_midi_row = find_control_index(&app, ZoneControl::LowMidi);
-    app.apply(cadence_app::Cursor::Control(low_midi_row))
+    app.view(cadence_app::Cursor::Control(low_midi_row))
         .unwrap();
-    app.apply(cadence_app::pointer::DragOp::NudgeControlRow {
+    app.pointer_drag(cadence_app::pointer::DragOp::NudgeControlRow {
         row: low_midi_row,
         delta: 1,
     })
@@ -146,7 +145,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
         assert_eq!((kit.zones[0].low_midi, kit.zones[0].high_midi), (37, 37));
     }
     // Expand MIDI High up by +12 semitones.
-    app.apply(Action::ZoneSetRange {
+    app.author(cadence_app::RackOp::ZoneSetRange {
         rack: Some(kit_id),
         low_midi: 37,
         high_midi: 49,
@@ -158,13 +157,13 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
         assert_eq!((kit.zones[0].low_midi, kit.zones[0].high_midi), (37, 49));
     }
     // Adjust Vel Low and Vel High via ValueInput while keeping 0 <= low_vel <= high_vel <= 1.
-    app.apply(cadence_app::Cursor::Control(find_control_index(
+    app.view(cadence_app::Cursor::Control(find_control_index(
         &app,
         ZoneControl::LowVel,
     )))
     .unwrap();
     app.press_keys(["Enter", "5", "%", "Enter"]).unwrap();
-    app.apply(cadence_app::Cursor::Control(find_control_index(
+    app.view(cadence_app::Cursor::Control(find_control_index(
         &app,
         ZoneControl::HighVel,
     )))
@@ -172,7 +171,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     app.press_keys(["Enter", "9", "5", "%", "Enter"]).unwrap();
     // Adjust Zone Gain (+2.0 dB), Zone Pan (+0.10), Choke Group (None -> Group 1).
     let zone0_id = app.document().project().voice_patch(kit_id).unwrap().zones[0].id;
-    app.apply(Action::SetParam {
+    app.author(cadence_app::ParamOp::SetParam {
         address: ParamRef::Zone {
             rack: kit_id,
             zone: zone0_id,
@@ -181,7 +180,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
         value: 2.0,
     })
     .unwrap();
-    app.apply(Action::SetParam {
+    app.author(cadence_app::ParamOp::SetParam {
         address: ParamRef::Zone {
             rack: kit_id,
             zone: zone0_id,
@@ -190,16 +189,16 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
         value: 0.10,
     })
     .unwrap();
-    app.apply(Action::ZoneSetChoke {
+    app.author(cadence_app::RackOp::ZoneSetChoke {
         rack: Some(kit_id),
         choke_group: Some(1),
     })
     .unwrap();
 
     // Switch to Panel tab, select Zone 0 VCO pill (1), and adjust Tune (+1 st)!
-    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+    app.studio(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
-    app.apply(cadence_app::Cursor::Panel(1)).unwrap();
+    app.view(cadence_app::Cursor::Panel(1)).unwrap();
     let tune_addr = app
         .controls()
         .rows()
@@ -214,12 +213,12 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
             _ => None,
         })
         .expect("VCO Tune control exposed on Panel tab");
-    app.apply(Action::SetParam {
+    app.author(cadence_app::ParamOp::SetParam {
         address: tune_addr,
         value: 1.0,
     })
     .unwrap();
-    app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+    app.studio(StudioCommand::SetRackTab(RackTab::Zones))
         .unwrap();
 
     {
@@ -242,7 +241,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     }
 
     // Direct edit via Enter on Name row!
-    app.apply(cadence_app::Cursor::Control(find_control_index(
+    app.view(cadence_app::Cursor::Control(find_control_index(
         &app,
         ZoneControl::Name,
     )))
@@ -259,12 +258,12 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     );
 
     // Undo and Redo restore and reapply zone rename cleanly.
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document().project().voice_patch(kit_id).unwrap().zones[0].name,
         "BD"
     );
-    app.apply(Action::Redo).unwrap();
+    app.author(cadence_app::HistoryStep::Redo).unwrap();
     assert_eq!(
         app.document().project().voice_patch(kit_id).unwrap().zones[0].name,
         "SubKick"
@@ -324,7 +323,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     let lib = common::factory_sample_library(Some(&kit_path), false);
     let mut audio_app = common::app_with_os_io(project, kit_path, lib);
     audio_app
-        .apply(StudioCommand::OpenRack(RackRef::Rack(2)))
+        .studio(StudioCommand::OpenRack(RackRef::Rack(2)))
         .unwrap();
     let (base_report, base_pcm) = render_schedule_pcm(
         &[(0, audio_app.document().compiled())],
@@ -347,13 +346,13 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
 
     // Edit BD zone: pan hard right + pitch up +7 st -> audible change + right-heavy stereo!
     audio_app
-        .apply(Action::ZoneSelect {
+        .view(cadence_app::ViewOp::ZoneSelect {
             rack: Some(2),
             zone: "1".into(),
         })
         .unwrap();
     audio_app
-        .apply(Action::SetParam {
+        .author(cadence_app::ParamOp::SetParam {
             address: ParamRef::Zone {
                 rack: 2,
                 zone: bd_zone_id,
@@ -363,7 +362,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
         })
         .unwrap();
     audio_app
-        .apply(Action::SetParam {
+        .author(cadence_app::ParamOp::SetParam {
             address: ParamRef::Module {
                 rack: 2,
                 zone: bd_zone_id,
@@ -394,7 +393,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
 
     // Load custom sample into BD zone Sampler module and verify sample loading + controls + audio!
     let out = audio_app
-        .apply(Action::ZoneSetSample {
+        .author(cadence_app::RackOp::ZoneSetSample {
             rack: Some(2),
             path: "samples/punch.wav".into(),
         })
@@ -416,9 +415,9 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
 
     // Focus the BD zone Sampler module (pill 1 after Rack overview pill 0) and verify CoarseTune & LoopMode exposure.
     audio_app
-        .apply(StudioCommand::SetRackTab(RackTab::Panel))
+        .studio(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
-    audio_app.apply(cadence_app::Cursor::Panel(1)).unwrap();
+    audio_app.view(cadence_app::Cursor::Panel(1)).unwrap();
     let smp_controls = audio_app.controls().rows();
     assert!(smp_controls.iter().any(|c| matches!(
         c.target,
@@ -435,7 +434,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
         })
     )));
     audio_app
-        .apply(Action::SetParam {
+        .author(cadence_app::ParamOp::SetParam {
             address: ParamRef::Module {
                 rack: 2,
                 zone: bd_zone_id,
@@ -451,7 +450,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
         param: ModuleParam::LoopMode,
     };
     audio_app
-        .apply(Action::SetParam {
+        .author(cadence_app::ParamOp::SetParam {
             address: ParamRef::from_voice(2, loop_param),
             value: SampleLoopMode::Forward.to_index() as f32,
         })
@@ -467,7 +466,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
 
     // Reset loop mode to Off and render sampled zone audio; verify non-silent & distinct!
     audio_app
-        .apply(Action::SetParam {
+        .author(cadence_app::ParamOp::SetParam {
             address: ParamRef::from_voice(2, loop_param),
             value: SampleLoopMode::Off.to_index() as f32,
         })
@@ -485,7 +484,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
 }
 
 fn first_bar_bounce(app: &mut App) -> cadence_app::BounceRequest {
-    app.apply(Action::Bounce {
+    app.session(cadence_app::SessionOp::Bounce {
         scope: Some(BounceScope::Range {
             start_bar: 1,
             end_bar: 1,
@@ -543,7 +542,7 @@ fn bounce_replays_the_original_audio_after_reloading_the_same_sample_key() {
     let original = render_current(&app);
     assert!(original.iter().flatten().any(|&sample| sample != 0));
     write_tone(880.0);
-    app.apply(Action::ReloadSamples).unwrap();
+    app.session(cadence_app::SessionOp::ReloadSamples).unwrap();
     assert!(render_current(&app) != original);
 
     execute_bounce_request(&mut app, &request).unwrap();
@@ -558,7 +557,8 @@ fn bounce_replays_the_original_audio_after_reloading_the_same_sample_key() {
 fn a_bounce_outliving_its_target_leaves_a_recoverable_wav() {
     let (_dir, mut app) = make_temp_demo_app();
     let request = first_bar_bounce(&mut app);
-    app.apply(Action::New { title: None }).unwrap();
+    app.session(cadence_app::SessionOp::New { title: None })
+        .unwrap();
     let replacement = app.document().project().clone();
     let error = execute_bounce_request(&mut app, &request).unwrap_err();
     assert!(error
@@ -593,7 +593,7 @@ fn bounce_lane_node_and_bars_to_playable_sampler_end_to_end() {
     // 1. Action::Bounce lane -> LeadBounce
     let first_lane_id = app.document().project().lanes[0].id;
     let out = app
-        .apply(Action::Bounce {
+        .session(cadence_app::SessionOp::Bounce {
             scope: Some(BounceScope::Lane(first_lane_id)),
             name: Some("LeadBounce".into()),
             create_lane: false,
@@ -661,7 +661,7 @@ fn bounce_lane_node_and_bars_to_playable_sampler_end_to_end() {
 
     // Collision avoidance: bouncing again with same name writes samples/leadbounce-2.wav!
     let out2 = app
-        .apply(Action::Bounce {
+        .session(cadence_app::SessionOp::Bounce {
             scope: Some(BounceScope::Lane(first_lane_id)),
             name: Some("LeadBounce".into()),
             create_lane: false,
@@ -683,7 +683,7 @@ fn bounce_lane_node_and_bars_to_playable_sampler_end_to_end() {
         .unwrap()
         .id;
     let out_node = app
-        .apply(Action::Bounce {
+        .session(cadence_app::SessionOp::Bounce {
             scope: Some(BounceScope::Node(note_node_id)),
             name: Some("NodeBounce".into()),
             create_lane: false,
@@ -700,7 +700,7 @@ fn bounce_lane_node_and_bars_to_playable_sampler_end_to_end() {
     let lanes_before = app.document().project().lanes.len();
     let nodes_before = app.document().project().nodes.len();
     let out_bars = app
-        .apply(Action::Bounce {
+        .session(cadence_app::SessionOp::Bounce {
             scope: Some(BounceScope::Range {
                 start_bar: 1,
                 end_bar: 2,
@@ -780,9 +780,10 @@ fn bounce_lane_node_and_bars_to_playable_sampler_end_to_end() {
     );
 
     // 4. Test bounce_selection() helper defaults cleanly.
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
     let sel_out = app
-        .apply(cadence_app::Action::Bounce {
+        .session(cadence_app::SessionOp::Bounce {
             scope: None,
             name: None,
             create_lane: false,
@@ -814,7 +815,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     };
 
     // Standalone Sampler Rack: `SOURCE · Sample` top row opens Sample Browser directly on Enter.
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "SoloSamp".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Template(RackTemplate::Sampler)),
@@ -826,7 +827,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
         .selection()
         .voice_rack(app.document().project())
         .unwrap();
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(samp_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(samp_id)))
         .unwrap();
     assert_eq!(
         app.editor().workspace().detail(),
@@ -834,7 +835,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     );
     assert_eq!(app.editor().workspace().rack_ui().tab, RackTab::Panel);
 
-    app.apply(cadence_app::Cursor::Panel(1)).unwrap();
+    app.view(cadence_app::Cursor::Panel(1)).unwrap();
     let controls = app.controls().rows();
     assert_eq!(controls[0].group, "SOURCE");
     assert_eq!(controls[0].label, "Sample");
@@ -848,7 +849,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     ));
     assert_eq!(controls[0].display, "(Click Browse…)");
 
-    app.apply(cadence_app::Cursor::Control(0)).unwrap();
+    app.view(cadence_app::Cursor::Control(0)).unwrap();
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "SAMPLES");
     app.press_keys(["Enter"]).unwrap();
@@ -857,7 +858,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     assert_eq!(app.controls().rows()[0].display, "kick-fixture.wav");
 
     // Multi-Zone Rack `ZoneControl::SamplePath`: auto-adds a Sampler module while preserving zone metadata & undo.
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "Kit".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Template(RackTemplate::Kit)),
@@ -869,7 +870,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
         .selection()
         .voice_rack(app.document().project())
         .unwrap();
-    app.apply(Action::ZoneAdd {
+    app.author(cadence_app::RackOp::ZoneAdd {
         rack: Some(kit_id),
         name: Some("BD".into()),
         midi: Some(36),
@@ -878,19 +879,19 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     .unwrap();
     let z_idx = app.editor().workspace().rack_ui().zone_cursor;
     let bd_zone_id = app.document().project().voice_patch(kit_id).unwrap().zones[z_idx].id;
-    app.apply(Action::ZoneSetRange {
+    app.author(cadence_app::RackOp::ZoneSetRange {
         rack: Some(kit_id),
         low_midi: 36,
         high_midi: 40,
         root_midi: Some(38),
     })
     .unwrap();
-    app.apply(Action::ZoneSetChoke {
+    app.author(cadence_app::RackOp::ZoneSetChoke {
         rack: Some(kit_id),
         choke_group: Some(2),
     })
     .unwrap();
-    app.apply(Action::SetParam {
+    app.author(cadence_app::ParamOp::SetParam {
         address: ParamRef::Zone {
             rack: kit_id,
             zone: bd_zone_id,
@@ -899,7 +900,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
         value: -3.0,
     })
     .unwrap();
-    app.apply(Action::SetParam {
+    app.author(cadence_app::ParamOp::SetParam {
         address: ParamRef::Zone {
             rack: kit_id,
             zone: bd_zone_id,
@@ -908,14 +909,14 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
         value: 0.25,
     })
     .unwrap();
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(kit_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(kit_id)))
         .unwrap();
     assert_eq!(
         app.editor().workspace().detail(),
         Detail::Rack(RackRef::Rack(kit_id))
     );
 
-    app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+    app.studio(StudioCommand::SetRackTab(RackTab::Zones))
         .unwrap();
     assert_eq!(app.editor().workspace().rack_ui().tab, RackTab::Zones);
 
@@ -934,7 +935,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
             .all(|m| !matches!(m.kind, ModuleKind::Sampler(_)))
     );
 
-    app.apply(cadence_app::Cursor::Control(path_idx)).unwrap();
+    app.view(cadence_app::Cursor::Control(path_idx)).unwrap();
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(
         app.bindings().mode_name(),
@@ -981,7 +982,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     assert_eq!(app.bindings().mode_name(), "STUDIO");
 
     // Undo cleanly removes the auto-added Sampler while preserving zone metadata.
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     let z_undone = &app.document().project().voice_patch(kit_id).unwrap().zones[z_idx];
     assert!(z_undone
         .modules
@@ -994,7 +995,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
 #[test]
 fn rack_zone_repeat_nudges_coalesce_without_sample_resync() {
     let (_dir, mut app) = make_temp_demo_app();
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "KitTest".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Preset("tr-808".into())),
@@ -1009,9 +1010,9 @@ fn rack_zone_repeat_nudges_coalesce_without_sample_resync() {
         .unwrap()
         .id;
     let init_gain = app.document().project().voice_patch(kit_id).unwrap().zones[0].gain_db;
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(kit_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(kit_id)))
         .unwrap();
-    app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+    app.studio(StudioCommand::SetRackTab(RackTab::Zones))
         .unwrap();
     let gain_row = app
         .controls()
@@ -1025,12 +1026,12 @@ fn rack_zone_repeat_nudges_coalesce_without_sample_resync() {
         zone: zone_id,
         param: cadence_core::rack::ZoneParam::Gain,
     };
-    app.apply(cadence_app::Cursor::Control(gain_row)).unwrap();
-    app.apply(cadence_app::Command::BeginDrag).unwrap();
+    app.view(cadence_app::Cursor::Control(gain_row)).unwrap();
+    app.begin_drag();
     let base_norm = app.parameters().read_param_normalized(gain_addr).unwrap();
     for step in 1..=5 {
         let rep = app
-            .apply(cadence_app::pointer::DragOp::SetParamNormalized {
+            .pointer_drag(cadence_app::pointer::DragOp::SetParamNormalized {
                 address: gain_addr,
                 norm: (base_norm + step as f32 * 0.03).min(1.0),
             })
@@ -1040,10 +1041,10 @@ fn rack_zone_repeat_nudges_coalesce_without_sample_resync() {
             "zone gain drag must not resync SampleBank"
         );
     }
-    app.apply(cadence_app::Command::EndDrag).unwrap();
+    app.end_drag();
     let nudged_gain = app.document().project().voice_patch(kit_id).unwrap().zones[0].gain_db;
     assert!(nudged_gain > init_gain + 0.5);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     let undone_gain = app.document().project().voice_patch(kit_id).unwrap().zones[0].gain_db;
     assert!(
         (undone_gain - init_gain).abs() < 1e-4,
@@ -1068,7 +1069,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
     assert_eq!(lib.total_count(), 1);
 
     let mut app = common::app_with_os_io(Project::demo(), proj_path, lib);
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "BounceKit".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Preset("tr-808".into())),
@@ -1098,7 +1099,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
 
     // 1. Action::Bounce 1 bar into existing zone index 0 (`id = 1`).
     let out = app
-        .apply(Action::Bounce {
+        .session(cadence_app::SessionOp::Bounce {
             scope: Some(BounceScope::Range {
                 start_bar: 1,
                 end_bar: 1,
@@ -1158,7 +1159,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
     );
 
     // Undo restores zone 0 cleanly.
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     let kit_after_undo = app.document().project().voice_patch(kit_id).unwrap();
     assert_eq!(kit_after_undo.zones[0].name, orig_z0_name);
     assert_eq!(kit_after_undo.zones[0].modules, orig_z0_modules);
@@ -1166,7 +1167,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
     // 2. Action::Bounce 1 bar into a brand-new zone at MIDI 72 (C5) named "HighBounce".
     let zones_before = kit_after_undo.zones.len();
     let out2 = app
-        .apply(Action::Bounce {
+        .session(cadence_app::SessionOp::Bounce {
             scope: Some(BounceScope::Range {
                 start_bar: 1,
                 end_bar: 1,
@@ -1192,9 +1193,9 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
 
     // 3. Focusing the multi-zone Rack deck and pressing `t r d` opens pre-filled Bounce dialog;
     //    pressing `Enter` immediately commits targeting the active zone!
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(kit_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(kit_id)))
         .unwrap();
-    app.apply(
+    app.pointer_lens(
         app.frame_view(&Default::default(), "test")
             .focused_lens_source()
             .unwrap()
@@ -1234,18 +1235,18 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
     let mut app = common::app_with_os_io(Project::demo(), save_path, lib);
 
     // 1. Active Arrange loop is respected when pressing `t r d` from `Rack → Zones`!
-    app.apply(Action::SetLoopRegion {
-        start_step: 16,
-        length_steps: 32,
+    app.live(cadence_app::LoopChange::Span {
+        start: 16,
+        length: 32,
     })
     .unwrap();
     assert_eq!(app.playback().playing_loop(), Some((16, 48)));
     let rack_id = app.document().project().racks[0].id;
-    app.apply(Action::SelectRack {
+    app.view(cadence_app::ViewOp::SelectRack {
         rack: RackRef::Rack(rack_id),
     })
     .unwrap();
-    app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+    app.studio(StudioCommand::SetRackTab(RackTab::Zones))
         .unwrap();
     assert_eq!(app.editor().workspace().rack_ui().tab, RackTab::Zones);
     app.press_keys(["t", "r", "d"]).unwrap();
@@ -1368,7 +1369,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
     assert_eq!(parsed.patch, orig_patch);
 
     // 4. Assets overlay `r` triggers Action::ReloadSamples!
-    app.apply(StudioCommand::OpenPalette).unwrap();
+    app.studio(StudioCommand::OpenPalette).unwrap();
     app.press_keys([cadence_app::KeyStep::text("Inspect Sample Assets")])
         .unwrap();
     app.press_keys(["Enter"]).unwrap();

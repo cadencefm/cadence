@@ -115,8 +115,8 @@ pub use mixer::{
 pub use orbit::{ConductorOrbitRing, ConductorOrbitView, OrbitNoteDot};
 pub use overlays::{
     FileHubBadgeTone, FileHubRowView, FileHubView, FocusedEntityAnchor, HelpEntry, HelpTab,
-    HelpView, OverlayView, RadialAnchor, RadialHaloView, RadialPetalKindView, RadialPetalView,
-    SettingsRowView, SettingsView,
+    HelpView, OverlayButtonTone, OverlayButtonView, OverlayView, RadialAnchor, RadialHaloView,
+    RadialPetalKindView, RadialPetalView, SettingsRowView, SettingsView,
 };
 pub use pattern::{
     ComposeContinuationView, ComposePetalView, GhostNoteView, MaterialMonitorStripView,
@@ -580,6 +580,7 @@ pub struct FrameProjection<'frame> {
     focused_lane: Option<crate::Id>,
     jam_rack: Option<crate::Id>,
     bindings: crate::Bindings,
+    commands: crate::commands::CommandView<'frame>,
     menu: crate::radial::Menu<'frame>,
     mode_tone: ChromeModeBadgeTone,
     jam: bool,
@@ -662,6 +663,7 @@ impl<'frame> FrameProjection<'frame> {
                 .then(|| editor.jam_rack(playback.document().project()))
                 .flatten(),
             bindings,
+            commands: crate::commands::CommandView::new(editor, playback, hardware, assets),
             menu: crate::radial::Menu::new(playback, editor, parameters, hardware.capture()),
             mode_tone: editor.mode_badge_tone(mode),
             jam: editor.is_jam(),

@@ -14,7 +14,9 @@ pub(in crate::controller) enum Submission {
 }
 
 pub(super) enum Plan {
-    Command(Action),
+    Author(SongOp),
+    Session(SessionOp),
+    Hardware(HardwareOp),
     Save(AssetSave),
     Write(SongEdit),
 }
@@ -144,10 +146,13 @@ impl WorkflowPlan {
         };
         let label: String = match self {
             Self::EditLaunchable { lane, entry } => {
-                return Ok(Plan::Command(Action::AddLaunchable {
-                    lane: *lane,
-                    entry: *entry,
-                }))
+                return Ok(Plan::Author(
+                    ScoreEdit::AddLaunchable {
+                        lane: *lane,
+                        entry: *entry,
+                    }
+                    .into(),
+                ))
             }
             Self::FreezeNode {
                 node,
@@ -155,35 +160,47 @@ impl WorkflowPlan {
                 start,
                 length,
             } => {
-                return Ok(Plan::Command(Action::FreezeNode {
-                    source: *node,
-                    name: Some(name.clone()),
-                    start: *start,
-                    length: *length,
-                }))
+                return Ok(Plan::Author(
+                    MaterialEdit::FreezeNode {
+                        source: *node,
+                        name: Some(name.clone()),
+                        start: *start,
+                        length: *length,
+                    }
+                    .into(),
+                ))
             }
             Self::Effect { rack, kind } => {
-                return Ok(Plan::Command(Action::AddEffect {
-                    rack: *rack,
-                    kind: *kind,
-                }))
+                return Ok(Plan::Author(
+                    RackOp::AddEffect {
+                        rack: *rack,
+                        kind: *kind,
+                    }
+                    .into(),
+                ))
             }
             Self::Send {
                 source,
                 target: ReturnChoice::Existing(target),
                 amount,
             } => {
-                return Ok(Plan::Command(Action::SetRackSend {
-                    rack: *source,
-                    target: *target,
-                    amount: (*amount > 0.0001).then_some(*amount),
-                }))
+                return Ok(Plan::Author(
+                    RackOp::SetRackSend {
+                        rack: *source,
+                        target: *target,
+                        amount: (*amount > 0.0001).then_some(*amount),
+                    }
+                    .into(),
+                ))
             }
             Self::ZoneImportFolder { rack, folder } => {
-                return Ok(Plan::Command(Action::ZoneImportFolder {
-                    rack: Some(*rack),
-                    folder: folder.clone(),
-                }))
+                return Ok(Plan::Author(
+                    RackOp::ZoneImportFolder {
+                        rack: Some(*rack),
+                        folder: folder.clone(),
+                    }
+                    .into(),
+                ))
             }
             Self::SavePreset {
                 rack,
@@ -202,7 +219,7 @@ impl WorkflowPlan {
                 create_lane,
                 target,
             } => {
-                return Ok(Plan::Command(Action::Bounce {
+                return Ok(Plan::Session(SessionOp::Bounce {
                     scope: Some(*scope),
                     name: name.clone(),
                     create_lane: *create_lane,
@@ -216,13 +233,15 @@ impl WorkflowPlan {
                 place_in_arrange,
                 target,
             } => {
-                return Ok(Plan::Command(Action::StartAudioRecord {
-                    mode: Some(*mode),
-                    target: Some(target.clone()),
-                    place_in_arrange: Some(*place_in_arrange),
-                    bars: *bars,
-                    name: name.clone(),
-                }))
+                return Ok(Plan::Hardware(HardwareOp::StartAudioRecord(
+                    StartRecordingOpts {
+                        mode: Some(*mode),
+                        target: Some(target.clone()),
+                        place_in_arrange: Some(*place_in_arrange),
+                        bars: *bars,
+                        name: name.clone(),
+                    },
+                )))
             }
             WorkflowPlan::Rack(r) => {
                 builder.rack(r)?;
@@ -402,7 +421,7 @@ mod tests {
     fn bounce_and_record_sheets_offer_immediate_capture_and_target_settings() {
         let mut app = App::new_in_memory(Project::demo(), "wf-spot.json".into()).unwrap();
 
-        app.apply(crate::StudioCommand::Workflow(
+        app.studio(crate::StudioCommand::Workflow(
             crate::drafts::WorkflowKind::Bounce,
         ))
         .unwrap();
@@ -422,7 +441,7 @@ mod tests {
             .iter()
             .any(|item| item.label == "Arrange lane"));
 
-        app.apply(crate::StudioCommand::Workflow(
+        app.studio(crate::StudioCommand::Workflow(
             crate::drafts::WorkflowKind::Record,
         ))
         .unwrap();
@@ -468,9 +487,9 @@ mod tests {
 
         // 1. PlacedLane creates an unnamed inline Notes node + lane + placement and stays in modeless STUDIO.
         let lanes_before = app.document().project().lanes.len();
-        app.apply(crate::StudioCommand::Workflow(WorkflowKind::PlacedLane))
+        app.studio(crate::StudioCommand::Workflow(WorkflowKind::PlacedLane))
             .unwrap();
-        app.apply(ctrl_enter).unwrap();
+        app.key(ctrl_enter).unwrap();
         assert_eq!(app.document().project().lanes.len(), lanes_before + 1);
         assert_eq!(app.bindings().mode_name(), "STUDIO");
         let new_lane = app.document().project().lanes.last().unwrap();
@@ -483,28 +502,28 @@ mod tests {
         assert!(inline_notes.name.is_none());
 
         // 2. Section + EditSection commit and preserve all 4 ConductorSlots (key, harmony, tempo, feel).
-        app.apply(crate::Cursor::Score(None, next_free_step))
+        app.view(crate::Cursor::Score(None, next_free_step))
             .unwrap();
         let sections_before = app.document().project().sections.len();
-        app.apply(crate::StudioCommand::Workflow(WorkflowKind::Section))
+        app.studio(crate::StudioCommand::Workflow(WorkflowKind::Section))
             .unwrap();
         // Step through Name -> Start -> Duration -> SectionKey -> SectionHarmony -> SectionTempo -> SectionFeel.
         for _ in 0..3 {
-            app.apply(key(KeyCode::Enter)).unwrap();
+            app.key(key(KeyCode::Enter)).unwrap();
         }
         for c in "F major".chars() {
-            app.apply(key(KeyCode::Char(c))).unwrap();
+            app.key(key(KeyCode::Char(c))).unwrap();
         }
-        app.apply(key(KeyCode::Enter)).unwrap(); // accept Key -> Harmony
-        app.apply(key(KeyCode::Enter)).unwrap(); // accept Harmony -> Tempo
+        app.key(key(KeyCode::Enter)).unwrap(); // accept Key -> Harmony
+        app.key(key(KeyCode::Enter)).unwrap(); // accept Harmony -> Tempo
         for c in "132".chars() {
-            app.apply(key(KeyCode::Char(c))).unwrap();
+            app.key(key(KeyCode::Char(c))).unwrap();
         }
-        app.apply(key(KeyCode::Enter)).unwrap(); // accept Tempo -> Feel
+        app.key(key(KeyCode::Enter)).unwrap(); // accept Tempo -> Feel
         for c in "15%".chars() {
-            app.apply(key(KeyCode::Char(c))).unwrap();
+            app.key(key(KeyCode::Char(c))).unwrap();
         }
-        app.apply(ctrl_enter).unwrap();
+        app.key(ctrl_enter).unwrap();
         assert_eq!(
             app.document().project().sections.len(),
             sections_before + 1,
@@ -517,19 +536,19 @@ mod tests {
         assert!(sec.conductor.feel.is_some_and(|f| (f - 0.15).abs() < 1e-4));
 
         // Round-trip through EditSection without modifying conductor fields.
-        app.apply(crate::StudioCommand::Workflow(WorkflowKind::EditSection(
+        app.studio(crate::StudioCommand::Workflow(WorkflowKind::EditSection(
             sec.id,
         )))
         .unwrap();
-        app.apply(ctrl_enter).unwrap();
+        app.key(ctrl_enter).unwrap();
         let edited = app.document().project().section(sec.id).unwrap();
         assert_eq!(edited.conductor, sec.conductor);
 
         // 3. Duck commits cleanly with `source_lane`.
         let ducks_before = app.document().project().ducks.len();
-        app.apply(crate::StudioCommand::Workflow(WorkflowKind::Duck))
+        app.studio(crate::StudioCommand::Workflow(WorkflowKind::Duck))
             .unwrap();
-        app.apply(ctrl_enter).unwrap();
+        app.key(ctrl_enter).unwrap();
         assert_eq!(app.document().project().ducks.len(), ducks_before + 1);
         let duck = app.document().project().ducks.last().unwrap();
         assert!(app.document().project().lane(duck.source_lane).is_some());
@@ -547,7 +566,7 @@ mod tests {
             },
             |cmd| matches!(cmd,crate::RadialCommand::AttachModulation{address,..}if *address==lane_target),
         );
-        app.apply(ctrl_enter).unwrap();
+        app.key(ctrl_enter).unwrap();
         assert_eq!(app.document().project().modulations.len(), mods_before + 1);
         assert_eq!(
             app.document().project().modulations.last().unwrap().target,

@@ -427,7 +427,7 @@ mod tests {
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("orbit_lens.json")).unwrap();
         let inst = app.document().project().instances[0].clone();
-        app.apply(crate::StudioCommand::OpenSection(inst.id))
+        app.studio(crate::StudioCommand::OpenSection(inst.id))
             .unwrap();
 
         assert_eq!(
@@ -457,7 +457,7 @@ mod tests {
         // Selecting a placement ring highlights it as hero and updates Score + Material Rack context.
         let ring = &orbit.rings[0];
         let pid = ring.placement_id;
-        app.apply(crate::pointer::ScoreOp::SelectOrbitPlacement {
+        app.pointer_score(crate::pointer::ScoreOp::SelectOrbitPlacement {
             lane_id: ring.lane_id,
             placement_id: pid,
             start_step: ring.start_step,

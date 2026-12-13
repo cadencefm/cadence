@@ -1,7 +1,10 @@
 //! A projected command is valid only for the tile, document and subject it
 //! was measured against. The current focus must not substitute another lens.
+use super::graph::GraphOutcome;
+use super::sound::SoundOutcome;
 use super::*;
 use crate::document::ZoneIdentity;
+use crate::sample_deck::SampleOutcome;
 use crate::view::{DeckView, FrameView, RackLensVisualView};
 use std::sync::{Arc, Weak};
 
@@ -357,18 +360,35 @@ impl LensSource {
     }
 }
 
+/// Projected tile operations retain their own narrow lens outcome type.
+pub(in crate::controller) enum LensOutcome {
+    Done,
+    Graph(GraphOutcome),
+    Sound(SoundOutcome),
+    Sample(SampleOutcome),
+}
+
+/// Revealing a hovered target can only move a cursor, visit a section, move the take bar, or highlight a device row.
+pub(in crate::controller) enum RevealOutcome {
+    Done,
+    Cursor(Cursor),
+    Visit(crate::workspace::Visit),
+    TakeMove(usize),
+    SelectDevice(devices::Row),
+}
+
 impl LensOp {
-    pub(in crate::controller::editor) fn resolve(
+    pub(in crate::controller) fn resolve(
         self,
         workspace: &mut crate::workspace::Workspace,
         playback: &Playback,
         assets: &AssetCatalogs,
         drag: PointerDragSession,
-    ) -> Result<Reply> {
+    ) -> Result<LensOutcome> {
         let source = self.source;
         let document = playback.document();
         if workspace.layout().focus() != source.tile {
-            return Ok(Reply::Done);
+            return Ok(LensOutcome::Done);
         }
         let revision_ok = if matches!(self.action, Action::Sample(_)) {
             drag.accepts_revision(source.revision, document.revision())
@@ -376,28 +396,30 @@ impl LensOp {
             source.revision == document.revision()
         };
         if !revision_ok || !source.has_subject(document, workspace, assets) {
-            return Ok(Reply::Done);
+            return Ok(LensOutcome::Done);
         }
         match (source.subject, self.action) {
             (Subject::Graph { mode, .. }, Action::Graph(op)) => {
-                Ok(op.resolve(document, workspace, mode))
+                Ok(LensOutcome::Graph(op.resolve(document, workspace, mode)))
             }
-            (Subject::Voice { rack, zone, .. }, Action::Sound(op)) => {
-                op.resolve(document, workspace, assets, rack, zone)
-            }
+            (Subject::Voice { rack, zone, .. }, Action::Sound(op)) => op
+                .resolve(document, workspace, assets, rack, zone)
+                .map(LensOutcome::Sound),
             (
                 Subject::Sample {
                     rack, zone, module, ..
                 },
                 Action::Sample(op),
-            ) => op.resolve(
-                playback,
-                assets,
-                workspace,
-                module_sample_key(rack, zone, module),
-                drag,
-            ),
-            _ => Ok(Reply::Done),
+            ) => op
+                .resolve(
+                    playback,
+                    assets,
+                    workspace,
+                    module_sample_key(rack, zone, module),
+                    drag,
+                )
+                .map(LensOutcome::Sample),
+            _ => Ok(LensOutcome::Done),
         }
     }
 }
@@ -420,7 +442,7 @@ impl HoveredContext {
         assets: &AssetCatalogs,
         parameters: Parameters<'_>,
         input: &Input,
-    ) -> Option<Reply> {
+    ) -> Option<RevealOutcome> {
         let project = doc.project();
         if !matches!(self.entity, Some(HoveredEntity::Lens(_))) {
             if let Some(tile) = self.tile.or_else(|| w.layout().find_kind(self.deck?)) {
@@ -428,7 +450,7 @@ impl HoveredContext {
             }
         }
         let Some(entity) = self.entity else {
-            return Some(Reply::Done);
+            return Some(RevealOutcome::Done);
         };
         match entity {
             HoveredEntity::ArrangePlacement {
@@ -449,18 +471,18 @@ impl HoveredContext {
             }
             HoveredEntity::ArrangeLane { lane_id } => {
                 if !w.has_arrange_multi_selection() {
-                    return Some(Reply::command(Cursor::Lane(lane_id)));
+                    return Some(RevealOutcome::Cursor(Cursor::Lane(lane_id)));
                 }
             }
             HoveredEntity::ArrangeSection { instance_id } => {
                 if !w.has_arrange_multi_selection() {
                     let start = project.instance(instance_id)?.start_step;
-                    return Some(Reply::command(Cursor::Score(None, start)));
+                    return Some(RevealOutcome::Cursor(Cursor::Score(None, start)));
                 }
             }
             HoveredEntity::ArrangeStep { step } => {
                 if !w.has_arrange_multi_selection() {
-                    return Some(Reply::command(Cursor::Score(None, step)));
+                    return Some(RevealOutcome::Cursor(Cursor::Score(None, step)));
                 }
             }
             HoveredEntity::PatternNote {
@@ -470,12 +492,12 @@ impl HoveredContext {
                 ..
             } => {
                 if w.selection().node() == Some(node_id) && !w.has_pattern_multi_selection() {
-                    return Some(Reply::command(Cursor::Note { step, voice }));
+                    return Some(RevealOutcome::Cursor(Cursor::Note { step, voice }));
                 }
             }
             HoveredEntity::PatternStep { node_id, step } => {
                 if w.selection().node() == Some(node_id) && !w.has_pattern_multi_selection() {
-                    return Some(Reply::command(Cursor::Step(step)));
+                    return Some(RevealOutcome::Cursor(Cursor::Step(step)));
                 }
             }
             HoveredEntity::PatternSource { node_id } => {
@@ -486,7 +508,7 @@ impl HoveredContext {
                     .map(|n| n.body.sources())
                     .and_then(|s| s.into_iter().position(|id| id == node_id))
                 {
-                    return Some(Reply::command(Cursor::Source(pos)));
+                    return Some(RevealOutcome::Cursor(Cursor::Source(pos)));
                 }
             }
             HoveredEntity::RackModule {
@@ -504,7 +526,7 @@ impl HoveredContext {
                         if panel_slot.is_some() {
                             if let Some(index) = zone.modules.iter().position(|m| m.id == module_id)
                             {
-                                return Some(Reply::command(Cursor::Panel(index + 1)));
+                                return Some(RevealOutcome::Cursor(Cursor::Panel(index + 1)));
                             }
                         } else if patchbay_pos.is_some() {
                             w.reveal_patchbay_module(project, rack_id, zone_id, module_id);
@@ -534,7 +556,7 @@ impl HoveredContext {
                 }
             }
             HoveredEntity::ControlRow { row, .. } => {
-                return Some(Reply::command(Cursor::Control(row)));
+                return Some(RevealOutcome::Cursor(Cursor::Control(row)));
             }
             HoveredEntity::Effect { device_id, .. } => {
                 if let Some(pos) = Controls::new(w, parameters, doc.flags())
@@ -542,13 +564,13 @@ impl HoveredContext {
                     .iter()
                     .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == device_id))
                 {
-                    return Some(Reply::command(Cursor::Control(pos)));
+                    return Some(RevealOutcome::Cursor(Cursor::Control(pos)));
                 }
             }
             HoveredEntity::MixerRack { rack, slot } => {
                 if w.select_mixer_strip(project, rack) {
                     if let Some(slot) = slot {
-                        return Some(Reply::command(Cursor::Mixer(slot)));
+                        return Some(RevealOutcome::Cursor(Cursor::Mixer(slot)));
                     }
                 }
             }
@@ -556,7 +578,7 @@ impl HoveredContext {
                 let id = commands::performance::PerformanceBank::new(project, input)
                     .sections()
                     .nth(index)?;
-                return Some(Reply::Visit(crate::workspace::Visit::Section {
+                return Some(RevealOutcome::Visit(crate::workspace::Visit::Section {
                     id,
                     focus: false,
                 }));
@@ -579,19 +601,19 @@ impl HoveredContext {
                 w.focus_bank_pane(pane);
             }
             HoveredEntity::MacroSlot { index, binding } => {
-                return Some(Reply::command(Cursor::MacroBinding { index, binding }));
+                return Some(RevealOutcome::Cursor(Cursor::MacroBinding {
+                    index,
+                    binding,
+                }));
             }
             HoveredEntity::Lens(hit) => hit.reveal(w, doc, assets, self.tile)?,
             HoveredEntity::TakeBar { bar_index } => {
-                return Some(Reply::command(Command::Take(TakeGesture::Move(bar_index))))
+                return Some(RevealOutcome::TakeMove(bar_index));
             }
             HoveredEntity::DevicesRow { row } => {
-                return Some(Reply::SelectDevice {
-                    row: devices::Row::At(row),
-                    activate: false,
-                })
+                return Some(RevealOutcome::SelectDevice(devices::Row::At(row)));
             }
         }
-        Some(Reply::Done)
+        Some(RevealOutcome::Done)
     }
 }

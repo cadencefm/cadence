@@ -1742,31 +1742,33 @@ mod tests {
     #[test]
     fn full_pinned_layout_rejects_inspection_without_rebinding_the_score() {
         let mut app = test_app();
-        app.apply(crate::WorkspaceOp::OnlyFocused).unwrap();
+        app.view(crate::WorkspaceOp::OnlyFocused).unwrap();
         let score = app.layout().focus();
         if !app.layout().is_pinned(score) {
-            app.apply(crate::WorkspaceOp::ToggleTilePin(score)).unwrap();
+            app.view(crate::WorkspaceOp::ToggleTilePin(score)).unwrap();
         }
         for _ in 1..layout::MAX_TILES {
-            app.apply(crate::WorkspaceOp::SplitTile {
+            app.view(crate::WorkspaceOp::SplitTile {
                 tile: score,
                 axis: SplitAxis::Vertical,
                 kind: Some(DeckKind::Graph),
             })
             .unwrap();
-            app.apply(crate::WorkspaceOp::ToggleTilePin(app.layout().focus()))
+            app.view(crate::WorkspaceOp::ToggleTilePin(app.layout().focus()))
                 .unwrap();
         }
-        app.apply(WorkspaceOp::FocusTile(score)).unwrap();
+        app.view(WorkspaceOp::FocusTile(score)).unwrap();
         let lane = app.document().project().lanes[0].id;
-        app.apply(crate::Cursor::Score(Some(lane), 0)).unwrap();
+        app.view(crate::Cursor::Score(Some(lane), 0)).unwrap();
         assert!(app.editor().workspace().selection().placement().is_some());
         if !app.layout().zoomed() {
-            app.apply(crate::StudioCommand::ToggleZoom).unwrap();
+            app.studio(crate::StudioCommand::ToggleZoom).unwrap();
         }
         let before = app.layout().clone();
         let trail = app.frame_view(&Default::default(), "").chrome.trail;
-        assert!(app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).is_err());
+        assert!(app
+            .studio(StudioCommand::GoDeck(DeckKind::Pattern))
+            .is_err());
         assert_eq!(app.layout(), &before);
         assert_eq!(app.frame_view(&Default::default(), "").chrome.trail, trail);
     }
@@ -1776,14 +1778,15 @@ mod tests {
         let mut app = test_app();
         let node_id = app.document().project().nodes[0].id;
         let node_name = app.document().project().nodes[0].display_name();
-        app.apply(Action::SelectNode { node: node_id }).unwrap();
+        app.view(crate::ViewOp::SelectNode { node: node_id })
+            .unwrap();
 
         for _ in 0..8 {
-            app.apply(crate::StudioCommand::GoDeck(DeckKind::Mixer))
+            app.studio(crate::StudioCommand::GoDeck(DeckKind::Mixer))
                 .unwrap();
-            app.apply(crate::StudioCommand::GoDeck(DeckKind::Graph))
+            app.studio(crate::StudioCommand::GoDeck(DeckKind::Graph))
                 .unwrap();
-            app.apply(crate::StudioCommand::OpenNode(node_id)).unwrap();
+            app.studio(crate::StudioCommand::OpenNode(node_id)).unwrap();
         }
 
         let trail = app.frame_view(&Default::default(), "").chrome.trail;
@@ -1817,7 +1820,7 @@ mod tests {
         let mut created = Vec::new();
         for i in 1..=9 {
             let name = format!("Phrase {i}");
-            app.apply(Action::CreateNode {
+            app.author(crate::MaterialEdit::CreateNode {
                 name: Some(name.clone()),
                 body: NodeBody::Notes {
                     length_steps: 1,
@@ -1837,7 +1840,7 @@ mod tests {
         }
 
         for &(id, _) in &created {
-            app.apply(Action::SelectNode { node: id }).unwrap();
+            app.view(crate::ViewOp::SelectNode { node: id }).unwrap();
         }
 
         let trail = app.frame_view(&Default::default(), "").chrome.trail;
@@ -1861,32 +1864,32 @@ mod tests {
         let mut app = test_app();
         let rack0 = app.document().project().voice_racks().next().unwrap().id;
         let rack1 = app.document().project().voice_racks().nth(1).unwrap().id;
-        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack0)))
+        app.studio(StudioCommand::OpenRack(RackRef::Rack(rack0)))
             .unwrap();
         let tile0 = app.layout().focus();
-        app.apply(crate::WorkspaceOp::ToggleTilePin(tile0)).unwrap();
-        app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
+        app.view(crate::WorkspaceOp::ToggleTilePin(tile0)).unwrap();
+        app.studio(StudioCommand::SetRackTab(RackTab::Patchbay))
             .unwrap();
-        app.apply(
+        app.pointer_lens(
             crate::pointer::focused_test_source(&app)
                 .sound(crate::pointer::SoundOp::SetRackStripScroll(3)),
         )
         .unwrap();
 
-        app.apply(crate::WorkspaceOp::SplitTile {
+        app.view(crate::WorkspaceOp::SplitTile {
             tile: tile0,
             axis: SplitAxis::Horizontal,
             kind: Some(DeckKind::Rack),
         })
         .unwrap();
         let tile1 = app.layout().focus();
-        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack1)))
+        app.studio(StudioCommand::OpenRack(RackRef::Rack(rack1)))
             .unwrap();
-        app.apply(crate::WorkspaceOp::ToggleTilePin(tile1)).unwrap();
-        app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+        app.view(crate::WorkspaceOp::ToggleTilePin(tile1)).unwrap();
+        app.studio(StudioCommand::SetRackTab(RackTab::Panel))
             .unwrap();
-        app.apply(crate::Cursor::Panel(1)).unwrap();
-        app.apply(
+        app.view(crate::Cursor::Panel(1)).unwrap();
+        app.pointer_lens(
             crate::pointer::focused_test_source(&app)
                 .sound(crate::pointer::SoundOp::SetRackStripScroll(0)),
         )
@@ -1925,56 +1928,56 @@ mod tests {
             .filter(|n| matches!(project.node_type(n.id), Ok(NodeType::Notes)));
         let node0 = notes.next().unwrap().id;
         let node1 = notes.next().unwrap().id;
-        app.apply(Action::SelectNode { node: node0 }).unwrap();
-        app.apply(crate::StudioCommand::GoDeck(DeckKind::Pattern))
+        app.view(crate::ViewOp::SelectNode { node: node0 }).unwrap();
+        app.studio(crate::StudioCommand::GoDeck(DeckKind::Pattern))
             .unwrap();
         let tile0 = app.layout().focus();
-        app.apply(crate::WorkspaceOp::ToggleTilePin(tile0)).unwrap();
+        app.view(crate::WorkspaceOp::ToggleTilePin(tile0)).unwrap();
         let target = crate::pointer::ViewportTarget::tile(tile0, DeckKind::Pattern);
-        app.apply(crate::pointer::ViewportOp::ResetDeckZoom { target })
+        app.view(crate::pointer::ViewportOp::ResetDeckZoom { target })
             .unwrap();
-        app.apply(crate::pointer::ViewportOp::ZoomDeckHorizontal {
+        app.view(crate::pointer::ViewportOp::ZoomDeckHorizontal {
             target,
             factor: 2.0,
             anchor: None,
         })
         .unwrap();
-        app.apply(crate::pointer::ViewportOp::ZoomDeckVertical {
+        app.view(crate::pointer::ViewportOp::ZoomDeckVertical {
             target,
             factor: 1.75,
         })
         .unwrap();
-        app.apply(crate::pointer::ViewportOp::ScrollDeck {
+        app.view(crate::pointer::ViewportOp::ScrollDeck {
             target,
             delta_x: 0.,
             delta_y: 4.,
         })
         .unwrap();
 
-        app.apply(crate::WorkspaceOp::SplitTile {
+        app.view(crate::WorkspaceOp::SplitTile {
             tile: tile0,
             axis: SplitAxis::Horizontal,
             kind: Some(DeckKind::Pattern),
         })
         .unwrap();
         let tile1 = app.layout().focus();
-        app.apply(Action::SelectNode { node: node1 }).unwrap();
-        app.apply(crate::WorkspaceOp::ToggleTilePin(tile1)).unwrap();
+        app.view(crate::ViewOp::SelectNode { node: node1 }).unwrap();
+        app.view(crate::WorkspaceOp::ToggleTilePin(tile1)).unwrap();
         let target = crate::pointer::ViewportTarget::tile(tile1, DeckKind::Pattern);
-        app.apply(crate::pointer::ViewportOp::ResetDeckZoom { target })
+        app.view(crate::pointer::ViewportOp::ResetDeckZoom { target })
             .unwrap();
-        app.apply(crate::pointer::ViewportOp::ZoomDeckHorizontal {
+        app.view(crate::pointer::ViewportOp::ZoomDeckHorizontal {
             target,
             factor: 1.0,
             anchor: None,
         })
         .unwrap();
-        app.apply(crate::pointer::ViewportOp::ZoomDeckVertical {
+        app.view(crate::pointer::ViewportOp::ZoomDeckVertical {
             target,
             factor: 0.85,
         })
         .unwrap();
-        app.apply(crate::pointer::ViewportOp::ScrollDeck {
+        app.view(crate::pointer::ViewportOp::ScrollDeck {
             target,
             delta_x: 0.,
             delta_y: -3.,
@@ -2015,11 +2018,11 @@ mod tests {
             .expect("newly created root material selected");
         assert_ne!(Some(created_node), orig_node);
 
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert!(app.document().project().node(created_node).is_none());
         assert_eq!(app.editor().workspace().selection().node(), orig_node);
 
-        app.apply(Action::Redo).unwrap();
+        app.author(crate::HistoryStep::Redo).unwrap();
         assert!(app.document().project().node(created_node).is_some());
         assert_eq!(
             app.editor().workspace().selection().node(),

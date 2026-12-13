@@ -24,15 +24,87 @@ pub(super) fn draw_file_hub(
     dl.with_clip(inner, |dl| {
         let cw = theme.char_width(theme.font.small);
         let (tabs_row, rest) = inner.split_top(theme.space.row_h);
-        let finder_lbl = if inner.w < theme.scale_px(680.) { "Finder" } else { "Native Finder" };
-        let fw = finder_lbl.chars().count() as f32 * cw + theme.space.lg;
-        let (tabs, action) = tabs_row.split_right(fw.min(tabs_row.w*0.33));
-        draw_tabs(dl,tabs.split_right(theme.space.sm).0,&hub.tabs,false,theme);
-        let fr = action.inset(0.0,((action.h-theme.space.pill_h)*0.5).max(0.0));
-        let (fbg, fborder, ffg) = theme.pill_colors(theme.accent.warning_key, true);
-        dl.panel(fr, fbg, fborder, theme.radii.pill, theme.stroke.hairline, theme.glow.none);
-        dl.text(fr, finder_lbl, theme.font.small, true, ffg, TextAlign::Center);
-        dl.push_hit_rect(fr, HitTarget::Overlay(OverlayHit::ActionButton(0)));
+        let narrow = inner.w < theme.scale_px(680.0);
+        let action_labels: Vec<String> = hub
+            .actions
+            .iter()
+            .map(|btn| {
+                let base = if narrow {
+                    btn.compact_label.unwrap_or(&btn.label)
+                } else {
+                    &btn.label
+                };
+                if btn.shortcut.is_empty() {
+                    base.to_owned()
+                } else {
+                    format!("{base} · {}", btn.shortcut)
+                }
+            })
+            .collect();
+        let action_widths: Vec<f32> = action_labels
+            .iter()
+            .map(|lbl| lbl.chars().count() as f32 * cw + theme.space.lg)
+            .collect();
+        let action_gap = theme.space.xs;
+        let total_action_w = if action_widths.is_empty() {
+            0.0
+        } else {
+            (action_widths.iter().sum::<f32>()
+                + action_gap * action_widths.len().saturating_sub(1) as f32)
+                .min(tabs_row.w * 0.36)
+        };
+        let (tabs, action_area) = tabs_row.split_right(total_action_w);
+        draw_tabs(
+            dl,
+            if total_action_w > 0.0 {
+                tabs.split_right(theme.space.sm).0
+            } else {
+                tabs
+            },
+            &hub.tabs,
+            false,
+            theme,
+        );
+        let mut ax = action_area.right();
+        for (idx, (btn, (lbl, desired_w))) in hub
+            .actions
+            .iter()
+            .zip(action_labels.iter().zip(action_widths.iter()))
+            .enumerate()
+            .rev()
+        {
+            let bw = desired_w.min((ax - action_area.x).max(0.0));
+            if bw <= 1.0 {
+                continue;
+            }
+            let slot = Rect::new(ax - bw, action_area.y, bw, action_area.h);
+            ax = slot.x - action_gap;
+            let fr = slot.inset(0.0, ((slot.h - theme.space.pill_h) * 0.5).max(0.0));
+            let accent = match btn.tone {
+                cadence_app::view::OverlayButtonTone::Primary => theme.accent.playhead,
+                cadence_app::view::OverlayButtonTone::Destructive => theme.accent.alert,
+                cadence_app::view::OverlayButtonTone::Accent => theme.accent.warning_key,
+                cadence_app::view::OverlayButtonTone::Neutral => theme.accent.focus,
+            };
+            let (fbg, fborder, ffg) = theme.pill_colors(accent, btn.emphasized);
+            dl.panel(
+                fr,
+                fbg,
+                fborder,
+                theme.radii.pill,
+                theme.stroke.hairline,
+                theme.glow.none,
+            );
+            dl.text(
+                fr,
+                trim_label(lbl, theme.fit_chars(fr.w - theme.space.xs, theme.font.small)),
+                theme.font.small,
+                true,
+                ffg,
+                TextAlign::Center,
+            );
+            dl.push_hit_rect(fr, HitTarget::Overlay(OverlayHit::ActionButton(idx)));
+        }
 
         let rest = Rect::new(rest.x, rest.y + 6.0, rest.w, (rest.h - 6.0).max(0.0));
 
@@ -145,11 +217,16 @@ pub(super) fn draw_file_hub(
         }
 
         let rest = Rect::new(rest.x, rest.y + 8.0, rest.w, (rest.h - 8.0).max(0.0));
+        let hint_line_h = if hub.hints.is_empty() {
+            0.0
+        } else {
+            theme.line_height(theme.font.caption) + theme.space.xs
+        };
         let footer_h =
             if hub.active_tab == cadence_app::FileHubTab::Export && hub.export_summary.is_some() {
-                theme.scale_px(84.0)
+                theme.scale_px(84.0) + hint_line_h
             } else {
-                theme.space.row_h + theme.space.gap
+                theme.space.row_h + theme.space.gap + hint_line_h
             };
         let (list_area, bottom) = rest.split_bottom(footer_h);
         let list_rect = Rect::new(
@@ -415,6 +492,28 @@ pub(super) fn draw_file_hub(
                 );
             }
         }
+        if !hub.hints.is_empty() {
+            let hint_text = hub
+                .hints
+                .iter()
+                .map(|(k, desc)| format!("{k} {desc}"))
+                .collect::<Vec<_>>()
+                .join("  ·  ");
+            let hint_rect = Rect::new(
+                b_inner.x,
+                (b_inner.bottom() - theme.line_height(theme.font.caption)).max(b_inner.y),
+                b_inner.w,
+                theme.line_height(theme.font.caption),
+            );
+            dl.text(
+                hint_rect,
+                trim_label(&hint_text, theme.fit_chars(hint_rect.w, theme.font.caption)),
+                theme.font.caption,
+                false,
+                theme.text.muted,
+                TextAlign::Left,
+            );
+        }
     });
 }
 
@@ -556,6 +655,8 @@ mod tests {
             cursor: 1,
             scroll_offset: None,
             preview: "Midnight Pulse · 124 BPM".into(),
+            actions: Vec::new(),
+            hints: Vec::new(),
             export_summary: None,
         };
         let mut dl_q = DisplayList::new(760.0, 560.0, 1.0);
@@ -603,6 +704,8 @@ mod tests {
             cursor: 0,
             scroll_offset: None,
             preview: "Ready to render".into(),
+            actions: Vec::new(),
+            hints: Vec::new(),
             export_summary: None,
         };
         let mut dl_e = DisplayList::new(760.0, 560.0, 1.0);

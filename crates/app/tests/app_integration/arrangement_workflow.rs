@@ -1,7 +1,7 @@
 use crate::common::{demo_app, empty_app};
 use cadence_app::StudioCommand;
 use cadence_app::{
-    workflow::SoundChoice, Action, App, ArrangeView, ChainSite, DeckKind, EditScope, Focus,
+    workflow::SoundChoice, App, ArrangeView, ChainSite, DeckKind, EditScope, Focus,
     InspectionReport, PlacedSound, Workspace,
 };
 use cadence_core::domain::{NoteGate, Velocity};
@@ -46,7 +46,7 @@ fn slots_to_events(slots: Vec<Option<NoteEvent>>) -> (u32, Vec<NoteEvent>) {
 }
 fn placed_synth(app: &mut App, name: &str, notes: Vec<Option<NoteEvent>>) {
     let (length_steps, events) = slots_to_events(notes);
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: name.into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps,
@@ -60,7 +60,7 @@ fn placed_synth(app: &mut App, name: &str, notes: Vec<Option<NoteEvent>>) {
 }
 fn placed_kit(app: &mut App, name: &str, notes: Vec<Option<NoteEvent>>) {
     let (length_steps, events) = slots_to_events(notes);
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: name.into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Kit)),
         length_steps,
@@ -74,7 +74,7 @@ fn placed_kit(app: &mut App, name: &str, notes: Vec<Option<NoteEvent>>) {
 }
 fn placed_on_rack(app: &mut App, name: &str, rack: Id, notes: Vec<Option<NoteEvent>>) {
     let (length_steps, events) = slots_to_events(notes);
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: name.into(),
         sound: PlacedSound::Rack(rack),
         length_steps,
@@ -151,7 +151,7 @@ fn app(p: Project) -> App {
     App::new_in_memory(p, "unused.json".into()).unwrap()
 }
 fn select(a: &mut App, key: EventKey) {
-    a.apply(Action::SelectArrangementEvent { event: key })
+    a.view(cadence_app::ViewOp::SelectArrangementEvent { event: key })
         .unwrap();
 }
 fn key(step: u32, tone: u8) -> EventKey {
@@ -167,8 +167,8 @@ fn key(step: u32, tone: u8) -> EventKey {
 fn view_menu_commands_and_typed_queries_are_observational() {
     let mut a = app(project());
     let original = a.document().project().clone();
-    a.apply(cadence_app::Cursor::Score(None, 41)).unwrap();
-    a.apply(cadence_app::Cursor::Step(3)).unwrap();
+    a.view(cadence_app::Cursor::Score(None, 41)).unwrap();
+    a.view(cadence_app::Cursor::Step(3)).unwrap();
     for (keys, view) in [
         (["v", "e"], ArrangeView::Overview),
         (["v", "r"], ArrangeView::Roll),
@@ -189,22 +189,20 @@ fn view_menu_commands_and_typed_queries_are_observational() {
         a.editor().workspace().arrange().view,
         ArrangeView::Placements
     );
-    a.apply(Action::SetArrangeView {
+    a.view(cadence_app::ViewOp::SetArrangeView {
         view: ArrangeView::Roll,
     })
     .unwrap();
     assert_eq!(a.editor().workspace().arrange().view, ArrangeView::Roll);
-    a.apply(Action::SetArrangeView {
+    a.view(cadence_app::ViewOp::SetArrangeView {
         view: ArrangeView::Overview,
     })
     .unwrap();
+    a.check_revision(Some(0)).unwrap();
     let outcome = a
-        .apply_checked(
-            Some(0),
-            Action::InspectArrangementEvent {
-                event: Some(key(43, 0)),
-            },
-        )
+        .view(cadence_app::ViewOp::InspectArrangementEvent {
+            event: Some(key(43, 0)),
+        })
         .unwrap();
     let Some(InspectionReport::ArrangementEvent(insp)) = outcome.inspection else {
         panic!("expected ArrangementEvent inspection");
@@ -214,7 +212,7 @@ fn view_menu_commands_and_typed_queries_are_observational() {
     assert_eq!(a.document().project(), &original);
     assert_eq!(a.document().revision(), 0);
     assert!(!a.document().dirty());
-    assert!(!a.apply(Action::Undo).unwrap().changed);
+    assert!(!a.author(cadence_app::HistoryStep::Undo).unwrap().changed);
 }
 
 #[test]
@@ -242,11 +240,11 @@ fn evaluated_navigation_has_step_chord_lane_and_page_semantics() {
         },
     ];
     let mut a = app(p);
-    a.apply(Action::SetArrangeView {
+    a.view(cadence_app::ViewOp::SetArrangeView {
         view: ArrangeView::Roll,
     })
     .unwrap();
-    a.apply(cadence_app::Cursor::Score(Some(33), 0)).unwrap();
+    a.view(cadence_app::Cursor::Score(Some(33), 0)).unwrap();
     let ev_key = |placement: Id, step: u32, tone: u8| EventKey {
         placement,
         song_step: step,
@@ -277,23 +275,23 @@ fn evaluated_navigation_has_step_chord_lane_and_page_semantics() {
         ),
         (1, 0)
     );
-    a.apply(cadence_app::Cursor::Score(Some(33), 3)).unwrap();
+    a.view(cadence_app::Cursor::Score(Some(33), 3)).unwrap();
     assert_eq!(a.editor().workspace().arrange().step, 3);
     assert!(a.editor().workspace().arrange().event.is_none());
-    a.apply(cadence_app::Cursor::Score(Some(23), 3)).unwrap();
+    a.view(cadence_app::Cursor::Score(Some(23), 3)).unwrap();
     assert_eq!(a.editor().workspace().selection().lane(), Some(23));
     assert_eq!(a.editor().workspace().arrange().step, 3);
-    a.apply(cadence_app::Cursor::Score(Some(33), 3)).unwrap();
+    a.view(cadence_app::Cursor::Score(Some(33), 3)).unwrap();
     assert_eq!(a.editor().workspace().selection().lane(), Some(33));
     assert_eq!(a.editor().workspace().arrange().step, 3);
-    a.apply(cadence_app::Cursor::Score(None, 35)).unwrap();
+    a.view(cadence_app::Cursor::Score(None, 35)).unwrap();
     assert_eq!(a.editor().workspace().arrange().step, 35);
-    a.apply(cadence_app::Cursor::Score(None, 127)).unwrap();
+    a.view(cadence_app::Cursor::Score(None, 127)).unwrap();
     assert_eq!(a.editor().workspace().arrange().step, 127);
-    a.apply(cadence_app::Cursor::Score(None, 0)).unwrap();
+    a.view(cadence_app::Cursor::Score(None, 0)).unwrap();
     assert_eq!(a.editor().workspace().arrange().step, 0);
     a.press_keys(["v", "w"]).unwrap();
-    a.apply(cadence_app::Cursor::Score(None, 16)).unwrap();
+    a.view(cadence_app::Cursor::Score(None, 16)).unwrap();
     assert_eq!(a.editor().workspace().arrange().step, 16);
     assert_eq!(a.document().revision(), 0);
 }
@@ -454,11 +452,11 @@ fn incoming_tail_inspects_and_edits_its_owner_across_a_different_placement() {
     ));
     p.lanes[0].placements = vec![Placement::new(24, 1, 0, 16), Placement::new(25, 5, 16, 16)];
     let mut a = app(p);
-    a.apply(Action::SetArrangeView {
+    a.view(cadence_app::ViewOp::SetArrangeView {
         view: ArrangeView::Roll,
     })
     .unwrap();
-    a.apply(cadence_app::Cursor::Score(Some(23), 17)).unwrap();
+    a.view(cadence_app::Cursor::Score(Some(23), 17)).unwrap();
     assert_eq!(a.editor().workspace().selection().placement(), Some(25));
     assert_eq!(a.editor().workspace().arrange().step, 17);
     let note = a
@@ -529,7 +527,7 @@ fn follow_home_and_instrument_controls_preserve_parked_event_selection() {
         .projection(&Default::default())
         .is_arrangement_inspection());
     a.press_keys(["Esc"]).unwrap();
-    a.apply(cadence_app::Cursor::Score(None, 44)).unwrap();
+    a.view(cadence_app::Cursor::Score(None, 44)).unwrap();
     assert_eq!(a.playback().follow_mode(), FollowMode::Suspended);
     a.press_keys(["t", "w"]).unwrap();
     assert_eq!(a.playback().follow_mode(), FollowMode::Active);
@@ -539,7 +537,7 @@ fn follow_home_and_instrument_controls_preserve_parked_event_selection() {
 fn deleted_or_replaced_objects_cannot_reuse_an_old_event_selection() {
     let mut a = app(project());
     select(&mut a, key(43, 0));
-    a.apply(Action::Edit {
+    a.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::RemovePlacement { id: 24 },
     })
     .unwrap();
@@ -551,13 +549,14 @@ fn deleted_or_replaced_objects_cannot_reuse_an_old_event_selection() {
         .selected_event(a.document())
         .is_none());
     assert!(a
-        .apply(Action::SelectArrangementEvent { event: key(43, 0) })
+        .view(cadence_app::ViewOp::SelectArrangementEvent { event: key(43, 0) })
         .is_err());
-    a.apply(Action::Undo).unwrap();
+    a.author(cadence_app::HistoryStep::Undo).unwrap();
     select(&mut a, key(43, 0));
-    a.apply(Action::New { title: None }).unwrap();
+    a.session(cadence_app::SessionOp::New { title: None })
+        .unwrap();
     assert!(a.editor().workspace().arrange().event.is_none());
-    a.apply(Action::Undo).unwrap();
+    a.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(
         a.editor().workspace().arrange().event.is_none(),
         "document changes clear ephemeral note identities"
@@ -578,7 +577,7 @@ fn pitch_bank_anchor_stays_parked_through_rests_and_resets_for_another_lane() {
     assert_eq!(a.editor().workspace().arrange().pitch_anchor, Some(pitch));
     let original = a.document().project().clone();
     a.press_keys(["v", "r"]).unwrap();
-    a.apply(cadence_app::Cursor::Score(None, 65)).unwrap();
+    a.view(cadence_app::Cursor::Score(None, 65)).unwrap();
     assert_eq!(a.editor().workspace().arrange().step, 65);
     assert!(a
         .editor()
@@ -599,7 +598,7 @@ fn pitch_bank_anchor_stays_parked_through_rests_and_resets_for_another_lane() {
         Some(pitch),
         "playback cannot drag the pitch bank"
     );
-    a.apply(cadence_app::Cursor::Score(Some(33), 65)).unwrap();
+    a.view(cadence_app::Cursor::Score(Some(33), 65)).unwrap();
     assert_eq!(
         a.editor().workspace().arrange().pitch_anchor,
         Some(
@@ -611,7 +610,8 @@ fn pitch_bank_anchor_stays_parked_through_rests_and_resets_for_another_lane() {
                 .midi
         )
     );
-    a.apply(Action::SelectLane { lane: 23 }).unwrap();
+    a.view(cadence_app::ViewOp::SelectLane { lane: 23 })
+        .unwrap();
     assert!(
         a.editor().workspace().arrange().pitch_anchor.is_none(),
         "empty new lane does not inherit another lane's pitch"
@@ -624,7 +624,8 @@ fn pitch_bank_anchor_stays_parked_through_rests_and_resets_for_another_lane() {
         .is_arrangement_inspection());
     assert_eq!(a.document().project(), &original);
     assert_eq!(a.document().revision(), 0);
-    a.apply(Action::New { title: None }).unwrap();
+    a.session(cadence_app::SessionOp::New { title: None })
+        .unwrap();
     assert!(a.editor().workspace().arrange().pitch_anchor.is_none());
 }
 
@@ -731,7 +732,7 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
     assert_eq!(lanes_heard(&score).len(), 2);
 
     // The same thing through the typed action targeting an existing rack.
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: "Clap".into(),
         sound: PlacedSound::Rack(kit),
         length_steps: 1,
@@ -755,7 +756,7 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
     assert_eq!(app.document().project().racks.len(), racks);
 
     let missing = app
-        .apply(Action::PlacedLane {
+        .author(cadence_app::ScoreEdit::PlacedLane {
             name: "Ride".into(),
             sound: PlacedSound::Rack(9999),
             length_steps: 1,
@@ -775,22 +776,22 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
 #[test]
 fn loop_region_sets_start_and_length_and_rejects_empty_ranges() {
     let mut app = demo_app();
-    app.apply(Action::SetLoopRegion {
-        start_step: 64,
-        length_steps: 64,
+    app.live(cadence_app::LoopChange::Span {
+        start: 64,
+        length: 64,
     })
     .unwrap();
     assert_eq!(app.status(), "Looping bars 5–8");
-    app.apply(Action::SetLoopRegion {
-        start_step: 0,
-        length_steps: 16,
+    app.live(cadence_app::LoopChange::Span {
+        start: 0,
+        length: 16,
     })
     .unwrap();
     assert_eq!(app.status(), "Looping bars 1–1");
     let empty = app
-        .apply(Action::SetLoopRegion {
-            start_step: 32,
-            length_steps: 0,
+        .live(cadence_app::LoopChange::Span {
+            start: 32,
+            length: 0,
         })
         .unwrap_err();
     assert_eq!(empty.to_string(), "A loop is at least 1 bar long");
@@ -801,7 +802,7 @@ fn a_placement_local_edit_says_it_changed_only_that_placement() {
     let mut app = demo_app();
     let lane = app.document().project().lanes[0].clone();
     let placement = lane.placements[0].id;
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::SetException {
             placement,
             step: 2,
@@ -815,7 +816,7 @@ fn a_placement_local_edit_says_it_changed_only_that_placement() {
         app.status(),
         format!("{} step 3 changed in this placement only", lane.name)
     );
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::SetException {
             placement,
             step: 2,
@@ -832,7 +833,7 @@ fn a_placement_local_edit_says_it_changed_only_that_placement() {
 #[test]
 fn the_add_launchable_picker_lists_unused_nodes_first() {
     let mut app = demo_app();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Spare".into()),
         body: NodeBody::Notes {
             length_steps: 4,
@@ -864,7 +865,7 @@ fn the_add_launchable_picker_lists_unused_nodes_first() {
 #[test]
 fn notes_written_for_a_kit_are_fixed_and_do_not_move_with_the_key() {
     let mut app = empty_app();
-    app.apply(Action::SetKey {
+    app.author(cadence_app::ScoreEdit::SetKey {
         root_midi: 62,
         scale: named_scale("minor").unwrap(),
     })
@@ -931,7 +932,7 @@ fn notes_written_for_a_kit_are_fixed_and_do_not_move_with_the_key() {
     assert_eq!((sounding(&app, "Kick"), sounding(&app, "Lead")), (36, 62));
 
     // The key moves the melody and leaves the kick on its pad.
-    app.apply(Action::SetKey {
+    app.author(cadence_app::ScoreEdit::SetKey {
         root_midi: 64,
         scale: named_scale("minor").unwrap(),
     })
@@ -939,7 +940,7 @@ fn notes_written_for_a_kit_are_fixed_and_do_not_move_with_the_key() {
     assert_eq!((sounding(&app, "Kick"), sounding(&app, "Lead")), (36, 64));
 
     // Fixed MIDI notes and scale degrees coexist in the same node.
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Mixed".into()),
         body: NodeBody::Notes {
             length_steps: 2,
@@ -981,7 +982,8 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
         vec![step_midi(36), rest(), rest(), rest()],
     );
     let node_id = app.document().project().nodes[0].id;
-    app.apply(Action::SelectNode { node: node_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: node_id })
+        .unwrap();
     let note_at = |app: &App, step_idx: u32| -> NoteEvent {
         match &app.document().project().node(node_id).unwrap().body {
             NodeBody::Notes { events, .. } => {
@@ -992,7 +994,7 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
     };
 
     app.press_keys(["2"]).unwrap();
-    app.apply(cadence_app::pointer::DragOp::MovePatternNote {
+    app.pointer_drag(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: 36,
@@ -1003,7 +1005,7 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
     })
     .unwrap();
     assert_eq!(note_at(&app, 0).pitch, Pitch::Midi(37), "one semitone up");
-    app.apply(cadence_app::pointer::DragOp::MovePatternNote {
+    app.pointer_drag(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: 37,
@@ -1014,7 +1016,7 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
     })
     .unwrap();
     assert_eq!(note_at(&app, 0).pitch, Pitch::Midi(49), "an octave up");
-    app.apply(cadence_app::pointer::DragOp::MovePatternNote {
+    app.pointer_drag(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: 49,
@@ -1028,7 +1030,7 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
 
     // A new note on an empty step starts on the kit's first pad (`q -> a` Insert Note), and a
     // stacked voice takes the next key up via `q` Note Radial -> Chord & Triad -> Stack Voice.
-    app.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 1 })
+    app.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 1 })
         .unwrap();
     app.press_keys(["q", "a"]).unwrap();
     let kit_low = app.document().project().racks[0]
@@ -1041,7 +1043,7 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
     assert_eq!(note_at(&app, 1).chord[0].pitch, Pitch::Midi(kit_low + 1));
 
     // Direct note painting writes a fixed MIDI note for a kit.
-    app.apply(cadence_app::pointer::DragOp::PaintPatternNote {
+    app.pointer_drag(cadence_app::pointer::DragOp::PaintPatternNote {
         step: 2,
         midi: kit_low,
         gate: 0.9,
@@ -1053,8 +1055,9 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
 #[test]
 fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() {
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 2 }).unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 2 })
+        .unwrap();
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Harmony".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Degrees,
@@ -1110,7 +1113,7 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
     let tonic = heard(&app, 0, 16)[0].1;
 
     // One action and every lane follows: no transform is wired into any chain.
-    app.apply(Action::SetSongHarmony {
+    app.author(cadence_app::ScoreEdit::SetSongHarmony {
         node: Some(harmony_id),
     })
     .unwrap();
@@ -1130,7 +1133,7 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
     );
 
     // Swing is set once, on the song.
-    app.apply(Action::SetSongFeel { amount: Some(0.20) })
+    app.author(cadence_app::ScoreEdit::SetSongFeel { amount: Some(0.20) })
         .unwrap();
     assert_eq!(app.status(), "Every lane swings 20%");
     assert!((heard(&app, 0, 1)[0].0 - 0.2).abs() < 1e-4);
@@ -1145,7 +1148,7 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
     );
 
     // A lane with a swing of its own keeps it; it still follows the harmony.
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(bass_pl),
         transform: TransformOp::Swing { amount: 0.05 },
         side: Vec::new(),
@@ -1157,21 +1160,23 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
     let _ = (lead_lane, bass_lane);
 
     // Both are single undo steps, and both can be switched off.
-    app.apply(Action::SetSongFeel { amount: None }).unwrap();
-    app.apply(Action::SetSongHarmony { node: None }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetSongFeel { amount: None })
+        .unwrap();
+    app.author(cadence_app::ScoreEdit::SetSongHarmony { node: None })
+        .unwrap();
     assert_eq!(heard(&app, 0, 16)[0].1, tonic);
     assert!(heard(&app, 0, 1)[0].0.abs() < 1e-4);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(heard(&app, 0, 16)[0].1, tonic + 5);
 
     let wrong = app
-        .apply(Action::SetSongHarmony {
+        .author(cadence_app::ScoreEdit::SetSongHarmony {
             node: Some(lead_node),
         })
         .unwrap_err();
     assert!(wrong.to_string().contains("degree curve"), "{wrong}");
     let too_much = app
-        .apply(Action::SetSongFeel { amount: Some(0.60) })
+        .author(cadence_app::ScoreEdit::SetSongFeel { amount: Some(0.60) })
         .unwrap_err();
     assert!(too_much.to_string().contains("0..=0.45"), "{too_much}");
 }
@@ -1179,7 +1184,7 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
 #[test]
 fn song_properties_cycles_the_harmony_and_nudges_the_feel() {
     let mut app = empty_app();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Verse".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Degrees,
@@ -1192,7 +1197,7 @@ fn song_properties_cycles_the_harmony_and_nudges_the_feel() {
         },
     })
     .unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Chorus".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Degrees,
@@ -1253,13 +1258,14 @@ fn song_properties_cycles_the_harmony_and_nudges_the_feel() {
 #[test]
 fn a_section_can_set_its_own_key_and_harmony() {
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 4 }).unwrap();
-    app.apply(Action::SetKey {
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 4 })
+        .unwrap();
+    app.author(cadence_app::ScoreEdit::SetKey {
         root_midi: 62,
         scale: named_scale("minor").unwrap(),
     })
     .unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Lift".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Degrees,
@@ -1281,13 +1287,13 @@ fn a_section_can_set_its_own_key_and_harmony() {
     let lift_id = app.editor().workspace().selection().node().unwrap();
     placed_synth(&mut app, "Lead", vec![step_deg(0); 4]);
     let lead_node = app.document().project().lanes[0].placements[0].node;
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Verse".into(),
         start_step: 0,
         length_steps: 32,
     })
     .unwrap();
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Chorus".into(),
         start_step: 32,
         length_steps: 32,
@@ -1305,7 +1311,7 @@ fn a_section_can_set_its_own_key_and_harmony() {
     };
     assert_eq!((midi_at(&app, 0), midi_at(&app, 32)), (62, 62));
 
-    app.apply(Action::SetSectionKey {
+    app.author(cadence_app::ScoreEdit::SetSectionKey {
         section: chorus,
         key: Some(Key {
             root_midi: 65,
@@ -1317,7 +1323,7 @@ fn a_section_can_set_its_own_key_and_harmony() {
     assert_eq!(midi_at(&app, 32), 65, "the chorus is in F major");
 
     // The chorus harmony runs from the chorus's first step.
-    app.apply(Action::SetSectionHarmony {
+    app.author(cadence_app::ScoreEdit::SetSectionHarmony {
         section: chorus,
         harmony: Some(lift_id),
     })
@@ -1348,12 +1354,12 @@ fn a_section_can_set_its_own_key_and_harmony() {
     assert_eq!(frame.chrome.root_note, "D4");
 
     // Renaming or resizing the section keeps what it sets.
-    app.apply(Action::RenameSection {
+    app.author(cadence_app::ScoreEdit::RenameSection {
         section: chorus,
         name: "Refrain".into(),
     })
     .unwrap();
-    app.apply(Action::ResizeSection {
+    app.author(cadence_app::ScoreEdit::ResizeSection {
         section: chorus,
         length_steps: 16,
     })
@@ -1361,19 +1367,19 @@ fn a_section_can_set_its_own_key_and_harmony() {
     let refrain = &app.document().project().sections[1];
     assert!(refrain.conductor.key.is_some() && refrain.conductor.harmony.is_some());
 
-    app.apply(Action::SetSectionKey {
+    app.author(cadence_app::ScoreEdit::SetSectionKey {
         section: chorus,
         key: None,
     })
     .unwrap();
-    app.apply(Action::SetSectionHarmony {
+    app.author(cadence_app::ScoreEdit::SetSectionHarmony {
         section: chorus,
         harmony: None,
     })
     .unwrap();
     assert_eq!(midi_at(&app, 32), 62);
     let wrong = app
-        .apply(Action::SetSectionHarmony {
+        .author(cadence_app::ScoreEdit::SetSectionHarmony {
             section: chorus,
             harmony: Some(lead_node),
         })
@@ -1385,13 +1391,14 @@ fn a_section_can_set_its_own_key_and_harmony() {
 fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
     use cadence_core::runtime::MidiMessage;
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 4 }).unwrap();
-    app.apply(Action::SetKey {
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 4 })
+        .unwrap();
+    app.author(cadence_app::ScoreEdit::SetKey {
         root_midi: 62,
         scale: named_scale("minor").unwrap(),
     })
     .unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Harmony".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Degrees,
@@ -1411,14 +1418,14 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
     })
     .unwrap();
     let harmony_id = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::SetSongHarmony {
+    app.author(cadence_app::ScoreEdit::SetSongHarmony {
         node: Some(harmony_id),
     })
     .unwrap();
     placed_synth(&mut app, "Lead", vec![rest(); 16]);
     let lead_lane = app.document().project().lanes[0].id;
     let lead_node = app.document().project().lanes[0].placements[0].node;
-    app.apply(Action::UpdateLane {
+    app.author(cadence_app::ScoreEdit::UpdateLane {
         lane: lead_lane,
         rack: None,
         voice: Some(VoiceSlots {
@@ -1427,14 +1434,14 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
         }),
     })
     .unwrap();
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Chorus".into(),
         start_step: 32,
         length_steps: 32,
     })
     .unwrap();
     let chorus = app.document().project().sections[0].id;
-    app.apply(Action::SetSectionKey {
+    app.author(cadence_app::ScoreEdit::SetSectionKey {
         section: chorus,
         key: Some(Key {
             root_midi: 65,
@@ -1442,8 +1449,9 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
         }),
     })
     .unwrap();
-    app.apply(Action::SelectNode { node: lead_node }).unwrap();
-    app.apply(cadence_app::StudioCommand::ToggleMidiRecord)
+    app.view(cadence_app::ViewOp::SelectNode { node: lead_node })
+        .unwrap();
+    app.studio(cadence_app::StudioCommand::ToggleMidiRecord)
         .unwrap();
 
     // Play A4 (MIDI 69) at three places: under the plain song, under the harmony, and in
@@ -1466,13 +1474,13 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
             pending: false,
             ..Default::default()
         });
-        app.apply(MidiMessage::NoteOn {
+        app.hardware(MidiMessage::NoteOn {
             channel: 0,
             note: 69,
             velocity: 100,
         })
         .unwrap();
-        app.apply(MidiMessage::NoteOff {
+        app.hardware(MidiMessage::NoteOff {
             channel: 0,
             note: 69,
         })
@@ -1506,8 +1514,8 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
         pending: false,
         ..Default::default()
     });
-    app.apply(cadence_app::Cursor::Step(8)).unwrap();
-    app.apply(MidiMessage::NoteOn {
+    app.view(cadence_app::Cursor::Step(8)).unwrap();
+    app.hardware(MidiMessage::NoteOn {
         channel: 0,
         note: 62,
         velocity: 100,
@@ -1540,28 +1548,29 @@ fn arrange_bands(app: &App) -> Vec<(String, u32, bool)> {
 #[test]
 fn a_section_is_defined_once_and_placed_as_instances() {
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 8 }).unwrap();
-    app.apply(Action::SetKey {
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 8 })
+        .unwrap();
+    app.author(cadence_app::ScoreEdit::SetKey {
         root_midi: 62,
         scale: named_scale("minor").unwrap(),
     })
     .unwrap();
     placed_synth(&mut app, "Lead", vec![step_deg(0); 4]);
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Verse".into(),
         start_step: 0,
         length_steps: 32,
     })
     .unwrap();
     let verse = app.document().project().sections[0].id;
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Chorus".into(),
         start_step: 32,
         length_steps: 32,
     })
     .unwrap();
     let chorus = app.document().project().sections[1].id;
-    app.apply(Action::SetSectionKey {
+    app.author(cadence_app::ScoreEdit::SetSectionKey {
         section: chorus,
         key: Some(Key {
             root_midi: 65,
@@ -1579,13 +1588,13 @@ fn a_section_is_defined_once_and_placed_as_instances() {
     };
 
     // Placed again, the chorus brings its key to the new place. One definition, two instances.
-    app.apply(Action::PlaceSection {
+    app.author(cadence_app::ScoreEdit::PlaceSection {
         section: verse,
         start_step: 64,
     })
     .unwrap();
     let verse_inst2 = app.document().project().instances.last().unwrap().id;
-    app.apply(Action::PlaceSection {
+    app.author(cadence_app::ScoreEdit::PlaceSection {
         section: chorus,
         start_step: 96,
     })
@@ -1606,18 +1615,18 @@ fn a_section_is_defined_once_and_placed_as_instances() {
     );
 
     // Changing the definition changes every instance.
-    app.apply(Action::SetSectionKey {
+    app.author(cadence_app::ScoreEdit::SetSectionKey {
         section: chorus,
         key: None,
     })
     .unwrap();
     assert_eq!((midi_at(&app, 32), midi_at(&app, 96)), (62, 62));
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!((midi_at(&app, 32), midi_at(&app, 96)), (65, 65));
 
     // Instances do not lie over one another.
     let over = app
-        .apply(Action::PlaceSection {
+        .author(cadence_app::ScoreEdit::PlaceSection {
             section: chorus,
             start_step: 48,
         })
@@ -1625,11 +1634,11 @@ fn a_section_is_defined_once_and_placed_as_instances() {
     assert!(over.to_string().contains("over one another"), "{over}");
 
     // Unplacing and moving individual instances by ID.
-    app.apply(Action::UnplaceSection {
+    app.author(cadence_app::ScoreEdit::UnplaceSection {
         instance: verse_inst2,
     })
     .unwrap();
-    app.apply(Action::MoveSectionInstance {
+    app.author(cadence_app::ScoreEdit::MoveSectionInstance {
         instance: chorus_inst2,
         start_step: 64,
     })
@@ -1642,7 +1651,7 @@ fn a_section_is_defined_once_and_placed_as_instances() {
         [("Verse", 1), ("Chorus", 3), ("Chorus", 5)]
     );
     let verse_inst1 = app.document().project().instances_of(verse)[0].id;
-    app.apply(Action::MoveSectionInstance {
+    app.author(cadence_app::ScoreEdit::MoveSectionInstance {
         instance: verse_inst1,
         start_step: 96,
     })
@@ -1653,7 +1662,7 @@ fn a_section_is_defined_once_and_placed_as_instances() {
     );
 
     // Placing past the end makes the song longer.
-    app.apply(Action::PlaceSection {
+    app.author(cadence_app::ScoreEdit::PlaceSection {
         section: verse,
         start_step: 160,
     })
@@ -1661,7 +1670,7 @@ fn a_section_is_defined_once_and_placed_as_instances() {
     assert_eq!(app.document().project().bars.get(), 12);
 
     // Deleting the section takes its instances with it; undo brings both back.
-    app.apply(Action::DeleteSection { section: chorus })
+    app.author(cadence_app::ScoreEdit::DeleteSection { section: chorus })
         .unwrap();
     assert!(app
         .document()
@@ -1669,40 +1678,42 @@ fn a_section_is_defined_once_and_placed_as_instances() {
         .instances
         .iter()
         .all(|i| i.section != chorus));
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project().instances_of(chorus).len(), 2);
 }
 
 #[test]
 fn a_section_key_goes_to_its_next_instance_and_wraps_to_the_first() {
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 8 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 8 })
+        .unwrap();
     placed_synth(&mut app, "Lead", vec![step_deg(0); 4]);
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Verse".into(),
         start_step: 0,
         length_steps: 32,
     })
     .unwrap();
     let verse = app.document().project().sections[0].id;
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Chorus".into(),
         start_step: 32,
         length_steps: 32,
     })
     .unwrap();
     let chorus = app.document().project().sections[1].id;
-    app.apply(Action::PlaceSection {
+    app.author(cadence_app::ScoreEdit::PlaceSection {
         section: verse,
         start_step: 64,
     })
     .unwrap();
-    app.apply(Action::PlaceSection {
+    app.author(cadence_app::ScoreEdit::PlaceSection {
         section: chorus,
         start_step: 96,
     })
     .unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
 
     // Stopped: the Chorus key steps through its instances from the cursor and wraps.
     assert_eq!(app.editor().workspace().arrange().step, 0);
@@ -1724,7 +1735,7 @@ fn a_section_key_goes_to_its_next_instance_and_wraps_to_the_first() {
     );
 
     // Playing in the first verse, the Verse key queues the second one at the end of this one.
-    app.apply(Action::CueSong {
+    app.live(cadence_app::LiveOp::CueSong {
         step: 4,
         play: true,
     })
@@ -1743,8 +1754,8 @@ fn a_section_key_goes_to_its_next_instance_and_wraps_to_the_first() {
     );
 
     // Moving the cursor into a section instance lets `LoopSection` (`t -> e`) target that instance.
-    app.apply(Action::Stop).unwrap();
-    app.apply(cadence_app::Cursor::Score(None, 70)).unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
+    app.view(cadence_app::Cursor::Score(None, 70)).unwrap();
     app.press_keys(["t", "e"]).unwrap();
     assert_eq!(
         app.playback()
@@ -1796,7 +1807,8 @@ fn arrange_blocks(app: &App, lane: usize) -> Vec<(String, u32, u32, Option<Strin
 #[test]
 fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 8 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 8 })
+        .unwrap();
     // Five steps against a sixteen-step bar, so the song's clock lands it differently in
     // every bar; and a second lane that stays on the song.
     placed_synth(
@@ -1805,14 +1817,15 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
         [0, 1, 2, 3, 4].into_iter().map(step_deg).collect(),
     );
     placed_synth(&mut app, "Bass", vec![step_deg(7)]);
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Verse".into(),
         start_step: 0,
         length_steps: 32,
     })
     .unwrap();
     let verse = app.document().project().sections[0].id;
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
     let before = song_notes(&app);
     let at = |notes: &[(u64, u8)], from: u64, len: u64| -> Vec<(u64, u8)> {
         notes
@@ -1823,7 +1836,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
     };
 
     // Capturing changes nothing that is heard: the Verse now owns bars 1–2 of both lanes.
-    app.apply(Action::CaptureSection {
+    app.author(cadence_app::ScoreEdit::CaptureSection {
         section: verse,
         at_step: None,
     })
@@ -1838,7 +1851,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
         ]
     );
     assert!(app.status().contains("on 2 lanes"), "{}", app.status());
-    app.apply(Action::CaptureSection {
+    app.author(cadence_app::ScoreEdit::CaptureSection {
         section: verse,
         at_step: None,
     })
@@ -1846,7 +1859,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
     assert!(app.status().contains("already owns"), "{}", app.status());
 
     // Placed again, the Verse plays there what it plays in bars 1–2, over the song.
-    app.apply(Action::PlaceSection {
+    app.author(cadence_app::ScoreEdit::PlaceSection {
         section: verse,
         start_step: 64,
     })
@@ -1875,7 +1888,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
 
     // The cursor on a section's block selects it, like a placement of the song.
     let lead_lane_id = app.document().project().lanes[0].id;
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane_id), 64))
+    app.view(cadence_app::Cursor::Score(Some(lead_lane_id), 64))
         .unwrap();
     assert_eq!(
         app.editor().workspace().selection().placement(),
@@ -1901,9 +1914,10 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
         app.status()
     );
     assert!(app.editor().workspace().pattern_canvas_focused());
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
     // One bar to the left is bar 4, which the song plays itself.
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane_id), 48))
+    app.view(cadence_app::Cursor::Score(Some(lead_lane_id), 48))
         .unwrap();
     assert_eq!(app.editor().workspace().arrange().step, 48);
     assert!(
@@ -1912,7 +1926,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
     );
 
     // Detaching writes an instance back to the song without changing what is heard.
-    app.apply(Action::DetachSection {
+    app.author(cadence_app::ScoreEdit::DetachSection {
         section: verse,
         at_step: Some(64),
     })
@@ -1932,7 +1946,7 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
 
     // Capturing somewhere the section is not placed makes the section what is heard
     // there, places it there, and the first instance follows.
-    app.apply(Action::CaptureSection {
+    app.author(cadence_app::ScoreEdit::CaptureSection {
         section: verse,
         at_step: Some(96),
     })
@@ -1951,11 +1965,11 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
     assert_eq!(app.document().project().instances.len(), 2);
 
     // Each step is one undo.
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(song_notes(&app), placed);
-    app.apply(Action::Undo).unwrap();
-    app.apply(Action::Undo).unwrap();
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(song_notes(&app), before);
     assert!(app.document().project().sections[0].items.is_empty());
 }
@@ -1963,32 +1977,33 @@ fn a_section_captures_what_the_song_plays_and_every_instance_plays_it() {
 #[test]
 fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 8 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 8 })
+        .unwrap();
     placed_synth(
         &mut app,
         "Lead",
         [0, 1, 2, 3, 4].into_iter().map(step_deg).collect(),
     );
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Verse".into(),
         start_step: 0,
         length_steps: 32,
     })
     .unwrap();
     let verse = app.document().project().sections[0].id;
-    app.apply(Action::CaptureSection {
+    app.author(cadence_app::ScoreEdit::CaptureSection {
         section: verse,
         at_step: None,
     })
     .unwrap();
-    app.apply(Action::PlaceSection {
+    app.author(cadence_app::ScoreEdit::PlaceSection {
         section: verse,
         start_step: 64,
     })
     .unwrap();
     // A second Notes node that the Lead lane can launch.
     let lane = app.document().project().lanes[0].id;
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Fill".into()),
         body: NodeBody::Notes {
             length_steps: 4,
@@ -1997,7 +2012,7 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
     })
     .unwrap();
     let fill = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::AddLaunchable {
+    app.author(cadence_app::ScoreEdit::AddLaunchable {
         lane,
         entry: Launchable::new(fill),
     })
@@ -2014,14 +2029,15 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
 
     // Launched over the first Verse and kept: the Verse plays that lane there, so what
     // was heard is kept as that instance's own, above the section's block.
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(Action::Launch {
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Launch {
         lane,
         entry: Launchable::new(fill),
         at: Some(cadence_core::material::Boundary::Now),
     })
     .unwrap();
-    app.apply(Action::Advance { steps: 4 }).unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 4 }).unwrap();
     app.press_keys(["Alt+c"]).unwrap();
     let own = |app: &App| app.document().project().instances[0].overrides.clone();
     assert_eq!(own(&app).len(), 1);
@@ -2042,10 +2058,11 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
 
     // It keeps growing with the playhead, still as the instance's own.
     let first_length = own(&app)[0].length_steps();
-    app.apply(Action::Advance { steps: 16 }).unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
+        .unwrap();
     assert!(own(&app)[0].length_steps() > first_length);
     assert_eq!(app.document().project().lanes[0].placements, song_before);
-    app.apply(Action::Stop).unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
 
     // The first Verse plays the fill where it was kept; the second is as it was.
     let kept = own(&app)[0].length_steps() as u64;
@@ -2058,9 +2075,9 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
     );
 
     // Arrange marks the block as this instance's own, and the keys edit it here only.
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lane), 0))
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
         .unwrap();
+    app.view(cadence_app::Cursor::Score(Some(lane), 0)).unwrap();
     let frame = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
     let arrange = frame
         .decks
@@ -2089,41 +2106,43 @@ fn an_override_kept_over_a_sections_block_becomes_that_instances_own() {
 #[test]
 fn a_sections_block_can_be_made_one_instances_own() {
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 8 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 8 })
+        .unwrap();
     placed_synth(
         &mut app,
         "Lead",
         [0, 1, 2, 3, 4].into_iter().map(step_deg).collect(),
     );
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Verse".into(),
         start_step: 0,
         length_steps: 32,
     })
     .unwrap();
     let verse = app.document().project().sections[0].id;
-    app.apply(Action::CaptureSection {
+    app.author(cadence_app::ScoreEdit::CaptureSection {
         section: verse,
         at_step: None,
     })
     .unwrap();
-    app.apply(Action::PlaceSection {
+    app.author(cadence_app::ScoreEdit::PlaceSection {
         section: verse,
         start_step: 64,
     })
     .unwrap();
     let second_inst = app.document().project().instances[1].id;
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
     let notes_before = song_notes(&app);
 
     // In the second Verse, make the block that Verse's own. Nothing changes in sound.
-    app.apply(cadence_app::Cursor::Score(None, 64)).unwrap();
-    app.apply(Action::OwnSectionBlock { placement: None })
+    app.view(cadence_app::Cursor::Score(None, 64)).unwrap();
+    app.author(cadence_app::ScoreEdit::OwnSectionBlock { placement: None })
         .unwrap();
     assert_eq!(app.document().project().instances[1].overrides.len(), 1);
     assert_eq!(song_notes(&app), notes_before);
     assert!(
-        app.apply(Action::OwnSectionBlock { placement: None })
+        app.author(cadence_app::ScoreEdit::OwnSectionBlock { placement: None })
             .is_err(),
         "already its own"
     );
@@ -2131,7 +2150,7 @@ fn a_sections_block_can_be_made_one_instances_own() {
     // Now pointer resizing changes the second Verse only.
     let lead_lane_id = app.document().project().lanes[0].id;
     let own_block_id = app.document().project().instances[1].overrides[0].id();
-    app.apply(cadence_app::pointer::DragOp::ResizeArrangePlacement {
+    app.pointer_drag(cadence_app::pointer::DragOp::ResizeArrangePlacement {
         lane_id: lead_lane_id,
         placement_id: own_block_id,
         new_length_steps: 16,
@@ -2154,25 +2173,25 @@ fn a_sections_block_can_be_made_one_instances_own() {
     // Detaching the instance writes back what it plays, its own block included, so the
     // bars sound as they did.
     let with_own = song_notes(&app);
-    app.apply(Action::DetachSection {
+    app.author(cadence_app::ScoreEdit::DetachSection {
         section: verse,
         at_step: Some(64),
     })
     .unwrap();
     assert_eq!(song_notes(&app), with_own);
     assert_eq!(app.document().project().instances.len(), 1);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project().instances[1].overrides.len(), 1);
 
     // Moving the instance takes what is its own along; removing it gives the section's back.
-    app.apply(Action::MoveSectionInstance {
+    app.author(cadence_app::ScoreEdit::MoveSectionInstance {
         instance: second_inst,
         start_step: 96,
     })
     .unwrap();
     assert_eq!(app.document().project().instances[1].start_step, 96);
     assert_eq!(app.document().project().instances[1].overrides.len(), 1);
-    app.apply(cadence_app::Cursor::Score(None, 96)).unwrap();
+    app.view(cadence_app::Cursor::Score(None, 96)).unwrap();
     app.press_keys(["x"]).unwrap();
     assert!(app.document().project().instances[1].overrides.is_empty());
 }
@@ -2180,23 +2199,25 @@ fn a_sections_block_can_be_made_one_instances_own() {
 #[test]
 fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 8 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 8 })
+        .unwrap();
     placed_synth(
         &mut app,
         "Lead",
         [0, 1, 2, 3, 4].into_iter().map(step_deg).collect(),
     );
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Verse".into(),
         start_step: 0,
         length_steps: 32,
     })
     .unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
     let verse = app.document().project().sections[0].id;
 
     // With the cursor inside the Verse, the palette offers to capture and to detach.
-    app.apply(cadence_app::Cursor::Score(None, 4)).unwrap();
+    app.view(cadence_app::Cursor::Score(None, 4)).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("`capture verse"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -2205,7 +2226,7 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
     assert_eq!(app.document().project().sections[0].items.len(), 1);
 
     // Elsewhere it offers to place the section there.
-    app.apply(cadence_app::Cursor::Score(None, 4 * 16 + 3))
+    app.view(cadence_app::Cursor::Score(None, 4 * 16 + 3))
         .unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("`verse here"),
@@ -2236,7 +2257,7 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
     );
 
     // Away from every instance, the section can be redefined from the cursor's bar.
-    app.apply(cadence_app::Cursor::Score(None, 6 * 16)).unwrap();
+    app.view(cadence_app::Cursor::Score(None, 6 * 16)).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("`redefine verse"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -2256,25 +2277,26 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
 #[test]
 fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 8 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 8 })
+        .unwrap();
     placed_synth(
         &mut app,
         "Lead",
         [0, 1, 2, 3, 4].into_iter().map(step_deg).collect(),
     );
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Verse".into(),
         start_step: 0,
         length_steps: 64,
     })
     .unwrap();
     let verse_id = app.document().project().sections[0].id;
-    app.apply(Action::CaptureSection {
+    app.author(cadence_app::ScoreEdit::CaptureSection {
         section: verse_id,
         at_step: None,
     })
     .unwrap();
-    app.apply(Action::PlaceSection {
+    app.author(cadence_app::ScoreEdit::PlaceSection {
         section: verse_id,
         start_step: 64,
     })
@@ -2282,9 +2304,10 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     // The song's own Lead in bars 5–8 lies under the second verse; take it away so that
     // the two verses have nothing but the section to play.
     let under = app.document().project().lanes[0].placements[0].id;
-    app.apply(Action::DeletePlacement { placement: under })
+    app.author(cadence_app::ScoreEdit::DeletePlacement { placement: under })
         .unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
     let verse = |app: &App| app.document().project().sections[0].clone();
     let blocks = |app: &App, lane: usize| -> Vec<(u32, u32, bool)> {
         arrange_blocks(app, lane)
@@ -2319,7 +2342,7 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     // Resizing the block via pointer resizes it in both verses.
     let lead_lane0 = app.document().project().lanes[0].id;
     let first_item_id = verse(&app).items[0].id();
-    app.apply(cadence_app::pointer::DragOp::ResizeArrangePlacement {
+    app.pointer_drag(cadence_app::pointer::DragOp::ResizeArrangePlacement {
         lane_id: lead_lane0,
         placement_id: first_item_id,
         new_length_steps: 32,
@@ -2348,7 +2371,7 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     // the section end creates an overhanging tail (and dragging left brings it back).
     let copy_item_id = verse(&app).items[1].id();
     assert!(
-        app.apply(cadence_app::pointer::DragOp::MoveArrangePlacement {
+        app.pointer_drag(cadence_app::pointer::DragOp::MoveArrangePlacement {
             lane_id: lead_lane0,
             placement_id: copy_item_id,
             new_start_step: 28,
@@ -2357,14 +2380,14 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
         "the first block is there"
     );
     assert_eq!(verse(&app).items[1].start_step(), 32);
-    app.apply(cadence_app::pointer::DragOp::MoveArrangePlacement {
+    app.pointer_drag(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: lead_lane0,
         placement_id: copy_item_id,
         new_start_step: 36,
     })
     .unwrap();
     assert_eq!(verse(&app).items[1].start_step(), 36);
-    app.apply(cadence_app::pointer::DragOp::MoveArrangePlacement {
+    app.pointer_drag(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: lead_lane0,
         placement_id: copy_item_id,
         new_start_step: 32,
@@ -2380,14 +2403,14 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
         "{}",
         app.status()
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(verse(&app).items.len(), 2);
-    app.apply(Action::Redo).unwrap();
+    app.author(cadence_app::HistoryStep::Redo).unwrap();
 
     // Moving the remaining block along in the second verse moves it in both verses, and the cursor with it.
-    app.apply(cadence_app::Cursor::Score(None, 64)).unwrap();
+    app.view(cadence_app::Cursor::Score(None, 64)).unwrap();
     let rem_item_id = verse(&app).items[0].id();
-    app.apply(cadence_app::pointer::DragOp::MoveArrangePlacement {
+    app.pointer_drag(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: lead_lane0,
         placement_id: rem_item_id,
         new_start_step: 68,
@@ -2406,8 +2429,9 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
     placed_synth(&mut app, "Bass", vec![step_deg(7)]);
     let lead_lane = app.document().project().lanes[0].id;
     let bass_lane = app.document().project().lanes[1].id;
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 8))
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
+    app.view(cadence_app::Cursor::Score(Some(lead_lane), 8))
         .unwrap();
     assert_eq!(app.editor().workspace().selection().lane(), Some(lead_lane));
     assert_eq!(
@@ -2415,7 +2439,7 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
         Some(verse(&app).items[0].id()),
         "on the Verse's block"
     );
-    app.apply(cadence_app::pointer::DragOp::MoveArrangePlacement {
+    app.pointer_drag(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: bass_lane,
         placement_id: rem_item_id,
         new_start_step: 4,
@@ -2437,7 +2461,8 @@ fn the_placement_keys_edit_a_sections_block_in_every_instance() {
 #[test]
 fn a_sections_block_has_everything_a_placement_of_the_song_has() {
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 8 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 8 })
+        .unwrap();
     placed_synth(
         &mut app,
         "Lead",
@@ -2451,19 +2476,19 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         [7, 6, 5, 4].into_iter().map(step_deg).collect(),
     );
     let answer_node = app.document().project().lanes[1].placements[0].node;
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Verse".into(),
         start_step: 0,
         length_steps: 64,
     })
     .unwrap();
     let verse_id = app.document().project().sections[0].id;
-    app.apply(Action::CaptureSection {
+    app.author(cadence_app::ScoreEdit::CaptureSection {
         section: verse_id,
         at_step: None,
     })
     .unwrap();
-    app.apply(Action::PlaceSection {
+    app.author(cadence_app::ScoreEdit::PlaceSection {
         section: verse_id,
         start_step: 64,
     })
@@ -2474,7 +2499,7 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
             .first()
             .map(|p| p.id)
         {
-            app.apply(Action::DeletePlacement { placement: under })
+            app.author(cadence_app::ScoreEdit::DeletePlacement { placement: under })
                 .unwrap();
         }
     }
@@ -2505,8 +2530,9 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
     };
 
     // In the second verse, Enter opens the block in Material Rack and projects B05 in Score's inline bar.
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 64))
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
+    app.view(cadence_app::Cursor::Score(Some(lead_lane), 64))
         .unwrap();
     assert_eq!(
         app.editor().workspace().selection().placement(),
@@ -2549,7 +2575,7 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
 
     // Its phase steps through the three clocks a section's block can read; its offset is
     // the one written in the section.
-    app.apply(Action::SelectPlacement { placement: block })
+    app.view(cadence_app::ViewOp::SelectPlacement { placement: block })
         .unwrap();
     assert_eq!(
         app.editor().workspace().arrange().step,
@@ -2557,12 +2583,12 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         "still in the second verse"
     );
     assert_eq!(item(&app).phase, PhaseMode::Section);
-    app.apply(cadence_app::pointer::ScoreOp::CyclePlacementPhase {
+    app.pointer_score(cadence_app::pointer::ScoreOp::CyclePlacementPhase {
         placement_id: block,
     })
     .unwrap();
     assert_eq!(item(&app).phase, PhaseMode::Restart);
-    app.apply(cadence_app::pointer::ScoreOp::CyclePlacementPhase {
+    app.pointer_score(cadence_app::pointer::ScoreOp::CyclePlacementPhase {
         placement_id: block,
     })
     .unwrap();
@@ -2572,20 +2598,20 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         heard(&app, 64),
         "on the song's clock the verses differ"
     );
-    app.apply(cadence_app::pointer::ScoreOp::CyclePlacementPhase {
+    app.pointer_score(cadence_app::pointer::ScoreOp::CyclePlacementPhase {
         placement_id: block,
     })
     .unwrap();
     assert_eq!(item(&app).phase, PhaseMode::Section);
     assert_eq!(heard(&app, 0), heard(&app, 64));
-    app.apply(cadence_app::pointer::DragOp::SetPlacementOffset {
+    app.pointer_drag(cadence_app::pointer::DragOp::SetPlacementOffset {
         placement_id: block,
         offset_steps: 1,
     })
     .unwrap();
     assert_eq!(item(&app).offset_steps, 1);
     assert_eq!(heard(&app, 0), heard(&app, 64));
-    app.apply(cadence_app::pointer::DragOp::SetPlacementOffset {
+    app.pointer_drag(cadence_app::pointer::DragOp::SetPlacementOffset {
         placement_id: block,
         offset_steps: 0,
     })
@@ -2594,7 +2620,7 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
 
     // A local exception written on the block is the section's: both verses play it.
     let before = heard(&app, 0);
-    app.apply(Action::OpenLocalScope {
+    app.view(cadence_app::ViewOp::OpenLocalScope {
         placement: Some(block),
     })
     .unwrap();
@@ -2603,7 +2629,7 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         EditScope::Placement(block)
     );
     let midi_step0 = before[0].1;
-    app.apply(cadence_app::pointer::DragOp::MovePatternNote {
+    app.pointer_drag(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: midi_step0,
@@ -2619,7 +2645,7 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
     app.press_keys(["Esc"]).unwrap();
 
     // Action::UpdatePlacement reaches a section block by its ID too.
-    app.apply(Action::UpdatePlacement {
+    app.author(cadence_app::ScoreEdit::UpdatePlacement {
         placement: block,
         node: None,
         start_step: None,
@@ -2631,7 +2657,7 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
     })
     .unwrap();
     assert_eq!(item(&app).length_steps, 32);
-    app.apply(Action::UpdatePlacement {
+    app.author(cadence_app::ScoreEdit::UpdatePlacement {
         placement: block,
         node: None,
         start_step: None,
@@ -2644,8 +2670,9 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
     .unwrap();
 
     // Copy and paste put a copy after it in the section, so in both verses.
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 64))
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
+    app.view(cadence_app::Cursor::Score(Some(lead_lane), 64))
         .unwrap();
     app.press_keys(["Ctrl+c", "Ctrl+v"]).unwrap();
     let on_lead: Vec<_> = verse(&app)
@@ -2672,8 +2699,8 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
             .count(),
         3
     );
-    app.apply(Action::Undo).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 96))
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
+    app.view(cadence_app::Cursor::Score(Some(lead_lane), 96))
         .unwrap();
     let overlap = app.press_keys(["Ctrl+Shift+V"]).unwrap_err();
     assert!(
@@ -2688,7 +2715,7 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         .selection()
         .placement()
         .expect("the pasted copy");
-    app.apply(Action::UpdatePlacement {
+    app.author(cadence_app::ScoreEdit::UpdatePlacement {
         placement: copy,
         node: Some(answer_node),
         start_step: None,
@@ -2709,20 +2736,21 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
 #[test]
 fn the_views_that_follow_placements_see_a_sections_blocks() {
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 4 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 4 })
+        .unwrap();
     placed_synth(
         &mut app,
         "Lead",
         [0, 1, 2, 3, 4].into_iter().map(step_deg).collect(),
     );
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Verse".into(),
         start_step: 0,
         length_steps: 64,
     })
     .unwrap();
     let verse = app.document().project().sections[0].id;
-    app.apply(Action::CaptureSection {
+    app.author(cadence_app::ScoreEdit::CaptureSection {
         section: verse,
         at_step: None,
     })
@@ -2732,8 +2760,9 @@ fn the_views_that_follow_placements_see_a_sections_blocks() {
 
     // A note the Verse plays can be inspected like any other: its provenance names the
     // lane and the block that made it.
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(Action::SetArrangeView {
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
+    app.view(cadence_app::ViewOp::SetArrangeView {
         view: ArrangeView::Overview,
     })
     .unwrap();
@@ -2771,7 +2800,7 @@ fn the_views_that_follow_placements_see_a_sections_blocks() {
         .as_play()
         .unwrap()
         .node;
-    app.apply(Action::SelectNode { node }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node }).unwrap();
     let frame = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
     let status = frame
         .decks
@@ -2789,8 +2818,9 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
     use cadence_core::music::EndRule;
 
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 12 }).unwrap();
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 12 })
+        .unwrap();
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: "Lead".into(),
         sound: PlacedSound::New(SoundChoice::Preset("init".into())),
         length_steps: 4,
@@ -2803,7 +2833,7 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
     .unwrap();
 
     // Create a harmony node and wire song harmony/feel/end-rule via typed Actions.
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Prog".into()),
         body: NodeBody::Values {
             period: 32,
@@ -2823,11 +2853,11 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
     })
     .unwrap();
     let prog = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::SetSongHarmony { node: Some(prog) })
+    app.author(cadence_app::ScoreEdit::SetSongHarmony { node: Some(prog) })
         .unwrap();
-    app.apply(Action::SetSongFeel { amount: Some(0.15) })
+    app.author(cadence_app::ScoreEdit::SetSongFeel { amount: Some(0.15) })
         .unwrap();
-    app.apply(Action::SetEndRule {
+    app.author(cadence_app::ScoreEdit::SetEndRule {
         rule: EndRule::Stop,
     })
     .unwrap();
@@ -2835,19 +2865,19 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
     assert!((app.document().project().feel.unwrap() - 0.15).abs() < 1e-4);
 
     // Create, capture, place twice, resize, rename, set key/harmony, move, and loop a section.
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Chorus".into(),
         start_step: 0,
         length_steps: 32,
     })
     .unwrap();
     let sec_id = app.document().project().sections[0].id;
-    app.apply(Action::CaptureSection {
+    app.author(cadence_app::ScoreEdit::CaptureSection {
         section: sec_id,
         at_step: Some(0),
     })
     .unwrap();
-    app.apply(Action::PlaceSection {
+    app.author(cadence_app::ScoreEdit::PlaceSection {
         section: sec_id,
         start_step: 64,
     })
@@ -2855,14 +2885,14 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
     assert_eq!(app.document().project().instances.len(), 2);
     let second_inst = app.document().project().instances[1].id;
 
-    app.apply(Action::MoveSectionInstance {
+    app.author(cadence_app::ScoreEdit::MoveSectionInstance {
         instance: second_inst,
         start_step: 96,
     })
     .unwrap();
     assert_eq!(app.document().project().instances[1].start_step, 96);
 
-    app.apply(Action::SetSectionKey {
+    app.author(cadence_app::ScoreEdit::SetSectionKey {
         section: sec_id,
         key: Some(Key {
             root_midi: 62,
@@ -2870,18 +2900,18 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
         }),
     })
     .unwrap();
-    app.apply(Action::SetSectionHarmony {
+    app.author(cadence_app::ScoreEdit::SetSectionHarmony {
         section: sec_id,
         harmony: Some(prog),
     })
     .unwrap();
-    app.apply(Action::ResizeSection {
+    app.author(cadence_app::ScoreEdit::ResizeSection {
         section: sec_id,
         length_steps: 48,
     })
     .unwrap();
     assert_eq!(app.document().project().sections[0].length_steps, 48);
-    app.apply(Action::RenameSection {
+    app.author(cadence_app::ScoreEdit::RenameSection {
         section: sec_id,
         name: "Hook".into(),
     })
@@ -2889,22 +2919,23 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
     assert_eq!(app.document().project().sections[0].name, "Hook");
 
     // Loop actions.
-    app.apply(Action::LoopSection { section: sec_id }).unwrap();
+    app.live(cadence_app::LoopChange::Section(sec_id)).unwrap();
     assert!(app.playback().playing_loop().is_some());
-    app.apply(Action::DisableLoop).unwrap();
+    app.live(cadence_app::LoopChange::Disable).unwrap();
     assert!(app.playback().playing_loop().is_none());
-    app.apply(Action::SetLoopRegion {
-        start_step: 0,
-        length_steps: 32,
+    app.live(cadence_app::LoopChange::Span {
+        start: 0,
+        length: 32,
     })
     .unwrap();
     assert!(app.playback().playing_loop().is_some());
-    app.apply(Action::ClearLoop).unwrap();
+    app.live(cadence_app::LoopChange::Clear).unwrap();
     assert!(app.playback().playing_loop().is_none());
 
     // Open the shared section block in Score and toggle its Own / Shared scope via inline bar op.
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(None, 96)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
+    app.view(cadence_app::Cursor::Score(None, 96)).unwrap();
     app.press_keys(["Enter"]).unwrap();
     assert!(
         !app.status().contains(":section"),
@@ -2937,7 +2968,7 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
     assert_eq!(scope_of(&app), "Section");
 
     // Toggling `Own` promotes the block to this instance's own override cleanly.
-    app.apply(cadence_app::pointer::ScoreOp::TogglePlacementOwn {
+    app.pointer_score(cadence_app::pointer::ScoreOp::TogglePlacementOwn {
         placement_id: shared_pl_id,
     })
     .unwrap();
@@ -2946,7 +2977,7 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
 
     // Update placement clock atomically via Action::UpdatePlacement.
     let own_id = app.document().project().instances[1].overrides[0].id();
-    app.apply(Action::UpdatePlacement {
+    app.author(cadence_app::ScoreEdit::UpdatePlacement {
         placement: own_id,
         node: None,
         start_step: None,
@@ -2965,7 +2996,7 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
     assert_eq!(ov_pl.offset_steps, 4);
 
     // Toggling `Own` again reverts cleanly to the shared section block.
-    app.apply(cadence_app::pointer::ScoreOp::TogglePlacementOwn {
+    app.pointer_score(cadence_app::pointer::ScoreOp::TogglePlacementOwn {
         placement_id: own_id,
     })
     .unwrap();
@@ -2974,7 +3005,7 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
 
     // Opening placement-local step exceptions via Score inline bar op opens Placement scope cleanly.
     let cur_pl = app.editor().workspace().selection().placement().unwrap();
-    app.apply(cadence_app::pointer::ScoreOp::OpenPlacementLocalSteps {
+    app.pointer_score(cadence_app::pointer::ScoreOp::OpenPlacementLocalSteps {
         placement_id: cur_pl,
     })
     .unwrap();
@@ -2984,7 +3015,7 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
     ));
 
     // UnplaceSection removes the second instance cleanly.
-    app.apply(Action::UnplaceSection {
+    app.author(cadence_app::ScoreEdit::UnplaceSection {
         instance: second_inst,
     })
     .unwrap();
@@ -2997,7 +3028,8 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
     use cadence_core::runtime::AudioSnapshot;
 
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 6 }).unwrap(); // 96 steps
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 6 })
+        .unwrap(); // 96 steps
     placed_synth(
         &mut app,
         "Lead",
@@ -3006,19 +3038,19 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
     let lead_lane = app.document().project().lanes[0].id;
 
     // Create Chorus (32 steps) at bar 1 (0) and bar 3 (32), and capture bar 1 into Chorus.
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Chorus".into(),
         start_step: 0,
         length_steps: 32,
     })
     .unwrap();
     let chorus_id = app.document().project().sections[0].id;
-    app.apply(Action::CaptureSection {
+    app.author(cadence_app::ScoreEdit::CaptureSection {
         section: chorus_id,
         at_step: Some(0),
     })
     .unwrap();
-    app.apply(Action::PlaceSection {
+    app.author(cadence_app::ScoreEdit::PlaceSection {
         section: chorus_id,
         start_step: 32,
     })
@@ -3026,7 +3058,7 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
     let inst2_id = app.document().project().instances[1].id;
     // Clear Song sheet over bar 3..4 (32..64) so Chorus owns bars 1..4, while Song sheet owns bars 5..6 (64..96).
     let song_pl_id = app.document().project().lanes[0].placements[0].id;
-    app.apply(Action::UpdatePlacement {
+    app.author(cadence_app::ScoreEdit::UpdatePlacement {
         placement: song_pl_id,
         node: None,
         start_step: Some(64),
@@ -3040,9 +3072,9 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
 
     // Score inline bar represents the Play block cleanly by node name.
     let play_item_id = app.document().project().sections[0].items[0].id();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0))
+    app.view(cadence_app::Cursor::Score(Some(lead_lane), 0))
         .unwrap();
-    app.apply(Action::SelectPlacement {
+    app.view(cadence_app::ViewOp::SelectPlacement {
         placement: play_item_id,
     })
     .unwrap();
@@ -3065,7 +3097,7 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
     ));
 
     // 1. Explicit section silence at 8..16 writes Item::Silence on Chorus (affects both instances).
-    app.apply(Action::SilenceLane {
+    app.author(cadence_app::ScoreEdit::SilenceLane {
         lane: lead_lane,
         start_step: 8,
         length_steps: 8,
@@ -3102,8 +3134,9 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
     }
 
     // Score inline bar and Arrange view represent Silence cleanly.
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(Action::SelectPlacement {
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
+    app.view(cadence_app::ViewOp::SelectPlacement {
         placement: silence_id,
     })
     .unwrap();
@@ -3133,7 +3166,7 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
     );
 
     // Repeating SilenceLane with the exact same section span toggles it off cleanly (and undo restores it).
-    app.apply(Action::SilenceLane {
+    app.author(cadence_app::ScoreEdit::SilenceLane {
         lane: lead_lane,
         start_step: 8,
         length_steps: 8,
@@ -3145,12 +3178,12 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
         .items
         .iter()
         .all(|item| !item.is_silence()));
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(app.document().project().sections[0]
         .items
         .iter()
         .any(|item| item.is_silence()));
-    app.apply(Action::Redo).unwrap();
+    app.author(cadence_app::HistoryStep::Redo).unwrap();
     assert!(app.document().project().sections[0]
         .items
         .iter()
@@ -3158,7 +3191,7 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
 
     // 2. Implicit covering section instance: silencing 48..56 (inside inst 2) writes an instance
     // override (local 16..24), leaving inst 1 (16..24) untouched; repeating toggles it off.
-    app.apply(Action::SilenceLane {
+    app.author(cadence_app::ScoreEdit::SilenceLane {
         lane: lead_lane,
         start_step: 48,
         length_steps: 8,
@@ -3184,7 +3217,7 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
     assert!(!score2.step_events(16).is_empty(), "inst 1 unaffected");
     assert!(score2.step_events(48).is_empty(), "inst 2 silenced");
 
-    app.apply(Action::SilenceLane {
+    app.author(cadence_app::ScoreEdit::SilenceLane {
         lane: lead_lane,
         start_step: 48,
         length_steps: 8,
@@ -3195,7 +3228,7 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
     assert!(app.document().project().instances[1].overrides.is_empty());
 
     // 3. Explicit instance override on inst 2 (song 36..40 -> local 4..8).
-    app.apply(Action::SilenceLane {
+    app.author(cadence_app::ScoreEdit::SilenceLane {
         lane: lead_lane,
         start_step: 36,
         length_steps: 4,
@@ -3218,7 +3251,7 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
         }));
 
     // 4. Outside any section, SilenceLane clears the Song sheet placement range cleanly.
-    app.apply(Action::SilenceLane {
+    app.author(cadence_app::ScoreEdit::SilenceLane {
         lane: lead_lane,
         start_step: 64,
         length_steps: 16,
@@ -3240,14 +3273,15 @@ fn silence_lane_action_targets_sections_instances_song_toggles_and_updates_views
 #[test]
 fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pickup() {
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 6 }).unwrap(); // 96 steps
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 6 })
+        .unwrap(); // 96 steps
     placed_synth(
         &mut app,
         "Lead",
         [0, 2, 4, 6].into_iter().map(step_deg).collect(),
     );
     let lead_lane = app.document().project().lanes[0].id;
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Alt".into()),
         body: NodeBody::Notes {
             length_steps: 1,
@@ -3258,19 +3292,19 @@ fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pick
     let alt_node = app.editor().workspace().selection().node().unwrap();
 
     // Place Chorus (32 steps) at bar 2 (step 16) and bar 4 (step 48).
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Chorus".into(),
         start_step: 16,
         length_steps: 32,
     })
     .unwrap();
     let chorus_id = app.document().project().sections[0].id;
-    app.apply(Action::CaptureSection {
+    app.author(cadence_app::ScoreEdit::CaptureSection {
         section: chorus_id,
         at_step: Some(16),
     })
     .unwrap();
-    app.apply(Action::PlaceSection {
+    app.author(cadence_app::ScoreEdit::PlaceSection {
         section: chorus_id,
         start_step: 48,
     })
@@ -3282,16 +3316,17 @@ fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pick
         .map(|p| p.id)
         .collect();
     for id in song_ids {
-        app.apply(Action::DeletePlacement { placement: id })
+        app.author(cadence_app::ScoreEdit::DeletePlacement { placement: id })
             .unwrap();
     }
 
     // Slide the section item left into pickup territory (start_step = -4) via pointer drag!
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 16))
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
+    app.view(cadence_app::Cursor::Score(Some(lead_lane), 16))
         .unwrap();
     let sec_item_0 = app.document().project().sections[0].items[0].id();
-    app.apply(cadence_app::pointer::DragOp::MoveArrangePlacement {
+    app.pointer_drag(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: lead_lane,
         placement_id: sec_item_0,
         new_start_step: 12,
@@ -3314,9 +3349,9 @@ fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pick
     );
 
     // Own the pickup in instance 2 (cursor at step 44 inside the pickup overhang before inst 2!).
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 44))
+    app.view(cadence_app::Cursor::Score(Some(lead_lane), 44))
         .unwrap();
-    app.apply(Action::OwnSectionBlock {
+    app.author(cadence_app::ScoreEdit::OwnSectionBlock {
         placement: Some(shared_pickup_id),
     })
     .unwrap();
@@ -3331,7 +3366,7 @@ fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pick
 
     // Retarget the owned pickup to Alt: inst 2 plays Alt from step 44..76 (no ghost section
     // pickup bleed at 44..48!), while inst 1 still plays Lead from step 12..44.
-    app.apply(Action::UpdatePlacement {
+    app.author(cadence_app::ScoreEdit::UpdatePlacement {
         placement: owned_id,
         node: Some(alt_node),
         start_step: None,
@@ -3356,7 +3391,7 @@ fn own_section_block_preserves_negative_pickup_and_pointer_drag_slides_into_pick
     );
 
     // Reverting restores the shared section pickup cleanly.
-    app.apply(Action::RevertSectionBlock {
+    app.author(cadence_app::ScoreEdit::RevertSectionBlock {
         placement: owned_id,
     })
     .unwrap();
@@ -3370,7 +3405,8 @@ fn keeping_a_muted_lane_over_a_section_emits_silence_overrides() {
     use cadence_core::material::Item;
 
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 4 }).unwrap(); // 64 steps
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 4 })
+        .unwrap(); // 64 steps
     placed_synth(
         &mut app,
         "Lead",
@@ -3379,19 +3415,19 @@ fn keeping_a_muted_lane_over_a_section_emits_silence_overrides() {
     let lead_lane = app.document().project().lanes[0].id;
 
     // Capture bar 1..2 into Verse (32 steps) and place Verse twice (0..32 and 32..64).
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Verse".into(),
         start_step: 0,
         length_steps: 32,
     })
     .unwrap();
     let verse_id = app.document().project().sections[0].id;
-    app.apply(Action::CaptureSection {
+    app.author(cadence_app::ScoreEdit::CaptureSection {
         section: verse_id,
         at_step: Some(0),
     })
     .unwrap();
-    app.apply(Action::PlaceSection {
+    app.author(cadence_app::ScoreEdit::PlaceSection {
         section: verse_id,
         start_step: 32,
     })
@@ -3402,31 +3438,27 @@ fn keeping_a_muted_lane_over_a_section_emits_silence_overrides() {
         .map(|p| p.id)
         .collect();
     for id in song_ids {
-        app.apply(Action::DeletePlacement { placement: id })
+        app.author(cadence_app::ScoreEdit::DeletePlacement { placement: id })
             .unwrap();
     }
 
     // Record a 2-bar take where bar 1 plays Lead and bar 2 mutes Lead.
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 16 })
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
         .unwrap();
-    app.apply(Action::SetLaneMuted {
-        lane: lead_lane,
-        muted: true,
-    })
-    .unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 16 })
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
         .unwrap();
-    app.apply(Action::Play { playing: false }).unwrap();
-    app.apply(Action::SetLaneMuted {
-        lane: lead_lane,
-        muted: false,
-    })
-    .unwrap();
+    app.live(cadence_app::LiveOp::set_lane_muted(lead_lane, true))
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: false })
+        .unwrap();
+    app.live(cadence_app::LiveOp::set_lane_muted(lead_lane, false))
+        .unwrap();
 
     // Keep bars 1..2 of the take: bar 2's mute over Verse instance 1 must become Item::Silence!
-    app.apply(Action::KeepRange {
+    app.author(cadence_app::ParamOp::KeepRange {
         start_bar: 1,
         end_bar: 2,
     })
@@ -3472,7 +3504,7 @@ fn keeping_a_muted_lane_over_a_section_emits_silence_overrides() {
     }
 
     // Undo removes the silence override cleanly.
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(app.document().project().instances[0].overrides.is_empty());
 }
 
@@ -3491,7 +3523,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
     let site = ChainSite::Placement(pl_id);
 
     // Wrap Motif -> Transpose (+2 st) -> Shift (1 step).
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site,
         transform: TransformOp::Transpose { semitones: 2 },
         side: Vec::new(),
@@ -3499,7 +3531,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
     })
     .unwrap();
     let up_id = app.document().project().lanes[0].placements[0].node;
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site,
         transform: TransformOp::Shift { steps: 1 },
         side: Vec::new(),
@@ -3514,7 +3546,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
 
     // Chain order is source-first: [Motif, Up, Slide].
     // Move Up later (+1) past Slide: new order is Motif -> Slide -> Up.
-    app.apply(Action::ReorderChain {
+    app.author(cadence_app::MaterialEdit::ReorderChain {
         site,
         stage: up_id,
         direction: 1,
@@ -3539,7 +3571,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
     ));
 
     // Undo restores original order Motif -> Up -> Slide cleanly.
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document().project().lanes[0].placements[0].node,
         slide_id
@@ -3554,24 +3586,24 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
     ));
 
     // Swapping from the other direction (Slide, direction -1) produces the same swapped order.
-    app.apply(Action::ReorderChain {
+    app.author(cadence_app::MaterialEdit::ReorderChain {
         site,
         stage: slide_id,
         direction: -1,
     })
     .unwrap();
     assert_eq!(app.document().project().lanes[0].placements[0].node, up_id);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
 
     // Shared transform refusal: adding `up_id` to launch slots gives it 2 readers.
-    app.apply(Action::AddLaunchable {
+    app.author(cadence_app::ScoreEdit::AddLaunchable {
         lane: lead_lane,
         entry: Launchable::new(up_id),
     })
     .unwrap();
     let before_shared = app.document().project().clone();
     let err = app
-        .apply(Action::ReorderChain {
+        .author(cadence_app::MaterialEdit::ReorderChain {
             site,
             stage: up_id,
             direction: 1,
@@ -3586,7 +3618,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
 
     // Incompatible type refusal: chain is [Vals, Comb, CombUp]; moving CombUp earlier
     // below NotesFromValues cannot work because NotesFromValues expects Values, not Notes!
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Rhy".into()),
         body: NodeBody::Rhythm {
             steps: vec![true, false, true, false],
@@ -3594,7 +3626,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
     })
     .unwrap();
     let rhy_id = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Vals".into()),
         body: NodeBody::Values {
             period: 4,
@@ -3614,7 +3646,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
     })
     .unwrap();
     let vals_id = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Comb".into()),
         body: NodeBody::Apply {
             op: TransformOp::NotesFromValues {
@@ -3629,13 +3661,13 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
     })
     .unwrap();
     let comb_id = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::CreateLane {
+    app.author(cadence_app::ScoreEdit::CreateLane {
         name: "CombLane".into(),
         rack: rack_id,
     })
     .unwrap();
     let comb_lane = app.document().project().lanes.last().unwrap().id;
-    app.apply(Action::PlaceNode {
+    app.author(cadence_app::ScoreEdit::PlaceNode {
         lane: comb_lane,
         node: comb_id,
         start_step: 0,
@@ -3648,7 +3680,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
     .unwrap();
     let comb_pl = app.document().project().lane(comb_lane).unwrap().placements[0].id;
     let comb_site = ChainSite::Placement(comb_pl);
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: comb_site,
         transform: TransformOp::Transpose { semitones: 3 },
         side: Vec::new(),
@@ -3658,7 +3690,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
     let comb_up_id = app.document().project().lane(comb_lane).unwrap().placements[0].node;
     let before_incompat = app.document().project().clone();
     assert!(
-        app.apply(Action::ReorderChain {
+        app.author(cadence_app::MaterialEdit::ReorderChain {
             site: comb_site,
             stage: comb_up_id,
             direction: -1,
@@ -3672,7 +3704,8 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
 #[test]
 fn extract_rhythm_contour_actions_and_section_offset_display_normalization() {
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 12 }).unwrap(); // 192 steps
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 12 })
+        .unwrap(); // 192 steps
     placed_synth(
         &mut app,
         "Lead",
@@ -3683,7 +3716,7 @@ fn extract_rhythm_contour_actions_and_section_offset_display_normalization() {
     let hats_pl = app.document().project().lanes[1].placements[0].id;
 
     // 1. ExtractRhythm & ExtractContour actions create valid nodes, select them, and undo/redo cleanly.
-    app.apply(Action::ExtractRhythm {
+    app.author(cadence_app::MaterialEdit::ExtractRhythm {
         source: lead_node,
         name: None,
     })
@@ -3706,7 +3739,7 @@ fn extract_rhythm_contour_actions_and_section_offset_display_normalization() {
         .node(rhy_id)
         .unwrap()
         .display_name();
-    app.apply(Action::ExtractRhythm {
+    app.author(cadence_app::MaterialEdit::ExtractRhythm {
         source: lead_node,
         name: None,
     })
@@ -3721,10 +3754,10 @@ fn extract_rhythm_contour_actions_and_section_offset_display_normalization() {
         rhy_name_1,
         "repeated auto-named extraction must pick a unique name"
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(app.document().project().node(rhy_id_2).is_none());
 
-    app.apply(Action::ExtractContour {
+    app.author(cadence_app::MaterialEdit::ExtractContour {
         source: lead_node,
         name: Some("Lead Contour".into()),
     })
@@ -3746,14 +3779,14 @@ fn extract_rhythm_contour_actions_and_section_offset_display_normalization() {
             points,
         } if points.len() == 3
     ));
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(app.document().project().node(contour_id).is_none());
-    app.apply(Action::Redo).unwrap();
+    app.author(cadence_app::HistoryStep::Redo).unwrap();
     assert!(app.document().project().node(contour_id).is_some());
 
     // 2. Capture at bar 9 (step 128): strictly periodic Lead normalizes offset_steps 128 -> 0,
     // while Chance-wrapped Hats preserves exact offset_steps == 128.
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(hats_pl),
         transform: TransformOp::Chance {
             probability: 0.75,
@@ -3763,14 +3796,14 @@ fn extract_rhythm_contour_actions_and_section_offset_display_normalization() {
         name: Some("HatsChance".into()),
     })
     .unwrap();
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Chorus".into(),
         start_step: 128,
         length_steps: 32,
     })
     .unwrap();
     let chorus_id = app.document().project().sections[0].id;
-    app.apply(Action::CaptureSection {
+    app.author(cadence_app::ScoreEdit::CaptureSection {
         section: chorus_id,
         at_step: Some(128),
     })
@@ -3791,7 +3824,7 @@ fn extract_rhythm_contour_actions_and_section_offset_display_normalization() {
     // nodes (10 % 4 -> +2 stp) while keeping non-periodic Chance exact (+128 stp).
     let lead_item_id = lead_item.id;
     let hats_item_id = hats_item.id;
-    app.apply(Action::UpdatePlacement {
+    app.author(cadence_app::ScoreEdit::UpdatePlacement {
         placement: lead_item_id,
         node: None,
         start_step: None,
@@ -3803,7 +3836,7 @@ fn extract_rhythm_contour_actions_and_section_offset_display_normalization() {
     })
     .unwrap();
     let offset_display = |app: &mut App, id: Id| -> String {
-        app.apply(Action::SelectPlacement { placement: id })
+        app.view(cadence_app::ViewOp::SelectPlacement { placement: id })
             .unwrap();
         let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "ready");
         fv.decks
@@ -3831,7 +3864,8 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
     use cadence_core::runtime::AudioSnapshot;
 
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 8 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 8 })
+        .unwrap();
     placed_synth(
         &mut app,
         "Lead",
@@ -3840,22 +3874,23 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
     let lead_lane = app.document().project().lanes[0].id;
 
     // Create a 4-bar section `Verse` at bar 1 and place a second instance at bar 5.
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Verse".into(),
         start_step: 0,
         length_steps: 64,
     })
     .unwrap();
     let verse_id = app.document().project().sections[0].id;
-    app.apply(Action::PlaceSection {
+    app.author(cadence_app::ScoreEdit::PlaceSection {
         section: verse_id,
         start_step: 64,
     })
     .unwrap();
 
     // Focus Arrange on bar 1 of Lead (Song placement showing through Verse).
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0))
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
+    app.view(cadence_app::Cursor::Score(Some(lead_lane), 0))
         .unwrap();
 
     // 1. Capture the Song placement under Verse into `Section.items`.
@@ -3882,21 +3917,21 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
     );
 
     // 2. Make the highlighted section block this instance's own override (`‡`) and revert back to shared (`§`).
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0))
+    app.view(cadence_app::Cursor::Score(Some(lead_lane), 0))
         .unwrap();
-    app.apply(Action::OwnSectionBlock { placement: None })
+    app.author(cadence_app::ScoreEdit::OwnSectionBlock { placement: None })
         .unwrap();
     assert_eq!(app.document().project().instances[0].overrides.len(), 1);
     assert!(app.document().project().instances[1].overrides.is_empty());
     let own0_id = app.document().project().instances[0].overrides[0].id();
-    app.apply(Action::RevertSectionBlock { placement: own0_id })
+    app.author(cadence_app::ScoreEdit::RevertSectionBlock { placement: own0_id })
         .unwrap();
     assert!(app.document().project().instances[0].overrides.is_empty());
 
     // 3. Silence the lane at cursor (inserting an `Item::Silence` override),
     //    which surfaces `is_silence: true` in ArrangeDeckView, can be resized/moved/deleted,
     //    and toggles cleanly back off when repeated.
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0))
+    app.view(cadence_app::Cursor::Score(Some(lead_lane), 0))
         .unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("`Silence Lane at Cursor"),
@@ -3928,7 +3963,7 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
     let sil_id = sil_block.id;
 
     // Resize silence block shorter (-4 steps -> 60) via pointer and undo (`Ctrl+z`)!
-    app.apply(cadence_app::pointer::DragOp::ResizeArrangePlacement {
+    app.pointer_drag(cadence_app::pointer::DragOp::ResizeArrangePlacement {
         lane_id: lead_lane,
         placement_id: sil_id,
         new_length_steps: 60,
@@ -3957,7 +3992,7 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
     );
 
     // 4. `q -> t -> f` opens the transform wrap authoring draft directly from Arrange without switching decks!
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0))
+    app.view(cadence_app::Cursor::Score(Some(lead_lane), 0))
         .unwrap();
     let node_before = app.document().project().section(verse_id).unwrap().items[0]
         .as_play()
@@ -3992,7 +4027,7 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
     ));
 
     // 5. Detach the covering section instance back into Song placements.
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0))
+    app.view(cadence_app::Cursor::Score(Some(lead_lane), 0))
         .unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("`detach verse"),
@@ -4029,8 +4064,9 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
     // Lanes are [Kick, Hats, Clap, Bass] (3 lanes share `kit_id`, Bass is standalone).
     let kick_lane = app.document().project().lanes[0].id;
     let bass_lane = app.document().project().lanes[3].id;
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(kick_lane), 0))
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
+    app.view(cadence_app::Cursor::Score(Some(kick_lane), 0))
         .unwrap();
     let snap = AudioSnapshot::default();
 
@@ -4069,9 +4105,9 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
     assert!(kit_notes_unfolded > 0);
 
     // Fold on Bass (unshared rack) leaves folding unchanged with clear status message.
-    app.apply(cadence_app::Cursor::Score(Some(bass_lane), 0))
+    app.view(cadence_app::Cursor::Score(Some(bass_lane), 0))
         .unwrap();
-    app.apply(cadence_app::StudioCommand::ToggleFoldSharedLanes)
+    app.studio(cadence_app::StudioCommand::ToggleFoldSharedLanes)
         .unwrap();
     assert!(app.editor().workspace().arrange().folded_racks.is_empty());
     assert!(
@@ -4081,9 +4117,9 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
     );
 
     // Fold on Kick (shared Kit) collapses Kick+Hats+Clap into one row with `folded_count: Some(3)`.
-    app.apply(cadence_app::Cursor::Score(Some(kick_lane), 0))
+    app.view(cadence_app::Cursor::Score(Some(kick_lane), 0))
         .unwrap();
-    app.apply(cadence_app::StudioCommand::ToggleFoldSharedLanes)
+    app.studio(cadence_app::StudioCommand::ToggleFoldSharedLanes)
         .unwrap();
     assert!(app
         .editor()
@@ -4144,15 +4180,15 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
 
     // Pointer lane selection moves cleanly across visible rows without getting stuck!
     assert_eq!(app.editor().workspace().selection().lane(), Some(kick_lane));
-    app.apply(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: bass_lane })
+    app.pointer_score(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: bass_lane })
         .unwrap();
     assert_eq!(app.editor().workspace().selection().lane(), Some(bass_lane));
-    app.apply(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: kick_lane })
+    app.pointer_score(cadence_app::pointer::ScoreOp::SelectArrangeLane { lane_id: kick_lane })
         .unwrap();
     assert_eq!(app.editor().workspace().selection().lane(), Some(kick_lane));
 
     // Unfolding restores all 4 lanes.
-    app.apply(cadence_app::StudioCommand::ToggleFoldSharedLanes)
+    app.studio(cadence_app::StudioCommand::ToggleFoldSharedLanes)
         .unwrap();
     assert!(app.editor().workspace().arrange().folded_racks.is_empty());
     let frame_restored = app.frame_view(&snap, "ready");
@@ -4181,7 +4217,7 @@ fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
     let rack_id = app.document().project().racks[0].id;
     let site = ChainSite::Placement(pl_id);
 
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site,
         transform: TransformOp::Transpose { semitones: 2 },
         side: Vec::new(),
@@ -4189,7 +4225,7 @@ fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
     })
     .unwrap();
     let up_id = app.document().project().lanes[0].placements[0].node;
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site,
         transform: TransformOp::Shift { steps: 1 },
         side: Vec::new(),
@@ -4199,7 +4235,7 @@ fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
     let slide_id = app.document().project().lanes[0].placements[0].node;
 
     // Reorder `Up` later (+1) past `Slide` -> [Motif, Slide, Up].
-    app.apply(Action::ReorderChain {
+    app.author(cadence_app::MaterialEdit::ReorderChain {
         site,
         stage: up_id,
         direction: 1,
@@ -4213,7 +4249,7 @@ fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
     );
 
     // Reorder `Up` earlier (-1) back above `Slide` -> [Motif, Up, Slide].
-    app.apply(Action::ReorderChain {
+    app.author(cadence_app::MaterialEdit::ReorderChain {
         site,
         stage: up_id,
         direction: -1,
@@ -4229,13 +4265,13 @@ fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
     );
 
     // Share `up_id` with a second lane placement: reordering refuses cleanly without mutating.
-    app.apply(Action::CreateLane {
+    app.author(cadence_app::ScoreEdit::CreateLane {
         name: "Mirror".into(),
         rack: rack_id,
     })
     .unwrap();
     let mirror_lane = app.document().project().lanes.last().unwrap().id;
-    app.apply(Action::PlaceNode {
+    app.author(cadence_app::ScoreEdit::PlaceNode {
         lane: mirror_lane,
         node: up_id,
         start_step: 0,
@@ -4248,7 +4284,7 @@ fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
     .unwrap();
     let before_shared = app.document().project().clone();
     let err = app
-        .apply(Action::ReorderChain {
+        .author(cadence_app::MaterialEdit::ReorderChain {
             site,
             stage: up_id,
             direction: 1,
@@ -4268,8 +4304,9 @@ fn edit_section_draft_edits_section_harmony_field() {
     use cadence_core::runtime::AudioSnapshot;
 
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 8 }).unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 8 })
+        .unwrap();
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Lift Chords".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Degrees,
@@ -4290,7 +4327,7 @@ fn edit_section_draft_edits_section_harmony_field() {
     .unwrap();
     let lift_id = app.editor().workspace().selection().node().unwrap();
 
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Chorus".into(),
         start_step: 0,
         length_steps: 64,
@@ -4308,8 +4345,9 @@ fn edit_section_draft_edits_section_harmony_field() {
     );
 
     // Press `r` on Chorus in Arrange -> EDIT SECTION draft exposes Key, Harmony, Tempo, and Feel.
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(None, 0)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
+    app.view(cadence_app::Cursor::Score(None, 0)).unwrap();
     app.press_keys(["r"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "WORKFLOW");
     let wf_view = app
@@ -4370,7 +4408,8 @@ fn edit_section_draft_edits_section_harmony_field() {
 #[test]
 fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 8 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 8 })
+        .unwrap();
     placed_kit(&mut app, "Kick", vec![step_midi(36), rest()]);
     let kit_id = app.document().project().racks[0].id;
     placed_on_rack(&mut app, "Hats", kit_id, vec![rest(), step_midi(42)]);
@@ -4383,7 +4422,7 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     let lead_node = app.document().project().lanes[2].placements[0].node;
     let kick_lane = app.document().project().lanes[0].id;
 
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Verse".into(),
         start_step: 0,
         length_steps: 64,
@@ -4392,7 +4431,7 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
 
     // Helper: open Palette with query, assert top match contains expected label, execute it.
     let run_palette = |app: &mut App, query: &str, expected_label: &str| {
-        app.apply(StudioCommand::OpenPalette).unwrap();
+        app.studio(StudioCommand::OpenPalette).unwrap();
         app.press_keys([cadence_app::KeyStep::text(query)]).unwrap();
         let view = app
             .projection(&Default::default())
@@ -4411,8 +4450,9 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     };
 
     // 1. Silence Lane at Cursor via Palette.
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0))
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
+    app.view(cadence_app::Cursor::Score(Some(lead_lane), 0))
         .unwrap();
     run_palette(&mut app, "Silence Lane at Cursor", "Silence Lane at Cursor");
     assert!(
@@ -4423,10 +4463,10 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
         "Palette Silence Lane at Cursor must emit Item::Silence"
     );
     // Undo silence so Lead placement is active for Wrap test.
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
 
     // 2. Fold / Unfold Shared Rack Lanes via Palette.
-    app.apply(cadence_app::Cursor::Score(Some(kick_lane), 0))
+    app.view(cadence_app::Cursor::Score(Some(kick_lane), 0))
         .unwrap();
     run_palette(
         &mut app,
@@ -4452,14 +4492,14 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
         .contains(&kit_id));
 
     // 3. Wrap / Add Transform via Palette from Arrange, Bank, and Pattern.
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 0))
+    app.view(cadence_app::Cursor::Score(Some(lead_lane), 0))
         .unwrap();
     run_palette(&mut app, "Wrap / Add Transform", "Wrap / Add Transform");
     assert_eq!(app.bindings().mode_name(), "AUTHORING");
     app.press_keys(["Esc"]).unwrap();
 
-    app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
-    app.apply(Action::AddLaunchable {
+    app.studio(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
+    app.author(cadence_app::ScoreEdit::AddLaunchable {
         lane: lead_lane,
         entry: Launchable::new(lead_node),
     })
@@ -4471,7 +4511,7 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
         .iter()
         .position(|lane| lane.id == lead_lane)
         .unwrap();
-    app.apply(cadence_app::Cursor::BankSlot {
+    app.view(cadence_app::Cursor::BankSlot {
         lane: lane_index,
         slot: 0,
     })
@@ -4480,15 +4520,19 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     assert_eq!(app.bindings().mode_name(), "AUTHORING");
     app.press_keys(["Esc"]).unwrap();
 
-    app.apply(Action::SelectNode { node: lead_node }).unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: lead_node })
+        .unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+        .unwrap();
     run_palette(&mut app, "Wrap / Add Transform", "Wrap / Add Transform");
     assert_eq!(app.bindings().mode_name(), "AUTHORING");
     app.press_keys(["Esc"]).unwrap();
 
     // 4. Extract Rhythm from Node & Extract Contour from Node via Palette.
-    app.apply(Action::SelectNode { node: lead_node }).unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: lead_node })
+        .unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+        .unwrap();
     let nodes_before = app.document().project().nodes.len();
     run_palette(
         &mut app,
@@ -4505,7 +4549,8 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
         NodeBody::Rhythm { .. }
     ));
 
-    app.apply(Action::SelectNode { node: lead_node }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: lead_node })
+        .unwrap();
     run_palette(
         &mut app,
         "Extract Contour from Node",
@@ -4546,21 +4591,22 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
     let fold_at_bar_145 = |app: &mut App| {
         let lane = app.document().project().lanes[0].id;
         let rack = app.document().project().lanes[0].rack;
-        app.apply(Action::CreateLane {
+        app.author(cadence_app::ScoreEdit::CreateLane {
             name: "Counterpoint".into(),
             rack,
         })
         .unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-        app.apply(cadence_app::Cursor::Score(Some(lane), 144 * 16))
+        app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
             .unwrap();
-        app.apply(ViewportOp::ZoomDeckHorizontal {
+        app.view(cadence_app::Cursor::Score(Some(lane), 144 * 16))
+            .unwrap();
+        app.view(ViewportOp::ZoomDeckHorizontal {
             target: ViewportTarget::active(DeckKind::Arrange),
             factor: 1.5 / app.editor().workspace().score_state().zoom,
             anchor: None,
         })
         .unwrap();
-        app.apply(cadence_app::StudioCommand::ToggleFoldSharedLanes)
+        app.studio(cadence_app::StudioCommand::ToggleFoldSharedLanes)
             .unwrap();
         assert!(app
             .editor()
@@ -4581,7 +4627,8 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
     );
 
     // 1. Action::New resets cursor, scroll, folded lanes, and deck zoom cleanly.
-    app.apply(Action::New { title: None }).unwrap();
+    app.session(cadence_app::SessionOp::New { title: None })
+        .unwrap();
     assert_eq!(app.editor().workspace().arrange().step, 0);
     assert_eq!(arrange_page_start(&app), 0);
     assert!(app.editor().workspace().arrange().folded_racks.is_empty());
@@ -4609,17 +4656,19 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
     app.press_keys(["Esc"]).unwrap();
 
     // Save the fresh 16-bar project in-memory, then extend & move cursor to bar 145 with folded lanes.
-    app.apply(Action::Save {
+    app.session(cadence_app::SessionOp::Save {
         path: saved_path.clone(),
     })
     .unwrap();
-    app.apply(Action::SetBars { bars: 164 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 164 })
+        .unwrap();
     placed_synth(&mut app, "Melody", vec![step_deg(1)]);
     fold_at_bar_145(&mut app);
     assert!(arrange_page_start(&app) > 0);
 
     // 2. Action::Load from a high cursor position and folded lanes resets arrange_ui identically.
-    app.apply(Action::Load { path: saved_path }).unwrap();
+    app.session(cadence_app::SessionOp::Open { path: saved_path })
+        .unwrap();
     assert_eq!(app.editor().workspace().arrange().step, 0);
     assert_eq!(arrange_page_start(&app), 0);
     assert!(app.editor().workspace().arrange().folded_racks.is_empty());
@@ -4644,7 +4693,7 @@ fn new_placed_lane_supports_shared_kit_defaults_new_notes_filters_kits_and_leads
         .unwrap();
 
     let mut app = empty_app();
-    app.apply(cadence_app::Command::SupplyPresets(
+    app.session(cadence_app::SessionOp::SupplyPresets(
         cadence_formats::presets::discover_from_roots(&[
             crate::common::repo_root().join("presets"),
             fx_dir,
@@ -4836,7 +4885,7 @@ fn unbracketed_song_loop_loops_full_song_and_chrome_formats_scale_and_loop_unamb
     use cadence_core::runtime::AudioSnapshot;
 
     let mut app = empty_app();
-    app.apply(Action::SetKey {
+    app.author(cadence_app::ScoreEdit::SetKey {
         root_midi: 62, // D4
         scale: named_scale("harmonic_minor").unwrap(),
     })
@@ -4866,7 +4915,7 @@ fn unbracketed_song_loop_loops_full_song_and_chrome_formats_scale_and_loop_unamb
     assert_eq!(app.frame_view(&snap, "silent").chrome.loop_label, "no loop");
 
     // EndRule::Stop shows "no loop" + "stop"; EndRule::Loop shows "loop song" with no end suffix.
-    app.apply(Action::SetEndRule {
+    app.author(cadence_app::ScoreEdit::SetEndRule {
         rule: EndRule::Stop,
     })
     .unwrap();
@@ -4874,7 +4923,7 @@ fn unbracketed_song_loop_loops_full_song_and_chrome_formats_scale_and_loop_unamb
     assert_eq!(stop_fv.chrome.loop_label, "no loop");
     assert_eq!(stop_fv.chrome.end_rule_label, Some("stop"));
 
-    app.apply(Action::SetEndRule {
+    app.author(cadence_app::ScoreEdit::SetEndRule {
         rule: EndRule::Loop,
     })
     .unwrap();
@@ -4889,7 +4938,8 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     use cadence_core::runtime::AudioSnapshot;
 
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 16 }).unwrap(); // 256 steps
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 16 })
+        .unwrap(); // 256 steps
     placed_synth(
         &mut app,
         "Lead",
@@ -4899,22 +4949,23 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     let song_pl_id = app.document().project().lanes[0].placements[0].id;
 
     // Create Chorus covering bars 9..=16 (steps 128..256), focus Arrange on bar 9, and capture.
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Chorus".into(),
         start_step: 128,
         length_steps: 128,
     })
     .unwrap();
     let chorus_id = app.document().project().sections[0].id;
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 128))
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
+    app.view(cadence_app::Cursor::Score(Some(lead_lane), 128))
         .unwrap();
     assert_eq!(
         app.editor().workspace().selection().placement(),
         Some(song_pl_id)
     );
 
-    app.apply(Action::CaptureSection {
+    app.author(cadence_app::ScoreEdit::CaptureSection {
         section: chorus_id,
         at_step: Some(128),
     })
@@ -4936,13 +4987,13 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     );
 
     // Undo and Redo in Arrange keep selected_placement synced with what plays under the cursor.
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.editor().workspace().selection().placement(),
         Some(song_pl_id),
         "Undo must re-select the restored bar 1-16 song placement at bar 9"
     );
-    app.apply(Action::Redo).unwrap();
+    app.author(cadence_app::HistoryStep::Redo).unwrap();
     assert_eq!(
         app.editor().workspace().selection().placement(),
         Some(sec_item_id),
@@ -4950,7 +5001,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     );
 
     // Slide the captured section block left via pointer drag into pickup territory (-4 steps before Chorus).
-    app.apply(cadence_app::pointer::DragOp::MoveArrangePlacement {
+    app.pointer_drag(cadence_app::pointer::DragOp::MoveArrangePlacement {
         lane_id: lead_lane,
         placement_id: sec_item_id,
         new_start_step: 124,
@@ -5021,7 +5072,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     assert_eq!(inline_placement_bar(&app), ("9.1".into(), "Section"));
 
     // Instance override pickup shows `This visit` cleanly.
-    app.apply(Action::OwnSectionBlock {
+    app.author(cadence_app::ScoreEdit::OwnSectionBlock {
         placement: Some(sec_item_id),
     })
     .unwrap();
@@ -5030,7 +5081,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
         app.editor().workspace().selection().placement(),
         Some(own_id)
     );
-    app.apply(cadence_app::pointer::DragOp::MoveArrangePlacement {
+    app.pointer_drag(cadence_app::pointer::DragOp::MoveArrangePlacement {
         placement_id: own_id,
         lane_id: lead_lane,
         new_start_step: 124,
@@ -5039,7 +5090,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     assert_eq!(inline_placement_bar(&app), ("8.4".into(), "This visit"));
 
     // Song placement keeps crisp `1.1` / `Song` formatting.
-    app.apply(Action::SelectPlacement {
+    app.view(cadence_app::ViewOp::SelectPlacement {
         placement: song_pl_id,
     })
     .unwrap();
@@ -5047,13 +5098,14 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
 
     // Duplicate (`d`) and yank/paste (`y`, `p`) on a section block succeed into tail territory
     // past the section end without rejecting with a section-boundary error.
-    app.apply(Action::RevertSectionBlock { placement: own_id })
+    app.author(cadence_app::ScoreEdit::RevertSectionBlock { placement: own_id })
         .unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 128))
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
+    app.view(cadence_app::Cursor::Score(Some(lead_lane), 128))
         .unwrap();
     // Shrink Chorus item to 4 bars at bars 13..=16 (local 64..128), then duplicate into bars 17..=20 (tail!).
-    app.apply(Action::UpdatePlacement {
+    app.author(cadence_app::ScoreEdit::UpdatePlacement {
         placement: sec_item_id,
         node: None,
         start_step: Some(192),
@@ -5064,7 +5116,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
         voice: None,
     })
     .unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 192))
+    app.view(cadence_app::Cursor::Score(Some(lead_lane), 192))
         .unwrap();
     assert_eq!(
         app.editor().workspace().selection().placement(),
@@ -5094,9 +5146,9 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
     );
 
     // DetachSection syncs selection onto the newly detached Song placement under the cursor.
-    app.apply(cadence_app::Cursor::Score(Some(lead_lane), 192))
+    app.view(cadence_app::Cursor::Score(Some(lead_lane), 192))
         .unwrap();
-    app.apply(Action::DetachSection {
+    app.author(cadence_app::ScoreEdit::DetachSection {
         section: chorus_id,
         at_step: Some(128),
     })
@@ -5123,7 +5175,7 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
     let mut project = Project::demo();
     project.lanes[1].launch.push(Launchable::new(1));
     let mut app = App::new_in_memory(project, PathBuf::from("/virtual/a.json")).unwrap();
-    app.apply(Action::BindMacro {
+    app.author(cadence_app::ParamOp::BindMacro {
         index: 6,
         target: cadence_app::ParamRef::Out {
             rack: cadence_core::mixer::RackRef::Master,
@@ -5133,21 +5185,21 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
         max: 1.0,
     })
     .unwrap();
-    app.apply(Action::Save {
+    app.session(cadence_app::SessionOp::Save {
         path: saved_path.clone(),
     })
     .unwrap();
 
     let dirty_cursors = |app: &mut App| {
-        app.apply(cadence_app::Cursor::Mixer(MixerSlot::Output))
+        app.view(cadence_app::Cursor::Mixer(MixerSlot::Output))
             .unwrap();
         if !app.document().project().lanes.is_empty() {
-            app.apply(cadence_app::Cursor::BankSlot { lane: 1, slot: 1 })
+            app.view(cadence_app::Cursor::BankSlot { lane: 1, slot: 1 })
                 .unwrap();
         }
-        app.apply(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Graph))
+        app.studio(StudioCommand::GoDeck(cadence_app::layout::DeckKind::Graph))
             .unwrap();
-        app.apply(crate::common::focused_source(app).graph(
+        app.pointer_lens(crate::common::focused_source(app).graph(
             cadence_app::pointer::GraphOp::SelectNode {
                 col: 0,
                 row: 1,
@@ -5155,7 +5207,7 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
             },
         ))
         .unwrap();
-        app.apply(cadence_app::pointer::PerformanceOp::SelectMacroBinding {
+        app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectMacroBinding {
             index: 6,
             binding: 0,
         })
@@ -5183,19 +5235,21 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
     };
 
     dirty_cursors(&mut app);
-    app.apply(Action::New { title: None }).unwrap();
+    app.session(cadence_app::SessionOp::New { title: None })
+        .unwrap();
     assert_cursors_reset(&app, "after Action::New");
 
     dirty_cursors(&mut app);
-    app.apply(Action::Load { path: saved_path }).unwrap();
+    app.session(cadence_app::SessionOp::Open { path: saved_path })
+        .unwrap();
     assert_cursors_reset(&app, "after Action::Load");
 
     dirty_cursors(&mut app);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_cursors_reset(&app, "after cross-document Undo");
 
     dirty_cursors(&mut app);
-    app.apply(Action::Redo).unwrap();
+    app.author(cadence_app::HistoryStep::Redo).unwrap();
     assert_cursors_reset(&app, "after cross-document Redo");
 }
 
@@ -5256,7 +5310,7 @@ fn unnamed_multi_zone_pad_kit_writes_fixed_midi_notes_and_snaps_jam_octave() {
 
     // Painting a note directly on the pad kit writes fixed Pitch::Midi(36), not a scale degree.
     app.press_keys(["2"]).unwrap();
-    app.apply(cadence_app::pointer::DragOp::PaintPatternNote {
+    app.pointer_drag(cadence_app::pointer::DragOp::PaintPatternNote {
         step: 0,
         midi: 36,
         gate: 0.9,
@@ -5276,8 +5330,9 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
     use cadence_core::runtime::AudioSnapshot;
 
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 32 }).unwrap(); // 512 steps
-    app.apply(Action::SetEndRule {
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 32 })
+        .unwrap(); // 512 steps
+    app.author(cadence_app::ScoreEdit::SetEndRule {
         rule: EndRule::Loop,
     })
     .unwrap();
@@ -5290,7 +5345,7 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
     let main_node = app.document().project().lanes[0].placements[0].node;
 
     // Create an alternate Hook node for live launching on Lead.
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Hook".into()),
         body: NodeBody::Notes {
             length_steps: 4,
@@ -5299,47 +5354,49 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
     })
     .unwrap();
     let hook_node = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::AddLaunchable {
+    app.author(cadence_app::ScoreEdit::AddLaunchable {
         lane: lead_lane,
         entry: Launchable::new(hook_node),
     })
     .unwrap();
 
     // Start playing and advance to bar 29, step 2 (step 449, mid-bar) before arming the take.
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 449 })
+    app.live(cadence_app::LiveOp::Play { playing: true })
         .unwrap();
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 449 })
+        .unwrap();
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
     assert_eq!(
         app.playback().current_take().unwrap().header.start_step,
         449
     );
 
     // Wrap past bar 32 -> bar 1 into bar 2 (step 530), launch Hook at bar 3 (step 544 -> song 32).
-    app.apply(cadence_app::Action::Advance { steps: 81 })
+    app.live(cadence_app::LiveOp::Advance { steps: 81 })
         .unwrap();
-    app.apply(Action::Launch {
+    app.live(cadence_app::LiveOp::Launch {
         lane: lead_lane,
         entry: Launchable::new(hook_node),
         at: None,
     })
     .unwrap();
     // Play through bars 3..=5 (to step 580 in bar 5), release at bar 6 (step 592 -> song 80).
-    app.apply(cadence_app::Action::Advance { steps: 50 })
+    app.live(cadence_app::LiveOp::Advance { steps: 50 })
         .unwrap();
-    app.apply(Action::Release {
+    app.live(cadence_app::LiveOp::Release {
         lane: lead_lane,
         at: None,
     })
     .unwrap();
     // Finish through step 609 (160 take steps = 10 take bars), disarm & stop.
-    app.apply(cadence_app::Action::Advance { steps: 29 })
+    app.live(cadence_app::LiveOp::Advance { steps: 29 })
         .unwrap();
-    app.apply(Action::SetTakeArmed { armed: false }).unwrap();
-    app.apply(Action::Stop).unwrap();
+    app.live(cadence_app::LiveOp::set_take_armed(false))
+        .unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
 
     // Verify TakeDeckView reports take bars 07..=09 as song bars B03..=B05 with Hook active.
-    app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
     let frame = app.frame_view(&AudioSnapshot::default(), "ready");
     let take_view = frame
         .decks
@@ -5358,7 +5415,7 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
 
     // Keep take bars 7..=9: must land at bar-aligned song bars B03..=B05 (steps 32..80)
     // without extending project.bars.get() or injecting negative loop-wrap offsets.
-    app.apply(Action::KeepRange {
+    app.author(cadence_app::ParamOp::KeepRange {
         start_bar: 7,
         end_bar: 9,
     })
@@ -5397,7 +5454,7 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
     assert_eq!(origin_node_at(64), hook_node);
     assert_eq!(origin_node_at(80), main_node);
 
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project().bars.get(), 32);
     assert_eq!(
         app.document()
@@ -5416,7 +5473,8 @@ fn rack_mute_and_solo_take_effect_immediately_without_landing_pending_changes() 
     use cadence_core::take::TakeChange;
 
     let mut app = empty_app();
-    app.apply(Action::SetBars { bars: 8 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 8 })
+        .unwrap();
     placed_synth(
         &mut app,
         "Lead",
@@ -5433,7 +5491,7 @@ fn rack_mute_and_solo_take_effect_immediately_without_landing_pending_changes() 
     let bass_rack = app.document().project().racks[1].id;
 
     // Second launchable node on Lead and two sections (Verse 0..64, Chorus 64..128).
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Lead Alt".into()),
         body: NodeBody::Notes {
             length_steps: 4,
@@ -5442,18 +5500,18 @@ fn rack_mute_and_solo_take_effect_immediately_without_landing_pending_changes() 
     })
     .unwrap();
     let alt_node = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::AddLaunchable {
+    app.author(cadence_app::ScoreEdit::AddLaunchable {
         lane: lead_lane,
         entry: Launchable::new(alt_node),
     })
     .unwrap();
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Verse".into(),
         start_step: 0,
         length_steps: 64,
     })
     .unwrap();
-    app.apply(Action::CreateSection {
+    app.author(cadence_app::ScoreEdit::CreateSection {
         name: "Chorus".into(),
         start_step: 64,
         length_steps: 64,
@@ -5462,47 +5520,44 @@ fn rack_mute_and_solo_take_effect_immediately_without_landing_pending_changes() 
     let chorus_id = app.document().project().sections[1].id;
 
     // Arm take recording, start playback, and move mid-bar to step 4.
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 4 })
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
         .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 4 }).unwrap();
 
     // Queue a bar-boundary lane launch, section jump, and lane mute (all waiting for step 16).
-    app.apply(Action::Launch {
+    app.live(cadence_app::LiveOp::Launch {
         lane: lead_lane,
         entry: Launchable::new(alt_node),
         at: None,
     })
     .unwrap();
-    app.apply(Action::JumpSection {
+    app.live(cadence_app::LiveOp::JumpSection {
         section: chorus_id,
         at: Some(cadence_core::material::Boundary::Bar),
     })
     .unwrap();
-    app.apply(Action::SetLaneMuted {
-        lane: bass_lane,
-        muted: true,
-    })
-    .unwrap();
+    app.live(cadence_app::LiveOp::set_lane_muted(bass_lane, true))
+        .unwrap();
     assert_eq!(app.playback().live_state().pending.len(), 3);
     assert!(!app.playback().performance().overriding());
 
     // Mute Lead's rack and solo Bass's rack mid-bar: must take effect immediately on
     // heard mixer flags without landing the queued launch, section jump, or lane mute early!
-    app.apply(Action::SetRackMuted {
-        rack: RackRef::Rack(lead_rack),
-        muted: true,
-    })
+    app.live(cadence_app::LiveOp::set_rack_muted(
+        RackRef::Rack(lead_rack),
+        true,
+    ))
     .unwrap();
     assert!(
         !app.status().contains("lands at"),
         "immediate rack mute must not report a queued landing time: {}",
         app.status()
     );
-    app.apply(Action::SetRackSolo {
-        rack: RackRef::Rack(bass_rack),
-        solo: true,
-    })
+    app.live(cadence_app::LiveOp::set_rack_solo(
+        RackRef::Rack(bass_rack),
+        true,
+    ))
     .unwrap();
 
     assert!(app
@@ -5553,7 +5608,7 @@ fn rack_mute_and_solo_take_effect_immediately_without_landing_pending_changes() 
 
     // Crossing step 16 lands the queued launch, section jump, and lane mute while keeping
     // the immediate rack mute/solo intact.
-    app.apply(cadence_app::Action::Advance { steps: 13 })
+    app.live(cadence_app::LiveOp::Advance { steps: 13 })
         .unwrap();
     assert!(app.playback().live_state().pending.is_empty());
     assert!(app.playback().performance().overriding());

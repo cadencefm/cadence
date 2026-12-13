@@ -306,10 +306,10 @@ mod tests {
             "mixer-panes.json".into(),
         )
         .unwrap();
-        app.apply(WorkspaceOp::ApplyWorkspacePreset(WorkspacePreset::Mix))
+        app.view(WorkspaceOp::ApplyWorkspacePreset(WorkspacePreset::Mix))
             .unwrap();
         let first = app.layout().focus();
-        app.apply(WorkspaceOp::SplitTile {
+        app.view(WorkspaceOp::SplitTile {
             tile: first,
             axis: SplitAxis::Horizontal,
             kind: Some(DeckKind::Mixer),
@@ -324,19 +324,19 @@ mod tests {
             .find(|g| g.axis == SplitAxis::Horizontal)
             .unwrap()
             .split_id;
-        app.apply(WorkspaceOp::ResizeSplit { split, ratio: 0.1 })
+        app.view(WorkspaceOp::ResizeSplit { split, ratio: 0.1 })
             .unwrap();
         apply_pane_metrics(&mut app, viewport);
         let wide_rows = app.editor().workspace().mixer().detail_rows();
         assert!(app.editor().workspace().mixer().page_size() > 1);
-        app.apply(WorkspaceOp::FocusTile(first)).unwrap();
+        app.view(WorkspaceOp::FocusTile(first)).unwrap();
         assert_eq!(app.editor().workspace().mixer().page_size(), 1);
         assert_eq!(app.editor().workspace().mixer().detail_rows(), wide_rows);
-        app.apply(WorkspaceOp::ToggleTileZoom(second)).unwrap();
+        app.view(WorkspaceOp::ToggleTileZoom(second)).unwrap();
         apply_pane_metrics(&mut app, viewport);
         assert!(app.editor().workspace().mixer().detail_rows() > wide_rows);
-        app.apply(WorkspaceOp::ToggleTileZoom(second)).unwrap();
-        app.apply(WorkspaceOp::FocusTile(first)).unwrap();
+        app.view(WorkspaceOp::ToggleTileZoom(second)).unwrap();
+        app.view(WorkspaceOp::FocusTile(first)).unwrap();
         assert_eq!(app.editor().workspace().mixer().page_size(), 1);
         assert_eq!(app.editor().workspace().mixer().detail_rows(), wide_rows);
     }
@@ -374,8 +374,7 @@ mod tests {
             std::path::PathBuf::from("output_resize.json"),
         )
         .unwrap();
-        app.apply(cadence_app::Action::SetMonitor { visible: true })
-            .unwrap();
+        app.view(cadence_app::ViewOp::set_monitor(true)).unwrap();
         let snap = cadence_core::runtime::AudioSnapshot::default();
         let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
 
@@ -394,7 +393,7 @@ mod tests {
 
         // Resize the root split gutter right up to MAX_SPLIT_RATIO (0.92) -> compact ~66px strip.
         let root_split = rects.gutters[0].split_id;
-        app.apply(cadence_app::pointer::WorkspaceOp::ResizeSplit {
+        app.view(cadence_app::pointer::WorkspaceOp::ResizeSplit {
             split: root_split,
             ratio: 0.95,
         })

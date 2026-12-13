@@ -350,10 +350,20 @@ impl ShortcutIndex {
         }
     }
 
+    fn canonical_radial(command: RadialCommand) -> RadialCommand {
+        match command {
+            RadialCommand::Studio(StudioCommand::Transport(TransportCommand::SetTakeArmed(_))) => {
+                RadialCommand::Studio(StudioCommand::Transport(TransportCommand::ToggleTakeArmed))
+            }
+            other => other,
+        }
+    }
+
     pub(super) fn path(&self, command: RadialCommand) -> Option<&str> {
+        let target = Self::canonical_radial(command);
         self.radial
             .iter()
-            .find(|(c, _)| *c == command)
+            .find(|(c, _)| *c == target)
             .map(|(_, path)| path.as_str())
     }
 
@@ -362,7 +372,9 @@ impl ShortcutIndex {
             let Some(tag) = petal.tag else { continue };
             let path = format!("{prefix} → {}", tag.to_ascii_uppercase());
             match petal.kind {
-                RadialPetalKind::Action { command, .. } => self.radial.push((command, path)),
+                RadialPetalKind::Action { command, .. } => {
+                    self.radial.push((Self::canonical_radial(command), path))
+                }
                 RadialPetalKind::SubRing { petals, .. } => self.add(&path, petals),
                 _ => {}
             }
@@ -371,7 +383,15 @@ impl ShortcutIndex {
 
     fn routes(&self, op: StudioCommand) -> (Option<String>, Option<&str>) {
         use super::{NormalVerb as N, StudioCommand as Op};
-        let direct = match op {
+        let lookup = match op {
+            Op::SetPlayback(_) => Op::PlayOrStopPreview,
+            Op::Transport(TransportCommand::SetTakeArmed(_)) => {
+                Op::Transport(TransportCommand::ToggleTakeArmed)
+            }
+            Op::EnterJam | Op::LeaveJam => Op::ToggleJam,
+            other => other,
+        };
+        let direct = match lookup {
             Op::ReviewStage
                 if matches!(self.context, ChordContext::Workspace | ChordContext::Jam) =>
             {
@@ -379,9 +399,9 @@ impl ShortcutIndex {
             }
             Op::MidiLearn => self.key(N::Target(crate::commands::TargetVerb::MidiLearn)),
             target if target == self.save_as => self.chord(Op::OpenSaveAs),
-            _ => self.key(N::Studio(op)).or_else(|| self.chord(op)),
+            _ => self.key(N::Studio(lookup)).or_else(|| self.chord(lookup)),
         };
-        let path = self.path(RadialCommand::Studio(op));
+        let path = self.path(RadialCommand::Studio(lookup));
         (direct, path)
     }
 
@@ -528,8 +548,9 @@ mod tests {
             .find(|n| matches!(n.body, crate::NodeBody::Notes { .. }))
             .unwrap()
             .id;
-        app.apply(crate::Action::SelectNode { node }).unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
+        app.view(crate::ViewOp::SelectNode { node }).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+            .unwrap();
         let links = RadialCommand::OpenLinksMenu;
         let route = app.commands().shortcut_hint(links.clone()).unwrap();
         app.press_keys(["c"]).unwrap();

@@ -6,7 +6,9 @@ use cadence::host::{
     apply_outcome_with_hooks, execute_host_request_bytes, HostRecorder, HostRequestContext,
     HostRequestOutcome, OutcomeHooks,
 };
-use cadence_app::{Action, App, BounceTarget, Outcome, RecordingHostCommand, RecordingMode};
+use cadence_app::{
+    App, BounceTarget, HardwareOp, Outcome, RecordingHostCommand, RecordingMode, StartRecordingOpts,
+};
 use cadence_core::material::Project;
 use cadence_core::rack::ModuleKind;
 use cadence_core::runtime::{AudioInputMode, AudioInputStatus, CapturePhase, InputMonitorMode};
@@ -98,25 +100,25 @@ fn input_session(root: &std::path::Path) -> (App, AudioRuntime, RecordingTestHoo
     .unwrap();
     let mut hooks = RecordingTestHooks::default();
     let input = app
-        .apply(Action::ConfigureAudioInput {
-            device: Some(Some("Studio input".into())),
+        .hardware(cadence_app::HardwareOp::ConfigureAudioInput {
+            device: cadence_app::AudioInputDeviceChoice::Named("Studio input".into()),
             mode: None,
-            monitor: None,
             latency_ms: None,
+            monitor: None,
         })
         .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, input);
     (app, engine, hooks)
 }
 
-fn free_arm() -> Action {
-    Action::StartAudioRecord {
+fn free_arm() -> HardwareOp {
+    HardwareOp::StartAudioRecord(StartRecordingOpts {
         mode: Some(RecordingMode::Free),
         target: None,
         place_in_arrange: Some(false),
         bars: None,
         name: Some("Phrase".into()),
-    }
+    })
 }
 
 fn capture_phrase(
@@ -124,7 +126,7 @@ fn capture_phrase(
     engine: &mut AudioRuntime,
     hooks: &mut RecordingTestHooks,
 ) -> std::path::PathBuf {
-    let arm = app.apply(free_arm()).unwrap();
+    let arm = app.hardware(free_arm()).unwrap();
     let path = app
         .recording()
         .active_request()
@@ -141,7 +143,9 @@ fn stop_and_drain(
     engine: &mut AudioRuntime,
     hooks: &mut RecordingTestHooks,
 ) -> Outcome {
-    let stop = app.apply(Action::StopAudioRecord).unwrap();
+    let stop = app
+        .hardware(cadence_app::HardwareOp::StopAudioRecord)
+        .unwrap();
     dispatch(app, engine, hooks, stop);
     let (_, sealed) = hooks.recorder.poll(app, engine);
     assert!(!hooks.recorder.is_active());
@@ -155,8 +159,10 @@ fn recording_collision_retry_writes_the_original_frames_once() {
     let (mut app, mut engine, mut hooks) = input_session(dir.path());
     let before = app.document().project().clone();
     let path = capture_phrase(&mut app, &mut engine, &mut hooks);
-    assert!(!app.apply(cadence_app::StudioCommand::Quit).unwrap().quit);
-    assert!(app.apply(Action::New { title: None }).is_err());
+    assert!(!app.studio(cadence_app::StudioCommand::Quit).unwrap().quit);
+    assert!(app
+        .session(cadence_app::SessionOp::New { title: None })
+        .is_err());
     assert!(app.recording().is_active());
     let sealed = stop_and_drain(&mut app, &mut engine, &mut hooks);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -171,19 +177,21 @@ fn recording_collision_retry_writes_the_original_frames_once() {
     assert_eq!(app.document().revision(), 0);
     assert_eq!(app.assets().sample_count(), 0);
     app.press_key("Esc").unwrap();
-    assert!(app.apply(free_arm()).is_err());
-    assert!(app.apply(Action::New { title: None }).is_err());
+    assert!(app.hardware(free_arm()).is_err());
     assert!(app
-        .apply(Action::Save {
+        .session(cadence_app::SessionOp::New { title: None })
+        .is_err());
+    assert!(app
+        .session(cadence_app::SessionOp::Save {
             path: dir.path().join("elsewhere/song.json")
         })
         .is_err());
     assert!(app
-        .apply(Action::AudioPanic)
+        .live(cadence_app::LiveOp::AudioPanic)
         .unwrap()
         .recording_command
         .is_none());
-    assert!(!app.apply(cadence_app::StudioCommand::Quit).unwrap().quit);
+    assert!(!app.studio(cadence_app::StudioCommand::Quit).unwrap().quit);
     assert!(app.bindings().confirming());
     let retry = app.press_key("Enter").unwrap();
     assert!(retry.recording_write.is_some());
@@ -209,7 +217,7 @@ fn recording_collision_retry_writes_the_original_frames_once() {
         std::fs::read(&bank[0].1.resolved_path).unwrap(),
         std::fs::read(expected).unwrap()
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &before);
     engine.shutdown();
 }
@@ -226,12 +234,13 @@ fn failed_folder_keeps_audio_through_multiple_attempts_until_confirmed_discard()
     let retry = app.press_key("s").unwrap();
     assert!(apply_outcome_with_hooks(&mut app, Some(&mut engine), &retry, &mut hooks).is_err());
     app.press_key("Esc").unwrap();
-    app.apply(Action::CancelAudioRecord).unwrap();
+    app.hardware(cadence_app::HardwareOp::CancelAudioRecord)
+        .unwrap();
     assert!(app.bindings().confirming());
     assert!(app.recording().needs_recovery());
     app.press_key("y").unwrap();
     assert!(!app.recording().needs_recovery());
-    assert!(app.apply(cadence_app::StudioCommand::Quit).unwrap().quit);
+    assert!(app.studio(cadence_app::StudioCommand::Quit).unwrap().quit);
     assert_eq!(std::fs::read(blocked).unwrap(), b"occupied");
     assert!(!path.exists());
     assert!(apply_outcome_with_hooks(&mut app, Some(&mut engine), &retry, &mut hooks).is_err());
@@ -257,10 +266,14 @@ fn a_rate_change_seals_a_single_clock_even_before_the_first_drain() {
 fn stale_commands_cannot_stop_another_recording_and_panic_preserves_audio() {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, mut engine, mut hooks) = input_session(dir.path());
-    let prior = app.apply(free_arm()).unwrap();
+    let prior = app.hardware(free_arm()).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, prior.clone());
-    let stop = app.apply(Action::StopAudioRecord).unwrap();
-    let cancel = app.apply(Action::CancelAudioRecord).unwrap();
+    let stop = app
+        .hardware(cadence_app::HardwareOp::StopAudioRecord)
+        .unwrap();
+    let cancel = app
+        .hardware(cadence_app::HardwareOp::CancelAudioRecord)
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, cancel.clone());
     let path = capture_phrase(&mut app, &mut engine, &mut hooks);
     let Some(RecordingHostCommand::Arm { request }) = &prior.recording_command else {
@@ -277,9 +290,9 @@ fn stale_commands_cannot_stop_another_recording_and_panic_preserves_audio() {
         );
         assert!(app.recording().is_active());
     }
-    let panic = app.apply(Action::AudioPanic).unwrap();
+    let panic = app.live(cadence_app::LiveOp::AudioPanic).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, panic);
-    assert!(!app.apply(cadence_app::StudioCommand::Quit).unwrap().quit);
+    assert!(!app.studio(cadence_app::StudioCommand::Quit).unwrap().quit);
     let (_, sealed) = hooks.recorder.poll(&mut app, &mut engine);
     dispatch(&mut app, &mut engine, &mut hooks, sealed.unwrap());
     assert_eq!(hound::WavReader::open(path).unwrap().duration(), 4_410);
@@ -320,7 +333,9 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     let mut hooks = RecordingTestHooks::default();
 
     // 1. Toggling audio recording before selecting an audio input device gives actionable guidance.
-    let no_input_out = app.apply(Action::ToggleAudioRecord).unwrap();
+    let no_input_out = app
+        .hardware(cadence_app::HardwareOp::ToggleAudioRecord)
+        .unwrap();
     assert!(no_input_out.recording_command.is_none());
     assert!(
         app.status().contains("Select an Audio Input") || app.status().contains("Ctrl+d"),
@@ -330,8 +345,8 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
 
     // 2. Configure input device, channel mode, software monitor, and latency trim.
     let out = app
-        .apply(Action::ConfigureAudioInput {
-            device: Some(Some("Test Interface".into())),
+        .hardware(cadence_app::HardwareOp::ConfigureAudioInput {
+            device: cadence_app::AudioInputDeviceChoice::Named("Test Interface".into()),
             mode: None,
             latency_ms: None,
             monitor: None,
@@ -346,8 +361,8 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     );
 
     let out = app
-        .apply(Action::ConfigureAudioInput {
-            device: None,
+        .hardware(cadence_app::HardwareOp::ConfigureAudioInput {
+            device: cadence_app::AudioInputDeviceChoice::Unchanged,
             mode: Some(AudioInputMode::Stereo),
             latency_ms: None,
             monitor: None,
@@ -357,15 +372,17 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     assert_eq!(app.config().audio_input_mode, AudioInputMode::Stereo);
 
     // CycleInputMonitor cycles Off -> Auto -> On -> Off without disturbing output.
-    let out = app.apply(Action::CycleInputMonitor).unwrap();
+    let out = app
+        .hardware(cadence_app::HardwareOp::CycleInputMonitor)
+        .unwrap();
     assert!(out.audio_reconfigure.is_none());
     assert!(out.audio_input_reconfigure.is_some());
     dispatch(&mut app, &mut engine, &mut hooks, out);
     assert_eq!(app.config().audio_input_monitor, InputMonitorMode::Auto);
 
     let out = app
-        .apply(Action::ConfigureAudioInput {
-            device: None,
+        .hardware(cadence_app::HardwareOp::ConfigureAudioInput {
+            device: cadence_app::AudioInputDeviceChoice::Unchanged,
             mode: None,
             latency_ms: Some(2.5),
             monitor: None,
@@ -382,13 +399,15 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
 
     // 3. Arm quantized 1-bar recording from stopped state.
     let arm_out = app
-        .apply(Action::StartAudioRecord {
-            mode: None,
-            target: None,
-            place_in_arrange: None,
-            bars: Some(1),
-            name: Some("LeadTake".into()),
-        })
+        .hardware(cadence_app::HardwareOp::StartAudioRecord(
+            cadence_app::StartRecordingOpts {
+                mode: None,
+                target: None,
+                place_in_arrange: None,
+                bars: Some(1),
+                name: Some("LeadTake".into()),
+            },
+        ))
         .unwrap();
     assert!(matches!(
         arm_out.recording_command,
@@ -472,7 +491,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     );
 
     // 6. Verify single-transaction Undo and Redo.
-    let undo_out = app.apply(Action::Undo).unwrap();
+    let undo_out = app.author(cadence_app::HistoryStep::Undo).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, undo_out);
     assert!(
         app.document()
@@ -481,7 +500,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
             .all(|r| r.name != "LeadTake"),
         "Undo must cleanly remove recorded LeadTake Voice Rack"
     );
-    let redo_out = app.apply(Action::Redo).unwrap();
+    let redo_out = app.author(cadence_app::HistoryStep::Redo).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, redo_out);
     assert!(
         app.document()
@@ -547,8 +566,8 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
     let mut hooks = RecordingTestHooks::default();
 
     let out = app
-        .apply(Action::ConfigureAudioInput {
-            device: Some(Some("Test Interface".into())),
+        .hardware(cadence_app::HardwareOp::ConfigureAudioInput {
+            device: cadence_app::AudioInputDeviceChoice::Named("Test Interface".into()),
             mode: None,
             latency_ms: Some(40.0),
             monitor: None,
@@ -563,13 +582,15 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
     // 1. Free-time recording does NOT start transport and preserves exact frames.
     assert!(!app.playback().playing());
     let out = app
-        .apply(Action::StartAudioRecord {
-            mode: Some(RecordingMode::Free),
-            target: None,
-            place_in_arrange: None,
-            bars: None,
-            name: Some("FreeClip".into()),
-        })
+        .hardware(cadence_app::HardwareOp::StartAudioRecord(
+            cadence_app::StartRecordingOpts {
+                mode: Some(RecordingMode::Free),
+                target: None,
+                place_in_arrange: None,
+                bars: None,
+                name: Some("FreeClip".into()),
+            },
+        ))
         .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, out);
     assert!(
@@ -589,7 +610,9 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
             dispatch(&mut app, &mut engine, &mut hooks, o);
         }
     }
-    let stop_out = app.apply(Action::ToggleAudioRecord).unwrap();
+    let stop_out = app
+        .hardware(cadence_app::HardwareOp::ToggleAudioRecord)
+        .unwrap();
     assert!(matches!(
         stop_out.recording_command,
         Some(RecordingHostCommand::Stop { .. })
@@ -625,8 +648,8 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
 
     // Reset latency trim back to 0 for subsequent tests.
     let out = app
-        .apply(Action::ConfigureAudioInput {
-            device: None,
+        .hardware(cadence_app::HardwareOp::ConfigureAudioInput {
+            device: cadence_app::AudioInputDeviceChoice::Unchanged,
             mode: None,
             latency_ms: Some(0.0),
             monitor: None,
@@ -636,13 +659,15 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
 
     // 2. Count-in recording: stays Armed across 1 bar, then records 1 bar.
     let out = app
-        .apply(Action::StartAudioRecord {
-            mode: Some(RecordingMode::CountIn),
-            target: None,
-            place_in_arrange: None,
-            bars: Some(1),
-            name: Some("CountTake".into()),
-        })
+        .hardware(cadence_app::HardwareOp::StartAudioRecord(
+            cadence_app::StartRecordingOpts {
+                mode: Some(RecordingMode::CountIn),
+                target: None,
+                place_in_arrange: None,
+                bars: Some(1),
+                name: Some("CountTake".into()),
+            },
+        ))
         .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, out);
     assert_eq!(engine.input_telemetry().capture_phase, CapturePhase::Armed);
@@ -660,29 +685,33 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
             .any(|r| r.name == "CountTake"),
         "CountTake must land after 1-bar count-in + 1-bar capture"
     );
-    let stop_transport = app.apply(Action::Play { playing: false }).unwrap();
+    let stop_transport = app
+        .live(cadence_app::LiveOp::Play { playing: false })
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_transport);
 
     // 3. Target RackZone recording replaces the existing zone sample in place.
     let rack_count_before = app.document().project().voice_rack_count();
     let zone_out = app
-        .apply(Action::StartAudioRecord {
-            mode: None,
-            target: Some(BounceTarget::ReplaceZone {
-                rack: free_rack_id,
-                zone_id: app
-                    .document()
-                    .project()
-                    .voice_patch(free_rack_id)
-                    .unwrap()
-                    .zones[0]
-                    .id,
-                zone_name: None,
-            }),
-            place_in_arrange: Some(false),
-            bars: None,
-            name: None,
-        })
+        .hardware(cadence_app::HardwareOp::StartAudioRecord(
+            cadence_app::StartRecordingOpts {
+                mode: None,
+                target: Some(BounceTarget::ReplaceZone {
+                    rack: free_rack_id,
+                    zone_id: app
+                        .document()
+                        .project()
+                        .voice_patch(free_rack_id)
+                        .unwrap()
+                        .zones[0]
+                        .id,
+                    zone_name: None,
+                }),
+                place_in_arrange: Some(false),
+                bars: None,
+                name: None,
+            },
+        ))
         .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, zone_out);
     // Inject frames and stop after a few blocks.
@@ -695,7 +724,9 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
         }
         std::thread::sleep(Duration::from_millis(8));
     }
-    let stop_out = app.apply(Action::StopAudioRecord).unwrap();
+    let stop_out = app
+        .hardware(cadence_app::HardwareOp::StopAudioRecord)
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_out);
     engine.force_seal_capture();
     let (_, fu) = hooks.recorder.poll(&mut app, &mut engine);
@@ -708,7 +739,9 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
         rack_count_before,
         "recording into an existing RackZone must update in place without spawning a new Voice Rack"
     );
-    let stop_transport = app.apply(Action::Play { playing: false }).unwrap();
+    let stop_transport = app
+        .live(cadence_app::LiveOp::Play { playing: false })
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_transport);
 
     // 4. `t r e` opens the Record workflow dialog (`WorkflowKind::Record`) and Enter arms cleanly!
@@ -723,7 +756,9 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
     dispatch(&mut app, &mut engine, &mut hooks, commit_out);
     assert!(hooks.recorder.is_active());
     // Cancel via `Action::CancelAudioRecord` discards cleanly.
-    let cancel_out = app.apply(Action::CancelAudioRecord).unwrap();
+    let cancel_out = app
+        .hardware(cadence_app::HardwareOp::CancelAudioRecord)
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, cancel_out);
     assert!(!hooks.recorder.is_active());
     assert_eq!(engine.input_telemetry().capture_phase, CapturePhase::Idle);
@@ -748,8 +783,8 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
     let mut hooks = RecordingTestHooks::default();
 
     let out = app
-        .apply(Action::ConfigureAudioInput {
-            device: Some(Some("Test Interface".into())),
+        .hardware(cadence_app::HardwareOp::ConfigureAudioInput {
+            device: cadence_app::AudioInputDeviceChoice::Named("Test Interface".into()),
             mode: None,
             latency_ms: None,
             monitor: None,
@@ -762,16 +797,18 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
 
     // 1. Set and activate a 1-bar loop on bar 2 ([16, 32)) while stopped, then arm quantized recording.
     let loop_out = app
-        .apply(Action::SetLoopRegion {
-            start_step: 16,
-            length_steps: 16,
+        .live(cadence_app::LoopChange::Span {
+            start: 16,
+            length: 16,
         })
         .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, loop_out);
     assert_eq!(app.playback().playing_loop(), Some((16, 32)));
     assert!(!app.playback().playing());
 
-    let arm_out = app.apply(Action::ToggleAudioRecord).unwrap();
+    let arm_out = app
+        .hardware(cadence_app::HardwareOp::ToggleAudioRecord)
+        .unwrap();
     let req = match &arm_out.recording_command {
         Some(RecordingHostCommand::Arm { request }) => (**request).clone(),
         other => panic!("expected RecordingHostCommand::Arm, got {other:?}"),
@@ -808,7 +845,9 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
     assert_eq!(landed_placement.start_step, 16);
 
     // Stop transport cleanly before testing 1-bar count-in on bar 2.
-    let stop_out = app.apply(Action::Play { playing: false }).unwrap();
+    let stop_out = app
+        .live(cadence_app::LiveOp::Play { playing: false })
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_out);
     assert!(!app.playback().playing());
     assert_eq!(app.playback().playing_loop(), Some((16, 32)));
@@ -816,13 +855,15 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
     // 2. Count-in recording on bar 2 leads in from bar 1 (step 0), preserves loop [16, 32),
     //    and punches in right at bar 2 (step 16).
     let ci_out = app
-        .apply(Action::StartAudioRecord {
-            mode: Some(RecordingMode::CountIn),
-            target: None,
-            place_in_arrange: None,
-            bars: None,
-            name: Some("LoopCountIn".into()),
-        })
+        .hardware(cadence_app::HardwareOp::StartAudioRecord(
+            cadence_app::StartRecordingOpts {
+                mode: Some(RecordingMode::CountIn),
+                target: None,
+                place_in_arrange: None,
+                bars: None,
+                name: Some("LoopCountIn".into()),
+            },
+        ))
         .unwrap();
     let ci_req = match &ci_out.recording_command {
         Some(RecordingHostCommand::Arm { request }) => (**request).clone(),
@@ -839,17 +880,21 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
         0,
         "count-in before bar 2 loop must cue bar 1 (step 0) as lead-in"
     );
-    let cancel_out = app.apply(Action::CancelAudioRecord).unwrap();
+    let cancel_out = app
+        .hardware(cadence_app::HardwareOp::CancelAudioRecord)
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, cancel_out);
-    let stop_out = app.apply(Action::Play { playing: false }).unwrap();
+    let stop_out = app
+        .live(cadence_app::LiveOp::Play { playing: false })
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_out);
 
     // 3. Count-in recording on bar 1–2 loop ([0, 32)) cues bar 2 (step 16) so the 1-bar count-in
     //    wraps directly onto bar 1 (step 0) while preserving loop [0, 32).
     let loop_bar1 = app
-        .apply(Action::SetLoopRegion {
-            start_step: 0,
-            length_steps: 32,
+        .live(cadence_app::LoopChange::Span {
+            start: 0,
+            length: 32,
         })
         .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, loop_bar1);
@@ -857,13 +902,15 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
     assert!(!app.playback().playing());
 
     let bar1_ci = app
-        .apply(Action::StartAudioRecord {
-            mode: Some(RecordingMode::CountIn),
-            target: None,
-            place_in_arrange: None,
-            bars: None,
-            name: Some("Bar1Loop".into()),
-        })
+        .hardware(cadence_app::HardwareOp::StartAudioRecord(
+            cadence_app::StartRecordingOpts {
+                mode: Some(RecordingMode::CountIn),
+                target: None,
+                place_in_arrange: None,
+                bars: None,
+                name: Some("Bar1Loop".into()),
+            },
+        ))
         .unwrap();
     let bar1_req = match &bar1_ci.recording_command {
         Some(RecordingHostCommand::Arm { request }) => (**request).clone(),
@@ -880,21 +927,27 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
         bar1_req.punch_out_abs_step,
         Some(bar1_req.punch_in_abs_step + 32)
     );
-    let cancel_out = app.apply(Action::CancelAudioRecord).unwrap();
+    let cancel_out = app
+        .hardware(cadence_app::HardwareOp::CancelAudioRecord)
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, cancel_out);
-    let stop_out = app.apply(Action::Play { playing: false }).unwrap();
+    let stop_out = app
+        .live(cadence_app::LiveOp::Play { playing: false })
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_out);
 
     // 4. All-zero capture surfaces an actionable OS Microphone permission warning,
     //    and opening Sample Browser from the landed Sampler jumps straight to the file.
     let out = app
-        .apply(Action::StartAudioRecord {
-            mode: Some(RecordingMode::Free),
-            target: None,
-            place_in_arrange: None,
-            bars: None,
-            name: Some("SilentTake".into()),
-        })
+        .hardware(cadence_app::HardwareOp::StartAudioRecord(
+            cadence_app::StartRecordingOpts {
+                mode: Some(RecordingMode::Free),
+                target: None,
+                place_in_arrange: None,
+                bars: None,
+                name: Some("SilentTake".into()),
+            },
+        ))
         .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, out);
     let zeros = vec![[0.0_f32, 0.0_f32]; 512];
@@ -905,7 +958,9 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
             dispatch(&mut app, &mut engine, &mut hooks, o);
         }
     }
-    let stop_rec = app.apply(Action::StopAudioRecord).unwrap();
+    let stop_rec = app
+        .hardware(cadence_app::HardwareOp::StopAudioRecord)
+        .unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_rec);
     engine.force_seal_capture();
     let (_, fu) = hooks.recorder.poll(&mut app, &mut engine);

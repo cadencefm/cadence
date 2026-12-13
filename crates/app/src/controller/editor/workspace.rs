@@ -699,7 +699,7 @@ mod tests {
     #[test]
     fn same_rack_pinned_siblings_keep_independent_panel_and_patchbay_tabs() {
         let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.cadence")).unwrap();
-        app.apply(crate::pointer::WorkspaceOp::ApplyWorkspacePreset(
+        app.view(crate::pointer::WorkspaceOp::ApplyWorkspacePreset(
             WorkspacePreset::SoundDesign,
         ))
         .unwrap();
@@ -707,26 +707,26 @@ mod tests {
             .layout()
             .find_kind(DeckKind::Rack)
             .expect("initial rack tile");
-        app.apply(crate::pointer::WorkspaceOp::FocusTile(first_tile))
+        app.view(crate::pointer::WorkspaceOp::FocusTile(first_tile))
             .unwrap();
-        app.apply(crate::WorkspaceOp::ToggleTilePin(app.layout().focus()))
+        app.view(crate::WorkspaceOp::ToggleTilePin(app.layout().focus()))
             .unwrap();
-        app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
+        app.studio(StudioCommand::SetRackTab(RackTab::Patchbay))
             .unwrap();
 
         // Open a second sibling tile targeting the exact same Voice Rack.
-        app.apply(crate::WorkspaceOp::SplitTile {
+        app.view(crate::WorkspaceOp::SplitTile {
             tile: first_tile,
             axis: SplitAxis::Horizontal,
             kind: Some(DeckKind::Rack),
         })
         .unwrap();
         let second_tile = app.layout().focus();
-        app.apply(crate::pointer::WorkspaceOp::FocusTile(second_tile))
+        app.view(crate::pointer::WorkspaceOp::FocusTile(second_tile))
             .unwrap();
-        app.apply(crate::WorkspaceOp::ToggleTilePin(app.layout().focus()))
+        app.view(crate::WorkspaceOp::ToggleTilePin(app.layout().focus()))
             .unwrap();
-        app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+        app.studio(StudioCommand::SetRackTab(RackTab::Panel))
             .unwrap();
 
         // Both tiles project simultaneously with independent tabs and zero stashing.
@@ -753,7 +753,7 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.cadence")).unwrap();
         let base_id = app.document().project().lanes[0].placements[0].node;
         let derived_id = 999_001;
-        app.apply(crate::Action::Edit {
+        app.author(crate::MaterialEdit::Edit {
             edit: Edit::PutNode {
                 node: Node {
                     id: derived_id,

@@ -76,7 +76,7 @@ impl Playback {
 }
 #[cfg(test)]
 mod tests {
-    use crate::{Action, App, TransportIntent};
+    use crate::{App, TransportIntent};
     use cadence_core::material::{NodeType, Project};
 
     #[test]
@@ -92,7 +92,7 @@ mod tests {
         let mut via_cue_bar =
             App::new_in_memory(project.clone(), "cue-bar-audition.json".into()).unwrap();
         via_cue_bar
-            .apply(Action::Audition {
+            .live(crate::LiveOp::Audition {
                 node: note_node,
                 length: None,
             })
@@ -100,10 +100,10 @@ mod tests {
         assert!(via_cue_bar.playback().is_solo_auditioning());
         assert!(via_cue_bar.playback().playing());
         via_cue_bar
-            .apply(crate::Action::Advance { steps: 4 })
+            .live(crate::LiveOp::Advance { steps: 4 })
             .unwrap();
 
-        let bar_out = via_cue_bar.apply(Action::CueBar { bar: 2 }).unwrap();
+        let bar_out = via_cue_bar.live(crate::LiveOp::CueBar { bar: 2 }).unwrap();
         assert!(!via_cue_bar.playback().is_solo_auditioning());
         assert!(!via_cue_bar.playback().is_any_auditioning());
         assert!(!via_cue_bar.playback().playing());
@@ -126,16 +126,16 @@ mod tests {
         let mut via_cue_song =
             App::new_in_memory(project, "cue-song-audition.json".into()).unwrap();
         via_cue_song
-            .apply(Action::Audition {
+            .live(crate::LiveOp::Audition {
                 node: note_node,
                 length: None,
             })
             .unwrap();
         via_cue_song
-            .apply(crate::Action::Advance { steps: 4 })
+            .live(crate::LiveOp::Advance { steps: 4 })
             .unwrap();
         let song_out = via_cue_song
-            .apply(Action::CueSong {
+            .live(crate::LiveOp::CueSong {
                 step: 32,
                 play: false,
             })

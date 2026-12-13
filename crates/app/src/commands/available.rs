@@ -262,23 +262,25 @@ impl Catalog {
 
     fn transport(&mut self, view: &CommandView<'_>) {
         let p = view.playback.document().project();
+        let playback = view.playback.playback_toggle();
         self.offer(
             Group::Transport,
-            view.playback.playback_toggle().title(),
-            "Toggle playback or stop an active preview",
-            "play pause transport start",
-            Op::PlayOrStopPreview,
+            playback.title(),
+            playback.detail(),
+            "play pause transport start stop preview",
+            Op::SetPlayback(playback),
         );
+        let arm_take = !view.playback.takes().is_armed();
         self.offer(
             Group::Transport,
-            if view.playback.takes().is_armed() {
-                "Disarm Take Recording"
-            } else {
+            if arm_take {
                 "Arm Take Recording"
+            } else {
+                "Disarm Take Recording"
             },
-            "Toggle take recording on playback",
+            "Arm or disarm take recording on playback",
             "arm take disarm record performance",
-            Op::Transport(TransportCommand::ToggleTakeArmed),
+            Op::Transport(TransportCommand::SetTakeArmed(arm_take)),
         );
         self.offer(
             Group::Transport,
@@ -499,16 +501,17 @@ impl Catalog {
     }
 
     fn performance(&mut self, view: &CommandView<'_>) {
+        let in_jam = view.editor.is_jam();
         self.offer(
             Group::Live,
-            if view.editor.is_jam() {
+            if in_jam {
                 "Leave Jam Mode"
             } else {
-                "Toggle Jam Mode"
+                "Enter Jam Mode"
             },
             "Open or close the floating live performance keyboard & launch surface",
             "toggle jam live keyboard perform surface",
-            Op::ToggleJam,
+            if in_jam { Op::LeaveJam } else { Op::EnterJam },
         );
         self.offer(
             Group::Live,

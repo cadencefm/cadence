@@ -89,14 +89,11 @@ impl super::Menu<'_> {
     }
 
     fn build_transport_leader_ring(&self) -> RadialRing {
-        let take_label = if self.playback.takes().is_armed() {
-            "Disarm Take"
-        } else {
-            "Arm Take"
-        };
+        let arm_take = !self.playback.takes().is_armed();
+        let take_label = if arm_take { "Arm Take" } else { "Disarm Take" };
         let command = |tag, label: &str, action: Transport| RadialPetal::action(tag, label, action);
         let rec_petals = vec![
-            command('t', take_label, Transport::ToggleTakeArmed),
+            command('t', take_label, Transport::SetTakeArmed(arm_take)),
             command('r', "Record Audio", Transport::ToggleAudioRecord),
             command('e', "Record Dialog…", Transport::OpenRecordDialog),
             command('w', "Input Monitor", Transport::CycleInputMonitor),
@@ -430,18 +427,19 @@ mod tests {
     use super::*;
     use crate::App;
     use crate::{
-        Action, EditScope, NodeBody, Project, RadialPetalKind, RadialTarget, ValuePoint, ValueUnit,
+        EditScope, NodeBody, Project, RadialPetalKind, RadialTarget, ValuePoint, ValueUnit,
     };
     use cadence_core::material::MAX_LITERAL_STEPS;
 
     fn pattern(body: NodeBody) -> App {
         let mut app = App::new_in_memory(Project::empty(), "composition.json".into()).unwrap();
-        app.apply(Action::CreateNode {
+        app.author(crate::MaterialEdit::CreateNode {
             name: Some("Phrase".into()),
             body,
         })
         .unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+            .unwrap();
         app
     }
 
@@ -455,7 +453,7 @@ mod tests {
             .active_ring()
             .unwrap();
         let tags = ring.petals.iter().filter_map(|petal| petal.tag).collect();
-        app.apply(crate::StudioCommand::DismissOverlay).unwrap();
+        app.studio(crate::StudioCommand::DismissOverlay).unwrap();
         tags
     }
 
@@ -507,16 +505,16 @@ mod tests {
                 let RadialPetalKind::Action { .. } = petal.kind else {
                     panic!()
                 };
-                app.apply(crate::Command::OpenMenu(
+                app.open_menu(
                     RadialTarget::BranchPattern {
                         tile: None,
                         node_id,
                     },
                     crate::RadialOrigin::Keyboard,
-                ))
+                )
                 .unwrap();
                 let stamp = app.overlay_stamp().unwrap();
-                app.apply(stamp.respond(crate::pointer::SheetOp::Ring(
+                app.pointer_overlay(stamp.respond(crate::pointer::SheetOp::Ring(
                     crate::pointer::RingOp::Activate { index },
                 )))
                 .unwrap();
@@ -569,7 +567,7 @@ mod tests {
         app.press_keys(["q", "f", "c"]).unwrap();
         assert!(!tags(&mut app, &["q"]).contains('d'));
         assert!(!tags(&mut app, &["q", "f"]).contains('c'));
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert!(tags(&mut app, &["q"]).contains('d'));
     }
 
@@ -582,7 +580,7 @@ mod tests {
         assert_eq!(tags(&mut detached, &["v"]), "we");
         let mut app = App::new_in_memory(Project::demo(), "score.json".into()).unwrap();
         let id = app.document().project().lanes[0].placements[0].id;
-        app.apply(Action::OpenLocalScope {
+        app.view(crate::ViewOp::OpenLocalScope {
             placement: Some(id),
         })
         .unwrap();

@@ -434,12 +434,12 @@ mod tests {
     use crate::view::{AudioSnapshot, DeckView};
     use crate::App;
     use crate::StudioCommand;
-    use crate::{Action, NodeBody, NoteEvent};
+    use crate::{NodeBody, NoteEvent};
 
     #[test]
     fn two_material_tiles_keep_distinct_voice_cursors_on_the_same_chord() {
         let mut app = App::new_in_memory(Project::demo(), "voices.json".into()).unwrap();
-        app.apply(Action::CreateNode {
+        app.author(crate::MaterialEdit::CreateNode {
             name: Some("Two voices".into()),
             body: NodeBody::Notes {
                 length_steps: 4,
@@ -448,23 +448,23 @@ mod tests {
         })
         .unwrap();
         let node = app.editor().workspace().selection().node().unwrap();
-        app.apply(Action::SelectNode { node }).unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
+        app.view(crate::ViewOp::SelectNode { node }).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+            .unwrap();
         let first = app.layout().focus();
-        app.apply(crate::WorkspaceOp::ToggleTilePin(first)).unwrap();
-        app.apply(crate::Cursor::Voice(usize::MAX)).unwrap();
-        app.apply(crate::pointer::MaterialOp::TogglePatternNote { step: 3, midi: 84 })
+        app.view(crate::WorkspaceOp::ToggleTilePin(first)).unwrap();
+        app.view(crate::Cursor::Voice(usize::MAX)).unwrap();
+        app.pointer_material(crate::pointer::MaterialOp::TogglePatternNote { step: 3, midi: 84 })
             .unwrap();
-        app.apply(crate::Cursor::Note { step: 0, voice: 1 })
-            .unwrap();
-        app.apply(crate::WorkspaceOp::SplitTile {
+        app.view(crate::Cursor::Note { step: 0, voice: 1 }).unwrap();
+        app.view(crate::WorkspaceOp::SplitTile {
             tile: first,
             axis: SplitAxis::Horizontal,
             kind: Some(DeckKind::Pattern),
         })
         .unwrap();
         let second = app.layout().focus();
-        app.apply(crate::Cursor::Voice(0)).unwrap();
+        app.view(crate::Cursor::Voice(0)).unwrap();
         let frame = app.frame_view(&AudioSnapshot::default(), "");
         let voice = |id| {
             let deck = frame.decks.iter().find(|deck| deck.id == id).unwrap();
@@ -476,7 +476,7 @@ mod tests {
         };
         assert_eq!(voice(first), (1, true));
         assert_eq!(voice(second), (0, false));
-        app.apply(crate::Cursor::Step(usize::MAX)).unwrap();
+        app.view(crate::Cursor::Step(usize::MAX)).unwrap();
         assert_eq!(
             (
                 app.editor().workspace().material_position().step(),
@@ -513,12 +513,12 @@ mod tile_selection_tests {
     use crate::pointer::{MaterialOp, WorkspaceOp};
     use crate::view::{AudioSnapshot, DeckView};
     use crate::StudioCommand;
-    use crate::{Action, App, NodeBody, NoteEvent, Project};
+    use crate::{App, NodeBody, NoteEvent, Project};
 
     #[test]
     fn pinned_twins_keep_their_own_marquee_through_docking_navigation_and_retargeting() {
         let mut app = App::new_in_memory(Project::demo(), "twins.json".into()).unwrap();
-        app.apply(Action::CreateNode {
+        app.author(crate::MaterialEdit::CreateNode {
             name: Some("Two bars".into()),
             body: NodeBody::Notes {
                 length_steps: 16,
@@ -527,12 +527,13 @@ mod tile_selection_tests {
         })
         .unwrap();
         let node = app.editor().workspace().selection().node().unwrap();
-        app.apply(Action::SelectNode { node }).unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
+        app.view(crate::ViewOp::SelectNode { node }).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+            .unwrap();
         let first = app.layout().focus();
-        app.apply(WorkspaceOp::ToggleTilePin(first)).unwrap();
+        app.view(WorkspaceOp::ToggleTilePin(first)).unwrap();
         let select = |app: &mut App, step| {
-            app.apply(MaterialOp::MarqueeSelectPatternNotes {
+            app.pointer_material(MaterialOp::MarqueeSelectPatternNotes {
                 start_step: step,
                 end_step: step,
                 min_midi: 0,
@@ -541,7 +542,7 @@ mod tile_selection_tests {
             .unwrap();
         };
         select(&mut app, 0);
-        app.apply(WorkspaceOp::SplitTile {
+        app.view(WorkspaceOp::SplitTile {
             tile: first,
             axis: SplitAxis::Horizontal,
             kind: Some(DeckKind::Pattern),
@@ -550,7 +551,7 @@ mod tile_selection_tests {
         let second = app.layout().focus();
         assert_ne!(first, second);
         assert!(!app.editor().workspace().has_pattern_multi_selection());
-        app.apply(WorkspaceOp::ToggleTilePin(second)).unwrap();
+        app.view(WorkspaceOp::ToggleTilePin(second)).unwrap();
         select(&mut app, 4);
         let projected = |app: &App, tile| {
             let frame = app.frame_view(&AudioSnapshot::default(), "");
@@ -563,7 +564,7 @@ mod tile_selection_tests {
         };
         assert_eq!(projected(&app, first), vec![(0, 60)]);
         assert_eq!(projected(&app, second), vec![(4, 64)]);
-        app.apply(WorkspaceOp::FocusTile(first)).unwrap();
+        app.view(WorkspaceOp::FocusTile(first)).unwrap();
         assert_eq!(
             app.editor().workspace().pattern_selection().step_range,
             Some((0, 0))
@@ -581,7 +582,7 @@ mod tile_selection_tests {
             app.editor().workspace().pattern_selection()
         );
         assert_eq!(projected(&app, second), vec![(4, 64)]);
-        app.apply(WorkspaceOp::DockTile {
+        app.view(WorkspaceOp::DockTile {
             src: first,
             dst: second,
             zone: DropZone::Swap,
@@ -589,12 +590,12 @@ mod tile_selection_tests {
         .unwrap();
         assert_eq!(projected(&app, first), vec![(4, 64)]);
         assert_eq!(projected(&app, second), vec![(0, 60)]);
-        app.apply(WorkspaceOp::SetTileKind {
+        app.view(WorkspaceOp::SetTileKind {
             tile: second,
             kind: DeckKind::Mixer,
         })
         .unwrap();
-        app.apply(WorkspaceOp::SetTileKind {
+        app.view(WorkspaceOp::SetTileKind {
             tile: second,
             kind: DeckKind::Pattern,
         })

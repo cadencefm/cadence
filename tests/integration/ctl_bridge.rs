@@ -7,13 +7,15 @@
 //!   with non-mutating `--solo` + per-bar telemetry, and non-blocking `listen --live` ring tap).
 use cadence::host::ctl::{send_ctl_request, CtlServer};
 use cadence::host::protocol::{
-    execute_host_request, execute_host_request_bytes, HostRequest, HostRequestContext,
-    HostRequestOutcome, ListenRequest, PointerAction, PointerButton, PointerRequest,
+    execute_host_request, execute_host_request_bytes, wire::HostOp, HostRequest,
+    HostRequestContext, HostRequestOutcome, ListenRequest, PointerAction, PointerButton,
+    PointerRequest,
 };
 use cadence::host::HeadlessOutcomeHooks;
 use cadence_app::{
-    load_project_with_io, workflow::SoundChoice, Action, App, ExportMode, ExportScopeKind,
-    FileDialogKind, FileHubTab, HostIo, MemoryHostIo, MidiConnectRequest, MidiPort, Outcome,
+    load_project_with_io, workflow::SoundChoice, App, ExportMode, ExportScopeKind, FileDialogKind,
+    FileHubTab, HistoryStep, HostIo, LiveOp, MemoryHostIo, MidiConnectRequest, MidiPort, Outcome,
+    ScoreEdit,
 };
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::StereoSignalMeter;
@@ -148,8 +150,9 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     .unwrap();
 
     // Save project purely in memory, mutate BPM, reload from memory, verify round-trip.
-    app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
-    app.apply(Action::Save {
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 140.0 })
+        .unwrap();
+    app.session(cadence_app::SessionOp::Save {
         path: "/virtual/studio/saved.json".into(),
     })
     .unwrap();
@@ -162,7 +165,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     // Save & load RackPreset purely in memory.
     let preset_path = Path::new("/virtual/studio/lead.preset.json");
     let rack_id = app.document().project().voice_racks().next().unwrap().id;
-    app.apply(Action::SavePreset {
+    app.session(cadence_app::SessionOp::SavePreset {
         rack: rack_id,
         path: preset_path.to_path_buf(),
     })
@@ -175,29 +178,29 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
 
     // Save & load MIDI profile purely in memory.
     let midi_path = Path::new("/virtual/studio/controller.midi.json");
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::SaveMidiProfile,
     ))
     .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.apply(request.complete(Some(midi_path.to_path_buf())))
+    app.session(request.complete(Some(midi_path.to_path_buf())))
         .unwrap();
     let midi_bytes = io
         .read_file(midi_path)
         .expect("midi profile saved into MemoryHostIo");
     let parsed_midi = cadence_formats::midi_profile::parse_midi_profile_json(&midi_bytes).unwrap();
     assert!(!parsed_midi.name.is_empty());
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Import),
     ))
     .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.apply(request.complete(Some(midi_path.to_path_buf())))
+    app.session(request.complete(Some(midi_path.to_path_buf())))
         .unwrap();
 
     // Save portable bundle purely in memory.
     let report = app
-        .apply(cadence_app::Action::SaveBundle {
+        .session(cadence_app::SessionOp::SaveBundle {
             dir: "/virtual/studio/bundle".into(),
         })
         .unwrap()
@@ -206,11 +209,11 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     assert!(io.read_file(&report.project_path).is_some());
 
     // Save UserConfig purely in memory.
-    app.apply(cadence_app::StudioCommand::SaveConfig).unwrap();
+    app.studio(cadence_app::StudioCommand::SaveConfig).unwrap();
     assert!(io.saved_config().is_some());
 
     // Open File Hub purely in memory and verify it lists & previews virtual files.
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Quick),
     ))
     .unwrap();
@@ -224,7 +227,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     // Import .rbs purely from MemoryHostIo (or verify clean feature-disabled error).
     #[cfg(feature = "rbs")]
     {
-        app.apply(Action::ImportExternal {
+        app.session(cadence_app::SessionOp::ImportExternal {
             path: rbs_path.to_path_buf(),
         })
         .unwrap();
@@ -237,7 +240,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     #[cfg(not(feature = "rbs"))]
     {
         let err = app
-            .apply(Action::ImportExternal {
+            .session(cadence_app::SessionOp::ImportExternal {
                 path: rbs_path.to_path_buf(),
             })
             .unwrap_err();
@@ -279,7 +282,7 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
         Arc::clone(&io) as Arc<dyn HostIo>,
     )
     .unwrap();
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "VirtSampler".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Sampler {
@@ -326,14 +329,14 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
     let grid_slices = (0..4)
         .map(|i| SampleSlice::new(i * (frames / 4), Some(format!("Slice {}", i + 1))))
         .collect();
-    app.apply(Action::SetSamplerSlices {
+    app.author(cadence_app::SampleSongOp::SetSamplerSlices {
         rack: rack_id,
         zone: zone_id,
         module: smp_mod_id,
         slices: grid_slices,
     })
     .unwrap();
-    app.apply(Action::WriteSampleRiffMetadata {
+    app.session(cadence_app::SessionOp::WriteSampleRiffMetadata {
         rack: rack_id,
         zone: zone_id,
         module: smp_mod_id,
@@ -393,7 +396,7 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
 fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
     let mut app = App::new_in_memory(Project::demo(), "unused.json".into()).unwrap();
     let bounce_out = app
-        .apply(Action::Bounce {
+        .session(cadence_app::SessionOp::Bounce {
             scope: None,
             name: Some("MergeTest".into()),
             create_lane: false,
@@ -416,7 +419,7 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
         clear_mixer_meters: Some(None),
         ..Outcome::default()
     };
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Quick),
     ))
     .unwrap();
@@ -484,7 +487,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
     let (proj, _) = build_loud_synth_project();
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
     crate::common::app_with_os_io(proj, proj_path.clone(), lib)
-        .apply(cadence_app::Action::Save {
+        .session(cadence_app::SessionOp::Save {
             path: (proj_path).to_owned(),
         })
         .unwrap();
@@ -602,10 +605,10 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
         .unwrap()
         .id;
     stem_app
-        .apply(Action::SetRackMuted {
-            rack: RackRef::Rack(bass),
-            muted: true,
-        })
+        .live(cadence_app::LiveOp::set_rack_muted(
+            RackRef::Rack(bass),
+            true,
+        ))
         .unwrap();
     let without_bass = dir.path().join("lead_stem");
     let request = stem_app
@@ -735,17 +738,12 @@ fn listen_selects_the_requested_namespace_without_editing_the_session() {
     let mut app =
         App::new_in_memory(shared_voice_project(1.0), dir.path().join("song.json")).unwrap();
     let original_bpm = app.document().project().bpm;
-    app.apply(Action::SetTempo { bpm: 132.0 }).unwrap();
-    app.apply(Action::SetLaneSolo {
-        lane: 2,
-        solo: true,
-    })
-    .unwrap();
-    app.apply(Action::SetRackSolo {
-        rack: RackRef::Rack(1),
-        solo: true,
-    })
-    .unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 132.0 })
+        .unwrap();
+    app.live(cadence_app::LiveOp::set_lane_solo(2, true))
+        .unwrap();
+    app.live(cadence_app::LiveOp::set_rack_solo(RackRef::Rack(1), true))
+        .unwrap();
     let before = full_state_response_json(&app, None, None);
     let transport = (app.playback().playing(), app.playback().transport_step());
     let render = |app: &mut App, solo: &[&str]| {
@@ -816,11 +814,8 @@ fn listen_selects_the_requested_namespace_without_editing_the_session() {
         (app.playback().playing(), app.playback().transport_step()),
         transport
     );
-    app.apply(Action::SetLaneMuted {
-        lane: 1,
-        muted: true,
-    })
-    .unwrap();
+    app.live(cadence_app::LiveOp::set_lane_muted(1, true))
+        .unwrap();
     let muted = app.document().flags().clone();
     let mixed = render(&mut app, &["rack:1", "lane:1"]);
     assert_eq!(
@@ -830,7 +825,7 @@ fn listen_selects_the_requested_namespace_without_editing_the_session() {
     assert!(mixed["listen"]["bars"][0]["peak_db"].as_f64().unwrap() > 0.0);
     assert_eq!(mixed["listen"]["bars"][1]["peak"], json!([0.0, 0.0]));
     assert_eq!(app.document().flags(), &muted);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project().bpm, original_bpm);
 
     let mut trimmed =
@@ -861,7 +856,7 @@ fn listen_scripts_socket_and_mcp_deliver_the_same_passage() {
     let library = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project));
     let mut app =
         crate::common::app_with_os_io(shared_voice_project(1.0), project.clone(), library);
-    app.apply(cadence_app::Action::Save {
+    app.session(cadence_app::SessionOp::Save {
         path: (project).to_owned(),
     })
     .unwrap();
@@ -1147,7 +1142,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     let conflict = send_direct(HostRequest {
         expected_revision: Some(0),
         compact: true,
-        action: Some(Action::SetTempo { bpm: 90.0 }),
+        action: Some(HostOp::from(ScoreEdit::SetTempo { bpm: 90.0 })),
         ..HostRequest::default()
     });
     assert_eq!(conflict["ok"], false, "stale expected_revision must fail");
@@ -1161,7 +1156,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     let undone = send_direct(HostRequest {
         expected_revision: Some(1),
         compact: true,
-        action: Some(Action::Undo),
+        action: Some(HostOp::from(HistoryStep::Undo)),
         ..HostRequest::default()
     });
     assert_eq!(undone["ok"], true, "undo action failed: {undone}");
@@ -1221,7 +1216,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
 
     // The temporary solo must leave live flags untouched.
     let full_state = send_direct(HostRequest {
-        action: Some(Action::GetState),
+        action: Some(HostOp::GetState),
         ..HostRequest::default()
     });
     assert_eq!(full_state["ok"], true);
@@ -1236,7 +1231,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     // 7. Start live silent playback -> verify `meters` shows active peaks + Master Comp GR!
     let play_resp = send_direct(HostRequest {
         compact: true,
-        action: Some(Action::Play { playing: true }),
+        action: Some(HostOp::from(LiveOp::Play { playing: true })),
         ..HostRequest::default()
     });
     assert_eq!(play_resp["ok"], true);
@@ -1308,7 +1303,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
         &sock_path,
         &HostRequest {
             compact: true,
-            action: Some(Action::GetState),
+            action: Some(HostOp::GetState),
             ..HostRequest::default()
         },
     )
@@ -1458,7 +1453,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
                 .unwrap()
                 .decoded()
             {
-                let _ = probe_app.apply(k).unwrap();
+                let _ = probe_app.key(k).unwrap();
             }
             let probe_snap = cadence_core::runtime::AudioSnapshot::default();
             let probe_frame = probe_app.frame_view(&probe_snap, "probe");

@@ -107,6 +107,52 @@ pub fn eval_value_points(
     Some(a.value + (b.value - a.value) * (elapsed / span).clamp(0.0, 1.0) as f32)
 }
 
+/// How direct `OutParam::Gain` modulation participates when resolving a parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutGainMode {
+    /// Compose fader trim (`section -> macro -> written`) with multiplicative `OutGainScale`
+    /// (`live -> direct modulation`), matching the final effective output level.
+    Effective,
+    /// Resolve only the fader trim (`section -> macro -> written`), excluding direct
+    /// `OutGainScale` modulation and live rides on that scale.
+    FaderTrimOnly,
+}
+
+/// Time point for parameter resolution: static, discrete song step, or continuous song time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ParamTime {
+    Static,
+    Step(u64),
+    Continuous(f64),
+}
+
+impl ParamTime {
+    pub const fn from_step(step: Option<u64>) -> Self {
+        match step {
+            Some(step) => Self::Step(step),
+            None => Self::Static,
+        }
+    }
+
+    fn step(self) -> Option<u64> {
+        match self {
+            Self::Static => None,
+            Self::Step(step) => Some(step),
+            Self::Continuous(time) => time.is_finite().then(|| time.max(0.0).floor() as u64),
+        }
+    }
+
+    fn modulation_time(self) -> Option<(f64, u64)> {
+        match self {
+            Self::Static => None,
+            Self::Step(step) => Some((step as f64, step)),
+            Self::Continuous(time) => {
+                (time.is_finite() && time >= 0.0).then(|| (time, time.floor() as u64))
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum DynamicValue {
     Normalized(f32),
@@ -569,80 +615,111 @@ impl Project {
         feel.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end())
     }
 
-    /// Resolve dynamic overrides (`live value -> direct modulation -> section value -> macro
-    /// fan-out`) for one address without reading its written constant.
-    /// Resolve the fader-trim layer (`section value -> macro fan-out -> written fader`)
-    /// in linear gain (`0.0..=MAX_CHANNEL_GAIN`) for a Rack Out gain parameter, excluding
-    /// direct `OutGainScale` modulation and live rides on that scale.
-    pub(super) fn resolve_out_fader_trim_native_at(
-        &self,
-        address: ParamRef,
-        song_step: Option<u64>,
-        live_values: &[(ParamRef, f32)],
-    ) -> Option<f32> {
-        if let Some(step) = song_step {
-            if let Some(native) = self.section_value_at(address, step) {
-                return Some(native.clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN));
-            }
-        }
-        if let Some(norm) = self.macro_fanout_at(address, song_step, live_values) {
-            return Some(OutParam::Gain.denormalize(norm));
-        }
-        self.read_param_native(address)
-            .map(|g| g.clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN))
-    }
-
     fn resolve_dynamic_native_at(
         &self,
         address: ParamRef,
         song_step: Option<u64>,
         live_values: &[(ParamRef, f32)],
     ) -> Option<f32> {
-        if address.is_out_gain() && self.driver(address).is_some() {
-            let scale = lookup_live_value(live_values, address).or_else(|| {
-                song_step.and_then(|step| self.direct_mod_at(address, step, live_values))
-            });
-            let has_section = song_step
-                .and_then(|step| self.section_value_at(address, step))
-                .is_some();
-            let has_macro = self
-                .macro_fanout_at(address, song_step, live_values)
-                .is_some();
-            if scale.is_some() || has_section || has_macro {
-                let trim =
-                    self.resolve_out_fader_trim_native_at(address, song_step, live_values)?;
-                return Some(
-                    (trim * scale.unwrap_or(1.0)).clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN),
-                );
-            }
-            return None;
-        }
-        match self.dynamic_value_at(address, song_step, live_values)? {
+        match self.dynamic_value_depth(
+            address,
+            ParamTime::from_step(song_step),
+            live_values,
+            OutGainMode::Effective,
+            0,
+        )? {
             DynamicValue::Normalized(norm) => self.denormalize_param(address, norm),
             DynamicValue::Native(native) => Some(native),
         }
     }
 
-    /// Keep native pins in their own units until a consumer knows its bounds.
-    fn dynamic_value_at(
+    /// Single authoritative parameter precedence resolver across evaluation, compilation,
+    /// and live UI projection: `live value -> direct modulation -> section value -> macro fan-out`.
+    ///
+    /// When `address` is `OutParam::Gain` with a direct modulation driver:
+    /// - `OutGainMode::FaderTrimOnly` returns only the dynamic fader trim (`section -> macro`).
+    /// - `OutGainMode::Effective` composes the fader trim (`section -> macro -> written`) with
+    ///   multiplicative `OutGainScale` (`live -> direct modulation`).
+    fn dynamic_value_depth(
         &self,
         address: ParamRef,
-        song_step: Option<u64>,
+        at: ParamTime,
         live_values: &[(ParamRef, f32)],
+        out_gain: OutGainMode,
+        depth: usize,
     ) -> Option<DynamicValue> {
-        if let Some(norm) = lookup_live_value(live_values, address) {
-            return Some(DynamicValue::Normalized(norm));
+        let direct_gain_scale =
+            address.is_out_gain() && !self.modulations.is_empty() && self.driver(address).is_some();
+        if direct_gain_scale {
+            let fader_dynamic = at
+                .step()
+                .filter(|_| !self.instances.is_empty())
+                .and_then(|step| self.section_value_at(address, step))
+                .map(|native| {
+                    DynamicValue::Native(native.clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN))
+                })
+                .or_else(|| {
+                    (!self.macros.is_empty() && depth < MAX_DEPTH)
+                        .then(|| self.macro_fanout_at(address, at, live_values, depth))
+                        .flatten()
+                        .map(DynamicValue::Normalized)
+                });
+            return match out_gain {
+                OutGainMode::FaderTrimOnly => fader_dynamic,
+                OutGainMode::Effective => {
+                    let scale = (!live_values.is_empty())
+                        .then(|| lookup_live_value(live_values, address))
+                        .flatten()
+                        .or_else(|| {
+                            at.modulation_time().and_then(|(time, step)| {
+                                self.modulation_at_depth(address, time, step, live_values, depth)
+                            })
+                        });
+                    if scale.is_none() && fader_dynamic.is_none() {
+                        return None;
+                    }
+                    let trim_native = match fader_dynamic {
+                        Some(DynamicValue::Native(native)) => native,
+                        Some(DynamicValue::Normalized(norm)) => OutParam::Gain.denormalize(norm),
+                        None => self
+                            .read_param_native(address)?
+                            .clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN),
+                    };
+                    Some(DynamicValue::Native(
+                        (trim_native * scale.unwrap_or(1.0))
+                            .clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN),
+                    ))
+                }
+            };
         }
-        if let Some(step) = song_step {
-            if let Some(norm) = self.direct_mod_at(address, step, live_values) {
+
+        if !live_values.is_empty() {
+            if let Some(norm) = lookup_live_value(live_values, address) {
                 return Some(DynamicValue::Normalized(norm));
             }
-            if let Some(native) = self.section_value_at(address, step) {
-                return Some(DynamicValue::Native(native));
+        }
+        if !self.modulations.is_empty() {
+            if let Some((time, step)) = at.modulation_time() {
+                if let Some(norm) =
+                    self.modulation_at_depth(address, time, step, live_values, depth)
+                {
+                    return Some(DynamicValue::Normalized(norm));
+                }
             }
         }
-        self.macro_fanout_at(address, song_step, live_values)
-            .map(DynamicValue::Normalized)
+        if !self.instances.is_empty() {
+            if let Some(step) = at.step() {
+                if let Some(native) = self.section_value_at(address, step) {
+                    return Some(DynamicValue::Native(native));
+                }
+            }
+        }
+        if !self.macros.is_empty() && depth < MAX_DEPTH {
+            if let Some(norm) = self.macro_fanout_at(address, at, live_values, depth) {
+                return Some(DynamicValue::Normalized(norm));
+            }
+        }
+        None
     }
 
     pub(super) fn frame_value_at(
@@ -652,7 +729,13 @@ impl Project {
         live: &[(ParamRef, f32)],
     ) -> crate::score::FrameValue {
         use crate::score::FrameValue;
-        match self.dynamic_value_at(address, step, live) {
+        match self.dynamic_value_depth(
+            address,
+            ParamTime::from_step(step),
+            live,
+            OutGainMode::Effective,
+            0,
+        ) {
             Some(DynamicValue::Normalized(value)) => FrameValue::Normalized(value),
             Some(DynamicValue::Native(frame)) => FrameValue::Native(frame.round() as usize),
             None => FrameValue::Written,
@@ -1421,15 +1504,6 @@ impl Project {
         self.param_spec(address)?.denormalize(norm, total_frames)
     }
 
-    fn direct_mod_at(
-        &self,
-        address: ParamRef,
-        song_step: u64,
-        live_values: &[(ParamRef, f32)],
-    ) -> Option<f32> {
-        self.direct_mod_at_depth(address, song_step, live_values, 0)
-    }
-
     /// Sample a direct modulation on the same song clock as score compilation,
     /// retaining sub-step resolution for continuous curves.
     pub fn modulation_at(
@@ -1442,16 +1516,6 @@ impl Project {
             return None;
         }
         self.modulation_at_depth(address, time, time.floor() as u64, live_values, 0)
-    }
-
-    fn direct_mod_at_depth(
-        &self,
-        address: ParamRef,
-        song_step: u64,
-        live_values: &[(ParamRef, f32)],
-        depth: usize,
-    ) -> Option<f32> {
-        self.modulation_at_depth(address, song_step as f64, song_step, live_values, depth)
     }
 
     fn modulation_at_depth(
@@ -1496,13 +1560,90 @@ impl Project {
     fn macro_fanout_at(
         &self,
         address: ParamRef,
-        song_step: Option<u64>,
+        at: ParamTime,
         live_values: &[(ParamRef, f32)],
+        depth: usize,
     ) -> Option<f32> {
         let (mac, binding) = self.controlling_macro(address)?;
-        let x =
-            self.resolve_param_at(ParamRef::Macro { index: mac.index }, song_step, live_values)?;
-        Some(binding.evaluate(x))
+        let x = self.resolve_param_depth(
+            ParamRef::Macro { index: mac.index },
+            at,
+            live_values,
+            OutGainMode::Effective,
+            0,
+            depth + 1,
+        )?;
+        Some(binding.evaluate(x).clamp(0.0, 1.0))
+    }
+
+    /// Resolve dynamic override layers (`live -> direct modulation -> section -> macro`)
+    /// into normalized (`0.0..=1.0`) space, returning `None` when `address` is purely static.
+    pub fn resolve_dynamic_param_at(
+        &self,
+        address: ParamRef,
+        at: ParamTime,
+        live_values: &[(ParamRef, f32)],
+        out_gain: OutGainMode,
+        frames: usize,
+    ) -> Option<f32> {
+        self.resolve_dynamic_param_depth(address, at, live_values, out_gain, frames, 0)
+    }
+
+    fn resolve_dynamic_param_depth(
+        &self,
+        address: ParamRef,
+        at: ParamTime,
+        live_values: &[(ParamRef, f32)],
+        out_gain: OutGainMode,
+        frames: usize,
+        depth: usize,
+    ) -> Option<f32> {
+        match self.dynamic_value_depth(address, at, live_values, out_gain, depth)? {
+            DynamicValue::Normalized(norm) => Some(norm.clamp(0.0, 1.0)),
+            DynamicValue::Native(native) => self
+                .normalize_param_native_with_frames(address, native, frames)
+                .map(|v| v.clamp(0.0, 1.0)),
+        }
+    }
+
+    /// Unified normalized (`0.0..=1.0`) parameter resolution SPOT with explicit time,
+    /// `OutGainMode`, and sample frame length.
+    pub fn resolve_param_with(
+        &self,
+        address: ParamRef,
+        at: ParamTime,
+        live_values: &[(ParamRef, f32)],
+        out_gain: OutGainMode,
+        frames: usize,
+    ) -> Option<f32> {
+        self.resolve_param_depth(address, at, live_values, out_gain, frames, 0)
+    }
+
+    fn resolve_param_depth(
+        &self,
+        address: ParamRef,
+        at: ParamTime,
+        live_values: &[(ParamRef, f32)],
+        out_gain: OutGainMode,
+        frames: usize,
+        depth: usize,
+    ) -> Option<f32> {
+        if let Some(norm) =
+            self.resolve_dynamic_param_depth(address, at, live_values, out_gain, frames, depth)
+        {
+            return Some(norm);
+        }
+        if let Some((rack_id, param)) = address.as_voice() {
+            return self
+                .voice_rack(rack_id)?
+                .voice_patch()?
+                .read_param_normalized(param, frames);
+        }
+        if let ParamRef::Effect { device, param } = address {
+            return self.device(device)?.1.read_normalized(param);
+        }
+        let native = self.read_param_native(address)?;
+        self.normalize_param_native_with_frames(address, native, frames)
     }
 
     /// Unified normalized (`0.0..=1.0`) parameter resolution SPOT:
@@ -1515,33 +1656,13 @@ impl Project {
         song_step: Option<u64>,
         live_values: &[(ParamRef, f32)],
     ) -> Option<f32> {
-        if address.is_out_gain() && self.driver(address).is_some() {
-            let trim = self.resolve_out_fader_trim_native_at(address, song_step, live_values)?;
-            let scale = lookup_live_value(live_values, address)
-                .or_else(|| {
-                    song_step.and_then(|step| self.direct_mod_at(address, step, live_values))
-                })
-                .unwrap_or(1.0);
-            let effective = (trim * scale).clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN);
-            return Some(OutParam::Gain.normalize(effective));
-        }
-        if let Some(value) = self.dynamic_value_at(address, song_step, live_values) {
-            return match value {
-                DynamicValue::Normalized(norm) => Some(norm),
-                DynamicValue::Native(native) => self.normalize_param_native(address, native),
-            };
-        }
-        if let Some((rack_id, param)) = address.as_voice() {
-            return self
-                .voice_rack(rack_id)?
-                .voice_patch()?
-                .read_param_normalized(param, 0);
-        }
-        if let ParamRef::Effect { device, param } = address {
-            return self.device(device)?.1.read_normalized(param);
-        }
-        let native = self.read_param_native(address)?;
-        self.normalize_param_native(address, native)
+        self.resolve_param_with(
+            address,
+            ParamTime::from_step(song_step),
+            live_values,
+            OutGainMode::Effective,
+            0,
+        )
     }
 
     /// Unified native-unit parameter resolution SPOT:
@@ -1576,30 +1697,17 @@ impl Project {
         written: f32,
         depth: usize,
     ) -> f32 {
-        let addr = ParamRef::Node { node, param };
-        if !live_values.is_empty() {
-            if let Some(norm) = lookup_live_value(live_values, addr) {
-                return param.denormalize(norm);
-            }
+        match self.dynamic_value_depth(
+            ParamRef::Node { node, param },
+            ParamTime::from_step(song_step),
+            live_values,
+            OutGainMode::Effective,
+            depth,
+        ) {
+            Some(DynamicValue::Normalized(norm)) => param.denormalize(norm),
+            Some(DynamicValue::Native(native)) => native,
+            None => written,
         }
-        if let Some(step) = song_step {
-            if !self.modulations.is_empty() {
-                if let Some(norm) = self.direct_mod_at_depth(addr, step, live_values, depth) {
-                    return param.denormalize(norm);
-                }
-            }
-            if !self.instances.is_empty() {
-                if let Some(native) = self.section_value_at(addr, step) {
-                    return native;
-                }
-            }
-        }
-        if !self.macros.is_empty() && depth < MAX_DEPTH {
-            if let Some(norm) = self.macro_fanout_at(addr, song_step, live_values) {
-                return param.denormalize(norm);
-            }
-        }
-        written
     }
 
     pub(super) fn cached_signature(

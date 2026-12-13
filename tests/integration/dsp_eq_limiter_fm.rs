@@ -2,7 +2,7 @@
 //! Modular Rack linear through-zero FM, core stereo resampling, and 32-step Delay.
 
 use cadence_app::view::{DeckView, EffectVisualView, ModuleVisualView, RackLensVisualView};
-use cadence_app::{Action, App};
+use cadence_app::App;
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::{Eq, Limiter};
 use cadence_core::material::{
@@ -177,7 +177,7 @@ fn limiter_enforces_brickwall_ceiling_reports_live_gr_and_wires_fx_add_command()
 
     // 2. End-to-end `Action::AddEffect` limiter + Signal Graph "LIM" tag + EffectDeckView.
     let mut app = App::new_in_memory(Project::demo(), "demo.json".into()).unwrap();
-    app.apply(Action::AddEffect {
+    app.author(cadence_app::RackOp::AddEffect {
         rack: RackRef::Master,
         kind: cadence_core::mixer::EffectKindTag::Limiter,
     })
@@ -193,7 +193,8 @@ fn limiter_enforces_brickwall_ceiling_reports_live_gr_and_wires_fx_add_command()
     assert!(matches!(lim_dev.kind, EffectKind::Limiter(_)));
     let lim_id = lim_dev.id;
 
-    app.apply(Action::SelectEffect { device: lim_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectEffect { device: lim_id })
+        .unwrap();
     let mut snap = AudioSnapshot {
         sample_rate: 48_000,
         ..AudioSnapshot::default()
@@ -577,7 +578,7 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
     let mut proj_view = make_project(false);
     *proj_view.racks[0].voice_patch_mut().unwrap() = build_fm_rack(0.45);
     let mut app = App::new_in_memory(proj_view, "fm.json".into()).unwrap();
-    app.apply(cadence_app::Action::SelectRack {
+    app.view(cadence_app::ViewOp::SelectRack {
         rack: RackRef::Rack(1),
     })
     .unwrap();
@@ -614,7 +615,7 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
     }
 
     // Focusing VCO A module pill (slot 1) shows ModuleVisualView::Vco with `fm_active == true`!
-    app.apply(cadence_app::Cursor::Panel(1)).unwrap();
+    app.view(cadence_app::Cursor::Panel(1)).unwrap();
     let fv_vco = app.frame_view(&AudioSnapshot::default(), "silent");
     let rv_vco = fv_vco
         .decks

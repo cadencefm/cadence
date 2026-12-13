@@ -546,30 +546,29 @@ mod tests {
     #[test]
     fn panning_an_unfocused_map_is_page_local_and_stale_gestures_are_inert() {
         let mut app = App::new_in_memory(Project::demo(), "maps.json".into()).unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
         let signal = app.layout().focus();
-        app.apply(crate::WorkspaceOp::ToggleTilePin(signal))
-            .unwrap();
-        app.apply(crate::WorkspaceOp::SplitTile {
+        app.view(crate::WorkspaceOp::ToggleTilePin(signal)).unwrap();
+        app.view(crate::WorkspaceOp::SplitTile {
             tile: signal,
             axis: SplitAxis::Vertical,
             kind: Some(DeckKind::Graph),
         })
         .unwrap();
         let composition = app.layout().focus();
-        app.apply(
+        app.pointer_lens(
             crate::pointer::focused_test_source(&app)
                 .graph(GraphOp::SetGraphMode(GraphMode::Composition)),
         )
         .unwrap();
         let target = ViewportTarget::tile(signal, DeckKind::Graph);
-        app.apply(ViewportOp::ZoomDeckHorizontal {
+        app.view(ViewportOp::ZoomDeckHorizontal {
             target,
             factor: 1.25,
             anchor: None,
         })
         .unwrap();
-        app.apply(ViewportOp::ScrollDeck {
+        app.view(ViewportOp::ScrollDeck {
             target,
             delta_x: 2.,
             delta_y: 0.,
@@ -596,21 +595,21 @@ mod tests {
             app.editor().workspace().graph().current().viewport(),
             GraphViewport::default()
         );
-        app.apply(WorkspaceOp::SetTileKind {
+        app.view(WorkspaceOp::SetTileKind {
             tile: signal,
             kind: DeckKind::Mixer,
         })
         .unwrap();
-        app.apply(WorkspaceOp::FocusTile(composition)).unwrap();
+        app.view(WorkspaceOp::FocusTile(composition)).unwrap();
         let fallback = app.editor().workspace().fallback_graph;
         let before = *app.editor().workspace().graph();
-        app.apply(ViewportOp::ZoomDeckHorizontal {
+        app.view(ViewportOp::ZoomDeckHorizontal {
             target,
             factor: 1.5,
             anchor: None,
         })
         .unwrap();
-        app.apply(ViewportOp::ScrollDeck {
+        app.view(ViewportOp::ScrollDeck {
             target,
             delta_x: 2.,
             delta_y: 1.,

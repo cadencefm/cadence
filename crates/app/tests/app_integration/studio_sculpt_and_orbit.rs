@@ -17,7 +17,7 @@ use cadence_app::layout::DeckKind;
 use cadence_app::pointer::{HoveredContext, HoveredEntity};
 use cadence_app::view::{DeckView, PatternContentView, UiModeKind};
 use cadence_app::StudioCommand;
-use cadence_app::{Action, App, ArrangeView, RackTab, RadialTarget};
+use cadence_app::{App, ArrangeView, RackTab, RadialTarget};
 use cadence_core::material::{Id, NodeBody, Project};
 use cadence_core::mixer::{OutParam, RackRef};
 use cadence_core::params::ParamRef;
@@ -99,7 +99,7 @@ fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallba
         "`S` must solo the hovered Mixer rack"
     );
 
-    app.apply(Action::SetParam {
+    app.author(cadence_app::ParamOp::SetParam {
         address: r1_gain,
         value: 0.42,
     })
@@ -161,13 +161,14 @@ fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallba
             !out.transport.is_empty(),
             "`Shift+Space` must cue transport from the hovered placement step"
         );
-        app.apply(Action::Play { playing: false }).unwrap();
+        app.live(cadence_app::LiveOp::Play { playing: false })
+            .unwrap();
     }
 
     // 3. Clearing `HoveredContext` falls back cleanly to focused deck selection (`W` mutes lane 0 on Arrange,
     //    `V` opens `LENS · SCORE`).
     app.observe_pointer(cadence_app::pointer::PointerObservation::Leave);
-    app.apply(cadence_app::Cursor::Score(Some(lane0), 0))
+    app.view(cadence_app::Cursor::Score(Some(lane0), 0))
         .unwrap();
     let muted_before = app.document().flags().lane_muted(lane0);
     app.press_keys(["w"]).unwrap();
@@ -191,7 +192,7 @@ fn left_hand_phrase_bloom_halo_composes_intervals_durations_voicings_and_rests()
     let (_dir, mut app) = temp_demo_app("phrase_bloom_left_hand.json");
 
     // Create a clean 16-step Notes pattern seeded with degree 1 at step 0.
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("BloomTest".into()),
         body: NodeBody::Notes {
             length_steps: 16,
@@ -207,9 +208,11 @@ fn left_hand_phrase_bloom_halo_composes_intervals_durations_voicings_and_rests()
         .find(|n| n.name_str() == Some("BloomTest"))
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: bloom_id }).unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
-    app.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
+    app.view(cadence_app::ViewOp::SelectNode { node: bloom_id })
+        .unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+        .unwrap();
+    app.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap();
 
     // Toggle `Phrase Bloom` ON with `C`: mode badge reports `COMPOSE` and `PatternComposeView` projects 9 petals.
@@ -280,7 +283,7 @@ fn conductor_orbit_lens_phase_rotation_hero_highlight_and_material_rack_hop() {
     // 1. Opening a Section via Arrange section header (`OpenArrangeSection`) opens the standalone
     //    `Orbit` Lens (`DeckKind::Orbit`, `DeckView::Orbit`) with concentric polyrhythmic rings.
     let instance_id = app.document().project().instances[0].id;
-    app.apply(cadence_app::pointer::ScoreOp::OpenArrangeSection { instance_id })
+    app.pointer_score(cadence_app::pointer::ScoreOp::OpenArrangeSection { instance_id })
         .unwrap();
     assert_eq!(
         app.editor().workspace().focused_deck_kind(),
@@ -324,15 +327,15 @@ fn conductor_orbit_lens_phase_rotation_hero_highlight_and_material_rack_hop() {
             .offset_steps
     };
     let orig_offset = read_ring_offset(&app, target_placement);
-    app.apply(cadence_app::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for step_offset in [1, 2, 3, -2, 4] {
-        app.apply(cadence_app::pointer::DragOp::SetPlacementOffset {
+        app.pointer_drag(cadence_app::pointer::DragOp::SetPlacementOffset {
             placement_id: target_placement,
             offset_steps: step_offset,
         })
         .unwrap();
     }
-    app.apply(cadence_app::Command::EndDrag).unwrap();
+    app.end_drag();
     assert_eq!(read_ring_offset(&app, target_placement), 4);
     app.press_keys(["Ctrl+z"]).unwrap();
     assert_eq!(
@@ -343,7 +346,7 @@ fn conductor_orbit_lens_phase_rotation_hero_highlight_and_material_rack_hop() {
 
     // 3. `SelectOrbitPlacement { open: false }` highlights that placement as hero ring in Orbit,
     //    and `open: true` focuses its Material Rack while keeping Orbit live!
-    app.apply(cadence_app::pointer::ScoreOp::SelectOrbitPlacement {
+    app.pointer_score(cadence_app::pointer::ScoreOp::SelectOrbitPlacement {
         lane_id: target_lane,
         placement_id: target_placement,
         start_step: target_start_step,
@@ -368,7 +371,7 @@ fn conductor_orbit_lens_phase_rotation_hero_highlight_and_material_rack_hop() {
             "selecting an Orbit ring must highlight that placement as hero ring"
         );
     }
-    app.apply(cadence_app::pointer::ScoreOp::SelectOrbitPlacement {
+    app.pointer_score(cadence_app::pointer::ScoreOp::SelectOrbitPlacement {
         lane_id: target_lane,
         placement_id: target_placement,
         start_step: target_start_step,
@@ -381,8 +384,10 @@ fn conductor_orbit_lens_phase_rotation_hero_highlight_and_material_rack_hop() {
     );
 
     // 4. `OpenBankSectionDetail` also opens standalone `Orbit` Lens cleanly.
-    app.apply(cadence_app::pointer::PerformanceOp::OpenBankSectionDetail { index: 0 })
-        .unwrap();
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::OpenBankSectionDetail {
+        index: 0,
+    })
+    .unwrap();
     assert_eq!(
         app.editor().workspace().focused_deck_kind(),
         Some(DeckKind::Orbit)
@@ -397,22 +402,22 @@ fn always_live_pointer_controls_coalesce_drags_and_bind_macros_and_links_cleanly
 
     // 1. Modeless rotary knob drag (`SetParamNormalized`) coalesces into a single Undo step,
     //    and `ResetControlRow` / `0` resets back to parameter default.
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
-    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+    app.studio(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
     let orig_cutoff = app.parameters().read_param_native(cutoff_addr).unwrap();
     let rev0 = app.document().revision();
 
-    app.apply(cadence_app::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for i in 1..=6 {
-        app.apply(cadence_app::pointer::DragOp::SetParamNormalized {
+        app.pointer_drag(cadence_app::pointer::DragOp::SetParamNormalized {
             address: cutoff_addr,
             norm: 0.20 + i as f32 * 0.08,
         })
         .unwrap();
     }
-    app.apply(cadence_app::Command::EndDrag).unwrap();
+    app.end_drag();
     assert!(app.document().revision() > rev0);
     assert_ne!(
         app.parameters().read_param_native(cutoff_addr).unwrap(),
@@ -425,12 +430,12 @@ fn always_live_pointer_controls_coalesce_drags_and_bind_macros_and_links_cleanly
 
     // 2. Parameter Bind Pie (`FocusedParam`) binds Cutoff to Macro 2 in 2 taps (`m -> 2`)
     //    and `G -> F -> D` opens the Links & Modulation sheet cleanly without mutating on cancel.
-    app.apply(cadence_app::Command::OpenMenu(
+    app.open_menu(
         RadialTarget::FocusedParam {
             address: cutoff_addr,
         },
         cadence_app::RadialOrigin::Keyboard,
-    ))
+    )
     .unwrap();
     let bind_ring = app
         .editor()
@@ -472,13 +477,13 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
     // 1. Out-of-section `selected_placement` isolation:
     //    Select placement 3 (`Bass` at steps 64..256 in section `Motion`, instance 2),
     //    then open standalone `Orbit` Lens for `Seed` (instance 1, steps 0..64).
-    app.apply(cadence_app::pointer::ScoreOp::SelectArrangePlacement {
+    app.pointer_score(cadence_app::pointer::ScoreOp::SelectArrangePlacement {
         lane_id: 2,
         placement_id: 3,
         start_step: 64,
     })
     .unwrap();
-    app.apply(cadence_app::pointer::ScoreOp::OpenArrangeSection { instance_id: 1 })
+    app.pointer_score(cadence_app::pointer::ScoreOp::OpenArrangeSection { instance_id: 1 })
         .unwrap();
     assert_eq!(
         app.editor().workspace().focused_deck_kind(),
@@ -508,12 +513,12 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
     // 2. Negative pickup note inclusion & section phase-frame alignment:
     //    Slide placement 2 (`Lead` at start_step = 64 in section `Motion`) to `offset_steps = -2`
     //    so its pickup begins at step 62 (before section start 64), then inspect `Motion` (instance 2).
-    app.apply(cadence_app::pointer::DragOp::SetPlacementOffset {
+    app.pointer_drag(cadence_app::pointer::DragOp::SetPlacementOffset {
         placement_id: 2,
         offset_steps: -2,
     })
     .unwrap();
-    app.apply(cadence_app::pointer::ScoreOp::OpenArrangeSection { instance_id: 2 })
+    app.pointer_score(cadence_app::pointer::ScoreOp::OpenArrangeSection { instance_id: 2 })
         .unwrap();
     {
         let fv = snap_view(&app);
@@ -546,7 +551,7 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
 
     // 3. Opening placement 2 focuses Material Rack on its derived chain with stage chips,
     //    Score `Compare` overlay, and `ChainStage` radial still offering `Open Material` & `Bypass`.
-    app.apply(StudioCommand::OpenPlacement(2)).unwrap();
+    app.studio(StudioCommand::OpenPlacement(2)).unwrap();
     assert_eq!(
         app.editor().workspace().focused_deck_kind(),
         Some(DeckKind::Pattern)
@@ -572,13 +577,13 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
             .expect("transform stage chip on placement 2");
         (stage.id, slot.id)
     };
-    app.apply(cadence_app::pointer::MaterialOp::SelectMaterialStage {
+    app.pointer_material(cadence_app::pointer::MaterialOp::SelectMaterialStage {
         tile: pat_tile_id,
         node_id: stage_node_id,
         step: None,
     })
     .unwrap();
-    app.apply(cadence_app::pointer::ScoreOp::ToggleScoreCompare)
+    app.pointer_score(cadence_app::pointer::ScoreOp::ToggleScoreCompare)
         .unwrap();
     {
         let fv_cmp = snap_view(&app);
@@ -595,14 +600,14 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
             "Compare toggle must activate on transform stage"
         );
     }
-    app.apply(cadence_app::Command::OpenMenu(
+    app.open_menu(
         RadialTarget::ChainStage {
             node_id: stage_node_id,
             site: cadence_app::ChainSite::Placement(2),
             curve_id: None,
         },
         cadence_app::RadialOrigin::Keyboard,
-    ))
+    )
     .unwrap();
     let stage_ring = app
         .editor()

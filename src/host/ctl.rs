@@ -691,7 +691,10 @@ mod tests {
 
     #[test]
     fn native_save_and_quit_stops_trailing_keys_and_queued_clients() {
-        use cadence_app::{Action, FileDialogKind, KeySequence, MemoryHostIo, Project};
+        use crate::host::protocol::wire::HostOp;
+        use cadence_app::{
+            FileDialogKind, KeySequence, MemoryHostIo, Project, ScoreEdit, SessionOp,
+        };
         use std::sync::mpsc;
         use std::time::Duration;
 
@@ -706,7 +709,7 @@ mod tests {
         let io = Arc::new(MemoryHostIo::new("/studio"));
         let mut app =
             App::new_with_host_io(Project::demo(), "/studio/open.json".into(), io.clone()).unwrap();
-        app.apply(Action::New {
+        app.session(SessionOp::New {
             title: Some("Finale".into()),
         })
         .unwrap();
@@ -737,7 +740,7 @@ mod tests {
             ..HostRequest::default()
         });
         let late = queue(HostRequest {
-            action: Some(Action::SetTempo { bpm: 149.0 }),
+            action: Some(HostOp::from(ScoreEdit::SetTempo { bpm: 149.0 })),
             ..HostRequest::default()
         });
         let summary = server.poll_and_dispatch(&mut app, &mut audio, &mut ApproveSave, None);
@@ -767,9 +770,11 @@ mod tests {
 
         // 1. Oversized outgoing request (> 64 KiB) is rejected before even connecting.
         let huge_req = HostRequest {
-            action: Some(cadence_app::Action::Save {
-                path: PathBuf::from("x".repeat(MAX_REQUEST_BYTES + 64)),
-            }),
+            action: Some(crate::host::protocol::wire::HostOp::Session(
+                cadence_app::SessionOp::Save {
+                    path: PathBuf::from("x".repeat(MAX_REQUEST_BYTES + 64)),
+                },
+            )),
             ..HostRequest::default()
         };
         let req_err = send_ctl_request(&sock_path, &huge_req).unwrap_err();

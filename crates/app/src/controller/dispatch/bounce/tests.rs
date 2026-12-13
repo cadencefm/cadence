@@ -17,8 +17,8 @@ fn session() -> (App, Arc<MemoryHostIo>, Id) {
         io.clone(),
     )
     .unwrap();
-    app.apply(Action::ConfigureAudioInput {
-        device: Some(Some("Studio".into())),
+    app.hardware(crate::HardwareOp::ConfigureAudioInput {
+        device: crate::AudioInputDeviceChoice::Named("Studio".into()),
         mode: None,
         latency_ms: None,
         monitor: None,
@@ -29,7 +29,7 @@ fn session() -> (App, Arc<MemoryHostIo>, Id) {
 }
 
 fn add_pad(app: &mut App, rack: Id) -> Result<u16> {
-    app.apply(Action::ZoneAdd {
+    app.author(crate::RackOp::ZoneAdd {
         rack: Some(rack),
         name: Some("Hit".into()),
         midi: Some(36),
@@ -52,7 +52,7 @@ fn replacement(rack: Id, zone_id: u16) -> BounceTarget {
 }
 
 fn bounce(app: &mut App, target: BounceTarget) -> BounceRequest {
-    app.apply(Action::Bounce {
+    app.session(crate::SessionOp::Bounce {
         scope: Some(BounceScope::Range {
             start_bar: 1,
             end_bar: 1,
@@ -68,13 +68,15 @@ fn bounce(app: &mut App, target: BounceTarget) -> BounceRequest {
 
 fn record(app: &mut App, target: BounceTarget) -> Arc<RecordingRequest> {
     let arm = app
-        .apply(Action::StartAudioRecord {
-            mode: Some(RecordingMode::Free),
-            target: Some(target),
-            place_in_arrange: Some(false),
-            bars: None,
-            name: Some("Take".into()),
-        })
+        .hardware(crate::HardwareOp::StartAudioRecord(
+            crate::StartRecordingOpts {
+                mode: Some(RecordingMode::Free),
+                target: Some(target),
+                place_in_arrange: Some(false),
+                bars: None,
+                name: Some("Take".into()),
+            },
+        ))
         .unwrap();
     let Some(RecordingHostCommand::Arm { request }) = arm.recording_command else {
         panic!("expected an armed input")
@@ -145,9 +147,10 @@ fn check_sample_publication<F>(
     write_wav(io, &seed.output_path);
     app.complete_bounce(&seed, 0.01).unwrap();
     let song = app.document().project().clone();
-    app.apply(Action::SetTempo { bpm: 149.0 }).unwrap();
+    app.author(crate::ScoreEdit::SetTempo { bpm: 149.0 })
+        .unwrap();
     let edited = app.document().project().clone();
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     let rows = catalog_rows(app);
     let count = app.assets().sample_count();
     assert!(rows.iter().any(|(_, _, path)| path == &seed.output_path));
@@ -200,9 +203,9 @@ fn check_sample_publication<F>(
             pending: false,
             ..Default::default()
         });
-        app.apply(Action::Redo).unwrap();
+        app.author(crate::HistoryStep::Redo).unwrap();
         assert_eq!(app.document().project(), &edited);
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(app.document().project(), &song);
     }
 
@@ -230,7 +233,7 @@ fn check_sample_publication<F>(
             .visible_samples()
             .all(|(_, entry)| entry.path != prior));
     }
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &song);
 }
 
@@ -278,12 +281,13 @@ fn removed_destinations_stay_retired_after_recreation_and_undo() {
         let render = bounce(&mut app, replacement(rack, zone));
         let take = record(&mut app, replacement(rack, zone));
         write_wav(&io, &render.output_path);
-        app.apply(Action::ZoneRemove { rack: Some(rack) }).unwrap();
+        app.author(crate::RackOp::ZoneRemove { rack: Some(rack) })
+            .unwrap();
         let next = add_pad(&mut app, rack).unwrap();
         assert!(next > zone);
         if restore {
-            app.apply(Action::Undo).unwrap();
-            app.apply(Action::Undo).unwrap();
+            app.author(crate::HistoryStep::Undo).unwrap();
+            app.author(crate::HistoryStep::Undo).unwrap();
             assert!(app
                 .document()
                 .project()
@@ -318,12 +322,12 @@ fn recording_follows_a_renamed_zone_across_reorder() {
     let (mut app, io, rack) = session();
     let zone = add_pad(&mut app, rack).unwrap();
     let take = record(&mut app, replacement(rack, zone));
-    app.apply(crate::Action::ZoneRename {
+    app.author(crate::RackOp::ZoneRename {
         rack: Some(rack),
         name: "Accent".into(),
     })
     .unwrap();
-    app.apply(crate::Action::Edit {
+    app.author(crate::MaterialEdit::Edit {
         edit: crate::Edit::ReorderRackZone {
             rack,
             zone,
@@ -346,7 +350,7 @@ fn recording_follows_a_renamed_zone_across_reorder() {
         .modules
         .iter()
         .any(|m| matches!(m.kind, ModuleKind::Sampler(_))));
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &before);
 }
 
@@ -354,7 +358,7 @@ fn recording_follows_a_renamed_zone_across_reorder() {
 fn cancelled_recording_cannot_finish_an_identical_new_capture() {
     let (mut app, io, _) = session();
     let cancelled = record(&mut app, BounceTarget::NewSampler);
-    app.apply(Action::CancelAudioRecord).unwrap();
+    app.hardware(crate::HardwareOp::CancelAudioRecord).unwrap();
     let active = record(&mut app, BounceTarget::NewSampler);
     assert_eq!(cancelled.output_path, active.output_path);
     let revision = app.document().revision();
@@ -382,7 +386,7 @@ fn replacing_a_patch_retires_matching_zone_numbers_in_both_directions() {
     patch.zones[0].set_name("New lead").unwrap();
     let path = "/virtual/takes/lead.preset.json";
     io.insert_preset(path, RackPreset::new("Lead", None, patch));
-    app.apply(Action::LoadPreset {
+    app.author(crate::RackOp::LoadPreset {
         rack,
         preset: path.into(),
     })
@@ -393,7 +397,7 @@ fn replacing_a_patch_retires_matching_zone_numbers_in_both_directions() {
         .unwrap_err()
         .to_string()
         .contains("replaced"));
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     for req in [&old, &new] {
         assert!(app
             .complete_bounce(req, 0.01)
@@ -401,7 +405,7 @@ fn replacing_a_patch_retires_matching_zone_numbers_in_both_directions() {
             .to_string()
             .contains("replaced"));
     }
-    app.apply(Action::Redo).unwrap();
+    app.author(crate::HistoryStep::Redo).unwrap();
     assert!(app
         .complete_bounce(&new, 0.01)
         .unwrap_err()
@@ -413,20 +417,21 @@ fn replacing_a_patch_retires_matching_zone_numbers_in_both_directions() {
 fn zone_allocation_survives_branching_and_refuses_exhaustion() {
     let (mut app, _, rack) = session();
     let abandoned = add_pad(&mut app, rack).unwrap();
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     let fresh = add_pad(&mut app, rack).unwrap();
     assert!(fresh > abandoned);
     let mut patch = app.document().project().voice_patch(rack).unwrap().clone();
     patch.zone_mut(fresh).unwrap().id = u16::MAX;
-    app.apply(Action::SetRackPatch { rack, patch }).unwrap();
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::RackOp::SetRackPatch { rack, patch })
+        .unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     let revision = app.document().revision();
     assert!(add_pad(&mut app, rack)
         .unwrap_err()
         .to_string()
         .contains("exhausted"));
     assert_eq!(app.document().revision(), revision);
-    app.apply(Action::Redo).unwrap();
+    app.author(crate::HistoryStep::Redo).unwrap();
     assert!(app
         .document()
         .project()
@@ -446,7 +451,7 @@ fn an_atomic_remove_and_restore_retires_the_old_request_without_an_empty_undo_st
     let original = app.document().project().voice_patch(rack).unwrap().clone();
     let mut reduced = original.clone();
     reduced.zones.retain(|z| z.id != zone);
-    app.apply(Action::Transaction {
+    app.author(crate::MaterialEdit::Transaction {
         edits: vec![
             Edit::UpdateRackVoice {
                 id: rack,
@@ -466,7 +471,7 @@ fn an_atomic_remove_and_restore_retires_the_old_request_without_an_empty_undo_st
         .unwrap_err()
         .to_string()
         .contains("replaced"));
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert!(app
         .document()
         .project()
@@ -493,14 +498,14 @@ fn recovery_and_undo_cannot_redirect_any_kind_of_render() {
         bounce(&mut app, replacement(rack, zone)),
     ];
     let snapshot = app.document().project().clone();
-    app.apply(crate::Command::Recover {
+    app.session(crate::SessionOp::Recover {
         checkpoint: app.document().save_path().clone(),
         project: Box::new(snapshot),
         flags: LiveFlags::default(),
     })
     .unwrap();
     let after_recovery = bounce(&mut app, replacement(rack, zone));
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     for request in requests.iter().chain([&after_recovery]) {
         assert!(app
             .complete_bounce(request, 0.01)

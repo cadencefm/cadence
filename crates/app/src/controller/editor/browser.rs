@@ -77,18 +77,30 @@ impl BrowserState {
         self.scroll_offset = None;
     }
 }
-impl crate::preview_browser::FilterListKeyOutcome {
-    pub(super) fn browser_reply(self, filtering: &str) -> Option<Reply> {
-        Some(match self {
-            Self::Ignored => Reply::Done,
-            Self::SearchStarted => Reply::Message(filtering.into()),
-            Self::PreviewChanged => Reply::Preview,
-            Self::ToggleTransport => Reply::command(StudioCommand::PlayOrStopPreview),
-            Self::CommitBrowser => Reply::command(BrowserAction::Load),
-            Self::CancelBrowser => Reply::Dismiss,
-            Self::Unhandled => return None,
-        })
-    }
+/// Narrow outcome of dispatching a browser toolbar/load/audition/save/fork action.
+pub(in crate::controller) enum BrowserActionOutcome {
+    Done,
+    Message(String),
+    KeepTrial(String),
+    InstallPreset(Id, Box<cadence_core::presets::RackPreset>),
+    Select(SelectionEdit),
+    SampleIntent(SampleIntent),
+    Audition(AuditionRequest),
+    SavePreset(Id),
+    SaveGroove(Id),
+}
+
+/// Narrow outcome of a keystroke in the sample browser.
+pub(in crate::controller) enum SampleBrowserKeyOutcome {
+    Done,
+    PlayOrStopPreview,
+    Load,
+    Dismiss,
+    SampleIntent(SampleIntent),
+    SelectSample {
+        request: SampleRequest,
+        accept: bool,
+    },
 }
 
 impl crate::Editor {
@@ -96,31 +108,43 @@ impl crate::Editor {
         &self,
         doc: &Document,
         action: BrowserAction,
-    ) -> Result<Reply> {
+    ) -> Result<BrowserActionOutcome> {
+        use groove_browser::GrooveLoadOutcome;
+        use preset_browser::PresetLoadOutcome;
         Ok(match (self.overlays().top(), action) {
             (Some(ActiveOverlay::Browser(_)), BrowserAction::Load) => {
-                Reply::SampleIntent(SampleIntent::Accept)
+                BrowserActionOutcome::SampleIntent(SampleIntent::Accept)
             }
             (Some(ActiveOverlay::Browser(_)), BrowserAction::Audition) => {
-                Reply::SampleIntent(SampleIntent::Audition)
+                BrowserActionOutcome::SampleIntent(SampleIntent::Audition)
             }
             (Some(ActiveOverlay::PresetBrowser(browser)), BrowserAction::Load) => {
-                browser.load(doc)?
+                match browser.load(doc)? {
+                    PresetLoadOutcome::Message(msg) => BrowserActionOutcome::Message(msg),
+                    PresetLoadOutcome::KeepTrial(msg) => BrowserActionOutcome::KeepTrial(msg),
+                    PresetLoadOutcome::InstallPreset(id, preset) => {
+                        BrowserActionOutcome::InstallPreset(id, preset)
+                    }
+                }
             }
             (Some(ActiveOverlay::PresetBrowser(browser)), BrowserAction::Audition) => {
-                Reply::Audition(AuditionRequest::Rack(browser.rack_id))
+                BrowserActionOutcome::Audition(AuditionRequest::Rack(browser.rack_id))
             }
-            (Some(ActiveOverlay::PresetBrowser(browser)), BrowserAction::Save) => Reply::command(
-                StudioCommand::Workflow(WorkflowKind::SavePreset(browser.rack_id)),
-            ),
+            (Some(ActiveOverlay::PresetBrowser(browser)), BrowserAction::Save) => {
+                BrowserActionOutcome::SavePreset(browser.rack_id)
+            }
             (
                 Some(ActiveOverlay::GrooveBrowser(browser)),
                 BrowserAction::Load | BrowserAction::Fork,
-            ) => browser.load(doc, matches!(action, BrowserAction::Fork))?,
+            ) => match browser.load(doc, matches!(action, BrowserAction::Fork))? {
+                GrooveLoadOutcome::Message(msg) => BrowserActionOutcome::Message(msg),
+                GrooveLoadOutcome::KeepTrial(msg) => BrowserActionOutcome::KeepTrial(msg),
+                GrooveLoadOutcome::Select(edit) => BrowserActionOutcome::Select(edit),
+            },
             (Some(ActiveOverlay::GrooveBrowser(browser)), BrowserAction::Save) => {
-                Reply::SaveGroove(Some(browser.device_id))
+                BrowserActionOutcome::SaveGroove(browser.device_id)
             }
-            _ => Reply::Done,
+            _ => BrowserActionOutcome::Done,
         })
     }
 
@@ -237,7 +261,11 @@ impl BrowserState {
         self.error = Some(message);
     }
 
-    pub(super) fn handle_key(&mut self, key: KeyEvent, assets: &AssetCatalogs) -> Reply {
+    pub(super) fn handle_key(
+        &mut self,
+        key: KeyEvent,
+        assets: &AssetCatalogs,
+    ) -> SampleBrowserKeyOutcome {
         self.scroll_offset = None;
         const PAGE: usize = 16;
         const MAX_QUERY: usize = 256;
@@ -254,26 +282,26 @@ impl BrowserState {
             FilterCommand::Action(action) => {
                 use crate::commands::browser::SampleVerb;
                 match action {
-                    FilterListKeyOutcome::PreviewChanged | FilterListKeyOutcome::SearchStarted => {
-                        return Reply::Done
+                    FilterListKeyOutcome::PreviewChanged
+                    | FilterListKeyOutcome::SearchStarted
+                    | FilterListKeyOutcome::Ignored => return SampleBrowserKeyOutcome::Done,
+                    FilterListKeyOutcome::ToggleTransport => {
+                        return SampleBrowserKeyOutcome::PlayOrStopPreview
                     }
+                    FilterListKeyOutcome::CommitBrowser => return SampleBrowserKeyOutcome::Load,
+                    FilterListKeyOutcome::CancelBrowser => return SampleBrowserKeyOutcome::Dismiss,
                     FilterListKeyOutcome::Unhandled => match SampleVerb::resolve(key) {
                         Some(SampleVerb::Audition) => {
-                            return Reply::SampleIntent(SampleIntent::Audition)
+                            return SampleBrowserKeyOutcome::SampleIntent(SampleIntent::Audition)
                         }
                         Some(SampleVerb::Reload) => SampleRequest::Reload,
                         Some(SampleVerb::Rescan) => SampleRequest::Rescan,
-                        None => return Reply::Done,
+                        None => return SampleBrowserKeyOutcome::Done,
                     },
-                    other => {
-                        return other
-                            .browser_reply("Filtering samples")
-                            .unwrap_or(Reply::Done)
-                    }
                 }
             }
         };
-        Reply::SelectSample {
+        SampleBrowserKeyOutcome::SelectSample {
             request,
             accept: false,
         }

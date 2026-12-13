@@ -1,7 +1,7 @@
 //! Project-to-`ScoreWindow` compilation, unified Sound/Score parameter & Macro resolution,
 //! per-note Control lock resolution, tempo maps, and Filter envelope patterns.
 
-use super::eval::lookup_live_value;
+use super::eval::{lookup_live_value, OutGainMode, ParamTime};
 use super::{
     ContextMode, EvalContext, EventOrigin, Id, Inheritance, InstanceAt, Lane, LiveFlags,
     MacroControl, NodeBody, NodeType, NodeValue, Placement, Project, TransformOp, ValueUnit,
@@ -1436,17 +1436,18 @@ fn write_sound_automation_into<'a>(
                 param: OutParam::Gain,
             } if direct_gain_racks.contains(&rack)
         );
+        let out_gain = if is_direct_gain {
+            OutGainMode::FaderTrimOnly
+        } else {
+            OutGainMode::Effective
+        };
         let mut values = Vec::with_capacity(length);
         for &(song, song_step_opt, live) in &slots {
-            let value = if is_direct_gain {
-                // Direct gain modulation + live value ride `OutGainScale`; fader trim
-                // still follows section values, macro fan-out, and written fader level.
-                resolve_out_fader_only(song, statics, addr, song_step_opt, live)
-            } else {
-                song.resolve_param_at(addr, song_step_opt, live)
-                    .or_else(|| statics.resolve_param_at(addr, song_step_opt, live))
-                    .unwrap_or(0.0)
-            };
+            let at = ParamTime::from_step(song_step_opt);
+            let value = song
+                .resolve_param_with(addr, at, live, out_gain, 0)
+                .or_else(|| statics.resolve_param_with(addr, at, live, out_gain, 0))
+                .unwrap_or(0.0);
             let clean = if value.is_finite() {
                 value.clamp(0.0, 1.0)
             } else {
@@ -1578,42 +1579,6 @@ impl Project {
             .and_then(|m| self.value_mode(m.node).ok())
             .unwrap_or(ValueMode::Hold)
     }
-}
-
-fn resolve_out_fader_only(
-    song: &Project,
-    statics: &Project,
-    addr: ParamRef,
-    song_step: Option<u64>,
-    live_values: &[(ParamRef, f32)],
-) -> f32 {
-    if let Some(step) = song_step {
-        if let Some(native) = song
-            .section_value_at(addr, step)
-            .or_else(|| statics.section_value_at(addr, step))
-        {
-            if let Some(norm) = song.normalize_param_native(addr, native) {
-                return norm;
-            }
-        }
-    }
-    let macro_val = |proj: &Project| -> Option<f32> {
-        let (mac, binding) = proj.controlling_macro(addr)?;
-        let x =
-            proj.resolve_param_at(ParamRef::Macro { index: mac.index }, song_step, live_values)?;
-        Some(binding.evaluate(x))
-    };
-    if let Some(v) = macro_val(song).or_else(|| macro_val(statics)) {
-        return v;
-    }
-    song.read_param_native(addr)
-        .and_then(|v| song.normalize_param_native(addr, v))
-        .or_else(|| {
-            statics
-                .read_param_native(addr)
-                .and_then(|v| statics.normalize_param_native(addr, v))
-        })
-        .unwrap_or(0.0)
 }
 
 fn build_score_racks(

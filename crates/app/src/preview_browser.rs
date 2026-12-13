@@ -282,14 +282,14 @@ impl<T: Clone> ProjectPreview<T> {
 mod tests {
     use super::*;
     use crate::StudioCommand;
-    use crate::{Action, App, Project};
+    use crate::{App, MaterialEdit, Project, RackOp, ScoreEdit, SessionOp, SongOp};
     use std::path::PathBuf;
 
     fn preview_replacement(app: &mut App) {
         let rack = app.document().project().lanes[0].rack;
-        app.apply(StudioCommand::OpenRack(crate::RackRef::Rack(rack)))
+        app.studio(StudioCommand::OpenRack(crate::RackRef::Rack(rack)))
             .unwrap();
-        app.apply(crate::StudioCommand::BrowsePresets(
+        app.studio(crate::StudioCommand::BrowsePresets(
             app.editor()
                 .workspace()
                 .active_voice_rack(app.document().project()),
@@ -303,7 +303,7 @@ mod tests {
             .iter()
             .position(|item| !item.is_original)
             .unwrap();
-        app.apply(
+        app.pointer_overlay(
             app.overlay_stamp()
                 .unwrap()
                 .respond(crate::pointer::SheetOp::SelectRow(row)),
@@ -322,32 +322,7 @@ mod tests {
         let source = app.durable_document().stamp();
         let rows = app.overlay_stamp().unwrap();
         assert_ne!(trial, original);
-        for action in [
-            Action::Load {
-                path: "missing.json".into(),
-            },
-            Action::ImportExternal {
-                path: "missing.rbs".into(),
-            },
-            Action::LoadGrooveBank {
-                path: "missing.grooves.json".into(),
-            },
-            Action::RenameLane {
-                lane: 999,
-                name: "Missing".into(),
-            },
-            Action::LoadPreset {
-                rack: original.lanes[0].rack,
-                preset: "missing.json".into(),
-            },
-            Action::Transaction {
-                edits: vec![crate::Edit::SetNodeBypass {
-                    node: 999,
-                    bypassed: true,
-                }],
-            },
-        ] {
-            assert!(app.apply(action).is_err());
+        let assert_trial_intact = |app: &App| {
             assert!(app
                 .projection(&Default::default())
                 .preset_browser()
@@ -357,10 +332,43 @@ mod tests {
             assert_eq!(app.durable_document().project(), &original);
             assert_eq!(app.durable_document().stamp(), source);
             assert_eq!(app.overlay_stamp().as_ref(), Some(&rows));
+        };
+        for op in [
+            SessionOp::Open {
+                path: "missing.json".into(),
+            },
+            SessionOp::ImportExternal {
+                path: "missing.rbs".into(),
+            },
+            SessionOp::LoadGrooveBank {
+                path: "missing.grooves.json".into(),
+            },
+        ] {
+            assert!(app.session(op).is_err());
+            assert_trial_intact(&app);
         }
-        app.apply(StudioCommand::HELP).unwrap();
+        for op in [
+            SongOp::from(ScoreEdit::RenameLane {
+                lane: 999,
+                name: "Missing".into(),
+            }),
+            SongOp::from(RackOp::LoadPreset {
+                rack: original.lanes[0].rack,
+                preset: "missing.json".into(),
+            }),
+            SongOp::from(MaterialEdit::Transaction {
+                edits: vec![crate::Edit::SetNodeBypass {
+                    node: 999,
+                    bypassed: true,
+                }],
+            }),
+        ] {
+            assert!(app.author(op).is_err());
+            assert_trial_intact(&app);
+        }
+        app.studio(StudioCommand::HELP).unwrap();
         let help = app.overlay_stamp().unwrap();
-        assert!(app.apply(Action::SelectNode { node: 999 }).is_err());
+        assert!(app.view(crate::ViewOp::SelectNode { node: 999 }).is_err());
         assert_eq!(app.overlay_stamp().as_ref(), Some(&help));
         app.press_key("Esc").unwrap();
         assert!(app
@@ -378,13 +386,15 @@ mod tests {
         preview_replacement(&mut app);
         app.press_key("A").unwrap();
         assert!(app.playback().previewing(), "{}", app.status());
-        assert!(app.apply(Action::DeleteEffect { device: 999 }).is_err());
+        assert!(app
+            .author(crate::RackOp::DeleteEffect { device: 999 })
+            .is_err());
         assert!(app.playback().previewing());
         let out = app.press_key("Enter").unwrap();
         assert!(matches!(out.audition, Some(crate::AuditionCommand::Stop)));
         assert!(!app.playback().previewing());
         assert_eq!(app.document().revision(), 1);
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(app.document().project(), &Project::demo());
     }
 
@@ -411,7 +421,9 @@ mod tests {
             .unwrap()
             .preview_error
             .is_some());
-        assert!(app.apply(Action::Save { path: path.clone() }).is_err());
+        assert!(app
+            .session(crate::SessionOp::Save { path: path.clone() })
+            .is_err());
         assert!(!crate::FileLookup::exists(io.as_ref(), &path));
         assert_eq!(app.document().project(), &trial);
         assert_eq!(app.playback().audio_score(), &score);
@@ -422,7 +434,8 @@ mod tests {
             playing: false,
             ..Default::default()
         });
-        app.apply(Action::Save { path: path.clone() }).unwrap();
+        app.session(crate::SessionOp::Save { path: path.clone() })
+            .unwrap();
         assert!(crate::FileLookup::is_file(io.as_ref(), &path));
         assert!(!app.editor().overlays().is_preview_browser());
     }
@@ -431,13 +444,13 @@ mod tests {
     fn rewinding_during_a_trial_keeps_the_authored_take_source() {
         let original = Project::demo();
         let mut app = App::new_in_memory(original.clone(), "song.json".into()).unwrap();
-        app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+        app.live(crate::LiveOp::set_take_armed(true)).unwrap();
         preview_replacement(&mut app);
-        app.apply(Action::Stop).unwrap();
+        app.live(crate::LiveOp::Stop).unwrap();
         assert_ne!(app.document().project(), &original);
         assert_eq!(app.playback().performance().heard(), &original);
-        app.apply(Action::Play { playing: true }).unwrap();
-        app.apply(crate::Action::Advance { steps: 4 }).unwrap();
+        app.live(crate::LiveOp::Play { playing: true }).unwrap();
+        app.live(crate::LiveOp::Advance { steps: 4 }).unwrap();
         let take = app.playback().current_take().unwrap();
         assert_eq!(*take.header.project, original);
         assert_eq!(app.document().revision(), 0);
@@ -454,7 +467,7 @@ mod tests {
         let mut app = App::new_in_memory(original.clone(), "demo.json".into()).unwrap();
         preview_replacement(&mut app);
         assert_ne!(app.document().project(), &original);
-        app.apply(Action::RenameLane {
+        app.author(crate::ScoreEdit::RenameLane {
             lane,
             name: "New lead".into(),
         })
@@ -463,10 +476,10 @@ mod tests {
         let mut expected = original.clone();
         expected.lanes[0].name = "New lead".into();
         assert_eq!(app.document().project(), &expected);
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(app.document().project(), &original);
         preview_replacement(&mut app);
-        app.apply(Action::Redo).unwrap();
+        app.author(crate::HistoryStep::Redo).unwrap();
         assert_eq!(app.document().project(), &expected);
     }
 
@@ -478,8 +491,7 @@ mod tests {
             App::new_with_host_io(original.clone(), "demo.json".into(), io.clone()).unwrap();
         preview_replacement(&mut app);
         let lane = original.lanes[0].id;
-        app.apply(Action::SetLaneMuted { lane, muted: true })
-            .unwrap();
+        app.live(crate::LiveOp::set_lane_muted(lane, true)).unwrap();
         assert!(app.document().dirty());
         assert!(app.editor().overlays().is_preview_browser());
         let path = PathBuf::from("/virtual/snapshot.json");
@@ -496,7 +508,7 @@ mod tests {
         assert_eq!(saved, original);
         assert!(flags.muted_lanes.contains(&lane));
         assert!(app.editor().overlays().is_preview_browser());
-        app.apply(Action::Save { path }).unwrap();
+        app.session(crate::SessionOp::Save { path }).unwrap();
         assert!(!app.editor().overlays().is_preview_browser());
         assert!(!app.document().dirty());
         assert_eq!(app.document().project(), &original);
@@ -507,14 +519,14 @@ mod tests {
         let original = Project::demo();
         let mut app = App::new_in_memory(original.clone(), "preview.json".into()).unwrap();
         preview_replacement(&mut app);
-        app.apply(StudioCommand::OpenSettings).unwrap();
+        app.studio(StudioCommand::OpenSettings).unwrap();
         assert!(!app.document().dirty());
         app.press_keys(["Esc"]).unwrap();
         assert!(app
             .projection(&Default::default())
             .preset_browser()
             .is_some());
-        app.apply(crate::StudioCommand::BrowsePresets(
+        app.studio(crate::StudioCommand::BrowsePresets(
             app.editor()
                 .workspace()
                 .active_voice_rack(app.document().project()),
@@ -523,14 +535,14 @@ mod tests {
         app.press_keys(["Esc"]).unwrap();
         assert_eq!(app.document().project(), &original);
         preview_replacement(&mut app);
-        app.apply(StudioCommand::HELP).unwrap();
-        app.apply(Action::RenameLane {
+        app.studio(StudioCommand::HELP).unwrap();
+        app.author(crate::ScoreEdit::RenameLane {
             lane: original.lanes[0].id,
             name: "New lead".into(),
         })
         .unwrap();
         assert!(!app.editor().overlays().is_preview_browser());
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(app.document().project(), &original);
     }
 
@@ -540,13 +552,89 @@ mod tests {
         let preview = ProjectPreview::capture(app.document(), ());
         let other = App::new_in_memory(Project::demo(), "demo.json".into()).unwrap();
         assert!(preview.checked_original(other.document()).is_err());
-        app.apply(Action::RenameLane {
+        app.author(crate::ScoreEdit::RenameLane {
             lane: 1,
             name: "New lead".into(),
         })
         .unwrap();
         let expected = app.document().project().clone();
         assert!(preview.checked_original(app.document()).is_err());
+        assert_eq!(app.document().project(), &expected);
+    }
+
+    #[test]
+    fn non_document_ops_preserve_active_preset_preview_while_song_op_suspends_and_restores_on_error(
+    ) {
+        let original = Project::demo();
+        let mut app = App::new_in_memory(original.clone(), "preview-caps.json".into()).unwrap();
+        preview_replacement(&mut app);
+        let trial = app.document().project().clone();
+        let audio = app.playback().audio_score().clone();
+        let rows = app.overlay_stamp().unwrap();
+        assert_ne!(trial, original);
+
+        let assert_trial_preserved = |app: &App, expected_audio: &crate::ScoreWindow| {
+            assert!(app
+                .projection(&Default::default())
+                .preset_browser()
+                .is_some());
+            assert_eq!(app.document().project(), &trial);
+            assert_eq!(app.playback().audio_score(), expected_audio);
+            assert_eq!(app.durable_document().project(), &original);
+            assert_eq!(app.overlay_stamp().as_ref(), Some(&rows));
+            assert!(!app.document().dirty());
+        };
+
+        // ViewOp::set_monitor (both no-op and toggle) preserves the active preview trial.
+        let initial_monitor = app.editor().workspace().monitor_visible();
+        app.view(crate::ViewOp::set_monitor(initial_monitor))
+            .unwrap();
+        assert_eq!(app.editor().workspace().monitor_visible(), initial_monitor);
+        assert_trial_preserved(&app, &audio);
+
+        app.view(crate::ViewOp::set_monitor(!initial_monitor))
+            .unwrap();
+        assert_eq!(app.editor().workspace().monitor_visible(), !initial_monitor);
+        assert_trial_preserved(&app, &audio);
+
+        app.view(crate::ViewOp::set_monitor(initial_monitor))
+            .unwrap();
+        assert_trial_preserved(&app, &audio);
+
+        // LiveOp::Loop(LoopChange::Toggle) updates the live playback loop while preserving the trial.
+        let initial_loop = app.playback().playing_loop().is_some();
+        app.live(crate::LiveOp::Loop(crate::LoopChange::Toggle))
+            .unwrap();
+        assert_ne!(app.playback().playing_loop().is_some(), initial_loop);
+        let audio_after_loop = app.playback().audio_score().clone();
+        assert_trial_preserved(&app, &audio_after_loop);
+
+        // HardwareOp::SetMidiPickup preserves the active preview trial.
+        let initial_pickup = app.config().midi_pickup;
+        app.hardware(crate::HardwareOp::SetMidiPickup {
+            enabled: !initial_pickup,
+        })
+        .unwrap();
+        assert_eq!(app.config().midi_pickup, !initial_pickup);
+        assert_trial_preserved(&app, &audio_after_loop);
+
+        // A failing SongOp suspends and cleanly restores the active preview trial on error.
+        assert!(app
+            .author(ScoreEdit::RenameLane {
+                lane: 999_999,
+                name: "Missing".into(),
+            })
+            .is_err());
+        assert_trial_preserved(&app, &audio_after_loop);
+
+        // A valid SongOp cancels the preview trial and commits strictly onto the original song.
+        app.author(ScoreEdit::SetTempo { bpm: 132.0 }).unwrap();
+        assert!(app
+            .projection(&Default::default())
+            .preset_browser()
+            .is_none());
+        let mut expected = original;
+        expected.bpm = cadence_core::domain::Bpm::new(132.0).unwrap();
         assert_eq!(app.document().project(), &expected);
     }
 }

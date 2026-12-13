@@ -853,12 +853,12 @@ mod tests {
         };
         *events = vec![source.clone(), other.clone()];
         let mut app = App::new_in_memory(project, PathBuf::from("voices.json")).unwrap();
-        app.apply(Action::SelectNode { node: id }).unwrap();
+        app.view(crate::ViewOp::SelectNode { node: id }).unwrap();
         assert_eq!(
             app.editor().workspace().pattern_scope(),
             EditScope::Definition
         );
-        app.apply(crate::pointer::MaterialOp::DuplicatePatternNote {
+        app.pointer_material(crate::pointer::MaterialOp::DuplicatePatternNote {
             from: crate::pointer::PatternNoteSource::Hit {
                 step: 0,
                 midi: 67,
@@ -893,7 +893,7 @@ mod tests {
                 .unwrap(),
             vec![source.clone()]
         );
-        app.apply(crate::pointer::DragOp::MovePatternNote {
+        app.pointer_drag(crate::pointer::DragOp::MovePatternNote {
             from: crate::pointer::PatternNoteSource::Hit {
                 step: 0,
                 midi: 67,
@@ -917,7 +917,7 @@ mod tests {
         assert_eq!(merged.chord.len(), 1);
         assert_eq!(merged.chord[0].velocity, tone.velocity);
         assert_eq!(merged.chord[0].gate, tone.gate);
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(
             app.editor()
                 .workspace()
@@ -981,14 +981,14 @@ mod tests {
             .push(SectionInstance::new(inst_sec_id, sec_id, 16));
 
         let mut app = App::new_in_memory(project, PathBuf::from("/tmp/alt-key.json")).unwrap();
-        app.apply(crate::Cursor::Lane(lane_id)).unwrap();
-        app.apply(crate::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        app.view(crate::Cursor::Lane(lane_id)).unwrap();
+        app.studio(crate::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
             .unwrap();
-        app.apply(crate::Action::SelectNode { node: node_id })
+        app.view(crate::ViewOp::SelectNode { node: node_id })
             .unwrap();
-        app.apply(crate::Action::SelectPlacement { placement: pl_id })
+        app.view(crate::ViewOp::SelectPlacement { placement: pl_id })
             .unwrap();
-        app.apply(crate::Cursor::Score(None, 16)).unwrap();
+        app.view(crate::Cursor::Score(None, 16)).unwrap();
 
         // In Definition scope tied to the Chorus placement, editing_key resolves G major (67).
         assert_eq!(
@@ -1009,12 +1009,12 @@ mod tests {
         assert_eq!(Pitch::degree(1).midi(67, &g_major), 67);
 
         // In Placement exception scope, painting G4 (MIDI 67) writes a degree-1 exception.
-        app.apply(crate::Action::OpenLocalScope {
+        app.view(crate::ViewOp::OpenLocalScope {
             placement: Some(pl_id),
         })
         .unwrap();
-        app.apply(crate::Cursor::Step(0)).unwrap();
-        app.apply(crate::pointer::DragOp::PaintPatternNote {
+        app.view(crate::Cursor::Step(0)).unwrap();
+        app.pointer_drag(crate::pointer::DragOp::PaintPatternNote {
             step: 0,
             midi: 67,
             gate: 0.9,
@@ -1068,24 +1068,24 @@ mod tests {
 
         let mut app =
             App::new_in_memory(project, PathBuf::from("/tmp/variation-edit.json")).unwrap();
-        app.apply(crate::Cursor::Lane(lane_id)).unwrap();
-        app.apply(crate::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        app.view(crate::Cursor::Lane(lane_id)).unwrap();
+        app.studio(crate::StudioCommand::OpenRack(RackRef::Rack(rack_id)))
             .unwrap();
-        app.apply(crate::Action::SelectNode { node: var_id })
+        app.view(crate::ViewOp::SelectNode { node: var_id })
             .unwrap();
         assert_eq!(
             app.editor().workspace().pattern_scope(),
             EditScope::Definition
         );
-        app.apply(crate::Cursor::Step(0)).unwrap();
+        app.view(crate::Cursor::Step(0)).unwrap();
 
-        app.apply(crate::Command::OpenMenu(
+        app.open_menu(
             crate::RadialTarget::PatternStep {
                 node_id: var_id,
                 step: 0,
             },
             crate::RadialOrigin::Keyboard,
-        ))
+        )
         .unwrap();
         app.press_keys(["3", "="]).unwrap();
         app.press_keys([KeyStep::text("75%"), KeyStep::stroke("Enter")])
@@ -1155,10 +1155,11 @@ mod tests {
         project.lanes.push(Lane::new(lane_id, "Lead", rack_id));
 
         let mut app = App::new_in_memory(project, PathBuf::from("/tmp/substep-edit.json")).unwrap();
-        app.apply(Action::SelectNode { node: node_id }).unwrap();
+        app.view(crate::ViewOp::SelectNode { node: node_id })
+            .unwrap();
         assert_eq!(app.editor().workspace().material_position().step(), 0);
 
-        app.apply(StudioCommand::GoDeck(crate::layout::DeckKind::Pattern))
+        app.studio(StudioCommand::GoDeck(crate::layout::DeckKind::Pattern))
             .unwrap();
 
         // Split step 0 into 2 sub-steps via Note Radial (`Q -> S -> 2`) to add a hit at +0.50.
@@ -1195,7 +1196,7 @@ mod tests {
 
         // Select voice 1 (+0.50 pill) via pointer op, nudge +0.05s via Note Radial (`Q -> S -> E`),
         // then select voice 0 (downbeat 0.00 pill).
-        app.apply(crate::pointer::MaterialOp::SelectPatternNote { step: 0, voice: 1 })
+        app.pointer_material(crate::pointer::MaterialOp::SelectPatternNote { step: 0, voice: 1 })
             .unwrap();
         let foc = focused_offsets(&app);
         assert_eq!(foc.len(), 1);
@@ -1214,7 +1215,7 @@ mod tests {
                 < 1e-2
         );
 
-        app.apply(crate::pointer::MaterialOp::SelectPatternNote { step: 0, voice: 0 })
+        app.pointer_material(crate::pointer::MaterialOp::SelectPatternNote { step: 0, voice: 0 })
             .unwrap();
         let foc2 = focused_offsets(&app);
         assert_eq!(foc2.len(), 1);
@@ -1252,7 +1253,7 @@ mod tests {
         assert!((ev1[0].offset - 0.0).abs() < 1e-4);
 
         // An exact fractional offset is a single undoable edit.
-        app.apply(crate::StudioCommand::SetNoteSubStepOffset)
+        app.studio(crate::StudioCommand::SetNoteSubStepOffset)
             .unwrap();
         app.press_keys([KeyStep::text("2/3"), KeyStep::stroke("Enter")])
             .unwrap();
@@ -1385,7 +1386,8 @@ mod tests {
 
         // Opening OddRiff (placed only in 7/8 Bridge) sets Pattern grid to 14 steps/bar, 2 steps/beat,
         // and `}` jumps by 14 steps instead of 16!
-        app.apply(Action::SelectNode { node: node_7_8 }).unwrap();
+        app.view(crate::ViewOp::SelectNode { node: node_7_8 })
+            .unwrap();
         let pv = app
             .frame_view(&snap, "")
             .decks
@@ -1398,7 +1400,7 @@ mod tests {
         assert_eq!(pv.steps_per_bar, 14);
         assert_eq!(pv.steps_per_beat, 2);
         assert_eq!(app.editor().workspace().material_position().step(), 0);
-        app.apply(crate::pointer::MaterialOp::SelectPatternStep { step: 14 })
+        app.pointer_material(crate::pointer::MaterialOp::SelectPatternStep { step: 14 })
             .unwrap();
         assert_eq!(app.editor().workspace().material_position().step(), 14);
     }

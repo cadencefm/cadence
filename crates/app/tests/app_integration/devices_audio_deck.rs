@@ -4,8 +4,7 @@
 use cadence_app::view::{DeckView, FrameView, OverlayView};
 use cadence_app::StudioCommand;
 use cadence_app::{
-    Action, App, AudioDeckRow, DevicesTab, HostIo, KeyCode, KeyEvent, KeyModifiers, MemoryHostIo,
-    Outcome,
+    App, AudioDeckRow, DevicesTab, HostIo, KeyCode, KeyEvent, KeyModifiers, MemoryHostIo, Outcome,
 };
 use cadence_core::config::UserConfig;
 use cadence_core::material::Project;
@@ -120,19 +119,19 @@ fn devices_tab_switching_gd_ctrl_d_actions_and_palette() {
 
     // `open_devices_tab` jumps directly to Devices · MIDI or Devices · Audio.
     app.press_keys(["1"]).unwrap();
-    app.apply(StudioCommand::GoDevices(DevicesTab::Midi))
+    app.studio(StudioCommand::GoDevices(DevicesTab::Midi))
         .unwrap();
     assert!(app.editor().devices_focused());
     assert_eq!(app.devices().tab, DevicesTab::Midi);
 
     app.press_keys(["1"]).unwrap();
-    app.apply(StudioCommand::GoDevices(DevicesTab::Audio))
+    app.studio(StudioCommand::GoDevices(DevicesTab::Audio))
         .unwrap();
     assert!(app.editor().devices_focused());
     assert_eq!(app.devices().tab, DevicesTab::Audio);
 
     // Action Palette "Devices · Audio" jumps directly to Devices · Audio from MIDI tab.
-    app.apply(StudioCommand::GoDevices(DevicesTab::Midi))
+    app.studio(StudioCommand::GoDevices(DevicesTab::Midi))
         .unwrap();
     assert_eq!(app.devices().tab, DevicesTab::Midi);
     app.press_keys([
@@ -162,7 +161,7 @@ fn devices_tab_switching_gd_ctrl_d_actions_and_palette() {
 #[test]
 fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
     let (mut app, io, _dir) = memory_app();
-    app.apply(StudioCommand::GoDevices(DevicesTab::Audio))
+    app.studio(StudioCommand::GoDevices(DevicesTab::Audio))
         .unwrap();
     assert_eq!(app.devices().tab, DevicesTab::Audio);
     assert_eq!(app.devices().cursor, 0);
@@ -214,7 +213,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
 
     // `0` resets Output to System Default.
     let out = app
-        .apply(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::NONE))
         .unwrap();
     assert_eq!(app.config().audio_output_device, None);
     assert_eq!(out.audio_reconfigure.unwrap().output_device, None);
@@ -236,7 +235,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
     );
 
     // Row 1 (Sample Rate): respects Scarlett's supported_sample_rates, emits audio_reconfigure.
-    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 1,
         activate: true,
     })
@@ -251,7 +250,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
         .any(|(name, _, _)| name == "Auto (Device)"));
     assert!(rate_items.iter().any(|(name, _, _)| name == "192 kHz"));
     let out = app
-        .apply(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE))
         .unwrap();
     assert_eq!(app.config().audio_sample_rate, Some(44_100));
     assert_eq!(out.audio_reconfigure.unwrap().sample_rate, Some(44_100));
@@ -259,13 +258,13 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
     assert_eq!(app.config().audio_sample_rate, None);
 
     // Row 2 (Buffer Size): filtered to device min/max when on MacBook Speakers (128..=1024).
-    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 0,
         activate: false,
     })
     .unwrap();
     app.press_keys(["0"]).unwrap(); // Back to System Default (MacBook Speakers: min 128, max 1024)
-    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 2,
         activate: true,
     })
@@ -290,21 +289,21 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
         .any(|(name, _, _)| name.starts_with("2048 fr")));
     // Select 512 fr (Auto=0, 128=1, 256=2, 512=3 -> 4th item = key '4').
     let out = app
-        .apply(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE))
         .unwrap();
     assert_eq!(app.config().audio_buffer_size, Some(512));
     assert_eq!(out.audio_reconfigure.unwrap().buffer_frames, Some(512));
     assert_eq!(io.saved_config().unwrap().audio_buffer_size, Some(512));
 
     // Row 3 (Input): picker selects input, persists config, emits ONLY `audio_input_reconfigure` (zero output interruption).
-    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 3,
         activate: true,
     })
     .unwrap();
     assert_eq!(app.devices().cursor, 3);
     let out = app
-        .apply(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE))
         .unwrap();
     assert_eq!(
         app.config().audio_input_device.as_deref(),
@@ -325,7 +324,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
 
     // Row 4 (Input Mode): activating row cycles Stereo -> Mono (Ch 1), emits audio_input_reconfigure without touching output; `0` resets.
     let out = app
-        .apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+        .pointer_performance(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
             row: 4,
             activate: true,
         })
@@ -342,7 +341,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
 
     // Row 5 (Input Monitor): activating row cycles Off -> Auto (Armed), emits audio_input_reconfigure; `0` resets.
     let out = app
-        .apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+        .pointer_performance(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
             row: 5,
             activate: true,
         })
@@ -358,7 +357,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
     assert_eq!(app.config().audio_input_monitor, InputMonitorMode::Off);
 
     // Row 6 (Latency Trim): `Enter` opens value editor, `0` resets to 0.0.
-    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 6,
         activate: false,
     })
@@ -377,13 +376,13 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
     assert!(app.config().audio_input_latency_ms.abs() < 1e-4);
 
     // Reset Input back to None cleanly.
-    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 3,
         activate: false,
     })
     .unwrap();
     let reset_in = app
-        .apply(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::NONE))
         .unwrap();
     assert_eq!(app.config().audio_input_device, None);
     assert_eq!(reset_in.audio_input_reconfigure.unwrap().input_device, None);
@@ -397,14 +396,14 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
         pending: false,
         ..Default::default()
     });
-    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 7,
         activate: false,
     })
     .unwrap();
     assert_eq!(app.devices().cursor, 7);
     let panic_out = app
-        .apply(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .unwrap();
     assert!(panic_out
         .transport
@@ -413,43 +412,43 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
     assert!(!app.playback().playing());
 
     // Row 8 (Restart Audio): Enter emits audio_restart.
-    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 8,
         activate: false,
     })
     .unwrap();
     assert_eq!(app.devices().cursor, 8);
     let restart_out = app
-        .apply(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .unwrap();
     assert!(restart_out.audio_restart);
 
     // Row 9 (Rescan Devices): Enter emits audio_rescan + midi_rescan.
-    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 9,
         activate: false,
     })
     .unwrap();
     assert_eq!(app.devices().cursor, 9);
     let rescan_out = app
-        .apply(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .unwrap();
     assert!(rescan_out.audio_rescan && rescan_out.midi_rescan);
 
     // `r` anywhere on Audio tab emits audio_rescan + midi_rescan.
-    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 0,
         activate: false,
     })
     .unwrap();
     let r_out = app
-        .apply(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE))
         .unwrap();
     assert!(r_out.audio_rescan && r_out.midi_rescan);
 
     // Empty inventory gracefully falls back to STANDARD_SAMPLE_RATES & STANDARD_BUFFER_SIZES.
     app.observe_audio_inventory(AudioInventory::default());
-    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 1,
         activate: true,
     })
@@ -460,7 +459,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
     };
     assert_eq!(fallback_rates.len(), 1 + STANDARD_SAMPLE_RATES.len());
     app.press_keys(["Esc"]).unwrap();
-    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 2,
         activate: true,
     })
@@ -476,7 +475,7 @@ fn audio_tab_navigation_cycling_pickers_reset_recovery_and_persistence() {
 #[test]
 fn audio_tab_bare_hl_noop_and_global_keys_inviolable() {
     let (mut app, _io, _dir) = memory_app();
-    app.apply(StudioCommand::GoDevices(DevicesTab::Audio))
+    app.studio(StudioCommand::GoDevices(DevicesTab::Audio))
         .unwrap();
 
     // Bare `h`/`l` and Left/Right are strictly no-op on Audio tab.
@@ -515,7 +514,7 @@ fn audio_tab_bare_hl_noop_and_global_keys_inviolable() {
     app.press_keys(["g", "e", "4"]).unwrap();
     assert!(app.editor().devices_focused());
     assert_eq!(app.devices().tab, DevicesTab::Audio);
-    app.apply(KeyEvent::new(
+    app.key(KeyEvent::new(
         KeyCode::Char('P'),
         KeyModifiers::CONTROL | KeyModifiers::SHIFT,
     ))
@@ -600,7 +599,7 @@ fn rising_edge_audio_health_alerts_midi_out_error_and_outcome_merge() {
     assert!(app.status().contains("Devices · Audio"));
 
     // 4. `set_midi_out_error` projects onto `MidiDeckView` and marks the `OUT` row with `alert`.
-    app.apply(StudioCommand::GoDevices(DevicesTab::Midi))
+    app.studio(StudioCommand::GoDevices(DevicesTab::Midi))
         .unwrap();
     app.report_midi_output_error(Some(
         "MIDI OUT disconnected: MiniLab 3 DAW unplugged".into(),
@@ -629,17 +628,21 @@ fn rising_edge_audio_health_alerts_midi_out_error_and_outcome_merge() {
 
     // 5. Typed recovery and device config actions apply cleanly.
     assert!(app
-        .apply(Action::AudioPanic)
+        .live(cadence_app::LiveOp::AudioPanic)
         .unwrap()
         .transport
         .iter()
         .any(|t| matches!(t, TransportIntent::Reset { .. })));
-    assert!(app.apply(Action::RestartAudio).unwrap().audio_restart);
-    let rescan = app.apply(Action::RescanAudio).unwrap();
+    assert!(
+        app.hardware(cadence_app::HardwareOp::RestartAudio)
+            .unwrap()
+            .audio_restart
+    );
+    let rescan = app.hardware(cadence_app::HardwareOp::RescanAudio).unwrap();
     assert!(rescan.audio_rescan && rescan.midi_rescan);
     let in_out = app
-        .apply(Action::ConfigureAudioInput {
-            device: Some(Some("Focusrite Scarlett 4i4 In".into())),
+        .hardware(cadence_app::HardwareOp::ConfigureAudioInput {
+            device: cadence_app::AudioInputDeviceChoice::Named("Focusrite Scarlett 4i4 In".into()),
             mode: Some(AudioInputMode::MonoLeft),
             latency_ms: Some(4.0),
             monitor: Some(InputMonitorMode::Auto),
@@ -647,19 +650,23 @@ fn rising_edge_audio_health_alerts_midi_out_error_and_outcome_merge() {
         .unwrap();
     assert!(in_out.audio_input_reconfigure.is_some());
     assert!(in_out.audio_reconfigure.is_none());
-    app.apply(Action::SetMidiProfile {
+    app.hardware(cadence_app::HardwareOp::SetMidiProfile {
         profile: "standard_cc".into(),
     })
     .unwrap();
     assert_eq!(app.config().midi_profile, "standard_cc");
 
     // 6. Outcome::merge preserves audio_reconfigure, audio_input_reconfigure, recording_command, audio_restart, and audio_rescan.
-    let arm = app.apply(Action::ToggleAudioRecord).unwrap();
+    let arm = app
+        .hardware(cadence_app::HardwareOp::ToggleAudioRecord)
+        .unwrap();
     let Some(cadence_app::RecordingHostCommand::Arm { request }) = arm.recording_command else {
         panic!("expected a recording arm")
     };
     app.recording_input().claim(&request).unwrap();
-    let cancel = app.apply(Action::CancelAudioRecord).unwrap();
+    let cancel = app
+        .hardware(cadence_app::HardwareOp::CancelAudioRecord)
+        .unwrap();
     let mut dst = Outcome::default();
     let src = Outcome {
         audio_reconfigure: Some(app.config().audio_stream_request()),

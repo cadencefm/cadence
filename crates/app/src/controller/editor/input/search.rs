@@ -73,7 +73,7 @@ impl OverlayStack {
         workspace: &mut workspace::Workspace,
         project: &Project,
         key: KeyEvent,
-    ) -> Reply {
+    ) {
         match self.edit_search(key) {
             SearchInput::Accept => {
                 if let Some((accepted, origin)) = self.take_search() {
@@ -104,7 +104,6 @@ impl OverlayStack {
             }
             SearchInput::Ignore => {}
         }
-        Reply::Done
     }
 }
 
@@ -127,7 +126,7 @@ mod tests {
             .editor()
             .visible_nodes(app.document().project())
             .any(|node| node.display_name().contains("Bass")));
-        app.apply(
+        app.pointer_overlay(
             app.overlay_stamp()
                 .unwrap()
                 .respond(crate::pointer::SheetOp::Dismiss),

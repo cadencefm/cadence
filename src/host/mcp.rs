@@ -12,7 +12,7 @@ use super::protocol::{
     MAX_LIVE_LISTEN_SECS, MIN_LIVE_LISTEN_SECS,
 };
 use anyhow::{bail, Context, Result};
-use cadence_app::{Action, KeySequence};
+use cadence_app::KeySequence;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -561,7 +561,7 @@ struct McpScreenshotArgs {
 #[serde(deny_unknown_fields)]
 struct McpActionArgs {
     #[serde(with = "wire::action_serde")]
-    action: Action,
+    action: wire::HostOp,
     #[serde(default)]
     expected_revision: Option<u64>,
     #[serde(default = "default_true")]
@@ -587,7 +587,7 @@ fn build_tool_host_request(name: &str, args: Value) -> Result<(HostRequest, bool
                 serde_json::from_value(args).context("Decoding cadence_state arguments")?;
             HostRequest {
                 compact: parsed.compact,
-                action: Some(Action::GetState),
+                action: Some(wire::HostOp::GetState),
                 ..HostRequest::default()
             }
         }

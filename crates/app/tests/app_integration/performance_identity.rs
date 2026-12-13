@@ -1,5 +1,5 @@
 use cadence_app::keys::{KeyCode, KeyEvent, KeyModifiers};
-use cadence_app::{workflow::SoundChoice, Action, App, PlacedSound};
+use cadence_app::{workflow::SoundChoice, App, MaterialEdit, PlacedSound};
 use cadence_core::{
     material::{Node, NodeBody, PhaseMode, Project, VoiceSlots},
     music::NoteEvent,
@@ -15,7 +15,7 @@ fn app() -> App {
         crate::common::test_os_host_io(),
     )
     .unwrap();
-    a.apply(Action::PlacedLane {
+    a.author(cadence_app::ScoreEdit::PlacedLane {
         name: "Tone".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 1,
@@ -31,10 +31,10 @@ fn app() -> App {
 
 fn hold_note(a: &mut App) {
     if !a.bindings().jamming() {
-        a.apply(cadence_app::StudioCommand::ToggleJam).unwrap();
+        a.studio(cadence_app::StudioCommand::ToggleJam).unwrap();
     }
     let out = a
-        .apply(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
         .unwrap();
     assert!(matches!(
         out.live_notes.as_slice(),
@@ -42,8 +42,8 @@ fn hold_note(a: &mut App) {
     ));
 }
 
-fn create_node() -> Action {
-    Action::CreateNode {
+fn create_node() -> MaterialEdit {
+    MaterialEdit::CreateNode {
         name: Some("Another".into()),
         body: NodeBody::Notes {
             length_steps: 1,
@@ -55,10 +55,10 @@ fn create_node() -> Action {
 #[test]
 fn ids_are_never_reused_after_undo_or_loaded_project_history() {
     let mut a = app();
-    a.apply(create_node()).unwrap();
+    a.author(create_node()).unwrap();
     let id = a.document().project().nodes.last().unwrap().id;
-    a.apply(Action::Undo).unwrap();
-    a.apply(create_node()).unwrap();
+    a.author(cadence_app::HistoryStep::Undo).unwrap();
+    a.author(create_node()).unwrap();
     assert!(a.document().project().nodes.last().unwrap().id > id);
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("other.json");
@@ -77,9 +77,9 @@ fn ids_are_never_reused_after_undo_or_loaded_project_history() {
         &cadence_core::material::LiveFlags::default(),
     )
     .unwrap();
-    a.apply(Action::Load { path }).unwrap();
-    a.apply(Action::Undo).unwrap();
-    a.apply(Action::CreateNode {
+    a.session(cadence_app::SessionOp::Open { path }).unwrap();
+    a.author(cadence_app::HistoryStep::Undo).unwrap();
+    a.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("After load".into()),
         body: NodeBody::Notes {
             length_steps: 1,
@@ -104,7 +104,9 @@ fn document_boundaries_release_input_and_reset_but_ordinary_edits_preserve_trans
     )
     .unwrap();
     hold_note(&mut a);
-    let load = a.apply(Action::Load { path: path.clone() }).unwrap();
+    let load = a
+        .session(cadence_app::SessionOp::Open { path: path.clone() })
+        .unwrap();
     assert!(load.changed && load.project_boundary);
     assert!(matches!(
         load.live_notes.as_slice(),
@@ -114,11 +116,12 @@ fn document_boundaries_release_input_and_reset_but_ordinary_edits_preserve_trans
     assert!(load
         .transport
         .contains(&cadence_core::runtime::TransportIntent::Reset { step: 0 }));
-    a.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
-    let ordinary = a.apply(Action::Undo).unwrap();
+    a.author(cadence_app::ScoreEdit::SetTempo { bpm: 140.0 })
+        .unwrap();
+    let ordinary = a.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(!ordinary.project_boundary);
     hold_note(&mut a);
-    let across = a.apply(Action::Undo).unwrap();
+    let across = a.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(across.project_boundary);
     assert!(matches!(
         across.live_notes.as_slice(),
@@ -127,8 +130,16 @@ fn document_boundaries_release_input_and_reset_but_ordinary_edits_preserve_trans
     assert!(across
         .transport
         .contains(&cadence_core::runtime::TransportIntent::Reset { step: 0 }));
-    assert!(a.apply(Action::Redo).unwrap().project_boundary);
-    assert!(a.apply(Action::Load { path }).unwrap().project_boundary);
+    assert!(
+        a.author(cadence_app::HistoryStep::Redo)
+            .unwrap()
+            .project_boundary
+    );
+    assert!(
+        a.session(cadence_app::SessionOp::Open { path })
+            .unwrap()
+            .project_boundary
+    );
 }
 
 #[test]
@@ -140,7 +151,7 @@ fn rejected_load_and_exhausted_ids_leave_score_and_input_unchanged() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("bad.json");
     std::fs::write(&path, b"{invalid}").unwrap();
-    assert!(a.apply(Action::Load { path }).is_err());
+    assert!(a.session(cadence_app::SessionOp::Open { path }).is_err());
     assert_eq!(a.document().project(), &before);
     assert_eq!(a.document().revision(), revision);
     assert!(matches!(
@@ -157,6 +168,6 @@ fn rejected_load_and_exhausted_ids_leave_score_and_input_unchanged() {
         },
     ));
     let mut exhausted = App::new_in_memory(p.clone(), "unused.json".into()).unwrap();
-    assert!(exhausted.apply(create_node()).is_err());
+    assert!(exhausted.author(create_node()).is_err());
     assert_eq!(exhausted.document().project(), &p);
 }

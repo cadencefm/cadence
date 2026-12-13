@@ -759,7 +759,7 @@ mod tests {
 
         // Bank 1: Arrange badges 1..10 with '1'..='0', 11..12 with None; Bank/Jam HUD show 1..10.
         // Open Bank deck so Bank 1/2 sections are projected alongside Arrange, then enter Jam.
-        app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
         let frame1 = app.frame_view(&snap, "");
         let arr1 = frame1
             .decks
@@ -851,13 +851,13 @@ mod tests {
         assert_eq!(app.editor().workspace().arrange().step, 11 * 32);
 
         // Absolute MIDI/ProgramChange jump (index 0 = Sec 1, index 11 = Sec 12) stays bank-independent.
-        app.apply(cadence_core::runtime::MidiMessage::ProgramChange {
+        app.hardware(cadence_core::runtime::MidiMessage::ProgramChange {
             channel: 0,
             program: 0,
         })
         .unwrap();
         assert_eq!(app.editor().workspace().arrange().step, 0);
-        app.apply(cadence_core::runtime::MidiMessage::ProgramChange {
+        app.hardware(cadence_core::runtime::MidiMessage::ProgramChange {
             channel: 0,
             program: 11,
         })
@@ -959,11 +959,11 @@ mod tests {
         let snap = AudioSnapshot::default();
 
         // Select the last lane (Lane 12, index 11) in Bank 1.
-        app.apply(crate::Cursor::BankSlot { lane: 11, slot: 0 })
+        app.view(crate::Cursor::BankSlot { lane: 11, slot: 0 })
             .unwrap();
         assert_eq!(app.editor().workspace().bank().lane_index(), 11);
         // Open Bank deck so Bank 1/2 sections are projected alongside Arrange, then enter Jam.
-        app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
         let frame1 = app.frame_view(&snap, "");
         let bank1 = frame1
             .decks
@@ -981,7 +981,7 @@ mod tests {
         assert_eq!(bank1.lanes[11].key_char, None);
 
         // Select Lane 11 (index 10) and switch to Bank 2 in Jam Mode.
-        app.apply(crate::Cursor::BankSlot { lane: 10, slot: 0 })
+        app.view(crate::Cursor::BankSlot { lane: 10, slot: 0 })
             .unwrap();
         assert_eq!(app.editor().workspace().bank().lane_index(), 10);
         app.press_keys(["Ctrl+j", "Tab"]).unwrap();
@@ -1052,7 +1052,7 @@ mod tests {
             length_steps: 32,
         });
         let mut app = App::new_in_memory(project.clone(), "silence.json".into()).unwrap();
-        let silence = |start_step| Action::SilenceLane {
+        let silence = |start_step| crate::ScoreEdit::SilenceLane {
             lane,
             start_step,
             length_steps: 8,
@@ -1060,31 +1060,31 @@ mod tests {
             instance: None,
         };
         let revision = app.document().revision();
-        let error = app.apply(silence(8)).unwrap_err();
+        let error = app.author(silence(8)).unwrap_err();
         assert!(error.to_string().contains("identity space exhausted"));
         assert_eq!(app.document().project(), &project);
         assert_eq!(app.document().revision(), revision);
 
-        app.apply(silence(0)).unwrap();
+        app.author(silence(0)).unwrap();
         assert_eq!(app.document().project().max_id(), Id::MAX);
         // Removing the exact span needs no ID, and its retired ID stays retired.
-        app.apply(silence(0)).unwrap();
+        app.author(silence(0)).unwrap();
         assert_eq!(app.document().project().sections[0].items.len(), 1);
-        assert!(app.apply(silence(0)).is_err());
+        assert!(app.author(silence(0)).is_err());
     }
 
     #[test]
     fn capture_section_sets_own_context_so_pickups_read_section_conductor() {
         let mut app = App::new_in_memory(Project::empty(), "capture_own.json".into()).unwrap();
-        app.apply(Action::SetBars { bars: 16 }).unwrap();
-        app.apply(Action::SetKey {
+        app.author(crate::ScoreEdit::SetBars { bars: 16 }).unwrap();
+        app.author(crate::ScoreEdit::SetKey {
             root_midi: 60,
             scale: vec![0, 2, 4, 5, 7, 9, 11],
         })
         .unwrap();
-        app.apply(Action::PlacedLane {
+        app.author(crate::ScoreEdit::PlacedLane {
             name: "Lead".into(),
-            sound: crate::action::PlacedSound::New(crate::drafts::SoundChoice::Template(
+            sound: crate::PlacedSound::New(crate::drafts::SoundChoice::Template(
                 cadence_core::rack::RackTemplate::Synth,
             )),
             length_steps: 4,
@@ -1096,14 +1096,14 @@ mod tests {
         })
         .unwrap();
         let lead_lane = app.document().project().lanes[0].id;
-        app.apply(Action::CreateSection {
+        app.author(crate::ScoreEdit::CreateSection {
             name: "Chorus".into(),
             start_step: 128,
             length_steps: 128,
         })
         .unwrap();
         let chorus_id = app.document().project().sections[0].id;
-        app.apply(Action::SetSectionKey {
+        app.author(crate::ScoreEdit::SetSectionKey {
             section: chorus_id,
             key: Some(cadence_core::material::Key {
                 root_midi: 65,
@@ -1112,7 +1112,7 @@ mod tests {
         })
         .unwrap();
 
-        app.apply(Action::CaptureSection {
+        app.author(crate::ScoreEdit::CaptureSection {
             section: chorus_id,
             at_step: Some(128),
         })
@@ -1124,14 +1124,15 @@ mod tests {
 
         // Slide the captured Chorus block 4 steps earlier into pickup territory (bar 8.4, step 124).
         let sec_item_id = captured.id;
-        app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-        app.apply(crate::Cursor::Score(Some(lead_lane), 128))
+        app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+            .unwrap();
+        app.view(crate::Cursor::Score(Some(lead_lane), 128))
             .unwrap();
         assert_eq!(
             app.editor().workspace().selection().placement(),
             Some(sec_item_id)
         );
-        app.apply(crate::pointer::DragOp::MoveArrangePlacement {
+        app.pointer_drag(crate::pointer::DragOp::MoveArrangePlacement {
             lane_id: lead_lane,
             placement_id: sec_item_id,
             new_start_step: 124,

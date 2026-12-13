@@ -2,7 +2,7 @@ use crate::common;
 use cadence_app::FileLookup;
 use cadence_app::StudioCommand;
 
-use cadence_app::{workflow::SoundChoice, Action, App, PlacedSound};
+use cadence_app::{workflow::SoundChoice, App, PlacedSound};
 use cadence_core::{
     material::{PhaseMode, Project, VoiceSlots},
     mixer::{OutParam, RackRef, RackRole},
@@ -16,7 +16,7 @@ use std::{fs, path::Path, process::Command};
 
 fn sampled_project(path: &str) -> Project {
     let mut app = App::new_in_memory(Project::empty(), "unused.json".into()).unwrap();
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: "Tone".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Sampler)),
         length_steps: 4,
@@ -32,7 +32,8 @@ fn sampled_project(path: &str) -> Project {
     for (_, _, smp) in patch.sampler_modules_mut() {
         smp.path = Some(path.into());
     }
-    app.apply(Action::SetRackPatch { rack: id, patch }).unwrap();
+    app.author(cadence_app::RackOp::SetRackPatch { rack: id, patch })
+        .unwrap();
     app.document().project().clone()
 }
 fn save(project: &Project, path: &Path) {
@@ -79,9 +80,9 @@ fn bundle_reopens_the_authored_media_during_a_trial_in_both_virtual_hosts() {
         let mut app =
             App::new_with_host_io(project.clone(), "/music/source.json".into(), host.clone())
                 .unwrap();
-        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+        app.studio(StudioCommand::OpenRack(RackRef::Rack(rack)))
             .unwrap();
-        app.apply(cadence_app::StudioCommand::BrowsePresets(
+        app.studio(cadence_app::StudioCommand::BrowsePresets(
             app.editor()
                 .workspace()
                 .active_voice_rack(app.document().project()),
@@ -91,18 +92,18 @@ fn bundle_reopens_the_authored_media_during_a_trial_in_both_virtual_hosts() {
             app.press_key("Down").unwrap();
         }
         assert!(app.durable_document().preview_active());
-        app.apply(Action::SetLaneMuted { lane, muted: true })
+        app.live(cadence_app::LiveOp::set_lane_muted(lane, true))
             .unwrap();
         fs.insert_file("occupied/project.json", b"unrelated".to_vec());
         assert!(app
-            .apply(cadence_app::Action::SaveBundle {
+            .session(cadence_app::SessionOp::SaveBundle {
                 dir: "/music/occupied".into()
             })
             .is_err());
         assert_eq!(fs.read_file("occupied/project.json").unwrap(), b"unrelated");
         assert!(!fs.exists(Path::new("occupied/samples")));
         let report = app
-            .apply(cadence_app::Action::SaveBundle {
+            .session(cadence_app::SessionOp::SaveBundle {
                 dir: "/music/copied".into(),
             })
             .unwrap()
@@ -151,7 +152,7 @@ fn bundle_relocation_preserves_missing_references_and_shared_sample_identity() {
     let library = SampleLibrary::from_roots_only(&[], Some(&path));
     let mut app = common::app_with_os_io(project.clone(), path, library);
     let target = root.path().join("export");
-    app.apply(Action::SaveBundle {
+    app.session(cadence_app::SessionOp::SaveBundle {
         dir: target.clone(),
     })
     .unwrap();
@@ -169,7 +170,7 @@ fn bundle_relocation_preserves_missing_references_and_shared_sample_identity() {
     assert_eq!(reopened.assets().resolved().issues().len(), 1);
     assert_eq!(reopened.assets().resolved().issues()[0].key.zone_id, 3);
     let second = reopened
-        .apply(cadence_app::Action::SaveBundle {
+        .session(cadence_app::SessionOp::SaveBundle {
             dir: root.path().join("second"),
         })
         .unwrap()
@@ -193,19 +194,23 @@ fn groove_reload_rejects_a_corrupt_default_without_switching_the_playing_bank() 
     };
     let external = Path::new("/music/another.json");
     fs.insert_file(external, groove(7));
-    app.apply(Action::LoadGrooveBank {
+    app.session(cadence_app::SessionOp::LoadGrooveBank {
         path: external.into(),
     })
     .unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
     let before = app.playback().audio_score().clone();
     let default = Path::new("/music/presets").join(DEFAULT_GROOVE_BANK_FILE);
     fs.insert_file(&default, b"broken".to_vec());
-    assert!(app.apply(Action::ReloadGrooveBank).is_err());
+    assert!(app
+        .session(cadence_app::SessionOp::ReloadGrooveBank)
+        .is_err());
     assert_eq!(app.assets().filter_grooves().source_path(), Some(external));
     assert_eq!(app.playback().audio_score(), &before);
     fs.insert_file(&default, groove(3));
-    app.apply(Action::ReloadGrooveBank).unwrap();
+    app.session(cadence_app::SessionOp::ReloadGrooveBank)
+        .unwrap();
     assert_eq!(
         app.assets().filter_grooves().source_path(),
         Some(default.as_path())
@@ -296,7 +301,7 @@ fn load_undo_redo_and_save_as_keep_the_correct_asset_origin() {
     let id = app.document().project().racks[0].id;
     let sample_key = module_sample_key(id, 1, 1);
     app.ensure_samples_ready().unwrap();
-    app.apply(Action::Load {
+    app.session(cadence_app::SessionOp::Open {
         path: second.join("project.json"),
     })
     .unwrap();
@@ -311,7 +316,7 @@ fn load_undo_redo_and_save_as_keep_the_correct_asset_origin() {
         second.join("tone.wav")
     );
     assert_eq!(app.document().revision(), 1);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.assets()
             .resolved()
@@ -323,7 +328,7 @@ fn load_undo_redo_and_save_as_keep_the_correct_asset_origin() {
         first.join("tone.wav")
     );
     assert!(app.document().dirty());
-    app.apply(Action::Redo).unwrap();
+    app.author(cadence_app::HistoryStep::Redo).unwrap();
     assert_eq!(
         app.assets()
             .resolved()
@@ -336,7 +341,7 @@ fn load_undo_redo_and_save_as_keep_the_correct_asset_origin() {
     );
     assert!(!app.document().dirty());
     let before = app.document().project().clone();
-    app.apply(cadence_app::Command::WriteProjectCopy(
+    app.session(cadence_app::SessionOp::WriteProjectCopy(
         saved.join("project.json"),
     ))
     .unwrap();
@@ -361,12 +366,12 @@ fn unused_missing_instruments_do_not_block_render_but_scheduling_them_does() {
     assert_eq!(app.assets().resolved().issues().len(), 1);
     assert!(app.ready());
     let lane = app.document().project().lanes[0].id;
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: cadence_core::material::Edit::PutPlacement { lane, placement },
     })
     .unwrap();
     assert!(!app.ready());
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(app.ready());
 }
 
@@ -382,19 +387,21 @@ fn explicit_reopen_reloads_repaired_or_corrupt_sample_data() {
     let mut app = common::app_with_os_io(project, path.clone(), lib);
     app.ensure_samples_ready().unwrap();
     fs::write(&sample, b"corrupt replacement").unwrap();
-    app.apply(Action::Load { path: path.clone() }).unwrap();
+    app.session(cadence_app::SessionOp::Open { path: path.clone() })
+        .unwrap();
     assert!(!app.ready());
     tone(&sample);
-    app.apply(Action::Load { path }).unwrap();
+    app.session(cadence_app::SessionOp::Open { path }).unwrap();
     assert!(app.ready());
     let id = app.document().project().racks[0].id;
     let mut patch = app.document().project().voice_patch(id).unwrap().clone();
     for (_, _, smp) in patch.sampler_modules_mut() {
         smp.path = Some("./missing.wav".into());
     }
-    app.apply(Action::SetRackPatch { rack: id, patch }).unwrap();
+    app.author(cadence_app::RackOp::SetRackPatch { rack: id, patch })
+        .unwrap();
     assert!(!app.ready());
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(app.ready());
 }
 
@@ -410,7 +417,7 @@ fn hot_path_parameter_edits_skip_sample_resync_and_save_as_relativizes_rack_zone
         .unwrap()
         .id;
     let out_synth = app
-        .apply(Action::SetParam {
+        .author(cadence_app::ParamOp::SetParam {
             address: ParamRef::Rack {
                 rack: synth_id,
                 param: RackParam::Cutoff,
@@ -422,7 +429,7 @@ fn hot_path_parameter_edits_skip_sample_resync_and_save_as_relativizes_rack_zone
     assert!(!out_synth.samples_changed);
 
     let out_fader = app
-        .apply(Action::SetParam {
+        .author(cadence_app::ParamOp::SetParam {
             address: ParamRef::Out {
                 rack: RackRef::Master,
                 param: OutParam::Gain,
@@ -447,7 +454,7 @@ fn hot_path_parameter_edits_skip_sample_resync_and_save_as_relativizes_rack_zone
     let lib = SampleLibrary::from_roots_only(&[], Some(&orig_path));
     let mut save_app = common::app_with_os_io(Project::demo(), orig_path, lib);
     save_app
-        .apply(Action::CreateRack {
+        .author(cadence_app::RackOp::CreateRack {
             name: "KitRel".into(),
             role: RackRole::Voice,
             sound: Some(SoundChoice::Template(RackTemplate::Kit)),
@@ -461,7 +468,7 @@ fn hot_path_parameter_edits_skip_sample_resync_and_save_as_relativizes_rack_zone
         .unwrap()
         .id;
     save_app
-        .apply(Action::ZoneAdd {
+        .author(cadence_app::RackOp::ZoneAdd {
             rack: Some(kit_id),
             name: Some("Snare".into()),
             midi: Some(38),
@@ -469,14 +476,14 @@ fn hot_path_parameter_edits_skip_sample_resync_and_save_as_relativizes_rack_zone
         })
         .unwrap();
     save_app
-        .apply(Action::ZoneSetSample {
+        .author(cadence_app::RackOp::ZoneSetSample {
             rack: Some(kit_id),
             path: "../samples/snare.wav".into(),
         })
         .unwrap();
     let save_path = sub_b.join("saved_kit.json");
     save_app
-        .apply(Action::Save {
+        .session(cadence_app::SessionOp::Save {
             path: save_path.clone(),
         })
         .unwrap();

@@ -5,6 +5,7 @@
 //! `mixer_scroll`, `mixer_detail_scroll`, per-sub-pane `bank_*_scroll`, graph/patchbay
 //! scroll offsets, and independent modal `scroll_offset`s) — never mutating selection,
 //! focus, active Rack module tabs, radial petals, or live audio preset previews.
+use super::viewport::ViewportOutcome;
 use super::*;
 
 #[inline]
@@ -30,34 +31,34 @@ impl crate::workspace::Workspace {
         target: ViewportTarget,
         (delta_x, delta_y): (f32, f32),
         window: Option<crate::layout::GraphWindow>,
-    ) -> Reply {
+    ) -> ViewportOutcome {
         let project = playback.document().project();
         let observed = playback.transport().step;
         let clock = playback.playback_clock(observed);
         let Some((deck, tile)) = self.resolve_viewport(target) else {
-            return Reply::Done;
+            return ViewportOutcome::Done;
         };
 
         // Smooth fractional frame panning on the Sample waveform deck when no modal sheet is open.
         let dx = trunc_scroll_steps(delta_x);
         let dy = trunc_scroll_steps(delta_y);
         if deck != DeckKind::Sample && dx == 0 && dy == 0 {
-            return Reply::Done;
+            return ViewportOutcome::Done;
         }
 
         match deck {
             DeckKind::Arrange => {
                 let Some(viewport) = self.score_at(tile) else {
-                    return Reply::Done;
+                    return ViewportOutcome::Done;
                 };
                 let visible = viewport.visible_bars(project);
                 let page = viewport.page(project, playback.follow().mode(), clock, visible);
                 self.pan_score(project, tile, page, visible, dx, dy);
-                return Reply::LeaveFollow(None);
+                return ViewportOutcome::LeaveFollow;
             }
             DeckKind::Pattern => {
                 if self.pan_material_patchbay(project, tile, dx, dy, window) || window.is_some() {
-                    return Reply::Done;
+                    return ViewportOutcome::Done;
                 }
                 let (node, context) = self.pattern_viewport_context(project, tile);
                 let state = self.pattern_at(tile);
@@ -103,7 +104,7 @@ impl crate::workspace::Workspace {
                     0
                 };
                 if self.pan_material(tile, pre_follow_start, vis, max_start, dx, vertical) {
-                    return Reply::LeaveFollow(None);
+                    return ViewportOutcome::LeaveFollow;
                 }
             }
             DeckKind::Sample => {
@@ -147,17 +148,11 @@ impl crate::workspace::Workspace {
                 self.pan_rack(project, tile, dx, dy, window);
             }
             DeckKind::Macros => self.pan_macros(project, tile, target.macro_strip(), dx, dy),
-            DeckKind::Take => {
-                return Reply::Command(Command::Take(TakeGesture::Scroll(if dx != 0 {
-                    dx
-                } else {
-                    dy
-                })))
-            }
-            DeckKind::Midi => return Reply::ScrollDevices(if dy != 0 { dy } else { dx }),
+            DeckKind::Take => return ViewportOutcome::TakeScroll(if dx != 0 { dx } else { dy }),
+            DeckKind::Midi => return ViewportOutcome::ScrollDevices(if dy != 0 { dy } else { dx }),
             DeckKind::Orbit | DeckKind::Effect | DeckKind::Output => {}
         }
-        Reply::Done
+        ViewportOutcome::Done
     }
 }
 
@@ -169,18 +164,16 @@ impl OverlayStack {
         assets: &AssetCatalogs,
         config: &cadence_core::config::UserConfig,
         delta: isize,
-    ) -> Reply {
+    ) -> Option<state::CardMove> {
         if delta == 0 {
-            return Reply::Done;
+            return None;
         }
-        let Some(top) = self.top() else {
-            return Reply::Done;
-        };
+        let top = self.top()?;
         match top {
             ActiveOverlay::Radial(_) => {
                 // Open Capsule Radials absorb wheel/trackpad scroll 100% as a no-op.
             }
-            ActiveOverlay::Card { .. } => return Reply::Card(state::CardMove::By(delta)),
+            ActiveOverlay::Card { .. } => return Some(state::CardMove::By(delta)),
             ActiveOverlay::Settings => {
                 self.scroll_settings(config, delta);
             }
@@ -244,6 +237,6 @@ impl OverlayStack {
             | ActiveOverlay::ValueInput(_)
             | ActiveOverlay::Search { .. } => {}
         }
-        Reply::Done
+        None
     }
 }

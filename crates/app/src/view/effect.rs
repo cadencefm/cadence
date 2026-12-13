@@ -1132,7 +1132,7 @@ mod tests {
         };
         snap.set_effect_meter(comp_id, 6.4, 8.9);
 
-        app.apply(StudioCommand::OpenEffect(comp_id)).unwrap();
+        app.studio(StudioCommand::OpenEffect(comp_id)).unwrap();
         let fv_comp = app.frame_view(&snap, "silent");
         let comp_deck = fv_comp
             .decks
@@ -1159,7 +1159,7 @@ mod tests {
             other => panic!("expected Compressor visual, got {other:?}"),
         }
 
-        app.apply(StudioCommand::OpenEffect(filt_id)).unwrap();
+        app.studio(StudioCommand::OpenEffect(filt_id)).unwrap();
         let fv_filt = app.frame_view(&snap, "silent");
         let filt_deck = fv_filt
             .decks
@@ -1664,7 +1664,7 @@ mod tests {
         });
 
         let mut app = App::new_in_memory(project, "fx-live.json".into()).unwrap();
-        app.apply(StudioCommand::OpenEffect(fx_id)).unwrap();
+        app.studio(StudioCommand::OpenEffect(fx_id)).unwrap();
 
         let snap = AudioSnapshot {
             playing: true,
@@ -1735,7 +1735,7 @@ mod tests {
                 )
             })
             .expect("MacroBinding LINKS control");
-        app.apply(crate::Cursor::Control(macro_row)).unwrap();
+        app.view(crate::Cursor::Control(macro_row)).unwrap();
         app.press_keys(["Enter"]).unwrap();
         assert!(app.editor().macros_focused());
         assert_eq!(app.editor().workspace().macros().slot(), 2);

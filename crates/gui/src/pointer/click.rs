@@ -99,13 +99,12 @@ impl PointerController {
                                 under_tile,
                                 frame,
                             ) {
-                                apply_op(
-                                    app,
-                                    OverlayOp::OpenRadial {
+                                record_outcome(
+                                    app.pointer_overlay(OverlayOp::OpenRadial {
                                         target: rad_target,
                                         anchor_x: x,
                                         anchor_y: y,
-                                    },
+                                    }),
                                     &mut outcome,
                                     &mut redraw,
                                 );
@@ -149,7 +148,7 @@ impl PointerController {
             ActiveDrag::PatchCable(cable) => {
                 redraw = true;
                 if let Some(op) = cable.finish(frame, hits, [x, y]) {
-                    apply_op(app, op, &mut outcome, &mut redraw);
+                    record_outcome(app.pointer_lens(op), &mut outcome, &mut redraw);
                 }
             }
             ActiveDrag::Score(
@@ -166,13 +165,12 @@ impl PointerController {
             ) => {
                 redraw = true;
                 if last_sent != origin_step {
-                    apply_op(
-                        app,
-                        ScoreOp::DuplicateArrangePlacement {
+                    record_outcome(
+                        app.pointer_score(ScoreOp::DuplicateArrangePlacement {
                             lane_id,
                             placement_id,
                             new_start_step: last_sent,
-                        },
+                        }),
                         &mut outcome,
                         &mut redraw,
                     );
@@ -192,13 +190,12 @@ impl PointerController {
             ) => {
                 redraw = true;
                 if (cur_step, cur_midi) != (origin_step, origin_midi) {
-                    apply_op(
-                        app,
-                        MaterialOp::DuplicatePatternNote {
+                    record_outcome(
+                        app.pointer_material(MaterialOp::DuplicatePatternNote {
                             from: source,
                             to_step: cur_step,
                             to_midi: cur_midi,
-                        },
+                        }),
                         &mut outcome,
                         &mut redraw,
                     );
@@ -214,12 +211,11 @@ impl PointerController {
             ) => {
                 redraw = true;
                 if (ds, dm) != (0, 0) {
-                    apply_op(
-                        app,
-                        MaterialOp::DuplicatePatternMultiNotes {
+                    record_outcome(
+                        app.pointer_material(MaterialOp::DuplicatePatternMultiNotes {
                             delta_step: ds,
                             delta_midi: dm,
-                        },
+                        }),
                         &mut outcome,
                         &mut redraw,
                     );
@@ -236,13 +232,12 @@ impl PointerController {
             ) => {
                 redraw = true;
                 if (dl, ds) != (0, 0) {
-                    apply_op(
-                        app,
-                        ScoreOp::DuplicateArrangePlacementsGroup {
+                    record_outcome(
+                        app.pointer_score(ScoreOp::DuplicateArrangePlacementsGroup {
                             items,
                             delta_lane: dl,
                             delta_steps: ds,
-                        },
+                        }),
                         &mut outcome,
                         &mut redraw,
                     );
@@ -253,9 +248,8 @@ impl PointerController {
                 if let Some((dst, _, zone)) =
                     super::drag::resolve_tile_drop_target(src, [x, y], hits)
                 {
-                    apply_op(
-                        app,
-                        WorkspaceOp::DockTile { src, dst, zone },
+                    record_outcome(
+                        app.view(WorkspaceOp::DockTile { src, dst, zone }),
                         &mut outcome,
                         &mut redraw,
                     );
@@ -264,9 +258,8 @@ impl PointerController {
             ActiveDrag::Workspace(WorkspaceDrag::BindControl { source, .. }) => {
                 redraw = true;
                 if let Some((address, _, _)) = binding::drop_target(source, [x, y], frame, hits) {
-                    apply_op(
-                        app,
-                        ControlOp::BindControl { source, address },
+                    record_outcome(
+                        app.pointer_control(ControlOp::BindControl { source, address }),
                         &mut outcome,
                         &mut redraw,
                     );
@@ -274,12 +267,7 @@ impl PointerController {
             }
             other => {
                 if other.uses_undo_drag_session() {
-                    apply_op(
-                        app,
-                        cadence_app::Command::EndDrag,
-                        &mut outcome,
-                        &mut redraw,
-                    );
+                    app.end_drag();
                 }
                 redraw = true;
             }
@@ -323,14 +311,14 @@ impl PointerController {
                 | ChromeHit::TileCloseButton(tile),
             ) => {
                 if tile != frame.focused {
-                    apply_op(app, WorkspaceOp::FocusTile(tile), outcome, redraw);
+                    record_outcome(app.view(WorkspaceOp::FocusTile(tile)), outcome, redraw);
                 }
             }
             HitTarget::Overlay(_) | HitTarget::Radial(_) | HitTarget::Chrome(_) => {}
             _ => {
                 if let Some(tile) = resolve_tile_at(x, y, effective_target, frame, hits) {
                     if tile != frame.focused {
-                        apply_op(app, WorkspaceOp::FocusTile(tile), outcome, redraw);
+                        record_outcome(app.view(WorkspaceOp::FocusTile(tile)), outcome, redraw);
                     }
                 }
             }
@@ -542,13 +530,12 @@ impl PointerController {
         );
         let tile = resolve_tile_at(x, y, entry.target, frame, hits);
         let rad_target = radial_target_for_hit(entry.target, entry.bounds, [x, y], tile, frame)?;
-        apply_op(
-            app,
-            OverlayOp::OpenRadial {
+        record_outcome(
+            app.pointer_overlay(OverlayOp::OpenRadial {
                 target: rad_target,
                 anchor_x: x,
                 anchor_y: y,
-            },
+            }),
             outcome,
             redraw,
         );
@@ -854,12 +841,11 @@ impl Click<'_> {
         }
         if let HitTarget::Devices(DevicesHit::Row(row)) = target {
             if !is_double_click {
-                apply_op(
-                    app,
-                    PerformanceOp::SelectDevicesRow {
+                record_outcome(
+                    app.pointer_performance(PerformanceOp::SelectDevicesRow {
                         row,
                         activate: true,
-                    },
+                    }),
                     outcome,
                     redraw,
                 );
@@ -881,7 +867,11 @@ impl Click<'_> {
                     } else {
                         1
                     };
-                    apply_op(app, ControlOp::ClickControl { row, delta }, outcome, redraw);
+                    record_outcome(
+                        app.pointer_control(ControlOp::ClickControl { row, delta }),
+                        outcome,
+                        redraw,
+                    );
                     return;
                 }
             }
@@ -897,81 +887,105 @@ impl Click<'_> {
             HitTarget::Pattern(h) => self.pattern(h, app, outcome, redraw),
             HitTarget::Rack(h) => self.rack(h, app, outcome, redraw),
             HitTarget::Effect(EffectHit::BypassToggle) => {
-                apply_op(app, ChainOp::ToggleFocusedEffectBypass, outcome, redraw);
+                record_outcome(
+                    app.pointer_chain(ChainOp::ToggleFocusedEffectBypass),
+                    outcome,
+                    redraw,
+                );
             }
             HitTarget::Mixer(MixerHit::Mute(rack)) => {
-                apply_op(app, MixerOp::ToggleRackMute(rack), outcome, redraw);
+                record_outcome(
+                    app.pointer_mixer(MixerOp::ToggleRackMute(rack)),
+                    outcome,
+                    redraw,
+                );
             }
             HitTarget::Mixer(MixerHit::Solo(rack)) => {
-                apply_op(app, MixerOp::ToggleRackSolo(rack), outcome, redraw);
+                record_outcome(
+                    app.pointer_mixer(MixerOp::ToggleRackSolo(rack)),
+                    outcome,
+                    redraw,
+                );
             }
             HitTarget::Sample(h) => self.sample(h, app, outcome, redraw),
             HitTarget::Bank(h) => match h {
                 BankHit::SectionPill(index) => {
-                    apply_op(
-                        app,
-                        PerformanceOp::LaunchBankSection { index },
+                    record_outcome(
+                        app.pointer_performance(PerformanceOp::LaunchBankSection { index }),
                         outcome,
                         redraw,
                     );
                 }
                 BankHit::LaunchSlot { lane_idx, slot_idx } => {
-                    apply_op(
-                        app,
-                        PerformanceOp::LaunchBankSlot { lane_idx, slot_idx },
+                    record_outcome(
+                        app.pointer_performance(PerformanceOp::LaunchBankSlot {
+                            lane_idx,
+                            slot_idx,
+                        }),
                         outcome,
                         redraw,
                     );
                 }
                 BankHit::EmptyCreate { material } => {
-                    let action: PointerOp = if material {
-                        OverlayOp::OpenRadial {
-                            target: RadialTarget::NewMaterial { tile: None },
-                            anchor_x: pos[0],
-                            anchor_y: pos[1],
-                        }
-                        .into()
+                    if material {
+                        record_outcome(
+                            app.pointer_overlay(OverlayOp::OpenRadial {
+                                target: RadialTarget::NewMaterial { tile: None },
+                                anchor_x: pos[0],
+                                anchor_y: pos[1],
+                            }),
+                            outcome,
+                            redraw,
+                        );
                     } else {
-                        ScoreOp::QuickAddLane.into()
-                    };
-                    apply_op(app, action, outcome, redraw);
+                        record_outcome(app.pointer_score(ScoreOp::QuickAddLane), outcome, redraw);
+                    }
                 }
                 _ => {}
             },
             HitTarget::Graph(GraphHit::ModeToggle(mode)) => {
                 if let Some(source) = tile.and_then(|id| frame.lens_source(id)) {
-                    apply_op(
-                        app,
-                        source.graph(GraphOp::SetGraphMode(mode)),
+                    record_outcome(
+                        app.pointer_lens(source.graph(GraphOp::SetGraphMode(mode))),
                         outcome,
                         redraw,
                     );
                 }
             }
             HitTarget::Macros(MacroHit::AssignHandle(index)) => {
-                apply_op(
-                    app,
-                    PerformanceOp::BeginMacroAssignment(index),
+                record_outcome(
+                    app.pointer_performance(PerformanceOp::BeginMacroAssignment(index)),
                     outcome,
                     redraw,
                 );
             }
             HitTarget::Macros(MacroHit::ScrollStrip { target_first }) => {
-                apply_op(
-                    app,
-                    PerformanceOp::SetMacroStripScroll(target_first),
+                record_outcome(
+                    app.pointer_performance(PerformanceOp::SetMacroStripScroll(target_first)),
                     outcome,
                     redraw,
                 );
             }
             HitTarget::Devices(DevicesHit::Tab(tab)) => {
-                apply_op(app, PerformanceOp::SelectDevicesTab(tab), outcome, redraw);
+                record_outcome(
+                    app.pointer_performance(PerformanceOp::SelectDevicesTab(tab)),
+                    outcome,
+                    redraw,
+                );
             }
             HitTarget::Take(TakeHit::SaveAs) => {
-                apply_op(app, PerformanceOp::OpenTakeSave, outcome, redraw);
+                record_outcome(
+                    app.pointer_performance(PerformanceOp::OpenTakeSave),
+                    outcome,
+                    redraw,
+                );
             }
             HitTarget::Take(TakeHit::ArmToggle) => {
-                apply_op(app, PerformanceOp::ToggleTakeArmed, outcome, redraw);
+                record_outcome(
+                    app.pointer_performance(PerformanceOp::ToggleTakeArmed),
+                    outcome,
+                    redraw,
+                );
             }
             HitTarget::Orbit(h) => match h {
                 OrbitHit::PartPill {
@@ -979,14 +993,13 @@ impl Click<'_> {
                     placement_id,
                     start_step,
                 } => {
-                    apply_op(
-                        app,
-                        ScoreOp::SelectOrbitPlacement {
+                    record_outcome(
+                        app.pointer_score(ScoreOp::SelectOrbitPlacement {
                             lane_id,
                             placement_id,
                             start_step,
                             open: false,
-                        },
+                        }),
                         outcome,
                         redraw,
                     );
@@ -1001,10 +1014,20 @@ impl Click<'_> {
                     OverlayHit::Row(row) => SheetOp::ClickRow(row),
                     OverlayHit::FieldRow(field_index) => SheetOp::SelectField(field_index),
                     OverlayHit::JamKey(key) => {
-                        return apply_op(app, PerformanceOp::JamKey(key), outcome, redraw)
+                        record_outcome(
+                            app.pointer_performance(PerformanceOp::JamKey(key)),
+                            outcome,
+                            redraw,
+                        );
+                        return;
                     }
                     OverlayHit::LaunchPart(slot) => {
-                        return apply_op(app, PerformanceOp::LaunchPart(slot), outcome, redraw)
+                        record_outcome(
+                            app.pointer_performance(PerformanceOp::LaunchPart(slot)),
+                            outcome,
+                            redraw,
+                        );
+                        return;
                     }
                     OverlayHit::BrowserAction(action) => SheetOp::BrowserAction(action),
                     OverlayHit::ActionButton(index) => SheetOp::ActivateButton(index),
@@ -1070,6 +1093,6 @@ fn act_on_sheet(
     redraw: &mut bool,
 ) {
     if let Some(stamp) = &frame.overlay_stamp {
-        apply_op(app, stamp.respond(action), outcome, redraw);
+        record_outcome(app.pointer_overlay(stamp.respond(action)), outcome, redraw);
     }
 }

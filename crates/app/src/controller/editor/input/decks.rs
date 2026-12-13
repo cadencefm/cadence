@@ -1,9 +1,44 @@
-//! Typed operations on bank slots and graph subjects.
+//! Typed operations on bank slots, graph subjects, and device rows.
 use super::*;
 use crate::commands::TargetVerb;
 use crate::controller::dispatch::SelectionEdit;
 use crate::live_session::MixFlag;
 use crate::view::{CompositionTarget, GraphTarget};
+
+/// Narrow outcome of resolving a target verb on the Bank deck.
+pub(in crate::controller) enum BankVerbOutcome {
+    Done,
+    Message(String),
+    Select(SelectionEdit),
+    Live(LiveOp),
+    ToggleLaneMix(Id, MixFlag),
+    DropLaunchable { lane: Id, node: Id },
+    Audition(AuditionRequest),
+    EditLaunchable { lane: Id, node: Id },
+}
+
+/// Narrow outcome of resolving a target verb on the Signal/Composition Graph deck.
+pub(in crate::controller) enum GraphVerbOutcome {
+    Done,
+    Message(String),
+    FocusTarget(GraphTarget),
+    Author(SongOp),
+    PresentSheet(Box<PropertySheet>),
+    RenameLane(Id),
+    Select(SelectionEdit),
+    EditCable(picker::GraphCableOutcome),
+}
+
+/// Narrow outcome of resolving a target verb on the Audio/MIDI Devices deck.
+pub(in crate::controller) enum DeviceVerbOutcome {
+    Done,
+    Message(String),
+    Device(crate::devices::DeviceChoice),
+    Learn,
+    Prompt(value_editor::ValuePrompt),
+    Hardware(HardwareOp),
+    AudioPanic,
+}
 
 impl Editor {
     pub(in crate::controller) fn bank_verb(
@@ -11,54 +46,57 @@ impl Editor {
         doc: &Document,
         verb: TargetVerb,
         immediate: bool,
-    ) -> Result<Reply> {
+    ) -> Result<BankVerbOutcome> {
         use TargetVerb::*;
         let Some(slot) = self.workspace().bank_slot(doc.project()) else {
             return Ok(if verb == ComposeOrCreate {
-                Reply::Select(SelectionEdit::AddLane)
+                BankVerbOutcome::Select(SelectionEdit::AddLane)
             } else {
-                Reply::Message("Create a lane first".into())
+                BankVerbOutcome::Message("Create a lane first".into())
             });
         };
         let lane = slot.lane;
         Ok(match verb {
-            ComposeOrCreate => return self.open_bank_add_launchable_picker(doc, lane),
-            DeleteOrClear => Reply::command(Action::Release { lane, at: None }),
-            MuteOrBypass | SoloTarget => {
-                Reply::command(MixTarget::Lane(lane).toggle(if verb == SoloTarget {
+            ComposeOrCreate => {
+                BankVerbOutcome::Message(self.open_bank_add_launchable_picker(doc, lane)?)
+            }
+            DeleteOrClear => BankVerbOutcome::Live(LiveOp::Release { lane, at: None }),
+            MuteOrBypass | SoloTarget => BankVerbOutcome::ToggleLaneMix(
+                lane,
+                if verb == SoloTarget {
                     MixFlag::Solo
                 } else {
                     MixFlag::Mute
-                }))
-            }
+                },
+            ),
             ActivateOrOpen | ExactValueEntry | RenameOrProperties | DeleteContainer
             | AuditionTarget => {
                 let Some(entry) = slot.entry else {
-                    return Ok(Reply::Message(
+                    return Ok(BankVerbOutcome::Message(
                         "No launch slot selected on this lane".into(),
                     ));
                 };
                 match verb {
-                    ActivateOrOpen => Reply::command(Action::Launch {
+                    ActivateOrOpen => BankVerbOutcome::Live(LiveOp::Launch {
                         lane,
                         entry,
                         at: immediate.then_some(cadence_core::material::Boundary::Now),
                     }),
-                    DeleteContainer => Reply::command(Action::DropLaunchable {
+                    DeleteContainer => BankVerbOutcome::DropLaunchable {
                         lane,
                         node: entry.node,
-                    }),
-                    AuditionTarget => Reply::Audition(AuditionRequest::ToggleNode {
+                    },
+                    AuditionTarget => BankVerbOutcome::Audition(AuditionRequest::ToggleNode {
                         node: entry.node,
                         rack: Some(slot.rack),
                     }),
-                    _ => Reply::command(StudioCommand::Workflow(WorkflowKind::EditLaunchable {
+                    _ => BankVerbOutcome::EditLaunchable {
                         lane,
                         node: entry.node,
-                    })),
+                    },
                 }
             }
-            _ => Reply::Done,
+            _ => BankVerbOutcome::Done,
         })
     }
 
@@ -67,7 +105,7 @@ impl Editor {
         playback: &Playback,
         assets: &AssetCatalogs,
         verb: TargetVerb,
-    ) -> Result<Reply> {
+    ) -> Result<GraphVerbOutcome> {
         use TargetVerb::*;
         let doc = playback.document();
         let project = doc.project();
@@ -75,65 +113,80 @@ impl Editor {
         if verb == ActivateOrOpen {
             return Ok(w
                 .focused_graph_entity(project)
-                .map_or(Reply::Done, |target| {
-                    Reply::command(StudioCommand::from(target))
-                }));
+                .map_or(GraphVerbOutcome::Done, GraphVerbOutcome::FocusTarget));
         }
         if w.graph().mode() == GraphMode::Composition {
             let Some(target) = w.selected_composition_target(project) else {
-                return Ok(Reply::Done);
+                return Ok(GraphVerbOutcome::Done);
             };
             return Ok(match (verb, target) {
                 (ComposeOrCreate | DeleteOrClear, CompositionTarget::Node(stage)) => {
                     let site = match doc.sole_reader_site(stage) {
                         Ok(site) => site,
-                        Err(reason) => return Ok(Reply::Message(reason)),
+                        Err(reason) => return Ok(GraphVerbOutcome::Message(reason)),
                     };
                     if verb == DeleteOrClear {
-                        Reply::command(Action::Unwrap { site, stage })
+                        GraphVerbOutcome::Author(MaterialEdit::Unwrap { site, stage }.into())
                     } else {
-                        self.wrap_site(doc, site, verbs::Wrap::Choose)?
+                        GraphVerbOutcome::PresentSheet(self.wrap_site(
+                            doc,
+                            site,
+                            verbs::Wrap::Choose,
+                        )?)
                     }
                 }
-                (ComposeOrCreate, CompositionTarget::Lane(lane)) => self.wrap_lane(doc, lane)?,
+                (ComposeOrCreate, CompositionTarget::Lane(lane)) => {
+                    match self.wrap_lane(doc, lane)? {
+                        Some(sheet) => GraphVerbOutcome::PresentSheet(sheet),
+                        None => GraphVerbOutcome::Message(
+                            "Select a placement or launch slot on this lane".into(),
+                        ),
+                    }
+                }
                 (RenameOrProperties | ExactValueEntry, CompositionTarget::Node(id)) => {
-                    self.begin_authoring(Draft::edit(project, id)?)?
+                    GraphVerbOutcome::PresentSheet(self.begin_authoring(Draft::edit(project, id)?))
                 }
                 (RenameOrProperties | ExactValueEntry, CompositionTarget::Lane(id)) => {
-                    Reply::command(StudioCommand::RenameEntity(EntityRef::Lane(id)))
+                    GraphVerbOutcome::RenameLane(id)
                 }
-                (DeleteOrClear, _) => Reply::Message("Select a transform node to unwrap".into()),
+                (DeleteOrClear, _) => {
+                    GraphVerbOutcome::Message("Select a transform node to unwrap".into())
+                }
                 (ComposeOrCreate, _) => {
-                    Reply::Message("Add a transform on a lane or a node".into())
+                    GraphVerbOutcome::Message("Add a transform on a lane or a node".into())
                 }
-                _ => Reply::Done,
+                _ => GraphVerbOutcome::Done,
             });
         }
         if verb == ComposeOrCreate {
-            return self.open_graph_add_picker();
+            return self.open_graph_add_picker().map(GraphVerbOutcome::Message);
         }
         let Some(target) = w.selected_graph_target(project) else {
-            return Ok(Reply::Done);
+            return Ok(GraphVerbOutcome::Done);
         };
         if verb == RenameOrProperties {
             let rack = match target {
                 GraphTarget::Rack(rack) => rack,
                 GraphTarget::Effect(id) => project.device(id).context("Effect missing")?.0,
                 _ => {
-                    return Ok(Reply::Message(
+                    return Ok(GraphVerbOutcome::Message(
                         "Select a rack or effect to route its output".into(),
                     ))
                 }
             };
             return match rack {
-                RackRef::Rack(id) => self.open_graph_route_rack_picker(doc, id),
-                RackRef::Master => Ok(Reply::Message("Master is the final output Rack".into())),
+                RackRef::Rack(id) => self
+                    .open_graph_route_rack_picker(doc, id)
+                    .map(GraphVerbOutcome::Message),
+                RackRef::Master => Ok(GraphVerbOutcome::Message(
+                    "Master is the final output Rack".into(),
+                )),
             };
         }
         let cables = Parameters::for_edit(playback, assets, w.arrange().step).graph_cables(target);
         let remove = verb != ExactValueEntry;
         match cables.as_slice() {
-            [] => Ok(Reply::Message(
+            [] => Ok(GraphVerbOutcome::Message(
                 if remove {
                     "No removable cables attached to selected node"
                 } else {
@@ -141,25 +194,33 @@ impl Editor {
                 }
                 .into(),
             )),
-            [(cable, _, _)] if !remove => self.edit_graph_cable(playback, assets, *cable),
-            [(cable, _, _)] => Ok(Reply::command(cable.unlink())),
-            _ if verb == DeleteContainer => Ok(Reply::Select(SelectionEdit::Unlink(
+            [(cable, _, _)] if !remove => self
+                .edit_graph_cable(playback, assets, *cable)
+                .map(GraphVerbOutcome::EditCable),
+            [(cable, _, _)] => Ok(GraphVerbOutcome::Author(cable.unlink())),
+            _ if verb == DeleteContainer => Ok(GraphVerbOutcome::Select(SelectionEdit::Unlink(
                 cables.into_iter().map(|(c, _, _)| c).collect(),
             ))),
-            _ => self.open_graph_cable_picker(
-                if remove {
-                    "UNLINK GRAPH CABLE"
-                } else {
-                    "EDIT GRAPH CABLE"
-                }
-                .into(),
-                cables,
-                remove,
-            ),
+            _ => self
+                .open_graph_cable_picker(
+                    if remove {
+                        "UNLINK GRAPH CABLE"
+                    } else {
+                        "EDIT GRAPH CABLE"
+                    }
+                    .into(),
+                    cables,
+                    remove,
+                )
+                .map(GraphVerbOutcome::Message),
         }
     }
 
-    pub(in crate::controller) fn wrap_lane(&mut self, doc: &Document, lane: Id) -> Result<Reply> {
+    pub(in crate::controller) fn wrap_lane(
+        &mut self,
+        doc: &Document,
+        lane: Id,
+    ) -> Result<Option<Box<PropertySheet>>> {
         let project = doc.project();
         let site = if let Some(id) = self
             .workspace()
@@ -171,11 +232,9 @@ impl Editor {
         } else if project.lane(lane).is_some_and(|l| !l.launch.is_empty()) {
             ChainSite::Launch { lane, slot: 0 }
         } else {
-            return Ok(Reply::Message(
-                "Select a placement or launch slot on this lane".into(),
-            ));
+            return Ok(None);
         };
-        self.wrap_site(doc, site, verbs::Wrap::Choose)
+        self.wrap_site(doc, site, verbs::Wrap::Choose).map(Some)
     }
 }
 
@@ -186,7 +245,7 @@ impl Editor {
         assets: &AssetCatalogs,
         hardware: &Hardware,
         verb: TargetVerb,
-    ) -> Result<Reply> {
+    ) -> Result<DeviceVerbOutcome> {
         use crate::devices::{DeviceChoice, MappingEdit};
         use crate::midi::MidiDeckRow;
         use crate::preferences::{InputEdit, OutputEdit};
@@ -197,38 +256,60 @@ impl Editor {
         let reset = verb == ResetDefault;
         if capture.devices().tab == DevicesTab::Midi {
             let midi = capture.midi();
-            let pickup = || Reply::Device(DeviceChoice::Pickup(!config.midi_pickup));
+            let pickup = || DeviceVerbOutcome::Device(DeviceChoice::Pickup(!config.midi_pickup));
             return Ok(match verb {
-                ResetDefault => Reply::Device(midi.reset_choice()),
-                ComposeOrCreate => self.open_midi_add_mapping_picker(playback, assets)?,
-                DeleteOrClear => Reply::Device(DeviceChoice::Mapping(MappingEdit::Remove)),
-                DeleteContainer => Reply::Device(DeviceChoice::ClearMappings),
+                ResetDefault => DeviceVerbOutcome::Device(midi.reset_choice()),
+                ComposeOrCreate => {
+                    DeviceVerbOutcome::Message(self.open_midi_add_mapping_picker(playback, assets)?)
+                }
+                DeleteOrClear => {
+                    DeviceVerbOutcome::Device(DeviceChoice::Mapping(MappingEdit::Remove))
+                }
+                DeleteContainer => DeviceVerbOutcome::Device(DeviceChoice::ClearMappings),
                 MuteOrBypass if midi.selected_row() == Some(MidiDeckRow::Pickup) => pickup(),
-                MuteOrBypass => Reply::Device(DeviceChoice::Mapping(MappingEdit::Invert)),
-                RenameOrProperties => Reply::Device(DeviceChoice::RescanMidi),
+                MuteOrBypass => {
+                    DeviceVerbOutcome::Device(DeviceChoice::Mapping(MappingEdit::Invert))
+                }
+                RenameOrProperties => DeviceVerbOutcome::Device(DeviceChoice::RescanMidi),
                 ActivateOrOpen | ExactValueEntry => match midi.selected_row() {
-                    Some(MidiDeckRow::In) => self.open_midi_port_picker(hardware, true)?,
-                    Some(MidiDeckRow::Out) => self.open_midi_port_picker(hardware, false)?,
-                    Some(MidiDeckRow::Profile) => self.open_midi_profile_picker(hardware)?,
-                    Some(MidiDeckRow::Pads) => self.open_midi_pad_mode_picker(hardware)?,
+                    Some(MidiDeckRow::In) => {
+                        DeviceVerbOutcome::Message(self.open_midi_port_picker(hardware, true)?)
+                    }
+                    Some(MidiDeckRow::Out) => {
+                        DeviceVerbOutcome::Message(self.open_midi_port_picker(hardware, false)?)
+                    }
+                    Some(MidiDeckRow::Profile) => {
+                        DeviceVerbOutcome::Message(self.open_midi_profile_picker(hardware)?)
+                    }
+                    Some(MidiDeckRow::Pads) => {
+                        DeviceVerbOutcome::Message(self.open_midi_pad_mode_picker(hardware)?)
+                    }
                     Some(MidiDeckRow::Pickup) => pickup(),
-                    None => Reply::Learn(None),
+                    None => DeviceVerbOutcome::Learn,
                 },
-                _ => Reply::Done,
+                _ => DeviceVerbOutcome::Done,
             });
         }
         if verb == RenameOrProperties {
-            return Ok(Reply::command(Action::RescanAudio));
+            return Ok(DeviceVerbOutcome::Hardware(HardwareOp::RescanAudio));
         }
         if !matches!(verb, ExactValueEntry | ActivateOrOpen | ResetDefault) {
-            return Ok(Reply::Done);
+            return Ok(DeviceVerbOutcome::Done);
         }
         use AudioDeckRow::*;
         let choice = match capture.selected_audio_row() {
             Output if reset => DeviceChoice::Output(OutputEdit::Device(None)),
-            Output => return self.open_audio_output_picker(hardware),
+            Output => {
+                return self
+                    .open_audio_output_picker(hardware)
+                    .map(DeviceVerbOutcome::Message)
+            }
             Input if reset => InputEdit::Device(None).into(),
-            Input => return self.open_audio_input_picker(hardware),
+            Input => {
+                return self
+                    .open_audio_input_picker(hardware)
+                    .map(DeviceVerbOutcome::Message)
+            }
             InputMode => InputEdit::Mode(if reset {
                 AudioInputMode::Stereo
             } else {
@@ -245,16 +326,27 @@ impl Editor {
             LatencyTrim => {
                 return value_editor::Fields::new(playback, self.workspace(), assets)
                     .begin_audio_latency_trim_value_input(config)
+                    .map(DeviceVerbOutcome::Prompt)
             }
             SampleRate if reset => DeviceChoice::Output(OutputEdit::SampleRate(None)),
-            SampleRate => return self.open_audio_sample_rate_picker(hardware),
+            SampleRate => {
+                return self
+                    .open_audio_sample_rate_picker(hardware)
+                    .map(DeviceVerbOutcome::Message)
+            }
             BufferSize if reset => DeviceChoice::Output(OutputEdit::BufferSize(None)),
-            BufferSize => return self.open_audio_buffer_size_picker(hardware),
-            AudioPanic | RestartAudio | RescanDevices if reset => return Ok(Reply::Done),
-            AudioPanic => return Ok(Reply::command(Action::AudioPanic)),
-            RestartAudio => return Ok(Reply::command(Action::RestartAudio)),
-            RescanDevices => return Ok(Reply::command(Action::RescanAudio)),
+            BufferSize => {
+                return self
+                    .open_audio_buffer_size_picker(hardware)
+                    .map(DeviceVerbOutcome::Message)
+            }
+            AudioPanic | RestartAudio | RescanDevices if reset => {
+                return Ok(DeviceVerbOutcome::Done)
+            }
+            AudioPanic => return Ok(DeviceVerbOutcome::AudioPanic),
+            RestartAudio => return Ok(DeviceVerbOutcome::Hardware(HardwareOp::RestartAudio)),
+            RescanDevices => return Ok(DeviceVerbOutcome::Hardware(HardwareOp::RescanAudio)),
         };
-        Ok(Reply::Device(choice))
+        Ok(DeviceVerbOutcome::Device(choice))
     }
 }

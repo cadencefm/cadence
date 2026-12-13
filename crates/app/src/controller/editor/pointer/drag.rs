@@ -1,7 +1,7 @@
 use super::*;
 use crate::controller::dispatch::SelectionEdit;
 
-/// Drag commands dispatched through [`App::apply`].
+/// Drag commands dispatched through [`App::pointer_drag`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum DragOp {
     MoveArrangePlacement {
@@ -82,14 +82,25 @@ pub enum DragOp {
     },
 }
 
+/// Continuous pointer drags can only edit authored parameters/notes/spans,
+/// scrub a radial petal, or move a macro/control row.
+pub(in crate::controller) enum DragOutcome {
+    Done,
+    Control(usize, super::super::RowAction),
+    MacroPosition { index: u8, value: f32 },
+    Scrub { index: usize, norm: f32 },
+    Select(SelectionEdit),
+    Author(SongOp),
+}
+
 impl DragOp {
-    pub(in crate::controller::editor) fn resolve(
+    pub(in crate::controller) fn resolve(
         self,
         document: &Document,
         workspace: &mut crate::workspace::Workspace,
         drag: PointerDragSession,
         stamp: Option<OverlayStamp>,
-    ) -> Result<Reply> {
+    ) -> Result<DragOutcome> {
         let project = document.project();
         Ok(match self {
             Self::MoveArrangePlacement {
@@ -101,13 +112,16 @@ impl DragOp {
                     .arrange()
                     .block(project, placement_id)
                     .context("Placement missing")?;
-                Reply::command(ScoreGesture::Span {
-                    placement: placement_id,
-                    lane: Some(lane_id),
-                    start: new_start_step.into(),
-                    length: block.length_steps().into(),
-                    edge: SpanEdge::Move,
-                })
+                DragOutcome::Author(
+                    ScoreGesture::Span {
+                        placement: placement_id,
+                        lane: Some(lane_id),
+                        start: new_start_step.into(),
+                        length: block.length_steps().into(),
+                        edge: SpanEdge::Move,
+                    }
+                    .into(),
+                )
             }
             Self::ResizeArrangePlacement {
                 lane_id,
@@ -124,21 +138,24 @@ impl DragOp {
                     .flat_map(|p| &p.exceptions)
                     .map(|exception| exception.step.saturating_add(1))
                     .fold(new_length_steps, u32::max);
-                Reply::command(ScoreGesture::Span {
-                    placement: placement_id,
-                    lane: Some(lane_id),
-                    start: block.start_step().into(),
-                    length: length
-                        .max(crate::controller::dispatch::MIN_PLACEMENT_STEPS)
-                        .into(),
-                    edge: SpanEdge::Resize,
-                })
+                DragOutcome::Author(
+                    ScoreGesture::Span {
+                        placement: placement_id,
+                        lane: Some(lane_id),
+                        start: block.start_step().into(),
+                        length: length
+                            .max(crate::controller::dispatch::MIN_PLACEMENT_STEPS)
+                            .into(),
+                        edge: SpanEdge::Resize,
+                    }
+                    .into(),
+                )
             }
             Self::MoveArrangePlacementsGroup {
                 items,
                 delta_lane,
                 delta_steps,
-            } => Reply::Select(SelectionEdit::Placements {
+            } => DragOutcome::Select(SelectionEdit::Placements {
                 items,
                 delta_lane,
                 delta_steps,
@@ -147,13 +164,13 @@ impl DragOp {
             Self::MovePatternMultiNotes {
                 delta_step,
                 delta_midi,
-            } => Reply::Select(SelectionEdit::Notes {
+            } => DragOutcome::Select(SelectionEdit::Notes {
                 delta_step,
                 delta_midi,
                 operation: GroupOperation::Move,
             }),
             Self::PaintPatternNote { step, midi, gate } => {
-                Reply::Select(SelectionEdit::PaintNote {
+                DragOutcome::Select(SelectionEdit::PaintNote {
                     step,
                     midi,
                     gate: Some(gate),
@@ -163,36 +180,40 @@ impl DragOp {
                 from,
                 to_step,
                 to_midi,
-            } => Reply::Select(SelectionEdit::MoveNote {
+            } => DragOutcome::Select(SelectionEdit::MoveNote {
                 operation: GroupOperation::Move,
                 from,
                 to_step,
                 to_midi,
             }),
-            Self::SetPatternNoteGate { step, voice, gate } => Reply::Select(SelectionEdit::Voice {
-                step,
-                voice,
-                change: editing::VoiceAdjustment::Gate(gate),
-            }),
+            Self::SetPatternNoteGate { step, voice, gate } => {
+                DragOutcome::Select(SelectionEdit::Voice {
+                    step,
+                    voice,
+                    change: editing::VoiceAdjustment::Gate(gate),
+                })
+            }
             Self::SetPatternNoteVelocity {
                 step,
                 voice,
                 velocity,
-            } => Reply::Select(SelectionEdit::Voice {
+            } => DragOutcome::Select(SelectionEdit::Voice {
                 step,
                 voice,
                 change: editing::VoiceAdjustment::Velocity(velocity),
             }),
             Self::SetValuePoint { index, value } => {
-                Reply::Select(SelectionEdit::ValuePoint { index, value })
+                DragOutcome::Select(SelectionEdit::ValuePoint { index, value })
             }
             Self::NudgeControlRow { row, delta } => {
-                Reply::Control(row, super::super::RowAction::Drag(delta))
+                DragOutcome::Control(row, super::super::RowAction::Drag(delta))
             }
             Self::SetParamNormalized { address, norm } => {
-                Reply::command(HandGesture::Position(address, norm))
+                DragOutcome::Author(HandGesture::Position(address, norm).into())
             }
-            Self::SetParamPairNormalized { a, b } => Reply::command(HandGesture::Pair(a, b)),
+            Self::SetParamPairNormalized { a, b } => {
+                DragOutcome::Author(HandGesture::Pair(a, b).into())
+            }
             Self::SetRackFader { rack, norm } | Self::SetRackPan { rack, norm } => {
                 let param = if matches!(self, Self::SetRackFader { .. }) {
                     OutParam::Gain
@@ -200,30 +221,35 @@ impl DragOp {
                     OutParam::Pan
                 };
                 if !workspace.select_mixer_strip(project, rack) {
-                    return Ok(Reply::Done);
+                    return Ok(DragOutcome::Done);
                 }
                 workspace.follow_selection(project);
-                Reply::command(HandGesture::Position(ParamRef::Out { rack, param }, norm))
+                DragOutcome::Author(
+                    HandGesture::Position(ParamRef::Out { rack, param }, norm).into(),
+                )
             }
-            Self::SetMacroValue { index, value } => Reply::MacroPosition { index, value },
+            Self::SetMacroValue { index, value } => DragOutcome::MacroPosition { index, value },
             Self::ScrubRadialPetal {
                 stamp: source,
                 index,
                 norm,
             } => {
                 if stamp.is_some_and(|current| source.accepts_scrub(&current, drag)) {
-                    Reply::Scrub { index, norm }
+                    DragOutcome::Scrub { index, norm }
                 } else {
-                    Reply::Done
+                    DragOutcome::Done
                 }
             }
             Self::SetPlacementOffset {
                 placement_id,
                 offset_steps,
-            } => Reply::command(ScoreGesture::Offset {
-                placement: placement_id,
-                steps: offset_steps,
-            }),
+            } => DragOutcome::Author(
+                ScoreGesture::Offset {
+                    placement: placement_id,
+                    steps: offset_steps,
+                }
+                .into(),
+            ),
         })
     }
 }

@@ -1,6 +1,6 @@
 //! Radial menus project typed targets and commands from the current lens.
 mod builders;
-mod exec;
+pub(in crate::controller) mod exec;
 mod leaders;
 
 /// Input-independent data needed to describe the available musical operations.

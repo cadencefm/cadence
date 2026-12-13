@@ -32,42 +32,56 @@ impl KeyOrigin {
     }
 }
 
+/// Narrow outcome of pressing Escape / Cancel on an active workspace deck.
+pub(in crate::controller) enum CancelOutcome {
+    CancelLearn,
+    DiscardStage,
+    ClearTake,
+    Message(&'static str),
+    Back,
+}
+
+/// Narrow outcome of a command palette selection.
+pub(in crate::controller) enum PaletteOutcome {
+    Done,
+    Message(String),
+    Run(StudioCommand),
+}
+
 impl workspace::Workspace {
     pub(in crate::controller::editor) fn cancel_workspace(
         &mut self,
         playback: &Playback,
         learning: bool,
-    ) -> Reply {
+    ) -> CancelOutcome {
         if learning {
-            return Reply::Learn(None);
+            return CancelOutcome::CancelLearn;
         }
         if playback.stage().is_active() {
-            return Reply::command(Action::FinishStaging {
-                choice: StageChoice::Discard,
-            });
+            return CancelOutcome::DiscardStage;
         }
         if self.focused_deck_kind() == Some(DeckKind::Take)
             && playback.takes().mark_range().is_some()
         {
-            return Reply::command(Command::Take(TakeGesture::Clear));
+            return CancelOutcome::ClearTake;
         }
         if self.pattern_canvas_focused() && self.has_pattern_multi_selection() {
             self.clear_pattern_selection();
-            return Reply::Message("Cleared pattern selection".into());
+            return CancelOutcome::Message("Cleared pattern selection");
         }
         if self.arrange_canvas_focused() && self.has_arrange_multi_selection() {
             self.clear_score_range();
-            return Reply::Message("Cleared arrangement selection".into());
+            return CancelOutcome::Message("Cleared arrangement selection");
         }
         if self.bloom().choosing_tuplet() {
             self.cancel_tuplet();
-            return Reply::Message("Cancelled tuplet split".into());
+            return CancelOutcome::Message("Cancelled tuplet split");
         }
         if self.bloom().active() {
             self.set_bloom_active(false);
-            return Reply::Message("Phrase Bloom halo closed".into());
+            return CancelOutcome::Message("Phrase Bloom halo closed");
         }
-        Reply::command(WorkspaceOp::Back)
+        CancelOutcome::Back
     }
 }
 
@@ -75,19 +89,19 @@ impl OverlayStack {
     pub(in crate::controller::editor) fn palette_selection(
         &mut self,
         selection: palette::Selection,
-    ) -> Reply {
+    ) -> PaletteOutcome {
         use palette::Selection::*;
         if matches!(selection, Continue) {
-            return Reply::Done;
+            return PaletteOutcome::Done;
         }
         self.take_palette();
         match selection {
-            Run(command) => Reply::command(command),
-            Cancel => Reply::Message("Action Palette closed".into()),
+            Run(command) => PaletteOutcome::Run(command),
+            Cancel => PaletteOutcome::Message("Action Palette closed".into()),
             NoMatch(query) if !query.is_empty() => {
-                Reply::Message(format!("No matching action for '{query}'"))
+                PaletteOutcome::Message(format!("No matching action for '{query}'"))
             }
-            _ => Reply::Done,
+            _ => PaletteOutcome::Done,
         }
     }
 }

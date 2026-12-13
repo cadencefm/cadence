@@ -543,7 +543,7 @@ mod tests {
     #[test]
     fn a_missing_launch_card_preserves_the_selected_lane_and_material() {
         let mut app = App::new_in_memory(Project::demo(), "launch.json".into()).unwrap();
-        app.apply(crate::Cursor::BankSlot { lane: 0, slot: 0 })
+        app.view(crate::Cursor::BankSlot { lane: 0, slot: 0 })
             .unwrap();
         let before = (
             app.editor().workspace().selection().lane(),
@@ -552,7 +552,7 @@ mod tests {
             app.editor().workspace().bank().slot_index(),
         );
         let result = app
-            .apply(crate::pointer::PerformanceOp::LaunchBankSlot {
+            .pointer_performance(crate::pointer::PerformanceOp::LaunchBankSlot {
                 lane_idx: 1,
                 slot_idx: usize::MAX,
             })

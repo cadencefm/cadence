@@ -264,8 +264,7 @@ pub fn draw_overlay(
         OverlayView::Confirm {
             title,
             message,
-            confirm_label,
-            save_label,
+            buttons,
         } => {
             draw_scrim(dl, viewport, theme);
             authoring::draw_confirm(
@@ -273,8 +272,7 @@ pub fn draw_overlay(
                 centered(viewport, 560.0, 168.0, theme),
                 title,
                 message,
-                confirm_label,
-                *save_label,
+                buttons,
                 theme,
             );
         }

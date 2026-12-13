@@ -1,6 +1,6 @@
 //! Short, editable factory scores shared by listening sessions and headroom tests.
 use anyhow::{ensure, Result};
-use cadence_app::{workflow::SoundChoice, Action, App, PlacedSound};
+use cadence_app::{workflow::SoundChoice, App, PlacedSound, ScoreEdit, SessionOp};
 use cadence_core::{
     assets::{load_project_samples, PortableBundle},
     domain::{BarCount, Bpm, SongName},
@@ -64,9 +64,9 @@ impl Library {
         song.bpm = Bpm::new(124.0)?;
         song.bars = BarCount::new(2)?;
         let mut app = App::new_in_memory(song, "audition.json".into())?;
-        app.apply(cadence_app::Command::SupplyPresets(self.presets.clone()))?;
+        app.session(SessionOp::SupplyPresets(self.presets.clone()))?;
         for part in parts {
-            app.apply(Action::PlacedLane {
+            app.author(ScoreEdit::PlacedLane {
                 name: part.name.into(),
                 sound: PlacedSound::New(SoundChoice::Preset(part.preset.into())),
                 length_steps: part.period,

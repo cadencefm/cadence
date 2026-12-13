@@ -1,7 +1,7 @@
 //! Immediate-mode pointer controller (`PointerController`), synthetic gesture runner,
 //! and live hover & drag-to-patch GPU overlay renderer over co-emitted [`HitMap`] geometry.
 //!
-//! Live and simulated gestures submit the same typed commands through [`App::apply`].
+//! Live and simulated gestures invoke narrow capability operations on [`App`].
 
 use crate::decks::build_display_list;
 use crate::display::{DisplayList, QuadStyle, Rect};
@@ -17,9 +17,9 @@ use crate::widgets::radial_halo::{
 };
 use cadence_app::layout::{DeckKind, DropZone, SplitAxis, SplitId, TileId};
 use cadence_app::pointer::{
-    BindingSource, ChainOp, ControlOp, DragOp, GraphOp, MaterialOp, MixerOp, OverlayOp,
-    PatternNoteSource, PerformanceOp, PointerOp, SampleOp, ScoreOp, SoundOp, ViewportOp,
-    ViewportTarget, WorkspaceOp,
+    BindingSource, ChainOp, ControlOp, DragOp, GraphOp, LensOp, MaterialOp, MixerOp, OverlayOp,
+    PatternNoteSource, PerformanceOp, SampleOp, ScoreOp, SoundOp, ViewportOp, ViewportTarget,
+    WorkspaceOp,
 };
 use cadence_app::pointer::{OverlayStamp, PointerObservation, RingOp, SheetOp};
 use cadence_app::view::{
@@ -343,7 +343,7 @@ impl RadialRayGesture {
     ) -> Option<Self> {
         let [anchor_x, anchor_y] = center;
         outcome.merge(
-            app.apply(OverlayOp::OpenRadial {
+            app.pointer_overlay(OverlayOp::OpenRadial {
                 target,
                 anchor_x,
                 anchor_y,
@@ -731,9 +731,7 @@ impl PointerController {
         if let Some(drag) = self.active_drag.take() {
             self.drag_highlight_target = None;
             if drag.uses_undo_drag_session() {
-                if let Err(error) = app.apply(cadence_app::Command::EndDrag) {
-                    app.set_status(error.to_string());
-                }
+                app.end_drag();
             }
             cancelled = true;
         }
@@ -1467,6 +1465,20 @@ impl PointerController {
         }
     }
 
+    fn dispatched_result(
+        &self,
+        frame: &FrameView,
+        result: anyhow::Result<Outcome>,
+    ) -> PointerResult {
+        PointerResult {
+            outcome: result.unwrap_or_default(),
+            redraw: true,
+            cursor: self.current_cursor(frame),
+            radial: None,
+            hovered: self.hovered.map(|h| h.target),
+        }
+    }
+
     fn handle_middle_down(
         &mut self,
         x: f32,
@@ -1534,9 +1546,8 @@ impl PointerController {
             accum[0] -= sx;
             accum[1] -= sy;
             if sx.abs() >= 1.0 || sy.abs() >= 1.0 {
-                apply_op(
-                    app,
-                    scroll::pan_op(hits, target, sx, sy),
+                record_outcome(
+                    app.view(scroll::pan_op(hits, target, sx, sy)),
                     &mut outcome,
                     &mut redraw,
                 );
@@ -1580,9 +1591,8 @@ impl PointerController {
                     && find_pattern_view_for_tile(frame, tile)
                         .is_some_and(pattern_view_can_edit_notes);
                 if on_editable_pattern_notes {
-                    apply_op(
-                        app,
-                        MaterialOp::TogglePhraseBloom { tile },
+                    record_outcome(
+                        app.pointer_material(MaterialOp::TogglePhraseBloom { tile }),
                         &mut outcome,
                         &mut redraw,
                     );
@@ -1700,16 +1710,19 @@ pub fn dispatch_pointer_gesture_on_frame(
 
 // ── Internal Routing & Resolution Helpers ─────────────────────────────────────
 
-fn apply_op(
-    app: &mut App,
-    op: impl Into<cadence_app::Command>,
+fn record_outcome(
+    result: anyhow::Result<Outcome>,
     outcome: &mut Outcome,
     redraw: &mut bool,
-) {
-    if let Ok(out) = app.apply(op) {
-        outcome.merge(out);
-    }
+) -> bool {
     *redraw = true;
+    if let Ok(out) = result {
+        let changed = out.changed;
+        outcome.merge(out);
+        changed
+    } else {
+        false
+    }
 }
 
 // ── GPU Hover Halo & Magnetic Drag-to-Patch Overlay Rendering ─────────────────

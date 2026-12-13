@@ -4,7 +4,7 @@ use crate::common::{hermetic_app, snap_view};
 use cadence_app::view::{DeckView, OverlayView};
 use cadence_app::FileLookup;
 use cadence_app::StudioCommand;
-use cadence_app::{Action, App, DeckKind, MemoryHostIo};
+use cadence_app::{App, DeckKind, MemoryHostIo};
 use cadence_core::material::Project;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,25 +12,28 @@ use std::sync::Arc;
 #[test]
 fn discard_confirmation_belongs_to_the_reviewed_performance() {
     let mut app = App::new_in_memory(Project::demo(), "takes.json".into()).unwrap();
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(Action::SetTempo { bpm: 141.0 }).unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 16 })
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
         .unwrap();
-    app.apply(Action::DiscardTake).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 141.0 })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
+        .unwrap();
+    app.session(cadence_app::SessionOp::DiscardTake).unwrap();
     assert!(app.bindings().confirming());
-    app.apply(Action::SetTempo { bpm: 145.0 }).unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 16 })
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 145.0 })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
         .unwrap();
     assert!(app.press_key("y").is_err());
     assert_eq!(app.playback().current_take().unwrap().events.len(), 2);
 
-    app.apply(Action::DiscardTake).unwrap();
+    app.session(cadence_app::SessionOp::DiscardTake).unwrap();
     assert!(app.bindings().confirming());
-    app.apply(Action::Stop).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 8 })
+    app.live(cadence_app::LiveOp::Stop).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
         .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 8 }).unwrap();
     assert!(app.press_key("y").is_err());
     assert_eq!(app.playback().current_take().unwrap().end_step, 8);
     assert!(app.playback().playing());
@@ -40,20 +43,21 @@ fn discard_confirmation_belongs_to_the_reviewed_performance() {
 fn a_take_stem_does_not_authorize_replacing_the_expanded_path() {
     let io = Arc::new(MemoryHostIo::new("/studio"));
     let mut app = App::new_with_host_io(Project::demo(), "song.json".into(), io.clone()).unwrap();
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 16 })
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
         .unwrap();
-    app.apply(Action::Stop).unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
     let path = std::path::Path::new("/studio/takes/lead.take.jsonl");
     io.insert_file(path, b"other recording");
     assert!(app
-        .apply(Action::SaveTake {
+        .session(cadence_app::SessionOp::SaveTake {
             path: Some("lead".into())
         })
         .is_err());
     assert_eq!(io.read_file(path).unwrap(), b"other recording");
-    app.apply(Action::SaveTake {
+    app.session(cadence_app::SessionOp::SaveTake {
         path: Some(path.into()),
     })
     .unwrap();
@@ -77,21 +81,23 @@ fn unarmed_play_loop_mix_and_undo_redo_never_record_a_take() {
     );
 
     // Start playback, loop, mute/unmute, edit BPM, Undo, Redo — all while unarmed.
-    app.apply(Action::Play { playing: true }).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
     assert!(app.playback().playing());
-    app.apply(Action::Advance { steps: 64 }).unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 64 })
+        .unwrap();
 
     let lead_lane = app.document().project().lanes[0].id;
-    app.apply(Action::SetLaneMuted {
-        lane: lead_lane,
-        muted: true,
-    })
-    .unwrap();
-    app.apply(Action::SetTempo { bpm: 142.0 }).unwrap();
-    app.apply(Action::Advance { steps: 32 }).unwrap();
-    app.apply(Action::Undo).unwrap();
-    app.apply(Action::Redo).unwrap();
-    app.apply(Action::Advance { steps: 32 }).unwrap();
+    app.live(cadence_app::LiveOp::set_lane_muted(lead_lane, true))
+        .unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 142.0 })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 32 })
+        .unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Redo).unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 32 })
+        .unwrap();
 
     assert!(
         app.playback().takes().recording().is_none(),
@@ -109,7 +115,7 @@ fn unarmed_play_loop_mix_and_undo_redo_never_record_a_take() {
     assert_eq!(fv.chrome.take_recording, None);
 
     // Take deck reports clean unarmed empty state.
-    app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
     let fv_take = snap_view(&app);
     let take_view = fv_take
         .decks
@@ -123,7 +129,7 @@ fn unarmed_play_loop_mix_and_undo_redo_never_record_a_take() {
     assert!(!take_view.take_armed);
 
     // Stop playback: still zero takes recorded and zero session take files written.
-    app.apply(Action::Stop).unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
     assert!(app.playback().current_take().is_none());
     assert!(
         !takes_dir.exists() || std::fs::read_dir(&takes_dir).unwrap().count() == 0,
@@ -151,8 +157,10 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
     assert!(!app.playback().takes().is_armed());
 
     // Start playing UNARMED, advance 1 bar, then arm mid-playback via `t r t`.
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(Action::Advance { steps: 16 }).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
+        .unwrap();
     assert!(app.playback().takes().recording().is_none());
     app.press_keys(["t", "r", "t"]).unwrap();
     assert!(app.playback().takes().is_armed());
@@ -162,8 +170,10 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
     );
 
     // Record live events so the take is non-empty and unsaved.
-    app.apply(Action::SetTempo { bpm: 144.0 }).unwrap();
-    app.apply(Action::Advance { steps: 32 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 144.0 })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 32 })
+        .unwrap();
     let fv_rec = snap_view(&app);
     assert!(fv_rec.chrome.take_armed);
     assert!(
@@ -181,10 +191,10 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
         "sealed take stays inspectable in Take deck"
     );
     assert!(app.playback().takes().last_sealed_path().is_some());
-    app.apply(Action::Stop).unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
 
     // Open Take deck and press `X` (Discard Take): must confirm for unsaved take with events!
-    app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "CONFIRM");
     // Cancel with Esc preserves the take.
@@ -212,18 +222,20 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
     assert!(tv.empty);
 
     // Typed take arming and discard actions work identically.
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
     assert!(app.playback().takes().is_armed());
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(Action::Advance { steps: 16 }).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
+        .unwrap();
     assert!(app.playback().takes().recording().is_some());
-    app.apply(Action::DiscardTake).unwrap();
+    app.session(cadence_app::SessionOp::DiscardTake).unwrap();
     assert!(app.playback().current_take().is_none());
     assert!(
         !app.playback().takes().is_armed(),
         "discarding an active playing take disarms cleanly"
     );
-    app.apply(Action::Stop).unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
 
     // Settings (`Ctrl+,`) live toggle for `Auto-Record Takes` updates config AND `take_armed`.
     app.press_keys(["Ctrl+,"]).unwrap();
@@ -254,36 +266,41 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
 
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(Action::Advance { steps: 16 }).unwrap();
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
+        .unwrap();
     let lane = &app.document().project().lanes[0];
-    app.apply(Action::Launch {
+    app.live(cadence_app::LiveOp::Launch {
         lane: lane.id,
         entry: lane.launch[1],
         at: Some(cadence_core::material::Boundary::Now),
     })
     .unwrap();
-    app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
-    app.apply(Action::Advance { steps: 80 }).unwrap(); // 6 bars total
-    app.apply(Action::SetTakeArmed { armed: false }).unwrap();
-    app.apply(Action::Stop).unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 140.0 })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 80 })
+        .unwrap(); // 6 bars total
+    app.live(cadence_app::LiveOp::set_take_armed(false))
+        .unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
 
     // Select bar 2 (0-based index 2 = B03) via PointerOp and extend mark across B03–B05 (indices 2..=4).
-    app.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 2,
         modifiers: cadence_app::KeyModifiers::NONE,
     })
     .unwrap();
-    app.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 2,
         modifiers: cadence_app::KeyModifiers::SHIFT,
     })
     .unwrap();
     assert_eq!(app.playback().takes().mark_range(), Some((2, 2)));
 
-    app.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 4,
         modifiers: cadence_app::KeyModifiers::SHIFT,
     })
@@ -303,7 +320,7 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
     assert_eq!(tv_vis.mark_range, Some((2, 4)));
 
     // Sweep backward across the original bar and keep it anchored.
-    app.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 0,
         modifiers: cadence_app::KeyModifiers::SHIFT,
     })
@@ -318,12 +335,12 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
     // Mark bars 0..=1 and keep (`Enter`) into arrangement.
     let cleared = app.status().to_owned();
     let rev_before = app.document().revision();
-    app.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 0,
         modifiers: cadence_app::KeyModifiers::NONE,
     })
     .unwrap();
-    app.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 1,
         modifiers: cadence_app::KeyModifiers::SHIFT,
     })
@@ -366,8 +383,9 @@ fn take_journal_records_and_seals_purely_in_memory_host_io() {
     .unwrap();
     app.attach_session(PathBuf::from("/virtual/session_takes"), None)
         .unwrap();
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
     app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
         absolute_step: 16,
         next_step: 16,
@@ -376,8 +394,8 @@ fn take_journal_records_and_seals_purely_in_memory_host_io() {
         ..Default::default()
     });
     // Stop seals the take journal into virtual MemoryHostIo.
-    app.apply(Action::Stop).unwrap();
-    app.apply(Action::Stop).unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
     let take_files: Vec<PathBuf> = io
         .file_paths()
         .into_iter()
@@ -413,17 +431,17 @@ fn confirm_load_take_save_and_continue_saves_current_take_without_touching_proje
         param: OutParam::Pan,
     };
     let target_take_path = PathBuf::from("/virtual/target.take.jsonl");
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(Action::LiveValue {
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
+    app.live(cadence_app::LiveOp::LiveValue {
         target: pan_addr,
         value: Some(0.25),
     })
     .unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 8 })
-        .unwrap();
-    app.apply(Action::Stop).unwrap();
-    app.apply(Action::SaveTake {
+    app.live(cadence_app::LiveOp::Advance { steps: 8 }).unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
+    app.session(cadence_app::SessionOp::SaveTake {
         path: Some(target_take_path.clone()),
     })
     .unwrap();
@@ -433,38 +451,37 @@ fn confirm_load_take_save_and_continue_saves_current_take_without_touching_proje
     );
 
     // Record a second unsaved take with a distinct live value (Pan = 0.85) while project stays clean!
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(Action::LiveValue {
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
+    app.live(cadence_app::LiveOp::LiveValue {
         target: pan_addr,
         value: Some(0.85),
     })
     .unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 16 })
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
         .unwrap();
-    app.apply(Action::Stop).unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
     assert!(
         !app.document().dirty(),
         "project must remain clean to prove LoadTake SaveAndContinue does not gate on project dirty"
     );
 
     // Request loading target take via file dialog -> Confirm must guard the unsaved take.
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::LoadTake,
     ))
     .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.apply(request.complete(Some(target_take_path.clone())))
+    app.session(request.complete(Some(target_take_path.clone())))
         .unwrap();
     match snap_view(&app).overlay {
-        Some(OverlayView::Confirm {
-            title,
-            confirm_label,
-            save_label,
-            ..
-        }) => {
+        Some(OverlayView::Confirm { title, buttons, .. }) => {
             assert_eq!(title, "UNSAVED TAKE");
-            assert_eq!(confirm_label, "Discard Take & Load");
-            assert_eq!(save_label, Some("Save Take & Load"));
+            let labels: Vec<&str> = buttons.iter().map(|b| b.label.as_str()).collect();
+            assert_eq!(
+                labels,
+                vec!["Save Take & Load", "Discard Take & Load", "Cancel"]
+            );
         }
         other => panic!("expected UNSAVED TAKE Confirm overlay, got {other:?}"),
     }
@@ -499,31 +516,33 @@ fn confirm_load_take_save_and_continue_saves_current_take_without_touching_proje
     assert_eq!(app.playback().current_take().unwrap().end_step, 8);
 
     // Also verify when the project is dirty & untitled, SaveAndContinue saves the take without opening Save As for project.
-    app.apply(Action::New {
+    app.session(cadence_app::SessionOp::New {
         title: Some("Untitled Jam".into()),
     })
     .unwrap();
-    app.apply(Action::SetTempo { bpm: 135.0 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 135.0 })
+        .unwrap();
     assert!(app.document().dirty());
     let master_pan = ParamRef::Out {
         rack: RackRef::Master,
         param: OutParam::Pan,
     };
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(Action::LiveValue {
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
+    app.live(cadence_app::LiveOp::LiveValue {
         target: master_pan,
         value: Some(0.65),
     })
     .unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 12 })
+    app.live(cadence_app::LiveOp::Advance { steps: 12 })
         .unwrap();
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::LoadTake,
     ))
     .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.apply(request.complete(Some(target_take_path.clone())))
+    app.session(request.complete(Some(target_take_path.clone())))
         .unwrap();
     app.press_keys(["s"]).unwrap();
     assert_eq!(
@@ -561,12 +580,12 @@ fn unavailable_take_directory_keeps_arming_and_settings_atomic() {
     let blocked = dir.path().join("blocked");
     std::fs::write(&blocked, b"not a directory").unwrap();
     app.attach_session(blocked, None).unwrap();
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
     let clock = app.playback().live_state();
     let window = app.playback().audio_score().clone();
     let segment = app.playback().performance().heard_segment();
     assert!(app
-        .apply(Action::CueSong {
+        .live(cadence_app::LiveOp::CueSong {
             step: 8,
             play: true
         })
@@ -574,11 +593,13 @@ fn unavailable_take_directory_keeps_arming_and_settings_atomic() {
     assert_eq!(app.playback().live_state(), clock);
     assert_eq!(app.playback().audio_score(), &window);
     assert_eq!(app.playback().performance().heard_segment(), segment);
-    app.apply(Action::SetTakeArmed { armed: false }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 12 })
+    app.live(cadence_app::LiveOp::set_take_armed(false))
         .unwrap();
-    assert!(app.apply(Action::SetTakeArmed { armed: true }).is_err());
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 12 })
+        .unwrap();
+    assert!(app.live(cadence_app::LiveOp::set_take_armed(true)).is_err());
     assert!(!app.playback().takes().is_armed());
     assert!(app.playback().takes().recording().is_none());
 
@@ -606,43 +627,48 @@ fn unavailable_take_directory_keeps_arming_and_settings_atomic() {
     assert_eq!(app.editor().workspace().monitor_visible(), !visible);
     assert!(app.playback().takes().is_armed());
     assert_eq!(app.playback().takes().recording(), Some((12, 0)));
-    app.apply(Action::Stop).unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
 }
 
 #[test]
 fn failed_take_saves_can_be_retried_after_stop_without_overwriting_the_performance() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("project.json"));
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(Action::SetTempo { bpm: 153.0 }).unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 32 })
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 153.0 })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 32 })
         .unwrap();
     let blocked = dir.path().join("blocked");
     std::fs::write(&blocked, b"not a directory").unwrap();
     let invalid = blocked.join("take.jsonl");
     assert!(app
-        .apply(Action::SaveTake {
+        .session(cadence_app::SessionOp::SaveTake {
             path: Some(invalid.clone())
         })
         .is_err());
-    app.apply(Action::SetTempo { bpm: 155.0 }).unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 32 })
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 155.0 })
         .unwrap();
-    app.apply(Action::Stop).unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 32 })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
     let take = app.playback().current_take().unwrap();
     assert_eq!(take.events.len(), 2);
     for _ in 0..2 {
         assert!(app
-            .apply(Action::SaveTake {
+            .session(cadence_app::SessionOp::SaveTake {
                 path: Some(invalid.clone())
             })
             .is_err());
-        assert!(app.apply(Action::Play { playing: true }).is_err());
-        assert!(!app.apply(cadence_app::StudioCommand::Quit).unwrap().quit);
+        assert!(app
+            .live(cadence_app::LiveOp::Play { playing: true })
+            .is_err());
+        assert!(!app.studio(cadence_app::StudioCommand::Quit).unwrap().quit);
         assert_eq!(app.playback().current_take().unwrap().events.len(), 2);
     }
-    app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
     let recovery_required = |app: &App| {
         snap_view(app)
             .decks
@@ -650,13 +676,13 @@ fn failed_take_saves_can_be_retried_after_stop_without_overwriting_the_performan
             .any(|deck| matches!(&deck.view, DeckView::Take(view) if view.recovery_required))
     };
     assert!(recovery_required(&app));
-    app.apply(cadence_app::pointer::PerformanceOp::OpenTakeSave)
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::OpenTakeSave)
         .unwrap();
     assert_eq!(app.bindings().mode_name(), "FILES");
     app.press_keys(["Esc"]).unwrap();
     assert!(recovery_required(&app));
     let path = dir.path().join("rescued.take.jsonl");
-    app.apply(Action::SaveTake {
+    app.session(cadence_app::SessionOp::SaveTake {
         path: Some(path.clone()),
     })
     .unwrap();
@@ -666,17 +692,19 @@ fn failed_take_saves_can_be_retried_after_stop_without_overwriting_the_performan
         cadence_formats::take::write_take_jsonl(&saved).unwrap(),
         cadence_formats::take::write_take_jsonl(&take).unwrap()
     );
-    app.apply(Action::Play { playing: true }).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
     assert_eq!(app.playback().takes().recording(), Some((0, 0)));
 }
 
 fn record_pass(app: &mut App) -> PathBuf {
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    let path = app.playback().takes().active_path().unwrap().to_owned();
-    app.apply(cadence_app::Action::Advance { steps: 16 })
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
         .unwrap();
-    app.apply(Action::Stop).unwrap();
+    let path = app.playback().takes().active_path().unwrap().to_owned();
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
     assert_eq!(
         app.playback().takes().last_sealed_path(),
         Some(path.as_path())
@@ -706,7 +734,8 @@ fn shared_directory_retention(root: &std::path::Path, io: Arc<dyn cadence_app::H
     }
     let first = record_pass(&mut app);
     assert_eq!(first.parent(), Some(managed.as_path()));
-    app.apply(Action::SaveTake { path: None }).unwrap();
+    app.session(cadence_app::SessionOp::SaveTake { path: None })
+        .unwrap();
     let saved = io
         .read_dir(&dir)
         .unwrap()
@@ -718,7 +747,7 @@ fn shared_directory_retention(root: &std::path::Path, io: Arc<dyn cadence_app::H
     assert_eq!(expected.end_step, 16);
     // An explicit Save As must never turn into another rolling journal.
     assert!(app
-        .apply(Action::SaveTake {
+        .session(cadence_app::SessionOp::SaveTake {
             path: Some(first.clone())
         })
         .is_err());
@@ -747,7 +776,7 @@ fn shared_directory_retention(root: &std::path::Path, io: Arc<dyn cadence_app::H
     }
     let mut reopened = new_session();
     reopened
-        .apply(Action::LoadTake {
+        .session(cadence_app::SessionOp::LoadTake {
             path: saved.clone(),
         })
         .unwrap();
@@ -755,7 +784,9 @@ fn shared_directory_retention(root: &std::path::Path, io: Arc<dyn cadence_app::H
         reopened.playback().current_take().unwrap().end_step,
         expected.end_step
     );
-    reopened.apply(Action::DiscardTake).unwrap();
+    reopened
+        .session(cadence_app::SessionOp::DiscardTake)
+        .unwrap();
     assert!(
         io.is_file(&saved),
         "a loaded take is never a discardable journal"
@@ -782,19 +813,19 @@ fn discard_removes_only_the_displayed_writer_and_protects_replacements() {
     let mut app = hermetic_app(Project::demo(), root.path().join("project.json"));
     app.attach_session(root.path().join("takes"), None).unwrap();
     let prior = record_pass(&mut app);
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 8 })
+    app.live(cadence_app::LiveOp::Play { playing: true })
         .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 8 }).unwrap();
     let current = app.playback().takes().active_path().unwrap().to_owned();
-    app.apply(Action::DiscardTake).unwrap();
+    app.session(cadence_app::SessionOp::DiscardTake).unwrap();
     assert!(!current.exists());
     assert!(prior.is_file());
-    app.apply(Action::Stop).unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
     let replaced = record_pass(&mut app);
     crate::common::test_os_host_io()
         .write_atomic(&replaced, 64, b"unrelated", WriteMode::Replace)
         .unwrap();
-    app.apply(Action::DiscardTake).unwrap();
+    app.session(cadence_app::SessionOp::DiscardTake).unwrap();
     assert_eq!(
         crate::common::test_os_host_io()
             .read_bounded(&replaced, 64)
@@ -819,8 +850,9 @@ fn read_only_journal_cleanup_reports_a_warning_without_losing_a_sealed_take() {
         record_pass(&mut app);
     }
     let automatic_cleanup = app.playback().takes().cleanup_warning().is_none();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 16 })
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
         .unwrap();
     let journal = app.playback().takes().active_path().unwrap().to_owned();
     let dir = journal.parent().unwrap();
@@ -828,7 +860,7 @@ fn read_only_journal_cleanup_reports_a_warning_without_losing_a_sealed_take() {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
     // Privileged CI users may still have permission to unlink files.
     let read_only = std::fs::File::create_new(dir.join("permission-probe")).is_err();
-    let stopped = app.apply(Action::Stop);
+    let stopped = app.live(cadence_app::LiveOp::Stop);
     std::fs::set_permissions(dir, original).unwrap();
     stopped.unwrap();
     assert!(!app.playback().playing());
@@ -849,7 +881,7 @@ fn read_only_journal_cleanup_reports_a_warning_without_losing_a_sealed_take() {
         assert!(snap_view(&app).chrome.status_alert);
     }
     let copy = root.path().join("retained.take.jsonl");
-    app.apply(Action::SaveTake {
+    app.session(cadence_app::SessionOp::SaveTake {
         path: Some(copy.clone()),
     })
     .unwrap();
@@ -875,7 +907,7 @@ fn suggested_take_destination_cannot_overwrite_a_file_created_during_selection()
     let mut app = hermetic_app(Project::demo(), root.path().join("song.json"));
     app.attach_session(root.path().join("takes"), None).unwrap();
     record_pass(&mut app);
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::SaveTake,
     ))
     .unwrap();
@@ -897,7 +929,8 @@ fn suggested_take_destination_cannot_overwrite_a_file_created_during_selection()
     assert_eq!(app.playback().current_take().unwrap().end_step, 16);
     assert_eq!(app.bindings().mode_name(), "FILES");
     app.press_keys(["Esc"]).unwrap();
-    app.apply(Action::SaveTake { path: None }).unwrap();
+    app.session(cadence_app::SessionOp::SaveTake { path: None })
+        .unwrap();
     assert!(app.playback().takes().require_saved_recovery().is_ok());
     assert_eq!(
         crate::common::test_os_host_io()
@@ -906,12 +939,12 @@ fn suggested_take_destination_cannot_overwrite_a_file_created_during_selection()
         b"other recording"
     );
     // The native Save As dialog can grant replacement authority.
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::SaveTake,
     ))
     .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.apply(request.complete(Some(path.clone()))).unwrap();
+    app.session(request.complete(Some(path.clone()))).unwrap();
     assert_eq!(
         crate::common::test_os_host_io()
             .load_take(&path, false)
@@ -929,13 +962,14 @@ fn memory_take_creation_respects_file_identity_at_publication() {
     let io = Arc::new(MemoryHostIo::new("/virtual"));
     let mut app = App::new_with_host_io(Project::demo(), "song.json".into(), io.clone()).unwrap();
     app.attach_session("takes".into(), None).unwrap();
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 16 })
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
         .unwrap();
     let active = app.playback().takes().active_path().unwrap().to_owned();
     io.insert_file(&active, b"someone else's file");
-    app.apply(Action::Stop).unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
     assert!(app.playback().takes().last_sealed_path().is_none());
     assert!(app.playback().takes().require_saved_recovery().is_err());
     assert_eq!(
@@ -948,7 +982,7 @@ fn memory_take_creation_respects_file_identity_at_publication() {
     io.insert_file(dest, b"other recording");
     assert!(io.save_take(dest, &take, WriteMode::CreateNew).is_err());
     assert_eq!(io.read_bounded(dest, 64).unwrap(), b"other recording");
-    app.apply(Action::SaveTake {
+    app.session(cadence_app::SessionOp::SaveTake {
         path: Some(dest.into()),
     })
     .unwrap();
@@ -956,7 +990,7 @@ fn memory_take_creation_respects_file_identity_at_publication() {
 
     let managed = record_pass(&mut app);
     io.insert_take(&managed, take);
-    app.apply(Action::DiscardTake).unwrap();
+    app.session(cadence_app::SessionOp::DiscardTake).unwrap();
     assert_eq!(io.load_take(&managed, false).unwrap().end_step, 16);
     assert!(app.playback().takes().cleanup_warning().is_some());
 }

@@ -44,9 +44,9 @@ fn click_at(
 fn presets() -> App {
     let mut app = demo_app();
     let rack = app.document().project().voice_racks().next().unwrap().id;
-    app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack)))
+    app.studio(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack)))
         .unwrap();
-    app.apply(cadence_app::StudioCommand::BrowsePresets(
+    app.studio(cadence_app::StudioCommand::BrowsePresets(
         app.editor()
             .workspace()
             .active_voice_rack(app.document().project()),
@@ -102,7 +102,7 @@ fn changing_the_filter_or_reopening_identical_presets_interrupts_a_double_click(
             .preset_browser()
             .unwrap();
         if reopen {
-            app.apply(cadence_app::StudioCommand::BrowsePresets(
+            app.studio(cadence_app::StudioCommand::BrowsePresets(
                 app.editor()
                     .workspace()
                     .active_voice_rack(app.document().project()),
@@ -149,7 +149,7 @@ fn stale_palette_clicks_are_rejected_at_paint_press_and_release() {
     let mut app = demo_app();
     let mut ctrl = PointerController::new();
     let start = Instant::now();
-    app.apply(cadence_app::StudioCommand::OpenPalette).unwrap();
+    app.studio(cadence_app::StudioCommand::OpenPalette).unwrap();
     app.press_keys([cadence_app::KeyStep::text("mix")]).unwrap();
     let (first, dl) = scene(&app);
     let [x, y] = center(&dl, OverlayHit::Row(0));
@@ -162,7 +162,7 @@ fn stale_palette_clicks_are_rejected_at_paint_press_and_release() {
         &first,
         dl.hits(),
     );
-    app.apply(cadence_app::StudioCommand::OpenPalette).unwrap();
+    app.studio(cadence_app::StudioCommand::OpenPalette).unwrap();
     app.press_keys([cadence_app::KeyStep::text("mix")]).unwrap();
     let (second, fresh) = scene(&app);
     ctrl.handle_event_at(
@@ -218,7 +218,7 @@ fn a_keyboard_launched_sheet_starts_a_new_click_sequence() {
 fn a_held_ray_cannot_fire_on_a_different_ring_or_reopened_menu() {
     for reopen in [true, false] {
         let mut app = demo_app();
-        app.apply(cadence_app::StudioCommand::GoDeck(DeckKind::Mixer))
+        app.studio(cadence_app::StudioCommand::GoDeck(DeckKind::Mixer))
             .unwrap();
         let mut ctrl = PointerController::new();
         let (frame, dl) = scene(&app);
@@ -242,12 +242,12 @@ fn a_held_ray_cannot_fire_on_a_different_ring_or_reopened_menu() {
         );
         let old_stamp = original.overlay_stamp.as_ref().unwrap();
         if reopen {
-            app.apply(cadence_app::StudioCommand::DismissOverlay)
+            app.studio(cadence_app::StudioCommand::DismissOverlay)
                 .unwrap();
-            app.apply(cadence_app::Command::OpenMenu(
+            app.open_menu(
                 cadence_app::RadialTarget::Leader(cadence_app::RadialLeader::Go),
                 cadence_app::RadialOrigin::Keyboard,
-            ))
+            )
             .unwrap();
         } else {
             app.press_keys(["f"]).unwrap();
@@ -259,10 +259,160 @@ fn a_held_ray_cannot_fire_on_a_different_ring_or_reopened_menu() {
         let focused = app.layout().focus();
         ctrl.finish_key_pie('g', &mut app, &current);
         assert_eq!(app.editor().overlays().radial(), Some(&active));
-        app.apply(old_stamp.respond(SheetOp::Ring(RingOp::Activate { index: 0 })))
+        app.pointer_overlay(old_stamp.respond(SheetOp::Ring(RingOp::Activate { index: 0 })))
             .unwrap();
         assert_eq!(app.editor().overlays().radial(), Some(&active));
         assert_eq!(app.layout().focus(), focused);
         assert_eq!(ctrl.active_pie_key(), None);
     }
+}
+
+#[test]
+fn confirmation_and_file_hub_buttons_match_rendered_shortcuts_and_hits() {
+    use cadence_app::view::OverlayView;
+
+    let mut app = demo_app();
+    let mut ctrl = PointerController::new();
+    let start = Instant::now();
+
+    // 1. File Hub header action pill renders binding shortcut and dispatches native file dialog.
+    app.studio(cadence_app::StudioCommand::FileHub(
+        cadence_app::FileHubTarget::Tab(cadence_app::FileHubTab::Quick),
+    ))
+    .unwrap();
+    let (frame, dl) = scene(&app);
+    let Some(OverlayView::FileHub(hub)) = &frame.overlay else {
+        panic!("expected FileHub overlay");
+    };
+    assert_eq!(hub.actions.len(), 1);
+    assert_eq!(hub.actions[0].label, "Native Finder");
+    assert_eq!(hub.actions[0].shortcut, "F");
+    assert!(dl.text_runs().any(|r| r.text.contains("Native Finder · F")));
+    let [fx, fy] = center(&dl, OverlayHit::ActionButton(0));
+    let mods = PointerMods::default();
+    let button = PointerButtonKind::Left;
+    ctrl.handle_event_at(
+        start,
+        PointerEvent::ButtonDown {
+            x: fx,
+            y: fy,
+            button,
+            mods,
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    let finder = ctrl.handle_event_at(
+        start,
+        PointerEvent::ButtonUp {
+            x: fx,
+            y: fy,
+            button,
+            mods,
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    assert_eq!(
+        finder.outcome.file_dialog.unwrap().description(),
+        &cadence_app::FileDialogKind::OpenProject
+    );
+    app.studio(cadence_app::StudioCommand::DismissOverlay)
+        .unwrap();
+
+    // 2. Two-button Confirmation ([0=Delete (Y/Enter), 1=Cancel (Esc)]).
+    let lane_id = app.document().project().lanes[0].id;
+    let lanes_before = app.document().project().lanes.len();
+    app.studio(cadence_app::StudioCommand::DeleteEntity(
+        cadence_app::EntityRef::Lane(lane_id),
+    ))
+    .unwrap();
+    let (frame, dl) = scene(&app);
+    let Some(OverlayView::Confirm { buttons, .. }) = &frame.overlay else {
+        panic!("expected Delete confirmation overlay");
+    };
+    let pairs: Vec<(&str, &str)> = buttons
+        .iter()
+        .map(|b| (b.label.as_str(), b.shortcut.as_str()))
+        .collect();
+    assert_eq!(pairs, vec![("Delete", "Y/Enter"), ("Cancel", "Esc")]);
+    for (idx, (label, shortcut)) in pairs.iter().enumerate() {
+        assert!(dl
+            .hits()
+            .find_target(HitTarget::Overlay(OverlayHit::ActionButton(idx)))
+            .is_some());
+        assert!(dl.text_runs().any(|r| r.text.contains(label)));
+        assert!(dl.text_runs().any(|r| r.text.contains(shortcut)));
+    }
+    let cancel_pos = center(&dl, OverlayHit::ActionButton(1));
+    click_at(
+        &mut ctrl,
+        &mut app,
+        start + Duration::from_secs(1),
+        &frame,
+        &dl,
+        cancel_pos,
+    );
+    assert!(!app.bindings().confirming());
+    assert_eq!(app.document().project().lanes.len(), lanes_before);
+
+    app.studio(cadence_app::StudioCommand::DeleteEntity(
+        cadence_app::EntityRef::Lane(lane_id),
+    ))
+    .unwrap();
+    let (frame, dl) = scene(&app);
+    let confirm_pos = center(&dl, OverlayHit::ActionButton(0));
+    click_at(
+        &mut ctrl,
+        &mut app,
+        start + Duration::from_secs(2),
+        &frame,
+        &dl,
+        confirm_pos,
+    );
+    assert!(!app.bindings().confirming());
+    assert_eq!(app.document().project().lanes.len(), lanes_before - 1);
+
+    // 3. Three-button dirty Quit Confirmation ([0=Save & Quit (S), 1=Discard & Quit (Y/Enter), 2=Cancel (Esc)]).
+    assert!(app.document().dirty());
+    let _ = app.studio(cadence_app::StudioCommand::Quit).unwrap();
+    let (frame, dl) = scene(&app);
+    let Some(OverlayView::Confirm { buttons, .. }) = &frame.overlay else {
+        panic!("expected dirty Quit confirmation overlay");
+    };
+    let dirty_pairs: Vec<(&str, &str)> = buttons
+        .iter()
+        .map(|b| (b.label.as_str(), b.shortcut.as_str()))
+        .collect();
+    assert_eq!(
+        dirty_pairs,
+        vec![
+            ("Save & Quit", "S"),
+            ("Discard & Quit", "Y/Enter"),
+            ("Cancel", "Esc"),
+        ]
+    );
+    let mut prev_x = f32::NEG_INFINITY;
+    for (idx, (label, shortcut)) in dirty_pairs.iter().enumerate() {
+        let entry = dl
+            .hits()
+            .find_target(HitTarget::Overlay(OverlayHit::ActionButton(idx)))
+            .unwrap();
+        assert!(entry.bounds.x > prev_x);
+        prev_x = entry.bounds.x;
+        assert!(dl.text_runs().any(|r| r.text.contains(label)));
+        assert!(dl.text_runs().any(|r| r.text.contains(shortcut)));
+    }
+    let cancel_pos = center(&dl, OverlayHit::ActionButton(2));
+    click_at(
+        &mut ctrl,
+        &mut app,
+        start + Duration::from_secs(3),
+        &frame,
+        &dl,
+        cancel_pos,
+    );
+    assert!(!app.bindings().confirming());
 }

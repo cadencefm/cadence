@@ -45,6 +45,12 @@ pub(in crate::pointer) enum ScoreDrag {
     },
 }
 
+pub(super) enum ScoreStep {
+    Drag(DragOp),
+    Score(ScoreOp),
+    Redraw,
+}
+
 impl ScoreDrag {
     pub(in crate::pointer) fn edits_document(&self) -> bool {
         match self {
@@ -58,7 +64,7 @@ impl ScoreDrag {
             Self::OrbitPhase { .. } => true,
         }
     }
-    pub(super) fn step(&mut self, motion: Motion, out: &mut Output) {
+    pub(super) fn step(&mut self, motion: Motion, emit: &mut impl FnMut(ScoreStep)) {
         let Motion {
             pos,
             frame,
@@ -77,7 +83,7 @@ impl ScoreDrag {
                     let step = arrange_step_at_x(*bounds, pos[0], arrange);
                     if *last_step != Some(step) {
                         *last_step = Some(step);
-                        out.emit(ScoreOp::SeekArrangeStep { step });
+                        emit(ScoreStep::Score(ScoreOp::SeekArrangeStep { step }));
                     }
                 }
             }
@@ -124,7 +130,7 @@ impl ScoreDrag {
                 if next != *last_sent {
                     *last_sent = next;
                     if *duplicate_on_drop && !*resize {
-                        out.redraw();
+                        emit(ScoreStep::Redraw);
                         return;
                     }
                     let op = if *resize {
@@ -140,7 +146,7 @@ impl ScoreDrag {
                             new_start_step: next,
                         }
                     };
-                    out.emit(op);
+                    emit(ScoreStep::Drag(op));
                 }
             }
             Self::MultiPlacement {
@@ -200,13 +206,13 @@ impl ScoreDrag {
                     *last_delta = (next_dl, next_ds);
                     *cur_row_y = next_row_y;
                     if *duplicate_on_drop {
-                        out.redraw();
+                        emit(ScoreStep::Redraw);
                     } else if delta_changed {
-                        out.emit(DragOp::MoveArrangePlacementsGroup {
+                        emit(ScoreStep::Drag(DragOp::MoveArrangePlacementsGroup {
                             items: items.clone(),
                             delta_lane: next_dl,
                             delta_steps: next_ds,
-                        });
+                        }));
                     }
                 }
             }
@@ -232,10 +238,10 @@ impl ScoreDrag {
                 }
                 if *last_sent != Some(offset_steps) {
                     *last_sent = Some(offset_steps);
-                    out.emit(DragOp::SetPlacementOffset {
+                    emit(ScoreStep::Drag(DragOp::SetPlacementOffset {
                         placement_id: *placement_id,
                         offset_steps,
-                    });
+                    }));
                 }
             }
         }

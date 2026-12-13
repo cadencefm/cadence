@@ -1,7 +1,12 @@
 //! Phrase Bloom durations, pitch choices and lens-local interaction.
 mod ghosts;
-use super::Reply;
 use crate::controller::dispatch::SelectionEdit;
+
+/// Phrase Bloom can only display status or produce a material phrase edit.
+pub(in crate::controller) enum BloomOutcome {
+    Message(String),
+    Select(SelectionEdit),
+}
 use crate::view::{ComposeContinuationView, ComposePetalView};
 use crate::{commands::BloomAction, workspace::MaterialContext, Id};
 
@@ -353,24 +358,26 @@ impl crate::workspace::Workspace {
     pub(in crate::controller::editor) fn toggle_phrase_bloom(
         &mut self,
         project: &crate::Project,
-    ) -> Reply {
+    ) -> String {
         if !self.pattern_canvas_focused()
             || !self.material_context(project).can_edit_current_node_notes()
         {
             self.set_bloom_active(false);
-            return Reply::Message(
-                "Select an editable Notes pattern to toggle Phrase Bloom".into(),
-            );
+            return "Select an editable Notes pattern to toggle Phrase Bloom".into();
         }
         if self.bloom().active() {
-            self.bloom_action(BloomAction::Close)
+            self.set_bloom_active(false);
+            "Phrase Bloom halo closed".into()
         } else {
             self.set_bloom_active(true);
-            Reply::Message("Phrase Bloom · Choose a continuation".into())
+            "Phrase Bloom · Choose a continuation".into()
         }
     }
 
-    pub(in crate::controller::editor) fn bloom_action(&mut self, action: BloomAction) -> Reply {
+    pub(in crate::controller::editor) fn bloom_action(
+        &mut self,
+        action: BloomAction,
+    ) -> BloomOutcome {
         let edit = match action {
             BloomAction::Duration(_) | BloomAction::Dotted => {
                 if let BloomAction::Duration(ticks) = action {
@@ -384,11 +391,11 @@ impl crate::workspace::Workspace {
                 } else {
                     ""
                 };
-                return Reply::Message(format!("Compose duration → {length}{dot}"));
+                return BloomOutcome::Message(format!("Compose duration → {length}{dot}"));
             }
             BloomAction::BeginTuplet => {
                 let active = self.toggle_tuplet();
-                return Reply::Message(
+                return BloomOutcome::Message(
                     if active {
                         "Choose a tuplet subdivision"
                     } else {
@@ -399,11 +406,11 @@ impl crate::workspace::Workspace {
             }
             BloomAction::CancelTuplet => {
                 self.cancel_tuplet();
-                return Reply::Message("Cancelled tuplet split".into());
+                return BloomOutcome::Message("Cancelled tuplet split".into());
             }
             BloomAction::Close => {
                 self.set_bloom_active(false);
-                return Reply::Message("Phrase Bloom halo closed".into());
+                return BloomOutcome::Message("Phrase Bloom halo closed".into());
             }
             BloomAction::Petal(index) => PhraseEdit::Continue(index),
             BloomAction::Split(divisor) => {
@@ -414,7 +421,7 @@ impl crate::workspace::Workspace {
             BloomAction::Voicing => PhraseEdit::Voicing(None),
             BloomAction::Triad(op) => PhraseEdit::Triad(op),
         };
-        Reply::Select(SelectionEdit::Phrase(edit))
+        BloomOutcome::Select(SelectionEdit::Phrase(edit))
     }
 
     /// Project the 10-petal `ComposeContinuationView` for Pattern `Notes` when Compose Halo is active.

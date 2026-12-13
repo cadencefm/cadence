@@ -1,12 +1,18 @@
 //! Follow the linked curve, filter source or selected material input.
 use super::*;
 
+/// Narrow outcome of following the focused source link.
+pub(in crate::controller) enum FollowSourceOutcome {
+    OpenNode(Id),
+    Message(&'static str),
+}
+
 impl Editor {
     pub(in crate::controller) fn follow_source(
         &self,
         doc: &Document,
         params: Parameters<'_>,
-    ) -> Result<Reply> {
+    ) -> Result<FollowSourceOutcome> {
         let project = doc.project();
         let w = self.workspace();
         if self.deck_focused() {
@@ -16,16 +22,16 @@ impl Editor {
                 | ControlTarget::ControlStage { curve: node, .. },
             ) = target
             {
-                return Ok(Reply::command(StudioCommand::OpenNode(node)));
+                return Ok(FollowSourceOutcome::OpenNode(node));
             }
             if let Detail::Effect(id) = w.detail() {
                 if let Some((_, dev)) = project.device(id) {
                     if let cadence_core::mixer::EffectKind::Filter(fp) = dev.kind {
                         if let Some(node) = fp.env_node_id {
-                            return Ok(Reply::command(StudioCommand::OpenNode(node)));
+                            return Ok(FollowSourceOutcome::OpenNode(node));
                         }
                         if matches!(target, Some(ControlTarget::FilterEnvSource(_))) {
-                            return Ok(Reply::Message("Filter uses the Groove Bank · choose a node or fork the active groove".into()));
+                            return Ok(FollowSourceOutcome::Message("Filter uses the Groove Bank · choose a node or fork the active groove"));
                         }
                     }
                 }
@@ -49,8 +55,6 @@ impl Editor {
         } else {
             None
         };
-        Ok(Reply::command(StudioCommand::OpenNode(
-            source.unwrap_or(node),
-        )))
+        Ok(FollowSourceOutcome::OpenNode(source.unwrap_or(node)))
     }
 }

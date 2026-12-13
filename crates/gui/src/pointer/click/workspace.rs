@@ -13,17 +13,15 @@ impl Click<'_> {
         } = self;
         match h {
             ChromeHit::SoundRack { tile, lane, rack } => {
-                apply_op(
-                    app,
-                    WorkspaceOp::OpenSoundRack { tile, lane, rack },
+                record_outcome(
+                    app.view(WorkspaceOp::OpenSoundRack { tile, lane, rack }),
                     outcome,
                     redraw,
                 );
             }
             ChromeHit::PlayToggle | ChromeHit::AuditionBadge => {
-                apply_op(
-                    app,
-                    cadence_app::StudioCommand::PlayOrStopPreview,
+                record_outcome(
+                    app.studio(cadence_app::StudioCommand::PlayOrStopPreview),
                     outcome,
                     redraw,
                 );
@@ -36,108 +34,117 @@ impl Click<'_> {
                 if frame.chrome.mode_kind == cadence_app::view::UiModeKind::Compose
                     || on_editable_pattern
                 {
-                    apply_op(
-                        app,
-                        MaterialOp::TogglePhraseBloom { tile: None },
+                    record_outcome(
+                        app.pointer_material(MaterialOp::TogglePhraseBloom { tile: None }),
                         outcome,
                         redraw,
                     );
                 } else {
-                    apply_op(app, OverlayOp::OpenGoMenu, outcome, redraw);
+                    record_outcome(app.pointer_overlay(OverlayOp::OpenGoMenu), outcome, redraw);
                 }
             }
             ChromeHit::ClipClear => {
-                apply_op(
-                    app,
-                    cadence_app::Action::ClearMeters { rack: None },
+                record_outcome(
+                    app.live(cadence_app::LiveOp::ClearMeters { rack: None }),
                     outcome,
                     redraw,
                 );
             }
             ChromeHit::FollowToggle => {
-                apply_op(app, cadence_app::Action::ToggleFollow, outcome, redraw);
+                record_outcome(
+                    app.live(cadence_app::LiveOp::toggle_follow()),
+                    outcome,
+                    redraw,
+                );
             }
             ChromeHit::SongPropsOpen => {
-                apply_op(app, OverlayOp::SongProperties, outcome, redraw);
+                record_outcome(
+                    app.pointer_overlay(OverlayOp::SongProperties),
+                    outcome,
+                    redraw,
+                );
             }
             ChromeHit::FileHubOpen => {
-                apply_op(app, OverlayOp::FileHub, outcome, redraw);
+                record_outcome(app.pointer_overlay(OverlayOp::FileHub), outcome, redraw);
             }
             ChromeHit::PaletteOpen => {
-                apply_op(app, OverlayOp::Palette, outcome, redraw);
+                record_outcome(app.pointer_overlay(OverlayOp::Palette), outcome, redraw);
             }
             ChromeHit::HelpOpen => {
-                apply_op(app, OverlayOp::Help, outcome, redraw);
+                record_outcome(app.pointer_overlay(OverlayOp::Help), outcome, redraw);
             }
-            ChromeHit::AudioDevices => apply_op(
-                app,
-                PerformanceOp::OpenDevices(cadence_app::view::DevicesTab::Audio),
-                outcome,
-                redraw,
-            ),
+            ChromeHit::AudioDevices => {
+                record_outcome(
+                    app.pointer_performance(PerformanceOp::OpenDevices(
+                        cadence_app::view::DevicesTab::Audio,
+                    )),
+                    outcome,
+                    redraw,
+                );
+            }
             ChromeHit::AddTile => {
-                apply_op(
-                    app,
-                    OverlayOp::OpenRadial {
+                record_outcome(
+                    app.pointer_overlay(OverlayOp::OpenRadial {
                         target: RadialTarget::AddTile,
                         anchor_x: pos[0],
                         anchor_y: pos[1],
-                    },
+                    }),
                     outcome,
                     redraw,
                 );
             }
             ChromeHit::MacroBadge => {
-                apply_op(
-                    app,
-                    WorkspaceOp::OpenDeck(DeckKind::Macros),
+                record_outcome(
+                    app.view(WorkspaceOp::OpenDeck(DeckKind::Macros)),
                     outcome,
                     redraw,
                 );
             }
             ChromeHit::RecordBadge(kind) => {
-                apply_op(app, WorkspaceOp::OpenDeck(kind), outcome, redraw);
+                record_outcome(app.view(WorkspaceOp::OpenDeck(kind)), outcome, redraw);
             }
             ChromeHit::TrailCrumb(i) => {
-                apply_op(app, WorkspaceOp::ActivateTrailCrumb(i), outcome, redraw);
+                record_outcome(
+                    app.view(WorkspaceOp::ActivateTrailCrumb(i)),
+                    outcome,
+                    redraw,
+                );
             }
             ChromeHit::SplitGutter { .. } => {}
             ChromeHit::TileLensButton(tile) => {
-                apply_op(app, WorkspaceOp::FocusTile(tile), outcome, redraw);
-                apply_op(
-                    app,
-                    OverlayOp::OpenRadial {
+                record_outcome(app.view(WorkspaceOp::FocusTile(tile)), outcome, redraw);
+                record_outcome(
+                    app.pointer_overlay(OverlayOp::OpenRadial {
                         target: RadialTarget::TileLens { tile },
                         anchor_x: pos[0],
                         anchor_y: pos[1],
-                    },
+                    }),
                     outcome,
                     redraw,
                 );
             }
             ChromeHit::TilePinButton(tile) => {
-                apply_op(app, WorkspaceOp::ToggleTilePin(tile), outcome, redraw);
+                record_outcome(app.view(WorkspaceOp::ToggleTilePin(tile)), outcome, redraw);
             }
             ChromeHit::TileZoomButton(tile) => {
-                apply_op(app, WorkspaceOp::ToggleTileZoom(tile), outcome, redraw);
+                record_outcome(app.view(WorkspaceOp::ToggleTileZoom(tile)), outcome, redraw);
             }
             ChromeHit::TileSplitButton(tile) => {
-                apply_op(
-                    app,
-                    WorkspaceOp::SplitTile {
+                record_outcome(
+                    app.view(WorkspaceOp::SplitTile {
                         tile,
                         axis: SplitAxis::Horizontal,
                         kind: None,
-                    },
+                    }),
                     outcome,
                     redraw,
                 );
             }
             ChromeHit::TileCloseButton(tile) => {
-                apply_op(app, WorkspaceOp::CloseTile(tile), outcome, redraw);
+                record_outcome(app.view(WorkspaceOp::CloseTile(tile)), outcome, redraw);
             }
             ChromeHit::TileHeader(tile) | ChromeHit::DeckBody { tile, .. } => {
-                apply_op(app, WorkspaceOp::FocusTile(tile), outcome, redraw);
+                record_outcome(app.view(WorkspaceOp::FocusTile(tile)), outcome, redraw);
             }
         }
     }

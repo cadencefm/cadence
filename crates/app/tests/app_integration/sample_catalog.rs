@@ -122,7 +122,7 @@ fn roots_only_catalog_excludes_implicit_project_assets_but_keeps_relative_loadin
 
 #[test]
 fn riff_inst_smpl_metadata_defaults_and_folder_import() {
-    use cadence_app::{workflow::SoundChoice, Action, App};
+    use cadence_app::{workflow::SoundChoice, App};
     use cadence_core::{
         material::Project,
         mixer::RackRole,
@@ -207,7 +207,7 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
     .unwrap();
 
     // 1. Creating a Sampler with a sample path applies full smpl loop & root defaults.
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "StrSolo".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Sampler {
@@ -235,7 +235,7 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
     assert_eq!((p.loop_start, p.loop_end), (100, 901));
 
     // 2. Assigning a sample to a blank Sampler via ZoneSetSample applies identical RIFF defaults.
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "StrTwo".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Sampler {
@@ -250,7 +250,7 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
         .selection()
         .voice_rack(app.document().project())
         .unwrap();
-    app.apply(Action::ZoneSetSample {
+    app.author(cadence_app::RackOp::ZoneSetSample {
         rack: Some(two_id),
         path: "./orch/OSTR C4.wav".into(),
     })
@@ -268,7 +268,7 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
     assert_eq!((p2.loop_start, p2.loop_end), (100, 901));
 
     // 3. ZoneSetSample on a Kit Rack applies full 7-byte inst + smpl + one_shot=false.
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "StrZones".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Template(RackTemplate::Kit)),
@@ -280,7 +280,7 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
         .selection()
         .voice_rack(app.document().project())
         .unwrap();
-    app.apply(Action::ZoneSetSample {
+    app.author(cadence_app::RackOp::ZoneSetSample {
         rack: Some(kit_id),
         path: "./orch/OSTR C4.wav".into(),
     })
@@ -306,7 +306,7 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
 
     // 4. ZoneImportFolder builds sorted contiguous midpoint key splits spanning 0..=127 + undo.
     let before_import = app.document().project().clone();
-    app.apply(Action::ZoneImportFolder {
+    app.author(cadence_app::RackOp::ZoneImportFolder {
         rack: Some(kit_id),
         folder: "./violin".into(),
     })
@@ -361,6 +361,6 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
     );
 
     // Atomic undo restores previous zones cleanly.
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &before_import);
 }

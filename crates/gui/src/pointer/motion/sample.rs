@@ -22,7 +22,7 @@ pub(in crate::pointer) enum SampleDrag {
 }
 
 impl SampleDrag {
-    pub(super) fn step(&mut self, motion: Motion, out: &mut Output) {
+    pub(super) fn step(&mut self, motion: Motion, emit_lens: &mut impl FnMut(LensOp)) {
         let Motion {
             pos, frame, mods, ..
         } = motion;
@@ -38,7 +38,7 @@ impl SampleDrag {
                     let f = sample_frame_at_x(*bounds, pos[0], smp, *full_range);
                     if *last_frame != Some(f) {
                         *last_frame = Some(f);
-                        out.emit(
+                        emit_lens(
                             source
                                 .clone()
                                 .sample(SampleOp::SetSampleCursor { frame: f }),
@@ -88,7 +88,7 @@ impl SampleDrag {
                         SampleOp::MoveSampleSlice { index, frame: next }
                     }
                 };
-                out.emit(source.clone().sample(op));
+                emit_lens(source.clone().sample(op));
             }
         }
     }

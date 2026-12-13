@@ -128,6 +128,25 @@ pub struct RadialHaloView {
     pub value_input_hint: Option<String>,
 }
 
+/// Semantic emphasis role for an interactive overlay action button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayButtonTone {
+    Primary,
+    Destructive,
+    Accent,
+    Neutral,
+}
+
+/// Projected action button shared by overlay rendering and pointer activation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverlayButtonView {
+    pub label: String,
+    pub compact_label: Option<&'static str>,
+    pub shortcut: String,
+    pub tone: OverlayButtonTone,
+    pub emphasized: bool,
+}
+
 #[derive(Clone, Debug)]
 pub enum OverlayView {
     Radial(RadialHaloView),
@@ -143,8 +162,7 @@ pub enum OverlayView {
     Confirm {
         title: &'static str,
         message: String,
-        confirm_label: &'static str,
-        save_label: Option<&'static str>,
+        buttons: Vec<OverlayButtonView>,
     },
     Help(HelpView),
     Settings(SettingsView),
@@ -344,6 +362,8 @@ pub struct FileHubView {
     pub cursor: usize,
     pub scroll_offset: Option<usize>,
     pub preview: String,
+    pub actions: Vec<OverlayButtonView>,
+    pub hints: Vec<(String, String)>,
     pub export_summary: Option<crate::ExportSummary>,
 }
 
@@ -809,6 +829,8 @@ impl crate::view::FrameProjection<'_> {
             cursor: hub.cursor,
             scroll_offset: hub.scroll_offset,
             preview,
+            actions: crate::file_hub::action_views(),
+            hints: self.commands.hints(),
             export_summary: self.playback.last_export().cloned(),
         })
     }
@@ -1361,12 +1383,11 @@ impl super::FrameProjection<'_> {
                 let document = self.playback.document();
                 let takes = self.playback.takes();
                 let (title, message) = self.confirm_prompt()?;
-                let choices = action.choices(document, takes);
+                let buttons = action.choices(document, takes).button_views();
                 Some(OverlayView::Confirm {
                     title,
                     message,
-                    confirm_label: choices.confirm,
-                    save_label: choices.save_label(),
+                    buttons,
                 })
             }
             ActiveOverlay::Radial(_) => self

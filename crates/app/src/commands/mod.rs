@@ -32,6 +32,7 @@ pub use catalog::{Replacement, StudioCommand};
 
 use crate::{KeyCode, Workspace};
 mod hints;
+pub(crate) use hints::confirm_button_shortcut;
 
 /// Read-only keyboard, menu and palette projection for one session observation.
 pub struct CommandView<'a> {
@@ -107,6 +108,7 @@ pub enum TransportCommand {
     CycleEndRule,
     Stop,
     ToggleTakeArmed,
+    SetTakeArmed(bool),
     RestartLoop,
     ToggleAudioRecord,
     OpenRecordDialog,

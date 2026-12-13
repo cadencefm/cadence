@@ -2619,7 +2619,6 @@ mod tests {
     use super::*;
     use crate::host_io::MemoryHostIo;
     use crate::view::DeckView;
-    use crate::Action;
     use crate::App;
     use cadence_core::domain::{NoteGate, Velocity};
     use cadence_core::material::{
@@ -2640,7 +2639,7 @@ mod tests {
             .find(|n| n.name_str() == Some(name))
             .expect("named node")
             .id;
-        app.apply(Action::SelectNode { node }).unwrap();
+        app.view(crate::ViewOp::SelectNode { node }).unwrap();
         let snap = AudioSnapshot::default();
         let frame = app.frame_view(&snap, "");
         frame
@@ -2661,7 +2660,7 @@ mod tests {
             Arc::new(MemoryHostIo::new("/workspace")),
         )
         .unwrap();
-        app.apply(Action::CreateNode {
+        app.author(crate::MaterialEdit::CreateNode {
             name: Some("Sweep".into()),
             body: NodeBody::Values {
                 unit: ValueUnit::Normalized,
@@ -2692,7 +2691,7 @@ mod tests {
             .find(|n| n.name_str() == Some("Sweep"))
             .unwrap()
             .id;
-        app.apply(Action::CreateNode {
+        app.author(crate::MaterialEdit::CreateNode {
             name: Some("ShiftedSweep".into()),
             body: NodeBody::Apply {
                 op: TransformOp::Shift { steps: 4 },
@@ -2702,7 +2701,7 @@ mod tests {
             },
         })
         .unwrap();
-        app.apply(Action::CreateNode {
+        app.author(crate::MaterialEdit::CreateNode {
             name: Some("RevSweep".into()),
             body: NodeBody::Apply {
                 op: TransformOp::Reverse,
@@ -2712,7 +2711,7 @@ mod tests {
             },
         })
         .unwrap();
-        app.apply(Action::CreateNode {
+        app.author(crate::MaterialEdit::CreateNode {
             name: Some("SeedNorm".into()),
             body: NodeBody::SeededValues {
                 unit: ValueUnit::Normalized,
@@ -2723,7 +2722,7 @@ mod tests {
             },
         })
         .unwrap();
-        app.apply(Action::CreateNode {
+        app.author(crate::MaterialEdit::CreateNode {
             name: Some("SeedDeg".into()),
             body: NodeBody::SeededValues {
                 unit: ValueUnit::Degrees,
@@ -3052,12 +3051,10 @@ mod tests {
             assert!(!pattern.focused);
             pattern.page_start
         };
-        app.apply(crate::Action::SetFollow { enabled: true })
-            .unwrap();
+        app.live(crate::LiveOp::set_follow(true)).unwrap();
         assert_eq!(page(&app, false), 80);
         assert_eq!(page(&app, true), 7);
-        app.apply(crate::Action::SetFollow { enabled: false })
-            .unwrap();
+        app.live(crate::LiveOp::set_follow(false)).unwrap();
         assert_eq!(page(&app, false), 7);
         assert_eq!(page(&app, true), 7);
     }
@@ -3253,7 +3250,7 @@ mod tests {
             SectionInstance::new(7, 4, 16),
         ];
         let mut app = App::new_in_memory(project, "visits.json".into()).unwrap();
-        app.apply(Action::Play { playing: true }).unwrap();
+        app.live(crate::LiveOp::Play { playing: true }).unwrap();
         let at = MaterialOccurrence {
             visit: Some(7),
             lane: 2,
@@ -3385,12 +3382,12 @@ mod tests {
         ));
 
         let mut app = App::new_in_memory(project, "material-rack.json".into()).unwrap();
-        app.apply(crate::pointer::WorkspaceOp::ApplyWorkspacePreset(
+        app.view(crate::pointer::WorkspaceOp::ApplyWorkspacePreset(
             WorkspacePreset::Compose,
         ))
         .unwrap();
         let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-        app.apply(crate::pointer::MaterialOp::SelectMaterialStage {
+        app.pointer_material(crate::pointer::MaterialOp::SelectMaterialStage {
             tile,
             node_id: arp_id,
             step: None,
@@ -3399,15 +3396,15 @@ mod tests {
 
         // Step upstream to `Pad Chords` -> `output_node` stays anchored at `Sparkle Arp`,
         // `Placement Out` live monitor appears, and `Harmony` shows as a typed side input!
-        app.apply(crate::pointer::MaterialOp::SelectMaterialStage {
+        app.pointer_material(crate::pointer::MaterialOp::SelectMaterialStage {
             tile,
             node_id: follow_id,
             step: None,
         })
         .unwrap();
-        app.apply(crate::pointer::MaterialOp::ToggleMaterialTrace { tile })
+        app.pointer_material(crate::pointer::MaterialOp::ToggleMaterialTrace { tile })
             .unwrap();
-        app.apply(crate::pointer::MaterialOp::SetMaterialRackTab {
+        app.pointer_material(crate::pointer::MaterialOp::SetMaterialRackTab {
             tile,
             tab: MaterialRackTab::Patchbay,
         })

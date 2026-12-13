@@ -22,7 +22,7 @@ impl Click<'_> {
         redraw: &mut bool,
     ) {
         if let Some(source) = self.tile.and_then(|id| self.frame.lens_source(id)) {
-            apply_op(app, source.sample(action), outcome, redraw);
+            record_outcome(app.pointer_lens(source.sample(action)), outcome, redraw);
         }
     }
 
@@ -71,7 +71,7 @@ impl Click<'_> {
         redraw: &mut bool,
     ) {
         if let Some(source) = self.tile.and_then(|id| self.frame.lens_source(id)) {
-            apply_op(app, source.sound(action), outcome, redraw);
+            record_outcome(app.pointer_lens(source.sound(action)), outcome, redraw);
         }
     }
 
@@ -99,12 +99,11 @@ impl Click<'_> {
             }
             RackHit::ChainOverview => {
                 if let Some(inst) = find_rack_view_for_tile(frame, tile) {
-                    apply_op(
-                        app,
-                        ChainOp::FocusRackChain {
+                    record_outcome(
+                        app.pointer_chain(ChainOp::FocusRackChain {
                             rack: inst.rack_ref,
                             focus: cadence_app::RackChainFocus::Overview,
-                        },
+                        }),
                         outcome,
                         redraw,
                     );
@@ -112,12 +111,11 @@ impl Click<'_> {
             }
             RackHit::ChainOut => {
                 if let Some(inst) = find_rack_view_for_tile(frame, tile) {
-                    apply_op(
-                        app,
-                        ChainOp::FocusRackChain {
+                    record_outcome(
+                        app.pointer_chain(ChainOp::FocusRackChain {
                             rack: inst.rack_ref,
                             focus: cadence_app::RackChainFocus::Out,
-                        },
+                        }),
                         outcome,
                         redraw,
                     );
@@ -125,38 +123,39 @@ impl Click<'_> {
             }
             RackHit::ChainEffect(device_id) => {
                 if let Some(inst) = find_rack_view_for_tile(frame, tile) {
-                    apply_op(
-                        app,
-                        ChainOp::FocusRackChain {
+                    record_outcome(
+                        app.pointer_chain(ChainOp::FocusRackChain {
                             rack: inst.rack_ref,
                             focus: cadence_app::RackChainFocus::Effect(device_id),
-                        },
+                        }),
                         outcome,
                         redraw,
                     );
                 } else {
-                    apply_op(app, ChainOp::OpenEffectDevice(device_id), outcome, redraw);
+                    record_outcome(
+                        app.pointer_chain(ChainOp::OpenEffectDevice(device_id)),
+                        outcome,
+                        redraw,
+                    );
                 }
             }
             RackHit::ChainEffectBypass(device_id) => {
-                apply_op(
-                    app,
-                    ChainOp::ToggleEffectBypass { device_id },
+                record_outcome(
+                    app.pointer_chain(ChainOp::ToggleEffectBypass { device_id }),
                     outcome,
                     redraw,
                 );
             }
             RackHit::AddChainEffect => {
                 if let Some(inst) = find_rack_view_for_tile(frame, tile) {
-                    apply_op(
-                        app,
-                        OverlayOp::OpenRadial {
+                    record_outcome(
+                        app.pointer_overlay(OverlayOp::OpenRadial {
                             target: RadialTarget::AddRackEffect {
                                 rack: inst.rack_ref,
                             },
                             anchor_x: pos[0],
                             anchor_y: pos[1],
-                        },
+                        }),
                         outcome,
                         redraw,
                     );
@@ -164,12 +163,11 @@ impl Click<'_> {
             }
             RackHit::ModulatorPill(mod_id) => {
                 if let Some(inst) = find_rack_view_for_tile(frame, tile) {
-                    apply_op(
-                        app,
-                        ChainOp::FocusRackChain {
+                    record_outcome(
+                        app.pointer_chain(ChainOp::FocusRackChain {
                             rack: inst.rack_ref,
                             focus: cadence_app::RackChainFocus::Modulator(mod_id),
-                        },
+                        }),
                         outcome,
                         redraw,
                     );
@@ -177,12 +175,11 @@ impl Click<'_> {
             }
             RackHit::ModulatorBypass(modulator) => {
                 if let Some(inst) = find_rack_view_for_tile(frame, tile) {
-                    apply_op(
-                        app,
-                        ChainOp::ToggleRackModulatorBypass {
+                    record_outcome(
+                        app.pointer_chain(ChainOp::ToggleRackModulatorBypass {
                             rack: inst.rack_ref,
                             modulator,
-                        },
+                        }),
                         outcome,
                         redraw,
                     );
@@ -190,12 +187,11 @@ impl Click<'_> {
             }
             RackHit::ModulatorTriggerLane(modulator) => {
                 if let Some(inst) = find_rack_view_for_tile(frame, tile) {
-                    apply_op(
-                        app,
-                        ChainOp::CycleRackModulatorTriggerLane {
+                    record_outcome(
+                        app.pointer_chain(ChainOp::CycleRackModulatorTriggerLane {
                             rack: inst.rack_ref,
                             modulator,
-                        },
+                        }),
                         outcome,
                         redraw,
                     );
@@ -203,15 +199,14 @@ impl Click<'_> {
             }
             RackHit::AddModulator => {
                 if let Some(inst) = find_rack_view_for_tile(frame, tile) {
-                    apply_op(
-                        app,
-                        OverlayOp::OpenRadial {
+                    record_outcome(
+                        app.pointer_overlay(OverlayOp::OpenRadial {
                             target: RadialTarget::AddRackModulator {
                                 rack: inst.rack_ref,
                             },
                             anchor_x: pos[0],
                             anchor_y: pos[1],
-                        },
+                        }),
                         outcome,
                         redraw,
                     );
@@ -219,16 +214,15 @@ impl Click<'_> {
             }
             RackHit::AddModLink(modulator) => {
                 if let Some(inst) = find_rack_view_for_tile(frame, tile) {
-                    apply_op(
-                        app,
-                        OverlayOp::OpenRadial {
+                    record_outcome(
+                        app.pointer_overlay(OverlayOp::OpenRadial {
                             target: RadialTarget::AddRackModLink {
                                 rack: inst.rack_ref,
                                 modulator,
                             },
                             anchor_x: pos[0],
                             anchor_y: pos[1],
-                        },
+                        }),
                         outcome,
                         redraw,
                     );
@@ -236,12 +230,11 @@ impl Click<'_> {
             }
             RackHit::RemoveModLink(link) => {
                 if let Some(inst) = find_rack_view_for_tile(frame, tile) {
-                    apply_op(
-                        app,
-                        ChainOp::RemoveRackModLink {
+                    record_outcome(
+                        app.pointer_chain(ChainOp::RemoveRackModLink {
                             rack: inst.rack_ref,
                             link,
-                        },
+                        }),
                         outcome,
                         redraw,
                     );
@@ -255,9 +248,8 @@ impl Click<'_> {
                     } else {
                         1
                     };
-                    apply_op(
-                        app,
-                        ControlOp::StepDiscrete { address, delta },
+                    record_outcome(
+                        app.pointer_control(ControlOp::StepDiscrete { address, delta }),
                         outcome,
                         redraw,
                     );
@@ -265,9 +257,8 @@ impl Click<'_> {
             }
             RackHit::OpenSampleDeck { module_id } => {
                 if let Some(source) = tile.and_then(|id| frame.lens_source(id)) {
-                    apply_op(
-                        app,
-                        source.sound(SoundOp::OpenRackSampleDeck { module_id }),
+                    record_outcome(
+                        app.pointer_lens(source.sound(SoundOp::OpenRackSampleDeck { module_id })),
                         outcome,
                         redraw,
                     );
@@ -275,9 +266,8 @@ impl Click<'_> {
             }
             RackHit::BrowseModule(slot) => {
                 if let Some(source) = tile.and_then(|id| frame.lens_source(id)) {
-                    apply_op(
-                        app,
-                        source.sound(SoundOp::BrowseRackModule(slot)),
+                    record_outcome(
+                        app.pointer_lens(source.sound(SoundOp::BrowseRackModule(slot))),
                         outcome,
                         redraw,
                     );
@@ -304,13 +294,21 @@ impl Click<'_> {
         match target {
             HitTarget::Rack(RackHit::ControlRow(row))
             | HitTarget::Effect(EffectHit::ControlRow(row)) => {
-                apply_op(app, ControlOp::ResetRow(row), outcome, redraw);
+                record_outcome(
+                    app.pointer_control(ControlOp::ResetRow(row)),
+                    outcome,
+                    redraw,
+                );
                 true
             }
             HitTarget::Mixer(MixerHit::Fader(_) | MixerHit::Pan(_)) => {
                 let _ = self.select(app, outcome, redraw);
                 if let Some(address) = primary_param_for_hit_for_tile(target, tile, frame) {
-                    apply_op(app, ControlOp::ResetParam { address }, outcome, redraw);
+                    record_outcome(
+                        app.pointer_control(ControlOp::ResetParam { address }),
+                        outcome,
+                        redraw,
+                    );
                 }
                 true
             }
@@ -322,17 +320,24 @@ impl Click<'_> {
                 if let Some((address, _)) =
                     resolve_mixer_send_param_for_tile(rack, send_idx, tile, frame)
                 {
-                    apply_op(app, ControlOp::ResetParam { address }, outcome, redraw);
+                    record_outcome(
+                        app.pointer_control(ControlOp::ResetParam { address }),
+                        outcome,
+                        redraw,
+                    );
                 }
                 true
             }
             HitTarget::Macros(MacroHit::Dial(index)) => {
-                apply_op(app, PerformanceOp::SelectMacro { index }, outcome, redraw);
-                apply_op(
-                    app,
-                    ControlOp::ResetParam {
+                record_outcome(
+                    app.pointer_performance(PerformanceOp::SelectMacro { index }),
+                    outcome,
+                    redraw,
+                );
+                record_outcome(
+                    app.pointer_control(ControlOp::ResetParam {
                         address: ParamRef::Macro { index },
-                    },
+                    }),
                     outcome,
                     redraw,
                 );
@@ -341,7 +346,11 @@ impl Click<'_> {
             HitTarget::Rack(RackHit::PatchbayCable { .. }) => {
                 let _ = self.select(app, outcome, redraw);
                 if let Some(address) = primary_param_for_hit_for_tile(target, tile, frame) {
-                    apply_op(app, ControlOp::ResetParam { address }, outcome, redraw);
+                    record_outcome(
+                        app.pointer_control(ControlOp::ResetParam { address }),
+                        outcome,
+                        redraw,
+                    );
                 }
                 true
             }
@@ -354,29 +363,27 @@ impl Click<'_> {
                             ModuleKindTag::Filter,
                             ModuleParam::Cutoff,
                         ) {
-                            apply_op(
-                                app,
-                                ControlOp::ResetParam {
+                            record_outcome(
+                                app.pointer_control(ControlOp::ResetParam {
                                     address: ParamRef::Module {
                                         rack: rack_id,
                                         zone,
                                         module,
                                         param: ModuleParam::Cutoff,
                                     },
-                                },
+                                }),
                                 outcome,
                                 redraw,
                             );
-                            apply_op(
-                                app,
-                                ControlOp::ResetParam {
+                            record_outcome(
+                                app.pointer_control(ControlOp::ResetParam {
                                     address: ParamRef::Module {
                                         rack: rack_id,
                                         zone,
                                         module,
                                         param: ModuleParam::Resonance,
                                     },
-                                },
+                                }),
                                 outcome,
                                 redraw,
                             );
@@ -388,7 +395,11 @@ impl Click<'_> {
             }
             HitTarget::Rack(RackHit::EnvPoint { .. }) => {
                 if let Some(address) = primary_param_for_hit_for_tile(target, tile, frame) {
-                    apply_op(app, ControlOp::ResetParam { address }, outcome, redraw);
+                    record_outcome(
+                        app.pointer_control(ControlOp::ResetParam { address }),
+                        outcome,
+                        redraw,
+                    );
                     return true;
                 }
                 false
@@ -396,14 +407,13 @@ impl Click<'_> {
             HitTarget::Effect(EffectHit::FilterCutoffHandle) => {
                 if let Some(fx) = find_effect_view_for_tile(frame, tile) {
                     for param in [EffectParam::Cutoff, EffectParam::Resonance] {
-                        apply_op(
-                            app,
-                            ControlOp::ResetParam {
+                        record_outcome(
+                            app.pointer_control(ControlOp::ResetParam {
                                 address: ParamRef::Effect {
                                     device: fx.id,
                                     param,
                                 },
-                            },
+                            }),
                             outcome,
                             redraw,
                         );
@@ -415,14 +425,13 @@ impl Click<'_> {
             HitTarget::Effect(EffectHit::EqBandHandle(EqBandKind::Mid)) => {
                 if let Some(fx) = find_effect_view_for_tile(frame, tile) {
                     for param in [EffectParam::MidFreq, EffectParam::Mid] {
-                        apply_op(
-                            app,
-                            ControlOp::ResetParam {
+                        record_outcome(
+                            app.pointer_control(ControlOp::ResetParam {
                                 address: ParamRef::Effect {
                                     device: fx.id,
                                     param,
                                 },
-                            },
+                            }),
                             outcome,
                             redraw,
                         );
@@ -437,7 +446,11 @@ impl Click<'_> {
                 | EffectHit::DriveHandle,
             ) => {
                 if let Some(address) = primary_param_for_hit(target, frame) {
-                    apply_op(app, ControlOp::ResetParam { address }, outcome, redraw);
+                    record_outcome(
+                        app.pointer_control(ControlOp::ResetParam { address }),
+                        outcome,
+                        redraw,
+                    );
                     return true;
                 }
                 false
@@ -452,39 +465,40 @@ impl Click<'_> {
                 true
             }
             HitTarget::Orbit(OrbitHit::PhaseHandle { placement_id, .. }) => {
-                apply_op(
-                    app,
-                    DragOp::SetPlacementOffset {
+                record_outcome(
+                    app.pointer_drag(DragOp::SetPlacementOffset {
                         placement_id,
                         offset_steps: 0,
-                    },
+                    }),
                     outcome,
                     redraw,
                 );
                 true
             }
             HitTarget::Rack(RackHit::ParamDial(address)) => {
-                apply_op(app, ControlOp::ResetParam { address }, outcome, redraw);
+                record_outcome(
+                    app.pointer_control(ControlOp::ResetParam { address }),
+                    outcome,
+                    redraw,
+                );
                 true
             }
             HitTarget::Pattern(PatternHit::TransformDial { node_id, param }) => {
-                apply_op(
-                    app,
-                    ControlOp::ResetParam {
+                record_outcome(
+                    app.pointer_control(ControlOp::ResetParam {
                         address: ParamRef::Node {
                             node: node_id,
                             param,
                         },
-                    },
+                    }),
                     outcome,
                     redraw,
                 );
                 true
             }
             HitTarget::Pattern(PatternHit::NoteBar { step, midi, voice }) => {
-                apply_op(
-                    app,
-                    MaterialOp::DeletePatternNote { step, midi, voice },
+                record_outcome(
+                    app.pointer_material(MaterialOp::DeletePatternNote { step, midi, voice }),
                     outcome,
                     redraw,
                 );

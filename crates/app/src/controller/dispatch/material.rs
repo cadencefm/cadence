@@ -2782,6 +2782,62 @@ pub(crate) fn push_modulation(project: &Project, modulation: Modulation, edits: 
     edits.push(Edit::PutModulation { modulation });
 }
 
+impl MaterialEdit {
+    pub(super) fn plan(self, doc: &Document) -> Result<Option<SongEdit>> {
+        match self {
+            Self::Edit { edit } => Ok(Some(SongEdit::single(doc, edit))),
+            Self::Transaction { edits } => Ok(Some(SongEdit::transaction(edits))),
+            Self::CreateNode { name, body } => doc.apply_create_node(name, body, None).map(Some),
+            Self::RenameNode { node, name } => doc.apply_rename_node(node, name).map(Some),
+            Self::DeleteNode { node } => doc.delete_node_safe(node).map(Some),
+            Self::ResizeNode { node, length } => doc.apply_resize_node(node, length).map(Some),
+            Self::SetNodeBypass { node, bypassed } => doc
+                .apply_set_node_bypass(node, SwitchIntent::Set(bypassed))
+                .map(Some),
+            Self::SetNote { node, step, events } => {
+                doc.apply_set_note(node, step, events).map(Some)
+            }
+            Self::SetRhythm { node, step, active } => {
+                doc.apply_set_rhythm(node, step, active).map(Some)
+            }
+            Self::SetValue { node, step, value } => {
+                doc.apply_set_value(node, step, value).map(Some)
+            }
+            Self::SetValueMode { node, mode } => doc.value_mode_edit(node, Some(mode)).map(Some),
+            Self::VaryNode { base, name } => doc.apply_vary_node(base, name).map(Some),
+            Self::DetachNode { node, name } => doc.apply_detach_node(node, name).map(Some),
+            Self::SetVariationStep { node, step, events } => {
+                doc.apply_set_variation_step(node, step, events).map(Some)
+            }
+            Self::ForkNode { source, name } => doc.apply_fork_node(source, name, None).map(Some),
+            Self::FreezeNode {
+                source,
+                name,
+                start,
+                length,
+            } => doc.apply_freeze_node(source, name, start, length).map(Some),
+            Self::ExtractRhythm { source, name } => {
+                doc.apply_extract_rhythm(source, name).map(Some)
+            }
+            Self::ExtractContour { source, name } => {
+                doc.apply_extract_contour(source, name).map(Some)
+            }
+            Self::Wrap {
+                site,
+                transform,
+                side,
+                name,
+            } => doc.apply_wrap(site, transform, side, name).map(Some),
+            Self::Unwrap { site, stage } => doc.apply_unwrap(site, stage).map(Some),
+            Self::ReorderChain {
+                site,
+                stage,
+                direction,
+            } => doc.apply_reorder_chain(site, stage, direction),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2803,7 +2859,7 @@ mod tests {
     fn composition_graph_add_transform_follows_cursor_onto_new_stage() {
         let mut app = App::new_in_memory(Project::empty(), PathBuf::from("/tmp/comp-wrap.json"))
             .expect("init app");
-        app.apply(Action::PlacedLane {
+        app.author(crate::ScoreEdit::PlacedLane {
             name: "Lead".into(),
             sound: PlacedSound::New(crate::workflow::SoundChoice::Template(RackTemplate::Synth)),
             length_steps: 8,
@@ -2815,7 +2871,7 @@ mod tests {
         })
         .unwrap();
         let placement_id = app.document().project().lanes[0].placements[0].id;
-        app.apply(Action::Wrap {
+        app.author(crate::MaterialEdit::Wrap {
             site: ChainSite::Placement(placement_id),
             transform: TransformOp::Swing { amount: 0.20 },
             side: Vec::new(),
@@ -2831,9 +2887,9 @@ mod tests {
             .unwrap()
             .id;
 
-        app.apply(StudioCommand::GoDeck(layout::DeckKind::Graph))
+        app.studio(StudioCommand::GoDeck(layout::DeckKind::Graph))
             .unwrap();
-        app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+        app.studio(StudioCommand::SetGraphMode(GraphMode::Composition))
             .unwrap();
         crate::pointer::choose_graph(&mut app, CompositionTarget::Node(swing_id));
         assert_eq!(
@@ -2860,7 +2916,7 @@ mod tests {
             Some(CompositionTarget::Node(swing_id)),
             "Unnamed single-pointer transform folds inline without stealing Composition Graph box focus"
         );
-        app.apply(Action::Unwrap {
+        app.author(crate::MaterialEdit::Unwrap {
             site: ChainSite::Placement(placement_id),
             stage: inline_id,
         })
@@ -2873,7 +2929,7 @@ mod tests {
 
         // Adding a named transform above `LeadSwing`: Composition Graph cursor follows onto the new box,
         // and immediately pressing `x` unwraps it (keeping the named node unused in Bank) and returns focus.
-        app.apply(Action::Wrap {
+        app.author(crate::MaterialEdit::Wrap {
             site: ChainSite::Placement(placement_id),
             transform: TransformOp::Chance {
                 probability: 0.5,

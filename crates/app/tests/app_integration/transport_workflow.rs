@@ -1,7 +1,7 @@
 use crate::common::{demo_app, empty_app, hermetic_app};
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_app::StudioCommand;
-use cadence_app::{workflow::SoundChoice, Action, App, DeckKind, PlacedSound};
+use cadence_app::{workflow::SoundChoice, App, DeckKind, PlacedSound};
 use cadence_core::{
     live::Change,
     material::{Launchable, PhaseMode, Project, VoiceSlots},
@@ -16,7 +16,7 @@ fn app() -> App {
         .enumerate()
         .map(|(step, d)| NoteEvent::degree(step as u32, d))
         .collect();
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: "Lead".into(),
         sound: PlacedSound::New(SoundChoice::Preset("init".into())),
         length_steps: 5,
@@ -27,8 +27,8 @@ fn app() -> App {
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    app.apply(cadence_app::Cursor::Score(None, 64)).unwrap();
-    app.apply(cadence_app::Cursor::Step(3)).unwrap();
+    app.view(cadence_app::Cursor::Score(None, 64)).unwrap();
+    app.view(cadence_app::Cursor::Step(3)).unwrap();
     app.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
         absolute_step: 43,
         next_step: 44,
@@ -64,7 +64,8 @@ fn add_lane_launchable(app: &mut App, lane_name: &str, node_name: &str) -> (u64,
         phase: PhaseMode::Song,
         offset_steps: 0,
     };
-    app.apply(Action::AddLaunchable { lane, entry }).unwrap();
+    app.author(cadence_app::ScoreEdit::AddLaunchable { lane, entry })
+        .unwrap();
     (lane, entry)
 }
 
@@ -79,7 +80,7 @@ fn section_id(app: &App, name: &str) -> u64 {
 }
 
 fn press(app: &mut App, key: char, kind: KeyEventKind) -> cadence_app::Outcome {
-    app.apply(KeyEvent::new_with_kind(
+    app.key(KeyEvent::new_with_kind(
         KeyCode::Char(key),
         KeyModifiers::NONE,
         kind,
@@ -93,12 +94,12 @@ fn stop_key_action_and_api_restore_song_start_without_editing_music() {
         let mut a = app();
         let project = a.document().project().clone();
         let revision = a.document().revision();
-        a.apply(Action::Audition {
+        a.live(cadence_app::LiveOp::Audition {
             node: a.editor().workspace().selection().node().unwrap(),
             length: Some(5),
         })
         .unwrap();
-        a.apply(cadence_app::StudioCommand::ToggleJam).unwrap();
+        a.studio(cadence_app::StudioCommand::ToggleJam).unwrap();
         assert!(matches!(
             press(&mut a, 'z', KeyEventKind::Press)
                 .live_notes
@@ -107,8 +108,11 @@ fn stop_key_action_and_api_restore_song_start_without_editing_music() {
         ));
         let out = match path {
             0 => a.press_keys(["Ctrl+Home"]).unwrap().pop().unwrap(),
-            1 => a.apply(Action::Stop).unwrap(),
-            _ => a.apply_checked(Some(revision), Action::Stop).unwrap(),
+            1 => a.live(cadence_app::LiveOp::Stop).unwrap(),
+            _ => {
+                a.check_revision(Some(revision)).unwrap();
+                a.live(cadence_app::LiveOp::Stop).unwrap()
+            }
         };
         assert_eq!(
             out.transport,
@@ -146,18 +150,18 @@ fn two_press_home_pauses_at_loop_start_first_then_returns_to_song_start() {
     a.attach_session(dir.path().join("takes"), None).unwrap();
     let (lead_lane, motif_entry) = add_lane_launchable(&mut a, "Lead", "Motif");
     let motion = section_id(&a, "Motion");
-    a.apply(Action::LoopSection { section: motion }).unwrap(); // bars 5..16 (steps 64..256)
+    a.live(cadence_app::LoopChange::Section(motion)).unwrap(); // bars 5..16 (steps 64..256)
     assert_eq!(a.playback().playing_loop(), Some((64, 256)));
-    a.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    a.apply(Action::Play { playing: true }).unwrap();
+    a.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    a.live(cadence_app::LiveOp::Play { playing: true }).unwrap();
     let take_path = a.playback().takes().active_path().unwrap().to_path_buf();
-    a.apply(Action::Launch {
+    a.live(cadence_app::LiveOp::Launch {
         lane: lead_lane,
         entry: motif_entry,
         at: None,
     })
     .unwrap();
-    a.apply(Action::Advance { steps: 32 }).unwrap();
+    a.live(cadence_app::LiveOp::Advance { steps: 32 }).unwrap();
     assert!(
         a.playback().performance().overriding(),
         "override landed inside the loop"
@@ -222,15 +226,15 @@ fn restart_preserves_active_loop_overrides_and_solo_audition_parked_context() {
     let mut a = demo_app();
     let (lead_lane, motif_entry) = add_lane_launchable(&mut a, "Lead", "Motif");
     let motion = section_id(&a, "Motion");
-    a.apply(Action::LoopSection { section: motion }).unwrap();
-    a.apply(Action::Play { playing: true }).unwrap();
-    a.apply(Action::Launch {
+    a.live(cadence_app::LoopChange::Section(motion)).unwrap();
+    a.live(cadence_app::LiveOp::Play { playing: true }).unwrap();
+    a.live(cadence_app::LiveOp::Launch {
         lane: lead_lane,
         entry: motif_entry,
         at: None,
     })
     .unwrap();
-    a.apply(Action::Advance { steps: 32 }).unwrap();
+    a.live(cadence_app::LiveOp::Advance { steps: 32 }).unwrap();
     assert!(a.playback().performance().overriding());
     let revision = a.document().revision();
     let out = a.press_keys(["t", "s", "r"]).unwrap().pop().unwrap();
@@ -260,18 +264,19 @@ fn restart_preserves_active_loop_overrides_and_solo_audition_parked_context() {
         pending: false,
         ..Default::default()
     });
-    a.apply(Action::Audition {
+    a.live(cadence_app::LiveOp::Audition {
         node: a.editor().workspace().selection().node().unwrap(),
         length: Some(5),
     })
     .unwrap();
-    a.apply(Action::Play { playing: false }).unwrap();
-    let out = a.apply(Action::RestartLoop).unwrap();
+    a.live(cadence_app::LiveOp::Play { playing: false })
+        .unwrap();
+    let out = a.live(cadence_app::LiveOp::RestartLoop).unwrap();
     assert_eq!(out.transport, vec![TransportIntent::Seek { step: 0 }]);
     assert!(a.playback().is_solo_auditioning());
     assert!(!a.playback().playing());
     assert_eq!(a.playback().transport_step(), 0);
-    let out = a.apply(Action::StopAudition).unwrap();
+    let out = a.live(cadence_app::LiveOp::StopAudition).unwrap();
     assert_eq!(
         out.transport,
         vec![
@@ -286,8 +291,8 @@ fn restart_preserves_active_loop_overrides_and_solo_audition_parked_context() {
 #[test]
 fn cue_uses_arrange_position_and_explicit_bar_is_validated_before_audition_exit() {
     let mut a = app();
-    a.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
-    a.apply(cadence_app::Cursor::Step(3)).unwrap();
+    a.studio(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
+    a.view(cadence_app::Cursor::Step(3)).unwrap();
     a.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
         absolute_step: 43,
         next_step: 44,
@@ -323,23 +328,23 @@ fn cue_uses_arrange_position_and_explicit_bar_is_validated_before_audition_exit(
         pending: false,
         ..Default::default()
     });
-    a.apply(Action::Audition {
+    a.live(cadence_app::LiveOp::Audition {
         node: a.editor().workspace().selection().node().unwrap(),
         length: Some(5),
     })
     .unwrap();
     assert!(a.playback().is_solo_auditioning());
-    assert!(a.apply(Action::CueBar { bar: 9999 }).is_err());
+    assert!(a.live(cadence_app::LiveOp::CueBar { bar: 9999 }).is_err());
     assert!(a.playback().is_solo_auditioning());
     assert!(a
-        .apply(Action::CueSong {
+        .live(cadence_app::LiveOp::CueSong {
             step: 9999 * 16,
             play: false,
         })
         .is_err());
     assert!(a.playback().is_solo_auditioning());
     let out = a
-        .apply(Action::CueSong {
+        .live(cadence_app::LiveOp::CueSong {
             step: 112,
             play: false,
         })
@@ -386,7 +391,7 @@ fn prefixes_cancel_ignore_repeats_and_leave_text_entry_intact() {
         Some("title draft")
     );
     assert!(a
-        .apply(KeyEvent::new_with_kind(
+        .key(KeyEvent::new_with_kind(
             KeyCode::Home,
             KeyModifiers::CONTROL,
             KeyEventKind::Repeat
@@ -408,9 +413,9 @@ fn monitor_keys_and_actions_are_session_preferences() {
     assert!(!a.editor().workspace().monitor_visible());
     a.press_keys(["g", "e", "5"]).unwrap();
     assert!(a.editor().workspace().monitor_visible());
-    a.apply(Action::SetMonitor { visible: false }).unwrap();
+    a.view(cadence_app::ViewOp::set_monitor(false)).unwrap();
     assert!(!a.editor().workspace().monitor_visible());
-    a.apply(Action::SetMonitor { visible: true }).unwrap();
+    a.view(cadence_app::ViewOp::set_monitor(true)).unwrap();
     assert!(a.editor().workspace().monitor_visible());
     assert_eq!(a.document().project(), &before);
     assert_eq!(a.document().revision(), revision);
@@ -421,9 +426,9 @@ fn monitor_keys_and_actions_are_session_preferences() {
 fn backslash_and_loop_actions_share_the_exact_same_timeline_path() {
     let mut a = demo_app();
     a.press_keys(["1"]).unwrap();
-    a.apply(Action::SetLoopRegion {
-        start_step: 64,
-        length_steps: 64,
+    a.live(cadence_app::LoopChange::Span {
+        start: 64,
+        length: 64,
     })
     .unwrap();
     assert_eq!(a.playback().loop_region(), Some((64, 128)), "bars 5 to 8");
@@ -437,8 +442,8 @@ fn backslash_and_loop_actions_share_the_exact_same_timeline_path() {
 
     // Playing outside the loop region schedules landing on the launch boundary at region start
     a.press_keys(["Home"]).unwrap();
-    a.apply(Action::Play { playing: true }).unwrap();
-    a.apply(Action::Advance { steps: 20 }).unwrap(); // bar 2, step 4 (outside 64..128)
+    a.live(cadence_app::LiveOp::Play { playing: true }).unwrap();
+    a.live(cadence_app::LiveOp::Advance { steps: 20 }).unwrap(); // bar 2, step 4 (outside 64..128)
     a.press_keys(["\\"]).unwrap();
     let (at, seg) = a
         .playback()
@@ -447,15 +452,15 @@ fn backslash_and_loop_actions_share_the_exact_same_timeline_path() {
         .expect("pending loop transition");
     assert_eq!(at, 32, "lands on next bar boundary");
     assert_eq!((seg.song, seg.region), (64, Some((64, 64))));
-    a.apply(Action::Advance { steps: 16 }).unwrap();
+    a.live(cadence_app::LiveOp::Advance { steps: 16 }).unwrap();
     assert_eq!(a.playback().playing_loop(), Some((64, 128)));
     assert_eq!(a.playback().song_step_heard(), 64 + 3);
 
     // `DisableLoop` exits through the same path; `LoopSection` from outside schedules on boundary
-    a.apply(Action::DisableLoop).unwrap();
+    a.live(cadence_app::LoopChange::Disable).unwrap();
     assert_eq!(a.playback().playing_loop(), None);
     let seed = section_id(&a, "Seed");
-    a.apply(Action::LoopSection { section: seed }).unwrap();
+    a.live(cadence_app::LoopChange::Section(seed)).unwrap();
     let (_, seg) = a
         .playback()
         .performance()
@@ -484,19 +489,19 @@ fn backslash_and_loop_actions_share_the_exact_same_timeline_path() {
 #[test]
 fn end_rule_stop_auto_pauses_and_space_restarts_from_song_start() {
     let mut a = demo_app();
-    a.apply(Action::SetEndRule {
+    a.author(cadence_app::ScoreEdit::SetEndRule {
         rule: EndRule::Stop,
     })
     .unwrap();
     let window = a.playback().audio_score().live_window.unwrap();
     assert_eq!(window.stop_at, Some(256));
-    a.apply(Action::Play { playing: true }).unwrap();
-    a.apply(Action::Advance { steps: 270 }).unwrap();
+    a.live(cadence_app::LiveOp::Play { playing: true }).unwrap();
+    a.live(cadence_app::LiveOp::Advance { steps: 270 }).unwrap();
     assert!(!a.playback().playing(), "auto-paused at song end");
     assert_eq!(a.playback().transport_step(), 256);
 
     // Pressing Space while parked at stop_at restarts from song start 0 cleanly
-    let out = a.apply(Action::Play { playing: true }).unwrap();
+    let out = a.live(cadence_app::LiveOp::Play { playing: true }).unwrap();
     assert!(a.playback().playing());
     assert!(out.changed);
     assert_eq!(a.playback().song_step_heard(), 0);
@@ -508,12 +513,12 @@ fn section_keys_always_use_timeline_segments_and_backspace_cancels() {
         // The demo has Seed (bars 1–4) and Motion (5–16); end Motion at bar 12 and add a
         // Coda (bars 13–16).
         let motion = section_id(a, "Motion");
-        a.apply(Action::ResizeSection {
+        a.author(cadence_app::ScoreEdit::ResizeSection {
             section: motion,
             length_steps: 128,
         })
         .unwrap();
-        a.apply(Action::CreateSection {
+        a.author(cadence_app::ScoreEdit::CreateSection {
             name: "Coda".into(),
             start_step: 192,
             length_steps: 64,
@@ -523,7 +528,7 @@ fn section_keys_always_use_timeline_segments_and_backspace_cancels() {
     let mut a = demo_app();
     sections(&mut a);
     assert!(!a.document().project().sections.is_empty());
-    a.apply(Action::Play { playing: true }).unwrap();
+    a.live(cadence_app::LiveOp::Play { playing: true }).unwrap();
     a.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
         absolute_step: 20,
         next_step: 21,
@@ -561,8 +566,9 @@ fn section_keys_always_use_timeline_segments_and_backspace_cancels() {
 
     // Outside any section -> next launch boundary immediately on 1st press
     let mut b = demo_app();
-    b.apply(Action::SetBars { bars: 20 }).unwrap(); // bars 17..20 (steps 256..320) have no section
-    b.apply(Action::CueSong {
+    b.author(cadence_app::ScoreEdit::SetBars { bars: 20 })
+        .unwrap(); // bars 17..20 (steps 256..320) have no section
+    b.live(cadence_app::LiveOp::CueSong {
         step: 260,
         play: true,
     })
@@ -581,7 +587,7 @@ fn section_keys_always_use_timeline_segments_and_backspace_cancels() {
 fn a_section_key_while_overriding_remaps_the_arrangement_on_its_boundary() {
     let mut a = demo_app();
     add_lane_launchable(&mut a, "Lead", "Motif");
-    a.apply(Action::Play { playing: true }).unwrap();
+    a.live(cadence_app::LiveOp::Play { playing: true }).unwrap();
     a.observe_snapshot(&cadence_core::runtime::AudioSnapshot {
         absolute_step: 20,
         next_step: 21,
@@ -617,8 +623,9 @@ fn steps_still_to_come_map_through_a_pending_section_change() {
         .map(|(instance, section)| instance.start_step + section.length_steps)
         .max()
         .unwrap_or(0);
-    a.apply(Action::SetBars { bars: 32 }).unwrap();
-    a.apply(Action::CreateSection {
+    a.author(cadence_app::ScoreEdit::SetBars { bars: 32 })
+        .unwrap();
+    a.author(cadence_app::ScoreEdit::CreateSection {
         name: "Far".into(),
         start_step: (end / 16 + 2) * 16,
         length_steps: 32,
@@ -633,10 +640,10 @@ fn steps_still_to_come_map_through_a_pending_section_change() {
         .collect();
     assert!(sections.len() >= 3);
     a.press_keys(["t", "e"]).unwrap();
-    a.apply(Action::Play { playing: true }).unwrap();
+    a.live(cadence_app::LiveOp::Play { playing: true }).unwrap();
     a.press_keys(["Alt+q", "1"]).unwrap();
     assert!(a.playback().playing_loop().is_some());
-    a.apply(Action::Advance { steps: 20 }).unwrap();
+    a.live(cadence_app::LiveOp::Advance { steps: 20 }).unwrap();
     assert!(a.playback().performance().overriding());
     a.press_keys(["Alt+3"]).unwrap();
     let pass_end = u64::from(sections[0].1);

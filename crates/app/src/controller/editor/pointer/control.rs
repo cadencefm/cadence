@@ -1,6 +1,6 @@
 use super::*;
 
-/// Control commands dispatched through [`App::apply`].
+/// Control commands dispatched through [`App::pointer_control`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum ControlOp {
     StepDiscrete {
@@ -27,23 +27,35 @@ pub enum ControlOp {
     },
 }
 
+/// Parameter control clicks can only edit/reset/bind parameters, select a control row,
+/// or open exact value entry.
+pub(in crate::controller) enum ControlOutcome {
+    Cursor(Cursor),
+    Row(usize, super::super::RowAction),
+    OpenCurrent,
+    OpenParameter(ParamRef),
+    Author(Box<SongOp>),
+}
+
 impl ControlOp {
-    pub(in crate::controller::editor) fn resolve(self, params: Parameters<'_>) -> Result<Reply> {
+    pub(in crate::controller) fn resolve(self, params: Parameters<'_>) -> Result<ControlOutcome> {
         Ok(match self {
-            Self::StepDiscrete { address, delta } => {
-                Reply::command(HandGesture::StepDiscrete { address, delta })
-            }
+            Self::StepDiscrete { address, delta } => ControlOutcome::Author(Box::new(
+                HandGesture::StepDiscrete { address, delta }.into(),
+            )),
             Self::ClickControl { row, delta } => {
-                Reply::Control(row, super::super::RowAction::Click(delta))
+                ControlOutcome::Row(row, super::super::RowAction::Click(delta))
             }
-            Self::SelectControlRow(row) => Reply::command(Cursor::Control(row)),
-            Self::OpenRow(row) => Reply::Control(row, super::super::RowAction::Open),
-            Self::ResetRow(row) => Reply::Control(row, super::super::RowAction::Reset),
-            Self::OpenCurrent => Reply::OpenCurrent,
-            Self::ResetParam { address } => Reply::command(HandGesture::Reset(address)),
-            Self::OpenParamValueInput { address } => Reply::OpenParameter(address),
+            Self::SelectControlRow(row) => ControlOutcome::Cursor(Cursor::Control(row)),
+            Self::OpenRow(row) => ControlOutcome::Row(row, super::super::RowAction::Open),
+            Self::ResetRow(row) => ControlOutcome::Row(row, super::super::RowAction::Reset),
+            Self::OpenCurrent => ControlOutcome::OpenCurrent,
+            Self::ResetParam { address } => {
+                ControlOutcome::Author(Box::new(HandGesture::Reset(address).into()))
+            }
+            Self::OpenParamValueInput { address } => ControlOutcome::OpenParameter(address),
             Self::BindControl { source, address } => {
-                Reply::command(params.binding_action(source, address)?)
+                ControlOutcome::Author(Box::new(params.binding_action(source, address)?))
             }
         })
     }

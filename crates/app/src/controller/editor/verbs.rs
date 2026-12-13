@@ -3,6 +3,13 @@ use super::*;
 #[cfg(test)]
 use crate::live_session::MixFlag;
 
+/// Narrow outcome of requesting deletion of a musical entity.
+pub(in crate::controller) enum DeleteOutcome {
+    Confirm(String),
+    Author(Box<SongOp>),
+    RemoveZone { rack: Id, zone: u16 },
+}
+
 impl crate::Editor {
     pub(crate) fn save_as_command(&self, tab: DevicesTab) -> StudioCommand {
         if self.take_focused() {
@@ -22,7 +29,7 @@ impl crate::Editor {
         &mut self,
         doc: &Document,
         entity: EntityRef,
-    ) -> Result<Reply> {
+    ) -> Result<DeleteOutcome> {
         let (confirmation, detail) = match entity {
             EntityRef::Rack(RackRef::Master) => bail!("Master rack cannot be deleted"),
             EntityRef::Rack(RackRef::Rack(id)) => {
@@ -39,49 +46,52 @@ impl crate::Editor {
             ),
             EntityRef::Node(id) => (ConfirmAction::DeleteNode(id), doc.node_delete_summary(id)?),
             EntityRef::Placement(placement) => {
-                return Ok(Reply::command(Action::DeletePlacement { placement }))
+                return Ok(DeleteOutcome::Author(Box::new(
+                    ScoreEdit::DeletePlacement { placement }.into(),
+                )))
             }
-            EntityRef::Zone { rack, zone } => {
-                return Ok(Reply::ZoneEdit(rack, zone, crate::zones::ZoneEdit::Remove))
-            }
+            EntityRef::Zone { rack, zone } => return Ok(DeleteOutcome::RemoveZone { rack, zone }),
             EntityRef::Module { rack, zone, module } => {
-                return Ok(Reply::command(Action::RackRemoveModule {
-                    rack,
-                    zone,
-                    module,
-                }))
+                return Ok(DeleteOutcome::Author(Box::new(
+                    RackOp::RemoveModule { rack, zone, module }.into(),
+                )))
             }
             EntityRef::Cable { rack, zone, cable } => {
-                return Ok(Reply::command(Action::RackDisconnectCable {
-                    rack,
-                    zone,
-                    cable,
-                }))
+                return Ok(DeleteOutcome::Author(Box::new(
+                    RackOp::DisconnectCable { rack, zone, cable }.into(),
+                )))
             }
             EntityRef::RackMod { rack, modulator } => {
-                return Ok(Reply::command(Action::RackRemoveModulator {
-                    rack,
-                    modulator,
-                }))
+                return Ok(DeleteOutcome::Author(Box::new(
+                    RackOp::RemoveModulator { rack, modulator }.into(),
+                )))
             }
             EntityRef::RackModLink { rack, link } => {
-                return Ok(Reply::command(Action::RackRemoveModLink { rack, link }))
+                return Ok(DeleteOutcome::Author(Box::new(
+                    RackOp::RemoveModLink { rack, link }.into(),
+                )))
             }
             EntityRef::Modulation(modulation) => {
-                return Ok(Reply::command(Action::DeleteModulation { modulation }))
+                return Ok(DeleteOutcome::Author(Box::new(
+                    ParamOp::DeleteModulation { modulation }.into(),
+                )))
             }
-            EntityRef::Duck(duck) => return Ok(Reply::command(Action::DeleteDuck { duck })),
+            EntityRef::Duck(duck) => {
+                return Ok(DeleteOutcome::Author(Box::new(
+                    RackOp::DeleteDuck { duck }.into(),
+                )))
+            }
             other => bail!("{} entities cannot be deleted here", other.badge()),
         };
         self.open_confirm_overlay(confirmation);
-        Ok(Reply::Message(detail.replace('\n', " · ")))
+        Ok(DeleteOutcome::Confirm(detail.replace('\n', " · ")))
     }
 
     pub(in crate::controller) fn wrap(
         &mut self,
         doc: &Document,
         command: StudioCommand,
-    ) -> Result<Reply> {
+    ) -> Result<Box<PropertySheet>> {
         let Some(site) = self.workspace().active_chain_site(doc) else {
             if command == StudioCommand::WrapTransform {
                 let w = self.workspace();
@@ -98,7 +108,7 @@ impl crate::Editor {
                     .selection()
                     .node()
                     .context("Select a placement, launch slot or node to wrap")?;
-                return self.begin_authoring(Draft::derive(Some(node)));
+                return Ok(self.begin_authoring(Draft::derive(Some(node))));
             }
             bail!("Select a placement, launchable, or Notes node to attach a transform");
         };
@@ -118,14 +128,14 @@ impl crate::Editor {
         doc: &Document,
         site: ChainSite,
         kind: Wrap,
-    ) -> Result<Reply> {
+    ) -> Result<Box<PropertySheet>> {
         let (input, reader) = doc.chain_site_reads(site)?;
         let project = doc.project();
-        self.begin_authoring(match kind {
+        Ok(self.begin_authoring(match kind {
             Wrap::Choose => Draft::wrap(project, site, input, reader),
             Wrap::Velocity => Draft::wrap_velocity(project, site, input, reader),
             Wrap::Control(target) => Draft::wrap_control(project, site, input, reader, target),
-        })
+        }))
     }
 }
 
@@ -153,14 +163,14 @@ mod tests {
             lane_id,
             crate::live_session::MixFlag::Mute
         ));
-        app.apply(MixTarget::Lane(lane_id).toggle(MixFlag::Mute))
+        app.toggle_mix(MixTarget::Lane(lane_id), MixFlag::Mute)
             .unwrap();
         assert!(app.playback().stage().effective_lane_flag(
             app.document(),
             lane_id,
             crate::live_session::MixFlag::Mute
         ));
-        app.apply(MixTarget::Lane(lane_id).toggle(MixFlag::Mute))
+        app.toggle_mix(MixTarget::Lane(lane_id), MixFlag::Mute)
             .unwrap();
         assert!(!app.playback().stage().effective_lane_flag(
             app.document(),
@@ -169,24 +179,24 @@ mod tests {
         ));
 
         assert!(!app.document().flags().rack_solo(RackRef::Rack(rack_id)));
-        app.apply(MixTarget::Rack(RackRef::Rack(rack_id)).toggle(MixFlag::Solo))
+        app.toggle_mix(MixTarget::Rack(RackRef::Rack(rack_id)), MixFlag::Solo)
             .unwrap();
         assert!(app.document().flags().rack_solo(RackRef::Rack(rack_id)));
 
         // Master delete and rename are uniformly guarded.
         assert!(app
-            .apply(crate::StudioCommand::DeleteEntity(EntityRef::Rack(
+            .studio(crate::StudioCommand::DeleteEntity(EntityRef::Rack(
                 RackRef::Master
             )))
             .is_err());
         assert!(app
-            .apply(crate::StudioCommand::RenameEntity(EntityRef::Rack(
+            .studio(crate::StudioCommand::RenameEntity(EntityRef::Rack(
                 RackRef::Master
             )))
             .is_err());
 
         // Section rename flows through the unified EntityRef rename prompt.
-        app.apply(crate::StudioCommand::RenameEntity(EntityRef::Section(
+        app.studio(crate::StudioCommand::RenameEntity(EntityRef::Section(
             section_id,
         )))
         .unwrap();

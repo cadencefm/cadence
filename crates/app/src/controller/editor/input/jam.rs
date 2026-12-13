@@ -29,46 +29,84 @@ impl crate::Editor {
     }
 }
 
+/// Narrow outcome of a Jam or Alt-layer keyboard event.
+pub(in crate::controller) enum JamOutcome {
+    Done,
+    Message(String),
+    Leave,
+    PlayOrStopPreview,
+    Live(LiveOp),
+    FireStage,
+    JumpSection(Id),
+    OpenPalette,
+    OpenHelp,
+    Note {
+        key: char,
+        midi: u8,
+        velocity: f32,
+        sustain: bool,
+    },
+}
+
+/// Narrow outcome of a performance key (section jump or lane layer toggle).
+pub(in crate::controller) enum PerformanceKeyOutcome {
+    JumpSection(Id),
+    Message(String),
+}
+
+/// Narrow outcome of an open lane layer key.
+pub(in crate::controller) enum LayerKeyOutcome {
+    Done,
+    Message(String),
+    LaunchPart(usize),
+    ToggleLane(Id),
+}
+
 impl Input {
-    pub(in crate::controller::editor) fn jam_key(
+    pub(in crate::controller) fn jam_key(
         &mut self,
         project: &Project,
         key: KeyEvent,
         sustain: bool,
-    ) -> Result<Reply> {
+    ) -> Result<JamOutcome> {
         if key.kind == KeyEventKind::Repeat {
-            return Ok(Reply::Done);
+            return Ok(JamOutcome::Done);
         }
         let Some(verb) = JamVerb::resolve(key.code) else {
             let KeyCode::Char(c) = key.code else {
-                return Ok(Reply::Done);
+                return Ok(JamOutcome::Done);
             };
-            if let Some(reply) = self.performance_key(project, c)? {
-                return Ok(reply);
+            if let Some(outcome) = self.performance_key(project, c)? {
+                return Ok(match outcome {
+                    PerformanceKeyOutcome::JumpSection(id) => JamOutcome::JumpSection(id),
+                    PerformanceKeyOutcome::Message(msg) => JamOutcome::Message(msg),
+                });
             }
-            return Ok(
-                note_key(c).map_or(Reply::Done, |(semitone, accent)| Reply::JamNote {
+            return Ok(note_key(c).map_or(JamOutcome::Done, |(semitone, accent)| {
+                JamOutcome::Note {
                     key: c,
                     midi: midi_note(self.octave(), semitone),
                     velocity: if accent { ACCENT_VELOCITY } else { VELOCITY },
                     sustain,
-                }),
-            );
+                }
+            }));
         };
         Ok(match verb {
-            JamVerb::Leave => Reply::Jam(false),
-            JamVerb::Play => Reply::command(StudioCommand::PlayOrStopPreview),
-            JamVerb::CancelQueued => Reply::command(Action::CancelPending { all: false }),
-            JamVerb::ToggleLoop => Reply::command(Action::ToggleLoop),
-            JamVerb::Fire => Reply::FireStage,
+            JamVerb::Leave => JamOutcome::Leave,
+            JamVerb::Play => JamOutcome::PlayOrStopPreview,
+            JamVerb::CancelQueued => JamOutcome::Live(LiveOp::CancelPending { all: false }),
+            JamVerb::ToggleLoop => JamOutcome::Live(LiveOp::Loop(LoopChange::Toggle)),
+            JamVerb::Fire => JamOutcome::FireStage,
             JamVerb::PreviousBank | JamVerb::NextBank => {
                 let delta = if verb == JamVerb::PreviousBank { -1 } else { 1 };
                 let bank = self.step_bank(PerformanceBank::count_for(project), delta);
-                Reply::Message(format!("Bank {}", bank + 1))
+                JamOutcome::Message(format!("Bank {}", bank + 1))
             }
-            JamVerb::Palette => Reply::command(StudioCommand::OpenPalette),
-            JamVerb::Help => Reply::command(StudioCommand::HELP),
-            JamVerb::Octave(step) => Reply::Message(format!("Octave {}", self.shift_octave(step))),
+            JamVerb::Palette => JamOutcome::OpenPalette,
+            JamVerb::Help => JamOutcome::OpenHelp,
+            JamVerb::Octave(step) => {
+                JamOutcome::Message(format!("Octave {}", self.shift_octave(step)))
+            }
         })
     }
 
@@ -77,14 +115,14 @@ impl Input {
         &mut self,
         project: &Project,
         key: char,
-    ) -> Result<Option<Reply>> {
+    ) -> Result<Option<PerformanceKeyOutcome>> {
         let bank = PerformanceBank::new(project, self);
         if let Some(slot) = SECTION_KEYS.iter().position(|&k| k == key) {
             let section = bank
                 .sections()
                 .nth(slot)
                 .with_context(|| format!("No section on {key}"))?;
-            return Ok(Some(Reply::command(StudioCommand::JumpSection(section))));
+            return Ok(Some(PerformanceKeyOutcome::JumpSection(section)));
         }
         let Some(slot) = LANE_KEYS
             .iter()
@@ -98,7 +136,10 @@ impl Input {
             .and_then(|id| project.lane(id))
             .with_context(|| format!("No lane on {key}"))?;
         self.open_lane_layer(lane.id);
-        Ok(Some(Reply::Message(format!("Live launch · {}", lane.name))))
+        Ok(Some(PerformanceKeyOutcome::Message(format!(
+            "Live launch · {}",
+            lane.name
+        ))))
     }
 
     /// A different key drops the layer and continues through its normal responder.
@@ -107,15 +148,15 @@ impl Input {
         project: &Project,
         key: KeyEvent,
         enabled: bool,
-    ) -> Option<Reply> {
+    ) -> Option<LayerKeyOutcome> {
         let lane = self.lane_layer()?;
         if enabled && key.kind == KeyEventKind::Repeat {
-            return Some(Reply::Done);
+            return Some(LayerKeyOutcome::Done);
         }
         if enabled {
             if let KeyCode::Char(c) = key.code {
                 if let Some(slot) = PART_KEYS.iter().position(|&k| k == c) {
-                    return Some(Reply::LaunchPart(slot));
+                    return Some(LayerKeyOutcome::LaunchPart(slot));
                 }
             }
         }
@@ -124,12 +165,14 @@ impl Input {
             return None;
         }
         match key.code {
-            crate::commands::dialog::CANCEL => Some(Reply::Message("Lane layer closed".into())),
+            crate::commands::dialog::CANCEL => {
+                Some(LayerKeyOutcome::Message("Lane layer closed".into()))
+            }
             KeyCode::Char(c)
                 if Some(c.to_ascii_lowercase())
                     == PerformanceBank::new(project, self).lane_key(lane) =>
             {
-                Some(Reply::command(Action::ToggleLane { lane, at: None }))
+                Some(LayerKeyOutcome::ToggleLane(lane))
             }
             _ => None,
         }
@@ -238,26 +281,26 @@ mod tests {
         let mut app = App::new_in_memory(project, "jam-kit-octave.json".into()).unwrap();
 
         // Single-zone synth keeps current octave untouched.
-        app.apply(crate::StudioCommand::OpenRack(RackRef::Rack(synth_id)))
+        app.studio(crate::StudioCommand::OpenRack(RackRef::Rack(synth_id)))
             .unwrap();
         assert_eq!(app.editor().note_octave(), 4);
-        app.apply(crate::StudioCommand::ToggleJam).unwrap();
+        app.studio(crate::StudioCommand::ToggleJam).unwrap();
         assert_eq!(app.editor().note_octave(), 4);
-        app.apply(crate::StudioCommand::LeaveJam).unwrap();
+        app.studio(crate::StudioCommand::LeaveJam).unwrap();
 
         // Multi-zone kit with out-of-range octave (4 = MIDI 60..71 vs pads 36..51) snaps to 2.
-        app.apply(crate::StudioCommand::OpenRack(RackRef::Rack(kit_id)))
+        app.studio(crate::StudioCommand::OpenRack(RackRef::Rack(kit_id)))
             .unwrap();
         assert_eq!(app.editor().note_octave(), 4);
-        app.apply(crate::StudioCommand::ToggleJam).unwrap();
+        app.studio(crate::StudioCommand::ToggleJam).unwrap();
         assert_eq!(app.editor().note_octave(), 2);
-        app.apply(crate::StudioCommand::LeaveJam).unwrap();
+        app.studio(crate::StudioCommand::LeaveJam).unwrap();
 
         // Multi-zone kit with overlapping octave (3 = MIDI 48..59 overlaps Ride 51) preserves 3.
-        app.apply(StudioCommand::ToggleJam).unwrap();
+        app.studio(StudioCommand::ToggleJam).unwrap();
         app.press_key(">").unwrap();
-        app.apply(StudioCommand::LeaveJam).unwrap();
-        app.apply(crate::StudioCommand::ToggleJam).unwrap();
+        app.studio(StudioCommand::LeaveJam).unwrap();
+        app.studio(crate::StudioCommand::ToggleJam).unwrap();
         assert_eq!(app.editor().note_octave(), 3);
     }
 }

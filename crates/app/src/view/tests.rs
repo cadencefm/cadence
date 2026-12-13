@@ -66,7 +66,7 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
     assert!((app.editor().workspace().score_state().zoom - 1.0).abs() < 1e-6);
 
     // Z -> R -> W zooms in Arrange, Ctrl+- zooms out, Ctrl+0 resets.
-    app.apply(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
+    app.key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
         .unwrap();
     let fv_menu = app.frame_view(&AudioSnapshot::default(), "silent");
     assert!(matches!(fv_menu.overlay, Some(OverlayView::Radial(_))));
@@ -75,12 +75,12 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
     assert!(app.editor().workspace().score_state().zoom > 1.2);
 
     // Ctrl+- zooms back down, Ctrl+0 resets cleanly.
-    app.apply(KeyEvent::new(KeyCode::Char('-'), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('-'), KeyModifiers::CONTROL))
         .unwrap();
     assert!((app.editor().workspace().score_state().zoom - 1.0).abs() < 1e-4);
 
     for _ in 0..20 {
-        app.apply(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
+        app.key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
             .unwrap();
     }
     assert!((app.editor().workspace().score_state().zoom - 16.0).abs() < 1e-4);
@@ -92,12 +92,12 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
         1
     );
 
-    app.apply(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
         .unwrap();
     assert!((app.editor().workspace().score_state().zoom - 1.0).abs() < 1e-6);
 
     // Ctrl+= in Arrange Overview & Lane Roll visibly changes page_steps on every press!
-    app.apply(crate::Action::SetArrangeView {
+    app.view(crate::ViewOp::SetArrangeView {
         view: crate::ArrangeView::Overview,
     })
     .unwrap();
@@ -107,7 +107,7 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
         .workspace()
         .score_state()
         .visible_bars(app.document().project());
-    app.apply(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
     let bars_after = app
         .editor()
@@ -126,11 +126,11 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
         .expect("arrange deck");
     assert_eq!(over_steps, bars_after * 16);
 
-    app.apply(crate::Action::SetArrangeView {
+    app.view(crate::ViewOp::SetArrangeView {
         view: crate::ArrangeView::Roll,
     })
     .unwrap();
-    app.apply(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
     let bars_roll = app
         .editor()
@@ -150,10 +150,11 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
     assert_eq!(roll_steps, bars_roll * 16);
 
     // Reset Arrange zoom back to 100%, then switch to Pattern deck and confirm Pattern zoom is independent.
-    app.apply(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
         .unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
-    app.apply(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
+    app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+        .unwrap();
+    app.key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
     assert!(app.editor().workspace().pattern_state().pattern_zoom() > 1.2);
     assert!((app.editor().workspace().score_state().zoom - 1.0).abs() < 1e-6);
@@ -164,13 +165,13 @@ fn palette_quit_overlay_resume_and_window_state_persistence() {
     let mut app = demo_app();
 
     // 1. Quit is directly searchable and executable in Action Palette (dirty-checked).
-    app.apply(StudioCommand::OpenPalette).unwrap();
+    app.studio(StudioCommand::OpenPalette).unwrap();
     app.press_keys([crate::KeyStep::text("quit cad")]).unwrap();
-    app.apply(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .unwrap();
     // Clean project quits cleanly via Outcome::quit (verify via handle_key directly).
     let mut clean_app = demo_app();
-    clean_app.apply(StudioCommand::OpenPalette).unwrap();
+    clean_app.studio(StudioCommand::OpenPalette).unwrap();
     clean_app
         .press_keys([crate::KeyStep::text("quit cad")])
         .unwrap();
@@ -183,22 +184,22 @@ fn palette_quit_overlay_resume_and_window_state_persistence() {
         "Quit Cadence must appear in Action Palette"
     );
     let out = clean_app
-        .apply(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .unwrap();
     assert!(out.quit, "clean project quits immediately from Palette");
 
     // Dirty project prompts Confirm::Quit instead of quitting silently.
     let mut dirty_app = demo_app();
     dirty_app
-        .apply(crate::Action::SetTempo { bpm: 130.0 })
+        .author(crate::ScoreEdit::SetTempo { bpm: 130.0 })
         .unwrap();
     assert!(dirty_app.document().dirty());
-    dirty_app.apply(StudioCommand::OpenPalette).unwrap();
+    dirty_app.studio(StudioCommand::OpenPalette).unwrap();
     dirty_app
         .press_keys([crate::KeyStep::text("quit cad")])
         .unwrap();
     let out = dirty_app
-        .apply(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .unwrap();
     assert!(!out.quit, "dirty project must confirm before quitting");
     assert!(dirty_app
@@ -213,7 +214,7 @@ fn palette_quit_overlay_resume_and_window_state_persistence() {
     resume_app.press_keys(["?"]).unwrap();
     assert_eq!(resume_app.bindings().mode_name(), "HELP");
     resume_app
-        .apply(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
     assert_eq!(
         resume_app.bindings().mode_name(),
@@ -230,7 +231,7 @@ fn palette_quit_overlay_resume_and_window_state_persistence() {
         .find(|n| n.body.sources().len() >= 2)
         .expect("derived node with >=2 sources")
         .id;
-    app.apply(crate::Action::SelectNode { node: derived })
+    app.view(crate::ViewOp::SelectNode { node: derived })
         .unwrap();
     let snap = AudioSnapshot::default();
     let fv0 = app.frame_view(&snap, "silent");
@@ -243,7 +244,7 @@ fn palette_quit_overlay_resume_and_window_state_persistence() {
         })
         .expect("focused derived pattern");
     assert!(chips0[0].selected && !chips0[1].selected);
-    app.apply(crate::Cursor::Source(1)).unwrap();
+    app.view(crate::Cursor::Source(1)).unwrap();
     let fv1 = app.frame_view(&snap, "silent");
     let chips1 = fv1
         .decks
@@ -277,17 +278,17 @@ fn palette_quit_overlay_resume_and_window_state_persistence() {
 
     // 5. Public request_quit() (used by OS window close & Cmd+Q/W):
     //    - Clean project quits immediately.
-    let clean_out = win_app.apply(crate::StudioCommand::Quit).unwrap();
+    let clean_out = win_app.studio(crate::StudioCommand::Quit).unwrap();
     assert!(clean_out.quit, "clean project closes immediately");
 
     //    - Dirty project (even with Help open!) dismisses Help, surfaces Confirm on top,
     //      and `s` saves & quits cleanly to MemoryHostIo.
     win_app
-        .apply(crate::Action::SetTempo { bpm: 132.0 })
+        .author(crate::ScoreEdit::SetTempo { bpm: 132.0 })
         .unwrap();
-    win_app.apply(StudioCommand::HELP).unwrap();
+    win_app.studio(StudioCommand::HELP).unwrap();
     assert!(win_app.editor().show_help());
-    let dirty_out = win_app.apply(crate::StudioCommand::Quit).unwrap();
+    let dirty_out = win_app.studio(crate::StudioCommand::Quit).unwrap();
     assert!(
         !dirty_out.quit,
         "dirty close must prompt instead of exiting"
@@ -299,7 +300,7 @@ fn palette_quit_overlay_resume_and_window_state_persistence() {
         "Confirm overlay must take top priority over all other overlays"
     );
     let save_quit_out = win_app
-        .apply(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE))
         .unwrap();
     assert!(save_quit_out.quit, "`s` in dirty quit prompt saves & quits");
     assert!(!win_app.document().dirty());
@@ -321,7 +322,7 @@ fn frame_view_builds_every_deck_family_and_overlays() {
     };
 
     // Evaluated Overview & Roll views
-    app.apply(crate::Action::SetArrangeView {
+    app.view(crate::ViewOp::SetArrangeView {
         view: crate::ArrangeView::Overview,
     })
     .unwrap();
@@ -337,7 +338,8 @@ fn frame_view_builds_every_deck_family_and_overlays() {
     assert!(arr.evaluated.as_ref().is_some_and(|e| !e.notes.is_empty()));
 
     // Pattern deck
-    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+        .unwrap();
     let fv_pat = app.frame_view(&snap, "silent");
     let pat = fv_pat
         .decks
@@ -350,7 +352,7 @@ fn frame_view_builds_every_deck_family_and_overlays() {
     assert!(!pat.empty);
 
     // Mixer deck
-    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     let fv_mix = app.frame_view(&snap, "silent");
     let mix = fv_mix
         .decks
@@ -369,7 +371,7 @@ fn frame_view_builds_every_deck_family_and_overlays() {
         .selection()
         .voice_rack(app.document().project())
         .expect("selected voice rack");
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
     let fv_rack = app.frame_view(&snap, "silent");
     let rack_view = fv_rack
@@ -406,7 +408,7 @@ fn frame_view_builds_every_deck_family_and_overlays() {
         }
         other => panic!("expected Voice Rack visual, got {other:?}"),
     }
-    app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
+    app.studio(StudioCommand::SetRackTab(RackTab::Patchbay))
         .unwrap();
     let fv_pb = app.frame_view(&snap, "silent");
     match &fv_pb
@@ -428,7 +430,7 @@ fn frame_view_builds_every_deck_family_and_overlays() {
         }
         other => panic!("expected Voice Rack visual, got {other:?}"),
     }
-    app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+    app.studio(StudioCommand::SetRackTab(RackTab::Zones))
         .unwrap();
     let fv_zones = app.frame_view(&snap, "silent");
     match &fv_zones
@@ -450,7 +452,7 @@ fn frame_view_builds_every_deck_family_and_overlays() {
     }
 
     // Help overlay
-    app.apply(StudioCommand::HELP).unwrap();
+    app.studio(StudioCommand::HELP).unwrap();
     let fv_help = app.frame_view(&snap, "silent");
     assert!(matches!(fv_help.overlay, Some(OverlayView::Help { .. })));
 }
@@ -483,7 +485,7 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
             gate: NoteGate::new(0.75).unwrap(),
         },
     ];
-    app.apply(crate::Action::CreateNode {
+    app.author(crate::MaterialEdit::CreateNode {
         name: Some("Hook".into()),
         body: NodeBody::Notes {
             length_steps: 4,
@@ -504,7 +506,7 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
         .find(|n| n.name.as_deref() == Some("Hook"))
         .unwrap()
         .id;
-    app.apply(crate::Action::SelectNode { node: hook_id })
+    app.view(crate::ViewOp::SelectNode { node: hook_id })
         .unwrap();
     let fv = app.frame_view(&snap, "silent");
     let pat = fv
@@ -526,7 +528,7 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
     }
 
     // Euclidean and derived algebra nodes
-    app.apply(crate::Action::CreateNode {
+    app.author(crate::MaterialEdit::CreateNode {
         name: Some("Tresillo".into()),
         body: NodeBody::Euclidean {
             pulses: 3,
@@ -535,7 +537,7 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
         },
     })
     .unwrap();
-    app.apply(crate::Action::CreateNode {
+    app.author(crate::MaterialEdit::CreateNode {
         name: Some("ArpHook".into()),
         body: NodeBody::Apply {
             op: TransformOp::Arp {
@@ -548,7 +550,7 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
         },
     })
     .unwrap();
-    app.apply(crate::Action::CreateNode {
+    app.author(crate::MaterialEdit::CreateNode {
         name: Some("SwungHook".into()),
         body: NodeBody::Apply {
             op: TransformOp::Swing { amount: 0.20 },
@@ -558,7 +560,7 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
         },
     })
     .unwrap();
-    app.apply(crate::Action::CreateNode {
+    app.author(crate::MaterialEdit::CreateNode {
         name: Some("RollHook".into()),
         body: NodeBody::Apply {
             op: TransformOp::Ratchet { count: 3 },
@@ -568,7 +570,7 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
         },
     })
     .unwrap();
-    app.apply(crate::Action::CreateNode {
+    app.author(crate::MaterialEdit::CreateNode {
         name: Some("FastHook".into()),
         body: NodeBody::Apply {
             op: TransformOp::TimeScale { num: 3, den: 2 },
@@ -578,7 +580,7 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
         },
     })
     .unwrap();
-    app.apply(crate::Action::CreateNode {
+    app.author(crate::MaterialEdit::CreateNode {
         name: Some("BassFold".into()),
         body: NodeBody::Apply {
             op: TransformOp::RangeFold {
@@ -591,7 +593,7 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
         },
     })
     .unwrap();
-    app.apply(crate::Action::CreateNode {
+    app.author(crate::MaterialEdit::CreateNode {
         name: Some("RevHook".into()),
         body: NodeBody::Apply {
             op: TransformOp::Reverse,
@@ -609,7 +611,7 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
         .find(|n| n.name.as_deref() == Some("RevHook"))
         .unwrap()
         .id;
-    app.apply(crate::Action::CreateNode {
+    app.author(crate::MaterialEdit::CreateNode {
         name: Some("EveryHook".into()),
         body: NodeBody::Apply {
             op: TransformOp::Every { interval: 4 },
@@ -621,7 +623,7 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
     .unwrap();
 
     // Signal Graph deck: 5 columns; pointer selection + Enter jumps directly into the selected deck!
-    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     assert!(app.editor().graph_focused());
     let fv_g = app.frame_view(&snap, "silent");
     let graph = fv_g
@@ -637,7 +639,7 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
     assert!(graph.edges.iter().any(|e| e.highlighted));
 
     // Select Voice Racks column (col 3) via PointerOp and open -> opens Sound Rack lens!
-    app.apply(crate::pointer::focused_test_source(&app).graph(
+    app.pointer_lens(crate::pointer::focused_test_source(&app).graph(
         crate::pointer::GraphOp::SelectNode {
             col: 3,
             row: 0,
@@ -657,7 +659,8 @@ fn loop_clear_tabbed_help_and_settings_modal() {
     let snap = AudioSnapshot::default();
 
     // 1. Loop Section via `T -> E`, then clear via `T -> X` and `Action::ClearLoop`.
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
     app.press_keys(["t", "e"]).unwrap();
     assert!(app.playback().loop_region().is_some());
     app.press_keys(["t", "x"]).unwrap();
@@ -665,7 +668,7 @@ fn loop_clear_tabbed_help_and_settings_modal() {
 
     app.press_keys(["t", "e"]).unwrap();
     assert!(app.playback().loop_region().is_some());
-    app.apply(crate::Action::ClearLoop).unwrap();
+    app.live(crate::LoopChange::Clear).unwrap();
     assert_eq!(app.playback().loop_region(), None);
 
     // 2. Tabbed + `/` searchable Help dialog (`?`)
@@ -816,7 +819,7 @@ fn rack_module_visual_curves_match_core_dsp_and_phase_bounds() {
     })
     .unwrap();
     let mut app = App::new_in_memory(proj, "rack-vis.json".into()).unwrap();
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
     let snap = AudioSnapshot {
         sample_rate: 48_000,
@@ -962,7 +965,7 @@ fn rack_module_visual_curves_match_core_dsp_and_phase_bounds() {
         })
         .unwrap();
         let mut a = App::new_in_memory(p, "fm.json".into()).unwrap();
-        a.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        a.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
             .unwrap();
         crate::pointer::select_module(&mut a, rack_id, 1);
         match a
@@ -1018,7 +1021,7 @@ fn rack_module_visual_curves_match_core_dsp_and_phase_bounds() {
     })
     .unwrap();
     let mut a_ph = App::new_in_memory(p_ph, "ph.json".into()).unwrap();
-    a_ph.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    a_ph.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
     match get_visual(&mut a_ph, 1) {
         ModuleVisualView::Vco { curve, .. } => {
@@ -1064,7 +1067,7 @@ fn float_metering_projects_chrome_mixer_gr_and_output_views() {
     });
 
     let mut app = App::new_in_memory(project, "demo.json".into()).unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
 
     let mut snap = AudioSnapshot {
         playing: true,
@@ -1098,8 +1101,7 @@ fn float_metering_projects_chrome_mixer_gr_and_output_views() {
     snap.set_effect_meter(comp_id, 4.3, 6.8);
     snap.set_effect_meter(lim_id, 2.9, 5.1);
 
-    app.apply(crate::Action::SetMonitor { visible: true })
-        .unwrap();
+    app.view(crate::ViewOp::set_monitor(true)).unwrap();
     let fv = app.frame_view(&snap, "CoreAudio 48 kHz");
     assert!(fv.chrome.master_hot && !fv.chrome.master_clipped);
 
@@ -1191,7 +1193,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
     // Baseline static Rack Filter view before any Macro bindings.
     let mut base_app = App::new_in_memory(project.clone(), "demo.json".into()).unwrap();
     base_app
-        .apply(StudioCommand::OpenRack(RackRef::Rack(synth_id)))
+        .studio(StudioCommand::OpenRack(RackRef::Rack(synth_id)))
         .unwrap();
     crate::pointer::select_module(&mut base_app, synth_id, filter_mod_id);
     let base_snap = AudioSnapshot {
@@ -1291,7 +1293,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
     });
 
     let mut app = App::new_in_memory(project.clone(), "demo.json".into()).unwrap();
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(synth_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(synth_id)))
         .unwrap();
     crate::pointer::select_module(&mut app, synth_id, filter_mod_id);
     let fv_rack = app.frame_view(&base_snap, "silent");
@@ -1330,7 +1332,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
     }
 
     // Mixer view reflects Macro Gain & Pan!
-    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     let fv_mix = app.frame_view(&base_snap, "silent");
     let mix = fv_mix
         .decks
@@ -1353,7 +1355,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
         .any(|m| m.contains("M1 Tone")));
 
     // Effect view reflects Macro Cutoff!
-    app.apply(StudioCommand::OpenEffect(filt_id)).unwrap();
+    app.studio(StudioCommand::OpenEffect(filt_id)).unwrap();
     let fv_fx = app.frame_view(&base_snap, "silent");
     match fv_fx
         .decks
@@ -1414,17 +1416,17 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
 
     let mut loop_app = App::new_in_memory(project, "demo.json".into()).unwrap();
     loop_app
-        .apply(crate::Action::SetLoopRegion {
-            start_step: 0,
-            length_steps: 16,
+        .live(crate::LoopChange::Span {
+            start: 0,
+            length: 16,
         })
         .unwrap();
     loop_app
-        .apply(crate::Action::Play { playing: true })
+        .live(crate::LiveOp::Play { playing: true })
         .unwrap();
     assert_eq!(loop_app.playback().playing_loop(), Some((0, 16)));
     loop_app
-        .apply(StudioCommand::OpenRack(RackRef::Rack(synth_id)))
+        .studio(StudioCommand::OpenRack(RackRef::Rack(synth_id)))
         .unwrap();
     crate::pointer::select_module(&mut loop_app, synth_id, filter_mod_id);
     let snap_looped = AudioSnapshot {
@@ -1676,7 +1678,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     };
 
     // 1. Macros view: M3 reflects automated value 0.9!
-    app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
     let fv_mac = app.frame_view(&snap, "silent");
     let mview = fv_mac
         .decks
@@ -1738,7 +1740,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
 
     // 3. Mixer view: Direct Pan (0.1 -> -0.8) beats automated M3 Pan (0.9 -> +0.8),
     //    and M3 Gain (norm 0.9 * 0.8 = 0.72 -> norm_to_channel_gain(0.72)) * Direct GainScale (0.5)!
-    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     let fv_mix = app.frame_view(&snap, "silent");
     let mix = fv_mix
         .decks
@@ -1813,11 +1815,11 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
         device: delay_id,
         param: EffectParam::DelayMode,
     };
-    app.apply(StudioCommand::OpenEffect(delay_id)).unwrap();
+    app.studio(StudioCommand::OpenEffect(delay_id)).unwrap();
     let ctrls = app.controls().for_detail(Detail::Effect(delay_id));
     assert_eq!(ctrls[0].label, "Mode");
     assert_eq!(ctrls[0].display, "Ping-Pong");
-    app.apply(crate::Cursor::Control(0)).unwrap();
+    app.view(crate::Cursor::Control(0)).unwrap();
     assert_eq!(
         app.midi_surface().learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
@@ -1828,7 +1830,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
         .parameters()
         .parse_param_native(delay_mode_addr, "stereo")
         .unwrap();
-    app.apply(crate::Action::SetParam {
+    app.author(crate::ParamOp::SetParam {
         address: delay_mode_addr,
         value: stereo_val,
     })
@@ -1841,7 +1843,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
         .parameters()
         .parse_param_native(delay_mode_addr, "ping_pong")
         .unwrap();
-    app.apply(crate::Action::SetParam {
+    app.author(crate::ParamOp::SetParam {
         address: delay_mode_addr,
         value: pp_val,
     })
@@ -1856,11 +1858,11 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
         device: drive_id,
         param: EffectParam::DriveMode,
     };
-    app.apply(StudioCommand::OpenEffect(drive_id)).unwrap();
+    app.studio(StudioCommand::OpenEffect(drive_id)).unwrap();
     let dctrls = app.controls().for_detail(Detail::Effect(drive_id));
     assert_eq!(dctrls[0].label, "Mode");
     assert_eq!(dctrls[0].display, "Tape");
-    app.apply(crate::Cursor::Control(0)).unwrap();
+    app.view(crate::Cursor::Control(0)).unwrap();
     assert_eq!(
         app.midi_surface().learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
@@ -1871,7 +1873,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
         .parameters()
         .parse_param_native(drive_mode_addr, "hard_clip")
         .unwrap();
-    app.apply(crate::Action::SetParam {
+    app.author(crate::ParamOp::SetParam {
         address: drive_mode_addr,
         value: hard_val,
     })
@@ -1884,7 +1886,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
         .parameters()
         .parse_param_native(drive_mode_addr, "fold")
         .unwrap();
-    app.apply(crate::Action::SetParam {
+    app.author(crate::ParamOp::SetParam {
         address: drive_mode_addr,
         value: fold_val,
     })
@@ -1895,7 +1897,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
     ));
 
     // 3. Macro binding drives live DriveVisual mode via live_params!
-    app.apply(crate::Action::BindMacro {
+    app.author(crate::ParamOp::BindMacro {
         index: 0,
         target: drive_mode_addr,
         min: 0.0,
@@ -1907,7 +1909,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
         (0.5, DriveMode::HardClip),
         (1.0, DriveMode::Fold),
     ] {
-        app.apply(crate::Action::SetMacro {
+        app.author(crate::ParamOp::SetMacro {
             index: 0,
             value: val,
         })
@@ -1928,7 +1930,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
     }
 
     // 4. Modulation targeting DelayMode drives live DelayVisual mode!
-    app.apply(crate::Action::AddModulation {
+    app.author(crate::ParamOp::AddModulation {
         name: "DelayModeMod".into(),
         target: ParamRef::Effect {
             device: delay_id,
@@ -1937,7 +1939,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
         node: pat_id,
     })
     .unwrap();
-    app.apply(StudioCommand::OpenEffect(delay_id)).unwrap();
+    app.studio(StudioCommand::OpenEffect(delay_id)).unwrap();
     let fv_mod = app.frame_view(&snap, "ok");
     let dvis = fv_mod
         .decks
@@ -1984,7 +1986,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
                 < 1e-6
         );
 
-        app.apply(crate::StudioCommand::ZoomViewOut).unwrap();
+        app.studio(crate::StudioCommand::ZoomViewOut).unwrap();
         assert_eq!(
             app.editor()
                 .workspace()
@@ -2005,7 +2007,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         let mut prev_bars = song_bars;
         let mut prev_zoom = app.editor().workspace().score_state().zoom;
         while prev_bars > 1 {
-            app.apply(crate::StudioCommand::ZoomViewIn).unwrap();
+            app.studio(crate::StudioCommand::ZoomViewIn).unwrap();
             let cur_bars = app
                 .editor()
                 .workspace()
@@ -2022,7 +2024,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         assert_eq!(prev_bars, 1);
 
         while prev_bars < song_bars {
-            app.apply(crate::StudioCommand::ZoomViewOut).unwrap();
+            app.studio(crate::StudioCommand::ZoomViewOut).unwrap();
             let cur_bars = app
                 .editor()
                 .workspace()
@@ -2067,7 +2069,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         let mut prev_bars = 16;
         let mut prev_zoom = 1.0_f32;
         for _ in 0..20 {
-            app.apply(crate::StudioCommand::ZoomViewOut).unwrap();
+            app.studio(crate::StudioCommand::ZoomViewOut).unwrap();
             let cur_bars = app
                 .editor()
                 .workspace()
@@ -2121,7 +2123,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         },
     ));
     let mut app = App::new_in_memory(pat_proj, "short-pat.json".into()).unwrap();
-    app.apply(crate::Action::SelectNode { node: short_id })
+    app.view(crate::ViewOp::SelectNode { node: short_id })
         .unwrap();
     assert_eq!(
         crate::WorkspaceController::pattern_window(
@@ -2132,7 +2134,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         .0,
         8
     );
-    app.apply(crate::StudioCommand::ZoomViewOut).unwrap();
+    app.studio(crate::StudioCommand::ZoomViewOut).unwrap();
     assert_eq!(
         crate::WorkspaceController::pattern_window(
             8,
@@ -2152,7 +2154,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     let mut prev_steps = 8;
     let mut prev_zoom = app.editor().workspace().pattern_state().pattern_zoom();
     while prev_steps > 1 {
-        app.apply(crate::StudioCommand::ZoomViewIn).unwrap();
+        app.studio(crate::StudioCommand::ZoomViewIn).unwrap();
         let cur = crate::WorkspaceController::pattern_window(
             8,
             app.document().project().time_signature.steps_per_bar(),
@@ -2166,7 +2168,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     }
     assert_eq!(prev_steps, 1);
     while prev_steps < 8 {
-        app.apply(crate::StudioCommand::ZoomViewOut).unwrap();
+        app.studio(crate::StudioCommand::ZoomViewOut).unwrap();
         let cur = crate::WorkspaceController::pattern_window(
             8,
             app.document().project().time_signature.steps_per_bar(),
@@ -2189,12 +2191,12 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         .voice_rack(app.document().project())
         .expect("selected voice rack");
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-    app.apply(crate::WorkspaceOp::ToggleTilePin(tile)).unwrap();
+    app.view(crate::WorkspaceOp::ToggleTilePin(tile)).unwrap();
     for target in [
         ViewportTarget::active(DeckKind::Arrange),
         ViewportTarget::tile(tile, DeckKind::Pattern),
     ] {
-        app.apply(ViewportOp::ZoomDeckHorizontal {
+        app.view(ViewportOp::ZoomDeckHorizontal {
             target,
             factor: 2.0,
             anchor: None,
@@ -2208,16 +2210,16 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         DeckKind::Macros,
     ] {
         if deck == DeckKind::Rack {
-            app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+            app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
                 .unwrap();
         } else {
-            app.apply(StudioCommand::GoDeck(deck)).unwrap();
+            app.studio(StudioCommand::GoDeck(deck)).unwrap();
         }
-        app.apply(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
+        app.key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
             .unwrap();
-        app.apply(KeyEvent::new(KeyCode::Char('-'), KeyModifiers::CONTROL))
+        app.key(KeyEvent::new(KeyCode::Char('-'), KeyModifiers::CONTROL))
             .unwrap();
-        app.apply(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
+        app.key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
             .unwrap();
         assert!(
             (app.editor().workspace().score_state().zoom - 2.0).abs() < 1e-6,
@@ -2239,13 +2241,13 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     }
 
     // Graph and Rack Patchbay zoom independently on Ctrl+=/−/0 without mutating Arrange/Pattern.
-    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
-    app.apply(ViewportOp::ZoomDeckVertical {
+    app.studio(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.view(ViewportOp::ZoomDeckVertical {
         target: ViewportTarget::active(DeckKind::Graph),
         factor: 1.4,
     })
     .unwrap();
-    app.apply(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
     assert!(
         app.editor()
@@ -2256,7 +2258,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
             .horizontal
             > 1.0
     );
-    app.apply(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
         .unwrap();
     assert!(
         (app.editor()
@@ -2283,16 +2285,16 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     assert!((app.editor().workspace().score_state().zoom - 2.0).abs() < 1e-6);
     assert!((app.editor().workspace().pattern_state().pattern_zoom() - 2.0).abs() < 1e-6);
 
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
-    app.apply(StudioCommand::SetRackTab(crate::RackTab::Patchbay))
+    app.studio(StudioCommand::SetRackTab(crate::RackTab::Patchbay))
         .unwrap();
-    app.apply(ViewportOp::ZoomDeckVertical {
+    app.view(ViewportOp::ZoomDeckVertical {
         target: ViewportTarget::active(DeckKind::Rack),
         factor: 1.4,
     })
     .unwrap();
-    app.apply(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
     assert!(
         app.editor()
@@ -2302,7 +2304,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
             .horizontal
             > 1.0
     );
-    app.apply(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
         .unwrap();
     assert!(
         (app.editor()
@@ -2332,7 +2334,7 @@ fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
     proj.bars = cadence_core::domain::BarCount::new(12).unwrap();
     let mut app = App::new_in_memory(proj, "tail-clamp.json".into()).unwrap();
     // Zoom in once from 12 bars -> 10 bars.
-    app.apply(crate::StudioCommand::ZoomViewIn).unwrap();
+    app.studio(crate::StudioCommand::ZoomViewIn).unwrap();
     assert_eq!(
         app.editor()
             .workspace()
@@ -2348,7 +2350,7 @@ fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
     );
 
     // Cursor on bar 11 (step 160): viewport clamps back to bar 3 (step 32), showing bars 3..=12 full width.
-    app.apply(crate::Cursor::Score(None, 160)).unwrap();
+    app.view(crate::Cursor::Score(None, 160)).unwrap();
     let fv = app.frame_view(&AudioSnapshot::default(), "silent");
     let arrange = fv
         .decks
@@ -2362,12 +2364,12 @@ fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
     assert_eq!(arrange.page_steps, 160);
 
     // ScrollDeck horizontal panning in Overview pans `viewport_start_step` while keeping `arrange_ui.step` stationary.
-    app.apply(crate::Action::SetArrangeView {
+    app.view(crate::ViewOp::SetArrangeView {
         view: crate::ArrangeView::Overview,
     })
     .unwrap();
-    app.apply(crate::Cursor::Score(None, 0)).unwrap();
-    app.apply(ViewportOp::ScrollDeck {
+    app.view(crate::Cursor::Score(None, 0)).unwrap();
+    app.view(ViewportOp::ScrollDeck {
         target: ViewportTarget::active(DeckKind::Arrange),
         delta_x: 100.0,
         delta_y: 0.0,
@@ -2378,7 +2380,7 @@ fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
         app.editor().workspace().score_state().viewport_start_step,
         32
     );
-    app.apply(ViewportOp::ScrollDeck {
+    app.view(ViewportOp::ScrollDeck {
         target: ViewportTarget::active(DeckKind::Arrange),
         delta_x: -100.0,
         delta_y: 0.0,
@@ -2396,9 +2398,10 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
     let mut proj = Project::empty();
     proj.bars = cadence_core::domain::BarCount::new(32).unwrap();
     let mut app = App::new_in_memory(proj, "scrolloff.json".into()).unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
     // Zoom in from 16 bars -> 8 bars (scrolloff = 2 bars).
-    app.apply(ViewportOp::ZoomDeckHorizontal {
+    app.view(ViewportOp::ZoomDeckHorizontal {
         target: ViewportTarget::active(DeckKind::Arrange),
         factor: 2.0,
         anchor: None,
@@ -2416,7 +2419,7 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
     //    then glides +1 bar per bar keeping 2 bars of trailing lookahead.
     for bar in 0..10usize {
         if bar > 0 {
-            app.apply(crate::Cursor::Score(None, (bar * 16) as u32))
+            app.view(crate::Cursor::Score(None, (bar * 16) as u32))
                 .unwrap();
         }
         let fv = app.frame_view(&AudioSnapshot::default(), "silent");
@@ -2438,7 +2441,7 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
     }
 
     // 2. Reverse cursor 1 bar (bar 10 -> bar 9): stays inside interior dead-zone (viewport unchanged).
-    app.apply(crate::Cursor::Score(None, 8 * 16)).unwrap();
+    app.view(crate::Cursor::Score(None, 8 * 16)).unwrap();
     let fv_back1 = app.frame_view(&AudioSnapshot::default(), "silent");
     let arr_back1 = fv_back1
         .decks
@@ -2451,9 +2454,8 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
     assert_eq!(arr_back1.page_start_step, 4 * 16);
 
     // 3. Playhead Follow glides bar-by-bar and hands off seamlessly when scrolling suspends Follow.
-    app.apply(crate::Cursor::Score(None, 0)).unwrap();
-    app.apply(crate::Action::SetFollow { enabled: true })
-        .unwrap();
+    app.view(crate::Cursor::Score(None, 0)).unwrap();
+    app.live(crate::LiveOp::set_follow(true)).unwrap();
     let mut last_start = 0usize;
     for bar in 0..12usize {
         let step = (bar * 16 + 4) as u64;
@@ -2482,7 +2484,7 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
         last_start = arr.page_start_step;
     }
     // Scrolling left 1 bar suspends Follow and pans viewport `-1` bar from `last_start` without moving `cursor_step`.
-    app.apply(ViewportOp::ScrollDeck {
+    app.view(ViewportOp::ScrollDeck {
         target: ViewportTarget::active(DeckKind::Arrange),
         delta_x: -1.0,
         delta_y: 0.0,
@@ -2555,21 +2557,20 @@ fn monitoring_ergonomics_auto_meter_and_arrange_lane_meters() {
     assert!(arr0.lanes.iter().all(|l| l.meter_peak.is_none()));
 
     // Opening Output Scope automatically hides the compact top-bar stereo meter under Auto!
-    app.apply(crate::Action::SetMonitor { visible: true })
-        .unwrap();
+    app.view(crate::ViewOp::set_monitor(true)).unwrap();
     let fv_with_out = app.frame_view(&snap, "Metal · 48 kHz");
     assert!(!fv_with_out.chrome.show_compact_meter);
 
     // Maximizing a sibling hides Output without removing it from the workspace.
     if !app.layout().zoomed() {
-        app.apply(crate::StudioCommand::ToggleZoom).unwrap();
+        app.studio(crate::StudioCommand::ToggleZoom).unwrap();
     }
     assert!(app.editor().workspace().monitor_visible());
     let maximized = app.frame_view(&snap, "Metal · 48 kHz");
     assert!(maximized.zoomed);
     assert!(maximized.chrome.show_compact_meter);
     if app.layout().zoomed() {
-        app.apply(crate::StudioCommand::ToggleZoom).unwrap();
+        app.studio(crate::StudioCommand::ToggleZoom).unwrap();
     }
     assert!(
         !app.frame_view(&snap, "Metal · 48 kHz")
@@ -2578,14 +2579,12 @@ fn monitoring_ergonomics_auto_meter_and_arrange_lane_meters() {
     );
 
     // Hiding Output Scope reveals the compact top-bar stereo meter again under Auto!
-    app.apply(crate::Action::SetMonitor { visible: false })
-        .unwrap();
+    app.view(crate::ViewOp::set_monitor(false)).unwrap();
     let fv_hidden_out = app.frame_view(&snap, "Metal · 48 kHz");
     assert!(fv_hidden_out.chrome.show_compact_meter);
 
     // Restoring Output Scope hides the Auto compact meter again.
-    app.apply(crate::Action::SetMonitor { visible: true })
-        .unwrap();
+    app.view(crate::ViewOp::set_monitor(true)).unwrap();
     assert!(
         !app.frame_view(&snap, "Metal · 48 kHz")
             .chrome
@@ -2593,7 +2592,7 @@ fn monitoring_ergonomics_auto_meter_and_arrange_lane_meters() {
     );
 
     // Palette / helpers toggle Always/Off meter and Arrange lane meters cleanly.
-    app.apply(crate::StudioCommand::CycleTopBarMeter).unwrap();
+    app.studio(crate::StudioCommand::CycleTopBarMeter).unwrap();
     assert_eq!(
         app.config().top_bar_meter,
         cadence_core::config::TopBarMeterMode::Always
@@ -2603,13 +2602,12 @@ fn monitoring_ergonomics_auto_meter_and_arrange_lane_meters() {
             .chrome
             .show_compact_meter
     );
-    app.apply(crate::StudioCommand::CycleTopBarMeter).unwrap();
+    app.studio(crate::StudioCommand::CycleTopBarMeter).unwrap();
     assert_eq!(
         app.config().top_bar_meter,
         cadence_core::config::TopBarMeterMode::Off
     );
-    app.apply(crate::Action::SetMonitor { visible: false })
-        .unwrap();
+    app.view(crate::ViewOp::set_monitor(false)).unwrap();
     assert!(
         !app.frame_view(&snap, "Metal · 48 kHz")
             .chrome
@@ -2617,7 +2615,7 @@ fn monitoring_ergonomics_auto_meter_and_arrange_lane_meters() {
     );
 
     if !app.config().show_arrange_lane_meters {
-        app.apply(crate::StudioCommand::ToggleArrangeLaneMeters)
+        app.studio(crate::StudioCommand::ToggleArrangeLaneMeters)
             .unwrap();
     }
     let fv_lane_meters = app.frame_view(&snap, "Metal · 48 kHz");
@@ -2642,17 +2640,17 @@ fn monitoring_ergonomics_auto_meter_and_arrange_lane_meters() {
 fn pattern_follow_stays_active_and_tracks_playhead_while_zoomed() {
     let mut app = demo_app();
     // Node 4 = Moving lead (period 320, active across bars 5..=16, steps 64..256).
-    app.apply(crate::Action::SelectNode { node: 4 }).unwrap();
-    app.apply(crate::Cursor::Step(0)).unwrap();
-    app.apply(crate::Action::SetFollow { enabled: true })
-        .unwrap();
+    app.view(crate::ViewOp::SelectNode { node: 4 }).unwrap();
+    app.view(crate::Cursor::Step(0)).unwrap();
+    app.live(crate::LiveOp::set_follow(true)).unwrap();
     assert_eq!(
         app.playback().follow_mode(),
         cadence_core::follow::FollowMode::Active
     );
 
     // Zoom in with `Ctrl+=` to 8 steps — Follow must remain active!
-    app.apply(StudioCommand::GoDeck(DeckKind::Pattern)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Pattern))
+        .unwrap();
     for _ in 0..32 {
         if crate::WorkspaceController::pattern_window(
             320,
@@ -2757,7 +2755,7 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
 
     let mut app = demo_app();
     // 1. Placed at bars 5..=16 while paused at bar 1 -> "Placed (bars 5–16)", never "No active song use".
-    app.apply(crate::Action::SelectNode { node: 4 }).unwrap();
+    app.view(crate::ViewOp::SelectNode { node: 4 }).unwrap();
     let paused_snap = AudioSnapshot {
         playing: false,
         absolute_step: 0,
@@ -2769,28 +2767,20 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
 
     // 2. Cueing while paused advances transport_next() to 0-based bar 4 (1-based bar 5, step 64)
     //    even while snapshot.absolute_step stays 0.
-    app.apply(crate::Action::CueBar { bar: 4 }).unwrap();
+    app.live(crate::LiveOp::CueBar { bar: 4 }).unwrap();
     let cued = pattern_view_of(&app, &paused_snap);
     assert_eq!(cued.playback_status, "∥ PAUSED step 65");
     assert_eq!(cued.playheads.len(), 1);
     assert!((cued.playheads[0].position - 64.0).abs() < 1e-6);
 
     // 3. Muting the active lane at bar 5 reports "Lane muted".
-    app.apply(crate::Action::SetLaneMuted {
-        lane: 1,
-        muted: true,
-    })
-    .unwrap();
+    app.live(crate::LiveOp::set_lane_muted(1, true)).unwrap();
     let muted = pattern_view_of(&app, &paused_snap);
     assert_eq!(muted.playback_status, "Lane muted");
-    app.apply(crate::Action::SetLaneMuted {
-        lane: 1,
-        muted: false,
-    })
-    .unwrap();
+    app.live(crate::LiveOp::set_lane_muted(1, false)).unwrap();
 
     // 4. EndRule::Stop past song end reports "At song end".
-    app.apply(crate::Action::Edit {
+    app.author(crate::MaterialEdit::Edit {
         edit: Edit::SetEndRule { end: EndRule::Stop },
     })
     .unwrap();
@@ -2804,7 +2794,7 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
 
     // 5. Truly unreferenced node reports "Unused in song".
     let unused_id = app.document().project().max_id() + 1;
-    app.apply(crate::Action::Edit {
+    app.author(crate::MaterialEdit::Edit {
         edit: Edit::PutNode {
             node: Node::named(
                 unused_id,
@@ -2817,7 +2807,7 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
         },
     })
     .unwrap();
-    app.apply(crate::Action::SelectNode { node: unused_id })
+    app.view(crate::ViewOp::SelectNode { node: unused_id })
         .unwrap();
     let unused = pattern_view_of(&app, &paused_snap);
     assert_eq!(unused.playback_status, "Unused in song");
@@ -2830,7 +2820,7 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
     ];
     let mut disjoint_app = App::new_in_memory(disjoint_proj, "disjoint.json".into()).unwrap();
     disjoint_app
-        .apply(crate::Action::SelectNode { node: 1 })
+        .view(crate::ViewOp::SelectNode { node: 1 })
         .unwrap();
     let gap_snap = AudioSnapshot {
         playing: true,
@@ -2883,7 +2873,7 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
     });
     let mut fx_app = App::new_in_memory(fx_proj, "fx-status.json".into()).unwrap();
     fx_app
-        .apply(crate::Action::SelectNode { node: env_pat_id })
+        .view(crate::ViewOp::SelectNode { node: env_pat_id })
         .unwrap();
     let playing_snap = AudioSnapshot {
         playing: true,
@@ -2900,7 +2890,7 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
         "At song end · Filter Env"
     );
     fx_app
-        .apply(crate::Action::SelectNode { node: macro_pat_id })
+        .view(crate::ViewOp::SelectNode { node: macro_pat_id })
         .unwrap();
     assert_eq!(
         pattern_view_of(&fx_app, &past_end_snap).playback_status,
@@ -3034,9 +3024,9 @@ fn live_params_transform_control_respects_placement_bounds_and_syncs_visuals() {
     });
 
     let mut app = App::new_in_memory(project, "ctrl-bounds.json".into()).unwrap();
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
-    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+    app.studio(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
     crate::pointer::select_module(&mut app, rack_id, filter_id);
 
@@ -3137,7 +3127,7 @@ fn midi_deck_evaluates_live_macro_tiles_and_gates_inactive_tab() {
     project.macros.clear();
 
     let mut app = App::new_in_memory(project, "midi-live.json".into()).unwrap();
-    app.apply(StudioCommand::GoDevices(DevicesTab::Midi))
+    app.studio(StudioCommand::GoDevices(DevicesTab::Midi))
         .unwrap();
     let (_, macro_target) = app
         .midi_surface()
@@ -3147,7 +3137,7 @@ fn midi_deck_evaluates_live_macro_tiles_and_gates_inactive_tab() {
         .expect("at least one focused Smart Macro target");
     // Drive the focused Smart Macro target with a live Modulation curve.
     let curve_id = app.document().project().max_id() + 1;
-    app.apply(crate::Action::CreateNode {
+    app.author(crate::MaterialEdit::CreateNode {
         name: Some("LiveMacroMod".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Normalized,
@@ -3169,13 +3159,13 @@ fn midi_deck_evaluates_live_macro_tiles_and_gates_inactive_tab() {
         .find(|n| n.name.as_deref() == Some("LiveMacroMod"))
         .expect("LiveMacroMod")
         .id;
-    app.apply(crate::Action::AddModulation {
+    app.author(crate::ParamOp::AddModulation {
         name: "MacroMod".into(),
         target: macro_target,
         node: mod_node_id,
     })
     .unwrap();
-    app.apply(StudioCommand::GoDevices(DevicesTab::Midi))
+    app.studio(StudioCommand::GoDevices(DevicesTab::Midi))
         .unwrap();
 
     let snap = AudioSnapshot {
@@ -3203,7 +3193,7 @@ fn midi_deck_evaluates_live_macro_tiles_and_gates_inactive_tab() {
         "Modulated focused channel gain must mark Smart Macro tile as automated"
     );
 
-    app.apply(StudioCommand::GoDevices(DevicesTab::Audio))
+    app.studio(StudioCommand::GoDevices(DevicesTab::Audio))
         .unwrap();
     let fv_audio = app.frame_view(&snap, "silent");
     let mv_audio = fv_audio
@@ -3286,7 +3276,7 @@ fn graph_and_mixer_reflect_live_rack_out_gain_and_driver_pills() {
 
     let mut app = App::new_in_memory(project, "graph-mixer-live.json".into()).unwrap();
     // Set a LIVE override on Master Gain.
-    app.apply(crate::Action::LiveValue {
+    app.live(crate::LiveOp::LiveValue {
         target: ParamRef::Out {
             rack: RackRef::Master,
             param: OutParam::Gain,
@@ -3303,7 +3293,7 @@ fn graph_and_mixer_reflect_live_rack_out_gain_and_driver_pills() {
     };
 
     // Graph deck must format live effective gain (~-6.0 dB) rather than static 0.0 dB.
-    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
     let fv_graph = app.frame_view(&snap, "silent");
     let graph = fv_graph
         .decks
@@ -3337,7 +3327,7 @@ fn graph_and_mixer_reflect_live_rack_out_gain_and_driver_pills() {
     );
 
     // Mixer deck must surface §Section, ‡Instance, and LIVE driver pills via driven_value_at.
-    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     let fv_mix = app.frame_view(&snap, "silent");
     let mixer = fv_mix
         .decks
@@ -3396,8 +3386,7 @@ fn output_deck_projects_master_rms_and_stereo_correlation() {
         }],
         ..AudioSnapshot::default()
     };
-    app.apply(crate::Action::SetMonitor { visible: true })
-        .unwrap();
+    app.view(crate::ViewOp::set_monitor(true)).unwrap();
     let fv = app.frame_view(&snap, "CoreAudio 48 kHz");
     let out = fv
         .decks
@@ -3511,7 +3500,7 @@ fn sampler_frame_pins_match_the_rack_display_and_visual_across_a_visit() {
     let io = std::sync::Arc::new(crate::MemoryHostIo::new("/virtual"));
     let mut app =
         App::new_with_host_io(project, "/virtual/frame-controls.json".into(), io.clone()).unwrap();
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(key.rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(key.rack_id)))
         .unwrap();
     crate::pointer::select_module(&mut app, key.rack_id, key.module_id);
     let rack_at = |app: &App, step| {
@@ -3539,7 +3528,7 @@ fn sampler_frame_pins_match_the_rack_display_and_visual_across_a_visit() {
         "/virtual/sine.wav",
         fixture.assets().resolved().sample(key).unwrap().clone(),
     );
-    app.apply(crate::Action::ReloadSamples).unwrap();
+    app.session(crate::SessionOp::ReloadSamples).unwrap();
     let revision = app.document().revision();
     for (step, first, last) in [(3, 120, 800), (4, 1_271, 2_371), (8, 120, 800)] {
         let rack = rack_at(&app, step);
@@ -3612,7 +3601,7 @@ fn sample_exact_entry_expires_when_equal_length_audio_is_redecoded() {
     let replacement = std::sync::Arc::clone(other.assets().resolved().sample(key).unwrap());
     let revision = app.document().revision();
     let before = app.editor().workspace().sample().grid_divisions();
-    app.apply(crate::pointer::focused_test_source(&app).sample(
+    app.pointer_lens(crate::pointer::focused_test_source(&app).sample(
         crate::pointer::SampleOp::OpenSampleToolbarValueInput {
             field_idx: crate::SampleToolbarField::GridDivisions.index(),
         },
@@ -3626,7 +3615,7 @@ fn sample_exact_entry_expires_when_equal_length_audio_is_redecoded() {
         .live_preview
         .is_some());
     io.insert_sample("/virtual/sine.wav", replacement);
-    app.apply(crate::Action::ReloadSamples).unwrap();
+    app.session(crate::SessionOp::ReloadSamples).unwrap();
     let prompt = app.projection(&Default::default()).value_entry().unwrap();
     assert!(prompt.error.is_some());
     assert!(prompt.live_preview.is_none());
@@ -3644,22 +3633,22 @@ fn pinned_sample_twins_keep_zoom_cursor_and_free_scroll_independent() {
     let first = app.layout().focus();
     let configure = |app: &mut App, tile, frame, horizontal, vertical, pan| {
         let target = ViewportTarget::tile(tile, DeckKind::Sample);
-        app.apply(
+        app.pointer_lens(
             crate::pointer::focused_test_source(app).sample(SampleOp::SetSampleCursor { frame }),
         )
         .unwrap();
-        app.apply(ViewportOp::ZoomDeckHorizontal {
+        app.view(ViewportOp::ZoomDeckHorizontal {
             anchor: None,
             target,
             factor: horizontal,
         })
         .unwrap();
-        app.apply(ViewportOp::ZoomDeckVertical {
+        app.view(ViewportOp::ZoomDeckVertical {
             target,
             factor: vertical,
         })
         .unwrap();
-        app.apply(ViewportOp::ScrollDeck {
+        app.view(ViewportOp::ScrollDeck {
             target,
             delta_x: pan,
             delta_y: 0.0,
@@ -3686,7 +3675,7 @@ fn pinned_sample_twins_keep_zoom_cursor_and_free_scroll_independent() {
             std::sync::Arc::clone(&s.rms_peaks),
         )
     };
-    app.apply(WorkspaceOp::ToggleTilePin(first)).unwrap();
+    app.view(WorkspaceOp::ToggleTilePin(first)).unwrap();
     configure(&mut app, first, 200, 4.0, 2.0, 2.0);
     let left = window(&app, first);
     assert_eq!((left.0, left.1, left.2), (200, 4.0, 2.0));
@@ -3694,20 +3683,20 @@ fn pinned_sample_twins_keep_zoom_cursor_and_free_scroll_independent() {
         left.3 > left.0,
         "the cursor should be outside the free-panned window"
     );
-    app.apply(WorkspaceOp::SplitTile {
+    app.view(WorkspaceOp::SplitTile {
         tile: first,
         axis: SplitAxis::Horizontal,
         kind: Some(DeckKind::Sample),
     })
     .unwrap();
     let second = app.layout().focus();
-    app.apply(WorkspaceOp::ToggleTilePin(second)).unwrap();
+    app.view(WorkspaceOp::ToggleTilePin(second)).unwrap();
     configure(&mut app, second, 700, 2.0, 0.75, 1.0);
     let right = window(&app, second);
     assert_eq!((right.0, right.1, right.2), (700, 2.0, 0.75));
     assert_ne!(left.4, right.4);
     for tile in [first, second, first] {
-        app.apply(WorkspaceOp::FocusTile(tile)).unwrap();
+        app.view(WorkspaceOp::FocusTile(tile)).unwrap();
         assert!(!app.editor().workspace().sample().view_follow_cursor());
         for (id, expected) in [(first, &left), (second, &right)] {
             let current = window(&app, id);
@@ -3715,7 +3704,7 @@ fn pinned_sample_twins_keep_zoom_cursor_and_free_scroll_independent() {
             assert!(std::sync::Arc::ptr_eq(&current.5, &expected.5));
         }
     }
-    app.apply(ViewportOp::ResetDeckZoom {
+    app.view(ViewportOp::ResetDeckZoom {
         target: ViewportTarget::tile(first, DeckKind::Sample),
     })
     .unwrap();
@@ -3806,10 +3795,12 @@ fn sample_deck_projects_rms_envelope_labels_and_caches_waveform() {
     });
     let source = fv1.lens_source(fv1.focused).unwrap();
     io.insert_sample("/virtual/sine.wav", sample_v2);
-    app.apply(crate::Action::ReloadSamples).unwrap();
+    app.session(crate::SessionOp::ReloadSamples).unwrap();
     let cursor = app.editor().workspace().sample().cursor_frame();
-    app.apply(source.sample(crate::pointer::SampleOp::SetSampleCursor { frame: frames / 2 }))
-        .unwrap();
+    app.pointer_lens(
+        source.sample(crate::pointer::SampleOp::SetSampleCursor { frame: frames / 2 }),
+    )
+    .unwrap();
     assert_eq!(
         app.editor().workspace().sample().cursor_frame(),
         cursor,
@@ -3832,14 +3823,12 @@ fn sample_deck_projects_rms_envelope_labels_and_caches_waveform() {
 
 #[test]
 fn take_deck_caches_summary_replay_across_frames() {
-    use crate::Action;
-
     let mut app = demo_app();
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(crate::Action::Advance { steps: 32 }).unwrap();
-    app.apply(Action::Stop).unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
+    app.live(crate::LiveOp::set_take_armed(true)).unwrap();
+    app.live(crate::LiveOp::Play { playing: true }).unwrap();
+    app.live(crate::LiveOp::Advance { steps: 32 }).unwrap();
+    app.live(crate::LiveOp::Stop).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
 
     let snap = AudioSnapshot::default();
     let fv1 = app.frame_view(&snap, "silent");
@@ -3862,8 +3851,7 @@ fn take_deck_caches_summary_replay_across_frames() {
         .as_ptr();
 
     // Moving cursor bar must reuse the cached replay buffer while updating selection flags.
-    app.apply(crate::Command::Take(crate::TakeGesture::Move(1)))
-        .unwrap();
+    app.live(crate::TakeGesture::Move(1)).unwrap();
     let fv2 = app.frame_view(&snap, "silent");
     let tv2 = fv2
         .decks
@@ -3948,9 +3936,9 @@ fn rack_visuals_respect_cable_attenuverters_and_section_tempo() {
         .push(SectionInstance::new(inst_sec_id, sec_id, 0));
 
     let mut app = App::new_in_memory(project, "rack-atten.json".into()).unwrap();
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
-    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+    app.studio(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
     let snap = AudioSnapshot {
         playing: true,
@@ -4069,7 +4057,7 @@ fn placement_density_bins_and_host_viewport_setters() {
     );
 
     let mut app = App::new_in_memory(project, "host-setters.json".into()).unwrap();
-    app.apply(StudioCommand::GoDeck(crate::layout::DeckKind::Mixer))
+    app.studio(StudioCommand::GoDeck(crate::layout::DeckKind::Mixer))
         .unwrap();
     app.observe_panes(
         Default::default(),
@@ -4126,7 +4114,7 @@ fn header_device_readout_uses_only_observed_output_metadata() {
 #[test]
 fn header_uses_the_transport_clock_and_the_louder_output_channel() {
     let mut app = demo_app();
-    app.apply(crate::Cursor::Score(None, 64)).unwrap();
+    app.view(crate::Cursor::Score(None, 64)).unwrap();
     let mut snapshot = AudioSnapshot {
         sample_rate: 48_000,
         absolute_step: 1,
@@ -4177,22 +4165,24 @@ fn arm_input(
     mode: crate::RecordingMode,
     trim_ms: f32,
 ) -> std::sync::Arc<crate::RecordingRequest> {
-    use crate::{Action, RecordingHostCommand};
-    app.apply(Action::ConfigureAudioInput {
-        device: Some(Some("Test Input".into())),
+    use crate::RecordingHostCommand;
+    app.hardware(crate::HardwareOp::ConfigureAudioInput {
+        device: crate::AudioInputDeviceChoice::Named("Test Input".into()),
         mode: None,
-        monitor: None,
         latency_ms: Some(trim_ms),
+        monitor: None,
     })
     .unwrap();
     let out = app
-        .apply(Action::StartAudioRecord {
-            mode: Some(mode),
-            target: Some(crate::BounceTarget::NewSampler),
-            name: None,
-            place_in_arrange: Some(false),
-            bars: None,
-        })
+        .hardware(crate::HardwareOp::StartAudioRecord(
+            crate::StartRecordingOpts {
+                mode: Some(mode),
+                target: Some(crate::BounceTarget::NewSampler),
+                name: None,
+                place_in_arrange: Some(false),
+                bars: None,
+            },
+        ))
         .unwrap();
     let Some(RecordingHostCommand::Arm { request }) = out.recording_command else {
         panic!("Expected a recording arm request");
@@ -4204,7 +4194,7 @@ fn arm_input(
 #[test]
 fn header_sample_monitor_and_devices_use_the_clock_of_captured_frames() {
     let mut app = demo_app();
-    app.apply(crate::Action::CreateRack {
+    app.author(crate::RackOp::CreateRack {
         name: "Recorder".into(),
         role: RackRole::Voice,
         sound: Some(crate::workflow::SoundChoice::Template(
@@ -4212,7 +4202,7 @@ fn header_sample_monitor_and_devices_use_the_clock_of_captured_frames() {
         )),
     })
     .unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Sample)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Sample)).unwrap();
     let arm = arm_input(&mut app, crate::RecordingMode::Free, 5.0).arm_spec;
     let mut snapshot = recording_snapshot();
     snapshot.input.channels = 1;
@@ -4236,7 +4226,7 @@ fn header_sample_monitor_and_devices_use_the_clock_of_captured_frames() {
         Some("● REC · 1.0s")
     );
 
-    app.apply(StudioCommand::GoDevices(DevicesTab::Audio))
+    app.studio(StudioCommand::GoDevices(DevicesTab::Audio))
         .unwrap();
     let assert_devices = |app: &App, snapshot: &AudioSnapshot| {
         let devices = app.frame_view(snapshot, "ready");
@@ -4283,7 +4273,7 @@ fn capture_uses_the_first_producing_rate_and_lagging_frames_cannot_restart_it() 
     snapshot.input.capture_clock = Some(clock);
     app.observe_snapshot(&snapshot);
     assert_eq!(app.recording().input_sample_rate(), 44_100);
-    app.apply(crate::Action::StopAudioRecord).unwrap();
+    app.hardware(crate::HardwareOp::StopAudioRecord).unwrap();
     app.observe_snapshot(&snapshot);
     assert_eq!(app.recording().phase(), CapturePhase::Finishing);
     assert_eq!(
@@ -4348,4 +4338,246 @@ fn recording_preview_never_uses_an_output_rate_as_the_input_clock() {
             .as_deref(),
         Some("● REC · 1.0s")
     );
+}
+
+#[test]
+fn unified_param_resolution_agrees_across_core_out_gain_modes_and_frame_view() {
+    use cadence_core::macros::{MacroBinding, MacroControl};
+    use cadence_core::material::{
+        Modulation, Node, NodeBody, OutGainMode, ParamTime, Section, SectionInstance, ValuePoint,
+        ValueUnit,
+    };
+    use cadence_core::mixer::OutParam;
+    use cadence_core::params::{ParamRef, ValueMode};
+
+    let mut project = Project::demo();
+    let r0 = project.racks[0].id;
+    project.racks[0].out.gain = 1.0;
+    project.racks[0].out.pan = 0.0;
+    let gain_addr = ParamRef::Out {
+        rack: RackRef::Rack(r0),
+        param: OutParam::Gain,
+    };
+    let pan_addr = ParamRef::Out {
+        rack: RackRef::Rack(r0),
+        param: OutParam::Pan,
+    };
+
+    // Macro 0 fans out to r0 gain (0.5 at M1=0.5) and r0 pan (0.3 at M1=0.5).
+    project.macros.clear();
+    project.macros.push(MacroControl {
+        index: 0,
+        name: "Trim".into(),
+        value: 0.5,
+        bindings: vec![
+            MacroBinding {
+                target: gain_addr,
+                min: 0.2,
+                max: 0.8,
+            },
+            MacroBinding {
+                target: pan_addr,
+                min: 0.1,
+                max: 0.5,
+            },
+        ],
+    });
+
+    // Direct modulation curves: 0.5 gain scale on r0 gain, 0.75 normalized on r0 pan.
+    let base_id = project.max_id() + 1;
+    project.nodes.push(Node::named(
+        base_id,
+        "GainScale",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.5,
+            }],
+        },
+    ));
+    project.nodes.push(Node::named(
+        base_id + 1,
+        "PanCurve",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 16,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.75,
+            }],
+        },
+    ));
+    project.modulations.push(Modulation {
+        id: base_id + 2,
+        name: "GainMod".into(),
+        node: base_id,
+        target: gain_addr,
+    });
+    project.modulations.push(Modulation {
+        id: base_id + 3,
+        name: "PanMod".into(),
+        node: base_id + 1,
+        target: pan_addr,
+    });
+
+    // Covering section [0..32) supplies a section trim on r0 gain (native 0.8) and r0 pan (native -0.4).
+    project.sections.clear();
+    project.instances.clear();
+    let mut section = Section::new(base_id + 4, "Verse", 32);
+    section.values.push((gain_addr, 0.8));
+    section.values.push((pan_addr, -0.4));
+    project.sections.push(section);
+    project
+        .instances
+        .push(SectionInstance::new(base_id + 5, base_id + 4, 0));
+
+    let mut app = App::new_in_memory(project, "unified-resolve.json".into()).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+
+    let mixer_strip = |app: &App, step: u64| {
+        let snap = AudioSnapshot {
+            playing: true,
+            absolute_step: step,
+            sample_rate: 48_000,
+            ..AudioSnapshot::default()
+        };
+        let fv = app.frame_view(&snap, "silent");
+        fv.decks
+            .into_iter()
+            .find_map(|d| match d.view {
+                DeckView::Mixer(m) => m.racks.into_iter().find(|r| r.rack == RackRef::Rack(r0)),
+                _ => None,
+            })
+            .expect("r0 mixer strip")
+    };
+
+    // Inside section (step 4): FaderTrimOnly uses section trim (0.8), Effective multiplies by mod scale (0.5).
+    let at_inside = ParamTime::Continuous(4.0);
+    let expected_trim_inside = OutParam::Gain.normalize(0.8);
+    let expected_eff_inside = OutParam::Gain.normalize(0.8 * 0.5);
+    {
+        let p = app.document().project();
+        assert!(
+            (p.resolve_dynamic_param_at(gain_addr, at_inside, &[], OutGainMode::FaderTrimOnly, 0)
+                .unwrap()
+                - expected_trim_inside)
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            (p.resolve_param_with(gain_addr, at_inside, &[], OutGainMode::FaderTrimOnly, 0)
+                .unwrap()
+                - expected_trim_inside)
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            (p.resolve_dynamic_param_at(gain_addr, at_inside, &[], OutGainMode::Effective, 0)
+                .unwrap()
+                - expected_eff_inside)
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            (p.resolve_param_with(gain_addr, at_inside, &[], OutGainMode::Effective, 0)
+                .unwrap()
+                - expected_eff_inside)
+                .abs()
+                < 1e-6
+        );
+        // Direct modulation (0.75) beats section (-0.4) and macro (0.3) on pan.
+        assert!(
+            (p.resolve_dynamic_param_at(pan_addr, at_inside, &[], OutGainMode::Effective, 0)
+                .unwrap()
+                - 0.75)
+                .abs()
+                < 1e-6
+        );
+    }
+    let strip_inside = mixer_strip(&app, 4);
+    assert!((strip_inside.automated_gain_scale.unwrap() - 0.5).abs() < 1e-6);
+    assert!(
+        (strip_inside.effective_gain.unwrap() - OutParam::Gain.denormalize(expected_eff_inside))
+            .abs()
+            < 1e-5
+    );
+    assert!((strip_inside.effective_pan.unwrap() - OutParam::Pan.denormalize(0.75)).abs() < 1e-5);
+
+    // Outside section (step 40): FaderTrimOnly falls through to macro fan-out (0.5), Effective multiplies by 0.5.
+    let at_outside = ParamTime::Continuous(40.0);
+    let macro_trim_native = OutParam::Gain.denormalize(0.5);
+    let expected_eff_outside = OutParam::Gain.normalize(macro_trim_native * 0.5);
+    {
+        let p = app.document().project();
+        assert!(
+            (p.resolve_dynamic_param_at(gain_addr, at_outside, &[], OutGainMode::FaderTrimOnly, 0)
+                .unwrap()
+                - 0.5)
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            (p.resolve_param_with(gain_addr, at_outside, &[], OutGainMode::Effective, 0)
+                .unwrap()
+                - expected_eff_outside)
+                .abs()
+                < 1e-6
+        );
+    }
+    let strip_outside = mixer_strip(&app, 40);
+    assert!(
+        (strip_outside.effective_gain.unwrap() - OutParam::Gain.denormalize(expected_eff_outside))
+            .abs()
+            < 1e-5
+    );
+
+    // Live overrides beat modulation scale on OutGainMode::Effective and beat direct modulation on pan,
+    // while FaderTrimOnly still reports the section fader trim.
+    app.live(crate::LiveOp::LiveValue {
+        target: gain_addr,
+        value: Some(0.25),
+    })
+    .unwrap();
+    app.live(crate::LiveOp::LiveValue {
+        target: pan_addr,
+        value: Some(0.2),
+    })
+    .unwrap();
+    let live = app.playback().performance().live_values();
+    let expected_eff_live = OutParam::Gain.normalize(0.8 * 0.25);
+    {
+        let p = app.document().project();
+        assert!(
+            (p.resolve_dynamic_param_at(gain_addr, at_inside, live, OutGainMode::FaderTrimOnly, 0)
+                .unwrap()
+                - expected_trim_inside)
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            (p.resolve_param_with(gain_addr, at_inside, live, OutGainMode::Effective, 0)
+                .unwrap()
+                - expected_eff_live)
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            (p.resolve_param_with(pan_addr, at_inside, live, OutGainMode::Effective, 0)
+                .unwrap()
+                - 0.2)
+                .abs()
+                < 1e-6
+        );
+    }
+    let strip_live = mixer_strip(&app, 4);
+    assert!((strip_live.automated_gain_scale.unwrap() - 0.25).abs() < 1e-6);
+    assert!(
+        (strip_live.effective_gain.unwrap() - OutParam::Gain.denormalize(expected_eff_live)).abs()
+            < 1e-5
+    );
+    assert!((strip_live.effective_pan.unwrap() - OutParam::Pan.denormalize(0.2)).abs() < 1e-5);
 }

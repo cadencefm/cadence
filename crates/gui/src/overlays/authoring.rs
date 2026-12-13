@@ -410,10 +410,10 @@ pub(super) fn draw_confirm(
     rect: Rect,
     title: &str,
     message: &str,
-    confirm_label: &str,
-    save_label: Option<&str>,
+    buttons: &[cadence_app::view::OverlayButtonView],
     theme: &Theme,
 ) {
+    use cadence_app::view::OverlayButtonTone;
     let inner = OverlaySheet::open(dl, rect, title, theme.accent.alert, theme).body;
     dl.with_clip(inner, |dl| {
         let max_body_chars = ((inner.w - 4.0) / theme.char_width(theme.font.body))
@@ -451,93 +451,153 @@ pub(super) fn draw_confirm(
             );
         }
 
-        // Bottom action row: [Save & …] (optional emerald primary), [Discard / Delete] (alert), [Cancel] (neutral).
+        // Bottom action row projected directly from `Confirmation::Choices::button_views()`.
+        if buttons.is_empty() {
+            return;
+        }
         let foot_h = theme.scale_px(24.0).max(22.0);
         let foot_y = inner.bottom() - foot_h;
         let cw = theme.char_width(theme.font.small);
-        let btn_pad = theme.scale_px(22.0).max(18.0);
+        let kcw = theme.char_width(theme.font.caption);
+        let side_pad = theme.scale_px(10.0).max(8.0);
+        let key_pad = theme.scale_px(8.0).max(6.0);
+        let key_gap = theme.scale_px(6.0).max(4.0);
         let gap = theme.scale_px(8.0).max(6.0);
+        let min_btn_w = theme.scale_px(64.0);
 
-        let cancel_w = ("Cancel".len() as f32 * cw + btn_pad).max(theme.scale_px(68.0));
-        let confirm_w =
-            (confirm_label.chars().count() as f32 * cw + btn_pad).max(theme.scale_px(76.0));
-        let save_w = save_label
-            .map(|lbl| (lbl.chars().count() as f32 * cw + btn_pad).max(theme.scale_px(82.0)))
-            .unwrap_or(0.0);
+        let desired: Vec<(f32, f32)> = buttons
+            .iter()
+            .map(|btn| {
+                let lbl_w = btn.label.chars().count() as f32 * cw;
+                let key_w = if btn.shortcut.is_empty() {
+                    0.0
+                } else {
+                    btn.shortcut.chars().count() as f32 * kcw + key_pad
+                };
+                let content_w = if key_w > 0.0 {
+                    lbl_w + key_gap + key_w
+                } else {
+                    lbl_w
+                };
+                ((content_w + side_pad * 2.0).max(min_btn_w), key_w)
+            })
+            .collect();
+        let total_gaps = gap * buttons.len().saturating_sub(1) as f32;
+        let sum_w: f32 = desired.iter().map(|(w, _)| *w).sum();
+        let avail_w = (inner.w - total_gaps).max(min_btn_w);
+        let shrink = if sum_w > avail_w && sum_w > 0.0 {
+            avail_w / sum_w
+        } else {
+            1.0
+        };
+        let widths: Vec<f32> = desired.iter().map(|(w, _)| (*w * shrink).floor()).collect();
+        let row_w: f32 = widths.iter().sum::<f32>() + total_gaps;
+        let mut x = (inner.right() - row_w).max(inner.x);
 
-        let mut right_x = inner.right();
+        for (idx, (btn, (&w, &key_w))) in buttons
+            .iter()
+            .zip(widths.iter().zip(desired.iter().map(|(_, kw)| kw)))
+            .enumerate()
+        {
+            let rect = Rect::new(x, foot_y, w, foot_h);
+            x = rect.right() + gap;
 
-        // 1. Cancel (far right, ActionButton(1))
-        let cancel_rect = Rect::new(right_x - cancel_w, foot_y, cancel_w, foot_h);
-        dl.panel(
-            cancel_rect,
-            theme.surface.recessed,
-            theme.border.subtle,
-            theme.radii.badge,
-            theme.stroke.hairline,
-            theme.glow.none,
-        );
-        dl.text(
-            cancel_rect,
-            "Cancel",
-            theme.font.small,
-            false,
-            theme.text.secondary,
-            TextAlign::Center,
-        );
-        dl.push_hit_rect(cancel_rect, HitTarget::Overlay(OverlayHit::ActionButton(1)));
-        right_x = cancel_rect.x - gap;
-
-        // 2. Destructive / confirm button (ActionButton(0))
-        let confirm_rect = Rect::new(right_x - confirm_w, foot_y, confirm_w, foot_h);
-        let (ok_bg, ok_bdr, ok_fg) = theme.pill_colors(theme.accent.alert, save_label.is_none());
-        dl.panel(
-            confirm_rect,
-            ok_bg,
-            ok_bdr,
-            theme.radii.badge,
-            theme.stroke.hairline,
-            if save_label.is_none() {
-                theme.glow.active
+            let (bg, bdr, fg, stroke, glow) = match btn.tone {
+                OverlayButtonTone::Primary => {
+                    let (bg, bdr, fg) = theme.pill_colors(theme.accent.playhead, btn.emphasized);
+                    (
+                        bg,
+                        bdr,
+                        fg,
+                        if btn.emphasized {
+                            theme.stroke.focus
+                        } else {
+                            theme.stroke.hairline
+                        },
+                        if btn.emphasized {
+                            theme.glow.active
+                        } else {
+                            theme.glow.subtle
+                        },
+                    )
+                }
+                OverlayButtonTone::Destructive => {
+                    let (bg, bdr, fg) = theme.pill_colors(theme.accent.alert, btn.emphasized);
+                    (
+                        bg,
+                        bdr,
+                        fg,
+                        theme.stroke.hairline,
+                        if btn.emphasized {
+                            theme.glow.active
+                        } else {
+                            theme.glow.subtle
+                        },
+                    )
+                }
+                OverlayButtonTone::Accent => {
+                    let (bg, bdr, fg) = theme.pill_colors(theme.accent.warning_key, btn.emphasized);
+                    (bg, bdr, fg, theme.stroke.hairline, theme.glow.none)
+                }
+                OverlayButtonTone::Neutral => (
+                    theme.surface.recessed,
+                    theme.border.subtle,
+                    theme.text.secondary,
+                    theme.stroke.hairline,
+                    theme.glow.none,
+                ),
+            };
+            dl.panel(rect, bg, bdr, theme.radii.badge, stroke, glow);
+            let show_key = key_w > 0.0 && rect.w >= key_w + side_pad * 2.0 + cw * 3.0;
+            if show_key {
+                let key_h = (rect.h - theme.scale_px(6.0)).max(14.0);
+                let key_rect = Rect::new(
+                    rect.right() - side_pad * 0.65 - key_w,
+                    rect.y + (rect.h - key_h) * 0.5,
+                    key_w,
+                    key_h,
+                );
+                let lbl_rect = Rect::new(
+                    rect.x + side_pad * 0.8,
+                    rect.y,
+                    (key_rect.x - rect.x - side_pad * 0.8 - key_gap).max(cw),
+                    rect.h,
+                );
+                let max_lbl = theme.fit_chars(lbl_rect.w, theme.font.small);
+                dl.text(
+                    lbl_rect,
+                    trim_label(&btn.label, max_lbl),
+                    theme.font.small,
+                    btn.tone != OverlayButtonTone::Neutral,
+                    fg,
+                    TextAlign::Center,
+                );
+                dl.rounded(
+                    key_rect,
+                    theme.translucent_tint(fg, 0.14),
+                    theme.radii.badge * 0.75,
+                );
+                dl.text(
+                    key_rect,
+                    &btn.shortcut,
+                    theme.font.caption,
+                    true,
+                    fg,
+                    TextAlign::Center,
+                );
             } else {
-                theme.glow.subtle
-            },
-        );
-        dl.text(
-            confirm_rect,
-            confirm_label,
-            theme.font.small,
-            true,
-            ok_fg,
-            TextAlign::Center,
-        );
-        dl.push_hit_rect(
-            confirm_rect,
-            HitTarget::Overlay(OverlayHit::ActionButton(0)),
-        );
-        right_x = confirm_rect.x - gap;
-
-        // 3. Optional Save & Continue button (ActionButton(2), emerald recommended primary)
-        if let Some(lbl) = save_label {
-            let save_rect = Rect::new(right_x - save_w, foot_y, save_w, foot_h);
-            let (s_bg, s_bdr, s_fg) = theme.pill_colors(theme.accent.playhead, true);
-            dl.panel(
-                save_rect,
-                s_bg,
-                s_bdr,
-                theme.radii.badge,
-                theme.stroke.focus,
-                theme.glow.active,
-            );
-            dl.text(
-                save_rect,
-                lbl,
-                theme.font.small,
-                true,
-                s_fg,
-                TextAlign::Center,
-            );
-            dl.push_hit_rect(save_rect, HitTarget::Overlay(OverlayHit::ActionButton(2)));
+                let text_rect = rect.inset(theme.space.xs, 0.0);
+                let max_lbl = theme.fit_chars(text_rect.w, theme.font.small);
+                dl.text(
+                    text_rect,
+                    trim_label(&btn.label, max_lbl),
+                    theme.font.small,
+                    btn.tone != OverlayButtonTone::Neutral,
+                    fg,
+                    TextAlign::Center,
+                );
+            }
+            dl.push_hit_rect(rect, HitTarget::Overlay(OverlayHit::ActionButton(idx)));
         }
     });
 }

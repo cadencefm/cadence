@@ -4,7 +4,7 @@ use crate::commands::ConfirmVerb;
 use crate::controller::dispatch::playback::assets::publication::PendingAsset;
 use crate::controller::hardware::MappingReview;
 use crate::document::GrooveExport;
-use crate::{Action, Document, Id, TakeSession};
+use crate::{Document, Id, MaterialEdit, RackOp, ScoreEdit, SessionOp, SongOp, TakeSession};
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -75,6 +75,15 @@ pub(crate) struct Choices {
     save: Option<Response>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ConfirmButton {
+    pub verb: ConfirmVerb,
+    pub label: &'static str,
+    pub tone: crate::view::OverlayButtonTone,
+    pub emphasized: bool,
+    pub accepts_default: bool,
+}
+
 impl Choices {
     fn resolve(self, verb: ConfirmVerb) -> Option<Response> {
         match verb {
@@ -95,8 +104,62 @@ impl Choices {
         self.resolve(verb).map(Response::label)
     }
 
-    pub(crate) fn save_label(self) -> Option<&'static str> {
-        self.label(ConfirmVerb::SaveAndContinue)
+    /// Authoritative ordered action buttons shared by projection and pointer activation.
+    pub(crate) fn buttons(self) -> Vec<ConfirmButton> {
+        let mut out = Vec::with_capacity(3);
+        if let Some(save) = self.save {
+            let retry = matches!(save, Response::RetryRecording);
+            out.push(ConfirmButton {
+                verb: ConfirmVerb::SaveAndContinue,
+                label: save.label(),
+                tone: crate::view::OverlayButtonTone::Primary,
+                emphasized: true,
+                accepts_default: retry,
+            });
+            out.push(ConfirmButton {
+                verb: ConfirmVerb::Confirm,
+                label: self.confirm,
+                tone: crate::view::OverlayButtonTone::Destructive,
+                emphasized: false,
+                accepts_default: !retry,
+            });
+        } else {
+            out.push(ConfirmButton {
+                verb: ConfirmVerb::Confirm,
+                label: self.confirm,
+                tone: crate::view::OverlayButtonTone::Destructive,
+                emphasized: true,
+                accepts_default: true,
+            });
+        }
+        out.push(ConfirmButton {
+            verb: ConfirmVerb::Cancel,
+            label: Response::Cancel.label(),
+            tone: crate::view::OverlayButtonTone::Neutral,
+            emphasized: false,
+            accepts_default: false,
+        });
+        out
+    }
+
+    pub(crate) fn button_verb(self, index: usize) -> Option<ConfirmVerb> {
+        self.buttons().get(index).map(|button| button.verb)
+    }
+
+    pub(crate) fn button_views(self) -> Vec<crate::view::OverlayButtonView> {
+        self.buttons()
+            .into_iter()
+            .map(|button| crate::view::OverlayButtonView {
+                label: button.label.into(),
+                compact_label: None,
+                shortcut: crate::commands::confirm_button_shortcut(
+                    button.verb,
+                    button.accepts_default,
+                ),
+                tone: button.tone,
+                emphasized: button.emphasized,
+            })
+            .collect()
     }
 }
 
@@ -152,7 +215,8 @@ impl ConfirmAction {
 pub(crate) enum Decision {
     Cancel,
     Save(AfterProjectSave),
-    Run(Action),
+    Session(SessionOp),
+    Author(SongOp),
     Quit,
     ReplaceProject(ApprovedReplacement<PathBuf>),
     ReplaceGrooves(ApprovedGrooveExport),
@@ -229,17 +293,21 @@ impl ConfirmAction {
                 Decision::ReplaceProject(ApprovedReplacement(Arc::new(path)))
             }
             Self::Quit => Decision::Quit,
-            Self::New(title) => Decision::Run(Action::New { title }),
-            Self::Open(path) => Decision::Run(Action::Load { path }),
-            Self::ImportExternal { path, .. } => Decision::Run(Action::ImportExternal { path }),
+            Self::New(title) => Decision::Session(SessionOp::New { title }),
+            Self::Open(path) => Decision::Session(SessionOp::Open { path }),
+            Self::ImportExternal { path, .. } => {
+                Decision::Session(SessionOp::ImportExternal { path })
+            }
             Self::Take(pending) => {
                 Decision::Take(ApprovedReplacement(pending), TakeDisposition::Discard)
             }
-            Self::DeleteRack(rack) => Decision::Run(Action::DeleteRack { rack }),
-            Self::DeleteEffect(device) => Decision::Run(Action::DeleteEffect { device }),
-            Self::DeleteNode(node) => Decision::Run(Action::DeleteNode { node }),
-            Self::DeleteLane(lane) => Decision::Run(Action::DeleteLane { lane }),
-            Self::DeleteSection(section) => Decision::Run(Action::DeleteSection { section }),
+            Self::DeleteRack(rack) => Decision::Author(RackOp::DeleteRack { rack }.into()),
+            Self::DeleteEffect(device) => Decision::Author(RackOp::DeleteEffect { device }.into()),
+            Self::DeleteNode(node) => Decision::Author(MaterialEdit::DeleteNode { node }.into()),
+            Self::DeleteLane(lane) => Decision::Author(ScoreEdit::DeleteLane { lane }.into()),
+            Self::DeleteSection(section) => {
+                Decision::Author(ScoreEdit::DeleteSection { section }.into())
+            }
             Self::MidiMappings(plan) => Decision::MidiMappings(ApprovedReplacement(plan)),
         })
     }

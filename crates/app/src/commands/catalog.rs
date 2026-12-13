@@ -21,11 +21,13 @@ pub enum Replacement {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StudioCommand {
     ToggleJam,
+    EnterJam,
     DismissOverlay,
     LeaveJam,
     ToggleHelp,
     OpenPalette,
     PlayOrStopPreview,
+    SetPlayback(crate::PlaybackToggle),
     SongProperties {
         row: SongPropRow,
         edit: bool,
@@ -1244,7 +1246,7 @@ mod tests {
             is_safe_radial_tag, RadialLeader, RadialPetalKind, RadialRing, RadialTarget,
             MAX_RADIAL_PETALS,
         };
-        use crate::{Action, DevicesTab, GraphMode};
+        use crate::{DevicesTab, GraphMode};
         use cadence_core::mixer::{OutParam, RackRef, RackRole};
         use cadence_core::params::ParamRef;
         use cadence_core::rack::RackTemplate;
@@ -1288,18 +1290,18 @@ mod tests {
         };
 
         let mut app = App::new_in_memory(Project::demo(), "radial-invariants.json".into()).unwrap();
-        app.apply(Action::CreateRack {
+        app.author(crate::RackOp::CreateRack {
             name: "KitForRadial".into(),
             role: RackRole::Voice,
             sound: Some(crate::workflow::SoundChoice::Template(RackTemplate::Kit)),
         })
         .unwrap();
-        app.apply(Action::AddEffect {
+        app.author(crate::RackOp::AddEffect {
             rack: RackRef::Master,
             kind: cadence_core::mixer::EffectKindTag::Filter,
         })
         .unwrap();
-        app.apply(Action::AddEffect {
+        app.author(crate::RackOp::AddEffect {
             rack: RackRef::Master,
             kind: cadence_core::mixer::EffectKindTag::Reverb,
         })
@@ -1331,14 +1333,14 @@ mod tests {
             DeckKind::Midi,
             DeckKind::Mixer,
         ] {
-            let _ = app.apply(StudioCommand::GoDeck(deck));
+            let _ = app.studio(StudioCommand::GoDeck(deck));
             let ring = app
                 .commands()
                 .menu()
                 .build_radial_ring(RadialTarget::Leader(RadialLeader::Lens));
             assert_ring(&ring, &format!("Lens::{deck:?}"));
         }
-        app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+        app.studio(StudioCommand::SetGraphMode(GraphMode::Composition))
             .unwrap();
         assert_ring(
             &app.commands()
@@ -1346,7 +1348,7 @@ mod tests {
                 .build_radial_ring(RadialTarget::Leader(RadialLeader::Lens)),
             "Lens::GraphComposition",
         );
-        app.apply(StudioCommand::GoDevices(DevicesTab::Midi))
+        app.studio(StudioCommand::GoDevices(DevicesTab::Midi))
             .unwrap();
         assert_ring(
             &app.commands()

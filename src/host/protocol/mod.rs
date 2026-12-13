@@ -12,7 +12,7 @@ use super::{
     apply_outcome_with_hooks, settle_browser_with_hooks, HeadlessOutcomeHooks, OutcomeHooks,
 };
 use anyhow::{bail, ensure, Context, Result};
-use cadence_app::{Action, App, InspectionReport, KeySequence, Outcome};
+use cadence_app::{App, InspectionReport, KeySequence, Outcome};
 use cadence_core::dsp::{stereo_peak_db, stereo_rms_db};
 use cadence_core::mixer::RackRef;
 use cadence_core::runtime::{
@@ -29,6 +29,7 @@ use std::sync::{
     mpsc, Arc,
 };
 use std::time::{Duration, Instant};
+use wire::HostOp;
 
 const IDLE_TICK: Duration = Duration::from_millis(16);
 pub const DEFAULT_LISTEN_SAMPLE_RATE: u32 = 24_000;
@@ -369,7 +370,7 @@ pub struct HostRequest {
         skip_serializing_if = "Option::is_none",
         with = "wire::opt_action_serde"
     )]
-    pub action: Option<Action>,
+    pub action: Option<HostOp>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -1292,7 +1293,7 @@ pub fn execute_host_request(
                     audio_reconfigured,
                 };
             }
-            let outcome = match app.apply(decoded) {
+            let outcome = match app.key(decoded) {
                 Ok(out) => out,
                 Err(err) => {
                     return HostRequestOutcome::Immediate {
@@ -1495,9 +1496,9 @@ pub fn execute_host_request(
     let Some(action) = request.action else {
         unreachable!("op_count == 1");
     };
-    let is_get_state = matches!(action, Action::GetState);
+    let is_get_state = matches!(action, HostOp::GetState);
 
-    match app.apply(action) {
+    match action.dispatch(app) {
         Ok(outcome) => {
             let mut host_error: Option<String> = None;
             let had_fatal_side_effect = has_fatal_side_effect(&outcome);
@@ -2059,7 +2060,7 @@ mod tests {
             HostRequest {
                 id: Some(serde_json::json!(2)),
                 compact: true,
-                action: Some(Action::RescanAudio),
+                action: Some(wire::HostOp::Hardware(cadence_app::HardwareOp::RescanAudio)),
                 ..HostRequest::default()
             },
             &mut ctx,
@@ -2092,7 +2093,7 @@ mod tests {
             HostRequest {
                 id: Some(serde_json::json!(3)),
                 compact: true,
-                action: Some(Action::AudioPanic),
+                action: Some(wire::HostOp::Live(cadence_app::LiveOp::AudioPanic)),
                 ..HostRequest::default()
             },
             &mut ctx,
@@ -2148,7 +2149,7 @@ mod tests {
             &mut app,
             HostRequest {
                 meters: true,
-                action: Some(Action::GetState),
+                action: Some(wire::HostOp::GetState),
                 ..HostRequest::default()
             },
             &mut ctx,
@@ -2208,21 +2209,24 @@ mod tests {
             ..Outcome::default()
         }));
         let mut app = App::new_in_memory(Project::demo(), "test.json".into()).unwrap();
-        app.apply(Action::ConfigureAudioInput {
-            device: Some(Some("Virtual Input".into())),
+        app.hardware(cadence_app::HardwareOp::ConfigureAudioInput {
+            device: cadence_app::AudioInputDeviceChoice::Named("Virtual Input".into()),
             mode: None,
             latency_ms: None,
             monitor: None,
         })
         .unwrap();
-        let arm = app.apply(Action::ToggleAudioRecord).unwrap();
+        let arm = app
+            .hardware(cadence_app::HardwareOp::ToggleAudioRecord)
+            .unwrap();
         assert!(has_fatal_side_effect(&arm));
         let Some(cadence_app::RecordingHostCommand::Arm { request }) = arm.recording_command else {
             panic!("expected an arm request")
         };
         app.recording_input().claim(&request).unwrap();
         assert!(has_fatal_side_effect(
-            &app.apply(Action::CancelAudioRecord).unwrap()
+            &app.hardware(cadence_app::HardwareOp::CancelAudioRecord)
+                .unwrap()
         ));
         assert!(has_fatal_side_effect(&Outcome {
             audio_restart: true,
@@ -2294,7 +2298,9 @@ mod tests {
             HostRequest {
                 id: Some(serde_json::json!("rec-act-fail")),
                 compact: true,
-                action: Some(Action::ToggleAudioRecord),
+                action: Some(wire::HostOp::Hardware(
+                    cadence_app::HardwareOp::ToggleAudioRecord,
+                )),
                 ..HostRequest::default()
             },
             &mut ctx,

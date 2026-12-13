@@ -14,6 +14,7 @@ use cadence_core::midi_map::{FeedbackProtocol, MidiMapping, MidiPadMode, MidiPro
 use cadence_core::music::note_name;
 use cadence_core::runtime::{MidiMessage, MidiPortScan};
 
+pub(in crate::controller) use dispatch::MidiTransportOp;
 pub(in crate::controller) use feedback::Feedback;
 use std::cell::OnceCell;
 
@@ -248,35 +249,45 @@ impl Surface<'_> {
         let mut operations = Vec::new();
         if let MidiMessage::Mmc { command } = message {
             let op = match command {
-                0x01 => Operation::command(Action::Stop),
-                0x02 | 0x03 => Operation::command(Action::Play { playing: true }),
-                0x06 => Operation::command(StudioCommand::ToggleMidiRecord),
-                0x09 => Operation::command(StudioCommand::PlayOrStopPreview),
+                0x01 => Operation::Transport {
+                    op: MidiTransportOp::Stop,
+                    label: "MIDI",
+                },
+                0x02 | 0x03 => Operation::Transport {
+                    op: MidiTransportOp::Play,
+                    label: "MIDI",
+                },
+                0x06 => Operation::Transport {
+                    op: MidiTransportOp::ToggleRecord,
+                    label: "MIDI",
+                },
+                0x09 => Operation::Transport {
+                    op: MidiTransportOp::PlayPause,
+                    label: "MIDI",
+                },
                 _ => return operations,
             };
             operations.push(op);
             return operations;
         }
-        let mut matched = false;
-        for (mapping, _) in self.mappings() {
-            let hit = match message {
-                MidiMessage::Control {
-                    channel,
-                    controller,
-                    ..
-                } => mapping.source.matches_cc(channel, controller),
-                MidiMessage::NoteOn { channel, note, .. }
-                | MidiMessage::NoteOff { channel, note } => {
-                    mapping.source.matches_note(channel, note)
+        let hits: Vec<(&MidiMapping, bool)> = self
+            .mappings()
+            .iter()
+            .filter(|(mapping, _)| mapping.source.matches_message(message))
+            .map(|(mapping, is_user)| (mapping, *is_user))
+            .collect();
+        let matched = !hits.is_empty();
+        if matched {
+            let has_user = hits.iter().any(|&(_, is_user)| is_user);
+            let has_exact = hits
+                .iter()
+                .filter(|&&(_, is_user)| !has_user || is_user)
+                .any(|&(mapping, _)| mapping.source.is_exact_channel());
+            for (mapping, is_user) in hits {
+                if (has_user && !is_user) || (has_exact && !mapping.source.is_exact_channel()) {
+                    continue;
                 }
-                MidiMessage::PitchBend { channel, .. } => {
-                    mapping.source.matches_pitch_bend(channel)
-                }
-                _ => false,
-            };
-            if hit {
-                matched = true;
-                operations.extend(self.mapping(mapping, message))
+                operations.extend(self.mapping(mapping, message));
             }
         }
         if !matched {

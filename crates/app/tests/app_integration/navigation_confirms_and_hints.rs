@@ -10,8 +10,8 @@ use cadence_app::pointer::{ViewportOp, ViewportTarget};
 use cadence_app::view::OverlayView;
 use cadence_app::StudioCommand;
 use cadence_app::{
-    Action, App, DeckKind, Detail, FileHubTab, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
-    MemoryHostIo, RackTab,
+    App, DeckKind, Detail, FileHubTab, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MemoryHostIo,
+    RackTab,
 };
 use cadence_core::material::{Edit, NodeBody, Project};
 use cadence_core::mixer::{EffectKind, EffectParam, OutParam, RackRef};
@@ -50,7 +50,7 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     with_exc
         .exceptions
         .push(StepChange::events(0, vec![NoteEvent::degree(0, 1)]));
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::PutPlacement {
             lane: lane0_id,
             placement: with_exc.clone(),
@@ -59,7 +59,7 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     .unwrap();
 
     // Focus the trailing placement in Arrange and press `d`.
-    app.apply(cadence_app::Cursor::Score(
+    app.view(cadence_app::Cursor::Score(
         Some(lane0_id),
         with_exc.start_step as u32,
     ))
@@ -103,7 +103,7 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     );
 
     // Single atomic undo removes the duplicate AND restores the previous bar length!
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document()
             .project()
@@ -126,7 +126,7 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
         >= 2
     {
         let first = app.document().project().lane(lane0_id).unwrap().placements[0].clone();
-        app.apply(cadence_app::Cursor::Score(
+        app.view(cadence_app::Cursor::Score(
             Some(lane0_id),
             first.start_step as u32,
         ))
@@ -137,8 +137,9 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     }
 
     // On an empty bar with no placement under cursor, `d` reports a helpful status and does not fail.
-    app.apply(Action::SetBars { bars: 64 }).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(lane0_id), 63 * 16))
+    app.author(cadence_app::ScoreEdit::SetBars { bars: 64 })
+        .unwrap();
+    app.view(cadence_app::Cursor::Score(Some(lane0_id), 63 * 16))
         .unwrap();
     assert_eq!(app.editor().workspace().selection().placement(), None);
     let rev_before = app.document().revision();
@@ -155,7 +156,7 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     app.press_keys(["g", "e", "2"]).unwrap();
     assert!(app.editor().graph_focused());
     let row0 = app.editor().workspace().graph().current().position().1;
-    app.apply(ViewportOp::ScrollDeck {
+    app.view(ViewportOp::ScrollDeck {
         target: ViewportTarget::active(DeckKind::Graph),
         delta_x: 0.0,
         delta_y: 20.0,
@@ -171,7 +172,7 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
         }),
         "expected vertical scroll offset in Signal Graph column 0"
     );
-    app.apply(crate::common::focused_source(&app).graph(
+    app.pointer_lens(crate::common::focused_source(&app).graph(
         cadence_app::pointer::GraphOp::SelectNode {
             col: 0,
             row: 0,
@@ -184,23 +185,24 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     // 2. Take deck: pointer bar selection & wheel scrolling pan `bar_scroll_offset` without moving `cursor_bar`.
     app.press_keys([cadence_app::KeyStep::text("trt ")])
         .unwrap();
-    app.apply(Action::Advance { steps: 128 }).unwrap(); // 8 bars
+    app.live(cadence_app::LiveOp::Advance { steps: 128 })
+        .unwrap(); // 8 bars
     app.press_keys(["t", "r", "t", "Home", "g", "e", "3"])
         .unwrap();
     assert!(app.editor().take_focused());
-    app.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 7,
         modifiers: cadence_app::KeyModifiers::NONE,
     })
     .unwrap();
     assert_eq!(app.playback().takes().cursor_bar(), 7);
-    app.apply(cadence_app::pointer::PerformanceOp::SelectTakeBar {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectTakeBar {
         bar_index: 0,
         modifiers: cadence_app::KeyModifiers::NONE,
     })
     .unwrap();
     assert_eq!(app.playback().takes().cursor_bar(), 0);
-    app.apply(ViewportOp::ScrollDeck {
+    app.view(ViewportOp::ScrollDeck {
         target: ViewportTarget::active(DeckKind::Take),
         delta_x: 4.0,
         delta_y: 0.0,
@@ -225,7 +227,7 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
         param: cadence_core::rack::RackParam::Gain,
     };
     for addr in [addr0, addr1, addr2] {
-        app.apply(Action::BindMacro {
+        app.author(cadence_app::ParamOp::BindMacro {
             index: 0,
             target: addr,
             min: 0.0,
@@ -234,20 +236,20 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
         .unwrap();
     }
     app.press_keys(["g", "e", "1"]).unwrap();
-    app.apply(cadence_app::pointer::PerformanceOp::SelectMacro { index: 7 })
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectMacro { index: 7 })
         .unwrap();
     assert_eq!(app.editor().workspace().macros().slot(), 7);
-    app.apply(cadence_app::pointer::PerformanceOp::SelectMacro { index: 0 })
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectMacro { index: 0 })
         .unwrap();
     assert_eq!(app.editor().workspace().macros().slot(), 0);
     assert_eq!(app.editor().workspace().macros().binding(), None);
-    app.apply(cadence_app::pointer::PerformanceOp::SelectMacroBinding {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectMacroBinding {
         index: 0,
         binding: 2,
     })
     .unwrap();
     assert_eq!(app.editor().workspace().macros().binding(), Some(2));
-    app.apply(ViewportOp::ScrollDeck {
+    app.view(ViewportOp::ScrollDeck {
         target: ViewportTarget::active(DeckKind::Macros),
         delta_x: 0.0,
         delta_y: -1.0,
@@ -284,7 +286,7 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
             .rows[0]
             .selected
     );
-    app.apply(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
+    app.key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
         .unwrap();
     assert!(
         app.projection(&Default::default())
@@ -293,7 +295,7 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
             .rows[6]
             .selected
     );
-    app.apply(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
+    app.key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
         .unwrap();
     assert!(
         app.projection(&Default::default())
@@ -317,16 +319,16 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     assert!(help_end > 0);
     app.press_keys(["0"]).unwrap();
     assert_eq!(card_scroll(&app), 0);
-    app.apply(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
+    app.key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
         .unwrap();
     assert!(card_scroll(&app) > 0);
-    app.apply(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
+    app.key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
         .unwrap();
     assert_eq!(card_scroll(&app), 0);
     app.press_keys(["Esc"]).unwrap();
 
     // Inspect overlay clamps scroll against inspect_overlay_lines()!
-    app.apply(StudioCommand::OpenPalette).unwrap();
+    app.studio(StudioCommand::OpenPalette).unwrap();
     app.press_keys([cadence_app::KeyStep::text("Inspect Node Dependencies")])
         .unwrap();
     app.press_keys(["Enter"]).unwrap();
@@ -340,7 +342,7 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     assert_eq!(card_scroll(&app), total_lines.saturating_sub(1));
     // Pressing `Down` and `PageDown` at bottom MUST stay clamped and never overflow!
     app.press_keys(["Down", "Down", "Down"]).unwrap();
-    app.apply(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
+    app.key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
         .unwrap();
     assert_eq!(card_scroll(&app), total_lines.saturating_sub(1));
     app.press_keys(["0"]).unwrap();
@@ -348,7 +350,7 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     app.press_keys(["Esc"]).unwrap();
 
     // FileHub Save tab navigation (6 rows: 0..=5).
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Save),
     ))
     .unwrap();
@@ -380,8 +382,10 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
     // 1. Record a non-empty unsaved session take, seal it, then invoke Palette -> Discard Take!
     app.press_keys([cadence_app::KeyStep::text("trt ")])
         .unwrap();
-    app.apply(Action::SetTempo { bpm: 133.0 }).unwrap();
-    app.apply(Action::Advance { steps: 32 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 133.0 })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 32 })
+        .unwrap();
     app.press_keys(["t", "r", "t", "Home"]).unwrap();
     let session_files_before: Vec<PathBuf> = io
         .file_paths()
@@ -437,7 +441,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
     // 3. `X` on Arrange Section opens Confirm overlay with section name & bar range.
     app.press_keys(["1"]).unwrap();
     let sec = app.document().project().sections[0].clone();
-    app.apply(cadence_app::Cursor::Score(
+    app.view(cadence_app::Cursor::Score(
         None,
         app.document().project().instances_of(sec.id)[0].start_step,
     ))
@@ -466,7 +470,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
         .sections
         .iter()
         .any(|s| s.id == sec.id));
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(app
         .document()
         .project()
@@ -482,7 +486,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
         .find(|d| matches!(d.kind, EffectKind::Delay(_)))
         .expect("Delay insert")
         .id;
-    app.apply(Action::BindMacro {
+    app.author(cadence_app::ParamOp::BindMacro {
         index: 0,
         target: ParamRef::Effect {
             device: delay_id,
@@ -492,7 +496,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
         max: 1.0,
     })
     .unwrap();
-    app.apply(StudioCommand::OpenEffect(delay_id)).unwrap();
+    app.studio(StudioCommand::OpenEffect(delay_id)).unwrap();
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "CONFIRM");
     let (_, fx_prompt) = app
@@ -530,7 +534,7 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
         "Space must start playback in SampleBrowser"
     );
     // Repeat Space must NOT double-toggle!
-    app.apply(KeyEvent::new_with_kind(
+    app.key(KeyEvent::new_with_kind(
         KeyCode::Char(' '),
         KeyModifiers::NONE,
         KeyEventKind::Repeat,
@@ -585,12 +589,12 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
         .unwrap()
         .start_step;
     app.press_keys(["1"]).unwrap();
-    app.apply(cadence_app::Cursor::Score(
+    app.view(cadence_app::Cursor::Score(
         Some(pl_lane),
         pl_step.max(0) as u32,
     ))
     .unwrap();
-    app.apply(Action::SelectPlacement { placement: pl_id })
+    app.view(cadence_app::ViewOp::SelectPlacement { placement: pl_id })
         .unwrap();
     assert_eq!(
         app.editor().workspace().selection().placement(),
@@ -609,7 +613,7 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
         19 * 16
     );
 
-    app.apply(cadence_app::pointer::DragOp::ResizeArrangePlacement {
+    app.pointer_drag(cadence_app::pointer::DragOp::ResizeArrangePlacement {
         lane_id: pl_lane,
         placement_id: pl_id,
         new_length_steps: 24,
@@ -634,13 +638,13 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
         crate::common::test_os_host_io(),
     )
     .unwrap();
-    app.apply(Action::AddEffect {
+    app.author(cadence_app::RackOp::AddEffect {
         rack: RackRef::Master,
         kind: cadence_core::mixer::EffectKindTag::Filter,
     })
     .unwrap();
     let filter_id = app.document().project().master.chain.last().unwrap().id;
-    app.apply(StudioCommand::OpenEffect(filter_id)).unwrap();
+    app.studio(StudioCommand::OpenEffect(filter_id)).unwrap();
     let orig_groove = match app.document().project().device(filter_id).unwrap().1.kind {
         EffectKind::Filter(fp) => fp.env_pattern,
         _ => panic!("expected Filter"),
@@ -689,7 +693,8 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
             .unwrap();
             app.editor().workspace().selection().node().unwrap()
         });
-    app.apply(Action::SelectNode { node: rhythm_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: rhythm_id })
+        .unwrap();
     let rhy_hints = app.commands().hints();
     assert!(
         rhy_hints
@@ -733,7 +738,7 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         .find(|d| matches!(d.kind, EffectKind::Delay(_)))
         .unwrap()
         .id;
-    app.apply(StudioCommand::OpenEffect(delay_id)).unwrap();
+    app.studio(StudioCommand::OpenEffect(delay_id)).unwrap();
     assert!(app
         .commands()
         .hints()
@@ -746,7 +751,7 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         .any(|(k, d)| k.contains('Q') && d.contains("pie")));
 
     let lane0 = app.document().project().lanes[0].id;
-    app.apply(StudioCommand::InspectLane(lane0)).unwrap();
+    app.studio(StudioCommand::InspectLane(lane0)).unwrap();
     assert!(app
         .commands()
         .hints()
@@ -759,10 +764,10 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         .any(|(k, d)| k.contains('Q') && d.contains("pie")));
 
     let saw_id = app.document().project().voice_racks().next().unwrap().id;
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(saw_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(saw_id)))
         .unwrap();
     for tab in [RackTab::Panel, RackTab::Patchbay, RackTab::Zones] {
-        app.apply(StudioCommand::SetRackTab(tab)).unwrap();
+        app.studio(StudioCommand::SetRackTab(tab)).unwrap();
         let h = app.commands().hints();
         assert!(
             h.iter().any(|(k, _)| k.contains("E / 0")),
@@ -784,7 +789,8 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         .find(|n| !n.body.sources().is_empty())
         .expect("derived node in demo")
         .id;
-    app.apply(Action::SelectNode { node: derived_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: derived_id })
+        .unwrap();
     assert!(app
         .commands()
         .hints()
@@ -798,19 +804,19 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
     assert!(!bank_hints.iter().any(|(k, _)| k.contains("S-Enter")));
 
     // 6. FileHub `R` reload hint appears ONLY on Import tab; `Bksp` appears on Browse/Import only.
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Quick),
     ))
     .unwrap();
     assert!(!app.commands().hints().iter().any(|(k, _)| k == "R"));
     assert!(!app.commands().hints().iter().any(|(k, _)| k == "Bksp"));
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Browse),
     ))
     .unwrap();
     assert!(!app.commands().hints().iter().any(|(k, _)| k == "R"));
     assert!(app.commands().hints().iter().any(|(k, _)| k == "Bksp"));
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Import),
     ))
     .unwrap();
@@ -1003,14 +1009,14 @@ fn picker_out_of_range_digit_draft_slash_search_mod_command_and_midi_repeat_guar
     // 4. MIDI deck key-repeat guard prevents toggling Pickup row on repeated `w` keydowns.
     app.press_keys(["g", "e", "4", "v", "e"]).unwrap();
     assert!(app.editor().devices_focused());
-    app.apply(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
+    app.pointer_performance(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 4,
         activate: false,
     })
     .unwrap(); // Pickup row (boolean toggle)
     let pickup_before = app.config().midi_pickup;
     assert_eq!(app.bindings().mode_name(), "STUDIO");
-    app.apply(KeyEvent::new_with_kind(
+    app.key(KeyEvent::new_with_kind(
         KeyCode::Char('w'),
         KeyModifiers::NONE,
         KeyEventKind::Repeat,
@@ -1047,21 +1053,21 @@ fn settings_live_timing_and_audio_panic_propagate_outcomes_and_reset_recording()
         .iter()
         .position(|r| r.label == "Launch Quantize")
         .expect("Launch Quantize row");
-    app.apply(
+    app.pointer_overlay(
         app.overlay_stamp()
             .unwrap()
             .respond(cadence_app::pointer::SheetOp::SelectRow(launch_row)),
     )
     .unwrap();
     let out_adj = app
-        .apply(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
         .unwrap();
     assert!(
         out_adj.changed,
         "Settings LaunchQuantize edit must return changed=true so audio syncs"
     );
     let out_rst = app
-        .apply(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE))
         .unwrap();
     assert!(
         out_rst.changed,
@@ -1070,14 +1076,16 @@ fn settings_live_timing_and_audio_panic_propagate_outcomes_and_reset_recording()
     app.press_keys(["Esc"]).unwrap();
 
     // Panic silences playback and asks the recorder to finish any captured sound.
-    app.apply(Action::ConfigureAudioInput {
-        device: Some(Some("Virtual Mic".into())),
+    app.hardware(cadence_app::HardwareOp::ConfigureAudioInput {
+        device: cadence_app::AudioInputDeviceChoice::Named("Virtual Mic".into()),
         mode: None,
         latency_ms: None,
         monitor: None,
     })
     .unwrap();
-    let arm = app.apply(Action::ToggleAudioRecord).unwrap();
+    let arm = app
+        .hardware(cadence_app::HardwareOp::ToggleAudioRecord)
+        .unwrap();
     let Some(cadence_app::RecordingHostCommand::Arm { request }) = arm.recording_command else {
         panic!("expected an arm request")
     };
@@ -1097,7 +1105,7 @@ fn settings_live_timing_and_audio_panic_propagate_outcomes_and_reset_recording()
     assert_eq!(app.recording().captured_frames(), 4096);
     assert_eq!(app.recording().dropped_frames(), 12);
     assert!(!app.recording().live_peaks().is_empty());
-    let panic_out = app.apply(Action::AudioPanic).unwrap();
+    let panic_out = app.live(cadence_app::LiveOp::AudioPanic).unwrap();
     assert_eq!(
         app.recording().phase(),
         cadence_core::runtime::CapturePhase::Finishing
@@ -1127,7 +1135,7 @@ fn save_as_updates_asset_base_relativizes_preset_and_keeps_memory_samples_hermet
         smp.path = Some("./samples/kick.wav".into());
     }
     voice.validate().unwrap();
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::UpdateRackVoice { id: rack_id, voice },
     })
     .unwrap();
@@ -1135,7 +1143,7 @@ fn save_as_updates_asset_base_relativizes_preset_and_keeps_memory_samples_hermet
     // Save As into a nested directory updates asset_base and relativizes in-memory sample paths.
     let nested_save = PathBuf::from("/virtual/nested/remixed.json");
     let out = app
-        .apply(Action::Save {
+        .session(cadence_app::SessionOp::Save {
             path: nested_save.clone(),
         })
         .unwrap();
@@ -1159,7 +1167,7 @@ fn save_as_updates_asset_base_relativizes_preset_and_keeps_memory_samples_hermet
 
     // Save Preset into a sibling presets directory relativizes sample paths against preset parent.
     let preset_path = PathBuf::from("/virtual/presets/kick.preset.json");
-    app.apply(Action::SavePreset {
+    app.session(cadence_app::SessionOp::SavePreset {
         rack: rack_id,
         path: preset_path.clone(),
     })
@@ -1204,7 +1212,7 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
     // 1. Delete Rack updates layout cleanly via show_detail (no dead shadow writes).
     let rack0 = app.document().project().racks[0].id;
     let rack1 = app.document().project().racks[1].id;
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack0)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack0)))
         .unwrap();
     assert_eq!(
         app.editor().workspace().detail(),
@@ -1237,7 +1245,7 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
     let tempo_addr = ParamRef::Song {
         slot: ConductorSlotParam::Tempo,
     };
-    app.apply(Action::AddModulation {
+    app.author(cadence_app::ParamOp::AddModulation {
         name: "Tempo Curve".into(),
         target: tempo_addr,
         node: curve_id,
@@ -1257,7 +1265,7 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
     // 3. Unhandled Ctrl/Alt modifiers never leak into Palette or Create modals.
     app.press_keys(["`"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "PALETTE");
-    app.apply(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::ALT))
+    app.key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::ALT))
         .unwrap();
     let fv = app.frame_view(&AudioSnapshot::default(), "ok");
     if let Some(OverlayView::Palette(pv)) = fv.overlay {
@@ -1272,7 +1280,7 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
 
     app.press_keys(["Ctrl+n"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "NEW");
-    app.apply(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
         .unwrap();
     assert_eq!(
         app.bindings().mode_name(),
@@ -1283,29 +1291,33 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
 
     // 4. LoadTake via FileHub prompts Confirm overlay when an unsaved take has events.
     let saved_take = PathBuf::from("/virtual/saved.take.jsonl");
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(Action::SetTempo { bpm: 128.0 }).unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 1 })
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
         .unwrap();
-    app.apply(Action::Play { playing: false }).unwrap();
-    app.apply(Action::SaveTake {
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 128.0 })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 1 }).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: false })
+        .unwrap();
+    app.session(cadence_app::SessionOp::SaveTake {
         path: Some(saved_take.clone()),
     })
     .unwrap();
 
     // Record a second unsaved take with a live event, then try loading the first take via Finder.
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(Action::SetTempo { bpm: 132.0 }).unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 1 })
+    app.live(cadence_app::LiveOp::Play { playing: true })
         .unwrap();
-    app.apply(Action::Play { playing: false }).unwrap();
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 132.0 })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 1 }).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: false })
+        .unwrap();
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::LoadTake,
     ))
     .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.apply(request.complete(Some(saved_take))).unwrap();
+    app.session(request.complete(Some(saved_take))).unwrap();
     assert_eq!(
         app.bindings().mode_name(),
         "CONFIRM",
@@ -1315,7 +1327,7 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
 
     // 5. InspectAssets runs cleanly without clearing dirty state.
     let was_dirty = app.document().dirty();
-    app.apply(Action::InspectAssets).unwrap();
+    let _ = app.inspect_assets();
     assert_eq!(app.document().dirty(), was_dirty);
 }
 
@@ -1330,7 +1342,7 @@ fn midi_learn_escape_cancels_with_oled_feedback_in_studio() {
     app.press_keys(["q", "t"]).unwrap();
     assert!(app.midi().learn_target().is_some());
     let out_norm = app
-        .apply(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
     assert!(app.midi().learn_target().is_none());
     assert_eq!(app.bindings().mode_name(), "STUDIO");
@@ -1342,7 +1354,7 @@ fn midi_learn_escape_cancels_with_oled_feedback_in_studio() {
 
     // 2. Parameter Bind Radial (`cadence_app::pointer::OverlayOp::OpenRadial` -> `t`): Esc cancels armed MIDI Learn cleanly in Studio.
     let rack0 = RackRef::Rack(app.document().project().racks[0].id);
-    app.apply(cadence_app::pointer::OverlayOp::OpenRadial {
+    app.pointer_overlay(cadence_app::pointer::OverlayOp::OpenRadial {
         target: cadence_app::RadialTarget::FocusedParam {
             address: ParamRef::Out {
                 rack: rack0,
@@ -1356,7 +1368,7 @@ fn midi_learn_escape_cancels_with_oled_feedback_in_studio() {
     app.press_keys(["t"]).unwrap();
     assert!(app.midi().learn_target().is_some());
     let out_param = app
-        .apply(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
     assert!(app.midi().learn_target().is_none());
     assert_eq!(app.bindings().mode_name(), "STUDIO");
@@ -1389,9 +1401,9 @@ fn zone_load_preset_prunes_dangling_panel_pins_and_pad_kit_add_zone_preserves_bo
         )),
         "demo voice rack starts with a panel pin targeting its Filter module"
     );
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
         .unwrap();
-    app.apply(Action::ZoneLoadPreset {
+    app.author(cadence_app::RackOp::ZoneLoadPreset {
         rack: Some(rack_id),
         preset: "blank".into(),
     })
@@ -1439,7 +1451,7 @@ fn zone_load_preset_prunes_dangling_panel_pins_and_pad_kit_add_zone_preserves_bo
         ..Default::default()
     };
     kit_app
-        .apply(Action::Edit {
+        .author(cadence_app::MaterialEdit::Edit {
             edit: Edit::UpdateRackVoice {
                 id: kit_rack_id,
                 voice: kit_voice,
@@ -1447,7 +1459,7 @@ fn zone_load_preset_prunes_dangling_panel_pins_and_pad_kit_add_zone_preserves_bo
         })
         .unwrap();
     kit_app
-        .apply(StudioCommand::OpenRack(RackRef::Rack(kit_rack_id)))
+        .studio(StudioCommand::OpenRack(RackRef::Rack(kit_rack_id)))
         .unwrap();
     // Switch Panel -> Zones (`V → r`), open Add Zone (`c`), pick "Sample from library…" (`4`).
     kit_app.press_keys(["v", "r", "c", "4"]).unwrap();

@@ -4,9 +4,7 @@ use crate::file_hub::SaveRow;
 use crate::pointer::SheetOp;
 use crate::FileLookup;
 use crate::StudioCommand;
-use crate::{
-    Action, DocumentPath, KeyStep, LiveFlags, MemoryHostIo, Project, RackRef, SampleLibrary,
-};
+use crate::{DocumentPath, KeyStep, LiveFlags, MemoryHostIo, Project, RackRef, SampleLibrary};
 
 const ROOT: &str = "/studio";
 const SONG: &str = "/studio/song.json";
@@ -25,7 +23,7 @@ fn session() -> (App, Arc<MemoryHostIo>, Id) {
         io.clone(),
     )
     .unwrap();
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack)))
         .unwrap();
     (app, io, rack)
 }
@@ -71,15 +69,16 @@ fn file_hub_preset_confirmation_is_bound_to_the_authorized_file_and_durable_rack
     );
     assert_eq!(io.read_file(PRESET).unwrap(), b"existing file");
     app.press_keys(["Enter"]).unwrap();
-    app.apply(stale).unwrap();
+    app.pointer_overlay(stale).unwrap();
     assert!(app.bindings().confirming());
     io.insert_file(PRESET, b"changed outside editor");
     assert!(app.press_keys(["y"]).is_err());
     assert_eq!(io.read_file(PRESET).unwrap(), b"changed outside editor");
 
     app.press_keys(["Enter"]).unwrap();
-    app.apply(Action::SetTempo { bpm: 146.0 }).unwrap();
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::ScoreEdit::SetTempo { bpm: 146.0 })
+        .unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &original);
     assert!(app.press_keys(["y"]).is_err());
     assert_eq!(io.read_file(PRESET).unwrap(), b"changed outside editor");
@@ -89,7 +88,7 @@ fn file_hub_preset_confirmation_is_bound_to_the_authorized_file_and_durable_rack
         .overlay_stamp()
         .unwrap()
         .respond(SheetOp::ActivateButton(0));
-    app.apply(current).unwrap();
+    app.pointer_overlay(current).unwrap();
     assert_eq!(
         io.saved_preset(PRESET).unwrap().name,
         original.rack(rack).unwrap().name
@@ -104,7 +103,7 @@ fn save_preset_keeps_draft_and_origin_on_cancel_or_failed_replacement() {
     let graph = app.document().project().clone();
     let prior = RackPreset::new("Old", None, cadence_core::rack::RackPatch::default_synth());
     io.insert_preset(PRESET, prior.clone());
-    app.apply(crate::StudioCommand::Workflow(WorkflowKind::SavePreset(
+    app.studio(crate::StudioCommand::Workflow(WorkflowKind::SavePreset(
         rack,
     )))
     .unwrap();
@@ -147,7 +146,7 @@ fn midi_confirmation_expires_on_profile_switch_even_when_the_original_is_restore
     let original = app.midi_surface().profile();
     let previous = MidiProfile::by_id("minilab3_daw");
     io.insert_midi_profile(PROFILE, previous.clone());
-    app.apply(crate::StudioCommand::FileHub(
+    app.studio(crate::StudioCommand::FileHub(
         crate::FileHubTarget::SaveMidiProfile,
     ))
     .unwrap();
@@ -170,11 +169,11 @@ fn midi_confirmation_expires_on_profile_switch_even_when_the_original_is_restore
     assert!(app.config().midi_profile_path.is_none());
     assert_eq!(io.saved_midi_profile(PROFILE).unwrap(), previous);
     app.press_keys(["Enter"]).unwrap();
-    app.apply(crate::Action::SetMidiProfile {
+    app.hardware(crate::HardwareOp::SetMidiProfile {
         profile: previous.id.clone(),
     })
     .unwrap();
-    app.apply(crate::Action::SetMidiProfile {
+    app.hardware(crate::HardwareOp::SetMidiProfile {
         profile: original.id.clone(),
     })
     .unwrap();
@@ -197,7 +196,7 @@ fn blocked_profile_write_preserves_preferences_and_can_be_retried() {
     let before = app.midi_surface().profile();
     let config = app.config().clone();
     io.insert_file("/studio/blocked", b"not a directory");
-    app.apply(crate::StudioCommand::FileHub(
+    app.studio(crate::StudioCommand::FileHub(
         crate::FileHubTarget::SaveMidiProfile,
     ))
     .unwrap();
@@ -222,7 +221,7 @@ fn explicit_preset_destination_does_not_grant_authority_over_project_config_or_f
     let (mut app, io, rack) = session();
     io.set_bundled_root("/install");
     let save = |app: &mut App, path: &str| {
-        app.apply(Action::SavePreset {
+        app.session(crate::SessionOp::SavePreset {
             rack,
             path: path.into(),
         })
@@ -247,7 +246,9 @@ fn project_saves_protect_the_settings_and_factory_files() {
     io.set_bundled_root("/install");
     for name in ["/studio/config.json", "/install/presets/factory.json"] {
         io.insert_file(name, b"protected");
-        assert!(app.apply(Action::Save { path: name.into() }).is_err());
+        assert!(app
+            .session(crate::SessionOp::Save { path: name.into() })
+            .is_err());
         assert_eq!(io.read_file(name).unwrap(), b"protected");
         assert_eq!(app.document().current_save_path(), Some(Path::new(SONG)));
     }
@@ -256,22 +257,22 @@ fn project_saves_protect_the_settings_and_factory_files() {
 #[test]
 fn take_export_rejects_session_files_and_preserves_the_recording_for_retry() {
     let (mut app, io, _) = session();
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(crate::Action::Advance { steps: 16 }).unwrap();
-    app.apply(Action::Stop).unwrap();
+    app.live(crate::LiveOp::set_take_armed(true)).unwrap();
+    app.live(crate::LiveOp::Play { playing: true }).unwrap();
+    app.live(crate::LiveOp::Advance { steps: 16 }).unwrap();
+    app.live(crate::LiveOp::Stop).unwrap();
     let before = app.playback().current_take().unwrap();
     for path in [SONG, "/studio/config.json"] {
         io.insert_file(path, b"protected");
         assert!(app
-            .apply(Action::SaveTake {
+            .session(crate::SessionOp::SaveTake {
                 path: Some(path.into())
             })
             .is_err());
         assert_eq!(io.read_file(path).unwrap(), b"protected");
     }
     let output = "/studio/session.take.jsonl";
-    app.apply(Action::SaveTake {
+    app.session(crate::SessionOp::SaveTake {
         path: Some(output.into()),
     })
     .unwrap();

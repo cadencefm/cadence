@@ -4,7 +4,7 @@ use crate::common::{
 };
 use cadence_app::view::DeckView;
 use cadence_app::StudioCommand;
-use cadence_app::{Action, App, DeckKind, MixerSlot};
+use cadence_app::{App, DeckKind, MixerSlot};
 use cadence_core::dsp::db_to_lin;
 use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
 use cadence_core::mixer::{
@@ -204,9 +204,9 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         let mut app = App::new_in_memory(project, demo_path).unwrap();
 
         // 1. Zoomed Mixer HOT vs Unzoomed Master !CLIP
-        app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
         if !app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
         let px_zoom_hot = render_checked(
             gpu,
@@ -216,7 +216,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             0.25,
         );
         if app.layout().zoomed() {
-            app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+            app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
         }
         let px_clip = render_checked(
             gpu,
@@ -231,21 +231,21 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         let mid_rack = app.controls().mixer_racks().nth(5).unwrap();
         use cadence_core::mixer::EffectKindTag::{Chorus, Drive, Eq, Filter};
         for kind in [Eq, Filter, Drive, Chorus] {
-            app.apply(Action::AddEffect {
+            app.author(cadence_app::RackOp::AddEffect {
                 rack: mid_rack,
                 kind,
             })
             .unwrap();
         }
-        app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
-        app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(mid_rack))
+        app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+        app.pointer_mixer(cadence_app::pointer::MixerOp::SelectMixerRack(mid_rack))
             .unwrap();
         gpu.resize(1100, 660);
         cadence_gui::layout::apply_pane_metrics(
             &mut app,
             cadence_gui::display::Rect::new(0.0, 0.0, gpu.width() as f32, gpu.height() as f32),
         );
-        app.apply(ViewportOp::ScrollDeck {
+        app.view(ViewportOp::ScrollDeck {
             target: ViewportTarget::active(DeckKind::Mixer),
             delta_x: 2.0,
             delta_y: 0.0,
@@ -275,8 +275,9 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         gpu.resize(DEFAULT_W, DEFAULT_H);
 
         // 3. Top-bar DSP CPU pill (nominal & overload) + compact stereo meter + Arrange lane meters
-        app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-        app.apply(Action::SetMonitor { visible: false }).unwrap();
+        app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+            .unwrap();
+        app.view(cadence_app::ViewOp::set_monitor(false)).unwrap();
         app.apply_config(cadence_core::config::UserConfig {
             show_arrange_lane_meters: true,
             show_output_monitor: app.editor().workspace().monitor_visible(),
@@ -422,7 +423,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         let mut auto_app = App::new_in_memory(auto_proj, "mixer-auto.json".into()).unwrap();
         let audio_id = auto_app.document().project().racks[0].id;
         auto_app
-            .apply(Action::AddEffect {
+            .author(cadence_app::RackOp::AddEffect {
                 rack: RackRef::Rack(audio_id),
                 kind: cadence_core::mixer::EffectKindTag::Filter,
             })
@@ -430,15 +431,15 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         let auto_snap = build_snapshot(auto_app.document().project(), 12);
 
         auto_app
-            .apply(StudioCommand::GoDeck(DeckKind::Mixer))
+            .studio(StudioCommand::GoDeck(DeckKind::Mixer))
             .unwrap();
         if !auto_app.layout().zoomed() {
             auto_app
-                .apply(cadence_app::StudioCommand::ToggleZoom)
+                .studio(cadence_app::StudioCommand::ToggleZoom)
                 .unwrap();
         }
         auto_app
-            .apply(cadence_app::pointer::MixerOp::SelectMixerRack(
+            .pointer_mixer(cadence_app::pointer::MixerOp::SelectMixerRack(
                 RackRef::Rack(rack_ids[0]),
             ))
             .unwrap();
@@ -468,10 +469,10 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         );
 
         auto_app
-            .apply(cadence_app::Cursor::Mixer(MixerSlot::Pan))
+            .view(cadence_app::Cursor::Mixer(MixerSlot::Pan))
             .unwrap();
         auto_app
-            .apply(Action::SetParam {
+            .author(cadence_app::ParamOp::SetParam {
                 address: ParamRef::Out {
                     rack: RackRef::Rack(rack_ids[0]),
                     param: OutParam::Pan,
@@ -489,7 +490,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         render_checked(gpu, "mixer-10-focused-pan-light.png", &fv_pan, &light, 0.20);
 
         auto_app
-            .apply(cadence_app::Cursor::Mixer(MixerSlot::Insert(0)))
+            .view(cadence_app::Cursor::Mixer(MixerSlot::Insert(0)))
             .unwrap();
         let fv_ins = auto_app.frame_view(&auto_snap, STATUS);
         assert!(fv_ins.decks.iter().any(|d| matches!(
@@ -506,23 +507,89 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
 
         // 5. Compact bottom Output monitor strip + 3-button dirty Confirm dialog.
         auto_app
-            .apply(Action::SetMonitor { visible: true })
+            .view(cadence_app::ViewOp::set_monitor(true))
             .unwrap();
         let fv_out = auto_app.frame_view(&auto_snap, STATUS);
         render_checked(gpu, "output-compact-strip-dark.png", &fv_out, &dark, 0.20);
-        let _ = auto_app.apply(cadence_app::StudioCommand::Quit).unwrap();
+        let _ = auto_app.studio(cadence_app::StudioCommand::Quit).unwrap();
         let fv_confirm = auto_app.frame_view(&auto_snap, STATUS);
-        assert!(matches!(
-            fv_confirm.overlay,
-            Some(cadence_app::view::OverlayView::Confirm {
-                save_label: Some(_),
-                ..
-            })
-        ));
+        let Some(cadence_app::view::OverlayView::Confirm { buttons, .. }) = &fv_confirm.overlay
+        else {
+            panic!("expected dirty Quit Confirm overlay");
+        };
+        let confirm_buttons: Vec<(&str, &str)> = buttons
+            .iter()
+            .map(|b| (b.label.as_str(), b.shortcut.as_str()))
+            .collect();
+        assert_eq!(
+            confirm_buttons,
+            vec![
+                ("Save & Quit", "S"),
+                ("Discard & Quit", "Y/Enter"),
+                ("Cancel", "Esc"),
+            ]
+        );
+        let confirm_dl = cadence_gui::decks::build_display_list(
+            &fv_confirm,
+            DEFAULT_W as f32,
+            DEFAULT_H as f32,
+            1.0,
+            &dark,
+        );
+        for (idx, button) in buttons.iter().enumerate() {
+            assert!(
+                confirm_dl
+                    .hits()
+                    .find_target(cadence_gui::hit::HitTarget::Overlay(
+                        cadence_gui::hit::OverlayHit::ActionButton(idx)
+                    ))
+                    .is_some(),
+                "missing Confirm ActionButton({idx})"
+            );
+            assert!(
+                confirm_dl
+                    .text_runs()
+                    .any(|r| r.text.contains(button.label.as_str())),
+                "missing Confirm button label '{}'",
+                button.label
+            );
+            assert!(
+                confirm_dl
+                    .text_runs()
+                    .any(|r| r.text.contains(button.shortcut.as_str())),
+                "missing Confirm button shortcut '{}'",
+                button.shortcut
+            );
+        }
         render_checked(
             gpu,
             "confirm-3button-dirty-dark.png",
             &fv_confirm,
+            &dark,
+            0.15,
+        );
+        render_checked(
+            gpu,
+            "confirm-3button-dirty-light.png",
+            &fv_confirm,
+            &light,
+            0.15,
+        );
+        let mut fv_confirm_85 = fv_confirm.clone();
+        fv_confirm_85.chrome.ui_scale = 0.85;
+        render_checked(
+            gpu,
+            "confirm-3button-dirty-85-dark.png",
+            &fv_confirm_85,
+            &dark,
+            0.15,
+        );
+        let mut fv_confirm_150 = fv_confirm.clone();
+        fv_confirm_150.chrome.ui_scale = 1.50;
+        render_checked(
+            gpu,
+            "confirm-3button-dirty-150-dark.png",
+            &fv_confirm_150,
             &dark,
             0.15,
         );
@@ -561,18 +628,18 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         });
         let mut route_app = App::new_in_memory(route_proj, route_path).unwrap();
         route_app
-            .apply(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+            .view(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
                 cadence_app::layout::WorkspacePreset::Mix,
             ))
             .unwrap();
         route_app
-            .apply(cadence_app::pointer::MixerOp::SelectMixerRack(
+            .pointer_mixer(cadence_app::pointer::MixerOp::SelectMixerRack(
                 RackRef::Rack(ch0_id),
             ))
             .unwrap();
         if !route_app.layout().zoomed() {
             route_app
-                .apply(cadence_app::StudioCommand::ToggleZoom)
+                .studio(cadence_app::StudioCommand::ToggleZoom)
                 .unwrap();
         }
         let route_snap = build_snapshot(route_app.document().project(), 24);
@@ -603,11 +670,11 @@ fn mixer_hover_and_focus_share_one_control_frame() {
     let rack = RackRef::Rack(project.racks[0].id);
     let snapshot = build_snapshot(&project, 24);
     let mut app = App::new_in_memory(project, path).unwrap();
-    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
-    app.apply(MixerOp::SelectMixerRack(rack)).unwrap();
+    app.pointer_mixer(MixerOp::SelectMixerRack(rack)).unwrap();
 
     with_gpu(WIDTH, HEIGHT, |gpu| {
         let mut dl = DisplayList::new(WIDTH as f32, HEIGHT as f32, 1.0);
@@ -627,7 +694,7 @@ fn mixer_hover_and_focus_share_one_control_frame() {
                 ] {
                     let mut halo = None;
                     for active in [other, slot] {
-                        app.apply(cadence_app::Cursor::Mixer(active)).unwrap();
+                        app.view(cadence_app::Cursor::Mixer(active)).unwrap();
                         let mut frame = app.frame_view(&snapshot, STATUS);
                         frame.chrome.ui_scale = percent as f32 / 100.0;
                         let scaled = populate_display_list(

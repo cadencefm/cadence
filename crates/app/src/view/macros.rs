@@ -175,7 +175,6 @@ impl crate::view::FrameProjection<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::Action;
     use crate::App;
     use cadence_core::material::Project;
     use cadence_core::mixer::{OutParam, RackRef};
@@ -204,7 +203,7 @@ mod tests {
             .id;
         let rack_ref = RackRef::Rack(app.document().project().racks[0].id);
 
-        app.apply(Action::BindMacro {
+        app.author(crate::ParamOp::BindMacro {
             index: 0,
             target: ParamRef::Module {
                 rack: saw_id,
@@ -216,7 +215,7 @@ mod tests {
             max: 1.0,
         })
         .unwrap();
-        app.apply(Action::BindMacro {
+        app.author(crate::ParamOp::BindMacro {
             index: 0,
             target: ParamRef::Out {
                 rack: rack_ref,
@@ -226,7 +225,7 @@ mod tests {
             max: 1.0,
         })
         .unwrap();
-        app.apply(Action::BindMacro {
+        app.author(crate::ParamOp::BindMacro {
             index: 0,
             target: ParamRef::Out {
                 rack: rack_ref,

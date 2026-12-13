@@ -8,8 +8,7 @@ use cadence_app::host_io::{HostIo, MemoryHostIo};
 use cadence_app::view::{FileHubView, OverlayView};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{
-    Action, App, Detail, FileDialogKind, FileHubTab, KeyCode, KeyEvent, KeyModifiers, KeySequence,
-    KeyStep,
+    App, Detail, FileDialogKind, FileHubTab, KeyCode, KeyEvent, KeyModifiers, KeySequence, KeyStep,
 };
 use cadence_core::material::Project;
 use cadence_core::midi_map::MidiProfile;
@@ -66,7 +65,7 @@ fn preset_and_profile_writes_respect_occupied_files_and_confirmed_content() {
     std::fs::write(&song_path, b"existing project").unwrap();
     let mut app = hermetic_app(Project::demo(), song_path.clone());
     let rack = app.document().project().voice_racks().next().unwrap().id;
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(rack)))
         .unwrap();
     app.press_keys(["Ctrl+Shift+S", "Down", "Down", "Down"])
         .unwrap();
@@ -105,7 +104,7 @@ fn preset_and_profile_writes_respect_occupied_files_and_confirmed_content() {
         let alias = dir.path().join("linked.json");
         std::os::unix::fs::symlink(&destination, &alias).unwrap();
         assert!(app
-            .apply(Action::SavePreset {
+            .session(cadence_app::SessionOp::SavePreset {
                 rack,
                 path: alias.clone()
             })
@@ -126,7 +125,7 @@ fn first_groove_export_creates_the_project_presets_directory() {
     use cadence_core::filter_patterns::FilterEnvPreset;
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::empty(), dir.path().join("studio.json"));
-    app.apply(Action::AddEffect {
+    app.author(cadence_app::RackOp::AddEffect {
         rack: RackRef::Master,
         kind: cadence_core::mixer::EffectKindTag::Filter,
     })
@@ -144,8 +143,9 @@ fn first_groove_export_creates_the_project_presets_directory() {
         cadence_core::store::WriteMode::CreateNew,
     )
     .unwrap();
-    app.apply(Action::LoadGrooveBank { path }).unwrap();
-    app.apply(StudioCommand::OpenEffect(id)).unwrap();
+    app.session(cadence_app::SessionOp::LoadGrooveBank { path })
+        .unwrap();
+    app.studio(StudioCommand::OpenEffect(id)).unwrap();
     app.press_keys(["q", "g", "s", "Ctrl+u"]).unwrap();
     assert!(!dir.path().join("presets").exists());
     app.press_keys([cadence_app::KeyStep::text("Pulse")])
@@ -163,7 +163,7 @@ fn first_save_requires_approval_for_a_file_created_while_the_hub_is_open() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::empty(), dir.path().join("initial.json"));
-    app.apply(Action::New {
+    app.session(cadence_app::SessionOp::New {
         title: Some("Untitled sketch".into()),
     })
     .unwrap();
@@ -178,7 +178,7 @@ fn first_save_requires_approval_for_a_file_created_while_the_hub_is_open() {
     let original = b"unrelated music";
     std::fs::write(&suggested, original).unwrap();
     let click = app.overlay_stamp().unwrap().respond(SheetOp::ClickRow(0));
-    assert!(!app.apply(click).unwrap().quit);
+    assert!(!app.pointer_overlay(click).unwrap().quit);
     assert!(app.bindings().confirming());
     assert_eq!(std::fs::read(&suggested).unwrap(), original);
     app.press_key("Esc").unwrap();
@@ -190,7 +190,8 @@ fn first_save_requires_approval_for_a_file_created_while_the_hub_is_open() {
     assert!(!app.document().dirty());
     assert_eq!(load_project(&suggested).unwrap(), *app.document().project());
 
-    app.apply(Action::SetTempo { bpm: 153.0 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 153.0 })
+        .unwrap();
     app.press_key("Ctrl+s").unwrap();
     assert_eq!(app.bindings().mode_name(), "STUDIO");
     assert_eq!(load_project(&suggested).unwrap().bpm.as_f64(), 153.0);
@@ -202,7 +203,7 @@ fn replacement_requires_the_reviewed_document_and_an_unrelated_save_cannot_quit(
     let target = dir.path().join("existing.json");
     std::fs::write(&target, b"existing music").unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("song.json"));
-    app.apply(Action::New {
+    app.session(cadence_app::SessionOp::New {
         title: Some("Unsaved".into()),
     })
     .unwrap();
@@ -215,13 +216,14 @@ fn replacement_requires_the_reviewed_document_and_an_unrelated_save_cannot_quit(
         .hints()
         .iter()
         .any(|(_, description)| description.contains("save")));
-    app.apply(Action::SetTempo { bpm: 158.0 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 158.0 })
+        .unwrap();
     assert!(app.press_key("y").is_err());
     assert_eq!(std::fs::read(&target).unwrap(), b"existing music");
     assert!(app.document().dirty());
     let saved = dir.path().join("remote.json");
     let out = app
-        .apply(Action::Save {
+        .session(cadence_app::SessionOp::Save {
             path: saved.clone(),
         })
         .unwrap();
@@ -237,15 +239,16 @@ fn palette_save_as_keeps_the_open_project_until_the_new_path_is_approved() {
     let opened = dir.path().join("opened.json");
     let other = dir.path().join("other.json");
     let mut app = hermetic_app(Project::demo(), opened.clone());
-    app.apply(cadence_app::Action::Save {
+    app.session(cadence_app::SessionOp::Save {
         path: (opened).to_owned(),
     })
     .unwrap();
-    app.apply(Action::Load {
+    app.session(cadence_app::SessionOp::Open {
         path: opened.clone(),
     })
     .unwrap();
-    app.apply(Action::SetTempo { bpm: 147.0 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 147.0 })
+        .unwrap();
     std::fs::write(&other, b"untouched").unwrap();
     app.press_keys([
         KeyStep::stroke("Ctrl+k"),
@@ -267,11 +270,12 @@ fn palette_save_as_keeps_the_open_project_until_the_new_path_is_approved() {
     edit_project_path(&mut app, &other);
     app.press_keys(["Enter", "y"]).unwrap();
     // Undo the tempo change made before Save As. Quick Save still belongs to the new file.
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     app.press_key("Ctrl+s").unwrap();
     assert_eq!(load_project(&other).unwrap().bpm, Project::demo().bpm);
     assert_eq!(load_project(&opened).unwrap().bpm.as_f64(), 147.0);
-    app.apply(Action::SetTempo { bpm: 151.0 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 151.0 })
+        .unwrap();
     app.press_key("Ctrl+s").unwrap();
     assert_eq!(load_project(&other).unwrap().bpm.as_f64(), 151.0);
     assert_eq!(load_project(&opened).unwrap().bpm.as_f64(), 147.0);
@@ -284,7 +288,7 @@ fn save_before_quit_stays_with_the_sheet_across_failure_retry_and_cancel() {
     std::fs::write(&blocked, b"unrelated").unwrap();
     let saved = dir.path().join("saved.json");
     let mut app = hermetic_app(Project::demo(), dir.path().join("start.json"));
-    app.apply(Action::New {
+    app.session(cadence_app::SessionOp::New {
         title: Some("First sketch".into()),
     })
     .unwrap();
@@ -299,7 +303,7 @@ fn save_before_quit_stays_with_the_sheet_across_failure_retry_and_cancel() {
     assert!(!app.press_key("Enter").unwrap().quit);
     assert_eq!(std::fs::read(&blocked).unwrap(), b"unrelated");
 
-    app.apply(Action::New {
+    app.session(cadence_app::SessionOp::New {
         title: Some("Second sketch".into()),
     })
     .unwrap();
@@ -330,64 +334,67 @@ fn native_save_belongs_to_one_session_sheet_and_destination() {
     let mut other = hermetic_app(Project::demo(), start);
     let choose = |app: &mut App| app.press_key("F").unwrap().file_dialog.unwrap();
 
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Save),
     ))
     .unwrap();
     let closed = choose(&mut app);
     app.press_key("Esc").unwrap();
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Save),
     ))
     .unwrap();
-    assert!(app.apply(closed.complete(Some(target.clone()))).is_err());
+    assert!(app.session(closed.complete(Some(target.clone()))).is_err());
 
     app.press_key("Down").unwrap();
     let moved = choose(&mut app);
     for row in [0, 1] {
         let stamp = app.overlay_stamp().unwrap();
-        app.apply(stamp.respond(cadence_app::pointer::SheetOp::SelectRow(row)))
+        app.pointer_overlay(stamp.respond(cadence_app::pointer::SheetOp::SelectRow(row)))
             .unwrap();
     }
-    assert!(app.apply(moved.complete(Some(target.clone()))).is_err());
+    assert!(app.session(moved.complete(Some(target.clone()))).is_err());
     let edited = choose(&mut app);
     let new_path = dir.path().join("other.json");
     edit_project_path(&mut app, &new_path);
-    assert!(app.apply(edited.complete(Some(target.clone()))).is_err());
+    assert!(app.session(edited.complete(Some(target.clone()))).is_err());
     assert_eq!(
         file_hub_view(&app).rows[1].value,
         new_path.display().to_string()
     );
 
     let changed = choose(&mut app);
-    app.apply(Action::SetTempo { bpm: 141.0 }).unwrap();
-    assert!(app.apply(changed.complete(Some(target.clone()))).is_err());
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 141.0 })
+        .unwrap();
+    assert!(app.session(changed.complete(Some(target.clone()))).is_err());
     assert!(app.document().dirty());
 
     let superseded = choose(&mut app);
     let current = choose(&mut app);
     assert!(app
-        .apply(superseded.complete(Some(target.clone())))
+        .session(superseded.complete(Some(target.clone())))
         .is_err());
     other
-        .apply(cadence_app::StudioCommand::FileHub(
+        .studio(cadence_app::StudioCommand::FileHub(
             cadence_app::FileHubTarget::Tab(FileHubTab::Save),
         ))
         .unwrap();
     let other_request = choose(&mut other);
-    assert!(other.apply(current.complete(Some(target.clone()))).is_err());
+    assert!(other
+        .session(current.complete(Some(target.clone())))
+        .is_err());
     assert!(other.is_file_dialog_current(&other_request));
     assert!(app.is_file_dialog_current(&current));
 
     let copy = current.clone();
     assert!(app
-        .apply(current.complete(Some(target.join("invalid.json"))))
+        .session(current.complete(Some(target.join("invalid.json"))))
         .is_err());
-    assert!(app.apply(copy.complete(Some(target.clone()))).is_err());
+    assert!(app.session(copy.complete(Some(target.clone()))).is_err());
     assert!(app.document().dirty());
     assert_eq!(std::fs::read(&target).unwrap(), b"unrelated");
     let retry = choose(&mut app);
-    app.apply(retry.complete(Some(new_path.clone()))).unwrap();
+    app.session(retry.complete(Some(new_path.clone()))).unwrap();
     assert_eq!(load_project(&new_path).unwrap().bpm.as_f64(), 141.0);
 }
 
@@ -395,50 +402,51 @@ fn native_save_belongs_to_one_session_sheet_and_destination() {
 fn native_export_tracks_the_selected_loop_and_take() {
     let mut app = App::new_in_memory(Project::demo(), "/studio/score.json".into()).unwrap();
     let destination = PathBuf::from("/studio/export.wav");
-    app.apply(Action::SetLoopRegion {
-        start_step: 0,
-        length_steps: 16,
+    app.live(cadence_app::LoopChange::Span {
+        start: 0,
+        length: 16,
     })
     .unwrap();
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Export),
     ))
     .unwrap();
     let full_song = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.apply(Action::ReloadGrooveBank).unwrap();
+    app.session(cadence_app::SessionOp::ReloadGrooveBank)
+        .unwrap();
     assert!(app
-        .apply(full_song.complete(Some(destination.clone())))
+        .session(full_song.complete(Some(destination.clone())))
         .is_err());
     app.press_keys(["Down", "e", "Right", "Esc"]).unwrap();
     assert!(file_hub_view(&app).rows[1].value.contains("Loop"));
     let region = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.apply(Action::SetLoopRegion {
-        start_step: 16,
-        length_steps: 16,
+    app.live(cadence_app::LoopChange::Span {
+        start: 16,
+        length: 16,
     })
     .unwrap();
     assert!(app
-        .apply(region.complete(Some(destination.clone())))
+        .session(region.complete(Some(destination.clone())))
         .is_err());
 
     app.press_key("Esc").unwrap();
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Export),
     ))
     .unwrap();
     app.press_keys(["Down", "e", "Left", "Esc"]).unwrap();
     assert!(file_hub_view(&app).rows[1].value.contains("Active Take"));
     let before_recording = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 8 })
+    app.live(cadence_app::LiveOp::Play { playing: true })
         .unwrap();
-    app.apply(Action::Stop).unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps: 8 }).unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
     assert!(app
-        .apply(before_recording.complete(Some(destination.clone())))
+        .session(before_recording.complete(Some(destination.clone())))
         .is_err());
     let selected = app.press_key("F").unwrap().file_dialog.unwrap();
-    let outcome = app.apply(selected.complete(Some(destination))).unwrap();
+    let outcome = app.session(selected.complete(Some(destination))).unwrap();
     assert!(matches!(
         outcome.export.unwrap().source(&app).unwrap(),
         cadence_app::ExportSource::ActiveTake { .. }
@@ -450,7 +458,7 @@ fn native_pointer_chooser_keeps_the_path_draft_until_success() {
     let io = Arc::new(MemoryHostIo::new("/studio"));
     let mut app =
         App::new_with_host_io(Project::demo(), "/studio/score.json".into(), io.clone()).unwrap();
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::SaveMidiProfile,
     ))
     .unwrap();
@@ -459,7 +467,7 @@ fn native_pointer_chooser_keeps_the_path_draft_until_success() {
         .unwrap();
     let choose = |app: &mut App| {
         let stamp = app.overlay_stamp().unwrap();
-        app.apply(stamp.respond(cadence_app::pointer::SheetOp::ActivateButton(0)))
+        app.pointer_overlay(stamp.respond(cadence_app::pointer::SheetOp::ActivateButton(0)))
             .unwrap()
             .file_dialog
             .unwrap()
@@ -471,14 +479,14 @@ fn native_pointer_chooser_keeps_the_path_draft_until_success() {
             default_name: "Funky.midi.json".into()
         }
     );
-    app.apply(cancelled.complete(None)).unwrap();
+    app.session(cancelled.complete(None)).unwrap();
     assert_eq!(
         file_hub_view(&app).editing_field.as_deref(),
         Some("Funky.midi.json")
     );
     let request = choose(&mut app);
     let chosen = "/studio/Funk.midi.json";
-    app.apply(request.complete(Some(chosen.into()))).unwrap();
+    app.session(request.complete(Some(chosen.into()))).unwrap();
     let view = file_hub_view(&app);
     assert!(view.editing_field.is_none());
     assert_eq!(view.rows[view.cursor].value, chosen);
@@ -493,13 +501,13 @@ fn native_settings_chooser_cannot_switch_directory_kind() {
     assert_eq!(presets.description(), &FileDialogKind::PickPresetDir);
     app.press_key("Up").unwrap();
     assert!(app
-        .apply(presets.complete(Some("/studio/presets".into())))
+        .session(presets.complete(Some("/studio/presets".into())))
         .is_err());
     assert!(app.config().preset_dirs.is_empty());
     assert!(app.config().sample_dirs.is_empty());
     let samples = app.press_key("F").unwrap().file_dialog.unwrap();
     assert_eq!(samples.description(), &FileDialogKind::PickSampleDir);
-    app.apply(samples.complete(Some("/studio/hits".into())))
+    app.session(samples.complete(Some("/studio/hits".into())))
         .unwrap();
     assert_eq!(app.config().sample_dirs, ["/studio/hits"]);
 }
@@ -515,9 +523,9 @@ fn native_folder_result_cannot_fill_a_reopened_workflow() {
     app.press_key("Esc").unwrap();
     let current = open(&mut app);
     let folder = PathBuf::from("/studio/kit");
-    assert!(app.apply(old.complete(Some(folder.clone()))).is_err());
+    assert!(app.session(old.complete(Some(folder.clone()))).is_err());
     assert_eq!(app.bindings().mode_name(), "WORKFLOW");
-    app.apply(current.complete(Some(folder))).unwrap();
+    app.session(current.complete(Some(folder))).unwrap();
     assert_eq!(
         app.projection(&Default::default())
             .authoring()
@@ -533,7 +541,7 @@ fn native_save_as_approval_completes_the_requested_document_change() {
     let path = dir.path().join("selected.json");
     std::fs::write(&path, b"replace with approval").unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("start.json"));
-    app.apply(Action::New {
+    app.session(cadence_app::SessionOp::New {
         title: Some("Chosen project".into()),
     })
     .unwrap();
@@ -543,7 +551,7 @@ fn native_save_as_approval_completes_the_requested_document_change() {
         request.description(),
         FileDialogKind::SaveProjectAs { .. }
     ));
-    let result = app.apply(request.complete(Some(path.clone()))).unwrap();
+    let result = app.session(request.complete(Some(path.clone()))).unwrap();
     assert!(result.project_boundary);
     assert!(!result.quit);
     assert_eq!(
@@ -615,10 +623,10 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
         Arc::clone(&io) as Arc<dyn HostIo>,
     )
     .unwrap();
-    app.apply(cadence_app::Action::ReloadPresets).unwrap();
+    app.session(cadence_app::SessionOp::ReloadPresets).unwrap();
 
     // 1. Export tab preview copy describes the 32-bit float mix path accurately.
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Export),
     ))
     .unwrap();
@@ -644,13 +652,13 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     journal.record_flags(4, muted_flags, "Mute Lane 1");
     let sealed_take = journal.seal(32).unwrap().expect("sealed take");
     io.insert_take("/virtual/studio/seed.take.jsonl", sealed_take);
-    app.apply(Action::LoadTake {
+    app.session(cadence_app::SessionOp::LoadTake {
         path: "/virtual/studio/seed.take.jsonl".into(),
     })
     .unwrap();
     assert!(app.playback().current_take().is_some());
 
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Save),
     ))
     .unwrap();
@@ -661,7 +669,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
         .expect("FileHub Save tab must include Save Take row");
     move_file_hub_cursor(&mut app, save_take_row);
     app.press_keys(["e"]).unwrap();
-    app.apply(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
         .unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("/virtual/studio/jam-session.take.jsonl"),
@@ -678,7 +686,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
 
     // 3. Quick Open lists `.take.jsonl` cleanly without `FILES` clutter; Browse tab lists
     //    both `.take.jsonl`, `MyBundle` Portable Bundle directory, and local `.json` files.
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Quick),
     ))
     .unwrap();
@@ -692,7 +700,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
         "Quick Open must surface local .take.jsonl live takes"
     );
 
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Browse),
     ))
     .unwrap();
@@ -746,7 +754,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     assert!((loaded_cutoff - 1234.0).abs() < 1.0);
 
     // Selecting `.take.jsonl` in Browse tab loads it into the Take deck (`gt`) via HostIo.
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Browse),
     ))
     .unwrap();
@@ -759,9 +767,9 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     assert_eq!(app.playback().current_take().unwrap().events.len(), 1);
 
     // Selecting the Portable Bundle in Browse tab loads `MyBundle/project.json`.
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(!app.document().dirty());
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Browse),
     ))
     .unwrap();
@@ -779,7 +787,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     assert_eq!(app.document().project().bpm.as_f64(), 134.0);
 
     // Create a Kit Voice Rack so PRESET LIBRARY direct load targets it cleanly.
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "TargetKit".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Template(RackTemplate::Kit)),
@@ -793,7 +801,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
         .unwrap();
 
     // 4. Import tab surfaces `PRESET LIBRARY` entries, loads them directly, and `R` reloads.
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Import),
     ))
     .unwrap();
@@ -838,7 +846,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     assert!(loaded_kit.zones.iter().any(|z| z.name == "ExtKick"));
 
     // 5. `Action::ReloadPresets` reports preset count in status.
-    app.apply(Action::ReloadPresets).unwrap();
+    app.session(cadence_app::SessionOp::ReloadPresets).unwrap();
     assert!(
         app.status().contains("Reloaded 3 Rack presets"),
         "expected preset count in status, got: {}",
@@ -887,7 +895,7 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
             _ => None,
         })
         .expect("Sample Directories row");
-    app.apply(
+    app.pointer_overlay(
         app.overlay_stamp()
             .unwrap()
             .respond(cadence_app::pointer::SheetOp::SelectRow(sample_add_row)),
@@ -903,7 +911,7 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
         sv_edit.editing_prompt.as_ref().map(|(_, b)| b.as_str()),
         Some("garbage")
     );
-    app.apply(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
         .unwrap();
     let fv_cleared = app.frame_view(&AudioSnapshot::default(), "mem");
     let Some(OverlayView::Settings(sv_cleared)) = fv_cleared.overlay else {
@@ -931,7 +939,7 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
             _ => None,
         })
         .expect("Preset Directories row");
-    app.apply(
+    app.pointer_overlay(
         app.overlay_stamp()
             .unwrap()
             .respond(cadence_app::pointer::SheetOp::SelectRow(preset_add_row)),
@@ -960,7 +968,7 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
             _ => None,
         })
         .expect("configured sample_dir entry row");
-    app.apply(
+    app.pointer_overlay(
         app.overlay_stamp()
             .unwrap()
             .respond(cadence_app::pointer::SheetOp::SelectRow(sample_entry_row)),
@@ -1028,13 +1036,13 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
     let synth_rack = app.document().project().voice_racks().next().unwrap();
     let synth_id = synth_rack.id;
     let synth_name = synth_rack.name.clone();
-    app.apply(Action::SelectRack {
+    app.view(cadence_app::ViewOp::SelectRack {
         rack: RackRef::Rack(synth_id),
     })
     .unwrap();
 
     // 1. FileHub Quick Open `/` search matches local `.preset.json` and auto-closes cleanly.
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Quick),
     ))
     .unwrap();
@@ -1077,7 +1085,7 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
     assert!((loaded_flt.cutoff_hz - 4_200.0).abs() < 1.0);
 
     // 2. FileHub Import tab (PRESET LIBRARY entry)
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Import),
     ))
     .unwrap();
@@ -1104,12 +1112,12 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
     );
 
     // 3. Native Finder Dialog (`ImportAsset` and `OpenProject`)
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Import),
     ))
     .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.apply(request.complete(Some(bright_path.clone())))
+    app.session(request.complete(Some(bright_path.clone())))
         .unwrap();
     assert_eq!(
         app.bindings().mode_name(),
@@ -1122,12 +1130,12 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
         format!("Loaded preset Bright Lead into {synth_name}")
     );
 
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Quick),
     ))
     .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.apply(request.complete(Some(bright_path))).unwrap();
+    app.session(request.complete(Some(bright_path))).unwrap();
     assert_eq!(
         app.bindings().mode_name(),
         "STUDIO",
@@ -1140,12 +1148,12 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
     );
 
     // Cross-topology Sampler Rack preset loads cleanly onto any Voice Rack.
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Import),
     ))
     .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.apply(request.complete(Some(sampler_path))).unwrap();
+    app.session(request.complete(Some(sampler_path))).unwrap();
     assert_eq!(app.bindings().mode_name(), "STUDIO");
     assert!(app
         .document()
@@ -1155,14 +1163,15 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
         .has_samplers());
 
     // 4. Corrupt preset error keeps FileHub open.
-    app.apply(Action::Save { path: proj_path }).unwrap();
+    app.session(cadence_app::SessionOp::Save { path: proj_path })
+        .unwrap();
     assert!(!app.document().dirty());
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Quick),
     ))
     .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
-    let err = app.apply(request.complete(Some(corrupt_path)));
+    let err = app.session(request.complete(Some(corrupt_path)));
     assert!(err.is_err(), "corrupt preset JSON must fail cleanly");
     assert_eq!(
         app.bindings().mode_name(),
@@ -1210,10 +1219,11 @@ fn file_hub_lists_and_routes_json_by_contents_including_preset_directories() {
     assert!(catalog.warnings()[0].contains("bad.preset.json"));
 
     let mut app = hermetic_app(Project::demo(), dir.path().join("working.json"));
-    app.apply(Action::SetTempo { bpm: 127.0 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 127.0 })
+        .unwrap();
     let original = app.document().project().clone();
     let initial_bank = app.assets().filter_grooves().grooves().to_vec();
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Browse),
     ))
     .unwrap();
@@ -1238,7 +1248,7 @@ fn file_hub_lists_and_routes_json_by_contents_including_preset_directories() {
         &[FilterEnvPreset::neutral(7)]
     );
 
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Import),
     ))
     .unwrap();
@@ -1265,12 +1275,12 @@ fn file_hub_lists_and_routes_json_by_contents_including_preset_directories() {
     );
     assert_eq!(app.document().project(), &original);
     for tab in [FileHubTab::Import, FileHubTab::Quick] {
-        app.apply(cadence_app::StudioCommand::FileHub(
+        app.studio(cadence_app::StudioCommand::FileHub(
             cadence_app::FileHubTarget::Tab(tab),
         ))
         .unwrap();
         let request = app.press_key("F").unwrap().file_dialog.unwrap();
-        app.apply(request.complete(Some(song.clone()))).unwrap();
+        app.session(request.complete(Some(song.clone()))).unwrap();
         assert!(app.bindings().confirming());
         assert_eq!(app.document().project(), &original);
         app.press_key("Esc").unwrap();
@@ -1285,12 +1295,13 @@ fn file_hub_rechecks_replaced_json_and_keeps_dirty_work_on_bad_bank() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("choice.json");
     let mut app = hermetic_app(Project::demo(), dir.path().join("working.json"));
-    app.apply(cadence_app::Action::Save {
+    app.session(cadence_app::SessionOp::Save {
         path: (path).to_owned(),
     })
     .unwrap();
-    app.apply(Action::SetTempo { bpm: 127.0 }).unwrap();
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 127.0 })
+        .unwrap();
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Browse),
     ))
     .unwrap();
@@ -1316,7 +1327,7 @@ fn file_hub_rechecks_replaced_json_and_keeps_dirty_work_on_bad_bank() {
         r#"{"name":"Resource","id":"none","path":"wave.wav"}"#,
     ] {
         std::fs::write(&path, invalid).unwrap();
-        app.apply(cadence_app::StudioCommand::FileHub(
+        app.studio(cadence_app::StudioCommand::FileHub(
             cadence_app::FileHubTarget::Tab(FileHubTab::Browse),
         ))
         .unwrap();
@@ -1340,7 +1351,7 @@ fn file_hub_recognizes_a_generated_bundle_with_no_external_audio() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::empty(), dir.path().join("song.json"));
     let bundle = app
-        .apply(cadence_app::Action::SaveBundle {
+        .session(cadence_app::SessionOp::SaveBundle {
             dir: dir.path().join("Blank"),
         })
         .unwrap()
@@ -1348,7 +1359,7 @@ fn file_hub_recognizes_a_generated_bundle_with_no_external_audio() {
         .unwrap();
     assert!(bundle.samples_dir.is_dir());
     assert_eq!(bundle.samples_copied, 0);
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Browse),
     ))
     .unwrap();
@@ -1371,7 +1382,7 @@ fn file_hub_explains_unavailable_project_versions_and_retains_the_selection() {
     let mut app = hermetic_app(Project::demo(), dir.path().join("song.json"));
     let revision = app.document().revision();
     let project = app.document().project().clone();
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Browse),
     ))
     .unwrap();
@@ -1403,7 +1414,7 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
 
     let mut seed_app = hermetic_app(Project::demo(), valid_proj.clone());
     seed_app
-        .apply(Action::Save {
+        .session(cadence_app::SessionOp::Save {
             path: valid_proj.clone(),
         })
         .unwrap();
@@ -1416,7 +1427,7 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
 
     let mut app = hermetic_app(Project::demo(), valid_proj.clone());
     // 1. Bounded preview handles oversized files safely.
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Browse),
     ))
     .unwrap();
@@ -1436,7 +1447,7 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
         other => panic!("expected FileHub overlay, got {other:?}"),
     }
     // `Ctrl-c` in FileHub closes and clears the overlay cleanly.
-    app.apply(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
         .unwrap();
     assert_eq!(app.bindings().mode_name(), "STUDIO");
     assert!(
@@ -1447,7 +1458,7 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
     );
 
     // 2. Preserve FileHub tab & cursor on error (trying to Save As onto a directory path fails).
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Save),
     ))
     .unwrap();
@@ -1461,7 +1472,7 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
     .unwrap();
     let mut saw_err = false;
     for key in edit_seq.events() {
-        if app.apply(key).is_err() {
+        if app.key(key).is_err() {
             saw_err = true;
         }
     }
@@ -1480,14 +1491,15 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
     app.press_keys(["Esc"]).unwrap();
 
     // 3. Dirty guard on destructive native FileDialogKind::OpenProject.
-    app.apply(Action::SetTempo { bpm: 144.0 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 144.0 })
+        .unwrap();
     assert!(app.document().dirty());
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Quick),
     ))
     .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.apply(request.complete(Some(valid_proj.clone())))
+    app.session(request.complete(Some(valid_proj.clone())))
         .unwrap();
     let fv_confirm = app.frame_view(&AudioSnapshot::default(), "silent");
     assert!(
@@ -1503,7 +1515,7 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.document().project().bpm.as_f64(), 144.0);
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.apply(request.complete(Some(valid_proj))).unwrap();
+    app.session(request.complete(Some(valid_proj))).unwrap();
     app.press_keys(["y"]).unwrap();
     assert_eq!(app.document().project().bpm.as_f64(), 136.0);
     assert!(!app.document().dirty());
@@ -1515,13 +1527,13 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
     let save_path = dir.path().join("project.json");
     let mut app = hermetic_app(Project::demo(), save_path);
 
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Save),
     ))
     .unwrap();
     app.press_keys(["Down", "Down", "Down"]).unwrap(); // row 3: Save Active Instrument Preset
     let dlg3 = app
-        .apply(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
+        .key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
         .unwrap();
     assert!(matches!(
         dlg3.file_dialog
@@ -1531,7 +1543,7 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
     ));
     app.press_keys(["Down"]).unwrap(); // row 4: Save Active MIDI Profile
     let dlg4 = app
-        .apply(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
+        .key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
         .unwrap();
     assert!(matches!(
         dlg4.file_dialog
@@ -1541,10 +1553,10 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
     ));
     let midi_out = dir.path().join("custom.midi.json");
     assert!(app
-        .apply(dlg3.file_dialog.unwrap().complete(Some(midi_out.clone())))
+        .session(dlg3.file_dialog.unwrap().complete(Some(midi_out.clone())))
         .is_err());
     assert!(!midi_out.exists());
-    app.apply(dlg4.file_dialog.unwrap().complete(Some(midi_out.clone())))
+    app.session(dlg4.file_dialog.unwrap().complete(Some(midi_out.clone())))
         .unwrap();
     assert!(midi_out.is_file());
 
@@ -1555,12 +1567,12 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
         &RackPreset::new("AA", None, RackPatch::default_synth()),
     )
     .unwrap();
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Import),
     ))
     .unwrap();
     let dlg_imp_top = app
-        .apply(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
+        .key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
         .unwrap();
     assert_eq!(
         dlg_imp_top.file_dialog.unwrap().description(),
@@ -1568,7 +1580,7 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
     );
     app.press_keys(["Down"]).unwrap();
     let dlg_imp = app
-        .apply(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
+        .key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
         .unwrap();
     assert_eq!(
         dlg_imp.file_dialog.unwrap().description(),
@@ -1788,16 +1800,17 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
     let io = Arc::new(MockExternalFormatHostIo(MemoryHostIo::new("/virtual")));
     let mut app =
         App::new_with_host_io(Project::demo(), PathBuf::from("/virtual/demo.json"), io).unwrap();
-    app.apply(Action::SetTempo { bpm: 138.0 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 138.0 })
+        .unwrap();
     assert!(app.document().dirty());
 
     let snap = AudioSnapshot::default();
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Quick),
     ))
     .unwrap();
     let request = app.press_key("F").unwrap().file_dialog.unwrap();
-    app.apply(request.complete(Some(PathBuf::from("nonexistent_song.ext"))))
+    app.session(request.complete(Some(PathBuf::from("nonexistent_song.ext"))))
         .unwrap();
     let fv = app.frame_view(&snap, "ok");
     assert!(
@@ -1810,7 +1823,7 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
 
     // Direct `Action::ImportExternal` executes immediately (failing cleanly on missing file).
     let err = app
-        .apply(Action::ImportExternal {
+        .session(cadence_app::SessionOp::ImportExternal {
             path: PathBuf::from("nonexistent_song.ext"),
         })
         .unwrap_err();
@@ -1871,9 +1884,9 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     };
 
     // A live monitor toggle made outside Settings is reflected immediately.
-    app.apply(Action::SetMonitor { visible: true }).unwrap();
+    app.view(cadence_app::ViewOp::set_monitor(true)).unwrap();
     let monitor = find_settings_row(&app, "Output Monitor");
-    app.apply(
+    app.pointer_overlay(
         app.overlay_stamp()
             .unwrap()
             .respond(cadence_app::pointer::SheetOp::SelectRow(monitor)),
@@ -1886,14 +1899,9 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     assert!(!io.saved_config().unwrap().show_output_monitor);
 
     // Default Tempo (BPM) clamps strictly to 20..300 (matching UserConfig::validate).
-    app.apply(
-        app.overlay_stamp()
-            .unwrap()
-            .respond(cadence_app::pointer::SheetOp::SelectRow(find_settings_row(
-                &app,
-                "Default Tempo",
-            ))),
-    )
+    app.pointer_overlay(app.overlay_stamp().unwrap().respond(
+        cadence_app::pointer::SheetOp::SelectRow(find_settings_row(&app, "Default Tempo")),
+    ))
     .unwrap();
     app.press_keys(["Enter", "2", "0", "Enter"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "SETTINGS");
@@ -1908,14 +1916,9 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     assert!(app.config().validate().is_ok());
 
     // Default Key Root clamps strictly to 24..84 (C1..C6).
-    app.apply(
-        app.overlay_stamp()
-            .unwrap()
-            .respond(cadence_app::pointer::SheetOp::SelectRow(find_settings_row(
-                &app,
-                "Default Key",
-            ))),
-    )
+    app.pointer_overlay(app.overlay_stamp().unwrap().respond(
+        cadence_app::pointer::SheetOp::SelectRow(find_settings_row(&app, "Default Key")),
+    ))
     .unwrap();
     app.press_keys(["Enter", "2", "4", "Enter"]).unwrap();
     assert_eq!(app.config().default_root_midi, 24);
@@ -1928,14 +1931,9 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     assert!(app.config().validate().is_ok());
 
     // Default Scale cycles cleanly in Settings and applies to `Project::empty_with_config`.
-    app.apply(
-        app.overlay_stamp()
-            .unwrap()
-            .respond(cadence_app::pointer::SheetOp::SelectRow(find_settings_row(
-                &app,
-                "Default Scale",
-            ))),
-    )
+    app.pointer_overlay(app.overlay_stamp().unwrap().respond(
+        cadence_app::pointer::SheetOp::SelectRow(find_settings_row(&app, "Default Scale")),
+    ))
     .unwrap();
     let orig_scale = app.config().default_scale.clone();
     app.press_keys(["Right"]).unwrap();
@@ -1957,7 +1955,7 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
         "Settings prompt must match {save}: {}",
         app.status()
     );
-    app.apply(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
         .unwrap();
     assert!(!app.config_dirty());
     app.press_keys(["Esc"]).unwrap();
@@ -1971,21 +1969,21 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     app.press_keys(["Ctrl+n", "i", "Enter", "d", "f"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "WORKFLOW");
     let typed_f = app
-        .apply(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
+        .key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
         .unwrap();
     assert_eq!(
         typed_f.file_dialog, None,
         "Bare 'F' in SampleFolder must type into the path field instead of hijacking to Finder"
     );
     let browse_out = app
-        .apply(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL))
+        .key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL))
         .unwrap();
     assert_eq!(
         browse_out.file_dialog.as_ref().unwrap().description(),
         &FileDialogKind::PickWorkflowSampleFolder,
         "Pressing Ctrl+f on workflow folder step must request PickWorkflowSampleFolder host dialog"
     );
-    app.apply(
+    app.session(
         browse_out
             .file_dialog
             .unwrap()

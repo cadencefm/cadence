@@ -31,22 +31,23 @@ fn addressed_value_mode_edits_and_scoped_curve_gestures_keep_distinct_breakpoint
         let mut app = App::new_in_memory(demo.clone(), "curves.json".into()).unwrap();
         let source = app.document().project().modulations[0].node;
         let initial = app.document().project().value_mode(source).unwrap();
-        let set_source = Action::SetValueMode {
+        let set_source = crate::MaterialEdit::SetValueMode {
             node: source,
             mode: initial.toggle(),
         };
-        app.apply(Action::SelectNode { node: source }).unwrap();
+        app.view(crate::ViewOp::SelectNode { node: source })
+            .unwrap();
         let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-        app.apply(crate::pointer::MaterialOp::SetMaterialEditScope { tile, scope })
+        app.pointer_material(crate::pointer::MaterialOp::SetMaterialEditScope { tile, scope })
             .unwrap();
         let before = app.document().project().clone();
-        app.apply(set_source.clone()).unwrap();
+        app.author(set_source.clone()).unwrap();
         assert_eq!(
             app.document().project().value_mode(source).unwrap(),
             initial.toggle()
         );
         assert_eq!(app.document().project().nodes.len(), before.nodes.len());
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(app.document().project(), &before);
 
         crate::pointer::choose_petal(
@@ -65,7 +66,7 @@ fn addressed_value_mode_edits_and_scoped_curve_gestures_keep_distinct_breakpoint
             app.document().project().value_mode(replacement).unwrap(),
             initial.toggle()
         );
-        app.apply(Action::SetValue {
+        app.author(crate::MaterialEdit::SetValue {
             node: replacement,
             step: 3,
             value: Some(0.37),
@@ -73,7 +74,7 @@ fn addressed_value_mode_edits_and_scoped_curve_gestures_keep_distinct_breakpoint
         .unwrap();
         let scoped = app.document().project().clone();
 
-        app.apply(set_source).unwrap();
+        app.author(set_source).unwrap();
         assert_eq!(
             app.document().project().value_mode(source).unwrap(),
             initial.toggle()
@@ -82,7 +83,7 @@ fn addressed_value_mode_edits_and_scoped_curve_gestures_keep_distinct_breakpoint
             app.document().project().node(replacement),
             scoped.node(replacement)
         );
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(app.document().project(), &scoped);
 
         crate::pointer::choose_petal(
@@ -100,7 +101,7 @@ fn addressed_value_mode_edits_and_scoped_curve_gestures_keep_distinct_breakpoint
         };
         *mode = initial;
         assert_eq!(app.document().project(), &expected);
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(app.document().project(), &scoped);
     }
 }
@@ -113,36 +114,37 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
     let orig_root = app.document().project().root_midi;
     let orig_title = app.document().project().title.to_string();
 
-    app.apply(Action::SetTempo { bpm: 142.0 }).unwrap();
+    app.author(crate::ScoreEdit::SetTempo { bpm: 142.0 })
+        .unwrap();
     assert_eq!(app.document().project().bpm.as_f64(), 142.0);
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project().bpm.as_f64(), orig_bpm);
 
-    app.apply(Action::SetBars { bars: 24 }).unwrap();
+    app.author(crate::ScoreEdit::SetBars { bars: 24 }).unwrap();
     assert_eq!(app.document().project().bars.get(), 24);
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project().bars.get(), orig_bars);
 
     let major = cadence_core::music::named_scale("major").unwrap();
-    app.apply(Action::SetKey {
+    app.author(crate::ScoreEdit::SetKey {
         root_midi: 60,
         scale: major.clone(),
     })
     .unwrap();
     assert_eq!(app.document().project().root_midi, 60);
     assert_eq!(app.document().project().scale, major);
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project().root_midi, orig_root);
 
-    app.apply(Action::SetTitle {
+    app.author(crate::ScoreEdit::SetTitle {
         title: "Solstice".into(),
     })
     .unwrap();
     assert_eq!(app.document().project().title.as_str(), "Solstice");
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project().title.as_str(), orig_title);
 
-    app.apply(Action::SetTiming {
+    app.author(crate::ScoreEdit::SetTiming {
         launch: Some(Boundary::Beat),
         edits: Some(EditTiming::Launch),
         late_tolerance_steps: Some(2),
@@ -151,7 +153,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
     assert_eq!(app.document().project().timing.launch, Boundary::Beat);
     assert_eq!(app.document().project().timing.edits, EditTiming::Launch);
     assert_eq!(app.document().project().timing.late_tolerance_steps, 2);
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project().timing.edits, EditTiming::Now);
 
     // SetValueMode & ResizeNode.
@@ -176,7 +178,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
         _ => unreachable!(),
     };
     let next_mode = orig_mode.toggle();
-    app.apply(Action::SetValueMode {
+    app.author(crate::MaterialEdit::SetValueMode {
         node: val_id,
         mode: next_mode,
     })
@@ -185,7 +187,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
         app.document().project().node(val_id).unwrap().body,
         NodeBody::Values { mode, .. } if mode == next_mode
     ));
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert!(matches!(
         app.document().project().node(val_id).unwrap().body,
         NodeBody::Values { mode, .. } if mode == orig_mode
@@ -203,7 +205,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
         NodeBody::Notes { length_steps, .. } => *length_steps,
         _ => unreachable!(),
     };
-    app.apply(Action::ResizeNode {
+    app.author(crate::MaterialEdit::ResizeNode {
         node: notes_id,
         length: 8,
     })
@@ -215,7 +217,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
             ..
         }
     ));
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert!(matches!(
         &app.document().project().node(notes_id).unwrap().body,
         NodeBody::Notes { length_steps, .. } if *length_steps == orig_len
@@ -232,7 +234,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
         .node;
     let site = ChainSite::Placement(placement_id);
 
-    app.apply(Action::Wrap {
+    app.author(crate::MaterialEdit::Wrap {
         site,
         transform: TransformOp::Transpose { semitones: 5 },
         side: Vec::new(),
@@ -249,7 +251,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
     assert_ne!(stage1, orig_placed_node);
     assert_eq!(app.document().project().node(stage1).unwrap().name, None);
 
-    app.apply(Action::SetNodeBypass {
+    app.author(crate::MaterialEdit::SetNodeBypass {
         node: stage1,
         bypassed: true,
     })
@@ -259,7 +261,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
         NodeBody::Apply { bypassed: true, .. }
     ));
 
-    app.apply(Action::Wrap {
+    app.author(crate::MaterialEdit::Wrap {
         site,
         transform: TransformOp::Velocity { scale: 0.7 },
         side: Vec::new(),
@@ -276,7 +278,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
     assert_ne!(stage2, stage1);
 
     // Move stage2 earlier (toward source), swapping stage1 and stage2.
-    app.apply(Action::ReorderChain {
+    app.author(crate::MaterialEdit::ReorderChain {
         site,
         stage: stage2,
         direction: -1,
@@ -293,7 +295,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
     );
 
     // Unwrap both unnamed stages: both are garbage-collected automatically.
-    app.apply(Action::Unwrap {
+    app.author(crate::MaterialEdit::Unwrap {
         site,
         stage: stage1,
     })
@@ -309,7 +311,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
         stage2
     );
 
-    app.apply(Action::Unwrap {
+    app.author(crate::MaterialEdit::Unwrap {
         site,
         stage: stage2,
     })
@@ -326,7 +328,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
     );
 
     // VaryNode, SetVariationStep, and DetachNode.
-    app.apply(Action::VaryNode {
+    app.author(crate::MaterialEdit::VaryNode {
         base: notes_id,
         name: Some("Lead Var".into()),
     })
@@ -336,7 +338,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
         app.document().project().node(var_id).unwrap().body,
         NodeBody::Variation { base, .. } if base == notes_id
     ));
-    app.apply(Action::SetVariationStep {
+    app.author(crate::MaterialEdit::SetVariationStep {
         node: var_id,
         step: 0,
         events: Some(vec![NoteEvent::degree(0, 5)]),
@@ -346,7 +348,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
         &app.document().project().node(var_id).unwrap().body,
         NodeBody::Variation { changes, .. } if changes.len() == 1
     ));
-    app.apply(Action::DetachNode {
+    app.author(crate::MaterialEdit::DetachNode {
         node: var_id,
         name: Some("Lead Detached".into()),
     })
@@ -360,7 +362,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
 
     // SetSectionFeel preserves explicit Some(0.0) straight override (distinct from None inherit).
     let sec_id = app.document().project().sections[0].id;
-    app.apply(Action::SetSectionFeel {
+    app.author(crate::ScoreEdit::SetSectionFeel {
         section: sec_id,
         amount: Some(0.0),
     })
@@ -374,7 +376,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
             .feel,
         Some(0.0)
     );
-    app.apply(Action::SetSectionFeel {
+    app.author(crate::ScoreEdit::SetSectionFeel {
         section: sec_id,
         amount: None,
     })
@@ -391,7 +393,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
 
     // SetFilterEnvSource, SelectEffect, and SelectLane.
     let r0 = RackRef::Rack(app.document().project().racks[0].id);
-    app.apply(Action::AddEffect {
+    app.author(crate::RackOp::AddEffect {
         rack: r0,
         kind: cadence_core::mixer::EffectKindTag::Filter,
     })
@@ -405,7 +407,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
         .find(|n| matches!(n.body, NodeBody::Rhythm { .. }))
         .unwrap()
         .id;
-    app.apply(Action::SetFilterEnvSource {
+    app.author(crate::RackOp::SetFilterEnvSource {
         device: fx_id,
         node: Some(rhythm_id),
     })
@@ -414,7 +416,7 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
         app.document().project().device(fx_id).unwrap().1.kind,
         EffectKind::Filter(fp) if fp.env_node_id == Some(rhythm_id)
     ));
-    app.apply(Action::SetFilterEnvSource {
+    app.author(crate::RackOp::SetFilterEnvSource {
         device: fx_id,
         node: None,
     })
@@ -423,12 +425,13 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
         app.document().project().device(fx_id).unwrap().1.kind,
         EffectKind::Filter(fp) if fp.env_node_id.is_none()
     ));
-    app.apply(Action::SelectEffect { device: fx_id }).unwrap();
+    app.view(crate::ViewOp::SelectEffect { device: fx_id })
+        .unwrap();
     assert_eq!(app.editor().workspace().detail(), Detail::Effect(fx_id));
 
     let lane0 = app.document().project().lanes[0].id;
     let lane0_rack = app.document().project().lanes[0].rack;
-    app.apply(Action::SelectLane { lane: lane0 }).unwrap();
+    app.view(crate::ViewOp::SelectLane { lane: lane0 }).unwrap();
     assert_eq!(app.editor().workspace().selection().lane(), Some(lane0));
     assert_eq!(
         app.editor().workspace().detail(),
@@ -443,7 +446,7 @@ fn symmetric_crud_update_and_delete_actions_round_trip_with_undo() {
     // UpdateLane + undo.
     let lane_id = app.document().project().lanes[0].id;
     let orig_lane = app.document().project().lane(lane_id).unwrap().clone();
-    app.apply(Action::UpdateLane {
+    app.author(crate::ScoreEdit::UpdateLane {
         lane: lane_id,
         rack: None,
         voice: Some(VoiceSlots {
@@ -457,13 +460,13 @@ fn symmetric_crud_update_and_delete_actions_round_trip_with_undo() {
     assert_eq!(updated.voice.transpose, Some(7));
     assert!((updated.voice.dynamics.unwrap() - 0.65).abs() < 1e-6);
     assert_eq!(updated.voice.feel, Some(0.1));
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project().lane(lane_id).unwrap(), &orig_lane);
 
     // UpdateDuck + DeleteDuck + undo.
     let duck_id = app.document().project().ducks[0].id;
     let orig_duck = app.document().project().ducks[0].clone();
-    app.apply(Action::UpdateDuck {
+    app.author(crate::RackOp::UpdateDuck {
         duck: duck_id,
         name: Some("TightPump".into()),
         source_lane: None,
@@ -482,21 +485,22 @@ fn symmetric_crud_update_and_delete_actions_round_trip_with_undo() {
     assert_eq!(duck.name, "TightPump");
     assert!((duck.depth - 0.8).abs() < 1e-6);
     assert!((duck.recovery_ms - 120.0).abs() < 1e-3);
-    app.apply(Action::DeleteDuck { duck: duck_id }).unwrap();
+    app.author(crate::RackOp::DeleteDuck { duck: duck_id })
+        .unwrap();
     assert!(app
         .document()
         .project()
         .ducks
         .iter()
         .all(|d| d.id != duck_id));
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert!(app
         .document()
         .project()
         .ducks
         .iter()
         .any(|d| d.id == duck_id));
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document()
             .project()
@@ -508,7 +512,7 @@ fn symmetric_crud_update_and_delete_actions_round_trip_with_undo() {
 
     // DeleteModulation + undo.
     let mod_id = app.document().project().modulations[0].id;
-    app.apply(Action::DeleteModulation { modulation: mod_id })
+    app.author(crate::ParamOp::DeleteModulation { modulation: mod_id })
         .unwrap();
     assert!(app
         .document()
@@ -516,7 +520,7 @@ fn symmetric_crud_update_and_delete_actions_round_trip_with_undo() {
         .modulations
         .iter()
         .all(|m| m.id != mod_id));
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert!(app
         .document()
         .project()
@@ -526,35 +530,37 @@ fn symmetric_crud_update_and_delete_actions_round_trip_with_undo() {
 
     // DeletePlacement + undo.
     let placement_id = app.document().project().lanes[0].placements[0].id;
-    app.apply(Action::DeletePlacement {
+    app.author(crate::ScoreEdit::DeletePlacement {
         placement: placement_id,
     })
     .unwrap();
     assert!(app.document().project().placement(placement_id).is_none());
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert!(app.document().project().placement(placement_id).is_some());
 
     // DeleteSection + undo.
     let section_id = app.document().project().sections[0].id;
-    app.apply(Action::DeleteSection {
+    app.author(crate::ScoreEdit::DeleteSection {
         section: section_id,
     })
     .unwrap();
     assert!(app.document().project().section(section_id).is_none());
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert!(app.document().project().section(section_id).is_some());
 
     // DeleteLane + undo.
-    app.apply(Action::DeleteLane { lane: lane_id }).unwrap();
+    app.author(crate::ScoreEdit::DeleteLane { lane: lane_id })
+        .unwrap();
     assert!(app.document().project().lane(lane_id).is_none());
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert!(app.document().project().lane(lane_id).is_some());
 
     // DeleteNode (cascading safe delete) + undo.
     let node_id = app.document().project().nodes[0].id;
-    app.apply(Action::DeleteNode { node: node_id }).unwrap();
+    app.author(crate::MaterialEdit::DeleteNode { node: node_id })
+        .unwrap();
     assert!(app.document().project().node(node_id).is_none());
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert!(app.document().project().node(node_id).is_some());
 }
 
@@ -571,27 +577,27 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
         .first()
         .unwrap()
         .start_step;
-    app.apply(Action::JumpSection {
+    app.live(crate::LiveOp::JumpSection {
         section: sec1,
         at: None,
     })
     .unwrap();
     assert_eq!(app.editor().workspace().arrange().step, sec1_start);
 
-    app.apply(Action::Play { playing: true }).unwrap();
+    app.live(crate::LiveOp::Play { playing: true }).unwrap();
     let sec0 = app.document().project().sections[0].id;
-    app.apply(Action::JumpSection {
+    app.live(crate::LiveOp::JumpSection {
         section: sec0,
         at: Some(Boundary::Bar),
     })
     .unwrap();
     assert!(app.playback().performance().pending_timeline().is_some());
-    app.apply(Action::Stop).unwrap();
+    app.live(crate::LiveOp::Stop).unwrap();
 
     // KeepOverride (single lane & all lanes) + undo.
     let lane0 = app.document().project().lanes[0].id;
     let node0 = app.document().project().lanes[0].launch[0].node;
-    app.apply(Action::Launch {
+    app.live(crate::LiveOp::Launch {
         lane: lane0,
         entry: Launchable {
             node: node0,
@@ -602,37 +608,39 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
     })
     .unwrap();
     let rev_before = app.document().revision();
-    app.apply(Action::KeepOverride { lane: Some(lane0) })
+    app.author(crate::ParamOp::KeepOverride { lane: Some(lane0) })
         .unwrap();
     assert!(app.document().revision() > rev_before);
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().revision(), rev_before + 2);
-    app.apply(Action::KeepOverride { lane: None }).unwrap();
+    app.author(crate::ParamOp::KeepOverride { lane: None })
+        .unwrap();
 
     // MIDI & Audio input config actions.
-    app.apply(Action::SetMidiProfile {
+    app.hardware(crate::HardwareOp::SetMidiProfile {
         profile: "minilab3_daw".into(),
     })
     .unwrap();
     assert_eq!(app.config().midi_profile, "minilab3_daw");
     assert!(app
-        .apply(Action::SetMidiProfile {
+        .hardware(crate::HardwareOp::SetMidiProfile {
             profile: "not_a_profile".into(),
         })
         .is_err());
 
-    app.apply(Action::SetMidiPadMode {
+    app.hardware(crate::HardwareOp::SetMidiPadMode {
         mode: MidiPadMode::Mutes,
     })
     .unwrap();
     assert_eq!(app.config().midi_pad_mode, MidiPadMode::Mutes);
 
-    app.apply(Action::SetMidiPickup { enabled: false }).unwrap();
+    app.hardware(crate::HardwareOp::SetMidiPickup { enabled: false })
+        .unwrap();
     assert!(!app.config().midi_pickup);
 
     let out = app
-        .apply(Action::ConfigureAudioInput {
-            device: Some(Some("Studio Mic".into())),
+        .hardware(crate::HardwareOp::ConfigureAudioInput {
+            device: crate::AudioInputDeviceChoice::Named("Studio Mic".into()),
             mode: Some(AudioInputMode::MonoRight),
             latency_ms: Some(12.5),
             monitor: Some(InputMonitorMode::Auto),
@@ -647,8 +655,8 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
     assert_eq!(app.config().audio_input_monitor, InputMonitorMode::Auto);
     assert!(out.audio_input_reconfigure.is_some());
 
-    app.apply(Action::ConfigureAudioInput {
-        device: Some(None),
+    app.hardware(crate::HardwareOp::ConfigureAudioInput {
+        device: crate::AudioInputDeviceChoice::Disabled,
         mode: None,
         latency_ms: None,
         monitor: None,
@@ -656,25 +664,25 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
     .unwrap();
     assert_eq!(app.config().audio_input_device, None);
     assert!(app
-        .apply(Action::ConfigureAudioInput {
-            device: None,
+        .hardware(crate::HardwareOp::ConfigureAudioInput {
+            device: crate::AudioInputDeviceChoice::Unchanged,
             mode: None,
             latency_ms: Some(f32::NAN),
-            monitor: None,
+            monitor: None
         })
         .is_err());
 
     // SavePreset, ReloadPresets, LoadGrooveBank, ReloadGrooveBank, SaveBundle via MemoryHostIo.
     let rack0 = app.document().project().voice_racks().next().unwrap().id;
     let preset_path = PathBuf::from("/virtual/studio/presets/custom_lead.json");
-    app.apply(Action::SavePreset {
+    app.session(crate::SessionOp::SavePreset {
         rack: rack0,
         path: preset_path.clone(),
     })
     .unwrap();
     assert!(io.is_file(&preset_path));
 
-    let out = app.apply(Action::ReloadPresets).unwrap();
+    let out = app.session(crate::SessionOp::ReloadPresets).unwrap();
     assert!(out.changed);
 
     let groove_path = PathBuf::from("/virtual/studio/presets/filter_grooves.json");
@@ -691,15 +699,15 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
     ])
     .unwrap();
     io.insert_filter_grooves_file(&groove_path, groove_cat);
-    app.apply(Action::LoadGrooveBank {
+    app.session(crate::SessionOp::LoadGrooveBank {
         path: groove_path.clone(),
     })
     .unwrap();
     assert_eq!(app.assets().filter_grooves().len(), 1);
-    app.apply(Action::ReloadGrooveBank).unwrap();
+    app.session(crate::SessionOp::ReloadGrooveBank).unwrap();
 
     let bundle_dir = PathBuf::from("/virtual/studio/export_bundle");
-    app.apply(Action::SaveBundle {
+    app.session(crate::SessionOp::SaveBundle {
         dir: bundle_dir.clone(),
     })
     .unwrap();
@@ -711,47 +719,48 @@ fn commands_resolve_lens_focus_and_overlay_targets() {
     let (mut app, _) = demo_memory_app();
 
     // Deck opening & zoom.
-    app.apply(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Mixer)).unwrap();
     assert_eq!(
         app.editor().workspace().focused_deck_kind(),
         Some(DeckKind::Mixer)
     );
     if !app.layout().zoomed() {
-        app.apply(crate::StudioCommand::ToggleZoom).unwrap();
+        app.studio(crate::StudioCommand::ToggleZoom).unwrap();
     }
     assert!(app.layout().zoomed());
-    app.apply(crate::StudioCommand::ToggleZoom).unwrap();
+    app.studio(crate::StudioCommand::ToggleZoom).unwrap();
     assert!(!app.layout().zoomed());
 
     // Mixer slot & Macro slot & Arrange cursor.
-    app.apply(crate::Cursor::Mixer(MixerSlot::Pan)).unwrap();
+    app.view(crate::Cursor::Mixer(MixerSlot::Pan)).unwrap();
     assert_eq!(app.editor().workspace().mixer().slot(), MixerSlot::Pan);
-    app.apply(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
-    app.apply(crate::Cursor::Macro(3)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Macros)).unwrap();
+    app.view(crate::Cursor::Macro(3)).unwrap();
     assert_eq!(app.editor().workspace().macros().slot(), 3);
 
     let lane0 = app.document().project().lanes[0].id;
-    app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-    app.apply(crate::Cursor::Score(Some(lane0), 16)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+        .unwrap();
+    app.view(crate::Cursor::Score(Some(lane0), 16)).unwrap();
     assert_eq!(app.editor().workspace().selection().lane(), Some(lane0));
     assert_eq!(app.editor().workspace().arrange().step, 16);
 
     // Graph & dual-live Bank focus.
-    app.apply(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
-    app.apply(StudioCommand::SetGraphMode(GraphMode::Composition))
+    app.studio(StudioCommand::GoDeck(DeckKind::Graph)).unwrap();
+    app.studio(StudioCommand::SetGraphMode(GraphMode::Composition))
         .unwrap();
     assert_eq!(
         app.editor().workspace().graph().mode(),
         GraphMode::Composition
     );
-    app.apply(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Bank)).unwrap();
     assert_eq!(
         app.editor().workspace().focused_deck_kind(),
         Some(DeckKind::Bank)
     );
 
     // Devices tab.
-    app.apply(StudioCommand::GoDevices(DevicesTab::Audio))
+    app.studio(StudioCommand::GoDevices(DevicesTab::Audio))
         .unwrap();
     assert_eq!(app.devices().tab, DevicesTab::Audio);
     assert_eq!(
@@ -762,19 +771,19 @@ fn commands_resolve_lens_focus_and_overlay_targets() {
     // Object deck openers + Rack tab/slot + control cursor.
     let rack0 = app.document().project().voice_racks().next().unwrap().id;
     let rack0_ref = RackRef::Rack(rack0);
-    app.apply(StudioCommand::OpenRack(rack0_ref)).unwrap();
+    app.studio(StudioCommand::OpenRack(rack0_ref)).unwrap();
     assert_eq!(app.editor().workspace().detail(), Detail::Rack(rack0_ref));
-    app.apply(StudioCommand::SetRackTab(RackTab::Patchbay))
+    app.studio(StudioCommand::SetRackTab(RackTab::Patchbay))
         .unwrap();
     assert_eq!(app.editor().workspace().rack_ui().tab, RackTab::Patchbay);
-    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+    app.studio(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
-    app.apply(crate::Cursor::Panel(1)).unwrap();
+    app.view(crate::Cursor::Panel(1)).unwrap();
     assert_eq!(app.editor().workspace().rack_ui().panel_slot, 1);
-    app.apply(crate::Cursor::Control(1)).unwrap();
+    app.view(crate::Cursor::Control(1)).unwrap();
     assert!(app.editor().workspace().control_cursor() <= 1);
 
-    app.apply(StudioCommand::InspectLane(lane0)).unwrap();
+    app.studio(StudioCommand::InspectLane(lane0)).unwrap();
     assert_eq!(app.editor().workspace().selection().lane(), Some(lane0));
     assert_eq!(
         app.editor().workspace().score_state().inline_focus,
@@ -782,7 +791,8 @@ fn commands_resolve_lens_focus_and_overlay_targets() {
     );
 
     let placement0 = app.document().project().lanes[0].placements[0].id;
-    app.apply(StudioCommand::OpenPlacement(placement0)).unwrap();
+    app.studio(StudioCommand::OpenPlacement(placement0))
+        .unwrap();
     assert_eq!(
         app.editor().workspace().selection().placement(),
         Some(placement0)
@@ -792,13 +802,14 @@ fn commands_resolve_lens_focus_and_overlay_targets() {
         crate::layout::ScoreInlineFocus::Placement(placement0)
     );
 
-    app.apply(StudioCommand::OpenRack(RackRef::Master)).unwrap();
+    app.studio(StudioCommand::OpenRack(RackRef::Master))
+        .unwrap();
     assert_eq!(
         app.editor().workspace().detail(),
         Detail::Rack(RackRef::Master)
     );
 
-    app.apply(Action::AddEffect {
+    app.author(crate::RackOp::AddEffect {
         rack: rack0_ref,
         kind: cadence_core::mixer::EffectKindTag::Filter,
     })
@@ -812,15 +823,15 @@ fn commands_resolve_lens_focus_and_overlay_targets() {
         .last()
         .unwrap()
         .id;
-    app.apply(StudioCommand::OpenEffect(fx_id)).unwrap();
+    app.studio(StudioCommand::OpenEffect(fx_id)).unwrap();
     assert_eq!(app.editor().workspace().detail(), Detail::Effect(fx_id));
 
     // Modeless Studio, Jam, Phrase Bloom Compose, and Step Insert modes.
     assert_eq!(app.bindings().mode_name(), "STUDIO");
 
-    app.apply(crate::StudioCommand::ToggleJam).unwrap();
+    app.studio(crate::StudioCommand::ToggleJam).unwrap();
     assert!(app.bindings().jamming());
-    app.apply(crate::StudioCommand::LeaveJam).unwrap();
+    app.studio(crate::StudioCommand::LeaveJam).unwrap();
     assert!(!app.bindings().jamming());
 
     let notes_id = app
@@ -831,17 +842,18 @@ fn commands_resolve_lens_focus_and_overlay_targets() {
         .find(|n| matches!(n.body, NodeBody::Notes { .. }))
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(crate::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
     app.press_keys(["c"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "COMPOSE");
     app.press_keys(["c"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "STUDIO");
 
     // Overlays: Settings, Help, SongProperties, PresetBrowser, GrooveBrowser, Palette.
-    app.apply(crate::StudioCommand::OpenSettings).unwrap();
+    app.studio(crate::StudioCommand::OpenSettings).unwrap();
     assert!(app.editor().show_settings());
 
-    app.apply(crate::StudioCommand::OpenHelp {
+    app.studio(crate::StudioCommand::OpenHelp {
         tab: Some(HelpTab::SoundFx),
         scroll: 2,
     })
@@ -858,7 +870,7 @@ fn commands_resolve_lens_focus_and_overlay_targets() {
     );
     assert_eq!(app.editor().overlays().card_scroll().unwrap(), 2);
 
-    app.apply(crate::StudioCommand::SongProperties {
+    app.studio(crate::StudioCommand::SongProperties {
         row: SongPropRow::Tempo,
         edit: false,
     })
@@ -868,7 +880,7 @@ fn commands_resolve_lens_focus_and_overlay_targets() {
         .song_properties()
         .is_some());
 
-    app.apply(crate::StudioCommand::OpenPalette).unwrap();
+    app.studio(crate::StudioCommand::OpenPalette).unwrap();
     app.press_keys([crate::KeyStep::text("bpm ")]).unwrap();
     assert_eq!(
         app.projection(&Default::default())
@@ -878,8 +890,8 @@ fn commands_resolve_lens_focus_and_overlay_targets() {
         Some("bpm ")
     );
 
-    app.apply(StudioCommand::OpenRack(rack0_ref)).unwrap();
-    app.apply(crate::StudioCommand::BrowsePresets(
+    app.studio(StudioCommand::OpenRack(rack0_ref)).unwrap();
+    app.studio(crate::StudioCommand::BrowsePresets(
         app.editor()
             .workspace()
             .active_voice_rack(app.document().project()),
@@ -889,24 +901,24 @@ fn commands_resolve_lens_focus_and_overlay_targets() {
         .projection(&Default::default())
         .preset_browser()
         .is_some());
-    app.apply(crate::StudioCommand::DismissOverlay).unwrap();
+    app.studio(crate::StudioCommand::DismissOverlay).unwrap();
 
-    app.apply(crate::StudioCommand::BrowseFilterGrooves(Some(fx_id)))
+    app.studio(crate::StudioCommand::BrowseFilterGrooves(Some(fx_id)))
         .unwrap();
     assert!(app
         .projection(&Default::default())
         .groove_browser()
         .is_some());
-    app.apply(crate::StudioCommand::DismissOverlay).unwrap();
+    app.studio(crate::StudioCommand::DismissOverlay).unwrap();
 
     // An empty Sampler has no destructive audio operations.
-    app.apply(Action::CreateRack {
+    app.author(crate::RackOp::CreateRack {
         name: "Smp".into(),
         role: RackRole::Voice,
         sound: Some(workflow::SoundChoice::Template(RackTemplate::Sampler)),
     })
     .unwrap();
-    app.apply(StudioCommand::GoDeck(crate::DeckKind::Sample))
+    app.studio(StudioCommand::GoDeck(crate::DeckKind::Sample))
         .unwrap();
     assert!(app.editor().workspace().sample_deck_focused());
     app.press_key("q").unwrap();
@@ -928,7 +940,7 @@ fn rename_rack_and_section_duplicate_name_guards() {
     let rack1_name = app.document().project().racks[1].name.clone();
 
     // Action::RenameRack trims whitespace, supports Undo/Redo, and rejects empty/colliding names.
-    app.apply(Action::RenameRack {
+    app.author(crate::RackOp::RenameRack {
         rack: rack0,
         name: "  Acid Lead  ".into(),
     })
@@ -937,24 +949,24 @@ fn rename_rack_and_section_duplicate_name_guards() {
         app.document().project().rack(rack0).unwrap().name,
         "Acid Lead"
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document().project().rack(rack0).unwrap().name,
         orig_name
     );
-    app.apply(Action::Redo).unwrap();
+    app.author(crate::HistoryStep::Redo).unwrap();
     assert_eq!(
         app.document().project().rack(rack0).unwrap().name,
         "Acid Lead"
     );
     assert!(app
-        .apply(Action::RenameRack {
+        .author(crate::RackOp::RenameRack {
             rack: rack0,
             name: "   ".into(),
         })
         .is_err());
     assert!(app
-        .apply(Action::RenameRack {
+        .author(crate::RackOp::RenameRack {
             rack: rack0,
             name: rack1_name.to_ascii_uppercase(),
         })
@@ -962,14 +974,14 @@ fn rename_rack_and_section_duplicate_name_guards() {
 
     // Action::CreateSection and Action::RenameSection reject case-insensitive duplicate names.
     let start = (app.document().project().bars.get() as u32) * 16;
-    app.apply(Action::CreateSection {
+    app.author(crate::ScoreEdit::CreateSection {
         name: "Intro".into(),
         start_step: start,
         length_steps: 32,
     })
     .unwrap();
     let dup_err = app
-        .apply(Action::CreateSection {
+        .author(crate::ScoreEdit::CreateSection {
             name: "intro".into(),
             start_step: start + 32,
             length_steps: 32,
@@ -978,7 +990,7 @@ fn rename_rack_and_section_duplicate_name_guards() {
         .to_string();
     assert!(dup_err.contains("exists"), "{dup_err}");
 
-    app.apply(Action::CreateSection {
+    app.author(crate::ScoreEdit::CreateSection {
         name: "Bridge".into(),
         start_step: start + 32,
         length_steps: 32,
@@ -993,13 +1005,13 @@ fn rename_rack_and_section_duplicate_name_guards() {
         .unwrap()
         .id;
     assert!(app
-        .apply(Action::RenameSection {
+        .author(crate::ScoreEdit::RenameSection {
             section: bridge_id,
             name: "INTRO".into(),
         })
         .is_err());
     // Renaming a section to its own name (different casing) is allowed.
-    app.apply(Action::RenameSection {
+    app.author(crate::ScoreEdit::RenameSection {
         section: bridge_id,
         name: "bridge".into(),
     })

@@ -743,6 +743,27 @@ impl crate::Editor {
     }
 }
 
+/// Derive the displayed shortcut badge for a confirmation button directly from
+/// `CONFIRM_BINDINGS` so button keycaps never drift from active key dispatch.
+pub(crate) fn confirm_button_shortcut(verb: ConfirmVerb, accepts_default: bool) -> String {
+    let primary_key = |target: ConfirmVerb| {
+        super::bindings::CONFIRM_BINDINGS
+            .iter()
+            .find(|b| b.verb == target)
+            .map(|b| super::shortcuts::key_label(b.key, crate::KeyModifiers::NONE))
+    };
+    let primary = primary_key(verb).unwrap_or_default();
+    if accepts_default {
+        if let Some(accept) = primary_key(ConfirmVerb::AcceptDefault) {
+            if !primary.is_empty() && primary != accept {
+                return format!("{primary}/{accept}");
+            }
+            return accept;
+        }
+    }
+    primary
+}
+
 impl super::CommandView<'_> {
     pub fn hints(&self) -> Vec<(String, String)> {
         use crate::state::WorkspaceMode;
@@ -813,7 +834,7 @@ mod tests {
                 .any(|(k, d)| k == "Tab" && d == "bank"),
             "Jam hints must omit Tab bank when lanes and sections fit in one bank"
         );
-        app.apply(crate::Action::Stage).unwrap();
+        app.live(crate::LiveOp::Stage).unwrap();
         assert!(
             !app.commands()
                 .hints()
@@ -821,7 +842,7 @@ mod tests {
                 .any(|(k, d)| k == "Tab" && d == "bank"),
             "Staged Jam hints must omit Tab bank when lanes and sections fit in one bank"
         );
-        app.apply(crate::Action::FinishStaging {
+        app.live(crate::LiveOp::FinishStaging {
             choice: crate::StageChoice::Discard,
         })
         .unwrap();
@@ -849,7 +870,7 @@ mod tests {
                 .any(|(k, d)| k == "Tab" && d == "bank"),
             "Jam hints must surface Tab bank when lanes exceed 10"
         );
-        app_lanes.apply(crate::Action::Stage).unwrap();
+        app_lanes.live(crate::LiveOp::Stage).unwrap();
         assert!(
             app_lanes
                 .commands()
@@ -859,7 +880,7 @@ mod tests {
             "Staged Jam hints must surface Tab bank when lanes exceed 10"
         );
         app_lanes
-            .apply(crate::Action::FinishStaging {
+            .live(crate::LiveOp::FinishStaging {
                 choice: crate::StageChoice::Discard,
             })
             .unwrap();
@@ -867,7 +888,7 @@ mod tests {
         assert_eq!(hud1.bank, 0);
         assert_eq!(hud1.bank_count, 2);
         app_lanes
-            .apply(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
             .unwrap();
         let hud2 = app_lanes.frame_view(&snap, "ok").jam_hud.expect("jam_hud");
         assert_eq!(hud2.bank, 1);
@@ -903,7 +924,7 @@ mod tests {
             "Jam hints must surface Tab bank when sections exceed 10"
         );
         app_secs
-            .apply(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
             .unwrap();
         let hud_sec2 = app_secs.frame_view(&snap, "ok").jam_hud.expect("jam_hud");
         assert_eq!(hud_sec2.bank, 1);
@@ -920,7 +941,7 @@ mod tests {
         let lane_id = app.document().project().lanes[0].id;
         let pl_id = app.document().project().lanes[0].placements[0].id;
 
-        app.apply(crate::StudioCommand::SetPlacementContext(pl_id))
+        app.studio(crate::StudioCommand::SetPlacementContext(pl_id))
             .unwrap();
         assert_eq!(app.bindings().mode_name(), "PICK");
         assert!(
@@ -930,10 +951,10 @@ mod tests {
                 .any(|(k, d)| k == "A" && d == "audition"),
             "Placement context picker must not advertise audition"
         );
-        app.apply(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             .unwrap();
 
-        app.apply(crate::pointer::ScoreOp::OpenLaneReplaceRack { lane_id })
+        app.pointer_score(crate::pointer::ScoreOp::OpenLaneReplaceRack { lane_id })
             .unwrap();
         assert_eq!(app.bindings().mode_name(), "PICK");
         assert!(

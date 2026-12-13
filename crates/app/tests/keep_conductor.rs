@@ -1,6 +1,6 @@
 //! A placement is editable only where its conductor can reproduce the take.
 
-use cadence_app::{Action, App};
+use cadence_app::App;
 use cadence_core::{
     domain::BarCount,
     material::{
@@ -35,24 +35,26 @@ fn song(note: NoteEvent) -> Project {
 
 fn record(project: Project, steps: u64, launch: bool) -> App {
     let mut app = App::new_in_memory(project, "harmony.json".into()).unwrap();
-    app.apply(Action::SetLoopRegion {
-        start_step: 0,
-        length_steps: 16,
+    app.live(cadence_app::LoopChange::Span {
+        start: 0,
+        length: 16,
     })
     .unwrap();
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
     if launch {
-        app.apply(Action::Launch {
+        app.live(cadence_app::LiveOp::Launch {
             lane: 3,
             entry: Launchable::new(2),
             at: Some(Boundary::Now),
         })
         .unwrap();
     }
-    app.apply(cadence_app::Action::Advance { steps }).unwrap();
-    app.apply(Action::SetTakeArmed { armed: false }).unwrap();
-    app.apply(Action::Stop).unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps }).unwrap();
+    app.live(cadence_app::LiveOp::set_take_armed(false))
+        .unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
     app
 }
 
@@ -62,7 +64,7 @@ fn assert_rejected(app: &mut App, bars: usize) {
     let journal =
         cadence_formats::take::write_take_jsonl(&app.playback().current_take().unwrap()).unwrap();
     let error = app
-        .apply(Action::KeepRange {
+        .author(cadence_app::ParamOp::KeepRange {
             start_bar: 1,
             end_bar: bars,
         })
@@ -116,7 +118,7 @@ fn fixed_notes_can_cross_the_same_harmony_change() {
     for launch in [false, true] {
         let mut app = record(changing_harmony(NoteEvent::midi(0, 60)), 32, launch);
         let before = app.document().project().clone();
-        app.apply(Action::KeepRange {
+        app.author(cadence_app::ParamOp::KeepRange {
             start_bar: 1,
             end_bar: 2,
         })
@@ -126,7 +128,7 @@ fn fixed_notes_can_cross_the_same_harmony_change() {
         for step in 0..32 {
             assert_eq!(score.step_events(step), replay[0].1.step_events(step));
         }
-        app.apply(Action::Undo).unwrap();
+        app.author(cadence_app::HistoryStep::Undo).unwrap();
         assert_eq!(app.document().project(), &before);
     }
 }
@@ -134,7 +136,7 @@ fn fixed_notes_can_cross_the_same_harmony_change() {
 #[test]
 fn transposed_song_cannot_claim_its_unchanged_placement_matches_the_take() {
     let mut app = record(song(NoteEvent::degree(0, 1)), 16, false);
-    app.apply(Action::SetKey {
+    app.author(cadence_app::ScoreEdit::SetKey {
         root_midi: 67,
         scale: app.document().project().scale.clone(),
     })

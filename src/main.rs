@@ -7,7 +7,7 @@ use cadence::host::{
         ScreenshotRequest, DEFAULT_LISTEN_SAMPLE_RATE,
     },
 };
-use cadence_app::{Action, App, DocumentPath, KeySequence, KeyStep, SampleRoots, SessionSource};
+use cadence_app::{App, DocumentPath, KeySequence, KeyStep, SampleRoots, SessionSource};
 use cadence_core::{material::Project, mixer::LiveFlags, sampler::SampleLibrary, store::WriteMode};
 use cadence_engine::audio;
 use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
@@ -450,7 +450,7 @@ fn run_ctl_client(ctl: CtlArgs) -> Result<()> {
     let request = match ctl.op {
         CtlCommand::State { compact } => HostRequest {
             compact,
-            action: Some(Action::GetState),
+            action: Some(cadence::host::protocol::wire::HostOp::GetState),
             ..HostRequest::default()
         },
         CtlCommand::Meters => HostRequest {
@@ -695,7 +695,7 @@ fn run() -> Result<()> {
             library,
             host::FormatsHostIo::default_os(),
         )?
-        .apply(cadence_app::Command::WriteProjectCopy(path.to_owned()))?;
+        .session(cadence_app::SessionOp::WriteProjectCopy(path.to_owned()))?;
         println!("Wrote demo project to {}", path.display());
         return Ok(());
     }
@@ -939,7 +939,7 @@ fn run() -> Result<()> {
     let wav_mode = render_write_mode(args.render.as_deref())?;
     let report_mode = render_write_mode(args.render_report.as_deref())?;
     if let Some(path) = &args.output {
-        app.apply(cadence_app::Command::WriteProjectCopy(path.to_owned()))?;
+        app.session(cadence_app::SessionOp::WriteProjectCopy(path.to_owned()))?;
     }
     if let (Some(path), Some(take_path)) = (&args.render, &args.take) {
         let take = cadence_formats::take::load_take(take_path)?;

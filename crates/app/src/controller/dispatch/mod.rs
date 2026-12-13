@@ -11,7 +11,6 @@ pub(in crate::controller) use group::SelectionEdit;
 pub(crate) mod clipboard;
 mod macros;
 mod material;
-mod menu;
 mod midi_recording;
 mod mixer;
 mod parameters;
@@ -25,7 +24,6 @@ mod score;
 pub(super) use score::MIN_PLACEMENT_STEPS;
 pub use score::{ScoreGesture, SpanEdge};
 mod session;
-mod studio;
 pub(crate) mod zones;
 
 pub(crate) use material::{push_modulation, TimingChange, TimingField};

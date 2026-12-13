@@ -13,7 +13,7 @@ fn velocity_stem_edits_the_root_until_a_lower_chord_tone_is_selected() {
     use cadence_core::music::{ChordTone, Pitch};
 
     let (mut app, id) = note_drag_project();
-    app.apply(Action::SetNote {
+    app.author(cadence_app::MaterialEdit::SetNote {
         node: id,
         step: 1,
         events: vec![NoteEvent::midi(1, 60)
@@ -26,9 +26,9 @@ fn velocity_stem_edits_the_root_until_a_lower_chord_tone_is_selected() {
     })
     .unwrap();
     if !app.layout().zoomed() {
-        app.apply(cadence_app::StudioCommand::ToggleZoom).unwrap();
+        app.studio(cadence_app::StudioCommand::ToggleZoom).unwrap();
     }
-    app.apply(cadence_app::Cursor::Step(0)).unwrap();
+    app.view(cadence_app::Cursor::Step(0)).unwrap();
     let original = app.document().project().clone();
     let velocities = |app: &App| {
         let NodeBody::Notes { events, .. } = &app.document().project().node(id).unwrap().body
@@ -88,7 +88,7 @@ fn velocity_stem_edits_the_root_until_a_lower_chord_tone_is_selected() {
         let after = velocities(&app);
         assert!(after[voice] > before[voice]);
         assert_eq!(after[1 - voice], before[1 - voice]);
-        app.apply(Action::Undo).unwrap();
+        app.author(cadence_app::HistoryStep::Undo).unwrap();
         assert_eq!(app.document().project(), &original);
     }
 }
@@ -126,7 +126,7 @@ fn material_drag_ends_when_the_following_twin_changes_visit_or_song_step() {
         SectionInstance::new(7, 4, 16),
     ]);
     let open = |app: &mut App, start_step| {
-        app.apply(ScoreOp::OpenArrangePlacement {
+        app.pointer_score(ScoreOp::OpenArrangePlacement {
             lane_id: 3,
             placement_id: 5,
             start_step,
@@ -147,7 +147,7 @@ fn material_drag_ends_when_the_following_twin_changes_visit_or_song_step() {
     for next_step in [0, 20] {
         let mut app = App::new_in_memory(project.clone(), "repeated.json".into()).unwrap();
         let pinned = open(&mut app, 0);
-        app.apply(WorkspaceOp::ToggleTilePin(pinned)).unwrap();
+        app.view(WorkspaceOp::ToggleTilePin(pinned)).unwrap();
         let following = open(&mut app, 16);
         assert_ne!(pinned, following);
         let (frame, dl) = scene(&app);
@@ -210,7 +210,7 @@ fn material_drag_ends_when_the_following_twin_changes_visit_or_song_step() {
         assert!(!pointer.is_dragging());
         assert!(!app.editor().input().drag().is_active());
         assert_eq!(app.document().project(), &moved);
-        app.apply(Action::Undo).unwrap();
+        app.author(cadence_app::HistoryStep::Undo).unwrap();
         assert_eq!(app.document().project(), &project);
     }
 }

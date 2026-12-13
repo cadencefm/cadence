@@ -5,7 +5,7 @@ use cadence_app::StudioCommand;
 
 use cadence_app::view::{HelpEntry, OverlayView};
 use cadence_app::workflow::SoundChoice;
-use cadence_app::{Action, App, KeyCode, KeyEvent, KeyModifiers};
+use cadence_app::{App, KeyCode, KeyEvent, KeyModifiers};
 use cadence_core::material::Project;
 use cadence_core::mixer::{RackRef, RackRole};
 use cadence_core::rack::RackTemplate;
@@ -36,7 +36,7 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
     p_alpha.title = cadence_core::domain::SongName::parse("Alpha Project").unwrap();
     let mut app_a = hermetic_app_with_roots(p_alpha, dir.path().join("alpha-song.json"), &[]);
     app_a
-        .apply(cadence_app::Action::Save {
+        .session(cadence_app::SessionOp::Save {
             path: (dir.path().join("alpha-song.json")).to_owned(),
         })
         .unwrap();
@@ -44,7 +44,7 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
     p_beta.title = cadence_core::domain::SongName::parse("Beta Project").unwrap();
     let mut app_b = hermetic_app_with_roots(p_beta, dir.path().join("beta-song.json"), &[]);
     app_b
-        .apply(cadence_app::Action::Save {
+        .session(cadence_app::SessionOp::Save {
             path: (dir.path().join("beta-song.json")).to_owned(),
         })
         .unwrap();
@@ -56,7 +56,7 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
     );
 
     // --- (a) Sample Browser ---
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "DrumBox".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Template(RackTemplate::Sampler)),
@@ -428,7 +428,7 @@ fn help_overlay_scroll_clamps_in_browse_and_filtered_search_modes() {
     app.press_keys([cadence_app::KeyStep::text("/macro")])
         .unwrap();
     for _ in 0..50 {
-        app.apply(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
             .unwrap();
     }
     let (scroll_search, count_search) = match snap_view(&app).overlay {
@@ -539,9 +539,9 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
         .find(|r| r.voice_patch().is_some_and(|p| !p.has_samplers()))
         .unwrap()
         .id;
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(synth_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(synth_id)))
         .unwrap();
-    app.apply(cadence_app::Cursor::Control(5)).unwrap();
+    app.view(cadence_app::Cursor::Control(5)).unwrap();
     app.press_keys(["?", "Down", "Down", "Down", "Esc"])
         .unwrap();
     assert_eq!(
@@ -549,7 +549,7 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
         5,
         "Scrolling Help overlay must not clobber control_cursor"
     );
-    app.apply(StudioCommand::OpenPalette).unwrap();
+    app.studio(StudioCommand::OpenPalette).unwrap();
     app.press_keys([cadence_app::KeyStep::text("Inspect Pattern Dependencies")])
         .unwrap();
     app.press_keys(["Enter"]).unwrap();
@@ -567,7 +567,7 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
         .unwrap();
     assert_eq!(app.bindings().mode_name(), "HELP");
     assert_eq!(app.editor().overlays().help().query(), "graph");
-    app.apply(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
+    app.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
         .unwrap();
     assert_eq!(
         app.bindings().mode_name(),

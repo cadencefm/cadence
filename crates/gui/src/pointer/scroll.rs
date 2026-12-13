@@ -96,7 +96,7 @@ pub fn apply_dominant_axis_deadzone(dx: f32, dy: f32) -> (f32, f32) {
     (dx, dy)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Recipient {
     Lens(ViewportTarget),
     Overlay(OverlayStamp),
@@ -114,18 +114,17 @@ impl WheelCarry {
     fn accumulate(
         slot: &mut Option<Self>,
         now: Instant,
-        recipient: Recipient,
+        recipient: &Recipient,
         pan: [f32; 2],
-        hits: &HitMap,
-    ) -> Option<PointerOp> {
+    ) -> Option<[f32; 2]> {
         if slot.as_ref().is_some_and(|previous| {
-            previous.recipient != recipient
+            &previous.recipient != recipient
                 || now.saturating_duration_since(previous.at) > WHEEL_ACCUM_RESET_GAP
         }) {
             *slot = None;
         }
-        let carry = slot.get_or_insert(Self {
-            recipient,
+        let carry = slot.get_or_insert_with(|| Self {
+            recipient: recipient.clone(),
             at: now,
             remainder: [0.0; 2],
         });
@@ -141,15 +140,7 @@ impl WheelCarry {
         if delta_x == 0.0 && delta_y == 0.0 {
             return None;
         }
-        Some(match &carry.recipient {
-            Recipient::Lens(target) => pan_op(hits, *target, delta_x, delta_y).into(),
-            Recipient::Overlay(stamp) => {
-                let delta = if delta_y != 0.0 { delta_y } else { delta_x };
-                stamp
-                    .respond(cadence_app::pointer::SheetOp::Scroll(delta as isize))
-                    .into()
-            }
-        })
+        Some([delta_x, delta_y])
     }
 }
 
@@ -161,17 +152,6 @@ pub(super) struct WheelInput {
 }
 
 impl PointerController {
-    fn apply_viewport(
-        &self,
-        op: impl Into<cadence_app::Command>,
-        app: &mut App,
-        frame: &FrameView,
-    ) -> PointerResult {
-        let mut result = self.idle_result(frame, false);
-        apply_op(app, op, &mut result.outcome, &mut result.redraw);
-        result
-    }
-
     pub(super) fn handle_wheel(
         &mut self,
         input: WheelInput,
@@ -226,18 +206,32 @@ impl PointerController {
                 } else {
                     ViewportOp::ZoomDeckVertical { target, factor }
                 };
-                return self.apply_viewport(op, app, frame);
+                return self.dispatched_result(frame, app.view(op));
             }
             if target.deck() == DeckKind::Sample {
                 // The waveform is continuous, including sub-line trackpad deltas.
                 self.reset_wheel_accum();
-                return self.apply_viewport(pan_op(hits, target, pan[0], pan[1]), app, frame);
+                return self
+                    .dispatched_result(frame, app.view(pan_op(hits, target, pan[0], pan[1])));
             }
             Recipient::Lens(target)
         };
-        match WheelCarry::accumulate(&mut self.wheel_accum, now, recipient, pan, hits) {
-            Some(op) => self.apply_viewport(op, app, frame),
-            None => self.idle_result(frame, false),
+        let Some([delta_x, delta_y]) =
+            WheelCarry::accumulate(&mut self.wheel_accum, now, &recipient, pan)
+        else {
+            return self.idle_result(frame, false);
+        };
+        match recipient {
+            Recipient::Lens(target) => {
+                self.dispatched_result(frame, app.view(pan_op(hits, target, delta_x, delta_y)))
+            }
+            Recipient::Overlay(stamp) => {
+                let delta = if delta_y != 0.0 { delta_y } else { delta_x };
+                self.dispatched_result(
+                    frame,
+                    app.pointer_overlay(stamp.respond(SheetOp::Scroll(delta as isize))),
+                )
+            }
         }
     }
 
@@ -267,6 +261,6 @@ impl PointerController {
         } else {
             horizontal_zoom(target, factor, pos[0], frame, hits)
         };
-        self.apply_viewport(op, app, frame)
+        self.dispatched_result(frame, app.view(op))
     }
 }

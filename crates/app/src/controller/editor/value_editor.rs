@@ -194,9 +194,46 @@ enum ValueInputTarget {
     RenameEntity(EntityRef),
 }
 
+/// Opened value input prompt ready to push onto the overlay stack.
+pub(in crate::controller) struct ValuePrompt {
+    pub input: Box<ValueInput>,
+    pub status: String,
+}
+
+/// Narrow outcome of opening a sample toolbar value field.
+pub(in crate::controller) enum SampleInputStart {
+    Prompt(ValuePrompt),
+    Browse(browser::BrowserTarget),
+    SampleSetting(workspace::SampleSetting),
+}
+
+/// Narrow outcome of submitting a parsed value field.
+pub(in crate::controller) enum ValueSubmission {
+    Done,
+    Message(String),
+    Hand(HandGesture),
+    ScoreGesture(ScoreGesture),
+    Select(SelectionEdit),
+    ZoneEdit(Id, u16, crate::zones::ZoneEdit),
+    CueBar { bar: usize },
+    LatencyTrim(f32),
+    Author(SongOp),
+    Setting(preferences::Change),
+    ExportGroove(document::GrooveExport),
+    SampleSeek { frame: usize, frames: usize },
+    SampleSetting(workspace::SampleSetting),
+}
+
+/// Narrow outcome of handling a key inside the active value input overlay.
+pub(in crate::controller) enum ValueKeyOutcome {
+    Done,
+    Cancelled,
+    Submit,
+}
+
 struct ParsedValueInput {
     preview: Option<String>,
-    op: Reply,
+    op: ValueSubmission,
 }
 
 #[derive(Clone, Debug)]
@@ -399,7 +436,7 @@ impl<'a> Fields<'a> {
         prompt: ValueInputPrompt,
         initial: String,
         status: String,
-    ) -> Result<Reply> {
+    ) -> Result<ValuePrompt> {
         let select_all = matches!(target, ValueInputTarget::RenameEntity(_)) && !initial.is_empty();
         let mut state = ValueInput {
             target,
@@ -411,10 +448,13 @@ impl<'a> Fields<'a> {
         };
         self.refresh_value_input_validation(&mut state);
 
-        Ok(Reply::Prompt(Box::new(state), status))
+        Ok(ValuePrompt {
+            input: Box::new(state),
+            status,
+        })
     }
 
-    pub(in crate::controller) fn begin_value_input(&self, initial: String) -> Result<Reply> {
+    pub(in crate::controller) fn begin_value_input(&self, initial: String) -> Result<ValuePrompt> {
         let value = self
             .workspace
             .value_cursor(self.document.project())
@@ -455,7 +495,7 @@ impl<'a> Fields<'a> {
         &self,
         address: ParamRef,
         initial: String,
-    ) -> Result<Reply> {
+    ) -> Result<ValuePrompt> {
         let (title, subtitle, current_display) = self.params.param_value_input_meta(address);
         let hint = self.params.param_units_hint(address);
         let units_hint = if address.is_clearable() {
@@ -498,7 +538,7 @@ impl<'a> Fields<'a> {
         zone: u16,
         field: ZoneControl,
         initial: String,
-    ) -> Result<Reply> {
+    ) -> Result<ValuePrompt> {
         let identity = self
             .document
             .zone_identity(rack, zone)
@@ -543,7 +583,7 @@ impl<'a> Fields<'a> {
         &self,
         id: Id,
         field: DuckField,
-    ) -> Result<Reply> {
+    ) -> Result<ValuePrompt> {
         use cadence_core::mixer::{DUCK_RECOVERY_MAX_MS, DUCK_RECOVERY_MIN_MS};
         let control = self.document.duck_control(id, field)?;
         let (units_hint, status) = match field {
@@ -576,7 +616,7 @@ impl<'a> Fields<'a> {
         &self,
         placement: Id,
         initial: String,
-    ) -> Result<Reply> {
+    ) -> Result<ValuePrompt> {
         let block = self
             .workspace
             .arrange()
@@ -621,7 +661,10 @@ impl<'a> Fields<'a> {
         )
     }
 
-    pub(in crate::controller) fn begin_pin_value_input(&self, pin: ScorePin) -> Result<Reply> {
+    pub(in crate::controller) fn begin_pin_value_input(
+        &self,
+        pin: ScorePin,
+    ) -> Result<ValuePrompt> {
         let owner = pin.scope.label(self.document.project())?;
         let source = if pin.value(self.document.project())?.is_some() {
             "pinned"
@@ -650,7 +693,10 @@ impl<'a> Fields<'a> {
         )
     }
 
-    pub(in crate::controller) fn begin_cue_bar_value_input(&self, heard: u64) -> Result<Reply> {
+    pub(in crate::controller) fn begin_cue_bar_value_input(
+        &self,
+        heard: u64,
+    ) -> Result<ValuePrompt> {
         let project = self.document.project();
         let max_bars = project.bars.get();
         let current_bar = (project.bar_map().bar_at_step(heard).bar + 1).min(max_bars);
@@ -670,7 +716,7 @@ impl<'a> Fields<'a> {
     pub(in crate::controller) fn begin_audio_latency_trim_value_input(
         &self,
         config: &cadence_core::config::UserConfig,
-    ) -> Result<Reply> {
+    ) -> Result<ValuePrompt> {
         let current_ms = config.audio_input_latency_ms;
         self.open_value_input_state(
             ValueInputTarget::AudioLatencyTrim,
@@ -685,7 +731,7 @@ impl<'a> Fields<'a> {
         )
     }
 
-    pub(in crate::controller) fn begin_note_offset_value_input(&self) -> Result<Reply> {
+    pub(in crate::controller) fn begin_note_offset_value_input(&self) -> Result<ValuePrompt> {
         let node = self.workspace.selection().node().context("Select a node")?;
         let target = editing::NoteTarget::capture(
             self.document,
@@ -718,7 +764,7 @@ impl<'a> Fields<'a> {
         node_id: Id,
         step: usize,
         field: crate::radial::NoteSculptField,
-    ) -> Result<Reply> {
+    ) -> Result<ValuePrompt> {
         let target = editing::NoteTarget::capture(self.document, self.workspace, node_id, step)?;
         let current_display = target.display(field);
         let units_hint = field.parameter().units_hint();
@@ -743,7 +789,7 @@ impl<'a> Fields<'a> {
     pub(in crate::controller) fn begin_song_time_signature_value_input(
         &self,
         initial: String,
-    ) -> Result<Reply> {
+    ) -> Result<ValuePrompt> {
         let current = self.document.project().time_signature;
         self.open_value_input_state(
             ValueInputTarget::SongTimeSignature,
@@ -766,7 +812,7 @@ impl<'a> Fields<'a> {
         &self,
         section: Id,
         initial: String,
-    ) -> Result<Reply> {
+    ) -> Result<ValuePrompt> {
         let sec = self
             .document
             .project()
@@ -797,7 +843,7 @@ impl<'a> Fields<'a> {
     pub(in crate::controller) fn begin_song_key_root_value_input(
         &self,
         initial: String,
-    ) -> Result<Reply> {
+    ) -> Result<ValuePrompt> {
         let current_root = self.document.project().root_midi;
         self.open_value_input_state(
             ValueInputTarget::SongKeyRoot,
@@ -815,7 +861,7 @@ impl<'a> Fields<'a> {
     pub(in crate::controller) fn begin_song_bars_value_input(
         &self,
         initial: String,
-    ) -> Result<Reply> {
+    ) -> Result<ValuePrompt> {
         let current_bars = self.document.project().bars.get();
         self.open_value_input_state(
             ValueInputTarget::SongBars,
@@ -834,7 +880,7 @@ impl<'a> Fields<'a> {
         &self,
         config: &cadence_core::config::UserConfig,
         initial: String,
-    ) -> Result<Reply> {
+    ) -> Result<ValuePrompt> {
         let current_bpm = config.default_bpm;
         self.open_value_input_state(
             ValueInputTarget::SettingsDefaultBpm,
@@ -853,7 +899,7 @@ impl<'a> Fields<'a> {
         &self,
         config: &cadence_core::config::UserConfig,
         initial: String,
-    ) -> Result<Reply> {
+    ) -> Result<ValuePrompt> {
         let current_root = config.default_root_midi;
         self.open_value_input_state(
             ValueInputTarget::SettingsDefaultRoot,
@@ -871,7 +917,7 @@ impl<'a> Fields<'a> {
     pub(in crate::controller) fn begin_late_tolerance_value_input(
         &self,
         initial: String,
-    ) -> Result<Reply> {
+    ) -> Result<ValuePrompt> {
         let current_steps = self.document.project().timing.late_tolerance_steps;
         self.open_value_input_state(
             ValueInputTarget::SettingsLateTolerance,
@@ -897,7 +943,7 @@ impl<'a> Fields<'a> {
         save: Arc<crate::document::GrooveSave>,
         source_summary: String,
         initial: String,
-    ) -> Result<Reply> {
+    ) -> Result<ValuePrompt> {
         let prompt = ValueInputPrompt {
             title: "Save Filter Groove to Bank".into(),
             subtitle: save.relative_destination().display().to_string(),
@@ -920,7 +966,7 @@ impl<'a> Fields<'a> {
         from_module: u16,
         to_module: u16,
         to_port: InPort,
-    ) -> Result<Reply> {
+    ) -> Result<ValuePrompt> {
         let rack_obj = self.document.project().rack(rack).context("Rack missing")?;
         let voice = rack_obj.voice_patch().context("Rack has no voice stage")?;
         let z = voice
@@ -965,7 +1011,7 @@ impl<'a> Fields<'a> {
         &self,
         rack: Id,
         pin_index: usize,
-    ) -> Result<Reply> {
+    ) -> Result<ValuePrompt> {
         let rack_obj = self.document.project().rack(rack).context("Rack missing")?;
         let voice = rack_obj.voice_patch().context("Rack has no voice stage")?;
         let pin = voice
@@ -993,7 +1039,10 @@ impl<'a> Fields<'a> {
         )
     }
 
-    pub(in crate::controller) fn begin_rename_entity(&self, entity: EntityRef) -> Result<Reply> {
+    pub(in crate::controller) fn begin_rename_entity(
+        &self,
+        entity: EntityRef,
+    ) -> Result<ValuePrompt> {
         let project = self.document.project();
         let (kind_label, subtitle, current_name, units_hint) = match entity {
             EntityRef::Rack(RackRef::Rack(id)) => {
@@ -1182,19 +1231,19 @@ impl<'a> Fields<'a> {
         if trimmed.is_empty() {
             return Ok(ParsedValueInput {
                 preview: None,
-                op: Reply::Message("Kept current value".into()),
+                op: ValueSubmission::Message("Kept current value".into()),
             });
         }
         if is_clear_keyword(trimmed) && address.is_clearable() {
             return Ok(ParsedValueInput {
                 preview: Some("Reset to inherited/default".into()),
-                op: Reply::command(HandGesture::Reset(address)),
+                op: ValueSubmission::Hand(HandGesture::Reset(address)),
             });
         }
         let native = self.params.parse_param_native(address, trimmed)?;
         Ok(ParsedValueInput {
             preview: Some(self.params.describe_param(address, native)),
-            op: Reply::command(HandGesture::Enter(address, native)),
+            op: ValueSubmission::Hand(HandGesture::Enter(address, native)),
         })
     }
 
@@ -1210,7 +1259,7 @@ impl<'a> Fields<'a> {
         let keep = |status: Option<String>| {
             Ok(ParsedValueInput {
                 preview: None,
-                op: status.map_or(Reply::Done, Reply::Message),
+                op: status.map_or(ValueSubmission::Done, ValueSubmission::Message),
             })
         };
         match target {
@@ -1223,7 +1272,7 @@ impl<'a> Fields<'a> {
                 if trimmed.is_empty() {
                     return Ok(ParsedValueInput {
                         preview: None,
-                        op: Reply::Select(SelectionEdit::ExactValue {
+                        op: ValueSubmission::Select(SelectionEdit::ExactValue {
                             node: *node,
                             step: *step,
                             unit: *unit,
@@ -1239,7 +1288,7 @@ impl<'a> Fields<'a> {
                 };
                 Ok(ParsedValueInput {
                     preview: Some(preview),
-                    op: Reply::Select(SelectionEdit::ExactValue {
+                    op: ValueSubmission::Select(SelectionEdit::ExactValue {
                         node: *node,
                         step: *step,
                         unit: *unit,
@@ -1254,7 +1303,7 @@ impl<'a> Fields<'a> {
                 let (native, preview) = field.parse(trimmed)?;
                 Ok(ParsedValueInput {
                     preview: Some(preview),
-                    op: Reply::Select(SelectionEdit::ExactNote {
+                    op: ValueSubmission::Select(SelectionEdit::ExactNote {
                         target: target.clone(),
                         field: *field,
                         native,
@@ -1278,7 +1327,7 @@ impl<'a> Fields<'a> {
                 let (value, preview) = field.parse(trimmed)?;
                 Ok(ParsedValueInput {
                     preview: Some(preview),
-                    op: Reply::ZoneEdit(
+                    op: ValueSubmission::ZoneEdit(
                         *rack,
                         *zone,
                         crate::zones::ZoneEdit::Field {
@@ -1298,7 +1347,7 @@ impl<'a> Fields<'a> {
                 let value = field.parse(trimmed)?;
                 Ok(ParsedValueInput {
                     preview: Some(field.format(value)),
-                    op: Reply::Select(SelectionEdit::DuckField {
+                    op: ValueSubmission::Select(SelectionEdit::DuckField {
                         id: *id,
                         field: *field,
                         edit: crate::controls::DuckEdit::Set(value),
@@ -1320,7 +1369,7 @@ impl<'a> Fields<'a> {
                         self.document
                             .format_placement_starts(start_step, block.home),
                     ),
-                    op: Reply::command(ScoreGesture::Span {
+                    op: ValueSubmission::ScoreGesture(ScoreGesture::Span {
                         placement: *placement,
                         lane: None,
                         start: i64::from(start_step),
@@ -1344,7 +1393,7 @@ impl<'a> Fields<'a> {
                 };
                 Ok(ParsedValueInput {
                     preview: Some(preview),
-                    op: Reply::command(ScoreGesture::Pin { pin: *pin, value }),
+                    op: ValueSubmission::ScoreGesture(ScoreGesture::Pin { pin: *pin, value }),
                 })
             }
             ValueInputTarget::CueBar { max_bars } => {
@@ -1359,7 +1408,7 @@ impl<'a> Fields<'a> {
                 ensure!((1..=*max_bars).contains(&bar), "Bar must be 1..{max_bars}");
                 Ok(ParsedValueInput {
                     preview: Some(format!("Cue → Bar {bar}")),
-                    op: Reply::command(Action::CueBar { bar: bar - 1 }),
+                    op: ValueSubmission::CueBar { bar: bar - 1 },
                 })
             }
             ValueInputTarget::AudioLatencyTrim => {
@@ -1375,7 +1424,7 @@ impl<'a> Fields<'a> {
                 );
                 Ok(ParsedValueInput {
                     preview: Some(format!("{ms:+.1} ms")),
-                    op: Reply::LatencyTrim(ms),
+                    op: ValueSubmission::LatencyTrim(ms),
                 })
             }
             ValueInputTarget::SongTimeSignature => {
@@ -1385,7 +1434,9 @@ impl<'a> Fields<'a> {
                 let ts = TimeSignature::parse(trimmed)?;
                 Ok(ParsedValueInput {
                     preview: Some(format!("{} ({} steps/bar)", ts.label(), ts.steps_per_bar())),
-                    op: Reply::command(Action::SetTimeSignature { time_signature: ts }),
+                    op: ValueSubmission::Author(
+                        ScoreEdit::SetTimeSignature { time_signature: ts }.into(),
+                    ),
                 })
             }
             ValueInputTarget::SectionTimeSignature { section } => {
@@ -1405,10 +1456,13 @@ impl<'a> Fields<'a> {
                     };
                 Ok(ParsedValueInput {
                     preview: Some(preview),
-                    op: Reply::command(Action::SetSectionTimeSignature {
-                        section: *section,
-                        time_signature,
-                    }),
+                    op: ValueSubmission::Author(
+                        ScoreEdit::SetSectionTimeSignature {
+                            section: *section,
+                            time_signature,
+                        }
+                        .into(),
+                    ),
                 })
             }
             ValueInputTarget::SongKeyRoot => {
@@ -1419,10 +1473,13 @@ impl<'a> Fields<'a> {
                     .context("Enter note name (e.g. D4, F#3) or MIDI 0–127")?;
                 Ok(ParsedValueInput {
                     preview: Some(format!("{} (MIDI {midi})", note_name(midi))),
-                    op: Reply::command(Action::SetKey {
-                        root_midi: midi,
-                        scale: self.document.project().scale.clone(),
-                    }),
+                    op: ValueSubmission::Author(
+                        ScoreEdit::SetKey {
+                            root_midi: midi,
+                            scale: self.document.project().scale.clone(),
+                        }
+                        .into(),
+                    ),
                 })
             }
             ValueInputTarget::SongBars => {
@@ -1442,7 +1499,7 @@ impl<'a> Fields<'a> {
                 let steps = self.document.project().bar_map().bar_start(bars);
                 Ok(ParsedValueInput {
                     preview: Some(format!("{bars} bars ({steps} steps)")),
-                    op: Reply::command(Action::SetBars { bars: bars as u32 }),
+                    op: ValueSubmission::Author(ScoreEdit::SetBars { bars: bars as u32 }.into()),
                 })
             }
             ValueInputTarget::SettingsDefaultBpm => {
@@ -1452,9 +1509,9 @@ impl<'a> Fields<'a> {
                 let bpm = cadence_core::domain::Bpm::parse(trimmed)?.as_f64();
                 Ok(ParsedValueInput {
                     preview: Some(format!("{bpm:.0} BPM")),
-                    op: Reply::Setting(preferences::Change::Song(preferences::SongDefault::Tempo(
-                        bpm,
-                    ))),
+                    op: ValueSubmission::Setting(preferences::Change::Song(
+                        preferences::SongDefault::Tempo(bpm),
+                    )),
                 })
             }
             ValueInputTarget::SettingsDefaultRoot => {
@@ -1470,9 +1527,9 @@ impl<'a> Fields<'a> {
                 );
                 Ok(ParsedValueInput {
                     preview: Some(format!("{} (MIDI {midi})", note_name(midi))),
-                    op: Reply::Setting(preferences::Change::Song(preferences::SongDefault::Root(
-                        midi,
-                    ))),
+                    op: ValueSubmission::Setting(preferences::Change::Song(
+                        preferences::SongDefault::Root(midi),
+                    )),
                 })
             }
             ValueInputTarget::SettingsLateTolerance => {
@@ -1482,11 +1539,14 @@ impl<'a> Fields<'a> {
                 let steps = parse_late_tolerance_steps(trimmed)?;
                 Ok(ParsedValueInput {
                     preview: Some(format!("{steps} step{}", if steps == 1 { "" } else { "s" })),
-                    op: Reply::command(Action::SetTiming {
-                        launch: None,
-                        edits: None,
-                        late_tolerance_steps: Some(steps),
-                    }),
+                    op: ValueSubmission::Author(
+                        ScoreEdit::SetTiming {
+                            launch: None,
+                            edits: None,
+                            late_tolerance_steps: Some(steps),
+                        }
+                        .into(),
+                    ),
                 })
             }
             ValueInputTarget::SaveFilterGroove(source) => {
@@ -1496,7 +1556,7 @@ impl<'a> Fields<'a> {
                 let plan = source.plan(trimmed)?;
                 Ok(ParsedValueInput {
                     preview: Some(plan.preview()),
-                    op: Reply::ExportGroove(plan),
+                    op: ValueSubmission::ExportGroove(plan),
                 })
             }
             ValueInputTarget::RackConnectCable {
@@ -1521,14 +1581,17 @@ impl<'a> Fields<'a> {
                 };
                 Ok(ParsedValueInput {
                     preview,
-                    op: Reply::command(Action::RackConnectCable {
-                        rack: *rack,
-                        zone: *zone,
-                        from_module: *from_module,
-                        to_module: *to_module,
-                        to_port: *to_port,
-                        amount,
-                    }),
+                    op: ValueSubmission::Author(
+                        RackOp::ConnectCable {
+                            rack: *rack,
+                            zone: *zone,
+                            from_module: *from_module,
+                            to_module: *to_module,
+                            to_port: *to_port,
+                            amount,
+                        }
+                        .into(),
+                    ),
                 })
             }
             ValueInputTarget::RackRenamePin {
@@ -1542,7 +1605,7 @@ impl<'a> Fields<'a> {
                 let clean = drafts::form::validate_printable_name("Pin label", trimmed, 32)?;
                 Ok(ParsedValueInput {
                     preview: Some(clean.clone()),
-                    op: Reply::Select(SelectionEdit::RenamePin {
+                    op: ValueSubmission::Select(SelectionEdit::RenamePin {
                         rack: *rack,
                         pin_index: *pin_index,
                         target: *target,
@@ -1574,14 +1637,17 @@ impl<'a> Fields<'a> {
                                     .get_mut(slice_index)
                                     .context("Slice marker missing")?
                                     .label = label;
-                                Reply::command(Action::SetSamplerSlices {
-                                    rack,
-                                    zone,
-                                    module,
-                                    slices,
-                                })
+                                ValueSubmission::Author(
+                                    SampleSongOp::SetSamplerSlices {
+                                        rack,
+                                        zone,
+                                        module,
+                                        slices,
+                                    }
+                                    .into(),
+                                )
                             } else {
-                                Reply::Done
+                                ValueSubmission::Done
                             },
                         })
                     }
@@ -1609,7 +1675,7 @@ impl<'a> Fields<'a> {
                                 frame,
                                 sample.sample_rate,
                             )),
-                            op: Reply::SampleSeek {
+                            op: ValueSubmission::SampleSeek {
                                 frame,
                                 frames: sample.frames,
                             },
@@ -1619,16 +1685,18 @@ impl<'a> Fields<'a> {
                         let norm = parse_percent(trimmed)?;
                         Ok(ParsedValueInput {
                             preview: Some(format!("{:.0}%", norm * 100.0)),
-                            op: Reply::SampleSetting(crate::workspace::SampleSetting::Sensitivity(
-                                norm,
-                            )),
+                            op: ValueSubmission::SampleSetting(
+                                crate::workspace::SampleSetting::Sensitivity(norm),
+                            ),
                         })
                     }
                     SampleInput::MinGap => {
                         let v = parse_transient_gap(trimmed)?;
                         Ok(ParsedValueInput {
                             preview: Some(format!("{v:.0}ms")),
-                            op: Reply::SampleSetting(crate::workspace::SampleSetting::MinGap(v)),
+                            op: ValueSubmission::SampleSetting(
+                                crate::workspace::SampleSetting::MinGap(v),
+                            ),
                         })
                     }
                     SampleInput::GridDivisions => {
@@ -1642,7 +1710,7 @@ impl<'a> Fields<'a> {
                         );
                         Ok(ParsedValueInput {
                             preview: Some(format!("{n} slices")),
-                            op: Reply::SampleSetting(
+                            op: ValueSubmission::SampleSetting(
                                 crate::workspace::SampleSetting::GridDivisions(n),
                             ),
                         })
@@ -1738,7 +1806,7 @@ impl<'a> Fields<'a> {
         zone: u16,
         module: u16,
         slice_index: usize,
-    ) -> Result<Reply> {
+    ) -> Result<ValuePrompt> {
         let target = SampleInput::SliceLabel(slice_index).capture(self, (rack, zone, module))?;
         let current_label = crate::param_ops::sampler_module(
             self.document.project(),
@@ -1770,7 +1838,7 @@ impl<'a> Fields<'a> {
     pub(in crate::controller) fn begin_sample_toolbar_value_input(
         &self,
         field: SampleToolbarField,
-    ) -> Result<Reply> {
+    ) -> Result<SampleInputStart> {
         let target @ (rack, zone, module) = self
             .workspace
             .sample_target_at(
@@ -1799,15 +1867,17 @@ impl<'a> Fields<'a> {
                 ),
             ),
             SampleToolbarField::LoopXfade => {
-                return self.begin_param_value_input(
-                    ParamRef::Module {
-                        rack,
-                        zone,
-                        module,
-                        param: ModuleParam::LoopXfade,
-                    },
-                    String::new(),
-                )
+                return self
+                    .begin_param_value_input(
+                        ParamRef::Module {
+                            rack,
+                            zone,
+                            module,
+                            param: ModuleParam::LoopXfade,
+                        },
+                        String::new(),
+                    )
+                    .map(SampleInputStart::Prompt)
             }
             SampleToolbarField::Cursor => {
                 let Some(last) = self
@@ -1815,11 +1885,13 @@ impl<'a> Fields<'a> {
                     .module_sample_frames(rack, zone, module)
                     .checked_sub(1)
                 else {
-                    return Ok(Reply::Browse(browser::BrowserTarget::AssignModule {
-                        rack,
-                        zone_id: zone,
-                        module_id: Some(module),
-                    }));
+                    return Ok(SampleInputStart::Browse(
+                        browser::BrowserTarget::AssignModule {
+                            rack,
+                            zone_id: zone,
+                            module_id: Some(module),
+                        },
+                    ));
                 };
                 (
                     SampleInput::Cursor,
@@ -1828,9 +1900,9 @@ impl<'a> Fields<'a> {
                 )
             }
             SampleToolbarField::SnapZero => {
-                return Ok(Reply::SampleSetting(workspace::SampleSetting::SnapZero(
-                    !self.workspace.sample().snap_zero(),
-                )))
+                return Ok(SampleInputStart::SampleSetting(
+                    workspace::SampleSetting::SnapZero(!self.workspace.sample().snap_zero()),
+                ))
             }
         };
         self.open_value_input_state(
@@ -1844,32 +1916,36 @@ impl<'a> Fields<'a> {
             String::new(),
             format!("Exact {}", field.label()),
         )
+        .map(SampleInputStart::Prompt)
     }
 
-    pub(in crate::controller) fn submit(&self, input: &ValueInput) -> Result<Reply> {
+    pub(in crate::controller) fn submit(&self, input: &ValueInput) -> Result<ValueSubmission> {
         self.parse_value_input(&input.target, &input.text, true)
             .map(|parsed| parsed.op)
     }
 }
 
-fn rename(entity: EntityRef, name: String) -> Result<Reply> {
-    let action = match entity {
-        EntityRef::Rack(RackRef::Rack(rack)) => Action::RenameRack { rack, name },
-        EntityRef::Lane(lane) => Action::RenameLane { lane, name },
-        EntityRef::Effect(device) => Action::RenameEffect { device, name },
-        EntityRef::Macro(index) => Action::RenameMacro { index, name },
-        EntityRef::Section(section) => Action::RenameSection { section, name },
+fn rename(entity: EntityRef, name: String) -> Result<ValueSubmission> {
+    let action: SongOp = match entity {
+        EntityRef::Rack(RackRef::Rack(rack)) => RackOp::RenameRack { rack, name }.into(),
+        EntityRef::Lane(lane) => ScoreEdit::RenameLane { lane, name }.into(),
+        EntityRef::Effect(device) => RackOp::RenameEffect { device, name }.into(),
+        EntityRef::Macro(index) => ParamOp::RenameMacro { index, name }.into(),
+        EntityRef::Section(section) => ScoreEdit::RenameSection { section, name }.into(),
         EntityRef::Node(node) => {
-            return Ok(Reply::Select(SelectionEdit::RenameNode { node, name }))
+            return Ok(ValueSubmission::Select(SelectionEdit::RenameNode {
+                node,
+                name,
+            }))
         }
         EntityRef::Zone { rack, zone } => {
-            return Ok(Reply::ZoneEdit(
+            return Ok(ValueSubmission::ZoneEdit(
                 rack,
                 zone,
                 crate::zones::ZoneEdit::Rename(name),
             ))
         }
-        EntityRef::RackMod { rack, modulator } => Action::Edit {
+        EntityRef::RackMod { rack, modulator } => MaterialEdit::Edit {
             edit: Edit::UpdateRackModulator {
                 rack,
                 modulator,
@@ -1877,16 +1953,18 @@ fn rename(entity: EntityRef, name: String) -> Result<Reply> {
                 bypassed: None,
                 trigger_lane: None,
             },
-        },
-        EntityRef::Module { rack, zone, module } => Action::RackRenameModule {
+        }
+        .into(),
+        EntityRef::Module { rack, zone, module } => RackOp::RenameModule {
             rack,
             zone,
             module,
             name,
-        },
+        }
+        .into(),
         other => bail!("{} entities cannot be renamed here", other.badge()),
     };
-    Ok(Reply::command(action))
+    Ok(ValueSubmission::Author(action))
 }
 
 impl OverlayStack {
@@ -1901,27 +1979,27 @@ impl OverlayStack {
         &mut self,
         fields: &Fields<'_>,
         key: KeyEvent,
-    ) -> Result<Reply> {
+    ) -> ValueKeyOutcome {
         if key.code == crate::commands::dialog::CANCEL
             || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c'))
         {
             self.take_value_input();
-            return Ok(Reply::Message("Value entry cancelled".into()));
+            return ValueKeyOutcome::Cancelled;
         }
         if key.modifiers.contains(KeyModifiers::ALT)
             || (key.modifiers.contains(KeyModifiers::CONTROL)
                 && key.code != crate::commands::CLEAR_TEXT)
         {
-            return Ok(Reply::Done);
+            return ValueKeyOutcome::Done;
         }
         if key.code == crate::commands::dialog::ACCEPT {
             if key.kind == KeyEventKind::Repeat {
-                return Ok(Reply::Done);
+                return ValueKeyOutcome::Done;
             }
-            return Ok(Reply::SubmitField);
+            return ValueKeyOutcome::Submit;
         }
         let Some(state) = self.value_input_mut() else {
-            return Ok(Reply::Done);
+            return ValueKeyOutcome::Done;
         };
         let max_len = if matches!(state.target, ValueInputTarget::RenameEntity(_)) {
             120
@@ -1964,7 +2042,7 @@ impl OverlayStack {
         if mutated {
             fields.refresh_value_input_validation(state);
         }
-        Ok(Reply::Done)
+        ValueKeyOutcome::Done
     }
 }
 impl ValueCursorView {
@@ -2008,12 +2086,9 @@ mod tests {
         let fields = Fields::new(app.playback(), app.editor().workspace(), app.assets());
         let mut stack = OverlayStack::default();
         for (module, port, units) in [(2, InPort::Cv, hint), (1, InPort::PwCv, "-45%..+45%")] {
-            let Reply::Prompt(input, _) = fields
+            let ValuePrompt { input, .. } = fields
                 .begin_rack_cable_amount_input(1, 1, 4, module, port)
-                .unwrap()
-            else {
-                panic!("expected cable input")
-            };
+                .unwrap();
             assert!(input
                 .view(app.document(), app.editor().workspace(), app.assets())
                 .units_hint
@@ -2021,9 +2096,7 @@ mod tests {
             stack.open_value_input(input);
         }
         for c in "50%".chars() {
-            stack
-                .handle_value_input(&fields, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
-                .unwrap();
+            stack.handle_value_input(&fields, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
         }
         assert!(stack
             .value_input()
@@ -2039,7 +2112,7 @@ mod tests {
             .expect("init app");
         let rack_id = app.document().project().racks[0].id;
         let lane_id = app.document().project().lanes[0].id;
-        app.apply(Action::CreateRack {
+        app.author(crate::RackOp::CreateRack {
             name: "Verb".into(),
             role: cadence_core::mixer::RackRole::Return,
             sound: None,
@@ -2053,7 +2126,7 @@ mod tests {
             .find(|r| r.name == "Verb")
             .unwrap()
             .id;
-        app.apply(Action::AddDuck {
+        app.author(crate::RackOp::AddDuck {
             name: "Pump".into(),
             source_lane: lane_id,
             target: RackRef::Rack(rack_id),
@@ -2064,7 +2137,7 @@ mod tests {
         let duck_id = app.document().project().ducks.last().unwrap().id;
 
         // 1. Macro dial (`Exact M1 · ... (0–100%)`): bare "60" -> 0.60.
-        app.apply(crate::pointer::ControlOp::OpenParamValueInput {
+        app.pointer_control(crate::pointer::ControlOp::OpenParamValueInput {
             address: crate::ParamRef::Macro { index: 0 },
         })
         .unwrap();
@@ -2083,7 +2156,7 @@ mod tests {
             rack: RackRef::Rack(rack_id),
             target: ret_id,
         };
-        app.apply(crate::pointer::ControlOp::OpenParamValueInput { address: send_addr })
+        app.pointer_control(crate::pointer::ControlOp::OpenParamValueInput { address: send_addr })
             .unwrap();
         assert!(
             app.status().contains("(0–100%)"),
@@ -2095,10 +2168,11 @@ mod tests {
         assert!((app.parameters().read_param_normalized(send_addr).unwrap() - 0.60).abs() < 1e-6);
 
         // 3. Duck depth: bare "60" -> 0.60.
-        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
+        app.studio(StudioCommand::OpenRack(RackRef::Rack(rack_id)))
             .unwrap();
         let row=app.controls().rows().iter().position(|c|matches!(c.target,ControlTarget::Duck{id,field:Some(DuckField::Depth)} if id==duck_id)).expect("duck depth");
-        app.apply(pointer::ControlOp::OpenRow(row)).unwrap();
+        app.pointer_control(pointer::ControlOp::OpenRow(row))
+            .unwrap();
         assert!(
             app.status().contains("(0–100%)"),
             "status: {}",
@@ -2122,7 +2196,7 @@ mod tests {
             placement: pl_id,
             slot: VoiceSlotParam::Dynamics,
         };
-        app.apply(crate::pointer::ControlOp::OpenParamValueInput { address: pl_dyn })
+        app.pointer_control(crate::pointer::ControlOp::OpenParamValueInput { address: pl_dyn })
             .unwrap();
         app.press_keys([KeyStep::text("60%"), KeyStep::stroke("Enter")])
             .unwrap();
@@ -2139,7 +2213,7 @@ mod tests {
                 .abs()
                 < 1e-6
         );
-        app.apply(crate::pointer::ControlOp::OpenParamValueInput { address: pl_dyn })
+        app.pointer_control(crate::pointer::ControlOp::OpenParamValueInput { address: pl_dyn })
             .unwrap();
         app.press_keys([KeyStep::text("clear"), KeyStep::stroke("Enter")])
             .unwrap();
@@ -2154,11 +2228,12 @@ mod tests {
             .is_none());
 
         // 5. Zone velocity bounds (`LowVel` & `HighVel`): bare "60" & "85" -> 0.60 & 0.85.
-        app.apply(StudioCommand::SetRackTab(RackTab::Zones))
+        app.studio(StudioCommand::SetRackTab(RackTab::Zones))
             .unwrap();
         let open_bound = |app: &mut App, bound| {
             let row=app.controls().rows().iter().position(|c|matches!(c.target,ControlTarget::Zone{rack,field,..} if rack==rack_id&&field==bound)).expect("zone velocity bound");
-            app.apply(pointer::ControlOp::OpenRow(row)).unwrap();
+            app.pointer_control(pointer::ControlOp::OpenRow(row))
+                .unwrap();
         };
         open_bound(&mut app, ZoneControl::LowVel);
         assert!(
@@ -2181,13 +2256,13 @@ mod tests {
         assert!((zone.high_vel - 0.85).abs() < 1e-6);
 
         // The Sample tile owns its toolbar settings.
-        app.apply(Action::SetRackPatch {
+        app.author(crate::RackOp::SetRackPatch {
             rack: rack_id,
             patch: RackPatch::default_sampler(),
         })
         .unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Sample)).unwrap();
-        app.apply(crate::pointer::focused_test_source(&app).sample(
+        app.studio(StudioCommand::GoDeck(DeckKind::Sample)).unwrap();
+        app.pointer_lens(crate::pointer::focused_test_source(&app).sample(
             crate::pointer::SampleOp::OpenSampleToolbarValueInput {
                 field_idx: SampleToolbarField::Sensitivity.index(),
             },
@@ -2222,8 +2297,9 @@ mod tests {
 
     fn edit_start(app: &mut App, id: Id) {
         let block = app.document().project().block(id, None).unwrap();
-        app.apply(StudioCommand::GoDeck(DeckKind::Arrange)).unwrap();
-        app.apply(crate::pointer::ScoreOp::SelectArrangePlacement {
+        app.studio(StudioCommand::GoDeck(DeckKind::Arrange))
+            .unwrap();
+        app.pointer_score(crate::pointer::ScoreOp::SelectArrangePlacement {
             lane_id: block.lane,
             placement_id: id,
             start_step: block.start_step().max(0) as u32,
@@ -2450,11 +2526,11 @@ mod tests {
         app.press_keys(["Esc"]).unwrap();
 
         // 4. Instance override (`Home::Instance`) also accepts `-4s` pickup cleanly.
-        app.apply(Action::SelectPlacement {
+        app.view(crate::ViewOp::SelectPlacement {
             placement: chorus_item_id,
         })
         .unwrap();
-        app.apply(Action::OwnSectionBlock {
+        app.author(crate::ScoreEdit::OwnSectionBlock {
             placement: Some(chorus_item_id),
         })
         .unwrap();
@@ -2487,7 +2563,7 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), "val-return-repeat.json".into()).unwrap();
 
         // 1. Invoking Song BPM / Key Root / Bars ValueInput from Studio returns to Studio (never ghost SongProperties).
-        app.apply(crate::pointer::ControlOp::OpenParamValueInput {
+        app.pointer_control(crate::pointer::ControlOp::OpenParamValueInput {
             address: ParamRef::Song {
                 slot: ConductorSlotParam::Tempo,
             },
@@ -2499,7 +2575,7 @@ mod tests {
         assert!(app.editor().overlays().song_props().is_none());
         assert!((app.document().project().bpm.as_f64() - 130.0).abs() < 1e-6);
 
-        app.apply(StudioCommand::SongProperties {
+        app.studio(StudioCommand::SongProperties {
             row: SongPropRow::Bars,
             edit: false,
         })
@@ -2533,10 +2609,10 @@ mod tests {
             })
             .expect("demo placed Values(Degrees) node")
             .id;
-        app.apply(crate::Cursor::Score(None, 16)).unwrap();
-        app.apply(StudioCommand::OpenNode(val_node_id)).unwrap();
-        app.apply(crate::Cursor::Step(0)).unwrap();
-        app.apply(crate::Command::ArmFromHere).unwrap();
+        app.view(crate::Cursor::Score(None, 16)).unwrap();
+        app.studio(StudioCommand::OpenNode(val_node_id)).unwrap();
+        app.view(crate::Cursor::Step(0)).unwrap();
+        app.live(crate::LiveOp::ArmFromHere).unwrap();
         app.press_key("e").unwrap();
         app.press_keys([KeyStep::text("3"), KeyStep::stroke("Enter")])
             .unwrap();
@@ -2557,7 +2633,7 @@ mod tests {
             app.document().project().node(val_node_id),
             before.node(val_node_id)
         );
-        app.apply(Action::Undo).unwrap();
+        app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(app.document().project(), &before);
     }
 
@@ -2582,7 +2658,7 @@ mod tests {
             ),
         ] {
             let before = app.document().project().entity_name(entity);
-            app.apply(crate::StudioCommand::RenameEntity(entity))
+            app.studio(crate::StudioCommand::RenameEntity(entity))
                 .unwrap();
             let input = app.projection(&Default::default()).value_entry().unwrap();
             assert_eq!(input.title, title);
@@ -2597,7 +2673,7 @@ mod tests {
             app.press_keys([crate::KeyStep::text(name)]).unwrap();
             app.press_key("Enter").unwrap();
             assert_eq!(app.document().project().entity_name(entity), name);
-            app.apply(Action::Undo).unwrap();
+            app.author(crate::HistoryStep::Undo).unwrap();
             assert_eq!(app.document().project().entity_name(entity), before);
         }
     }
@@ -2611,13 +2687,13 @@ mod tests {
 
         // Master rack rename is rejected cleanly via EntityRef::Rack(RackRef::Master).
         assert!(app
-            .apply(crate::StudioCommand::RenameEntity(EntityRef::Rack(
+            .studio(crate::StudioCommand::RenameEntity(EntityRef::Rack(
                 RackRef::Master
             )))
             .is_err());
 
         // Module rename routes through ValueInputTarget::RenameEntity(EntityRef::Module { .. }).
-        app.apply(crate::StudioCommand::RenameEntity(EntityRef::Module {
+        app.studio(crate::StudioCommand::RenameEntity(EntityRef::Module {
             rack: rack_id,
             zone: zone_id,
             module: mod_id,

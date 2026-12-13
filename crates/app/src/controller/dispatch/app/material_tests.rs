@@ -1,20 +1,21 @@
 //! Material submissions enter through the session's authoring decision.
-use super::{App, Reply};
+use super::App;
 use crate::controller::dispatch::authoring::Submission;
 use cadence_core::material::Project;
 
 #[test]
 fn visit_stage_and_new_inline_inputs_get_distinct_ids_in_one_transaction() {
     use crate::drafts::DraftSubmission;
-    use crate::{Action, DeckKind, MaterialEditScope, NodeBody, TransformOp};
+    use crate::{DeckKind, MaterialEditScope, NodeBody, TransformOp};
 
     let original = Project::demo();
     let visit = original.instances[0].id;
     let source = original.lanes[0].placements[0].node;
     let mut app = App::new_in_memory(original.clone(), "inline.json".into()).unwrap();
-    app.apply(Action::SelectNode { node: source }).unwrap();
+    app.view(crate::ViewOp::SelectNode { node: source })
+        .unwrap();
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
-    app.apply(crate::pointer::MaterialOp::SetMaterialEditScope {
+    app.pointer_material(crate::pointer::MaterialOp::SetMaterialEditScope {
         tile,
         scope: MaterialEditScope::ThisVisit(visit),
     })
@@ -37,10 +38,7 @@ fn visit_stage_and_new_inline_inputs_get_distinct_ids_in_one_transaction() {
             },
         )],
     };
-    app.respond(Reply::SubmitSheet(Box::new(Submission::Material(
-        submission,
-    ))))
-    .unwrap();
+    app.submit_sheet(Submission::Material(submission)).unwrap();
     let project = app.document().project();
     assert_eq!(project.nodes.len(), original.nodes.len() + 2);
     let [(authored, replacement)] = project.instances[0].node_overrides.as_slice() else {
@@ -57,14 +55,14 @@ fn visit_stage_and_new_inline_inputs_get_distinct_ids_in_one_transaction() {
         NodeBody::Rhythm { .. }
     ));
     assert_eq!(project.node(source), original.node(source));
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &original);
 }
 
 #[test]
 fn commit_authoring_wraps_control_with_inline_side_curve_and_variation_atomically() {
     use crate::drafts::{Draft, DraftOutcome};
-    use crate::{Action, ChainSite, KeyCode, KeyEvent, KeyModifiers, NodeBody, TransformOp};
+    use crate::{ChainSite, KeyCode, KeyEvent, KeyModifiers, NodeBody, TransformOp};
 
     let mut app = App::new_in_memory(Project::demo(), "author-commit.json".into()).unwrap();
     let placement_id = app.document().project().lanes[0].placements[0].id;
@@ -98,8 +96,7 @@ fn commit_authoring_wraps_control_with_inline_side_curve_and_variation_atomicall
     assert_eq!(sub.inline_sides.len(), 1);
 
     let before_nodes = app.document().project().nodes.len();
-    app.respond(Reply::SubmitSheet(Box::new(Submission::Material(sub))))
-        .unwrap();
+    app.submit_sheet(Submission::Material(sub)).unwrap();
     // Both unnamed Control stage AND unnamed side Values curve survive GC at 1 pointer each.
     assert_eq!(app.document().project().nodes.len(), before_nodes + 2);
     let new_head = app.document().project().lanes[0].placements[0].node;
@@ -131,7 +128,7 @@ fn commit_authoring_wraps_control_with_inline_side_curve_and_variation_atomicall
     assert!(matches!(side_node.body, NodeBody::Values { .. }));
 
     // Single Undo removes both unnamed nodes and restores the original placement head.
-    app.apply(Action::Undo).unwrap();
+    app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document().project().lanes[0].placements[0].node,
         orig_node
@@ -156,8 +153,7 @@ fn commit_authoring_wraps_control_with_inline_side_curve_and_variation_atomicall
         );
     };
     assert_eq!(var_sub.name, None);
-    app.respond(Reply::SubmitSheet(Box::new(Submission::Material(var_sub))))
-        .unwrap();
+    app.submit_sheet(Submission::Material(var_sub)).unwrap();
     let var_head = app.document().project().lanes[0].placements[0].node;
     let var_node = app
         .document()

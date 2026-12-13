@@ -1,12 +1,12 @@
-//! Typed pointer controller layer (`PointerOp`, `PointerDragSession`, `App::apply`)
-//! and deck scroll dispatch with single-gesture coalesced Undo.
+//! Capability-scoped pointer operations (`MaterialOp`, `ScoreOp`, `MixerOp`,
+//! `ChainOp`, `ControlOp`, `DragOp`, `LensOp`, `PerformanceOp`, `OverlayOp`,
+//! `ViewportOp`) and deck scroll dispatch with single-gesture coalesced Undo.
 //!
 //! Frontends translate hit-tested clicks, drags, double-clicks, wheel scrolls, and pinch gestures
-//! into pure [`PointerOp`] values and route every mutation through [`App::apply`],
+//! into narrow domain operation values and call the matching scoped entry point on [`App`],
 //! reusing the exact same validation, follow, staging, live-riding, and Undo invariants as
 //! keyboard and MIDI actions.
 mod binding;
-use super::Reply;
 use crate::document::CoalesceKey;
 use crate::layout::{DeckKind, DropZone, SplitAxis, SplitId, TileId, WorkspacePreset};
 use crate::*;
@@ -138,67 +138,34 @@ pub enum PatternNoteSource {
     Dragged { step: usize, midi: u8 },
 }
 
-mod control;
-mod drag;
-mod graph;
-mod lens;
-pub use graph::GraphOp;
-pub use lens::{HoverItem, LensHover, LensSource};
-pub use sample::SampleOp;
-pub use sound::SoundOp;
-mod material;
-mod mixer;
-mod overlay;
-pub use crate::state::OverlayStamp;
-pub(super) use overlay::SheetResult;
-pub use overlay::{RingOp, SheetOp};
-mod performance;
-mod sample;
-mod score;
-mod sound;
-mod viewport;
-pub use viewport::{TimeAnchor, ViewportTarget};
+pub(in crate::controller) mod control;
+pub(in crate::controller) mod drag;
+pub(in crate::controller) mod graph;
+pub(in crate::controller) mod lens;
+pub(in crate::controller) mod material;
+pub(in crate::controller) mod mixer;
+pub(in crate::controller) mod overlay;
+pub(in crate::controller) mod performance;
+pub(in crate::controller) mod sample;
+pub(in crate::controller) mod score;
+pub(in crate::controller) mod sound;
+pub(in crate::controller) mod viewport;
 mod workspace;
+
+pub use crate::state::OverlayStamp;
+pub use control::ControlOp;
+pub use drag::DragOp;
+pub use graph::GraphOp;
+pub use lens::{HoverItem, LensHover, LensOp, LensSource};
+pub use material::MaterialOp;
+pub use mixer::MixerOp;
+pub use overlay::{OverlayOp, RingOp, SheetOp};
+pub use performance::PerformanceOp;
+pub use sample::SampleOp;
+pub use score::ScoreOp;
+pub use sound::{ChainOp, SoundOp};
+pub use viewport::{TimeAnchor, ViewportOp, ViewportTarget};
 pub use workspace::WorkspaceOp;
-
-// One declaration connects each typed command to the shared dispatch
-// boundary. The private domain dispatchers cannot bypass it from a frontend.
-macro_rules! pointer_operations {
-    ($( $module:ident : $variant:ident ($op:ident) ),+ $(,)?) => {
-        $(
-            pub use self::$module::$op;
-
-            impl From<$op> for Command {
-                fn from(value: $op) -> Self {
-                    Self::Pointer(PointerOp::$variant(value))
-                }
-            }
-
-            impl From<$op> for PointerOp {
-                fn from(value: $op) -> Self {
-                    Self::$variant(value)
-                }
-            }
-        )+
-
-        /// Typed operations accepted by [`App::apply`].
-        #[derive(Clone, Debug, PartialEq)]
-        pub enum PointerOp { $( $variant($op) ),+ }
-
-    };
-}
-pointer_operations! {
-    control: Control(ControlOp),
-    drag: Drag(DragOp),
-    lens: Lens(LensOp),
-    material: Material(MaterialOp),
-    mixer: Mixer(MixerOp),
-    overlay: Overlay(OverlayOp),
-    performance: Performance(PerformanceOp),
-    score: Score(ScoreOp),
-    sound: Chain(ChainOp),
-    viewport: Viewport(ViewportOp),
-}
 
 mod scroll;
 
@@ -235,8 +202,7 @@ pub(crate) fn choose_petal(
         }
         None
     }
-    app.apply(Command::OpenMenu(target, RadialOrigin::Keyboard))
-        .unwrap();
+    app.open_menu(target, RadialOrigin::Keyboard).unwrap();
     let ring = app
         .editor()
         .overlays()
@@ -251,7 +217,7 @@ pub(crate) fn choose_petal(
             .overlay_stamp()
             .unwrap()
             .respond(SheetOp::Ring(RingOp::Activate { index }));
-        app.apply(action).unwrap();
+        app.pointer_overlay(action).unwrap();
     }
 }
 
@@ -265,17 +231,17 @@ pub(crate) fn select_module(app: &mut crate::App, rack: Id, module: u16) {
         .unwrap();
     let index = zone.modules.iter().position(|m| m.id == module).unwrap();
     if app.editor().detail_rack() != Some(RackRef::Rack(rack)) {
-        app.apply(StudioCommand::OpenRack(RackRef::Rack(rack)))
+        app.studio(StudioCommand::OpenRack(RackRef::Rack(rack)))
             .unwrap();
     }
-    app.apply(StudioCommand::SetRackTab(RackTab::Panel))
+    app.studio(StudioCommand::SetRackTab(RackTab::Panel))
         .unwrap();
-    app.apply(Cursor::Panel(index + 1)).unwrap();
+    app.view(Cursor::Panel(index + 1)).unwrap();
 }
 
 #[cfg(test)]
 pub(crate) fn open_waveform(app: &mut crate::App, key: cadence_core::rack::ModuleSampleKey) {
-    app.apply(StudioCommand::OpenRack(RackRef::Rack(key.rack_id)))
+    app.studio(StudioCommand::OpenRack(RackRef::Rack(key.rack_id)))
         .unwrap();
     let patch = app.document().project().voice_patch(key.rack_id).unwrap();
     let zone = patch
@@ -283,9 +249,9 @@ pub(crate) fn open_waveform(app: &mut crate::App, key: cadence_core::rack::Modul
         .iter()
         .position(|z| z.id == key.zone_id)
         .unwrap();
-    app.apply(focused_test_source(app).sound(SoundOp::SelectRackZone(zone)))
+    app.pointer_lens(focused_test_source(app).sound(SoundOp::SelectRackZone(zone)))
         .unwrap();
-    app.apply(focused_test_source(app).sound(SoundOp::OpenRackSampleDeck {
+    app.pointer_lens(focused_test_source(app).sound(SoundOp::OpenRackSampleDeck {
         module_id: key.module_id,
     }))
     .unwrap();
@@ -295,7 +261,7 @@ pub(crate) fn open_waveform(app: &mut crate::App, key: cadence_core::rack::Modul
 pub(crate) fn choose_graph(app: &mut crate::App, target: crate::view::CompositionTarget) {
     let columns = crate::view::CompositionTarget::columns(app.document().project());
     let (col, row) = crate::workspace::GraphPage::locate(&columns, target).unwrap();
-    app.apply(focused_test_source(app).graph(GraphOp::SelectNode {
+    app.pointer_lens(focused_test_source(app).graph(GraphOp::SelectNode {
         col,
         row,
         open: false,

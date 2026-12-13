@@ -166,14 +166,13 @@ pub(super) fn step_marquee_drag(
             let key = (s0.min(s1), s0.max(s1), usize::from(m0), usize::from(m1));
             if *last_box != Some(key) {
                 *last_box = Some(key);
-                apply_op(
-                    app,
-                    MaterialOp::MarqueeSelectPatternNotes {
+                record_outcome(
+                    app.pointer_material(MaterialOp::MarqueeSelectPatternNotes {
                         start_step: key.0,
                         end_step: key.1,
                         min_midi: m0,
                         max_midi: m1,
-                    },
+                    }),
                     outcome,
                     redraw,
                 );
@@ -194,12 +193,11 @@ pub(super) fn step_marquee_drag(
             let key = (origin_step.min(end_step), origin_step.max(end_step), 0, 0);
             if *last_box != Some(key) {
                 *last_box = Some(key);
-                apply_op(
-                    app,
-                    MaterialOp::MarqueeSelectPatternSteps {
+                record_outcome(
+                    app.pointer_material(MaterialOp::MarqueeSelectPatternSteps {
                         start_step: key.0,
                         end_step: key.1,
-                    },
+                    }),
                     outcome,
                     redraw,
                 );
@@ -223,14 +221,13 @@ pub(super) fn step_marquee_drag(
             );
             if *last_box != Some(key) {
                 *last_box = Some(key);
-                apply_op(
-                    app,
-                    ScoreOp::MarqueeSelectArrange {
+                record_outcome(
+                    app.pointer_score(ScoreOp::MarqueeSelectArrange {
                         start_row: key.0,
                         end_row: key.1,
                         start_step: s0.min(s1),
                         end_step: s0.max(s1),
-                    },
+                    }),
                     outcome,
                     redraw,
                 );
@@ -251,12 +248,11 @@ pub(super) fn step_marquee_drag(
                 let key = (min_bar, max_bar, 0, 0);
                 if *last_box != Some(key) {
                     *last_box = Some(key);
-                    apply_op(
-                        app,
-                        PerformanceOp::MarqueeSelectTakeBars {
+                    record_outcome(
+                        app.pointer_performance(PerformanceOp::MarqueeSelectTakeBars {
                             start_bar: min_bar,
                             end_bar: max_bar,
-                        },
+                        }),
                         outcome,
                         redraw,
                     );

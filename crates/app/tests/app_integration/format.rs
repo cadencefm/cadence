@@ -1,7 +1,6 @@
 //! Session document persistence tests: `LiveFlags` outside undo, single-newline save hygiene,
 //! stale-flag pruning, and `Launchable` lifecycle invariants.
 use crate::common::{demo_app, hermetic_app};
-use cadence_app::Action;
 use cadence_core::{
     material::{Launchable, LiveFlags, NodeBody, PhaseMode, Project},
     mixer::RackRef,
@@ -18,25 +17,24 @@ fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
     let rack = RackRef::Rack(app.document().project().racks[0].id);
 
     let rev0 = app.document().revision();
-    app.apply(Action::SetLaneMuted {
-        lane: lead,
-        muted: true,
-    })
-    .unwrap();
-    app.apply(Action::SetRackSolo { rack, solo: true }).unwrap();
+    app.live(cadence_app::LiveOp::set_lane_muted(lead, true))
+        .unwrap();
+    app.live(cadence_app::LiveOp::set_rack_solo(rack, true))
+        .unwrap();
     assert_eq!(app.document().revision(), rev0, "flags never bump revision");
     assert!(app.document().dirty(), "flags mark document dirty for save");
 
     // Material edit + undo preserves live flags.
-    app.apply(Action::SetTempo { bpm: 144.0 }).unwrap();
+    app.author(cadence_app::ScoreEdit::SetTempo { bpm: 144.0 })
+        .unwrap();
     assert_eq!(app.document().revision(), rev0 + 1);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project().bpm.as_f64(), 136.0);
     assert!(app.document().flags().lane_muted(lead));
     assert!(app.document().flags().rack_solo(rack));
 
     // Save writes exactly one trailing newline and reloads cleanly via load_document.
-    app.apply(cadence_app::Action::Save {
+    app.session(cadence_app::SessionOp::Save {
         path: (path).to_owned(),
     })
     .unwrap();
@@ -67,8 +65,9 @@ fn launching_nodes_never_bumps_revision_and_launchable_lifecycle_holds() {
     let lead = app.document().project().lanes[0].id;
     let entry = app.document().project().lanes[0].launch[0];
     let rev = app.document().revision();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(Action::Launch {
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
+    app.live(cadence_app::LiveOp::Launch {
         lane: lead,
         entry,
         at: None,
@@ -80,14 +79,14 @@ fn launching_nodes_never_bumps_revision_and_launchable_lifecycle_holds() {
         "launching never bumps revision"
     );
     assert!(
-        !app.apply(Action::Undo).unwrap().changed,
+        !app.author(cadence_app::HistoryStep::Undo).unwrap().changed,
         "launching creates no undo entry"
     );
 
     // Adding a launchable registers it on `lane.launch`, updating preserves uniqueness,
     // and deleting the node removes it from every `lane.launch` in the same transaction.
     let bass_lane = app.document().project().lanes[1].id;
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Spare".into()),
         body: NodeBody::Notes {
             length_steps: 16,
@@ -103,7 +102,7 @@ fn launching_nodes_never_bumps_revision_and_launchable_lifecycle_holds() {
         .find(|n| n.name_str() == Some("Spare"))
         .unwrap()
         .id;
-    app.apply(Action::AddLaunchable {
+    app.author(cadence_app::ScoreEdit::AddLaunchable {
         lane: bass_lane,
         entry: Launchable {
             node: spare_id,
@@ -120,7 +119,8 @@ fn launching_nodes_never_bumps_revision_and_launchable_lifecycle_holds() {
         .launch
         .iter()
         .any(|e| e.node == spare_id && e.phase == PhaseMode::Restart));
-    app.apply(Action::DeleteNode { node: spare_id }).unwrap();
+    app.author(cadence_app::MaterialEdit::DeleteNode { node: spare_id })
+        .unwrap();
     assert!(
         app.document()
             .project()

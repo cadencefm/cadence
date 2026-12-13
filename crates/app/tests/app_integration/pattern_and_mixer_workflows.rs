@@ -6,7 +6,7 @@ use cadence_app::view::{DeckView, OverlayView, PatternContentView, PatternDeckVi
 use cadence_app::workflow::SoundChoice;
 use cadence_app::StudioCommand;
 use cadence_app::{
-    Action, App, ControlTarget, Detail, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, PlacedSound,
+    App, ControlTarget, Detail, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, PlacedSound,
 };
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
@@ -121,7 +121,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
             ..
         }
     ));
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::SetNote {
             node: notes_id,
             step: 0,
@@ -337,7 +337,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     ));
 
     // Select BaseNotes before deriving so note-source pickers preselect it cleanly.
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
 
     // 8. Follow (`Shift+D` -> 'l') + in-place `r` (starts on Operation!)
     app.press_keys([
@@ -361,7 +362,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     assert!(!app.bindings().authoring());
 
     // 9. Mask (`Shift+D` -> 'm') + in-place `r`
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
         cadence_app::KeyStep::text("DerMask"),
@@ -383,7 +385,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     assert!(!app.bindings().authoring());
 
     // 10. Transpose (`Shift+D` -> 't') + in-place `r`
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
         cadence_app::KeyStep::text("DerTrans"),
@@ -413,7 +416,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     ));
 
     // 11. Velocity (`Shift+D` -> 'y') + in-place `r`
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
         cadence_app::KeyStep::text("DerVel"),
@@ -449,7 +453,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     ));
 
     // 12. Control (`Shift+D` -> 'u', fields: Notes -> ControlSource -> ControlTarget) + in-place `r`
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
         cadence_app::KeyStep::text("DerCtrl"),
@@ -547,7 +552,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     ));
 
     // 14. TimeScale (`Shift+D` -> 'x') + in-place `r`
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
         cadence_app::KeyStep::text("DerTime"),
@@ -579,7 +585,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     ));
 
     // 15. Swing (`Shift+D` -> 'w', amount 0..=45%) + in-place `r`
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
         cadence_app::KeyStep::text("DerSwing"),
@@ -611,7 +618,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     ));
 
     // 16. Ratchet (`Shift+D` -> 'r') + in-place `r`
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
         cadence_app::KeyStep::text("DerRatchet"),
@@ -641,7 +649,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     ));
 
     // 17. Shift (`Shift+D` -> 'h') + in-place `r`
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
         cadence_app::KeyStep::text("DerShift"),
@@ -672,7 +681,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     ));
 
     // 18. Reverse (`Shift+D` -> 'v') + in-place `r`
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
         cadence_app::KeyStep::text("DerRev"),
@@ -693,7 +703,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     assert!(!app.bindings().authoring());
 
     // 19. Chance (`Shift+D` -> 'c') + in-place `r`
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
         cadence_app::KeyStep::text("DerChance"),
@@ -730,7 +741,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     ));
 
     // 20. Every (`Shift+D` -> 'e', fields: EveryInterval -> Source -> AltSource) + in-place `r`
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
         cadence_app::KeyStep::text("DerEvery"),
@@ -763,7 +775,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     ));
 
     // 21. Arp (`Shift+D` -> 'p', ArpMode: u/d/p/r) + in-place `r`
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
         cadence_app::KeyStep::text("DerArp"),
@@ -800,7 +813,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     ));
 
     // 22. RangeFold (`Shift+D` -> 'o') + in-place `r`
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
         cadence_app::KeyStep::text("DerFold"),
@@ -840,7 +854,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     ));
 
     // 23. Concat (`Shift+D` -> 'n') + in-place `r` appending a 3rd node via ExtraNodes picker!
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
         cadence_app::KeyStep::text("DerConcat"),
@@ -884,7 +899,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     ));
 
     // 24. Stack (`Shift+D` -> 's') + in-place `r`
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
         cadence_app::KeyStep::text("DerStack"),
@@ -911,7 +927,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     assert!(!app.bindings().authoring());
 
     // 25. Shape (`Ctrl+N -> a` via Create menu -> 'g') + in-place `r` adding optional Gate!
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("Ctrl+n"),
         cadence_app::KeyStep::text("aDerShape"),
@@ -953,7 +970,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     ));
 
     // 26. Variation (`Shift+D` -> 'a') + in-place `r` (starts on Operation -> Notes, matching Apply)
-    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: notes_id })
+        .unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
         cadence_app::KeyStep::text("DerVar"),
@@ -983,7 +1001,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     app.press_keys(["2"]).unwrap();
 
     // 1. Rhythm clipboard: copy 4-step span from Euclidean, paste into literal Rhythm, undo atomically!
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Euc4".into()),
         body: NodeBody::Euclidean {
             pulses: 3,
@@ -1001,8 +1019,8 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
             },
         )
         .collect();
-    app.apply(cadence_app::Cursor::Step(0)).unwrap();
-    app.apply(
+    app.view(cadence_app::Cursor::Step(0)).unwrap();
+    app.pointer_material(
         cadence_app::pointer::MaterialOp::MarqueeSelectPatternSteps {
             start_step: 0,
             end_step: 3,
@@ -1010,10 +1028,10 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     )
     .unwrap();
     app.press_keys(["Ctrl+c"]).unwrap();
-    app.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
+    app.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap();
 
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("LitRhy".into()),
         body: NodeBody::Rhythm {
             steps: vec![false; 8],
@@ -1022,7 +1040,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     .unwrap();
     let lit_rhy_id = app.editor().workspace().selection().node().unwrap();
     let before_rev = app.document().revision();
-    app.apply(cadence_app::Cursor::Step(2)).unwrap();
+    app.view(cadence_app::Cursor::Step(2)).unwrap();
     app.press_keys(["Ctrl+Shift+V"]).unwrap();
     assert_eq!(
         app.document().revision(),
@@ -1035,7 +1053,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         panic!("expected literal Rhythm");
     }
     // Single step Ctrl+C/Ctrl+V: empty cell (step 0 is a rest) pastes in place; occupied step pastes after!
-    app.apply(cadence_app::Cursor::Step(2)).unwrap();
+    app.view(cadence_app::Cursor::Step(2)).unwrap();
     app.press_keys(["Ctrl+c"]).unwrap();
     assert!(
         app.status().split(" · ").any(|hint| hint
@@ -1045,7 +1063,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         "expected updated copy hint, got: {}",
         app.status()
     );
-    app.apply(cadence_app::Cursor::Step(0)).unwrap();
+    app.view(cadence_app::Cursor::Step(0)).unwrap();
     app.press_keys(["Ctrl+v"]).unwrap(); // step 0 is empty (rest) -> pastes at step 0
     assert_eq!(app.editor().workspace().material_position().step(), 0);
     assert!(
@@ -1070,7 +1088,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     }
 
     // 2. Values clipboard: span copy & paste clears stale points inside span + atomic undo + unit guard.
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Env".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Normalized,
@@ -1102,8 +1120,8 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     })
     .unwrap();
     let env_id = app.editor().workspace().selection().node().unwrap();
-    app.apply(cadence_app::Cursor::Step(0)).unwrap();
-    app.apply(
+    app.view(cadence_app::Cursor::Step(0)).unwrap();
+    app.pointer_material(
         cadence_app::pointer::MaterialOp::MarqueeSelectPatternSteps {
             start_step: 0,
             end_step: 3,
@@ -1111,10 +1129,10 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     )
     .unwrap();
     app.press_keys(["Ctrl+c"]).unwrap();
-    app.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
+    app.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap(); // captures offsets 0 (0.2) and 2 (0.9) across span=4
     let rev_before_val_paste = app.document().revision();
-    app.apply(cadence_app::Cursor::Step(8)).unwrap();
+    app.view(cadence_app::Cursor::Step(8)).unwrap();
     app.press_keys(["Ctrl+Shift+V"]).unwrap(); // writes 8:0.2, 10:0.9 and clears stale 9:0.7!
     assert_eq!(app.document().revision(), rev_before_val_paste + 1);
     assert!(
@@ -1146,9 +1164,9 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
 
     // Values `Ctrl+v` empty-cell vs occupied-cell: step 4 has no explicit point -> lands at step 4;
     // pressing `Ctrl+v` again while step 4 now has an explicit point advances to step 5.
-    app.apply(cadence_app::Cursor::Step(0)).unwrap();
+    app.view(cadence_app::Cursor::Step(0)).unwrap();
     app.press_keys(["Ctrl+c"]).unwrap();
-    app.apply(cadence_app::Cursor::Step(4)).unwrap();
+    app.view(cadence_app::Cursor::Step(4)).unwrap();
     app.press_keys(["Ctrl+v"]).unwrap();
     assert_eq!(app.editor().workspace().material_position().step(), 4);
     if let NodeBody::Values { points, .. } = &app.document().project().node(env_id).unwrap().body {
@@ -1166,7 +1184,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     }
 
     // Unit mismatch guard: pasting Normalized clipboard into Degrees node fails cleanly.
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Degs".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Degrees,
@@ -1190,7 +1208,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
 
     // 3. Action::SetValueMode + UI `V` Lens Pie (`v->w` Hold, `v->e` Ramp) + undo!
     assert!(app
-        .apply(Action::SetValueMode {
+        .author(cadence_app::MaterialEdit::SetValueMode {
             node: deg_id,
             mode: ValueMode::Ramp,
         })
@@ -1198,7 +1216,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
 
     // Set value mode on Env while focused on another node (`Degs`).
     assert_eq!(app.editor().workspace().selection().node(), Some(deg_id));
-    app.apply(Action::SetValueMode {
+    app.author(cadence_app::MaterialEdit::SetValueMode {
         node: env_id,
         mode: ValueMode::Ramp,
     })
@@ -1210,8 +1228,9 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
             ..
         }
     ));
-    app.apply(Action::SelectNode { node: env_id }).unwrap();
-    app.apply(Action::SetValueMode {
+    app.view(cadence_app::ViewOp::SelectNode { node: env_id })
+        .unwrap();
+    app.author(cadence_app::MaterialEdit::SetValueMode {
         node: env_id,
         mode: ValueMode::Hold,
     })
@@ -1223,7 +1242,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
             ..
         }
     ));
-    app.apply(Action::SetValueMode {
+    app.author(cadence_app::MaterialEdit::SetValueMode {
         node: env_id,
         mode: ValueMode::Ramp,
     })
@@ -1330,7 +1349,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         app.document().project().rack(extra_rack_id).unwrap().name,
         "PercBus"
     );
-    app.apply(Action::RenameRack {
+    app.author(cadence_app::RackOp::RenameRack {
         rack: extra_rack_id,
         name: "AuxBus".into(),
     })
@@ -1341,7 +1360,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
     );
 
     // 3. Add all 8 EffectKinds via UI `c -> 1` (`WorkflowKind::Effect`) across racks & verify Return auto-100% Mix.
-    app.apply(Action::SelectRack {
+    app.view(cadence_app::ViewOp::SelectRack {
         rack: RackRef::Rack(ret_id),
     })
     .unwrap();
@@ -1362,13 +1381,13 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
     );
 
     // Add remaining 7 FX kinds across group_id (`e`/`f`/`c`/`l`) and extra_rack_id (`d`/`t`/`h`) via UI `c -> 1`.
-    app.apply(Action::SelectRack {
+    app.view(cadence_app::ViewOp::SelectRack {
         rack: RackRef::Rack(group_id),
     })
     .unwrap();
     for key in ["e", "f", "c", "l"] {
         app.press_keys(["c", "1", key, "Enter"]).unwrap();
-        app.apply(Action::SelectRack {
+        app.view(cadence_app::ViewOp::SelectRack {
             rack: RackRef::Rack(group_id),
         })
         .unwrap();
@@ -1378,13 +1397,13 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         4
     );
 
-    app.apply(Action::SelectRack {
+    app.view(cadence_app::ViewOp::SelectRack {
         rack: RackRef::Rack(extra_rack_id),
     })
     .unwrap();
     for key in ["d", "t", "h"] {
         app.press_keys(["c", "1", key, "Enter"]).unwrap();
-        app.apply(Action::SelectRack {
+        app.view(cadence_app::ViewOp::SelectRack {
             rack: RackRef::Rack(extra_rack_id),
         })
         .unwrap();
@@ -1416,7 +1435,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx0))
         .unwrap();
-    app.apply(cadence_app::Cursor::Control(fx0_ctrl_idx))
+    app.view(cadence_app::Cursor::Control(fx0_ctrl_idx))
         .unwrap();
     app.press_keys(["q", "c", "d"]).unwrap();
     assert_eq!(
@@ -1462,7 +1481,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .any(|d| d.id == fx0));
 
     // Open Detail::Effect(fx0) and cycle `ControlTarget::EffectRack` directly via modeless nudge + delete via `Shift+X`.
-    app.apply(StudioCommand::OpenEffect(fx0)).unwrap();
+    app.studio(StudioCommand::OpenEffect(fx0)).unwrap();
     assert_eq!(app.editor().workspace().detail(), Detail::Effect(fx0));
     let rack_ctrl = app
         .controls()
@@ -1470,9 +1489,9 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::EffectRack(id) if id == fx0))
         .expect("EffectRack control in Detail::Effect");
-    app.apply(cadence_app::Cursor::Control(rack_ctrl)).unwrap();
+    app.view(cadence_app::Cursor::Control(rack_ctrl)).unwrap();
     let owner_before = app.document().project().device(fx0).unwrap().0;
-    app.apply(cadence_app::pointer::DragOp::NudgeControlRow {
+    app.pointer_drag(cadence_app::pointer::DragOp::NudgeControlRow {
         row: rack_ctrl,
         delta: 1,
     })
@@ -1496,7 +1515,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         })
         .unwrap()
         .id;
-    app.apply(Action::AddModulation {
+    app.author(cadence_app::ParamOp::AddModulation {
         name: "FxDriveMod".into(),
         target: ParamRef::Effect {
             device: fx0,
@@ -1517,11 +1536,11 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .any(|m| m.name == "FxDriveMod"));
 
     // 6. On Detail::Rack, `w` toggles rack mute while `c` opens the Mixer Add picker (`2` -> Send) + delete Send via `x` (even when modulated!).
-    app.apply(Action::SelectRack {
+    app.view(cadence_app::ViewOp::SelectRack {
         rack: RackRef::Rack(extra_rack_id),
     })
     .unwrap();
-    app.apply(cadence_app::Cursor::Control(0)).unwrap();
+    app.view(cadence_app::Cursor::Control(0)).unwrap();
     app.press_keys(["w"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "STUDIO");
     app.press_keys(["w"]).unwrap();
@@ -1547,7 +1566,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .sends
         .iter()
         .any(|s| s.target == ret_id && (s.amount - 0.45).abs() < 1e-3));
-    app.apply(Action::AddModulation {
+    app.author(cadence_app::ParamOp::AddModulation {
         name: "SendMod".into(),
         target: ParamRef::Send {
             rack: RackRef::Rack(extra_rack_id),
@@ -1570,7 +1589,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
             )
         })
         .expect("Send control on AuxBus");
-    app.apply(cadence_app::Cursor::Control(send_ctrl)).unwrap();
+    app.view(cadence_app::Cursor::Control(send_ctrl)).unwrap();
     app.press_keys(["x"]).unwrap();
     assert!(app
         .document()
@@ -1618,17 +1637,17 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Duck {id,field: Some(cadence_app::DuckField::Depth)} if id == duck_id))
         .expect("duck depth control");
-    app.apply(cadence_app::Cursor::Control(depth_idx)).unwrap();
+    app.view(cadence_app::Cursor::Control(depth_idx)).unwrap();
     let rev_before_duck_nudge = app.document().revision();
-    app.apply(cadence_app::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for _ in 0..3 {
-        app.apply(cadence_app::pointer::DragOp::NudgeControlRow {
+        app.pointer_drag(cadence_app::pointer::DragOp::NudgeControlRow {
             row: depth_idx,
             delta: 1,
         })
         .unwrap();
     }
-    app.apply(cadence_app::Command::EndDrag).unwrap();
+    app.end_drag();
     let depth_after = app
         .document()
         .project()
@@ -1679,12 +1698,12 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
     assert!((edited_duck.recovery_ms - 240.0).abs() < 1e-2);
 
     // 8. Safe Rack delete with confirmation + atomic reroute/cleanup + undo!
-    app.apply(Action::SetRackOutput {
+    app.author(cadence_app::RackOp::SetRackOutput {
         rack: extra_rack_id,
         output: RackRef::Rack(group_id),
     })
     .unwrap();
-    app.apply(Action::SelectRack {
+    app.view(cadence_app::ViewOp::SelectRack {
         rack: RackRef::Rack(group_id),
     })
     .unwrap();
@@ -1718,14 +1737,16 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
     );
 
     // 9. Typed delete actions for Duck and Rack.
-    app.apply(Action::DeleteDuck { duck: duck_id }).unwrap();
+    app.author(cadence_app::RackOp::DeleteDuck { duck: duck_id })
+        .unwrap();
     assert!(!app
         .document()
         .project()
         .ducks
         .iter()
         .any(|d| d.id == duck_id));
-    app.apply(Action::DeleteRack { rack: group_id }).unwrap();
+    app.author(cadence_app::RackOp::DeleteRack { rack: group_id })
+        .unwrap();
     assert!(app.document().project().rack(group_id).is_none());
 }
 
@@ -1744,7 +1765,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
         .find(|s| s.name == "Motion")
         .unwrap()
         .id;
-    app.apply(Action::ResizeSection {
+    app.author(cadence_app::ScoreEdit::ResizeSection {
         section: motion_id,
         length_steps: 4 * 16,
     })
@@ -1790,7 +1811,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert_eq!(bridge.length_steps, 4 * 16);
     // Arrange cursor is now at Bridge's start; edit via `r` (`WorkflowKind::EditSection`):
     // the form renames and resizes the section and moves the instance under the cursor.
-    app.apply(cadence_app::Cursor::Score(None, 8 * 16)).unwrap();
+    app.view(cadence_app::Cursor::Score(None, 8 * 16)).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("rBridgeOut"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -1811,7 +1832,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert_eq!(placed_at(&app), [9 * 16]);
     assert_eq!(edited.length_steps, 2 * 16);
     // Delete via `Shift+X` in Arrange (Confirm guarded) + undo!
-    app.apply(cadence_app::Cursor::Score(None, 9 * 16)).unwrap();
+    app.view(cadence_app::Cursor::Score(None, 9 * 16)).unwrap();
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "CONFIRM");
     app.press_keys(["y"]).unwrap();
@@ -1857,7 +1878,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
 
     // 3. Placement `phase` & `offset_steps` direct editing via Score inline bar & Orbit drag with undo coalescing!
     let pl_id = app.document().project().lanes[0].placements[0].id;
-    app.apply(Action::SelectPlacement { placement: pl_id })
+    app.view(cadence_app::ViewOp::SelectPlacement { placement: pl_id })
         .unwrap();
     assert_eq!(
         app.editor().workspace().selection().placement(),
@@ -1865,7 +1886,7 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     );
 
     let phase_before = app.document().project().placement(pl_id).unwrap().1.phase;
-    app.apply(cadence_app::pointer::ScoreOp::CyclePlacementPhase {
+    app.pointer_score(cadence_app::pointer::ScoreOp::CyclePlacementPhase {
         placement_id: pl_id,
     })
     .unwrap();
@@ -1881,15 +1902,15 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
         .unwrap()
         .1
         .offset_steps;
-    app.apply(cadence_app::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for delta in 1..=3 {
-        app.apply(cadence_app::pointer::DragOp::SetPlacementOffset {
+        app.pointer_drag(cadence_app::pointer::DragOp::SetPlacementOffset {
             placement_id: pl_id,
             offset_steps: offset_before + delta,
         })
         .unwrap();
     }
-    app.apply(cadence_app::Command::EndDrag).unwrap();
+    app.end_drag();
     assert_eq!(
         app.document()
             .project()
@@ -2003,7 +2024,7 @@ fn seeded_degrees_view_and_resize_nodes() {
     let mut app = empty_app();
 
     // 1. Action::ResizeNode works on literal Notes (preserving authored events) and Euclidean (clamping pulses/rotation).
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("ArpNotes".into()),
         body: NodeBody::Notes {
             length_steps: 16,
@@ -2013,7 +2034,7 @@ fn seeded_degrees_view_and_resize_nodes() {
     .unwrap();
     let notes_id = app.editor().workspace().selection().node().unwrap();
 
-    app.apply(Action::ResizeNode {
+    app.author(cadence_app::MaterialEdit::ResizeNode {
         node: notes_id,
         length: 32,
     })
@@ -2026,7 +2047,7 @@ fn seeded_degrees_view_and_resize_nodes() {
         }
     );
 
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("EucBeat".into()),
         body: NodeBody::Euclidean {
             pulses: 11,
@@ -2043,7 +2064,7 @@ fn seeded_degrees_view_and_resize_nodes() {
         .find(|n| n.name_str() == Some("EucBeat"))
         .unwrap()
         .id;
-    app.apply(Action::ResizeNode {
+    app.author(cadence_app::MaterialEdit::ResizeNode {
         node: euc_id,
         length: 8,
     })
@@ -2058,7 +2079,7 @@ fn seeded_degrees_view_and_resize_nodes() {
     );
 
     // 2. PatternDeckView projects SeededValues(Degrees) and derived Values(Degrees) as Degrees.
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("SeedDeg".into()),
         body: NodeBody::SeededValues {
             unit: ValueUnit::Degrees,
@@ -2077,7 +2098,8 @@ fn seeded_degrees_view_and_resize_nodes() {
         .find(|n| n.name_str() == Some("SeedDeg"))
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: seed_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: seed_id })
+        .unwrap();
     let pview = pattern_view(&mut app);
     assert!(!pview.editable_literal);
     assert!(!pview.is_placement_scope);
@@ -2095,7 +2117,7 @@ fn seeded_degrees_view_and_resize_nodes() {
         other => panic!("expected Values view for SeededValues(Degrees), got {other:?}"),
     }
 
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("ShiftedDeg".into()),
         body: NodeBody::Apply {
             op: TransformOp::Shift { steps: 2 },
@@ -2113,7 +2135,8 @@ fn seeded_degrees_view_and_resize_nodes() {
         .find(|n| n.name_str() == Some("ShiftedDeg"))
         .unwrap()
         .id;
-    app.apply(Action::SelectNode { node: shifted_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: shifted_id })
+        .unwrap();
     let pview2 = pattern_view(&mut app);
     assert!(!pview2.editable_literal);
     assert!(!pview2.is_placement_scope);
@@ -2135,13 +2158,13 @@ fn typed_mixer_actions_delete_fx_or_macro_and_update_duck() {
     let mut app = demo_app();
 
     // 1. Typed mixer Actions: CreateRack, SetRackOutput, MoveEffect (JSON Request), DeleteEffect, and ClearMacro.
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "SubBus".into(),
         role: RackRole::Bus,
         sound: None,
     })
     .unwrap();
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "AltBus".into(),
         role: RackRole::Bus,
         sound: None,
@@ -2164,7 +2187,7 @@ fn typed_mixer_actions_delete_fx_or_macro_and_update_duck() {
         .unwrap()
         .id;
     let voice_id = app.document().project().voice_racks().next().unwrap().id;
-    app.apply(Action::SetRackOutput {
+    app.author(cadence_app::RackOp::SetRackOutput {
         rack: voice_id,
         output: RackRef::Rack(alt_bus_id),
     })
@@ -2174,20 +2197,18 @@ fn typed_mixer_actions_delete_fx_or_macro_and_update_duck() {
         RackRef::Rack(alt_bus_id)
     );
 
-    app.apply(Action::AddEffect {
+    app.author(cadence_app::RackOp::AddEffect {
         rack: RackRef::Master,
         kind: cadence_core::mixer::EffectKindTag::Drive,
     })
     .unwrap();
     let fx_id = app.document().project().master.chain.last().unwrap().id;
-    app.apply_checked(
-        None,
-        Action::MoveEffect {
-            device: fx_id,
-            rack: RackRef::Rack(bus_id),
-            position: 0,
-        },
-    )
+    app.check_revision(None).unwrap();
+    app.author(cadence_app::RackOp::MoveEffect {
+        device: fx_id,
+        rack: RackRef::Rack(bus_id),
+        position: 0,
+    })
     .unwrap();
     assert!(app
         .document()
@@ -2198,28 +2219,31 @@ fn typed_mixer_actions_delete_fx_or_macro_and_update_duck() {
         .iter()
         .any(|d| d.id == fx_id));
 
-    app.apply(Action::DeleteEffect { device: fx_id }).unwrap();
+    app.author(cadence_app::RackOp::DeleteEffect { device: fx_id })
+        .unwrap();
     assert!(app.document().project().device(fx_id).is_none());
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(app.document().project().device(fx_id).is_some());
 
-    app.apply(Action::DeleteEffect { device: fx_id }).unwrap();
+    app.author(cadence_app::RackOp::DeleteEffect { device: fx_id })
+        .unwrap();
     assert!(app.document().project().device(fx_id).is_none());
 
-    app.apply(Action::RenameMacro {
+    app.author(cadence_app::ParamOp::RenameMacro {
         index: 0,
         name: "FilterSweep".into(),
     })
     .unwrap();
     assert!(app.document().project().macro_control(0).is_some());
-    app.apply(Action::ClearMacro { index: 0 }).unwrap();
+    app.author(cadence_app::ParamOp::ClearMacro { index: 0 })
+        .unwrap();
     assert!(app.document().project().macro_control(0).is_none());
 
     // 2. AddDuck + UpdateDuck edits an existing duck in-place cleanly.
     let src_lane = app.document().project().lanes[0].id;
     let dst_rack = RackRef::Rack(app.document().project().racks[1].id);
     let ducks_before = app.document().project().ducks.len();
-    app.apply(Action::AddDuck {
+    app.author(cadence_app::RackOp::AddDuck {
         name: "PumpA".into(),
         source_lane: src_lane,
         target: dst_rack,
@@ -2229,7 +2253,7 @@ fn typed_mixer_actions_delete_fx_or_macro_and_update_duck() {
     .unwrap();
     assert_eq!(app.document().project().ducks.len(), ducks_before + 1);
     let duck_id = app.document().project().ducks.last().unwrap().id;
-    app.apply(Action::UpdateDuck {
+    app.author(cadence_app::RackOp::UpdateDuck {
         duck: duck_id,
         name: None,
         source_lane: None,
@@ -2270,7 +2294,7 @@ fn clip_meter_clearing_via_c_tc_and_palette_plus_count_row_status() {
             .unwrap()
             .id,
     );
-    app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(bus))
+    app.pointer_mixer(cadence_app::pointer::MixerOp::SelectMixerRack(bus))
         .unwrap();
     app.press_keys(["q", "r", "e"]).unwrap();
     assert_eq!(app.editor().workspace().detail(), Detail::Rack(bus));
@@ -2312,8 +2336,9 @@ fn effect_rename_action_shortcuts_and_commands() {
         .unwrap()
         .id;
     let bus_ref = RackRef::Rack(bus_id);
-    app.apply(Action::SelectRack { rack: bus_ref }).unwrap();
-    app.apply(Action::AddEffect {
+    app.view(cadence_app::ViewOp::SelectRack { rack: bus_ref })
+        .unwrap();
+    app.author(cadence_app::RackOp::AddEffect {
         rack: bus_ref,
         kind: cadence_core::mixer::EffectKindTag::Eq,
     })
@@ -2337,7 +2362,7 @@ fn effect_rename_action_shortcuts_and_commands() {
         .clone();
 
     // 1. Direct Action::RenameEffect + Undo / Redo + validation.
-    app.apply(Action::RenameEffect {
+    app.author(cadence_app::RackOp::RenameEffect {
         device: fx_id,
         name: "  Vocal Sculpt  ".into(),
     })
@@ -2346,31 +2371,31 @@ fn effect_rename_action_shortcuts_and_commands() {
         app.document().project().device(fx_id).unwrap().1.name,
         "Vocal Sculpt"
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document().project().device(fx_id).unwrap().1.name,
         orig_name
     );
-    app.apply(Action::Redo).unwrap();
+    app.author(cadence_app::HistoryStep::Redo).unwrap();
     assert_eq!(
         app.document().project().device(fx_id).unwrap().1.name,
         "Vocal Sculpt"
     );
     assert!(app
-        .apply(Action::RenameEffect {
+        .author(cadence_app::RackOp::RenameEffect {
             device: fx_id,
             name: "   ".into(),
         })
         .is_err());
     assert!(app
-        .apply(Action::RenameEffect {
+        .author(cadence_app::RackOp::RenameEffect {
             device: fx_id,
             name: "x".repeat(81),
         })
         .is_err());
 
     // 2. `r` in Detail::Effect renames that effect.
-    app.apply(StudioCommand::OpenEffect(fx_id)).unwrap();
+    app.studio(StudioCommand::OpenEffect(fx_id)).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("rWarm EQ"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -2382,7 +2407,8 @@ fn effect_rename_action_shortcuts_and_commands() {
     );
 
     // 3. `r` on focused MixerSlot::Insert in Mixer (`4`) renames that effect.
-    app.apply(Action::SelectRack { rack: bus_ref }).unwrap();
+    app.view(cadence_app::ViewOp::SelectRack { rack: bus_ref })
+        .unwrap();
     app.press_keys(["4"]).unwrap();
     let insert_idx = app
         .document()
@@ -2393,7 +2419,7 @@ fn effect_rename_action_shortcuts_and_commands() {
         .iter()
         .position(|d| d.id == fx_id)
         .unwrap();
-    app.apply(cadence_app::Cursor::Mixer(cadence_app::MixerSlot::Insert(
+    app.view(cadence_app::Cursor::Mixer(cadence_app::MixerSlot::Insert(
         insert_idx,
     )))
     .unwrap();
@@ -2408,14 +2434,14 @@ fn effect_rename_action_shortcuts_and_commands() {
     );
 
     // 4. `r` on focused ControlTarget::Effect in Detail::Rack renames that effect.
-    app.apply(StudioCommand::OpenRack(bus_ref)).unwrap();
+    app.studio(StudioCommand::OpenRack(bus_ref)).unwrap();
     let fx_row = app
         .controls()
         .rows()
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx_id))
         .expect("Effect row in Detail::Rack");
-    app.apply(cadence_app::Cursor::Control(fx_row)).unwrap();
+    app.view(cadence_app::Cursor::Control(fx_row)).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("rFinal EQ"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -2439,8 +2465,9 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_rack_detail() {
         .unwrap()
         .id;
     let bus_ref = RackRef::Rack(bus_id);
-    app.apply(Action::SelectRack { rack: bus_ref }).unwrap();
-    app.apply(Action::AddEffect {
+    app.view(cadence_app::ViewOp::SelectRack { rack: bus_ref })
+        .unwrap();
+    app.author(cadence_app::RackOp::AddEffect {
         rack: bus_ref,
         kind: cadence_core::mixer::EffectKindTag::Drive,
     })
@@ -2457,16 +2484,17 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_rack_detail() {
     let insert_idx = app.document().project().rack(bus_id).unwrap().chain.len() - 1;
 
     // 1. Mixer (`4`): `w` toggles bypass (and ignores repeat); `q -> c -> r` opens MoveEffect.
-    app.apply(Action::SelectRack { rack: bus_ref }).unwrap();
+    app.view(cadence_app::ViewOp::SelectRack { rack: bus_ref })
+        .unwrap();
     app.press_keys(["4"]).unwrap();
-    app.apply(cadence_app::Cursor::Mixer(cadence_app::MixerSlot::Insert(
+    app.view(cadence_app::Cursor::Mixer(cadence_app::MixerSlot::Insert(
         insert_idx,
     )))
     .unwrap();
     assert!(!app.document().project().device(fx_id).unwrap().1.bypassed);
     app.press_keys(["w"]).unwrap();
     assert!(app.document().project().device(fx_id).unwrap().1.bypassed);
-    app.apply(KeyEvent::new_with_kind(
+    app.key(KeyEvent::new_with_kind(
         KeyCode::Char('w'),
         KeyModifiers::NONE,
         KeyEventKind::Repeat,
@@ -2482,7 +2510,7 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_rack_detail() {
 
     // 2. Detail::Rack (Bus): `w` toggles bypass on focused ControlTarget::Effect, `q -> c -> r` opens MoveEffect picker,
     //    and `w` toggles rack mute on non-Effect rows!
-    app.apply(StudioCommand::OpenRack(bus_ref)).unwrap();
+    app.studio(StudioCommand::OpenRack(bus_ref)).unwrap();
     assert_eq!(app.editor().workspace().detail(), Detail::Rack(bus_ref));
     let fx_row = app
         .controls()
@@ -2490,7 +2518,7 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_rack_detail() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx_id))
         .expect("Effect row");
-    app.apply(cadence_app::Cursor::Control(fx_row)).unwrap();
+    app.view(cadence_app::Cursor::Control(fx_row)).unwrap();
     app.press_keys(["w"]).unwrap();
     assert!(!app.document().project().device(fx_id).unwrap().1.bypassed);
     app.press_keys(["q", "c", "r"]).unwrap();
@@ -2503,8 +2531,7 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_rack_detail() {
         .iter()
         .position(|c| c.group == "ROUTING")
         .expect("ROUTING row");
-    app.apply(cadence_app::Cursor::Control(routing_row))
-        .unwrap();
+    app.view(cadence_app::Cursor::Control(routing_row)).unwrap();
     app.press_keys(["w"]).unwrap();
     assert!(app.document().flags().rack_muted(bus_ref));
 }
@@ -2572,7 +2599,8 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     });
 
     let mut app = App::new_in_memory(project, "synthetic-sends.json".into()).unwrap();
-    app.apply(Action::SelectRack { rack: r0_ref }).unwrap();
+    app.view(cadence_app::ViewOp::SelectRack { rack: r0_ref })
+        .unwrap();
     app.press_keys(["4"]).unwrap();
 
     // 1. Both synthetic sends appear in `mixer_slots_for` (Return rack still omits Output).
@@ -2585,7 +2613,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         .contains(&cadence_app::MixerSlot::Output));
 
     // 2. Focus synthetic Mod-only send (index 1) in Mixer: MIDI-learnable!
-    app.apply(cadence_app::Cursor::Mixer(cadence_app::MixerSlot::Send(1)))
+    app.view(cadence_app::Cursor::Mixer(cadence_app::MixerSlot::Send(1)))
         .unwrap();
     let learn = app
         .midi_surface()
@@ -2616,7 +2644,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         .out
         .sends
         .is_empty());
-    app.apply(cadence_app::pointer::DragOp::SetParamNormalized {
+    app.pointer_drag(cadence_app::pointer::DragOp::SetParamNormalized {
         address: throw,
         norm: 0.51,
     })
@@ -2640,7 +2668,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
 
     //    Writing that send materializes an explicit RackSend AND re-anchors `mixer_slot`
     //    to the newly materialized send (which moved to index 0)!
-    app.apply(Action::SetParam {
+    app.author(cadence_app::ParamOp::SetParam {
         address: throw,
         value: 0.01,
     })
@@ -2656,7 +2684,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     );
 
     // 4. Open Detail::Rack: synthetic Macro-only send is visible, MIDI-learnable, and materializes via Enter!
-    app.apply(StudioCommand::OpenRack(r0_ref)).unwrap();
+    app.studio(StudioCommand::OpenRack(r0_ref)).unwrap();
     let macro_send_addr = ParamRef::Send {
         rack: r0_ref,
         target: ret_macro_id,
@@ -2667,7 +2695,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Param(a) if a == macro_send_addr))
         .expect("Macro-only synthetic send in Detail::Rack");
-    app.apply(cadence_app::Cursor::Control(send_row)).unwrap();
+    app.view(cadence_app::Cursor::Control(send_row)).unwrap();
     let detail_learn = app
         .midi_surface()
         .learn_target_from_focus()
@@ -2697,7 +2725,7 @@ fn filter_env_source_picker_includes_long_nodes_and_gs_jumps_to_node() {
     use cadence_core::mixer::{EffectKind, FilterPatch};
 
     let mut app = empty_app();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("HarmDeg".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Degrees,
@@ -2716,7 +2744,7 @@ fn filter_env_source_picker_includes_long_nodes_and_gs_jumps_to_node() {
         },
     })
     .unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("LongSweep".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Normalized,
@@ -2744,7 +2772,7 @@ fn filter_env_source_picker_includes_long_nodes_and_gs_jumps_to_node() {
         .unwrap()
         .id;
 
-    app.apply(Action::AddEffect {
+    app.author(cadence_app::RackOp::AddEffect {
         rack: RackRef::Master,
         kind: cadence_core::mixer::EffectKindTag::Filter,
     })
@@ -2758,7 +2786,7 @@ fn filter_env_source_picker_includes_long_nodes_and_gs_jumps_to_node() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::FilterEnvSource(id) if id == fx_id))
         .expect("FilterEnvSource row");
-    app.apply(cadence_app::Cursor::Control(src_row)).unwrap();
+    app.view(cadence_app::Cursor::Control(src_row)).unwrap();
 
     // 1. Pressing `g -> e -> s` while on Groove Bank keeps us on Filter with an informative status.
     app.press_keys(["g", "e", "s"]).unwrap();
@@ -2805,7 +2833,7 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
     let mut app = demo_app();
     let r0_id = app.document().project().racks[0].id;
     let r0_ref = RackRef::Rack(r0_id);
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "SubBus".into(),
         role: RackRole::Bus,
         sound: None,
@@ -2822,15 +2850,16 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
 
     // 1. `Enter` on Detail::Rack Output opens the bus route picker directly.
     app.press_keys(["4"]).unwrap();
-    app.apply(Action::SelectRack { rack: r0_ref }).unwrap();
-    app.apply(StudioCommand::OpenRack(r0_ref)).unwrap();
+    app.view(cadence_app::ViewOp::SelectRack { rack: r0_ref })
+        .unwrap();
+    app.studio(StudioCommand::OpenRack(r0_ref)).unwrap();
     let out_row = app
         .controls()
         .rows()
         .iter()
         .position(|c| matches!(c.target, ControlTarget::RackOutput(id) if id == r0_id))
         .expect("RackOutput control");
-    app.apply(cadence_app::Cursor::Control(out_row)).unwrap();
+    app.view(cadence_app::Cursor::Control(out_row)).unwrap();
     app.press_keys(["Enter"]).unwrap();
     let pv = app
         .projection(&Default::default())
@@ -2850,7 +2879,7 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
 
     // 2. Create a Duck on r0 and test exact ValueInput on duck depth & duck recovery in Detail::Rack.
     let src_lane = app.document().project().lanes[0].id;
-    app.apply(Action::AddDuck {
+    app.author(cadence_app::RackOp::AddDuck {
         name: "Pump".into(),
         source_lane: src_lane,
         target: r0_ref,
@@ -2865,7 +2894,7 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Duck {id,field: Some(cadence_app::DuckField::Depth)} if id == duck_id))
         .expect("duck depth control");
-    app.apply(cadence_app::Cursor::Control(depth_row)).unwrap();
+    app.view(cadence_app::Cursor::Control(depth_row)).unwrap();
     app.press_keys(["Enter", "7", "2", "%", "Enter"]).unwrap();
     let duck = app
         .document()
@@ -2881,7 +2910,7 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Duck {id,field: Some(cadence_app::DuckField::Recovery)} if id == duck_id))
         .expect("duck recovery control");
-    app.apply(cadence_app::Cursor::Control(rec_row)).unwrap();
+    app.view(cadence_app::Cursor::Control(rec_row)).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("320ms"),
@@ -2898,7 +2927,8 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
     assert!((duck.recovery_ms - 320.0).abs() < 1e-3);
 
     // 3. In Mixer (`4`), `Enter` on MixerSlot::Duck opens exact duck depth ValueInput, and `r` opens EditDuck!
-    app.apply(Action::SelectRack { rack: r0_ref }).unwrap();
+    app.view(cadence_app::ViewOp::SelectRack { rack: r0_ref })
+        .unwrap();
     app.press_keys(["4"]).unwrap();
     let duck_idx = app
         .document()
@@ -2908,7 +2938,7 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
         .filter(|d| d.target == r0_ref)
         .position(|d| d.id == duck_id)
         .unwrap();
-    app.apply(cadence_app::Cursor::Mixer(cadence_app::MixerSlot::Duck(
+    app.view(cadence_app::Cursor::Mixer(cadence_app::MixerSlot::Duck(
         duck_idx,
     )))
     .unwrap();
@@ -2952,7 +2982,7 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
 #[test]
 fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
     let mut app = empty_app();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Hats".into()),
         body: NodeBody::Notes {
             length_steps: 4,
@@ -2961,7 +2991,7 @@ fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
     })
     .unwrap();
     let hats = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Loose".into()),
         body: NodeBody::Apply {
             op: TransformOp::Chance {
@@ -2988,15 +3018,15 @@ fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
         node: loose,
         param: cadence_core::params::NodeParam::ChanceProb,
     };
-    app.apply(cadence_app::Command::BeginDrag).unwrap();
+    app.begin_drag();
     for norm in [0.65, 0.60, 0.55] {
-        app.apply(cadence_app::pointer::DragOp::SetParamNormalized {
+        app.pointer_drag(cadence_app::pointer::DragOp::SetParamNormalized {
             address: prob_addr,
             norm,
         })
         .unwrap();
     }
-    app.apply(cadence_app::Command::EndDrag).unwrap();
+    app.end_drag();
     let probability = |app: &App| match app.document().project().node(loose).unwrap().body {
         NodeBody::Apply {
             op: TransformOp::Chance { probability, .. },
@@ -3011,20 +3041,20 @@ fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
     assert!((probability(&app) - 0.70).abs() < 1e-6);
 
     // Dragging up to 100% clamps at 1.0 and further drags at the bound change nothing.
-    app.apply(cadence_app::pointer::DragOp::SetParamNormalized {
+    app.pointer_drag(cadence_app::pointer::DragOp::SetParamNormalized {
         address: prob_addr,
         norm: 0.85,
     })
     .unwrap();
     assert!((probability(&app) - 0.85).abs() < 1e-6);
-    app.apply(cadence_app::pointer::DragOp::SetParamNormalized {
+    app.pointer_drag(cadence_app::pointer::DragOp::SetParamNormalized {
         address: prob_addr,
         norm: 1.0,
     })
     .unwrap();
     assert!((probability(&app) - 1.0).abs() < 1e-6);
     let revision = app.document().revision();
-    app.apply(cadence_app::pointer::DragOp::SetParamNormalized {
+    app.pointer_drag(cadence_app::pointer::DragOp::SetParamNormalized {
         address: prob_addr,
         norm: 1.0,
     })
@@ -3036,7 +3066,7 @@ fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
     );
 
     // A node that uses it shows the parameter on its source chip.
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Kit".into()),
         body: NodeBody::Apply {
             op: TransformOp::Stack,
@@ -3056,7 +3086,7 @@ fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
 #[test]
 fn derived_node_redefinition_updates_in_place_with_undo_and_cycle_rejection() {
     let mut app = empty_app();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Hats".into()),
         body: NodeBody::Notes {
             length_steps: 4,
@@ -3065,7 +3095,7 @@ fn derived_node_redefinition_updates_in_place_with_undo_and_cycle_rejection() {
     })
     .unwrap();
     let hats = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Fast".into()),
         body: NodeBody::Apply {
             op: TransformOp::TimeScale { num: 2, den: 1 },
@@ -3076,7 +3106,7 @@ fn derived_node_redefinition_updates_in_place_with_undo_and_cycle_rejection() {
     })
     .unwrap();
     let fast = app.editor().workspace().selection().node().unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Kit".into()),
         body: NodeBody::Apply {
             op: TransformOp::Stack,
@@ -3097,7 +3127,7 @@ fn derived_node_redefinition_updates_in_place_with_undo_and_cycle_rejection() {
         main: hats,
         side: Vec::new(),
     };
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::PutNode { node: updated },
     })
     .unwrap();
@@ -3132,7 +3162,7 @@ fn derived_node_redefinition_updates_in_place_with_undo_and_cycle_rejection() {
         main: hats,
         side: Vec::new(),
     };
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::PutNode { node: chance },
     })
     .unwrap();
@@ -3144,7 +3174,7 @@ fn derived_node_redefinition_updates_in_place_with_undo_and_cycle_rejection() {
             ..
         } if main == hats
     ));
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(matches!(
         app.document().project().node(fast).unwrap().body,
         NodeBody::Apply {
@@ -3162,7 +3192,7 @@ fn derived_node_redefinition_updates_in_place_with_undo_and_cycle_rejection() {
         side: vec![hats],
     };
     assert!(app
-        .apply(Action::Edit {
+        .author(cadence_app::MaterialEdit::Edit {
             edit: Edit::PutNode { node: cyclic },
         })
         .is_err());
@@ -3178,7 +3208,7 @@ fn derived_node_redefinition_updates_in_place_with_undo_and_cycle_rejection() {
 #[test]
 fn rebind_picker_lists_related_nodes_first_and_the_bank_marks_unused_material() {
     let mut app = empty_app();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Other".into()),
         body: NodeBody::Notes {
             length_steps: 4,
@@ -3186,7 +3216,7 @@ fn rebind_picker_lists_related_nodes_first_and_the_bank_marks_unused_material() 
         },
     })
     .unwrap();
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: "Pad".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 4,
@@ -3198,12 +3228,12 @@ fn rebind_picker_lists_related_nodes_first_and_the_bank_marks_unused_material() 
     })
     .unwrap();
     let pad_motif = app.document().project().lanes[0].placements[0].node;
-    app.apply(Action::RenameNode {
+    app.author(cadence_app::MaterialEdit::RenameNode {
         node: pad_motif,
         name: Some("Pad motif".into()),
     })
     .unwrap();
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("PadSwing".into()),
         body: NodeBody::Apply {
             op: TransformOp::Swing { amount: 0.30 },
@@ -3238,7 +3268,7 @@ fn rebind_picker_lists_related_nodes_first_and_the_bank_marks_unused_material() 
 
     // Rebinding the placement: the node it plays comes first, then what derives from it.
     let pl_id = app.document().project().lanes[0].placements[0].id;
-    app.apply(cadence_app::pointer::ScoreOp::OpenPlacementReplacePicker {
+    app.pointer_score(cadence_app::pointer::ScoreOp::OpenPlacementReplacePicker {
         placement_id: pl_id,
     })
     .unwrap();
@@ -3274,7 +3304,7 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     bar1_notes[0] = Some(1);
     bar1_notes[2] = Some(3);
     bar1_notes[4] = Some(5);
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: "Pad".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 32,
@@ -3286,9 +3316,10 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     })
     .unwrap();
     let node_id = app.document().project().lanes[0].placements[0].node;
-    app.apply(Action::SelectNode { node: node_id }).unwrap();
-    app.apply(cadence_app::Cursor::Step(0)).unwrap();
-    app.apply(
+    app.view(cadence_app::ViewOp::SelectNode { node: node_id })
+        .unwrap();
+    app.view(cadence_app::Cursor::Step(0)).unwrap();
+    app.pointer_material(
         cadence_app::pointer::MaterialOp::MarqueeSelectPatternSteps {
             start_step: 0,
             end_step: 3,
@@ -3296,10 +3327,10 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     )
     .unwrap();
     app.press_keys(["Ctrl+c"]).unwrap();
-    app.apply(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
+    app.pointer_material(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 0 })
         .unwrap();
     // Moving to empty bar-2 downbeat (0-based step 16 = step 17) and pressing `Ctrl+v` lands at step 17!
-    app.apply(cadence_app::Cursor::Step(16)).unwrap();
+    app.view(cadence_app::Cursor::Step(16)).unwrap();
     app.press_keys(["Ctrl+v"]).unwrap();
     assert_eq!(app.editor().workspace().material_position().step(), 16);
     assert_eq!(app.status(), "Pasted 4 note steps at step 17");
@@ -3315,9 +3346,9 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
         panic!("expected Notes node");
     }
     // Pressing `Ctrl+v` while on occupied step 16 advances to step 17 and pastes after.
-    app.apply(cadence_app::Cursor::Step(0)).unwrap();
+    app.view(cadence_app::Cursor::Step(0)).unwrap();
     app.press_keys(["Ctrl+c"]).unwrap();
-    app.apply(cadence_app::Cursor::Step(16)).unwrap();
+    app.view(cadence_app::Cursor::Step(16)).unwrap();
     app.press_keys(["Ctrl+v"]).unwrap();
     assert_eq!(app.editor().workspace().material_position().step(), 17);
     assert_eq!(app.status(), "Pasted note step at step 18");
@@ -3327,9 +3358,9 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
             .any(|e| e.step == 17 && e.pitch == Pitch::degree(1)));
     }
     // `Ctrl+Shift+V` always overwrites at the cursor even when occupied.
-    app.apply(cadence_app::Cursor::Step(2)).unwrap();
+    app.view(cadence_app::Cursor::Step(2)).unwrap();
     app.press_keys(["Ctrl+c"]).unwrap();
-    app.apply(cadence_app::Cursor::Step(16)).unwrap();
+    app.view(cadence_app::Cursor::Step(16)).unwrap();
     app.press_keys(["Ctrl+Shift+V"]).unwrap();
     assert_eq!(app.editor().workspace().material_position().step(), 16);
     if let NodeBody::Notes { events, .. } = &app.document().project().node(node_id).unwrap().body {
@@ -3346,7 +3377,7 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     // 3. Mixer Fader status formats gain with a single `"dB"` unit (never `"dB dB"`).
     app.press_keys(["4"]).unwrap();
     let rack_sel = app.editor().workspace().selection().rack();
-    app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(rack_sel))
+    app.pointer_mixer(cadence_app::pointer::MixerOp::SelectMixerRack(rack_sel))
         .unwrap();
     assert!(
         app.status().contains("Fader")
@@ -3407,7 +3438,7 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
         App::new_in_memory(project, "/tmp/pickup-value-input.json".into()).expect("init app");
     pickup_app.press_keys(["1"]).unwrap();
     pickup_app
-        .apply(Action::SelectPlacement {
+        .view(cadence_app::ViewOp::SelectPlacement {
             placement: pickup_id,
         })
         .unwrap();

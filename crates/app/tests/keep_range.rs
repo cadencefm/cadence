@@ -1,6 +1,6 @@
 //! Replay and Keep agree at every heard lane boundary.
 use cadence_app::StudioCommand;
-use cadence_app::{layout::DeckKind, pointer::PerformanceOp, view::DeckView, Action, App};
+use cadence_app::{layout::DeckKind, pointer::PerformanceOp, view::DeckView, App};
 use cadence_core::{
     domain::BarCount,
     material::{
@@ -48,18 +48,21 @@ fn studio(project: Project) -> App {
 }
 
 fn begin(app: &mut App) {
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Play { playing: true })
+        .unwrap();
 }
 
 fn finish(app: &mut App, steps: u64) {
-    app.apply(cadence_app::Action::Advance { steps }).unwrap();
-    app.apply(Action::SetTakeArmed { armed: false }).unwrap();
-    app.apply(Action::Stop).unwrap();
+    app.live(cadence_app::LiveOp::Advance { steps }).unwrap();
+    app.live(cadence_app::LiveOp::set_take_armed(false))
+        .unwrap();
+    app.live(cadence_app::LiveOp::Stop).unwrap();
 }
 
 fn keep(app: &mut App, start_bar: usize, end_bar: usize) {
-    app.apply(Action::KeepRange { start_bar, end_bar }).unwrap();
+    app.author(cadence_app::ParamOp::KeepRange { start_bar, end_bar })
+        .unwrap();
 }
 
 fn hits(score: &ScoreWindow, step: u64) -> Vec<(u8, f32, f32, f32)> {
@@ -98,8 +101,8 @@ fn two_phrases_in_one_unedited_take_bar_survive_enter_without_history() {
     let before = app.document().project().clone();
     let revision = app.document().revision();
     assert!(app.playback().current_take().unwrap().events.is_empty());
-    app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
-    app.apply(PerformanceOp::SelectTakeBar {
+    app.studio(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
+    app.pointer_performance(PerformanceOp::SelectTakeBar {
         bar_index: 0,
         modifiers: cadence_app::KeyModifiers::NONE,
     })
@@ -173,9 +176,9 @@ fn mixed_meter_cards_write_exactly_the_marked_passage() {
     project.instances.push(SectionInstance::new(31, 30, 16));
     let mut app = studio(project);
     begin(&mut app);
-    app.apply(cadence_app::Action::Advance { steps: 16 })
+    app.live(cadence_app::LiveOp::Advance { steps: 16 })
         .unwrap();
-    app.apply(Action::Launch {
+    app.live(cadence_app::LiveOp::Launch {
         lane: LEAD,
         entry: Launchable::new(HIGH),
         at: Some(Boundary::Now),
@@ -185,7 +188,7 @@ fn mixed_meter_cards_write_exactly_the_marked_passage() {
     let take = app.playback().current_take().unwrap();
     assert_eq!(take.bars(), 3);
     assert_eq!(take.review().unwrap().selection(2, 2).unwrap(), 16..28);
-    app.apply(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
+    app.studio(StudioCommand::GoDeck(DeckKind::Take)).unwrap();
     let view = app
         .frame_view(&AudioSnapshot::default(), "ready")
         .decks
@@ -215,9 +218,9 @@ fn a_loop_keeps_each_pass_with_the_original_restart_phase_and_exceptions() {
         events: vec![NoteEvent::midi(2, 75).with_offset(0.125)],
     });
     let mut app = studio(song([Placement::new(21, LOW, 0, 4), answer]));
-    app.apply(Action::SetLoopRegion {
-        start_step: 0,
-        length_steps: 8,
+    app.live(cadence_app::LoopChange::Span {
+        start: 0,
+        length: 8,
     })
     .unwrap();
     begin(&mut app);
@@ -232,11 +235,11 @@ fn a_loop_keeps_each_pass_with_the_original_restart_phase_and_exceptions() {
 #[test]
 fn recording_mid_bar_never_overwrites_music_outside_the_recording() {
     let mut app = studio(song([Placement::new(21, LOW, 0, 32)]));
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(cadence_app::Action::Advance { steps: 5 })
+    app.live(cadence_app::LiveOp::Play { playing: true })
         .unwrap();
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Launch {
+    app.live(cadence_app::LiveOp::Advance { steps: 5 }).unwrap();
+    app.live(cadence_app::LiveOp::set_take_armed(true)).unwrap();
+    app.live(cadence_app::LiveOp::Launch {
         lane: LEAD,
         entry: Launchable::new(HIGH),
         at: Some(Boundary::Now),
@@ -262,9 +265,8 @@ fn recording_mid_bar_never_overwrites_music_outside_the_recording() {
 fn rejected_split_preserves_the_song_take_and_revision() {
     let mut app = studio(song([Placement::new(Id::MAX - 1, LOW, 0, 32)]));
     begin(&mut app);
-    app.apply(cadence_app::Action::Advance { steps: 3 })
-        .unwrap();
-    app.apply(Action::Launch {
+    app.live(cadence_app::LiveOp::Advance { steps: 3 }).unwrap();
+    app.live(cadence_app::LiveOp::Launch {
         lane: LEAD,
         entry: Launchable::new(HIGH),
         at: Some(Boundary::Now),
@@ -275,7 +277,7 @@ fn rejected_split_preserves_the_song_take_and_revision() {
     let state = app.document().revision();
     let before = app.playback().current_take().unwrap();
     let failure = app
-        .apply(Action::KeepRange {
+        .author(cadence_app::ParamOp::KeepRange {
             start_bar: 1,
             end_bar: 1,
         })
@@ -298,7 +300,7 @@ fn restoring_a_replaced_second_phrase_is_one_edit() {
     ]));
     begin(&mut app);
     finish(&mut app, 16);
-    app.apply(Action::DeletePlacement { placement: 22 })
+    app.author(cadence_app::ScoreEdit::DeletePlacement { placement: 22 })
         .unwrap();
     let changed = app.document().project().clone();
     let revision = app.document().revision();
@@ -306,7 +308,7 @@ fn restoring_a_replaced_second_phrase_is_one_edit() {
     assert_eq!(app.document().revision(), revision + 1);
     assert_replayed(&app, 0, 16, 0);
     assert_eq!(app.document().project().lanes[0].placements[0].id, 21);
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &changed);
 }
 
@@ -331,7 +333,7 @@ fn a_changed_section_gets_an_override_only_on_the_selected_visit() {
         lane: LEAD,
         placement: Placement::in_section(31, LOW, 0, 16),
     };
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: cadence_core::material::Edit::PutSection { section },
     })
     .unwrap();
@@ -360,9 +362,8 @@ fn live_rides_do_not_split_placements_or_detach_their_bindings() {
     let mut app = studio(project);
     begin(&mut app);
     for t in 1..32 {
-        app.apply(cadence_app::Action::Advance { steps: 1 })
-            .unwrap();
-        app.apply(Action::LiveValue {
+        app.live(cadence_app::LiveOp::Advance { steps: 1 }).unwrap();
+        app.live(cadence_app::LiveOp::LiveValue {
             target: ParamRef::Out {
                 rack: RackRef::Master,
                 param: OutParam::Pan,
@@ -377,7 +378,7 @@ fn live_rides_do_not_split_placements_or_detach_their_bindings() {
     assert_eq!(app.document().project(), &before);
     assert!(app.document().project().is_driven(target));
     begin(&mut app);
-    app.apply(Action::Launch {
+    app.live(cadence_app::LiveOp::Launch {
         lane: LEAD,
         entry: Launchable::new(HIGH),
         at: Some(Boundary::Now),
@@ -385,7 +386,7 @@ fn live_rides_do_not_split_placements_or_detach_their_bindings() {
     .unwrap();
     finish(&mut app, 8);
     let error = app
-        .apply(Action::KeepRange {
+        .author(cadence_app::ParamOp::KeepRange {
             start_bar: 1,
             end_bar: 1,
         })
@@ -412,7 +413,7 @@ fn an_oversized_review_cannot_replace_the_loaded_take() {
     let path = "/virtual/oversized.take.jsonl";
     io.insert_take(path, oversized);
     let error = app
-        .apply(Action::LoadTake { path: path.into() })
+        .session(cadence_app::SessionOp::LoadTake { path: path.into() })
         .unwrap_err();
     assert!(error.to_string().contains("interactive review"));
     assert_eq!(app.playback().current_take().unwrap().steps(), 16);
@@ -423,10 +424,11 @@ fn restoring_a_deleted_lane_requires_an_explicit_destination() {
     let mut app = studio(song([Placement::new(21, LOW, 0, 8)]));
     begin(&mut app);
     finish(&mut app, 16);
-    app.apply(Action::DeleteLane { lane: LEAD }).unwrap();
+    app.author(cadence_app::ScoreEdit::DeleteLane { lane: LEAD })
+        .unwrap();
     let revision = app.document().revision();
     let error = app
-        .apply(Action::KeepRange {
+        .author(cadence_app::ParamOp::KeepRange {
             start_bar: 1,
             end_bar: 1,
         })
@@ -447,7 +449,7 @@ fn the_heard_definition_survives_a_changed_visit_substitution() {
     begin(&mut app);
     finish(&mut app, 32);
     verse.node_overrides.clear();
-    app.apply(Action::Edit {
+    app.author(cadence_app::MaterialEdit::Edit {
         edit: cadence_core::material::Edit::PutInstance { instance: verse },
     })
     .unwrap();
@@ -478,9 +480,9 @@ fn a_loop_relocated_over_another_key_retains_its_original_conductor() {
         project.instances.push(visit);
     }
     let mut app = studio(project);
-    app.apply(Action::SetLoopRegion {
-        start_step: 0,
-        length_steps: 16,
+    app.live(cadence_app::LoopChange::Span {
+        start: 0,
+        length: 16,
     })
     .unwrap();
     begin(&mut app);
@@ -499,7 +501,7 @@ fn a_section_launch_restarts_when_the_next_visit_begins_mid_bar() {
     ]);
     let mut app = studio(project);
     begin(&mut app);
-    app.apply(Action::Launch {
+    app.live(cadence_app::LiveOp::Launch {
         lane: LEAD,
         entry: Launchable {
             node: LOW,
@@ -543,10 +545,11 @@ fn a_live_only_take_replays_launches_and_rejects_ambiguous_score_writes() {
     let path = "/virtual/live.take.jsonl";
     io.insert_take(path, take);
     let mut app = App::new_with_host_io(project.clone(), "/virtual/show.json".into(), io).unwrap();
-    app.apply(Action::LoadTake { path: path.into() }).unwrap();
+    app.session(cadence_app::SessionOp::LoadTake { path: path.into() })
+        .unwrap();
     let revision = app.document().revision();
     let error = app
-        .apply(Action::KeepRange {
+        .author(cadence_app::ParamOp::KeepRange {
             start_bar: 1,
             end_bar: 1,
         })
@@ -599,7 +602,7 @@ fn adjacent_visits(later_first: bool, gap_in_chorus: bool) -> App {
 }
 
 fn launch_response(app: &mut App) {
-    app.apply(Action::Launch {
+    app.live(cadence_app::LiveOp::Launch {
         lane: LEAD,
         entry: Launchable::new(3),
         at: Some(Boundary::Now),
@@ -628,7 +631,7 @@ fn kept_launch_spans_the_incoming_pickup_in_either_storage_order() {
             hits(&app.document().project().compile().unwrap(), 16),
             hits(&before.compile().unwrap(), 16)
         );
-        app.apply(Action::Undo).unwrap();
+        app.author(cadence_app::HistoryStep::Undo).unwrap();
         assert_eq!(app.document().project(), &before);
     }
 }
@@ -657,19 +660,13 @@ fn a_kept_mute_covers_the_winning_pickup_without_silencing_the_hidden_tail() {
         let mut app = adjacent_visits(later_first, false);
         begin(&mut app);
         launch_response(&mut app);
-        app.apply(cadence_app::Action::Advance { steps: 14 })
+        app.live(cadence_app::LiveOp::Advance { steps: 14 })
             .unwrap();
-        app.apply(Action::SetLaneMuted {
-            lane: LEAD,
-            muted: true,
-        })
-        .unwrap();
+        app.live(cadence_app::LiveOp::set_lane_muted(LEAD, true))
+            .unwrap();
         finish(&mut app, 2);
-        app.apply(Action::SetLaneMuted {
-            lane: LEAD,
-            muted: false,
-        })
-        .unwrap();
+        app.live(cadence_app::LiveOp::set_lane_muted(LEAD, false))
+            .unwrap();
         keep(&mut app, 1, 1);
         assert_replayed(&app, 0, 16, 0);
         let pickup = &app.document().project().instance(43).unwrap().overrides;

@@ -1062,7 +1062,6 @@ fn node_detail(project: &Project, node: &Node, pointers: usize, bypassed: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Action;
     use crate::App;
     use cadence_core::material::{
         Item, Launchable, PhaseMode, Placement, Section, SectionInstance, ValuePoint, ValueUnit,
@@ -1576,7 +1575,7 @@ mod tests {
                 .sounding
         };
 
-        app.apply(Action::Play { playing: true }).unwrap();
+        app.live(crate::LiveOp::Play { playing: true }).unwrap();
         // Step 0: Song placement (LeadA + SongHarm sounding; SecHarm & LeadB quiet).
         assert!(is_sounding(&app, CompositionTarget::Node(lead_a)));
         assert!(is_sounding(&app, CompositionTarget::Node(song_harm)));
@@ -1584,7 +1583,7 @@ mod tests {
         assert!(!is_sounding(&app, CompositionTarget::Node(lead_b)));
 
         // Step 32 (`advance(33)` sets heard step = 32): Chorus instance 1 (LeadA + Arp + SecHarm).
-        app.apply(crate::Action::Advance { steps: 33 }).unwrap();
+        app.live(crate::LiveOp::Advance { steps: 33 }).unwrap();
         assert_eq!(app.playback().song_step_heard(), 32);
         assert!(is_sounding(&app, CompositionTarget::Node(lead_a)));
         assert!(is_sounding(&app, CompositionTarget::Node(arp_motif)));
@@ -1593,14 +1592,14 @@ mod tests {
         assert!(!is_sounding(&app, CompositionTarget::Node(lead_b)));
 
         // Step 64: Chorus instance 2 override (LeadB + SecHarm; LeadA quiet).
-        app.apply(crate::Action::Advance { steps: 32 }).unwrap();
+        app.live(crate::LiveOp::Advance { steps: 32 }).unwrap();
         assert_eq!(app.playback().song_step_heard(), 64);
         assert!(is_sounding(&app, CompositionTarget::Node(lead_b)));
         assert!(is_sounding(&app, CompositionTarget::Node(sec_harm)));
         assert!(!is_sounding(&app, CompositionTarget::Node(lead_a)));
 
         // Step 96: Break (Item::Silence on Lead lane — Lead lane & nodes quiet).
-        app.apply(crate::Action::Advance { steps: 32 }).unwrap();
+        app.live(crate::LiveOp::Advance { steps: 32 }).unwrap();
         assert_eq!(app.playback().song_step_heard(), 96);
         assert!(!is_sounding(&app, CompositionTarget::Lane(lead_lane)));
         assert!(!is_sounding(&app, CompositionTarget::Node(lead_a)));

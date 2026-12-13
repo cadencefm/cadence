@@ -1,7 +1,5 @@
 //! A native chooser can complete exactly once, for the state that opened it.
-use super::{
-    export, ExportMode, ExportScopeKind, FileHubState, FileHubTab, Operation, Reply, SaveRow,
-};
+use super::{export, ExportMode, ExportScopeKind, FileHubState, FileHubTab, Operation, SaveRow};
 use crate::controller::dispatch::AssetSave;
 use crate::generation::Generation;
 use crate::live_session::TakeStamp;
@@ -72,13 +70,22 @@ enum Source {
     },
 }
 
+/// Narrow outcome of completing a native host file chooser.
+pub(in crate::controller) enum DialogOutcome {
+    Cancelled,
+    File(Operation),
+    SaveBundle(PathBuf),
+    Setting(preferences::Change),
+    SampleFolder(PathBuf),
+}
+
 impl FileDialogRequest {
     pub fn description(&self) -> &FileDialogKind {
         &self.0.kind
     }
 
-    pub fn complete(&self, path: Option<PathBuf>) -> Command {
-        Command::FileSelection {
+    pub fn complete(&self, path: Option<PathBuf>) -> SessionOp {
+        SessionOp::FileSelection {
             request: self.clone(),
             path,
         }
@@ -98,31 +105,33 @@ impl FileDialogRequest {
             && self.0.source == self.0.kind.source(stack, c)
     }
 
-    pub(in crate::controller::editor) fn consume(
+    pub(in crate::controller) fn consume(
         &self,
         stack: &mut OverlayStack,
         context: &DialogContext,
         path: Option<PathBuf>,
-    ) -> Result<Reply> {
+    ) -> Result<DialogOutcome> {
         ensure!(
             stack.consume_dialog(&self.0.id) && self.matches(stack, context),
             "File dialog expired. Reopen the chooser from the current sheet."
         );
         let Some(path) = path else {
-            return Ok(Reply::Message("File dialog cancelled".into()));
+            return Ok(DialogOutcome::Cancelled);
         };
         use FileDialogKind::*;
         Ok(match self.description() {
-            OpenProject | ImportAsset => Reply::File(Operation::Import(path)),
-            SaveProjectAs { .. } => Reply::File(Operation::ChosenProject(ChosenFile::new(path))),
-            SaveBundleDir => Reply::command(Action::SaveBundle { dir: path }),
-            SaveRackPreset { .. } => Reply::File(Operation::SaveAsset(AssetSave::ChosenPreset(
-                ChosenFile::new(path),
-            ))),
-            SaveMidiProfile { .. } => Reply::File(Operation::SaveAsset(AssetSave::ChosenProfile(
-                ChosenFile::new(path),
-            ))),
-            SaveTake { .. } => Reply::File(Operation::SaveTake(
+            OpenProject | ImportAsset => DialogOutcome::File(Operation::Import(path)),
+            SaveProjectAs { .. } => {
+                DialogOutcome::File(Operation::ChosenProject(ChosenFile::new(path)))
+            }
+            SaveBundleDir => DialogOutcome::SaveBundle(path),
+            SaveRackPreset { .. } => DialogOutcome::File(Operation::SaveAsset(
+                AssetSave::ChosenPreset(ChosenFile::new(path)),
+            )),
+            SaveMidiProfile { .. } => DialogOutcome::File(Operation::SaveAsset(
+                AssetSave::ChosenProfile(ChosenFile::new(path)),
+            )),
+            SaveTake { .. } => DialogOutcome::File(Operation::SaveTake(
                 crate::perform::TakeDestination::Chosen(ChosenFile::new(path)),
             )),
             ExportWav { .. } | ExportStemsDir => {
@@ -132,7 +141,7 @@ impl FileDialogRequest {
                 } else {
                     ExportMode::MasterAndStems
                 };
-                Reply::File(Operation::Export(export::Export::from_hub(
+                DialogOutcome::File(Operation::Export(export::Export::from_hub(
                     hub,
                     mode,
                     export::Destination::Chosen(ChosenFile::new(path)),
@@ -144,12 +153,12 @@ impl FileDialogRequest {
                 } else {
                     SettingsDirKind::PresetDirs
                 };
-                Reply::Setting(preferences::Change::Directory(
+                DialogOutcome::Setting(preferences::Change::Directory(
                     kind,
                     preferences::DirectoryEdit::Add(path.display().to_string()),
                 ))
             }
-            PickWorkflowSampleFolder => Reply::SampleFolder(path),
+            PickWorkflowSampleFolder => DialogOutcome::SampleFolder(path),
         })
     }
 }

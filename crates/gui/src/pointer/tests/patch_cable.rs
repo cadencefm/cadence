@@ -13,24 +13,24 @@ fn patchbays() -> (App, TileId, TileId) {
     project.racks.push(Rack::voice(1, "Left", patch.clone()));
     project.racks.push(Rack::voice(2, "Right", patch));
     let mut app = App::new_in_memory(project, "patches.json".into()).unwrap();
-    app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(1)))
+    app.studio(cadence_app::StudioCommand::OpenRack(RackRef::Rack(1)))
         .unwrap();
-    app.apply(cadence_app::StudioCommand::SetRackTab(RackTab::Patchbay))
+    app.studio(cadence_app::StudioCommand::SetRackTab(RackTab::Patchbay))
         .unwrap();
     let left = app.layout().focus();
     if !app.layout().is_pinned(left) {
-        app.apply(WorkspaceOp::ToggleTilePin(left)).unwrap();
+        app.view(WorkspaceOp::ToggleTilePin(left)).unwrap();
     }
-    app.apply(WorkspaceOp::SplitTile {
+    app.view(WorkspaceOp::SplitTile {
         tile: left,
         axis: SplitAxis::Horizontal,
         kind: Some(DeckKind::Rack),
     })
     .unwrap();
     let right = app.layout().focus();
-    app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(2)))
+    app.studio(cadence_app::StudioCommand::OpenRack(RackRef::Rack(2)))
         .unwrap();
-    app.apply(cadence_app::StudioCommand::SetRackTab(RackTab::Patchbay))
+    app.studio(cadence_app::StudioCommand::SetRackTab(RackTab::Patchbay))
         .unwrap();
     assert_eq!(app.layout().focus(), right);
     (app, left, right)
@@ -147,7 +147,7 @@ fn patchbay_twins_scope_feedback_and_resolve_the_actual_release() {
         app.document().project().voice_patch(2),
         before.voice_patch(2)
     );
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(app.document().project(), &before);
 }
 
@@ -163,7 +163,7 @@ fn patchbay_switching_zones_cancels_pending_and_promoted_drags() {
             ctrl.handle_event(motion(input), &mut app, &frame, dl.hits());
             assert!(ctrl.is_patching());
         }
-        app.apply(Action::ZoneSelect {
+        app.view(cadence_app::ViewOp::ZoneSelect {
             rack: Some(2),
             zone: "Layer".into(),
         })
@@ -187,7 +187,7 @@ fn patchbay_release_cannot_land_on_an_identically_numbered_replacement() {
     ctrl.handle_event(button(output, true), &mut app, &frame, dl.hits());
     ctrl.handle_event(motion(input), &mut app, &frame, dl.hits());
     assert!(ctrl.is_patching());
-    app.apply(Action::SetRackPatch {
+    app.author(cadence_app::RackOp::SetRackPatch {
         rack: 2,
         patch: RackPatch::default_synth(),
     })
@@ -218,9 +218,9 @@ fn covering_or_closing_a_patchbay_removes_stationary_cable_feedback() {
         assert!(ctrl.is_patching());
         let revision = app.document().revision();
         if close {
-            app.apply(WorkspaceOp::CloseTile(right)).unwrap();
+            app.view(WorkspaceOp::CloseTile(right)).unwrap();
         } else {
-            app.apply(cadence_app::StudioCommand::HELP).unwrap();
+            app.studio(cadence_app::StudioCommand::HELP).unwrap();
         }
         let (current, next) = scene(&app, 2400.);
         assert!(ctrl.sync_hover_with_app(&mut app, &current, next.hits()));

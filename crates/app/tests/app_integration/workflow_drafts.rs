@@ -491,7 +491,7 @@ fn accepting_a_default_rack_name_is_not_undone_by_sample_selection() {
 #[test]
 fn unified_sound_choice_and_rack_template_creation() {
     use crate::common::write_synthetic_wav;
-    use cadence_app::{Action, App, PlacedSound};
+    use cadence_app::{App, PlacedSound};
     use cadence_core::material::VoiceSlots;
     use cadence_core::music::NoteEvent;
     use cadence_core::rack::RackTemplate;
@@ -637,14 +637,14 @@ fn unified_sound_choice_and_rack_template_creation() {
             },
         ),
     ] {
-        app.apply(Action::CreateRack {
+        app.author(cadence_app::RackOp::CreateRack {
             name: name.into(),
             role: RackRole::Voice,
             sound: Some(sound),
         })
         .unwrap();
     }
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: "DrumLane".into(),
         sound: PlacedSound::New(SoundChoice::Preset("edm-kit".into())),
         length_steps: 4,
@@ -655,7 +655,7 @@ fn unified_sound_choice_and_rack_template_creation() {
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: "SampLane".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Sampler)),
         length_steps: 4,
@@ -689,13 +689,13 @@ fn unified_sound_choice_and_rack_template_creation() {
     assert!(by_name("Kit909").has_samplers());
     assert_eq!(by_name("StrKit").zones.len(), 2);
 
-    // Unified SoundChoice inside Action::CreateRack loads preset cleanly.
-    let action = Action::CreateRack {
+    // Unified SoundChoice inside RackOp::CreateRack loads preset cleanly.
+    let op = cadence_app::RackOp::CreateRack {
         name: "PresetKit".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Preset("tr-808".into())),
     };
-    app.apply(action).unwrap();
+    app.author(op).unwrap();
     assert!(app.document().project().voice_racks().any(|r| {
         r.name == "PresetKit" && r.voice_patch().is_some_and(|p| p.zones.len() == 16)
     }));
@@ -708,7 +708,7 @@ fn mixer_fader_exact_entry_parses_bare_numbers_as_db_and_percent() {
 
     let mut app = App::new_in_memory(Project::demo(), "fader-db.json".into()).unwrap();
     app.press_keys(["4"]).unwrap();
-    app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
+    app.pointer_mixer(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Master,
     ))
     .unwrap();
@@ -740,12 +740,12 @@ fn mixer_fader_exact_entry_parses_bare_numbers_as_db_and_percent() {
 
 #[test]
 fn mixer_shortcut_follows_active_lane_rack_and_cursor_syncs_section_blocks() {
-    use cadence_app::{Action, App};
+    use cadence_app::App;
 
     let mut app = App::new_in_memory(Project::demo(), "gm-rack.json".into()).unwrap();
     // Demo lanes: lane 1 -> Lead (rack 1), lane 2 -> Bass (rack 2), lane 3 -> Drums (rack 3).
     app.press_keys(["1"]).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(2), 0)).unwrap(); // Lane 2 (Bass -> rack 2)
+    app.view(cadence_app::Cursor::Score(Some(2), 0)).unwrap(); // Lane 2 (Bass -> rack 2)
     app.press_keys(["4"]).unwrap();
     assert_eq!(
         app.editor().workspace().selection().rack(),
@@ -753,7 +753,7 @@ fn mixer_shortcut_follows_active_lane_rack_and_cursor_syncs_section_blocks() {
     );
 
     // Pressing `4` while already in Mixer preserves the current rack (including Master).
-    app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
+    app.pointer_mixer(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Master,
     ))
     .unwrap();
@@ -762,7 +762,7 @@ fn mixer_shortcut_follows_active_lane_rack_and_cursor_syncs_section_blocks() {
 
     // Back to Arrange on Lane 3 (Drums -> rack 3): `4` focuses rack 3.
     app.press_keys(["1"]).unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(3), 0)).unwrap();
+    app.view(cadence_app::Cursor::Score(Some(3), 0)).unwrap();
     app.press_keys(["4"]).unwrap();
     assert_eq!(
         app.editor().workspace().selection().rack(),
@@ -772,17 +772,17 @@ fn mixer_shortcut_follows_active_lane_rack_and_cursor_syncs_section_blocks() {
     // Capturing Section 2 (`Motion`, steps 64..256) turns Bass into a `§` section block;
     // landing the Arrange cursor on that `§` block syncs lane, node, and rack.
     app.press_keys(["1"]).unwrap();
-    app.apply(Action::CaptureSection {
+    app.author(cadence_app::ScoreEdit::CaptureSection {
         section: 2,
         at_step: Some(64),
     })
     .unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(3), 64)).unwrap();
-    app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
+    app.view(cadence_app::Cursor::Score(Some(3), 64)).unwrap();
+    app.pointer_mixer(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Master,
     ))
     .unwrap();
-    app.apply(cadence_app::Cursor::Score(Some(2), 64)).unwrap();
+    app.view(cadence_app::Cursor::Score(Some(2), 64)).unwrap();
     let bass_lane = app.document().project().lane(2).unwrap();
     assert_eq!(
         app.editor().workspace().selection().lane(),
@@ -794,7 +794,7 @@ fn mixer_shortcut_follows_active_lane_rack_and_cursor_syncs_section_blocks() {
         RackRef::Rack(bass_lane.rack)
     );
     // And `4` from a `§` section block also focuses the section block's rack.
-    app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
+    app.pointer_mixer(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Master,
     ))
     .unwrap();
@@ -813,7 +813,7 @@ fn mixer_add_picker_reports_exact_choice_count_and_clears_status_on_workflow_lau
     app.press_keys(["4"]).unwrap();
 
     // Voice Rack (`Saw`, rack 1) has 4 choices (`1–4`).
-    app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
+    app.pointer_mixer(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Rack(1),
     ))
     .unwrap();
@@ -846,7 +846,7 @@ fn mixer_add_picker_reports_exact_choice_count_and_clears_status_on_workflow_lau
     app.press_keys(["Esc"]).unwrap();
 
     // Master has no Send option -> 3 choices (`1–3`).
-    app.apply(cadence_app::pointer::MixerOp::SelectMixerRack(
+    app.pointer_mixer(cadence_app::pointer::MixerOp::SelectMixerRack(
         RackRef::Master,
     ))
     .unwrap();

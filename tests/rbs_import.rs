@@ -290,7 +290,7 @@ fn slice_rms_lr(pcm: &[[i16; 2]], start_frac: f64, end_frac: f64) -> (f32, f32) 
 
 #[test]
 fn import_uses_the_incoming_kits_samples_and_automated_filter_bank() -> anyhow::Result<()> {
-    use cadence_app::{Action, App, FileHubTab, SampleRoots, SessionSource};
+    use cadence_app::{App, FileHubTab, SampleRoots, SessionOp, SessionSource};
     use cadence_core::{
         filter_patterns::FilterEnvPreset,
         presets::RackPreset,
@@ -403,25 +403,27 @@ fn import_uses_the_incoming_kits_samples_and_automated_filter_bank() -> anyhow::
         )));
     let target = incoming.join("song.rbs");
     let mut app = open(&first)?;
-    app.apply(Action::SetTitle {
+    app.author(cadence_app::ScoreEdit::SetTitle {
         title: "Unsaved title".into(),
     })?;
     let original = app.document().project().clone();
     let before = render(&app)?;
     assert_eq!(before.len(), pcm.len());
     assert!(before != pcm);
-    app.apply(cadence_app::StudioCommand::FileHub(
+    app.studio(cadence_app::StudioCommand::FileHub(
         cadence_app::FileHubTarget::Tab(FileHubTab::Import),
     ))
     .unwrap();
     let request = app.press_key("F")?.file_dialog.unwrap();
-    app.apply(request.complete(Some(target.clone())))?;
+    app.session(request.complete(Some(target.clone())))?;
     assert!(app.bindings().confirming());
     app.press_key("Esc")?;
     assert_eq!(app.bindings().mode_name(), "FILES");
     let invalid = incoming.join("invalid.rbs");
     fs::write(&invalid, b"invalid song")?;
-    assert!(app.apply(Action::ImportExternal { path: invalid }).is_err());
+    assert!(app
+        .session(cadence_app::SessionOp::ImportExternal { path: invalid })
+        .is_err());
     assert_eq!(app.document().project(), &original);
     assert_eq!(
         app.assets().presets().find("tr-808").unwrap().path,
@@ -430,24 +432,24 @@ fn import_uses_the_incoming_kits_samples_and_automated_filter_bank() -> anyhow::
     assert!(render(&app)? == before);
 
     let request = app.press_key("F")?.file_dialog.unwrap();
-    app.apply(request.complete(Some(target.clone())))?;
+    app.session(request.complete(Some(target.clone())))?;
     app.press_key("y")?;
     assert!(render(&app)? == pcm);
-    app.apply(Action::Undo)?;
+    app.author(cadence_app::HistoryStep::Undo)?;
     assert_eq!(app.document().project(), &original);
     assert!(render(&app)? == before);
-    app.apply(Action::Redo)?;
+    app.author(cadence_app::HistoryStep::Redo)?;
     assert!(render(&app)? == pcm);
-    for action in [
-        Action::ReloadPresets,
-        Action::ImportExternal {
+    for op in [
+        SessionOp::ReloadPresets,
+        SessionOp::ImportExternal {
             path: target.clone(),
         },
-        Action::Load {
+        SessionOp::Open {
             path: target.clone(),
         },
     ] {
-        app.apply(action)?;
+        app.session(op)?;
         assert_eq!(app.document().project(), expected.document().project());
         assert_eq!(
             app.assets().presets().find("tr-808").unwrap().path,

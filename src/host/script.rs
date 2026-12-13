@@ -3,7 +3,7 @@
 use super::protocol::{state_json, wire};
 use super::{apply_outcome, replay_view_keys, settle_browser};
 use anyhow::{ensure, Context, Result};
-use cadence_app::{Action, App, KeySequence};
+use cadence_app::{App, KeySequence};
 use cadence_core::runtime::AudioSnapshot;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -28,9 +28,9 @@ pub struct ScriptStep {
     #[serde(default)]
     pub label: String,
     #[serde(default, with = "wire::opt_action_serde")]
-    pub action: Option<Action>,
+    pub action: Option<wire::HostOp>,
     #[serde(default, with = "wire::vec_action_serde")]
-    pub actions: Vec<Action>,
+    pub actions: Vec<wire::HostOp>,
     #[serde(default, with = "wire::key_sequence_serde")]
     pub keys: KeySequence,
     #[serde(default)]
@@ -49,8 +49,8 @@ pub fn replay_key_script(app: &mut App, path: &Path) -> Result<serde_json::Value
     replay_key_script_str(app, text)
 }
 
-fn replay_action(app: &mut App, action: Action) -> Result<bool> {
-    let outcome = app.apply(action)?;
+fn replay_action(app: &mut App, action: wire::HostOp) -> Result<bool> {
+    let outcome = action.dispatch(app)?;
     apply_outcome(app, None, &outcome)?;
     settle_browser(app, false)?;
     Ok(outcome.quit)
@@ -98,7 +98,8 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
                     cadence_core::music::DefaultUnit::Steps,
                 )
                 .with_context(context)?;
-                quit = replay_action(app, Action::Advance { steps }).with_context(context)?;
+                quit = replay_action(app, cadence_app::LiveOp::Advance { steps }.into())
+                    .with_context(context)?;
             }
         }
         let document = app.durable_document();
@@ -211,7 +212,7 @@ mod tests {
         let rack = project.racks[0].id;
         project.racks[0].voice_patch_mut().unwrap().zones[0].name = "Written lead".into();
         let mut app = test_app(project);
-        app.apply(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack)))
+        app.studio(cadence_app::StudioCommand::OpenRack(RackRef::Rack(rack)))
             .unwrap();
         let revision = app.document().revision();
         let inspect = |app: &mut App, compact: bool| {
@@ -240,7 +241,7 @@ mod tests {
         };
         let original = inspect(&mut app, false);
         assert_eq!(original["preview_active"], false);
-        app.apply(cadence_app::StudioCommand::BrowsePresets(
+        app.studio(cadence_app::StudioCommand::BrowsePresets(
             app.editor()
                 .workspace()
                 .active_voice_rack(app.document().project()),
@@ -256,7 +257,7 @@ mod tests {
             "Written lead"
         );
 
-        app.apply(Action::SetLaneMuted { lane, muted: true })
+        app.live(cadence_app::LiveOp::set_lane_muted(lane, true))
             .unwrap();
         let full = inspect(&mut app, false);
         let compact = inspect(&mut app, true);
@@ -335,7 +336,8 @@ mod tests {
     fn replay_view_keys_stops_on_quit_and_propagates_host_outcome_errors() {
         // 1. Confirming quit via keys stops remaining keys in the sequence and skips later script lines.
         let mut app = test_app(Project::demo());
-        app.apply(Action::SetTempo { bpm: 128.0 }).unwrap();
+        app.author(cadence_app::ScoreEdit::SetTempo { bpm: 128.0 })
+            .unwrap();
         let script = concat!(
             r#"{"label":"confirm quit ignores trailing keys","keys":["Ctrl+q","y","Ctrl+j"],"expect":{"quit":true,"mode":"STUDIO"}}"#,
             "\n",

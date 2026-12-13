@@ -5,7 +5,7 @@ use super::common::empty_app;
 use cadence_app::view::DeckView;
 use cadence_app::workflow::SoundChoice;
 use cadence_app::StudioCommand;
-use cadence_app::{Action, ChainSite, EditScope, KeyStep, PlacedSound};
+use cadence_app::{ChainSite, EditScope, KeyStep, PlacedSound};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
     ContextMode, NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
@@ -21,7 +21,7 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
     let mut app = empty_app();
 
     // 1. `PlacedLane` creates an unnamed 1-pointer Notes node hidden from Bank Material.
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: "Lead".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 16,
@@ -53,7 +53,7 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
 
     // 2. Standalone Bank named creation (`CreateNode { name: Some(..), .. }`) appears in Bank
     //    even at 0 pointers and is never garbage-collected.
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("Bank Motif".into()),
         body: NodeBody::Notes {
             length_steps: 8,
@@ -85,7 +85,7 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
     );
 
     // 3. Unnamed `Wrap` creates an inline 1-pointer transform stage hidden from Bank Material.
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(pl_id),
         transform: TransformOp::Velocity { scale: 0.75 },
         side: Vec::new(),
@@ -106,7 +106,7 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
 
     // 4. Wrapping `TransformOp::Control` via the authoring form with "+ New inline control curve"
     //    creates BOTH an unnamed Control stage AND an unnamed inline 1-pointer side curve.
-    app.apply(StudioCommand::OpenPlacement(pl_id)).unwrap();
+    app.studio(StudioCommand::OpenPlacement(pl_id)).unwrap();
     app.press_keys([
         KeyStep::text("`Add Control Transform"),
         KeyStep::stroke("Enter"),
@@ -160,7 +160,7 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
 
     // 5. Unwrapping the unnamed Control stage automatically GCs BOTH the unnamed stage AND
     //    its unreferenced unnamed inline side curve; Undo restores both cleanly!
-    app.apply(Action::Unwrap {
+    app.author(cadence_app::MaterialEdit::Unwrap {
         site: ChainSite::Placement(pl_id),
         stage: ctrl_stage_id,
     })
@@ -182,7 +182,7 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
         "0-pointer named node must remain in Bank"
     );
 
-    app.apply(Action::Undo).unwrap();
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert!(app.document().project().node(ctrl_stage_id).is_some());
     assert!(app.document().project().node(inline_curve_id).is_some());
     assert_eq!(
@@ -192,7 +192,7 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
 
     // 6. Deleting the sole placement GCs the entire chain of unnamed nodes (Control stage,
     //    inline curve, Velocity stage, and inline Notes source) while named nodes stay in Bank.
-    app.apply(Action::DeletePlacement { placement: pl_id })
+    app.author(cadence_app::ScoreEdit::DeletePlacement { placement: pl_id })
         .unwrap();
     assert!(app.document().project().node(ctrl_stage_id).is_none());
     assert!(app.document().project().node(inline_curve_id).is_none());
@@ -205,8 +205,8 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
 
     // Undo restores the whole chain, and promoting the inline Notes node via RenameNode
     // keeps it alive in Bank even after deleting the placement!
-    app.apply(Action::Undo).unwrap();
-    app.apply(Action::RenameNode {
+    app.author(cadence_app::HistoryStep::Undo).unwrap();
+    app.author(cadence_app::MaterialEdit::RenameNode {
         node: inline_notes_id,
         name: Some("Promoted Lead".into()),
     })
@@ -216,7 +216,7 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
         .visible_nodes(app.document().project())
         .any(|n| n.id == inline_notes_id));
 
-    app.apply(Action::DeletePlacement { placement: pl_id })
+    app.author(cadence_app::ScoreEdit::DeletePlacement { placement: pl_id })
         .unwrap();
     assert!(app.document().project().node(ctrl_stage_id).is_none());
     assert!(app.document().project().node(vel_stage_id).is_none());
@@ -232,14 +232,14 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     let mut app = empty_app();
 
     // Seed a Voice Rack + lane sharing material.
-    app.apply(Action::CreateRack {
+    app.author(cadence_app::RackOp::CreateRack {
         name: "LeadSynth".into(),
         role: RackRole::Voice,
         sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
     let rack_id = app.document().project().voice_racks().next().unwrap().id;
-    app.apply(Action::CreateLane {
+    app.author(cadence_app::ScoreEdit::CreateLane {
         name: "Main".into(),
         rack: rack_id,
     })
@@ -255,7 +255,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     let base_ev2 = NoteEvent::degree(2, 5)
         .with_velocity(Velocity::new(0.70).unwrap())
         .with_gate(NoteGate::new(1.0).unwrap());
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("BaseLead".into()),
         body: NodeBody::Notes {
             length_steps: 8,
@@ -266,7 +266,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     let base_id = app.editor().workspace().selection().node().unwrap();
 
     // 1. VaryNode creates a NodeBody::Variation following BaseLead.
-    app.apply(Action::VaryNode {
+    app.author(cadence_app::MaterialEdit::VaryNode {
         base: base_id,
         name: Some("Lead Var".into()),
     })
@@ -278,7 +278,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     ));
 
     // Editing BaseLead at step 2 propagates live to Lead Var.
-    app.apply(Action::SetNote {
+    app.author(cadence_app::MaterialEdit::SetNote {
         node: base_id,
         step: 2,
         events: vec![NoteEvent::degree(2, 6).with_velocity(Velocity::new(0.9).unwrap())],
@@ -302,16 +302,17 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         .with_gate(NoteGate::new(0.75).unwrap())
         .with_probability(0.50)
         .with_retrigger(4);
-    app.apply(Action::SetVariationStep {
+    app.author(cadence_app::MaterialEdit::SetVariationStep {
         node: var_id,
         step: 0,
         events: Some(vec![varied_ev0.clone()]),
     })
     .unwrap();
     // Interactive pointer note move on Variation preserves probability (0.50) & retrigger (4)!
-    app.apply(Action::SelectNode { node: var_id }).unwrap();
+    app.view(cadence_app::ViewOp::SelectNode { node: var_id })
+        .unwrap();
     app.press_keys(["2"]).unwrap();
-    app.apply(cadence_app::Cursor::Step(0)).unwrap();
+    app.view(cadence_app::Cursor::Step(0)).unwrap();
     let from_midi = app
         .document()
         .project()
@@ -320,7 +321,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         .document()
         .project()
         .midi_of(cadence_core::music::Pitch::degree(5));
-    app.apply(cadence_app::pointer::DragOp::MovePatternNote {
+    app.pointer_drag(cadence_app::pointer::DragOp::MovePatternNote {
         from: cadence_app::pointer::PatternNoteSource::Hit {
             step: 0,
             midi: from_midi,
@@ -355,7 +356,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
 
     // 3. DetachNode losslessly flattens Variation into an independent literal Notes node
     //    preserving all base + overridden notes, probability, and retrigger.
-    app.apply(Action::DetachNode {
+    app.author(cadence_app::MaterialEdit::DetachNode {
         node: var_id,
         name: Some("Lead Flat".into()),
     })
@@ -378,7 +379,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     }
 
     // Mutating BaseLead now changes Lead Var (step 2) but NEVER affects Lead Flat.
-    app.apply(Action::SetNote {
+    app.author(cadence_app::MaterialEdit::SetNote {
         node: base_id,
         step: 2,
         events: vec![NoteEvent::degree(2, 7)],
@@ -408,7 +409,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     );
 
     // Clearing the variation step reverts step 0 back to BaseLead.
-    app.apply(Action::SetVariationStep {
+    app.author(cadence_app::MaterialEdit::SetVariationStep {
         node: var_id,
         step: 0,
         events: None,
@@ -427,7 +428,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     );
 
     // 4. Placement.exceptions isolate one-off edits (and explicit rests) to one placement only.
-    app.apply(Action::PlaceNode {
+    app.author(cadence_app::ScoreEdit::PlaceNode {
         lane: lane_id,
         node: flat_id,
         start_step: 0,
@@ -439,7 +440,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     })
     .unwrap();
     let pl_a = app.editor().workspace().selection().placement().unwrap();
-    app.apply(Action::PlaceNode {
+    app.author(cadence_app::ScoreEdit::PlaceNode {
         lane: lane_id,
         node: flat_id,
         start_step: 16,
@@ -453,13 +454,13 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     let _pl_b = app.editor().workspace().selection().placement().unwrap();
 
     // Override step 2 on pl_a to a fixed MIDI note (MIDI 76) and silence step 0 on pl_a.
-    app.apply(Action::SetException {
+    app.author(cadence_app::ScoreEdit::SetException {
         placement: pl_a,
         step: 2,
         events: Some(vec![NoteEvent::midi(2, 76)]),
     })
     .unwrap();
-    app.apply(Action::SetException {
+    app.author(cadence_app::ScoreEdit::SetException {
         placement: pl_a,
         step: 0,
         events: Some(Vec::new()),
@@ -467,7 +468,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     .unwrap();
 
     // OpenLocalScope focuses placement-relative editing on pl_a.
-    app.apply(Action::OpenLocalScope {
+    app.view(cadence_app::ViewOp::OpenLocalScope {
         placement: Some(pl_a),
     })
     .unwrap();
@@ -499,7 +500,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     assert_ne!(compiled.step_events(18)[0].midi, 76);
 
     // Clearing the exception (`None`) restores pl_a step 2 to Lead Flat.
-    app.apply(Action::SetException {
+    app.author(cadence_app::ScoreEdit::SetException {
         placement: pl_a,
         step: 2,
         events: None,
@@ -516,7 +517,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
     let mut app = empty_app();
 
     // Create a Synth placed lane with uniform velocity 0.8 on step 0.
-    app.apply(Action::PlacedLane {
+    app.author(cadence_app::ScoreEdit::PlacedLane {
         name: "Acid".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 16,
@@ -533,7 +534,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
     assert!((base_vel - 0.8).abs() < 1e-4);
 
     // 1. Wrap `TransformOp::Velocity { scale: 0.5 }` -> velocity halves to 0.4.
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(pl_id),
         transform: TransformOp::Velocity { scale: 0.5 },
         side: Vec::new(),
@@ -548,7 +549,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
     );
 
     // 2. Bypassing the Velocity stage restores 0.8 without removing it from the chain.
-    app.apply(Action::SetNodeBypass {
+    app.author(cadence_app::MaterialEdit::SetNodeBypass {
         node: vel_stage,
         bypassed: true,
     })
@@ -563,7 +564,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
     assert!((app.document().compiled().step_events(0)[0].velocity - 0.8).abs() < 1e-4);
 
     // Re-enabling restores 0.4.
-    app.apply(Action::SetNodeBypass {
+    app.author(cadence_app::MaterialEdit::SetNodeBypass {
         node: vel_stage,
         bypassed: false,
     })
@@ -571,7 +572,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
     assert!((app.document().compiled().step_events(0)[0].velocity - 0.4).abs() < 1e-4);
 
     // Structural transforms (`TimeScale`) cannot be bypassed.
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(pl_id),
         transform: TransformOp::TimeScale { num: 2, den: 1 },
         side: Vec::new(),
@@ -580,21 +581,21 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
     .unwrap();
     let ts_stage = app.document().project().placement(pl_id).unwrap().1.node;
     assert!(
-        app.apply(Action::SetNodeBypass {
+        app.author(cadence_app::MaterialEdit::SetNodeBypass {
             node: ts_stage,
             bypassed: true,
         })
         .is_err(),
         "TimeScale must reject bypass"
     );
-    app.apply(Action::Unwrap {
+    app.author(cadence_app::MaterialEdit::Unwrap {
         site: ChainSite::Placement(pl_id),
         stage: ts_stage,
     })
     .unwrap();
 
     // 3. Wrap `TransformOp::Control { target: "cutoff" }` with a normalized Values curve.
-    app.apply(Action::CreateNode {
+    app.author(cadence_app::MaterialEdit::CreateNode {
         name: Some("CutoffCurve".into()),
         body: NodeBody::Values {
             unit: ValueUnit::Normalized,
@@ -609,7 +610,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
     .unwrap();
     let curve_id = app.editor().workspace().selection().node().unwrap();
 
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(pl_id),
         transform: TransformOp::Control {
             target: "cutoff".into(),
@@ -641,7 +642,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
     }
 
     // Bypassing the Control stage drops the per-note lock cleanly.
-    app.apply(Action::SetNodeBypass {
+    app.author(cadence_app::MaterialEdit::SetNodeBypass {
         node: ctrl_stage,
         bypassed: true,
     })
@@ -650,7 +651,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
         let score = app.document().compiled();
         assert!(score.event_locks(&score.step_events(0)[0]).is_empty());
     }
-    app.apply(Action::SetNodeBypass {
+    app.author(cadence_app::MaterialEdit::SetNodeBypass {
         node: ctrl_stage,
         bypassed: false,
     })
@@ -658,7 +659,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
 
     // 4. `check_control_warnings` reports BOTH duplicate target AND unresolved target names,
     //    and bypassing an offending stage suppresses its warning cleanly.
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(pl_id),
         transform: TransformOp::Control {
             target: "cutoff".into(),
@@ -668,7 +669,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
     })
     .unwrap();
     let dup_ctrl = app.document().project().placement(pl_id).unwrap().1.node;
-    app.apply(Action::Wrap {
+    app.author(cadence_app::MaterialEdit::Wrap {
         site: ChainSite::Placement(pl_id),
         transform: TransformOp::Control {
             target: "nonexistent_knob".into(),
@@ -693,7 +694,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
     );
 
     // FrameView projects the Material Rack cleanly with the active chain stages + Score inline bar.
-    app.apply(StudioCommand::OpenPlacement(pl_id)).unwrap();
+    app.studio(StudioCommand::OpenPlacement(pl_id)).unwrap();
     let view = app.frame_view(&AudioSnapshot::default(), "test");
     let mr = view
         .decks
@@ -706,12 +707,12 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
     assert!(mr.stages.len() >= 3);
 
     // Bypassing both offending stages clears all warnings.
-    app.apply(Action::SetNodeBypass {
+    app.author(cadence_app::MaterialEdit::SetNodeBypass {
         node: dup_ctrl,
         bypassed: true,
     })
     .unwrap();
-    app.apply(Action::SetNodeBypass {
+    app.author(cadence_app::MaterialEdit::SetNodeBypass {
         node: bad_ctrl,
         bypassed: true,
     })

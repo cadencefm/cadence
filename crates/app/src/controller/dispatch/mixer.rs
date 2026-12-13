@@ -13,15 +13,6 @@ pub enum MixTarget {
     Zone { rack: Id, zone: u16 },
 }
 
-impl MixTarget {
-    pub(crate) fn toggle(self, flag: MixFlag) -> Command {
-        match flag {
-            MixFlag::Mute => Command::ToggleMute(self),
-            MixFlag::Solo => Command::ToggleSolo(self),
-        }
-    }
-}
-
 /// A material toggle follows the initiating lens scope. An explicit project edit
 /// addresses the named definition directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1008,4 +999,231 @@ pub(crate) fn push_rack_send(
         sends: Some(sends),
     });
     Ok(())
+}
+
+pub(super) enum RackPlan {
+    Edit(Option<SongEdit>),
+    DisconnectCable(SongEdit),
+    Bypass(BypassTarget, SwitchIntent),
+    CreateRack {
+        name: String,
+        role: RackRole,
+        sound: Option<workflow::SoundChoice>,
+    },
+    LoadPreset {
+        rack: Id,
+        preset: String,
+    },
+    InstallPreset {
+        rack: Id,
+        preset: Box<cadence_core::presets::RackPreset>,
+    },
+    ZoneEdit {
+        rack: Option<Id>,
+        change: zones::ZoneEdit,
+    },
+    ZoneAddition {
+        rack: Option<Id>,
+        addition: zones::ZoneAddition,
+    },
+}
+
+impl RackOp {
+    pub(super) fn plan(self, doc: &Document, groove_count: usize) -> Result<RackPlan> {
+        let one =
+            |res: Result<SongEdit>| -> Result<RackPlan> { res.map(|e| RackPlan::Edit(Some(e))) };
+        match self {
+            Self::CreateRack { name, role, sound } => {
+                Ok(RackPlan::CreateRack { name, role, sound })
+            }
+            Self::RenameRack { rack, name } => one(doc.apply_rename_rack(rack, name)),
+            Self::DeleteRack { rack } => one(doc.delete_rack_safe(rack)),
+            Self::SetRackPatch { rack, patch } => Ok(RackPlan::Edit(Some(SongEdit::new(
+                vec![Edit::ReplaceRackVoice {
+                    id: rack,
+                    voice: patch,
+                }],
+                "Updated Rack patch".into(),
+            )))),
+            Self::SetRackOutput { rack, output } => one(doc.apply_set_rack_output(rack, output)),
+            Self::SetRackSend {
+                rack,
+                target,
+                amount,
+            } => one(doc.apply_set_rack_send(rack, target, amount)),
+            Self::AddModule {
+                rack,
+                zone,
+                kind,
+                name,
+            } => one(doc.apply_rack_add_module(rack, zone, kind, name)),
+            Self::RemoveModule { rack, zone, module } => {
+                one(doc.apply_rack_remove_module(rack, zone, module))
+            }
+            Self::RenameModule {
+                rack,
+                zone,
+                module,
+                name,
+            } => one(doc.apply_rack_rename_module(rack, zone, module, name)),
+            Self::SetModuleBypass {
+                rack,
+                zone,
+                module,
+                bypassed,
+            } => Ok(RackPlan::Bypass(
+                BypassTarget::Module { rack, zone, module },
+                SwitchIntent::Set(bypassed),
+            )),
+            Self::SetZoneSwitch {
+                rack,
+                zone,
+                flag,
+                intent,
+            } => one(doc.zone_switch(rack, zone, flag, intent)),
+            Self::ConnectCable {
+                rack,
+                zone,
+                from_module,
+                to_module,
+                to_port,
+                amount,
+            } => one(doc.apply_rack_connect_cable(
+                rack,
+                zone,
+                from_module,
+                to_module,
+                to_port,
+                amount,
+            )),
+            Self::DisconnectCable { rack, zone, cable } => doc
+                .apply_rack_disconnect_cable(rack, zone, cable)
+                .map(RackPlan::DisconnectCable),
+            Self::PinControl { rack, pin } => one(doc.apply_rack_pin_control(rack, pin)),
+            Self::UnpinControl { rack, index } => one(doc.apply_rack_unpin_control(rack, index)),
+            Self::AddModulator { rack, kind, name } => {
+                one(doc.apply_rack_add_modulator(rack, kind, name))
+            }
+            Self::RemoveModulator { rack, modulator } => {
+                one(doc.apply_rack_remove_modulator(rack, modulator))
+            }
+            Self::SetModulatorBypass {
+                rack,
+                modulator,
+                bypassed,
+            } => Ok(RackPlan::Bypass(
+                BypassTarget::RackMod { rack, modulator },
+                SwitchIntent::Set(bypassed),
+            )),
+            Self::SetModulatorTriggerLane {
+                rack,
+                modulator,
+                lane,
+            } => one(doc.apply_rack_set_modulator_trigger_lane(rack, modulator, lane)),
+            Self::AddModLink {
+                rack,
+                from_mod,
+                target,
+                amount,
+            } => one(doc.apply_rack_add_mod_link(rack, from_mod, target, amount)),
+            Self::RemoveModLink { rack, link } => one(doc.apply_rack_remove_mod_link(rack, link)),
+            Self::LoadPreset { rack, preset } => Ok(RackPlan::LoadPreset { rack, preset }),
+            Self::InstallPreset { rack, preset } => Ok(RackPlan::InstallPreset { rack, preset }),
+            Self::AddEffect { rack, kind } => one(doc.apply_add_effect(rack, kind)),
+            Self::DeleteEffect { device } => one(doc.apply_delete_effect(device)),
+            Self::MoveEffect {
+                device,
+                rack,
+                position,
+            } => one(doc.apply_move_effect(device, rack, position)),
+            Self::SetEffectBypass { device, bypassed } => Ok(RackPlan::Bypass(
+                BypassTarget::Effect(device),
+                SwitchIntent::Set(bypassed),
+            )),
+            Self::RenameEffect { device, name } => one(doc.apply_rename_effect(device, name)),
+            Self::SetFilterEnvSource { device, node } => {
+                one(doc.apply_set_filter_env_source(device, node, groove_count))
+            }
+            Self::AddDuck {
+                name,
+                source_lane,
+                target,
+                depth,
+                recovery_ms,
+            } => one(doc.apply_add_duck(name, source_lane, target, depth, recovery_ms)),
+            Self::UpdateDuck {
+                duck,
+                name,
+                source_lane,
+                target,
+                depth,
+                recovery_ms,
+            } => doc
+                .apply_update_duck(duck, name, source_lane, target, depth, recovery_ms)
+                .map(RackPlan::Edit),
+            Self::DeleteDuck { duck } => one(doc.apply_delete_duck(duck)),
+            Self::ZoneAdd {
+                rack,
+                name,
+                midi,
+                sample_path,
+            } => Ok(RackPlan::ZoneAddition {
+                rack,
+                addition: zones::ZoneAddition::Pad {
+                    name,
+                    midi,
+                    path: sample_path,
+                },
+            }),
+            Self::ZoneDuplicate { rack, name } => Ok(RackPlan::ZoneEdit {
+                rack,
+                change: zones::ZoneEdit::Duplicate(name),
+            }),
+            Self::ZoneRemove { rack } => Ok(RackPlan::ZoneEdit {
+                rack,
+                change: zones::ZoneEdit::Remove,
+            }),
+            Self::ZoneSetSample { rack, path } => Ok(RackPlan::ZoneEdit {
+                rack,
+                change: zones::ZoneEdit::Sample(path),
+            }),
+            Self::ZoneLoadPreset { rack, preset } => Ok(RackPlan::ZoneEdit {
+                rack,
+                change: zones::ZoneEdit::Preset(preset),
+            }),
+            Self::ZoneRename { rack, name } => Ok(RackPlan::ZoneEdit {
+                rack,
+                change: zones::ZoneEdit::Rename(name),
+            }),
+            Self::ZoneSetRange {
+                rack,
+                low_midi,
+                high_midi,
+                root_midi,
+            } => Ok(RackPlan::ZoneEdit {
+                rack,
+                change: zones::ZoneEdit::Range(low_midi, high_midi, root_midi),
+            }),
+            Self::ZoneSetVelocity {
+                rack,
+                low_vel,
+                high_vel,
+            } => Ok(RackPlan::ZoneEdit {
+                rack,
+                change: zones::ZoneEdit::Velocity(low_vel, high_vel),
+            }),
+            Self::ZoneSetChoke { rack, choke_group } => Ok(RackPlan::ZoneEdit {
+                rack,
+                change: zones::ZoneEdit::Field {
+                    value: crate::zones::ParsedZoneField::ChokeGroup(choke_group),
+                    repeat: None,
+                },
+            }),
+            Self::ZoneImportFolder { rack, folder } => Ok(RackPlan::ZoneAddition {
+                rack,
+                addition: zones::ZoneAddition::Folder(folder),
+            }),
+            Self::Bypass(target, intent) => Ok(RackPlan::Bypass(target, intent)),
+        }
+    }
 }

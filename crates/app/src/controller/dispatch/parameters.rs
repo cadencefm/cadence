@@ -504,4 +504,64 @@ impl Parameters<'_> {
             SongEdit::new(edits, summary).with_rides(releases),
         ))
     }
+
+    pub(super) fn plan_param_op(
+        &self,
+        op: ParamOp,
+        playback: &Playback,
+        score: &ArrangeUiState,
+        drag: PointerDragSession,
+    ) -> Result<ParamPlan> {
+        let doc = playback.document();
+        match op {
+            ParamOp::SetParam { address, value } => self
+                .write_value(address, value, None, false)
+                .map(ParamPlan::Change),
+            ParamOp::SetMacro { index, value } => {
+                self.write_macro(index, value, None).map(ParamPlan::Change)
+            }
+            ParamOp::RenameMacro { index, name } => {
+                self.apply_rename_macro(index, name).map(ParamPlan::Change)
+            }
+            ParamOp::BindMacro {
+                index,
+                target,
+                min,
+                max,
+            } => self
+                .apply_bind_macro(index, target, min, max)
+                .map(ParamPlan::Change),
+            ParamOp::UnbindMacro { index, binding } => self
+                .apply_unbind_macro(index, binding)
+                .map(ParamPlan::Change),
+            ParamOp::ClearMacro { index } => self.apply_clear_macro(index).map(ParamPlan::Change),
+            ParamOp::AddModulation { name, target, node } => doc
+                .apply_add_modulation(name, target, node)
+                .map(EditDecision::Write)
+                .map(ParamPlan::Decision),
+            ParamOp::DeleteModulation { modulation } => doc
+                .apply_delete_modulation(modulation)
+                .map(EditDecision::Write)
+                .map(ParamPlan::Decision),
+            ParamOp::KeepLiveValue { target, flatten } => self
+                .keep_values(Some(target), flatten, doc.transaction_ids())
+                .map(ParamPlan::Change),
+            ParamOp::KeepAllLiveValues { flatten } => self
+                .keep_values(None, flatten, doc.transaction_ids())
+                .map(ParamPlan::Change),
+            ParamOp::KeepOverride { lane } => playback
+                .plan_keep(lane)
+                .map(EditDecision::Write)
+                .map(ParamPlan::Decision),
+            ParamOp::KeepRange { start_bar, end_bar } => playback
+                .keep_take_range(score.step, start_bar, end_bar)
+                .map(ParamPlan::Decision),
+            ParamOp::Hand(gesture) => self.gesture(gesture, drag, score).map(ParamPlan::Change),
+        }
+    }
+}
+
+pub(super) enum ParamPlan {
+    Change(Change),
+    Decision(EditDecision),
 }
