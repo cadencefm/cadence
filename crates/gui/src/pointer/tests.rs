@@ -1,4 +1,5 @@
 mod list_tiles;
+mod material_gestures;
 mod patch_cable;
 mod sheet_gestures;
 

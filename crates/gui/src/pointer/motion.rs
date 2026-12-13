@@ -19,7 +19,7 @@ enum Timeline {
     Material {
         node: Option<u64>,
         output: Option<u64>,
-        placement: Option<u64>,
+        occurrence: Option<cadence_app::layout::MaterialOccurrence>,
         scope: Option<cadence_app::MaterialEditScope>,
         tab: Option<cadence_app::layout::MaterialRackTab>,
     },
@@ -52,7 +52,7 @@ impl TimelineOrigin {
                 Timeline::Material {
                     node: view.node_id,
                     output: material.map(|rack| rack.output_node_id),
-                    placement: material.and_then(|rack| rack.available_placement),
+                    occurrence: material.and_then(|rack| rack.occurrence),
                     scope: material.map(|rack| rack.edit_scope),
                     tab: material.map(|rack| rack.tab),
                 }

@@ -2747,16 +2747,41 @@ impl Project {
         }
     }
 
-    /// Apply Voice `transpose` (`lane + placement`) and `dynamics` (`lane * placement`)
-    /// to an evaluated event after the chain.
-    pub(super) fn apply_voice_for_placement(
+    /// Invert the harmony and voice transposition used by playback. Absolute
+    /// pitches (including kit pads) bypass both operations.
+    pub fn recorded_pitch(
+        &self,
+        ctx: &EvalContext<'_>,
+        reader: Option<(&Lane, &Placement)>,
+        midi: u8,
+    ) -> Result<music::Pitch> {
+        let transpose = reader.map_or(0, |(lane, place)| {
+            self.voice_transpose(ctx, lane, Some(place.id), &place.voice)
+        });
+        // The source degree can lie outside MIDI range before the voice transposes it.
+        let (degree, accidental) =
+            music::midi_to_degree(ctx.root_midi, ctx.scale, midi, i32::from(transpose));
+        let written = music::Pitch::Degree { degree, accidental }
+            .shifted_degrees(ctx.harmony.saturating_neg());
+        let sounded = written.shifted_degrees(ctx.harmony).transposed(
+            i32::from(transpose),
+            ctx.root_midi,
+            ctx.scale,
+        );
+        ensure!(
+            ctx.midi_of(sounded) == midi,
+            "MIDI note {midi} is outside the available degree range for this voice"
+        );
+        Ok(written)
+    }
+
+    fn voice_transpose(
         &self,
         ctx: &EvalContext<'_>,
         lane: &Lane,
         placement_id: Option<Id>,
         placement_voice: &VoiceSlots,
-        event: &mut NoteEvent,
-    ) {
+    ) -> i16 {
         let lane_transpose = self
             .resolve_param_native_at(
                 ParamRef::Lane {
@@ -2780,9 +2805,21 @@ impl Project {
                 .map(|v| v.round() as i16)
             })
             .unwrap_or_else(|| placement_voice.transpose.unwrap_or(0));
-        let total_transpose = lane_transpose.saturating_add(pl_transpose);
-        self.transpose_event(ctx, event, total_transpose);
+        lane_transpose.saturating_add(pl_transpose)
+    }
 
+    /// Apply Voice `transpose` (`lane + placement`) and `dynamics` (`lane * placement`)
+    /// to an evaluated event after the chain.
+    pub(super) fn apply_voice_for_placement(
+        &self,
+        ctx: &EvalContext<'_>,
+        lane: &Lane,
+        placement_id: Option<Id>,
+        placement_voice: &VoiceSlots,
+        event: &mut NoteEvent,
+    ) {
+        let transpose = self.voice_transpose(ctx, lane, placement_id, placement_voice);
+        self.transpose_event(ctx, event, transpose);
         let lane_dynamics = self
             .resolve_param_native_at(
                 ParamRef::Lane {

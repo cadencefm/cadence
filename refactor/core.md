@@ -29,6 +29,8 @@ Project and its material graph own references, placements, conductor sheets and 
 
 ## Evaluation and score
 
+**Recording from 8d877384.** [Pitch spelling](../crates/core/src/material/eval.rs#L2752) and playback share effective lane and placement transpose. The signed inverse checks the sounded pitch before accepting a degree. [Input through trace](../crates/app/src/midi/tests.rs#L346) covers MIDI 4 through +12 and 124 through −12. Include a degree beyond the representable range and conductor harmony at the same step when reviewing parameter resolution. Separately verify what each downstream Material transform does to the authored pitch.
+
 One scoped graph traversal should drive evaluation, compilation, warnings and traces. Compare `material/compile.rs:255,328` with App control discovery and `material/eval.rs:1512` with `compile.rs:1583`. Trace a multi-parent graph with shifted inputs, bypass and different readers. Playback and event provenance must agree on occurrence, pitch and timing.
 
 - [ ] [`src/evaluate.rs`](../crates/core/src/evaluate.rs)

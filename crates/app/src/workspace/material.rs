@@ -8,6 +8,32 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 impl MaterialOccurrence {
+    /// All reads of a stage at one output step, including side inputs.
+    /// Navigation can rank readings. Writing requires an unambiguous clock.
+    pub(super) fn stage_readings(
+        trace: &cadence_core::material::StepTrace,
+        node: Id,
+    ) -> impl Iterator<Item = (bool, i64, Id)> + '_ {
+        trace.stages.iter().flat_map(move |stage| {
+            let main = (stage.effective_node == node || stage.authored_node == node).then_some((
+                !stage.output.active(),
+                stage.stage_time,
+                stage.effective_node,
+            ));
+            let sides = stage
+                .side_inputs
+                .iter()
+                .filter(move |input| input.effective_node == node || input.authored_node == node)
+                .map(|input| {
+                    (
+                        !input.value.active(),
+                        input.stage_time,
+                        input.effective_node,
+                    )
+                });
+            main.into_iter().chain(sides)
+        })
+    }
     /// When a transform combines several source clocks, prefer the earliest
     /// active contribution to the inspected step. A trace-row click supplies
     /// its own explicit step and can select any other contribution.
@@ -27,16 +53,7 @@ impl MaterialOccurrence {
         if placement != Some(self.placement) {
             return Ok(None);
         }
-        let clocks = trace.stages.iter().flat_map(|stage| {
-            let main = (stage.effective_node == node || stage.authored_node == node)
-                .then_some((!stage.output.active(), stage.stage_time));
-            let sides = stage
-                .side_inputs
-                .iter()
-                .filter(|input| input.effective_node == node || input.authored_node == node)
-                .map(|input| (!input.value.active(), input.stage_time));
-            main.into_iter().chain(sides)
-        });
+        let clocks = Self::stage_readings(&trace, node).map(|(inactive, time, _)| (inactive, time));
         clocks
             .min()
             .map(|(_, at)| project.editor_step(node, at))
@@ -99,16 +116,11 @@ impl crate::layout::MaterialRackState {
         rows
     }
 
-    /// Only a playable placement can host local step exceptions.
-    pub(crate) fn step_scope(&self, project: &Project) -> EditScope {
-        let visit = self.occurrence.and_then(|at| at.visit);
+    /// Keep the requested scope even if its target is gone. The subject
+    /// resolver rejects an expired local edit before it can reach a source.
+    pub(crate) fn step_scope(&self) -> EditScope {
         self.edit_scope
             .local_placement()
-            .filter(|&id| {
-                project
-                    .block(id, visit)
-                    .is_some_and(|b| b.as_play().is_some())
-            })
             .map_or(EditScope::Definition, EditScope::Placement)
     }
 }
@@ -367,15 +379,35 @@ impl Workspace {
     }
 
     pub(crate) fn begin_material(&mut self, scope: EditScope) {
+        let state = self.pattern_state_mut();
+        if state
+            .material
+            .occurrence
+            .is_some_and(|at| matches!(scope, EditScope::Placement(id) if id != at.placement))
+        {
+            state.material.reset_for_retarget();
+        }
         self.set_pattern_scope(scope);
         self.pattern_state_mut().position.focus_stage(0);
         self.sync_pattern_selection();
     }
 
-    pub(crate) fn select_library_material(&mut self, node: Option<Id>) {
-        self.select_node(node);
+    pub(crate) fn begin_definition(&mut self) {
+        self.pattern_state_mut().material.reset_for_retarget();
         self.begin_material(EditScope::Definition);
         self.reset_pitch_viewport();
+    }
+
+    pub(crate) fn select_library_material(&mut self, node: Option<Id>) {
+        self.select_node(node);
+        if self
+            .layout
+            .active_tile_id_for_kind(DeckKind::Pattern)
+            .is_some_and(|id| self.layout.is_pinned(id) && id != self.layout.focus())
+        {
+            return;
+        }
+        self.begin_definition();
     }
 
     pub(crate) fn reset_pitch_viewport(&mut self) {

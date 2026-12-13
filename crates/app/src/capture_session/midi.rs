@@ -1,7 +1,7 @@
 //! Hardware observations and lifecycle transitions for the MIDI controller.
 use super::CaptureSession;
 use crate::midi::{MidiDeckRow, MidiLogEntry};
-use crate::{Id, RackNoteOff};
+use crate::{Id, MaterialEditScope, RackNoteOff};
 use crate::{MidiConnectRequest, MidiPort};
 use cadence_core::midi_map::{MidiProfile, MidiSource, MidiTarget};
 use cadence_core::runtime::{MidiMessage, MidiPortScan};
@@ -27,10 +27,37 @@ struct InputLoss {
 /// target. Losing controller messages interrupts gates, not accepted edits.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MidiRecordingStep {
-    pub document: u64,
-    pub node: Id,
-    pub transport: u64,
-    pub song: u64,
+    document: u64,
+    node: Id,
+    scope: MaterialEditScope,
+    index: usize,
+    transport: u64,
+    song: u64,
+}
+
+impl MidiRecordingStep {
+    pub(crate) fn new(
+        document: u64,
+        node: Id,
+        scope: MaterialEditScope,
+        index: usize,
+        transport: u64,
+        song: u64,
+    ) -> Self {
+        Self {
+            document,
+            node,
+            scope,
+            index,
+            transport,
+            song,
+        }
+    }
+
+    /// The first attack can fork an inherited source for a section or visit.
+    pub(crate) fn on_node(self, node: Id) -> Self {
+        Self { node, ..self }
+    }
 }
 
 /// Read-only snapshot of connected MIDI devices, controller activity and recording arms.

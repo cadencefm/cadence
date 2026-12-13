@@ -217,29 +217,9 @@ impl App {
         self.pattern_visible_steps_for_zoom(length, self.workspace.pattern_state().pattern_zoom())
     }
 
-    pub(crate) fn material_meter(
-        &self,
-        occurrence: Option<layout::MaterialOccurrence>,
-    ) -> cadence_core::music::TimeSignature {
-        let Some(at) = occurrence else {
-            return self.editing_time_signature();
-        };
-        let project = self.project();
-        let step = u64::from(at.song_step);
-        if let Some(block) = project.block(at.placement, at.visit) {
-            if let Some(placement) = block.as_play() {
-                let owner = project.conductor_owner(step, placement.context, block.home.instance());
-                return project.time_signature_for(step, owner);
-            }
-        }
-        project.time_signature_at(step)
-    }
-
     fn pattern_span(&self, length: usize) -> Span {
-        let meter = self.material_meter(self.workspace.material_state().occurrence);
-        Span::pattern(length, meter.steps_per_bar())
+        Span::pattern(length, self.editing_time_signature().steps_per_bar())
     }
-
     pub(crate) fn pattern_window(length: usize, bar_steps: usize, zoom: f32) -> (usize, f32) {
         let span = Span::pattern(length, bar_steps);
         let visible = span.visible(zoom);
@@ -281,7 +261,12 @@ impl App {
     pub(crate) fn pattern_viewport_context(
         &self,
         tile: Option<layout::TileId>,
-    ) -> (Option<Id>, EditScope, usize) {
+    ) -> (
+        Option<Id>,
+        EditScope,
+        usize,
+        cadence_core::music::TimeSignature,
+    ) {
         let deck = self.workspace.lens_at(layout::DeckKind::Pattern, tile);
         let node = deck
             .and_then(|d| match d.target {
@@ -289,16 +274,18 @@ impl App {
                 _ => None,
             })
             .or_else(|| self.selected_node());
-        let scope = self
-            .workspace
-            .pattern_at(tile)
-            .material
-            .edit_scope
-            .local_placement()
-            .map_or(EditScope::Definition, EditScope::Placement);
-        (node, scope, self.length_of(node, scope).max(1))
+        let state = self.workspace.pattern_at(tile);
+        let scope = state.material.step_scope();
+        let context =
+            self.workspace
+                .material_context_for(self.project(), node, scope, Some(&state.material));
+        (
+            node,
+            scope,
+            context.length().max(1),
+            context.meter_at(state.position.step()),
+        )
     }
-
     /// Multiply horizontal zoom on a scalable deck
     /// by `factor`, clamping to the deck's valid zoom bounds and updating status.
     pub fn zoom_deck_horizontal(&mut self, deck: DeckKind, factor: f32) {
@@ -358,9 +345,7 @@ impl App {
                         .show(format!("Patchbay horizontal zoom {:.0}%", zoom * 100.0));
                     return;
                 }
-                let length = self.pattern_viewport_context(tile).2;
-                let occurrence = self.workspace.pattern_at(tile).material.occurrence;
-                let meter = self.material_meter(occurrence);
+                let (_, _, length, meter) = self.pattern_viewport_context(tile);
                 let span = Span::pattern(length, meter.steps_per_bar());
                 let following = self.session.follow().active();
                 let Some(viewport) = self.workspace.material_viewport_mut(tile) else {

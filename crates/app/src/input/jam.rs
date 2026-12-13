@@ -171,15 +171,47 @@ impl App {
         }
     }
 
-    /// The Voice Rack Jam and MIDI notes play: the named lane's Rack,
-    /// otherwise the active Voice Rack, otherwise the selected lane's Rack.
+    /// An explicitly named Jam lane wins. Otherwise resolve lane and sound
+    /// together so the MIDI attack and a subsequent recording share a target.
+    fn jam_destination(&self) -> Result<Option<(Id, Option<Id>)>> {
+        if let Some(lane) = self.input.focused_lane().and_then(|id| self.lane(id)) {
+            return Ok(Some((lane.rack, Some(lane.id))));
+        }
+        let (rack, lane) = if let Some(context) = self.focused_material_context() {
+            (
+                context.destination()?,
+                context.lane_id().or_else(|| self.selected_lane()),
+            )
+        } else {
+            (self.active_voice_rack_id(), self.selected_lane())
+        };
+        Ok(rack.map(|id| {
+            (
+                id,
+                lane.filter(|&lane| self.lane(lane).is_some_and(|l| l.rack == id)),
+            )
+        }))
+    }
+
     pub(crate) fn jam_rack(&self) -> Option<Id> {
-        let lane_rack = |lane: Id| self.lane(lane).map(|l| l.rack);
-        self.input
-            .focused_lane()
-            .and_then(lane_rack)
-            .or_else(|| self.active_voice_rack_id())
-            .or_else(|| self.selected_lane().and_then(lane_rack))
+        self.jam_destination().ok().flatten().map(|(rack, _)| rack)
+    }
+
+    pub(crate) fn jam_attack(
+        &self,
+        midi: u8,
+        velocity: f32,
+        sustain: bool,
+    ) -> Result<Option<RackNoteOn>> {
+        Ok(self
+            .jam_destination()?
+            .map(|(rack_id, lane_id)| RackNoteOn {
+                rack_id,
+                midi,
+                velocity,
+                sustain,
+                lane_id,
+            }))
     }
 
     /// Play a note key. Without any Voice Rack, the preview patch sounds.
@@ -189,21 +221,12 @@ impl App {
         };
         let midi = midi_note(self.input.octave(), semitone);
         let velocity = if accent { ACCENT_VELOCITY } else { VELOCITY };
-        let Some(rack) = self.jam_rack() else {
+        let Some(attack) = self.jam_attack(midi, velocity, sustain_notes)? else {
             let mut out = Outcome::default();
             self.start_transient_note_audition(&mut out, None, midi, velocity);
             return Ok(Some(out));
         };
-        self.rack_samples_ready(rack)?;
-        let attack = RackNoteOn {
-            rack_id: rack,
-            midi,
-            velocity,
-            sustain: sustain_notes,
-            lane_id: self
-                .focused_lane()
-                .filter(|lane| self.lane(*lane).is_some_and(|l| l.rack == rack)),
-        };
+        self.rack_samples_ready(attack.rack_id)?;
         Ok(Some(self.capture.press_jam_key(c, attack)))
     }
 }

@@ -956,7 +956,7 @@ impl App {
                     Target::Node(id) => Some(id),
                     _ => None,
                 };
-                let scope = deck.state.material.step_scope(self.project());
+                let scope = deck.state.material.step_scope();
                 DeckView::Pattern(self.build_pattern_view(
                     pattern::PatternViewTarget {
                         state: &deck.state,

@@ -79,9 +79,8 @@ impl App {
                 {
                     return;
                 }
-                let (node, scope, len) = self.pattern_viewport_context(tile);
+                let (node, scope, len, meter) = self.pattern_viewport_context(tile);
                 let state = self.workspace.pattern_at(tile);
-                let meter = self.material_meter(state.material.occurrence);
                 let (vis, _) =
                     Self::pattern_window(len, meter.steps_per_bar(), state.pattern_zoom());
                 let max_start = len.saturating_sub(vis);

@@ -223,10 +223,6 @@ impl Workspace {
         }
         self.repair_scores(project);
         self.repair_bank(project);
-        let scope = self.material_state().step_scope(project);
-        if scope != self.pattern_scope() {
-            self.set_pattern_scope(scope);
-        }
         if project.rack_ref(self.subject.rack).is_none() {
             let fallback = self
                 .arrange()

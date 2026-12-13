@@ -110,13 +110,7 @@ impl App {
         let Some((lane, placement)) = self.placement(id) else {
             return Ok(Outcome::default());
         };
-        let node = placement.node;
-        let rack = lane.rack;
-        if self.audition_node() == Some(node) {
-            self.stop_audition()
-        } else {
-            self.start_audition_on(node, rack, None)
-        }
+        self.toggle_node_audition(placement.node, Some(lane.rack))
     }
 
     pub(super) fn lane_add_transform(&mut self, id: Id) -> Result<Outcome> {

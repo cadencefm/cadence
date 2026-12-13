@@ -39,6 +39,7 @@ impl Input {
     pub(crate) fn enter_studio(&mut self) {
         self.workspace_mode = WorkspaceMode::Normal;
         self.lane_layer = None;
+        self.focused_lane = None;
     }
     pub(super) fn enter_jam(&mut self) {
         self.workspace_mode = WorkspaceMode::Jam;

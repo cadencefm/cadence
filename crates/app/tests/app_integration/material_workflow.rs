@@ -1025,3 +1025,309 @@ fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
     assert_eq!(app.cursor(), 1);
     assert_eq!(note(&app, node, 1).unwrap().pitch, first.pitch);
 }
+
+fn shared_visit_app(events: Vec<NoteEvent>) -> App {
+    use cadence_core::material::{Item, Key, Lane, Node, Placement, Section, SectionInstance};
+    use cadence_core::mixer::Rack;
+    use cadence_core::rack::RackPatch;
+    let mut project = Project::empty();
+    project.bars = cadence_core::domain::BarCount::new(2).unwrap();
+    project.root_midi = 60;
+    project.scale = cadence_core::music::named_scale("major").unwrap();
+    project.nodes.push(Node::named(
+        1,
+        "Theme",
+        NodeBody::Notes {
+            length_steps: 4,
+            events,
+        },
+    ));
+    let mut section = Section::new(30, "Verse", 16);
+    for (rack, lane, placement, name) in [(10, 20, 100, "Lead"), (11, 21, 101, "Pad")] {
+        project
+            .racks
+            .push(Rack::voice(rack, name, RackPatch::default_synth()));
+        project.lanes.push(Lane::new(lane, name, rack));
+        section.items.push(Item::Play {
+            lane,
+            placement: Placement::in_section(placement, 1, 0, 16),
+        });
+    }
+    project.sections.push(section);
+    project.instances.push(SectionInstance::new(40, 30, 0));
+    let mut second = SectionInstance::new(41, 30, 16);
+    second.conductor.key = Some(Key {
+        root_midi: 62,
+        scale: project.scale.clone(),
+    });
+    project.instances.push(second);
+    App::new_in_memory(project, "theme.json".into()).unwrap()
+}
+
+fn pin_second_visit(app: &mut App) -> cadence_app::layout::TileId {
+    use cadence_app::pointer::{ScoreOp, WorkspaceOp};
+    let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
+    app.apply_pointer_op(ScoreOp::OpenArrangePlacement {
+        lane_id: 20,
+        placement_id: 100,
+        start_step: 16,
+    })
+    .unwrap();
+    let material = app.layout().focus();
+    app.apply_pointer_op(WorkspaceOp::ToggleTilePin(material))
+        .unwrap();
+    app.apply_pointer_op(WorkspaceOp::FocusTile(score)).unwrap();
+    app.apply_pointer_op(ScoreOp::SelectArrangePlacement {
+        lane_id: 21,
+        placement_id: 101,
+        start_step: 0,
+    })
+    .unwrap();
+    assert_eq!(app.focus_context().lane, Some(21));
+    app.apply_pointer_op(WorkspaceOp::FocusTile(material))
+        .unwrap();
+    material
+}
+
+fn audition_note(app: &mut App) -> (u64, u8, f32) {
+    let out = app.press_key("Enter").unwrap();
+    let Some(cadence_app::AuditionCommand::RackNote {
+        rack_id,
+        midi,
+        velocity,
+    }) = out.audition
+    else {
+        panic!("Expected note audition, got {:?}", out.audition);
+    };
+    (rack_id, midi, velocity)
+}
+
+#[test]
+fn pinned_visit_audition_follows_the_placed_phrase_and_its_sound_rack() {
+    use cadence_app::pointer::WorkspaceOp;
+    let mut app = shared_visit_app(deg_events(&[1]));
+    let tile = pin_second_visit(&mut app);
+    let source = app.focus_context();
+    assert_eq!(
+        (source.lane, source.visit, source.placement),
+        (Some(20), Some(41), Some(100))
+    );
+    let (destination, pitch, _) = projected_note(&app, tile);
+    assert_eq!((destination.lane, destination.rack, pitch), (20, 10, 62));
+    app.apply_pointer_op(WorkspaceOp::OpenSoundRack {
+        tile,
+        lane: destination.lane,
+        rack: destination.rack,
+    })
+    .unwrap();
+    assert_eq!(app.detail_rack(), Some(RackRef::Rack(destination.rack)));
+    app.press_key("Esc").unwrap();
+    assert_eq!(app.focus_context(), source);
+    app.press_key("3").unwrap();
+    assert_eq!(app.detail_rack(), Some(RackRef::Rack(destination.rack)));
+    app.press_key("Esc").unwrap();
+    assert_eq!(app.focus_context(), source);
+    let (rack, midi, _) = audition_note(&mut app);
+    assert_eq!((rack, midi), (destination.rack, pitch));
+    app.press_key("Space").unwrap();
+    app.press_key("a").unwrap();
+    let phrase = app.audition().expect("definition audition");
+    assert_eq!((phrase.node, phrase.rack), (1, destination.rack));
+    app.press_key("a").unwrap();
+    assert!(!app.is_any_auditioning());
+    assert_eq!(app.focus_context(), source);
+}
+
+fn projected_note(
+    app: &App,
+    tile: cadence_app::layout::TileId,
+) -> (cadence_app::view::SoundDestination, u8, f32) {
+    use cadence_app::view::{DeckView, PatternContentView};
+    let frame = crate::common::snap_view(app);
+    let DeckView::Pattern(material) = &frame
+        .decks
+        .iter()
+        .find(|deck| deck.id == tile)
+        .unwrap()
+        .view
+    else {
+        panic!("expected Material Rack")
+    };
+    let link = material
+        .material_rack
+        .as_ref()
+        .unwrap()
+        .destination
+        .clone()
+        .unwrap();
+    let PatternContentView::Notes { steps, .. } = &material.content else {
+        panic!("expected notes")
+    };
+    let step = steps
+        .iter()
+        .find(|step| step.step_index == material.cursor)
+        .unwrap();
+    let selected = &step.voices[material.selected_voice];
+    (link, selected.midi, selected.velocity)
+}
+
+#[test]
+fn pinned_visit_audition_preserves_voice_order_in_material_twins() {
+    use cadence_app::pointer::{MaterialOp, WorkspaceOp};
+    use cadence_core::music::ChordTone;
+    let fixed = Velocity::new(0.25).unwrap();
+    let degree = Velocity::new(0.75).unwrap();
+    let chord = NoteEvent::degree(0, 1)
+        .with_velocity(degree)
+        .with_chord(vec![ChordTone {
+            pitch: Pitch::Midi(61),
+            velocity: fixed,
+            gate: NoteGate::new(1.0).unwrap(),
+        }]);
+    let mut app = shared_visit_app(vec![chord]);
+    let lead = pin_second_visit(&mut app);
+    let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
+    app.apply_pointer_op(WorkspaceOp::FocusTile(score)).unwrap();
+    app.press_key("Enter").unwrap();
+    let pad = app.layout().focus();
+    assert_ne!(lead, pad);
+    app.apply_pointer_op(WorkspaceOp::ToggleTilePin(pad))
+        .unwrap();
+
+    // The fixed C sharp moves below degree one in D and above it in C.
+    for (tile, visit, rack, index, pitch, velocity) in [
+        (pad, 40, 11, 0, 60, degree),
+        (lead, 41, 10, 0, 61, fixed),
+        (pad, 40, 11, 1, 61, fixed),
+        (lead, 41, 10, 1, 62, degree),
+    ] {
+        app.apply_pointer_op(WorkspaceOp::FocusTile(tile)).unwrap();
+        app.apply_pointer_op(MaterialOp::SelectPatternNote {
+            step: 0,
+            voice: index,
+        })
+        .unwrap();
+        assert_eq!(app.focus_context().visit, Some(visit));
+        let (link, shown, level) = projected_note(&app, tile);
+        let expected = (rack, pitch, velocity.as_f32());
+        assert_eq!(
+            (link.rack, shown, level),
+            expected,
+            "visit {visit}, voice {index}"
+        );
+        assert_eq!(
+            audition_note(&mut app),
+            expected,
+            "visit {visit}, voice {index}"
+        );
+    }
+    assert_eq!(app.revision(), 0);
+}
+
+#[test]
+fn pinned_visit_audition_respects_the_pickup_conductor_before_the_downbeat() {
+    use cadence_app::pointer::{ScoreOp, WorkspaceOp};
+    use cadence_core::material::{Item, Placement};
+    for (context, pitch) in [(ContextMode::Follow, 60), (ContextMode::Own, 62)] {
+        let mut app = shared_visit_app(deg_events(&[1]));
+        let mut second = app.project().instance(41).unwrap().clone();
+        let mut pickup = Placement::in_section(102, 1, -1, 1);
+        pickup.phase = PhaseMode::Restart;
+        pickup.context = context;
+        second.overrides.push(Item::Play {
+            lane: 20,
+            placement: pickup,
+        });
+        app.apply(Action::Edit {
+            edit: Edit::PutInstance { instance: second },
+        })
+        .unwrap();
+
+        // Step 15 is inside the C visit. The pickup belongs to the D visit at 16.
+        assert_eq!(app.project().key_at(15).0, 60);
+        let trace = app.project().trace_step(20, 15, &[]).unwrap();
+        assert_eq!(trace.placement, Some(102));
+        assert_eq!(trace.key_root_midi, pitch);
+        assert_eq!(trace.sounding_notes[0].midi, pitch);
+        app.apply_pointer_op(ScoreOp::OpenArrangePlacement {
+            lane_id: 20,
+            placement_id: 102,
+            start_step: 15,
+        })
+        .unwrap();
+        let tile = app.layout().focus();
+        app.apply_pointer_op(WorkspaceOp::ToggleTilePin(tile))
+            .unwrap();
+        assert_eq!(app.focus_context().visit, Some(41));
+        let (destination, displayed, velocity) = projected_note(&app, tile);
+        let heard = audition_note(&mut app);
+        assert_eq!(
+            (destination.rack, displayed),
+            (10, pitch),
+            "{context:?} pickup, Enter produced {heard:?}"
+        );
+        assert_eq!(heard, (destination.rack, displayed, velocity));
+    }
+}
+
+#[test]
+fn local_scope_uses_the_focused_visit_even_when_score_selects_another_reader() {
+    for placement in [None, Some(100)] {
+        let mut app = shared_visit_app(deg_events(&[1]));
+        let tile = pin_second_visit(&mut app);
+        app.apply(Action::OpenLocalScope { placement }).unwrap();
+        assert_eq!(app.layout().focus(), tile);
+        assert_eq!(app.scope(), EditScope::Placement(100));
+        assert_eq!(app.focus_context().visit, Some(41));
+        let (rack, midi, _) = audition_note(&mut app);
+        assert_eq!((rack, midi), (10, 62));
+        assert_eq!(app.selected_placement(), Some(101));
+        assert_eq!(app.revision(), 0);
+    }
+}
+
+#[test]
+fn pinned_visit_audition_and_local_edits_cannot_fall_through_to_a_surviving_reader() {
+    use cadence_app::pointer::{DragOp, MaterialOp};
+    let mut app = shared_visit_app(deg_events(&[1]));
+    let tile = pin_second_visit(&mut app);
+    app.apply_pointer_op(MaterialOp::SetMaterialEditScope {
+        tile,
+        scope: cadence_app::MaterialEditScope::PlacementLocal(100),
+    })
+    .unwrap();
+    assert_eq!(app.scope(), EditScope::Placement(100));
+    app.apply(Action::Edit {
+        edit: Edit::RemovePlacement { id: 100 },
+    })
+    .unwrap();
+    let song = app.project().clone();
+    assert!(song.any_placement(100).is_none());
+    assert_eq!(song.any_placement(101).unwrap().1.node, 1);
+    let revision = app.revision();
+    for kind in [DeckKind::Mixer, DeckKind::Rack] {
+        assert!(app.open_deck(kind).is_err());
+        assert_eq!(app.layout().focus(), tile);
+    }
+    assert!(app
+        .apply(Action::Audition {
+            node: 1,
+            length: None
+        })
+        .is_err());
+    let audition = app.press_key("Enter");
+    let drag = app.apply_pointer_op(DragOp::SetPatternNoteVelocity {
+        step: 0,
+        voice: 0,
+        velocity: 0.2,
+    });
+    assert!(
+        !audition
+            .as_ref()
+            .is_ok_and(|out| out.audition.as_ref().is_some_and(|cmd| !cmd.is_stop()))
+            && !app.has_preview_audition()
+            && app.revision() == revision,
+        "Removed placement captured Enter {audition:?} and edit {drag:?}"
+    );
+    assert_eq!(app.project(), &song);
+}

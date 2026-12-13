@@ -256,137 +256,119 @@ impl App {
         Ok((out, short_name, val_str))
     }
 
-    /// Record a live MIDI NoteOn into the active literal `Notes` or `Variation` node
-    /// (step-entry when stopped, quantized live recording with polyphonic chord stacking when playing).
-    pub(super) fn record_midi_note(&mut self, midi: u8, velocity: u8) -> Result<(Outcome, String)> {
-        let is_recordable_notes =
-            |body: &NodeBody| matches!(body, NodeBody::Notes { .. } | NodeBody::Variation { .. });
+    /// Outside the Material Rack, step entry prefers the selected definition,
+    /// then a launchable or song placement on the selected lane.
+    fn midi_definition(&self, context: &workspace::MaterialContext<'_>) -> Result<Id> {
+        let lane = self.selected_lane_object();
+        self.selected_node()
+            .into_iter()
+            .chain(lane.into_iter().flat_map(|lane| {
+                lane.launch
+                    .iter()
+                    .map(|entry| entry.node)
+                    .chain(lane.placements.iter().map(|placement| placement.node))
+            }))
+            .find(|&node| context.for_definition(node).can_edit_current_node_notes())
+            .context("Select a Notes or Variation node for MIDI recording")
+    }
 
-        let node_id = if self.pattern_canvas_focused() {
-            let id = self
-                .selected_node()
-                .context("Select a literal Notes or Variation node for MIDI recording")?;
-            let node = self.node(id).context("Node missing")?;
+    /// Step entry and quantized recording write through the same selected
+    /// stage and authorship scope as a piano-roll edit.
+    pub(super) fn record_midi_note(
+        &mut self,
+        midi: u8,
+        velocity: Velocity,
+        attack_lane: Option<Id>,
+    ) -> Result<(Outcome, String)> {
+        let mut context = self.material_context();
+        let focused = self.pattern_canvas_focused();
+        let (node, scope) = if focused {
+            context.check()?;
+            if let Some(lane) = context.lane_id() {
+                ensure!(
+                    attack_lane == Some(lane),
+                    "The played lane differs from the held placement"
+                );
+            }
             ensure!(
-                is_recordable_notes(&node.body),
-                "Cannot MIDI-record into '{}' ({}) · select a Notes or Variation node",
-                node.display_name(),
-                kind_label(&node.body)
+                context.can_edit_current_node_notes(),
+                "Select editable note material for MIDI recording"
             );
-            id
-        } else {
-            self.selected_node()
-                .filter(|&id| self.node(id).is_some_and(|n| is_recordable_notes(&n.body)))
-                .or_else(|| {
-                    // Fall back to the selected lane's first recordable Notes/Variation node.
-                    let lane_id = self.selected_lane()?;
-                    let lane = self.lane(lane_id)?;
-                    for entry in &lane.launch {
-                        if self
-                            .node(entry.node)
-                            .is_some_and(|n| is_recordable_notes(&n.body))
-                        {
-                            return Some(entry.node);
-                        }
-                    }
-                    for placement in &lane.placements {
-                        if self
-                            .node(placement.node)
-                            .is_some_and(|n| is_recordable_notes(&n.body))
-                        {
-                            return Some(placement.node);
-                        }
-                    }
-                    None
-                })
-                .context("Select a literal Notes or Variation node for MIDI recording")?
-        };
-
-        let is_variation = match &self.node(node_id).context("Node missing")?.body {
-            NodeBody::Notes { .. } => false,
-            NodeBody::Variation { .. } => true,
-            _ => bail!("Node is not editable notes or variation"),
-        };
-        let node_len = self.node_period(node_id).max(1);
-
-        let vel = Velocity::new(Velocity::from_midi_u7(velocity).as_f32().max(0.05))?;
-
-        let (step_idx, step_events, label, recorded_step) = if !self.session.performance().playing {
-            // A played key records the note it sounds: fixed for a kit, a degree otherwise.
-            let pitch = self.pitch_for_midi(midi);
-            let idx = self.cursor() % node_len;
-            let event = NoteEvent::note(idx as u32, pitch).with_velocity(vel);
-            self.set_cursor((idx + 1) % node_len);
             (
-                idx as u32,
-                vec![event],
-                format!("Step {}/{node_len} ← {}", idx + 1, note_name(midi)),
-                None,
+                self.selected_node()
+                    .context("Select a Material Rack stage")?,
+                self.workspace.material_state().edit_scope,
             )
         } else {
-            let song_step = self.song_step_heard();
-            // While the song plays, the note is written so that it plays back as it was
-            // played here: in the key at this step, under the harmony it will follow.
-            let pitch = self.pitch_sounding_at(midi, song_step, node_id);
-            let idx = ((song_step as usize) % node_len) as u32;
-            let mut step_events = self.material_context().authored_notes_at(node_id, idx)?;
-            let step = MidiRecordingStep {
-                document: self.doc.identity(),
-                node: node_id,
-                transport: self.transport_step(),
-                song: song_step,
-            };
-            if let Some(root) = step_events
-                .first_mut()
-                .filter(|_| self.midi().recorded_step() == Some(step))
-            {
-                if root.pitch == pitch {
-                    root.velocity = vel;
-                } else if let Some(tone) = root.chord.iter_mut().find(|tone| tone.pitch == pitch) {
-                    tone.velocity = vel;
-                } else {
-                    ensure!(
-                        root.chord.len() < MAX_CHORD_TONES,
-                        "Chord is full at step {}",
-                        idx + 1
-                    );
-                    root.chord.push(ChordTone {
-                        pitch,
-                        velocity: vel,
-                        gate: NoteGate::DEFAULT,
-                    });
-                }
+            let node = self.midi_definition(&context)?;
+            context = context.for_definition(node);
+            (node, MaterialEditScope::SharedSource)
+        };
+
+        let length = context.length();
+        let (index, pitch, live_step) = if self.playing() {
+            let transport = self.transport_step();
+            let song = self
+                .song_position_opt(transport)
+                .context("No active song step")?;
+            if let Some(lane) = context.lane_id() {
+                ensure!(
+                    self.live().lane_state(lane).is_none(),
+                    "The lane is playing a live override"
+                );
+            }
+            let (index, pitch) =
+                context.recording_note(song, self.live().live_values(), midi, attack_lane)?;
+            let key =
+                MidiRecordingStep::new(self.doc.identity(), node, scope, index, transport, song);
+            (index, pitch, Some(key))
+        } else {
+            let index = self.cursor() % length;
+            (index, context.pitch_for_midi_at(index, midi), None)
+        };
+
+        let mut events = if live_step.is_some() && self.midi().recorded_step() == live_step {
+            context.notes_at(index)?
+        } else {
+            Vec::new()
+        };
+        if let Some(root) = events.first_mut() {
+            if root.pitch == pitch {
+                root.velocity = velocity;
+            } else if let Some(tone) = root.chord.iter_mut().find(|tone| tone.pitch == pitch) {
+                tone.velocity = velocity;
             } else {
-                step_events = vec![NoteEvent::note(idx, pitch).with_velocity(vel)];
-            }
-            (
-                idx,
-                step_events,
-                format!("Rec step {} ← {}", idx + 1, note_name(midi)),
-                Some(step),
-            )
-        };
-
-        let edit = if is_variation {
-            Edit::SetVariationStep {
-                node: node_id,
-                step: step_idx,
-                events: Some(step_events),
+                ensure!(
+                    root.chord.len() < MAX_CHORD_TONES,
+                    "Chord is full at step {}",
+                    index + 1
+                );
+                root.chord.push(ChordTone {
+                    pitch,
+                    velocity,
+                    gate: NoteGate::DEFAULT,
+                });
             }
         } else {
-            Edit::SetNote {
-                node: node_id,
-                step: step_idx,
-                events: step_events,
-            }
+            events.push(NoteEvent::note(u32::try_from(index)?, pitch).with_velocity(velocity));
+        }
+
+        let edit = context.edits_for_notes_at_step(index, events)?;
+        let mut out = self.commit_material_edit(edit)?;
+        let label = if let Some(step) = live_step {
+            let effective = self.selected_node().filter(|_| focused).unwrap_or(node);
+            self.capture.record_midi_step(Some(step.on_node(effective)));
+            format!("Rec step {} ← {}", index + 1, note_name(midi))
+        } else {
+            self.capture.record_midi_step(None);
+            self.set_cursor((index + 1) % length);
+            format!("Step {}/{length} ← {}", index + 1, note_name(midi))
         };
-        let mut out = self.commit_edit(edit)?;
-        self.capture.record_midi_step(recorded_step);
         self.feedback.show(label.clone());
         out.midi_feedback.push(MidiFeedback::Display {
             line1: "MIDI Record".into(),
             line2: label.clone(),
-            value_bar: Some(velocity),
+            value_bar: Some(velocity.to_midi_u7()),
         });
         Ok((out, label))
     }

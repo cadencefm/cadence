@@ -1214,31 +1214,9 @@ impl App {
         self.apply_fork_node(id, name, None)
     }
 
-    pub(super) fn audition_selected_node(&mut self) -> Result<Outcome> {
-        if self.is_any_auditioning() {
-            return self.stop_audition();
-        }
+    fn audition_selected_node(&mut self) -> Result<Outcome> {
         self.start_audition(self.selected_node().context("Select a note node")?, None)
     }
-
-    pub(crate) fn lane_audition(&mut self, lane_id: Id) -> Result<Outcome> {
-        let lane = self.lane(lane_id).context("Lane missing")?;
-        let rack_id = lane.rack;
-        let node = self
-            .selected_placement()
-            .and_then(|pid| self.placement(pid))
-            .filter(|(l, _)| l.id == lane_id)
-            .map(|(_, p)| p.node)
-            .or_else(|| lane.placements.first().map(|p| p.node))
-            .or_else(|| lane.launch.first().map(|e| e.node))
-            .context("This lane has no placed or launchable node to audition")?;
-        if self.audition_node() == Some(node) {
-            self.stop_audition()
-        } else {
-            self.start_audition_on(node, rack_id, None)
-        }
-    }
-
     pub(super) fn edit_arrange_target(&mut self) -> Result<Outcome> {
         if let Some(sec) = self.section_at_cursor() {
             return self.begin_workflow(WorkflowKind::EditSection(sec.section));

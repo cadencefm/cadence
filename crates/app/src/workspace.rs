@@ -202,10 +202,7 @@ impl Workspace {
 
     /// Authoritative [`EditScope`] for the active Material Rack tile.
     pub(crate) fn pattern_scope(&self) -> EditScope {
-        self.material_state()
-            .edit_scope
-            .local_placement()
-            .map_or(EditScope::Definition, EditScope::Placement)
+        self.material_state().step_scope()
     }
 
     pub(crate) fn set_pattern_scope(&mut self, scope: EditScope) {

@@ -225,7 +225,7 @@ impl App {
         self.push_back();
         self.workspace.select_node(Some(id));
         self.show_workspace(Workspace::Pattern);
-        self.workspace.begin_material(EditScope::Definition);
+        self.workspace.begin_definition();
         self.workspace.clear_material_query();
         self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Definition);
         Ok(())
@@ -589,15 +589,7 @@ impl App {
                     return self.open_move_effect_rack_picker(id);
                 }
                 ControlTarget::Lane(id) => self.open_lane(id)?,
-                ControlTarget::Placement(id) => {
-                    self.push_back();
-                    self.set_placement_context(id)?;
-                    self.show_workspace(Workspace::Pattern);
-                    self.workspace.begin_material(EditScope::Placement(id));
-                    if let Some(node_id) = self.selected_node() {
-                        self.sync_kit_octave_for_node(node_id, EditScope::Placement(id), true);
-                    }
-                }
+                ControlTarget::Placement(id) => return self.apply_open_local_scope(Some(id)),
                 ControlTarget::Score(target) => {
                     return match target {
                         ScoreControl::PlacementContext(id) => {
@@ -779,13 +771,24 @@ impl App {
             .track_rack(self.project(), || self.focused_graph_entity())
     }
 
+    pub(crate) fn rack_for_navigation(&self) -> Result<RackRef> {
+        let target = match self.focused_material_context() {
+            Some(context) => context.destination()?.map(RackRef::Rack),
+            None => self.active_track_rack(),
+        };
+        Ok(target.unwrap_or_else(|| self.selected_rack()))
+    }
+
     pub(crate) fn node_rack_id(&self, node: Id, scope: EditScope) -> Option<Id> {
         let material = self
             .pattern_canvas_focused()
             .then(|| self.workspace.material_state())
             .filter(|_| self.selected_node() == Some(node));
         self.workspace
-            .material_rack_destination(self.project(), node, scope, material)
+            .material_context_for(self.project(), Some(node), scope, material)
+            .destination()
+            .ok()
+            .flatten()
     }
 
     /// Snap the keyboard note octave onto a multi-zone Kit's lowest zone octave when opening

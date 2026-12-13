@@ -272,11 +272,7 @@ impl App {
             return Ok(Outcome::default());
         };
         if let Some(entry) = slot {
-            let node = entry.node;
-            if self.audition_node() == Some(node) {
-                return self.stop_audition();
-            }
-            return self.start_audition_on(node, rack_id, None);
+            return self.toggle_node_audition(entry.node, Some(rack_id));
         }
         Ok(Outcome::default())
     }

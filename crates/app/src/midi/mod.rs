@@ -356,22 +356,14 @@ impl App {
                 note,
                 velocity,
             } => {
-                let rack = self
-                    .jam_rack()
+                let velocity = cadence_core::domain::Velocity::from_midi_u7(velocity);
+                let attack = self
+                    .jam_attack(note, velocity.as_f32(), true)?
                     .context("MIDI note: select a lane or Voice Rack to play")?;
-                let attack = RackNoteOn {
-                    rack_id: rack,
-                    midi: note,
-                    velocity: cadence_core::domain::Velocity::from_midi_u7(velocity).as_f32(),
-                    sustain: true,
-                    lane_id: self
-                        .selected_lane()
-                        .filter(|&id| self.lane(id).is_some_and(|l| l.rack == rack)),
-                };
                 let mut out = self.capture.press_midi_note(channel, attack);
                 let mut action = format!("Play {}", note_name(note));
                 if self.midi().recording() {
-                    match self.record_midi_note(note, velocity) {
+                    match self.record_midi_note(note, velocity, attack.lane_id) {
                         Ok((rec_out, rec_label)) => {
                             out.merge(rec_out);
                             action = rec_label;

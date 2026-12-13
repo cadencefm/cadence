@@ -248,6 +248,7 @@ fn material_level(value: &NodeValue) -> Option<f32> {
 /// Complete Material Rack Lens header, stage chain, provenance trace, live monitors, and Patchbay.
 #[derive(Clone, Debug)]
 pub struct MaterialRackView {
+    pub occurrence: Option<crate::layout::MaterialOccurrence>,
     pub destination: Option<super::SoundDestination>,
     pub tab: MaterialRackTab,
     pub output_node_id: Id,
@@ -486,6 +487,17 @@ pub struct PatternNoteStep {
     pub selected: bool,
 }
 
+impl PatternNoteStep {
+    /// The stem addresses the focused chord tone or the authored root,
+    /// which may appear above other voices in pitch order.
+    pub fn velocity_stem(&self) -> Option<(usize, &PatternVoiceView)> {
+        self.voices
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, voice)| (!voice.selected, !voice.is_root))
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct PatternRhythmStep {
     pub step_index: usize,
@@ -595,26 +607,10 @@ impl App {
         let free_pan = state.pattern_free_pan;
         let material = state.material;
         let project = self.project();
-        let fallback_step = material.occurrence.map_or_else(
-            || self.live_query_time(snapshot).max(0.0).floor() as u64,
-            |at| u64::from(at.song_step),
-        );
-        let key_for_step = |step_index: usize| -> (u8, &[i8]) {
-            match scope {
-                EditScope::Placement(pid) => self
-                    .block(pid)
-                    .and_then(|block| {
-                        let pl = block.as_play()?;
-                        let song_step =
-                            (i64::from(pl.start_step) + step_index as i64).max(0) as u64;
-                        let owner =
-                            project.conductor_owner(song_step, pl.context, block.home.instance());
-                        Some(project.key_for(song_step, owner))
-                    })
-                    .unwrap_or_else(|| project.key_at(fallback_step)),
-                EditScope::Definition => project.key_at(fallback_step),
-            }
-        };
+        let context = self
+            .workspace
+            .material_context_for(project, node_id, scope, Some(&material));
+        let key_for_step = context.step_keys();
         let (key_root, key_scale) = key_for_step(cursor);
         let prefers_flats = key_prefers_flats(key_root, key_scale);
         let root_pc = key_root % 12;
@@ -623,7 +619,7 @@ impl App {
             let pc = (i16::from(key_root) + i16::from(interval)).rem_euclid(12) as usize;
             scale_pcs[pc] = true;
         }
-        let meter = self.material_meter(material.occurrence);
+        let meter = context.meter_at(cursor);
         let steps_per_bar = meter.steps_per_bar();
         let steps_per_beat = meter.steps_per_beat();
         let Some(node) = node_id.and_then(|id| self.node(id)) else {
@@ -669,7 +665,7 @@ impl App {
             };
         };
 
-        let length = self.length_of(Some(node.id), scope).max(1);
+        let length = context.length().max(1);
         let (visible_steps, effective_zoom) = Self::pattern_window(length, steps_per_bar, zoom);
         let observed_step = self.observed_transport_step(snapshot);
         let request = self.playback_request_of(Some(node.id), scope, observed_step);
@@ -761,9 +757,9 @@ impl App {
         let is_placement_scope = matches!(scope, EditScope::Placement(_));
 
         let placement_exceptions: Vec<u32> = match scope {
-            EditScope::Placement(pid) => self
-                .placement(pid)
-                .map(|(_, pl)| pl.exceptions.iter().map(|e| e.step).collect())
+            EditScope::Placement(_) => context
+                .placement()
+                .map(|pl| pl.exceptions.iter().map(|e| e.step).collect())
                 .unwrap_or_default(),
             EditScope::Definition => Vec::new(),
         };
@@ -823,12 +819,12 @@ impl App {
                     cursor_authored,
                 }
             }
-            _ => match self.value_of(Some(node.id), scope, page_start) {
+            _ => match context.value_of(Some(node.id), scope, page_start) {
                 Ok(NodeValue::Rhythm(_)) => {
                     let mut steps = Vec::with_capacity(page_steps);
                     for step_index in page_start..page_start + page_steps {
                         let active = matches!(
-                            self.value_of(Some(node.id), scope, step_index),
+                            context.value_of(Some(node.id), scope, step_index),
                             Ok(NodeValue::Rhythm(true))
                         );
                         steps.push(PatternRhythmStep {
@@ -907,7 +903,7 @@ impl App {
                         let (step_root, step_scale) = key_for_step(step_index);
                         let step_prefers_flats = key_prefers_flats(step_root, step_scale);
                         let events: Vec<NoteEvent> =
-                            match self.value_of(Some(node.id), scope, step_index) {
+                            match context.value_of(Some(node.id), scope, step_index) {
                                 Ok(NodeValue::Notes(evs)) => evs,
                                 _ => Vec::new(),
                             };
@@ -915,11 +911,7 @@ impl App {
                         let sorted_voices = crate::editing::step_voices_sorted_in_key(
                             step_root, step_scale, &events,
                         );
-                        let clamped_voice = if sorted_voices.is_empty() {
-                            0
-                        } else {
-                            note_voice.min(sorted_voices.len() - 1)
-                        };
+                        let clamped_voice = note_voice.min(sorted_voices.len().saturating_sub(1));
                         let voices: Vec<PatternVoiceView> = sorted_voices
                             .iter()
                             .enumerate()
@@ -1036,12 +1028,7 @@ impl App {
                     if !has_substep_detail {
                         sub_notes.clear();
                     }
-                    let node_rack = self.workspace.material_rack_destination(
-                        project,
-                        node.id,
-                        scope,
-                        Some(&state.material),
-                    );
+                    let node_rack = context.destination().ok().flatten();
                     let kit_layout =
                         node_rack.and_then(|id| crate::navigation::kit_zone_layout(project, id));
                     let zone_labels = node_rack
@@ -1103,22 +1090,10 @@ impl App {
 
         let pointer_counts = project.pointer_counts();
         let pointer_count = pointer_counts.get(&node.id).copied().unwrap_or(0);
-        let (selected_voice, voice_readout) = match self.value_of(Some(node.id), scope, cursor) {
-            Ok(NodeValue::Notes(evs)) if !evs.is_empty() => {
-                let voices = crate::editing::step_voices_sorted_in_key(key_root, key_scale, &evs);
-                let idx = if voices.is_empty() {
-                    0
-                } else {
-                    note_voice.min(voices.len() - 1)
-                };
-                (
-                    idx,
-                    crate::editing::format_voice_readout(&voices, idx, prefers_flats),
-                )
-            }
-            _ => (0, None),
-        };
-
+        let voices = context.voices_at(cursor);
+        let selected_voice = note_voice.min(voices.len().saturating_sub(1));
+        let voice_readout =
+            crate::editing::format_voice_readout(&voices, selected_voice, prefers_flats);
         let consumers = if matches!(content, PatternContentView::Values { .. }) {
             self.values_node_consumers(node.id)
         } else {
@@ -1154,6 +1129,7 @@ impl App {
             page_steps,
             material,
             &pointer_counts,
+            &context,
             &key_for_step,
             snapshot,
         );
@@ -1251,8 +1227,9 @@ impl App {
             return;
         }
         let project = self.project();
-        let (key_root, key_scale) = self.editing_key();
-        let length = self.length_of(Some(node_id), scope).max(1);
+        let context = self.material_context();
+        let (key_root, _) = context.key_at(self.cursor());
+        let length = context.length().max(1);
         let visible_steps = self
             .pattern_visible_steps_for_zoom(length, self.workspace.pattern_state().pattern_zoom());
         let page_start = if self.workspace.pattern_state().pattern_free_pan {
@@ -1267,20 +1244,12 @@ impl App {
         let mut min_midi = 127u8;
         let mut max_midi = 0u8;
         for step_index in page_start..page_start + page_steps {
-            if let Ok(NodeValue::Notes(evs)) = self.value_of(Some(node_id), scope, step_index) {
-                for ev in &evs {
-                    let m = ev.pitch.midi(key_root, key_scale);
-                    min_midi = min_midi.min(m);
-                    max_midi = max_midi.max(m);
-                    for ct in &ev.chord {
-                        let cm = ct.pitch.midi(key_root, key_scale);
-                        min_midi = min_midi.min(cm);
-                        max_midi = max_midi.max(cm);
-                    }
-                }
+            for voice in context.voices_at(step_index) {
+                min_midi = min_midi.min(voice.midi);
+                max_midi = max_midi.max(voice.midi);
             }
         }
-        let node_rack = self.node_rack_id(node_id, scope);
+        let node_rack = context.destination().ok().flatten();
         let kit_layout = node_rack.and_then(|id| crate::navigation::kit_zone_layout(project, id));
         if kit_layout.is_none() && self.workspace.bloom().ghosts_visible() {
             let _ = self.collect_sibling_ghost_notes(
@@ -1307,11 +1276,12 @@ impl App {
         page_steps: usize,
         material: MaterialRackState,
         pointer_counts: &HashMap<Id, usize>,
+        context: &crate::workspace::MaterialContext<'a>,
         key_for_step: &impl Fn(usize) -> (u8, &'a [i8]),
         snapshot: &AudioSnapshot,
     ) -> MaterialRackView {
         let project = self.project();
-        let available_placement = self.available_pattern_placement(focused_id, scope, &material);
+        let available_placement = context.available_placement();
         let visit_inst_id = material
             .occurrence
             .and_then(|at| at.visit)
@@ -1545,7 +1515,11 @@ impl App {
             && (material.occurrence.is_some() || output_node_id != focused_id)
         {
             if let Some(at) = material.occurrence {
-                if let Some(strip) = self.placement_output_monitor(at, page_steps) {
+                if let Some(strip) = self.placement_output_monitor(
+                    at,
+                    page_steps,
+                    context.meter_at(cursor).steps_per_bar(),
+                ) {
                     monitors.push(strip);
                 }
             } else if let Some(m) = self.build_material_monitor_strip(
@@ -1602,9 +1576,10 @@ impl App {
         });
 
         MaterialRackView {
-            destination: material
-                .occurrence
-                .and_then(|at| super::SoundDestination::for_lane(project, at.lane)),
+            occurrence: material.occurrence,
+            destination: context
+                .lane_id()
+                .and_then(|lane| super::SoundDestination::for_lane(project, lane)),
             tab: material.tab,
             output_node_id,
             output_name,
@@ -1633,17 +1608,17 @@ impl App {
         &self,
         at: crate::layout::MaterialOccurrence,
         visible_steps: usize,
+        bar_steps: usize,
     ) -> Option<MaterialMonitorStripView> {
         let project = self.project();
         let lane = project.lane(at.lane)?;
-        let block = project.block(at.placement, at.visit)?;
+        let block = at.block(project)?;
         let placement = block.as_play()?;
         let start = placement.start_step.max(0) as u32;
         let end = placement.end_step()?.max(0) as u32;
         // The output is on the occurrence clock. Keep four bars of surrounding
         // context at close zoom, and widen the window with the inspected stage.
-        let meter = self.material_meter(Some(at));
-        let width = visible_steps.max(meter.steps_per_bar() * 4) as u32;
+        let width = visible_steps.max(bar_steps * 4) as u32;
         let page = start + at.song_step.saturating_sub(start) / width * width;
         let sheets = project.sheets();
         let mut notes = Vec::new();

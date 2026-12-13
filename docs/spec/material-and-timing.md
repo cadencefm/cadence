@@ -157,6 +157,12 @@ All persistent document edits execute as atomic transactions (`EditTx`, up to `M
 - **Staging & sliding ring:** `StagedChange` batches launches, releases, mutes/solos, and section jumps onto one boundary. Live playback compiles a rolling `LIVE_RING_STEPS` (`1024`) horizon and extends smoothly ahead of playback or on rewind.
 - **Explicit `CompileContext`:** Compilation takes explicit `(Project, PerformanceState, &CompileContext)` (carrying the active external `FilterGrooveCatalog` — zero global state or empty fallback stubs).
 
+### Recording notes
+
+Stopped step entry writes at the editor cursor and advances only on success. Live entry maps the transport to a song step and checks the sounding reader. Local exceptions use the placement span. A source edit needs one unambiguous step on the requested stage clock. A different sounding visit, an overriding launch or an ambiguous reading cannot redirect an armed edit. The attack can still sound.
+
+Keep the performed MIDI velocity, including values below an interactive drag minimum. Preserve fixed kit keys. Spell degrees using the effective key, harmony and lane and placement transpose. Keep the signed pitch until the final MIDI conversion. If a played pitch cannot be represented, leave the source intact and report the reason. Downstream Material transforms still process the authored note. Consecutive attacks at one recording step belong to the same chord only while their document, target, write scope and clocks agree, including a private copy created by the first note.
+
 ### Keeping a performance
 
 A bar selection identifies a transport interval. Use the recorded meter and timeline to find its boundaries. A bar can contain several different phrases or a gap. The unit of reconstruction is the interval for which a particular lane has the same effective source and clock.

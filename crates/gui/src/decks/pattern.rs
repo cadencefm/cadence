@@ -2105,17 +2105,11 @@ fn draw_notes_roll(
                     }
                     let sx = vgrid.x + i as f32 * step_w;
                     let cell = Rect::new(sx, vgrid.y, step_w, vgrid.h);
-                    let (voice_idx, voice_vel) = if st.selected {
-                        st.voices
-                            .iter()
-                            .enumerate()
-                            .find(|(_, v)| v.selected)
-                            .map_or((0, st.velocity), |(vi, v)| (vi, v.velocity))
-                    } else {
-                        (0, st.velocity)
+                    let Some((voice_idx, voice)) = st.velocity_stem() else {
+                        continue;
                     };
-                    let hit = is_step_sounding(&view.playheads, st.step_index, st.gate);
-                    let col = if st.selected {
+                    let hit = is_step_sounding(&view.playheads, st.step_index, voice.gate);
+                    let col = if voice.selected {
                         active_cur_col
                     } else if hit {
                         theme.lit_accent(accent, 0.24)
@@ -2124,12 +2118,12 @@ fn draw_notes_roll(
                     };
                     let glow = if hit {
                         theme.glow.active_note * 0.85
-                    } else if st.selected {
+                    } else if voice.selected {
                         0.32
                     } else {
                         0.10
                     };
-                    draw_velocity(dl, cell, voice_vel, col, st.selected, glow);
+                    draw_velocity(dl, cell, voice.velocity, col, voice.selected, glow);
                     dl.push_hit_rect(
                         cell,
                         HitTarget::Pattern(PatternHit::VelocityStem {
@@ -3512,6 +3506,7 @@ mod tests {
             empty_notes_content(),
         );
         derived.material_rack = Some(Box::new(cadence_app::view::MaterialRackView {
+            occurrence: None,
             destination: None,
             tab: cadence_app::MaterialRackTab::Panel,
             output_node_id: 1,

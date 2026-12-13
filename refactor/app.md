@@ -67,6 +67,8 @@ Keep serialization at the host. Codex from 2ba2a728 consolidated preview routing
 
 ## MIDI and capture
 
+**Note entry from 8d877384.** [Jam and MIDI](../crates/app/src/input/jam.rs#L200) address the attack together. [Recording](../crates/app/src/midi/record.rs#L277) writes at the requested scope. [Source reads](../crates/app/src/workspace/subject.rs#L337) use the same trace as navigation and require an unambiguous clock. A [recorded chord](../crates/app/src/capture_session/midi.rs#L29) follows the private copy made by its first note. Tests include delayed inputs, local exceptions longer than the period, wrong visits, live overrides, a different Jam lane, rejected writes, a scope change and a [quiet note](../crates/app/src/midi/tests.rs#L508). Exercise simultaneous controllers, changed routing between attacks and loop reentry with physical MIDI.
+
 Capture owns source identity, note lifetimes, recording requests and the input clock. Resolve profile and learned mapping precedence per incoming event before dispatch. Exercise CC28 neutral, CC107 overlaps, loop region restoration, disconnect and keyboard overlap.
 
 **Recording from 8adc2c50.** [Capture](../crates/app/src/capture_session/audio/recording.rs#L45) owns active input and the retained PCM buffer. Restart, project changes, Quit, Panic, retry and discard must preserve unresolved audio. The [progress projection](../crates/app/src/capture_session/audio/progress.rs#L97) serves three consumers. Check [bar progress](../crates/app/src/view/mod.rs#L817) and [target duration](../crates/app/src/view/sample.rs#L185) across cue offsets, short loops and meter changes. Compare the absolute input timeline with the performed song interval and the placement actually committed.
@@ -112,7 +114,9 @@ The full progress module review covers the [three frame consumers](../crates/app
 
 ## Workspace and musical subject
 
-Resolve the initiating tile, occurrence, clock, voice and rack together. Compare `preview.rs:876` with `workspace/subject.rs:101,391`. Verify a section key change, overlapping readers, pin and follow, audition and return navigation. Workspace owns tile visibility, zoom and hover suppression. Inspect each lens state independently, including same-kind twins and Output. Verify Mixer order and scroll use the same borrowed strips for projection and navigation.
+**Material context from 8d877384.** [Workspace](../crates/app/src/workspace/subject.rs#L154) distinguishes independent, held and expired subjects. [Conductor resolution](../crates/app/src/workspace/subject.rs#L501) respects Own and Follow on pickups. [Audition](../crates/app/src/preview.rs#L770) identifies a definition and its instrument. [Local](../crates/app/src/apply/material.rs#L1569) retains an existing pin. Check [layout rebinding](../crates/app/src/layout.rs#L1545) on move, trim, Undo and Redo. A retained absolute step can slip within a moved placement or fall outside it. Verify the intended local phase and refusal of expired targets before closing.
+
+Workspace owns tile visibility, zoom and hover suppression. Inspect each lens state independently, including same-kind twins and Output. Verify Mixer order and scroll use the same borrowed strips for projection and navigation.
 
 - [ ] [`src/workspace.rs`](../crates/app/src/workspace.rs)
 - [ ] [`src/workspace/bank.rs`](../crates/app/src/workspace/bank.rs)

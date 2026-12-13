@@ -163,13 +163,11 @@ pub(crate) fn step_voices_sorted_in_key(
             });
         }
     }
-    out.sort_by_key(|v| {
-        (
-            v.midi,
-            v.pitch,
-            (v.properties.offset * 10_000.0).round() as i32,
-            v.slot.sort_key(),
-        )
+    out.sort_by(|a, b| {
+        (a.midi, a.pitch)
+            .cmp(&(b.midi, b.pitch))
+            .then_with(|| a.properties.offset.total_cmp(&b.properties.offset))
+            .then_with(|| a.slot.sort_key().cmp(&b.slot.sort_key()))
     });
     out
 }
@@ -532,25 +530,6 @@ pub(crate) fn cleared_pattern_body(body: &NodeBody) -> Option<NodeBody> {
 }
 
 impl App {
-    pub(crate) fn available_pattern_placement(
-        &self,
-        focused_id: Id,
-        scope: EditScope,
-        material: &layout::MaterialRackState,
-    ) -> Option<Id> {
-        if let EditScope::Placement(pid) = scope {
-            return self.placement(pid).map(|_| pid);
-        }
-        if let Some(at) = material.occurrence {
-            let (lane, _) = self.placement(at.placement)?;
-            return (lane.id == at.lane).then_some(at.placement);
-        }
-        self.selected_placement().filter(|&pid| {
-            self.placement(pid)
-                .is_some_and(|(_, p)| self.project().contains_material(p.node, focused_id, None))
-        })
-    }
-
     pub(crate) fn edit_rhythm_step(
         &mut self,
         node: Id,
@@ -576,14 +555,9 @@ impl App {
         self.commit_material_edit(Edit::SetRhythm { node, step, active })
     }
 
-    /// True when notes are being written for a kit, so note names and piano keys write fixed
-    /// notes: the selected Voice Rack answers each of its zones on a single key.
-    pub(crate) fn writes_fixed_notes(&self) -> bool {
-        self.selected_voice_rack_id()
-            .and_then(|id| self.voice_patch(id))
-            .is_some_and(RackPatch::is_kit)
+    pub(crate) fn editing_kit(&self) -> Option<&RackPatch> {
+        self.material_context().kit()
     }
-
     pub(crate) fn editing_key(&self) -> (u8, &[i8]) {
         self.editing_key_at(self.cursor())
     }
@@ -605,9 +579,7 @@ impl App {
     /// The pitch a note written on an empty step starts from: the kit's first pad when
     /// writing for a kit, the first scale degree otherwise.
     pub(crate) fn first_note_pitch(&self) -> Pitch {
-        self.selected_voice_rack_id()
-            .and_then(|id| self.voice_patch(id))
-            .filter(|voice| voice.is_kit())
+        self.editing_kit()
             .and_then(RackPatch::lowest_key)
             .map_or(Pitch::degree(1), Pitch::Midi)
     }
@@ -619,51 +591,8 @@ impl App {
     }
 
     pub(crate) fn pitch_for_midi_at(&self, step: usize, midi: u8) -> Pitch {
-        if self.writes_fixed_notes() {
-            Pitch::Midi(midi)
-        } else {
-            let (root_midi, scale) = self.editing_key_at(step);
-            Pitch::from_midi_in_key(midi, root_midi, scale)
-        }
+        self.material_context().pitch_for_midi_at(step, midi)
     }
-
-    /// The pitch to write into `node` so that `midi` is what sounds when the note plays
-    /// at `song_step`: a fixed note for a kit; otherwise the degree of the key at that step,
-    /// less the harmony and the voice transpose it will be heard through. Recording while the
-    /// song plays uses this, so a take plays back as it was played.
-    pub(crate) fn pitch_sounding_at(&self, midi: u8, song_step: u64, node: Id) -> Pitch {
-        if self.writes_fixed_notes() {
-            return Pitch::Midi(midi);
-        }
-        let project = self.doc.project();
-        let sheets = project.sheets();
-        let lane = self.selected_lane().and_then(|id| project.lane(id));
-        let played = lane.and_then(|l| sheets.at(l.id, song_step));
-        let active_pl = played
-            .as_ref()
-            .and_then(|p| p.as_play())
-            .filter(|pl| project.contains_material(pl.node, node, None));
-        let root_node = active_pl.map_or(node, |pl| pl.node);
-        let owner = match (active_pl, played.as_ref()) {
-            (Some(pl), Some(played)) => {
-                project.conductor_owner(song_step, pl.context, played.instance)
-            }
-            _ => project.conductor_at(song_step),
-        };
-        let scope = project.override_scope_for(owner);
-        let ctx = project.context_for(
-            song_step,
-            owner,
-            project.inheritance_in(root_node, scope),
-            self.session.performance().live_values(),
-        );
-        let voice_transpose = i32::from(lane.and_then(|l| l.voice.transpose).unwrap_or(0))
-            + i32::from(active_pl.and_then(|pl| pl.voice.transpose).unwrap_or(0));
-        let written = i32::from(midi) - voice_transpose;
-        Pitch::from_midi_in_key(written.clamp(0, 127) as u8, ctx.root_midi, ctx.scale)
-            .shifted_degrees(-ctx.harmony)
-    }
-
     pub(super) fn edits_for_current_notes(&self, events: Vec<NoteEvent>) -> Result<Edit> {
         self.edits_for_notes_at_step(self.cursor(), events)
     }
@@ -695,12 +624,6 @@ impl App {
 
     pub(crate) fn clamp_note_voice(&mut self) {
         self.set_note_voice(self.note_voice());
-    }
-
-    /// Audition a single MIDI note through the selected Voice Rack (or preview rack).
-    pub(crate) fn attach_note_audition(&mut self, out: &mut Outcome, midi: u8, velocity: f32) {
-        let rack_id = self.selected_voice_rack_id();
-        self.start_transient_note_audition(out, rack_id, midi, velocity);
     }
 
     fn selected_slot_in(&self, events: &[NoteEvent]) -> Option<StepVoiceSlot> {

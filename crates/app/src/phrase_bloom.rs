@@ -331,10 +331,7 @@ fn build_voiced_pitches(
 impl App {
     /// Sorted list of MIDI zone keys when the active Voice Rack is a drum/pad kit.
     pub(crate) fn active_kit_zone_keys(&self) -> Option<Vec<u8>> {
-        let voice = self
-            .selected_voice_rack_id()
-            .and_then(|id| self.voice_patch(id))
-            .filter(|v| v.is_kit())?;
+        let voice = self.editing_kit()?;
         let mut keys: Vec<u8> = voice.zones.iter().map(|z| z.low_midi).collect();
         keys.sort_unstable();
         keys.dedup();

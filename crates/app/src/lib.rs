@@ -1074,7 +1074,7 @@ impl App {
     /// A section's block lies in every instance of its section: it is given in the one
     /// under the Arrange cursor, otherwise in the section's first.
     pub fn block(&self, id: Id) -> Option<Block> {
-        self.material_context().block(id)
+        self.workspace.arrange().block(self.project(), id)
     }
     /// The edit that writes `placement`, given as it lies on the song, back where the
     /// placement with its ID is written. A new placement goes on the song.
@@ -1130,6 +1130,10 @@ impl App {
     }
     pub(crate) fn material_context(&self) -> workspace::MaterialContext<'_> {
         self.workspace.material_context(self.doc.project())
+    }
+    pub(crate) fn focused_material_context(&self) -> Option<workspace::MaterialContext<'_>> {
+        (self.pattern_canvas_focused() && self.selected_node().is_some())
+            .then(|| self.material_context())
     }
     pub fn current_length(&self) -> usize {
         self.material_context().length()

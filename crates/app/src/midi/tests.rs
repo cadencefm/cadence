@@ -215,6 +215,387 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
     assert_eq!(recorded.chord.len(), 1);
 }
 
+/// The pinned rack is the second reader in D, while Score stays on the first
+/// reader in C. Both placements restart at step 2 four steps into the visit.
+/// The Lead delay reads step 1 and its placement raises the result an octave.
+fn pinned_midi_phrase(scope: MaterialEditScope) -> App {
+    use crate::pointer::{MaterialOp, ScoreOp, WorkspaceOp};
+    let mut project = Project::empty();
+    project.bars = cadence_core::domain::BarCount::new(4).unwrap();
+    project.root_midi = 60;
+    project.scale = vec![0, 2, 4, 5, 7, 9, 11];
+    project.nodes.push(Node::named(
+        1,
+        "Phrase",
+        NodeBody::Notes {
+            length_steps: 8,
+            events: vec![NoteEvent::degree(1, 1)],
+        },
+    ));
+    project.nodes.push(Node::named(
+        2,
+        "Delayed",
+        NodeBody::Apply {
+            op: TransformOp::Shift { steps: 1 },
+            bypassed: false,
+            main: 1,
+            side: Vec::new(),
+        },
+    ));
+    let mut section = Section::new(30, "Verse", 32);
+    for (rack, lane, name, placement_id, node) in
+        [(10, 20, "Pad", 100, 1), (11, 21, "Lead", 101, 2)]
+    {
+        project
+            .racks
+            .push(Rack::voice(rack, name, RackPatch::default_synth()));
+        project.lanes.push(Lane::new(lane, name, rack));
+        let mut placement = Placement::in_section(placement_id, node, 4, 24);
+        placement.phase = PhaseMode::Restart;
+        placement.offset_steps = 2;
+        if lane == 21 {
+            placement.voice.transpose = Some(12);
+        }
+        section.items.push(Item::Play { lane, placement });
+    }
+    project.sections.push(section);
+    project.instances.push(SectionInstance::new(40, 30, 0));
+    let mut repeat = SectionInstance::new(41, 30, 32);
+    repeat.conductor.key = Some(Key {
+        root_midi: 62,
+        scale: project.scale.clone(),
+    });
+    project.instances.push(repeat);
+    let mut app = App::new_in_memory(project, "/studio/verse.json".into()).unwrap();
+    app.apply_pointer_op(ScoreOp::OpenArrangePlacement {
+        lane_id: 21,
+        placement_id: 101,
+        start_step: 36,
+    })
+    .unwrap();
+    let tile = app.layout().focus();
+    app.apply_pointer_op(WorkspaceOp::ToggleTilePin(tile))
+        .unwrap();
+    let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
+    app.apply_pointer_op(WorkspaceOp::FocusTile(score)).unwrap();
+    app.apply_pointer_op(ScoreOp::SelectArrangePlacement {
+        lane_id: 20,
+        placement_id: 100,
+        start_step: 4,
+    })
+    .unwrap();
+    if scope.local_placement().is_none() {
+        app.apply_pointer_op(MaterialOp::SelectMaterialStage {
+            tile,
+            node_id: 1,
+            step: None,
+        })
+        .unwrap();
+    }
+    app.apply_pointer_op(MaterialOp::SetMaterialEditScope { tile, scope })
+        .unwrap();
+    assert_eq!(app.focus_context().visit, Some(41));
+    app.toggle_midi_record();
+    app
+}
+
+fn play_recorded_note(app: &mut App, note: u8) -> Outcome {
+    app.handle_midi(MidiMessage::NoteOn {
+        channel: 0,
+        note,
+        velocity: 96,
+    })
+    .unwrap()
+}
+
+fn lead_pitches(app: &App, step: u32) -> Vec<u8> {
+    app.project()
+        .trace_step(21, step, &[])
+        .unwrap()
+        .sounding_notes
+        .into_iter()
+        .map(|note| note.midi)
+        .collect()
+}
+
+#[test]
+fn midi_step_entry_writes_the_local_placement_clock_beyond_the_source_period() {
+    let mut app = pinned_midi_phrase(MaterialEditScope::PlacementLocal(101));
+    let original = app.project().nodes.clone();
+    app.set_cursor(14);
+    let out = play_recorded_note(&mut app, 64);
+    assert!(out.changed, "{}", app.status());
+    assert!(matches!(
+        out.live_notes.as_slice(),
+        [LiveNoteEvent::On(RackNoteOn {
+            rack_id: 11,
+            lane_id: Some(21),
+            ..
+        })]
+    ));
+    assert_eq!(app.cursor(), 15);
+    assert_eq!(app.project().nodes, original);
+    let block = app.project().block(101, Some(41)).unwrap();
+    let changes = &block.as_play().unwrap().exceptions;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].step, 14);
+    assert_eq!(changes[0].events[0].pitch, Pitch::degree(2));
+}
+
+#[test]
+fn live_midi_round_trips_both_ends_of_a_transposed_phrase() {
+    use cadence_core::params::VoiceSlotParam;
+    for (transpose, note) in [(12.0, 4), (-12.0, 124)] {
+        let mut app = pinned_midi_phrase(MaterialEditScope::ThisVisit(41));
+        app.apply(Action::Edit {
+            edit: Edit::SetParam {
+                address: ParamRef::Placement {
+                    placement: 101,
+                    slot: VoiceSlotParam::Transpose,
+                },
+                value: transpose,
+            },
+        })
+        .unwrap();
+        app.apply(Action::CueSong {
+            step: 36,
+            play: true,
+        })
+        .unwrap();
+        assert!(
+            play_recorded_note(&mut app, note).changed,
+            "{}",
+            app.status()
+        );
+        assert_eq!(lead_pitches(&app, 36), [note]);
+    }
+}
+
+#[test]
+fn live_midi_chord_uses_the_pinned_visit_and_survives_the_first_private_edit() {
+    let mut app = pinned_midi_phrase(MaterialEditScope::ThisVisit(41));
+    let original = app.node(1).unwrap().clone();
+    app.apply(Action::CueSong {
+        step: 36,
+        play: true,
+    })
+    .unwrap();
+    for note in [76, 79] {
+        let out = play_recorded_note(&mut app, note);
+        assert!(out.changed, "{}", app.status());
+        assert!(matches!(
+            out.live_notes.as_slice(),
+            [LiveNoteEvent::On(RackNoteOn {
+                rack_id: 11,
+                lane_id: Some(21),
+                ..
+            })]
+        ));
+    }
+    assert_eq!(lead_pitches(&app, 4), [72]);
+    assert_eq!(lead_pitches(&app, 36), [76, 79]);
+    assert_eq!(app.node(1).unwrap(), &original);
+    assert_eq!(app.project().instance(41).unwrap().node_overrides.len(), 1);
+    assert!(app.project().section(30).unwrap().node_overrides.is_empty());
+}
+
+#[test]
+fn midi_step_entry_writes_a_section_copy_in_the_pinned_key() {
+    let mut app = pinned_midi_phrase(MaterialEditScope::SharedSection(30));
+    let original = app.node(1).unwrap().clone();
+    assert_eq!(app.cursor(), 1);
+    assert!(play_recorded_note(&mut app, 64).changed, "{}", app.status());
+    assert_eq!(app.cursor(), 2);
+    assert_eq!(app.node(1).unwrap(), &original);
+    assert_eq!(app.project().section(30).unwrap().node_overrides.len(), 1);
+    assert_eq!(lead_pitches(&app, 4), [74]);
+    assert_eq!(lead_pitches(&app, 36), [76]);
+}
+
+#[test]
+fn live_midi_skips_a_different_visit_and_an_overridden_lane() {
+    let mut app = pinned_midi_phrase(MaterialEditScope::SharedSection(30));
+    let original = app.project().clone();
+    let cursor = app.cursor();
+    app.apply(Action::CueSong {
+        step: 4,
+        play: true,
+    })
+    .unwrap();
+    assert!(!play_recorded_note(&mut app, 64).changed);
+    assert_eq!(app.project(), &original);
+    app.apply(Action::CueSong {
+        step: 36,
+        play: true,
+    })
+    .unwrap();
+    app.apply(Action::Launch {
+        lane: 21,
+        entry: Launchable::new(1),
+        at: Some(Boundary::Now),
+    })
+    .unwrap();
+    app.advance(1);
+    assert!(app.live().lane_state(21).is_some());
+    assert!(!play_recorded_note(&mut app, 67).changed);
+    assert_eq!(app.project(), &original);
+    assert_eq!(app.cursor(), cursor);
+}
+
+#[test]
+fn live_midi_starts_a_new_chord_after_changing_write_scope_on_the_same_step() {
+    let mut app = pinned_midi_phrase(MaterialEditScope::SharedSource);
+    app.apply(Action::CueSong {
+        step: 36,
+        play: true,
+    })
+    .unwrap();
+    assert!(play_recorded_note(&mut app, 76).changed, "{}", app.status());
+    app.apply_pointer_op(crate::pointer::MaterialOp::SetMaterialEditScope {
+        tile: app.layout().focus(),
+        scope: MaterialEditScope::ThisVisit(41),
+    })
+    .unwrap();
+    assert!(play_recorded_note(&mut app, 79).changed, "{}", app.status());
+    assert_eq!(lead_pitches(&app, 4), [74]);
+    assert_eq!(lead_pitches(&app, 36), [79]);
+}
+
+#[test]
+fn jam_on_another_lane_plays_without_writing_into_the_pinned_phrase() {
+    let mut app = pinned_midi_phrase(MaterialEditScope::SharedSource);
+    let before = app.project().clone();
+    let cursor = app.cursor();
+    app.press_key("Ctrl+j").unwrap();
+    app.press_key(&app.lane_key_char(20).unwrap().to_string())
+        .unwrap();
+    let played = play_recorded_note(&mut app, 67);
+    assert!(matches!(
+        played.live_notes.as_slice(),
+        [LiveNoteEvent::On(RackNoteOn {
+            rack_id: 10,
+            lane_id: Some(20),
+            ..
+        })]
+    ));
+    assert_eq!(app.project(), &before);
+    assert_eq!(app.cursor(), cursor);
+}
+
+#[test]
+fn rejected_midi_fork_does_not_advance_step_entry() {
+    let mut app = pinned_midi_phrase(MaterialEditScope::ThisVisit(41));
+    app.apply(Action::Edit {
+        edit: Edit::PutNode {
+            node: Node::named(Id::MAX, "Pulse", NodeBody::Rhythm { steps: vec![true] }),
+        },
+    })
+    .unwrap();
+    let cursor = app.cursor();
+    let before = app.project().clone();
+    let out = play_recorded_note(&mut app, 67);
+    assert!(!out.changed);
+    assert_eq!(app.project(), &before);
+    assert_eq!(app.cursor(), cursor);
+    assert!(
+        app.status().contains("identity space exhausted"),
+        "{}",
+        app.status()
+    );
+}
+
+#[test]
+fn live_midi_preserves_a_quiet_attack_without_borrowing_an_unrelated_lanes_transpose() {
+    use cadence_core::domain::Velocity;
+    let mut project = Project::empty();
+    project.root_midi = 60;
+    project.nodes.push(Node::named(
+        1,
+        "Phrase",
+        NodeBody::Notes {
+            length_steps: 8,
+            events: Vec::new(),
+        },
+    ));
+    for (id, name) in [(10, "Bass"), (11, "Lead")] {
+        project
+            .racks
+            .push(Rack::voice(id, name, RackPatch::default_synth()));
+        project.lanes.push(Lane::new(id + 10, name, id));
+    }
+    project.lanes[0].voice.transpose = Some(12);
+    project.lanes[1].launch.push(Launchable::new(1));
+    let mut app = App::new_in_memory(project, "/studio/lead.json".into()).unwrap();
+    app.select_node(1).unwrap();
+    assert_eq!(app.selected_lane(), Some(20));
+    app.toggle_midi_record();
+    app.apply(Action::CueSong {
+        step: 0,
+        play: true,
+    })
+    .unwrap();
+    let out = app
+        .handle_midi(MidiMessage::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 1,
+        })
+        .unwrap();
+    assert!(out.changed, "{}", app.status());
+    let [LiveNoteEvent::On(attack)] = out.live_notes.as_slice() else {
+        panic!("Expected one MIDI attack");
+    };
+    assert_eq!(attack.rack_id, 11);
+    let NodeBody::Notes { events, .. } = &app.node(1).unwrap().body else {
+        panic!("Expected Notes");
+    };
+    assert_eq!(events[0].pitch, Pitch::degree(1));
+    assert_eq!(events[0].velocity, Velocity::from_midi_u7(1));
+    assert_eq!(events[0].velocity.as_f32(), attack.velocity);
+}
+
+#[test]
+fn midi_recording_outside_material_uses_a_playable_lane_definition() {
+    let mut project = Project::empty();
+    project
+        .racks
+        .push(Rack::voice(10, "Lead", RackPatch::default_synth()));
+    let mut lane = Lane::new(20, "Lead", 10);
+    lane.launch.push(Launchable::new(1));
+    project.lanes.push(lane);
+    project.nodes.push(Node::named(
+        1,
+        "Phrase",
+        NodeBody::Notes {
+            length_steps: 8,
+            events: Vec::new(),
+        },
+    ));
+    project.nodes.push(Node::named(
+        2,
+        "Grid",
+        NodeBody::Rhythm { steps: vec![true] },
+    ));
+    let mut app = App::new_in_memory(project, "/studio/controller.json".into()).unwrap();
+    app.select_node(2).unwrap();
+    app.open_deck(DeckKind::Midi).unwrap();
+    app.toggle_midi_record();
+    assert_eq!(app.selected_node(), Some(2));
+    assert!(play_recorded_note(&mut app, 64).changed, "{}", app.status());
+    app.apply(Action::CueSong {
+        step: 11,
+        play: true,
+    })
+    .unwrap();
+    assert!(play_recorded_note(&mut app, 67).changed, "{}", app.status());
+    let NodeBody::Notes { events, .. } = &app.node(1).unwrap().body else {
+        panic!("Expected the launchable Notes source");
+    };
+    assert_eq!(events.len(), 2);
+    assert_eq!((events[0].step, events[1].step), (0, 3));
+    assert_eq!(app.selected_node(), Some(2));
+}
+
 #[test]
 fn recorded_chord_survives_midi_loss_reattack_and_reconnection_on_the_same_step() {
     use cadence_core::runtime::MidiInputEvent;

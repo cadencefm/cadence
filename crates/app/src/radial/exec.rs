@@ -621,13 +621,7 @@ impl App {
                 });
                 self.apply_fork_node(node_id, name, None)
             }
-            RadialCommand::AuditionNode { node_id } => {
-                if self.audition_node() == Some(node_id) {
-                    self.stop_audition()
-                } else {
-                    self.start_audition(node_id, None)
-                }
-            }
+            RadialCommand::AuditionNode { node_id } => self.toggle_node_audition(node_id, None),
             RadialCommand::TogglePatternGhosts => Ok(self.toggle_pattern_ghosts()),
             RadialCommand::PatternVoicing { op } => self.apply_phrase_voicing_op(op),
             RadialCommand::PatternStackVoice => self.stack_chord_voice(),

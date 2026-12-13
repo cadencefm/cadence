@@ -805,7 +805,6 @@ impl App {
         // Coalesced gestures also carry sound controls. Only stage edits are
         // restricted here. Step edits are already typed as SetException.
         if in_material_rack
-            && scope.local_placement().is_some()
             && edits.iter_mut().any(|edit| {
                 node_edit_target(edit).is_some()
                     || matches!(
@@ -818,6 +817,7 @@ impl App {
                     )
             })
         {
+            self.material_context().check()?;
             scope.ensure_stage_editable()?;
         }
         if self.session.is_from_here_armed() {

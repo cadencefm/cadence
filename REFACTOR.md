@@ -2,13 +2,13 @@
 
 **Feature freeze in effect.** Work on safety, correctness, ownership, consolidation and verification. Hold feature additions, interaction redesigns, cosmetic work and release preparation. A missing or inaccurate command hint is a correctness defect.
 
-**Active review — Capture and musical targeting.** [Recording recovery](#protect-saved-work) has behavioral coverage. Keep physical timing checks and storage risks open. Next review the [initiating subject](#resolve-the-initiating-subject-and-command) from a placement through audition, navigation and return. Follow the [binding review](refactor/bindings.md) across all input paths.
+**Active review — Musical targeting and command ownership.** Keep physical timing checks and storage risks open under [recording recovery](#protect-saved-work). Continue from [Material Rack targeting](#resolve-the-initiating-subject-and-command) to focus, hover and the effect of each command on the next edit. Follow the [binding review](refactor/bindings.md) across all input paths.
 
 This is a temporary working record for the checkout at [682e5f9e](https://github.com/cadencefm/cadence/commit/682e5f9e9e192b163e8a419ec51ba169b851f2c5) and subsequent changes. [Architecture](ARCHITECTURE.md) and [specifications](docs/spec/) describe stable contracts. [Issues](https://github.com/cadencefm/cadence/issues) track public work. Record local implementation decisions, open risks, ownership and verification here. Keep API declarations, key assignments and numeric values with their code owners.
 
 ## Coverage
 
-The baseline included 517 Rust files. The current inventory includes 533. Each list also includes relevant manifests and supporting inputs. A file can participate in several workflows. Review the complete file in its home list and reference that entry from other work.
+The baseline included 517 Rust files. The current inventory includes 534. Each list also includes relevant manifests and supporting inputs. A file can participate in several workflows. Review the complete file in its home list and reference that entry from other work.
 
 | File list | Current Rust files | Decisions to follow across owners |
 | --- | ---: | --- |
@@ -16,7 +16,7 @@ The baseline included 517 Rust files. The current inventory includes 533. Each l
 | [Core](refactor/core.md) | 79 | Valid domain values, musical time, graph evaluation, parameter precedence, DSP and storage primitives |
 | [Formats](refactor/formats.md) | 31 | Bounded conversion, validation, references, resource roots and lossless persistence |
 | [Engine](refactor/engine.md) | 33 | Real-time publication, voice lifetime, routing, recording, devices and offline equivalence |
-| [GUI](refactor/gui.md) | 110 | Display and input from one frame, geometry, command visibility and hit identity |
+| [GUI](refactor/gui.md) | 111 | Display and input from one frame, geometry, command visibility and hit identity |
 | [Host, tools, examples and integration](refactor/host.md) | 43 | File authority, hardware and protocol adapters, factory inputs, public workflows and verification |
 | [Bindings and hints](refactor/bindings.md) | Cross-cutting | Every responder, effective gesture, displayed action, activation path and lifetime |
 
@@ -70,7 +70,9 @@ Codex continued from [8adc2c50](https://github.com/cadencefm/cadence/commit/8adc
 
 ### Resolve the initiating subject and command
 
-- [ ] **Audition.** A repeated degree-one phrase in C under a D visit should play MIDI 62 on rack 10. [Enter](crates/app/src/preview.rs#L876) played MIDI 60 on another reader's rack 11 while navigation opened rack 10. Use the [workspace occurrence](crates/app/src/workspace/subject.rs#L101) and voice order for audition, editing and navigation. Check unanchored definitions, pinned twins and invalidated targets.
+**Integrated verification from 8d877384.** Both strict Clippy configurations, formatting and the release build passed. The workspace passed 1,822 tests plus the ignored projection timing case run separately. Debug engine passed 140, minimal CLI passed 12 and release audio passed 11. Inspected Metal note editors in both themes and Phrase Bloom at 85% and 150%. The isolated release editor played D4 through Supersaw from the pinned second visit and C4 through Anthem Lead from the first. Only the intended rack metered each time. Three live taps at 48 kHz lost no frames. A Local velocity drag changed only placement 100 from 73% to 59%. One Undo restored the opening project. The subsequent [Fit check](refactor/bindings.md#target-selection-and-focus-transfer) changed which instrument sounded.
+
+- [ ] **Audition and note entry from 8d877384.** Codex reproduced Enter playing MIDI 60 through rack 11 while the held D visit displayed MIDI 62 and opened rack 10. [Workspace](crates/app/src/workspace/subject.rs#L154) now resolves the reader for [note preview](crates/app/src/preview.rs#L905), navigation, editing and MIDI. [Twin tests](crates/app/tests/app_integration/material_workflow.rs#L1106) cover opposite chord orderings, pickup ownership, Local, deleted placements and return. [Live recording](crates/app/src/midi/tests.rs#L375) verifies a chord after a visit forks and the original reader stays unchanged. Check movement and trim under an existing pin, independent rack selection during Bank auditions and the [remaining focus paths](refactor/bindings.md#target-selection-and-focus-transfer). Keep [in-context trials](https://github.com/cadencefm/cadence/issues/66) separate.
 - [ ] **Focus and targeting.** Review [target selection and focus transfer](refactor/bindings.md#target-selection-and-focus-transfer) together. Fit can activate the tile under the pointer. With the pointer stationary over Bass and focus switched to Material Rack, [pinch and wheel](crates/gui/src/pointer/scroll.rs#L106) also targeted different subjects for the next mute. Resolve the common ownership question before changing individual verbs.
 - [ ] **Staging.** After changing tempo and staging a mute, keyboard Undo unstaged while [palette Undo](crates/app/src/palette.rs#L1514) reverted tempo. [Clear all](crates/app/src/perform.rs#L270) reported success while the staged mute still fired. Review could fire directly and a missing lane was accepted. Trace validation, effective state, promised action, landing and take recording together.
 - [ ] **Every binding and hint.** Complete the [context matrix](refactor/bindings.md) alongside each subsystem, including intentionally unbound and shadowed actions. Confirm the user sees the right action and that invoking it reaches the same owner. Do this before treating any UI adapter as reviewed.
@@ -90,6 +92,19 @@ Partial work on the review branch. These checks leave the containing files open.
 - [Radial eligibility](crates/app/src/radial/mod.rs#L857) uses the typed petal role. Direct and nested menus retain exact entry and reset. Keyboard and pointer attempts to bind the binding target stay in the same ring.
 - [Mixer strips](crates/app/src/workspace/mixer.rs#L9) borrow channels in one order. [Dynamics selection](crates/app/src/view/mixer.rs#L50) compares current reduction, held reduction and limiter priority. Scrolling preserves a neighbor on each side once two interior positions fit. HOT and reduction readouts use half a tenth of a dB. This affects near-tie selection and near-zero labels only. Audio gain and clip detection are unchanged.
 - The [scrolled Mixer capture](crates/gui/tests/gpu/mixer_and_metering.rs#L222) previously showed an Effect. Verify actual Mixer focus, selected strip, scroll and viewport dimensions before comparing dark and light frames. The [compressor peak label](crates/gui/src/decks/effect/mod.rs#L373) can still truncate at 1440 × 860. Leave text fit for the shared geometry review.
+
+## Design questions after the freeze
+
+Preserve these questions with their related product work before retiring the ledger. They do not expand the ownership review.
+
+- **Audio as Material** relates to [long recordings](https://github.com/cadencefm/cadence/issues/80) and [alternate takes](https://github.com/cadencefm/cadence/issues/81). Explore Audio alongside Notes, Rhythm and Values. A recording keeps its identity and source clock. A placement reads an interval in context. A lane can route that audio to processing and mix without requiring a sampler voice. Keep the sampler available for playing the same recording as an instrument. Compare a long vocal used twice, a comp assembled from alternate takes, and a crossfade over a tempo change. Define valid graph inputs and outputs for gain, stretching to tempo at fixed pitch and transposing at fixed duration. Treat pitch and timing quantization and harmonizing as later questions requiring reliable pitch or onset analysis. Keep the material plan independent of the host's streaming and DSP implementation.
+
+### Notification plan
+
+1. Reserve [the footer](crates/gui/src/chrome.rs#L190) for navigation, selection and current interaction prompts. Use toasts for discrete outcomes and warnings. Start with a failed recording save whose path is too long for the footer.
+2. Let [App feedback](crates/app/src/feedback.rs#L15) own ordering, severity, coalescing and expiry. Project a bounded list into the frame. The originating subsystem owns the fault, complete diagnostic and valid recovery commands. The GUI renders those commands without stealing keyboard focus.
+3. Make full details and paths available by keyboard and pointer after a toast times out. Dismissing a notice leaves unresolved device faults and unsaved work discoverable. Only an explicit, still valid confirmation can discard a recording.
+4. Verify a long path, repeated disconnects, reconnect during a warning, a failed retry and a stale action after recovery. Try narrow tiles at 150% scale with a modal open and while playing notes. Check that feedback stays readable without swallowing input or blocking a recording control.
 
 ## Branch checkpoints and retirement
 

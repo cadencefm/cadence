@@ -1567,14 +1567,32 @@ impl App {
     }
 
     pub(crate) fn apply_open_local_scope(&mut self, placement: Option<Id>) -> Result<Outcome> {
+        let held = self
+            .pattern_canvas_focused()
+            .then(|| self.workspace.material_state().occurrence)
+            .flatten();
         let id = placement
+            .or_else(|| held.map(|at| at.placement))
             .or(self.selected_placement())
             .context("Select a placement")?;
         ensure!(self.placement(id).is_some(), "Placement missing");
-        self.push_back();
-        self.set_placement_context(id)?;
-        self.show_workspace(Workspace::Pattern);
-        self.workspace.begin_material(EditScope::Placement(id));
+        if held.is_some_and(|at| at.placement == id) {
+            self.material_context().check()?;
+            let origin = self.navigation();
+            self.select_material_scope(
+                self.layout().focus(),
+                MaterialEditScope::PlacementLocal(id),
+            )?;
+            self.workspace.push_navigation(origin);
+        } else {
+            self.push_back();
+            self.set_placement_context(id)?;
+            self.show_workspace(Workspace::Pattern);
+            self.workspace.begin_material(EditScope::Placement(id));
+        }
+        if let Some(node_id) = self.selected_node() {
+            self.sync_kit_octave_for_node(node_id, EditScope::Placement(id), true);
+        }
         self.feedback
             .show("Placement-relative exceptions · shared sources remain linked".into());
         Ok(Outcome::default())

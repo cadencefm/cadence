@@ -77,7 +77,7 @@ impl TileWorkspace {
         let (DeckKind::Pattern, Target::Node(id)) = (deck.kind, deck.target) else {
             return None;
         };
-        let scope = deck.state.material.step_scope(project);
+        let scope = deck.state.material.step_scope();
         self.select_node(Some(id));
         Some(scope)
     }
@@ -430,17 +430,10 @@ impl App {
                 }
             }
             DeckKind::Mixer => {
-                let rack = (!self.mixer_canvas_focused())
-                    .then(|| self.active_track_rack())
-                    .flatten()
-                    .filter(|&rack| self.rack_ref(rack).is_some());
-                let target = Target::Rack(rack.unwrap_or_else(|| self.selected_rack()));
+                let target = Target::Rack(self.rack_for_navigation()?);
                 self.go_to_deck(Deck::new(DeckKind::Mixer, target))?;
             }
-            DeckKind::Rack => self.open_rack(
-                self.active_track_rack()
-                    .unwrap_or_else(|| self.selected_rack()),
-            )?,
+            DeckKind::Rack => self.open_rack(self.rack_for_navigation()?)?,
             DeckKind::Effect => {
                 let Target::Effect(id) = self.live_target_for_kind(kind) else {
                     anyhow::bail!("No effect to open");

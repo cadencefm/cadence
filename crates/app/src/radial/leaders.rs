@@ -566,11 +566,8 @@ impl App {
         match self.workspace.pattern_scope() {
             EditScope::Placement(_) => Some(EditScope::Definition),
             EditScope::Definition => self
-                .available_pattern_placement(
-                    self.selected_node()?,
-                    EditScope::Definition,
-                    self.workspace.material_state(),
-                )
+                .material_context()
+                .available_placement()
                 .map(EditScope::Placement),
         }
     }

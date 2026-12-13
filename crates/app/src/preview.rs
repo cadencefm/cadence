@@ -742,15 +742,49 @@ impl App {
         Ok(())
     }
 
-    /// Audition a note node in context using the active Voice Rack.
-    pub(super) fn start_audition(&mut self, node: Id, length: Option<usize>) -> Result<Outcome> {
-        let rack = self
-            .active_voice_rack_id()
-            .filter(|id| self.voice_rack(*id).is_some())
-            .unwrap_or(AUDITION_RACK_ID);
-        self.start_audition_on(node, rack, length)
+    pub(crate) fn lane_audition(&mut self, lane_id: Id) -> Result<Outcome> {
+        let lane = self.lane(lane_id).context("Lane missing")?;
+        let node = self
+            .selected_placement()
+            .and_then(|pid| self.placement(pid))
+            .filter(|(l, _)| l.id == lane_id)
+            .map(|(_, p)| p.node)
+            .or_else(|| lane.placements.first().map(|p| p.node))
+            .or_else(|| lane.launch.first().map(|e| e.node))
+            .context("This lane has no placed or launchable node to audition")?;
+        self.toggle_node_audition(node, Some(lane.rack))
     }
 
+    /// A definition keeps its own clock. A held use supplies its instrument.
+    fn audition_rack(&self, node: Id) -> Result<Id> {
+        let rack = match self
+            .focused_material_context()
+            .filter(|_| self.selected_node() == Some(node))
+        {
+            Some(context) => context.destination()?,
+            None => self.active_voice_rack_id(),
+        };
+        Ok(rack.unwrap_or(AUDITION_RACK_ID))
+    }
+
+    pub(crate) fn toggle_node_audition(&mut self, node: Id, rack: Option<Id>) -> Result<Outcome> {
+        let rack = match rack {
+            Some(id) => id,
+            None => self.audition_rack(node)?,
+        };
+        if self
+            .audition()
+            .is_some_and(|a| (a.node, a.rack) == (node, rack))
+        {
+            self.stop_audition()
+        } else {
+            self.start_audition_on(node, rack, None)
+        }
+    }
+
+    pub(super) fn start_audition(&mut self, node: Id, length: Option<usize>) -> Result<Outcome> {
+        self.start_audition_on(node, self.audition_rack(node)?, length)
+    }
     /// Audition a note node through an explicit `rack` ID:
     /// - Stopped: plays alone from step 0 with transport parked, restoring on stop.
     /// - Playing: joins over the live mix on the launch boundary without
@@ -769,56 +803,51 @@ impl App {
         let length = length.unwrap_or(period.min(material::MAX_LITERAL_STEPS));
         ensure!(
             (1..=material::MAX_LITERAL_STEPS).contains(&length),
-            "Audition range must be 1..1024 steps"
+            "Audition range must be 1..{} steps",
+            material::MAX_LITERAL_STEPS
+        );
+        ensure!(
+            rack == AUDITION_RACK_ID || self.voice_rack(rack).is_some(),
+            "Audition instrument missing"
         );
         self.rack_samples_ready(rack)?;
+        let solo = !self.session.performance().playing || self.is_solo_auditioning();
+        let anchor = if solo {
+            0
+        } else {
+            self.session
+                .performance()
+                .boundary(self.doc.project(), self.doc.project().timing.launch)?
+        };
         self.stop_pending_browser_audition();
-        if !self.session.performance().playing || self.is_solo_auditioning() {
-            self.session.start_score_audition(
-                &self.doc,
-                Audition {
-                    node,
-                    rack,
-                    anchor: 0,
-                    length,
-                    solo: true,
-                },
-            )?;
+        self.session.start_score_audition(
+            &self.doc,
+            Audition {
+                node,
+                rack,
+                anchor,
+                length,
+                solo,
+            },
+        )?;
+        let mut out = if solo {
             self.feedback
                 .show(format!("AUDITION (SOLO) · {length} steps"));
             let mut out = self.release_held();
-            out.changed = true;
-            out.audition = Some(AuditionCommand::Stop);
             out.transport.push(TransportIntent::Seek { step: 0 });
             out.transport.push(TransportIntent::Play { playing: true });
-            Ok(out)
+            out
         } else {
-            let anchor = self
-                .session
-                .performance()
-                .boundary(self.doc.project(), self.doc.project().timing.launch)?;
-            self.session.start_score_audition(
-                &self.doc,
-                Audition {
-                    node,
-                    rack,
-                    anchor,
-                    length,
-                    solo: false,
-                },
-            )?;
             self.feedback.show(format!(
                 "AUDITION (LIVE) · {length} steps · joins at {}",
                 self.transport_step_position_label(anchor)
             ));
-            Ok(Outcome {
-                changed: true,
-                audition: Some(AuditionCommand::Stop),
-                ..Outcome::default()
-            })
-        }
+            Outcome::default()
+        };
+        out.changed = true;
+        out.audition = Some(AuditionCommand::Stop);
+        Ok(out)
     }
-
     pub(super) fn stop_audition(&mut self) -> Result<Outcome> {
         self.stop_pending_browser_audition();
         let had_preview = self.session.take_preview_audition().is_some();
@@ -874,22 +903,34 @@ impl App {
     }
 
     pub(super) fn audition_current(&mut self) -> Result<Outcome> {
-        let events = self.current_notes()?;
-        if events.is_empty() {
-            return Ok(Outcome::default());
-        }
-        let voices = crate::editing::step_voices_sorted(self.doc.project(), &events);
-        let Some(voice) = voices.get(self.note_voice()).or_else(|| voices.first()) else {
-            return Ok(Outcome::default());
-        };
-        let (midi, velocity) = (voice.midi, voice.properties.velocity.as_f32());
-        let rack_id = self.selected_voice_rack_id();
-        if let Some(id) = rack_id {
-            self.rack_samples_ready(id)?;
-        }
+        let context = self.material_context();
+        let voices = context.checked_voices_at(self.cursor())?;
         let mut out = Outcome::default();
-        self.start_transient_note_audition(&mut out, rack_id, midi, velocity);
+        let index = self.note_voice().min(voices.len().saturating_sub(1));
+        if let Some(voice) = voices.get(index) {
+            let rack = context.destination()?;
+            if let Some(id) = rack {
+                self.rack_samples_ready(id)?;
+            }
+            self.start_transient_note_audition(
+                &mut out,
+                rack,
+                voice.midi,
+                voice.properties.velocity.as_f32(),
+            );
+        }
         Ok(out)
+    }
+
+    /// A committed edit keeps its history even when a preview cannot sound.
+    pub(crate) fn attach_note_audition(&mut self, out: &mut Outcome, midi: u8, velocity: f32) {
+        let Ok(rack) = self.material_context().destination() else {
+            return;
+        };
+        if rack.is_some_and(|id| self.rack_samples_ready(id).is_err()) {
+            return;
+        }
+        self.start_transient_note_audition(out, rack, midi, velocity);
     }
 }
 
