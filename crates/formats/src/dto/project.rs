@@ -450,18 +450,17 @@ pub struct KeyDto {
 impl From<&Key> for KeyDto {
     fn from(k: &Key) -> Self {
         Self {
-            root_midi: k.root_midi,
-            scale: k.scale.clone(),
+            root_midi: k.root_midi(),
+            scale: k.scale().to_vec(),
         }
     }
 }
 
-impl From<KeyDto> for Key {
-    fn from(dto: KeyDto) -> Self {
-        Self {
-            root_midi: dto.root_midi,
-            scale: dto.scale,
-        }
+impl TryFrom<KeyDto> for Key {
+    type Error = anyhow::Error;
+
+    fn try_from(dto: KeyDto) -> Result<Self> {
+        Self::new(dto.root_midi, dto.scale)
     }
 }
 
@@ -507,7 +506,7 @@ impl TryFrom<ConductorSlotsDto> for ConductorSlots {
 
     fn try_from(dto: ConductorSlotsDto) -> Result<Self> {
         Ok(Self {
-            key: dto.key.map(Into::into),
+            key: dto.key.map(Key::try_from).transpose()?,
             harmony: dto.harmony,
             tempo: dto.tempo,
             feel: dto.feel,

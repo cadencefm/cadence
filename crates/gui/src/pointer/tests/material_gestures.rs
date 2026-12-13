@@ -22,7 +22,8 @@ fn velocity_stem_edits_the_root_until_a_lower_chord_tone_is_selected() {
                 pitch: Pitch::Midi(55),
                 velocity: Velocity::new(0.25).unwrap(),
                 gate: Default::default(),
-            }])],
+            }])
+            .unwrap()],
     })
     .unwrap();
     if !app.layout().zoomed() {
@@ -36,7 +37,7 @@ fn velocity_stem_edits_the_root_until_a_lower_chord_tone_is_selected() {
             panic!("expected notes")
         };
         let root = events.iter().find(|e| e.step == 1).unwrap();
-        [root.chord[0].velocity.as_f32(), root.velocity.as_f32()]
+        [root.chord()[0].velocity.as_f32(), root.velocity.as_f32()]
     };
     let before = velocities(&app);
     let button = PointerButtonKind::Left;

@@ -918,10 +918,7 @@ mod tests {
         let mut project = Project::demo();
         // Section 1 (steps 0..64): song defaults (136 BPM, D minor root 62).
         // Section 2 (steps 64..256): F major (root 65), 148 BPM.
-        project.sections[1].conductor.key = Some(Key {
-            root_midi: 65,
-            scale: vec![0, 2, 4, 5, 7, 9, 11],
-        });
+        project.sections[1].conductor.key = Some(Key::new(65, vec![0, 2, 4, 5, 7, 9, 11]).unwrap());
         project.sections[1].conductor.tempo = Some(148.0);
         // Lane 1 has Voice transpose +12 and dynamics 50%.
         project.lanes[0].voice.transpose = Some(12);

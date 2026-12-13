@@ -709,8 +709,10 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         },
     ];
     let air_events = vec![
-        hit(0, 8, 0.85, 3.5).with_chord(chord_tones.clone()),
-        hit(8, 8, 0.85, 3.5).with_chord(chord_tones),
+        hit(0, 8, 0.85, 3.5)
+            .with_chord(chord_tones.clone())
+            .unwrap(),
+        hit(8, 8, 0.85, 3.5).with_chord(chord_tones).unwrap(),
     ];
 
     // Node 5: Sampler node (plays bars 0 & 2, sleeps bars 1 & 3).

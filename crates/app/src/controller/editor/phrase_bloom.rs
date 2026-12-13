@@ -129,8 +129,7 @@ impl PhraseVoicingOp {
 
 #[inline]
 pub fn event_start_tick(ev: &NoteEvent) -> u32 {
-    let sub = ((ev.offset.clamp(0.0, 0.9999) * TICKS_PER_STEP as f32).round() as u32)
-        .min(TICKS_PER_STEP - 1);
+    let sub = ((ev.offset() * TICKS_PER_STEP as f32).round() as u32).min(TICKS_PER_STEP - 1);
     ev.step.saturating_mul(TICKS_PER_STEP).saturating_add(sub)
 }
 
@@ -159,9 +158,9 @@ pub fn ticks_to_gate(ticks: u32) -> f32 {
 
 /// Expand all sounding MIDI pitches (`0..=127`, sorted & deduplicated) of a [`NoteEvent`].
 pub fn expand_note_event_midi_pitches(ev: &NoteEvent, root_midi: u8, scale: &[i8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(1 + ev.chord.len());
+    let mut out = Vec::with_capacity(1 + ev.chord().len());
     out.push(ev.pitch.midi(root_midi, scale));
-    for tone in &ev.chord {
+    for tone in ev.chord() {
         out.push(tone.pitch.midi(root_midi, scale));
     }
     out.sort_unstable();
@@ -257,10 +256,11 @@ pub fn carve_event_window(events: &[NoteEvent], win_start: u32, win_end: u32) ->
             let trimmed_dur = win_start.saturating_sub(st);
             if trimmed_dur >= MIN_PHRASE_DUR_TICKS {
                 let mut trimmed = ev.clone();
-                trimmed.gate = NoteGate::clamped(ticks_to_gate(trimmed_dur));
-                for tone in &mut trimmed.chord {
-                    if tone.gate > trimmed.gate {
-                        tone.gate = trimmed.gate;
+                let gate = NoteGate::clamped(ticks_to_gate(trimmed_dur));
+                trimmed.gate = gate;
+                for tone in trimmed.chord_tones_mut() {
+                    if tone.gate > gate {
+                        tone.gate = gate;
                     }
                 }
                 out.push(trimmed);
@@ -443,9 +443,9 @@ impl crate::workspace::Workspace {
         let sub_ticks = self.bloom().sub_ticks_for(Some(node_id), cursor);
         let target_offset = sub_ticks as f32 / TICKS_PER_STEP as f32;
         let focused_ev = step_events.iter().min_by(|a, b| {
-            (a.offset - target_offset)
+            (a.offset() - target_offset)
                 .abs()
-                .total_cmp(&(b.offset - target_offset).abs())
+                .total_cmp(&(b.offset() - target_offset).abs())
         });
 
         let fallback_midi = self.bloom().anchor_pitch(root_midi, kit_keys.as_deref());
@@ -455,7 +455,7 @@ impl crate::workspace::Workspace {
             if p.is_empty() {
                 p.push(fallback_midi);
             }
-            (ev.offset.clamp(0.0, 0.9999), p)
+            (ev.offset(), p)
         } else {
             (target_offset.clamp(0.0, 0.9999), vec![fallback_midi])
         };

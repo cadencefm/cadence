@@ -99,16 +99,18 @@ fn note_ev(step: u32, degree: i16, velocity: f32, gate: f32) -> NoteEvent {
 }
 
 fn chord_ev(step: u32, degrees: &[i16], velocity: f32, gate: f32) -> NoteEvent {
-    note_ev(step, degrees[0], velocity, gate).with_chord(
-        degrees[1..]
-            .iter()
-            .map(|&d| ChordTone {
-                pitch: Pitch::degree(d),
-                velocity: Velocity::clamped(velocity),
-                gate: NoteGate::clamped(gate),
-            })
-            .collect(),
-    )
+    note_ev(step, degrees[0], velocity, gate)
+        .with_chord(
+            degrees[1..]
+                .iter()
+                .map(|&d| ChordTone {
+                    pitch: Pitch::degree(d),
+                    velocity: Velocity::clamped(velocity),
+                    gate: NoteGate::clamped(gate),
+                })
+                .collect(),
+        )
+        .expect("valid chord event")
 }
 
 fn drum_ev(step: u32, midi: u8, velocity: f32, gate: f32) -> NoteEvent {
@@ -118,16 +120,18 @@ fn drum_ev(step: u32, midi: u8, velocity: f32, gate: f32) -> NoteEvent {
 }
 
 fn drum_chord_ev(step: u32, midis: &[u8], velocity: f32, gate: f32) -> NoteEvent {
-    drum_ev(step, midis[0], velocity, gate).with_chord(
-        midis[1..]
-            .iter()
-            .map(|&m| ChordTone {
-                pitch: Pitch::Midi(m),
-                velocity: Velocity::clamped(velocity),
-                gate: NoteGate::clamped(gate),
-            })
-            .collect(),
-    )
+    drum_ev(step, midis[0], velocity, gate)
+        .with_chord(
+            midis[1..]
+                .iter()
+                .map(|&m| ChordTone {
+                    pitch: Pitch::Midi(m),
+                    velocity: Velocity::clamped(velocity),
+                    gate: NoteGate::clamped(gate),
+                })
+                .collect(),
+        )
+        .expect("valid drum chord event")
 }
 
 fn rhythm_from_str(pattern: &str) -> Vec<bool> {
@@ -1986,16 +1990,16 @@ pub fn build() -> Result<Project> {
             events: vec![
                 note_ev(1, 12, 0.80, 0.85),
                 note_ev(3, 14, 0.80, 0.425),
-                note_ev(3, 15, 0.80, 0.425).with_offset(0.5),
+                note_ev(3, 15, 0.80, 0.425).with_offset(0.5)?,
                 note_ev(6, 16, 0.80, 0.425),
-                note_ev(6, 15, 0.80, 0.425).with_offset(0.5),
+                note_ev(6, 15, 0.80, 0.425).with_offset(0.5)?,
                 note_ev(7, 14, 0.80, 0.85),
                 note_ev(9, 12, 0.80, 0.85),
                 note_ev(11, 11, 0.80, 0.425),
-                note_ev(11, 12, 0.80, 0.425).with_offset(0.5),
-                note_ev(12, 14, 0.80, 0.85).with_retrigger(2),
+                note_ev(11, 12, 0.80, 0.425).with_offset(0.5)?,
+                note_ev(12, 14, 0.80, 0.85).with_retrigger(2)?,
                 note_ev(14, 15, 0.80, 0.425),
-                note_ev(14, 16, 0.80, 0.425).with_offset(0.5),
+                note_ev(14, 16, 0.80, 0.425).with_offset(0.5)?,
             ],
         },
     );

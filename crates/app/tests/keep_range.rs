@@ -32,7 +32,7 @@ fn song(placements: impl IntoIterator<Item = Placement>) -> Project {
                 length_steps: 8,
                 events: vec![
                     NoteEvent::midi(0, midi),
-                    NoteEvent::midi(3, midi + 1).with_offset(0.25),
+                    NoteEvent::midi(3, midi + 1).with_offset(0.25).unwrap(),
                 ],
             },
         ));
@@ -215,7 +215,7 @@ fn a_loop_keeps_each_pass_with_the_original_restart_phase_and_exceptions() {
     answer.phase = PhaseMode::Restart;
     answer.exceptions.push(StepChange {
         step: 2,
-        events: vec![NoteEvent::midi(2, 75).with_offset(0.125)],
+        events: vec![NoteEvent::midi(2, 75).with_offset(0.125).unwrap()],
     });
     let mut app = studio(song([Placement::new(21, LOW, 0, 4), answer]));
     app.live(cadence_app::LoopChange::Span {
@@ -473,10 +473,7 @@ fn a_loop_relocated_over_another_key_retains_its_original_conductor() {
     project.sections.push(verse);
     for (id, step, root_midi) in [(32, 0, 60), (33, 16, 67)] {
         let mut visit = SectionInstance::new(id, 30, step);
-        visit.conductor.key = Some(Key {
-            root_midi,
-            scale: project.scale.clone(),
-        });
+        visit.conductor.key = Some(Key::new(root_midi, project.scale.clone()).unwrap());
         project.instances.push(visit);
     }
     let mut app = studio(project);

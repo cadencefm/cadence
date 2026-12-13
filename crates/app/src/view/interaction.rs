@@ -335,7 +335,7 @@ mod tests {
             "Motif",
             NodeBody::Notes {
                 length_steps: 32,
-                events: vec![NoteEvent::degree(1, 1).with_offset(0.375)],
+                events: vec![NoteEvent::degree(1, 1).with_offset(0.375).unwrap()],
             },
         ));
         let mut branches = Vec::new();

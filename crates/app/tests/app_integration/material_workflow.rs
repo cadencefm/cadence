@@ -408,7 +408,7 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
             .into_iter()
             .map(|evs| {
                 evs.into_iter()
-                    .map(|e| (e.pitch, e.offset, e.velocity, e.gate, e.chord))
+                    .map(|e| (e.pitch, e.offset(), e.velocity, e.gate, e.chord().to_vec()))
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>()
@@ -1093,7 +1093,7 @@ fn literal_editor_keeps_conditional_notes_and_its_stored_length() {
     let id = app.editor().workspace().selection().node().unwrap();
     let step = note(&app, id, 0)
         .unwrap()
-        .with_condition(StepCondition { turn: 2, every: 3 });
+        .with_condition(StepCondition::new(2, 3).unwrap());
     app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::SetNote {
             node: id,
@@ -1131,7 +1131,7 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
     let placement = app.editor().workspace().selection().placement().unwrap();
     let source = note(&app, node, 0)
         .unwrap()
-        .with_condition(StepCondition { turn: 1, every: 2 });
+        .with_condition(StepCondition::new(1, 2).unwrap());
     app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::SetNote {
             node,
@@ -1253,10 +1253,7 @@ fn shared_visit_app(events: Vec<NoteEvent>) -> App {
     project.sections.push(section);
     project.instances.push(SectionInstance::new(40, 30, 0));
     let mut second = SectionInstance::new(41, 30, 16);
-    second.conductor.key = Some(Key {
-        root_midi: 62,
-        scale: project.scale.clone(),
-    });
+    second.conductor.key = Some(Key::new(62, project.scale.clone()).unwrap());
     project.instances.push(second);
     App::new_in_memory(project, "theme.json".into()).unwrap()
 }
@@ -1388,7 +1385,8 @@ fn pinned_visit_audition_preserves_voice_order_in_material_twins() {
             pitch: Pitch::Midi(61),
             velocity: fixed,
             gate: NoteGate::new(1.0).unwrap(),
-        }]);
+        }])
+        .unwrap();
     let mut app = shared_visit_app(vec![chord]);
     let lead = pin_second_visit(&mut app);
     let score = app.layout().find_kind(DeckKind::Arrange).unwrap();

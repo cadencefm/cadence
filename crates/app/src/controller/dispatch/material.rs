@@ -75,7 +75,7 @@ fn flatten_literal_variation(project: &Project, id: Id) -> Option<(u32, Vec<Note
                 merged.sort_by(|a, b| {
                     a.step
                         .cmp(&b.step)
-                        .then_with(|| a.offset.total_cmp(&b.offset))
+                        .then_with(|| a.offset().total_cmp(&b.offset()))
                 });
                 return Some((*length_steps, merged));
             }

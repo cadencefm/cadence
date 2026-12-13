@@ -234,24 +234,26 @@ fn silent_runtime_handles_transport_live_jam_notes_audition_and_score_hotswap() 
 
 #[test]
 fn polyphonic_chords_and_channel_send_delay_render_cleanly() {
-    let chord_step = note(0, 1).with_chord(vec![
-        ChordTone {
-            pitch: cadence_core::music::Pitch::Degree {
-                degree: 3,
-                accidental: 0,
+    let chord_step = note(0, 1)
+        .with_chord(vec![
+            ChordTone {
+                pitch: cadence_core::music::Pitch::Degree {
+                    degree: 3,
+                    accidental: 0,
+                },
+                velocity: Velocity::new(0.7).unwrap(),
+                gate: NoteGate::new(0.5).unwrap(),
             },
-            velocity: Velocity::new(0.7).unwrap(),
-            gate: NoteGate::new(0.5).unwrap(),
-        },
-        ChordTone {
-            pitch: cadence_core::music::Pitch::Degree {
-                degree: 5,
-                accidental: 0,
+            ChordTone {
+                pitch: cadence_core::music::Pitch::Degree {
+                    degree: 5,
+                    accidental: 0,
+                },
+                velocity: Velocity::new(0.7).unwrap(),
+                gate: NoteGate::new(0.5).unwrap(),
             },
-            velocity: Velocity::new(0.7).unwrap(),
-            gate: NoteGate::new(0.5).unwrap(),
-        },
-    ]);
+        ])
+        .unwrap();
     let mut p = rack_project(4, vec![chord_step], RackPatch::default_synth());
     let mut ret = Rack::return_rack(2, "Echo");
     ret.chain.push(EffectDevice::delay(1));
@@ -4847,6 +4849,7 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
             .with_gate(NoteGate::new(0.2).unwrap()),
         note(24, 1)
             .with_offset(0.5)
+            .unwrap()
             .with_velocity(Velocity::new(0.95).unwrap())
             .with_gate(NoteGate::new(0.2).unwrap()),
     ];
@@ -5139,6 +5142,7 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
                     NoteEvent::midi(8, drum_midi::BD).with_velocity(Velocity::new(0.95).unwrap()),
                     NoteEvent::midi(14, drum_midi::BD)
                         .with_offset(0.5)
+                        .unwrap()
                         .with_velocity(Velocity::new(0.95).unwrap()),
                 ],
             },
@@ -6261,7 +6265,7 @@ fn shared_rack_meter_clears_removed_modulators_and_preserves_signed_outputs() {
 fn queued_sub_step_follows_rack_identity_across_a_live_score_reorder_or_removal() {
     let mut initial = rack_project(
         16,
-        vec![note(0, 1).with_offset(0.5)],
+        vec![note(0, 1).with_offset(0.5).unwrap()],
         RackPatch::default_synth(),
     );
     initial
@@ -6337,9 +6341,9 @@ fn replay_matches_live_playback_with_sub_steps_metered_modulation_and_a_tempo_ch
         4,
         vec![
             note(0, 1),
-            note(1, 4).with_offset(0.6),
+            note(1, 4).with_offset(0.6).unwrap(),
             note(2, 6),
-            note(3, 2).with_offset(0.21),
+            note(3, 2).with_offset(0.21).unwrap(),
         ],
         RackPatch::default_synth(),
     );

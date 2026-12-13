@@ -323,14 +323,14 @@ impl SelectionPlan<'_> {
                 }
             };
             quantize(event.pitch, &mut event.gate);
-            for tone in &mut event.chord {
+            for tone in event.chord_tones_mut() {
                 quantize(tone.pitch, &mut tone.gate);
             }
             if hit
                 && matches!(mode, QuantizeMode::Start | QuantizeMode::Both)
-                && event.offset != 0.0
+                && event.offset() != 0.0
             {
-                event.offset = 0.0;
+                event.set_offset(0.0)?;
                 touched = true;
             }
             if touched {

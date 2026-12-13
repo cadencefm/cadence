@@ -556,8 +556,8 @@ impl WorkflowDraft {
                 |s| {
                     let (key_str, custom) = match &s.conductor.key {
                         Some(k) => (
-                            format!("{} {}", note_name(k.root_midi), scale_label(&k.scale)),
-                            scale_spec(&k.scale).is_none().then(|| k.scale.clone()),
+                            format!("{} {}", note_name(k.root_midi()), scale_label(k.scale())),
+                            scale_spec(k.scale()).is_none().then(|| k.scale().to_vec()),
                         ),
                         None => (String::new(), None),
                     };
@@ -1996,7 +1996,7 @@ mod tests {
         };
         assert_eq!(start_step, 112);
         assert_eq!(length_steps, 56);
-        assert_eq!(conductor.key.as_ref().map(|k| k.root_midi), Some(65));
+        assert_eq!(conductor.key.as_ref().map(|k| k.root_midi()), Some(65));
         assert_eq!(conductor.tempo, Some(128.0));
         assert_eq!(conductor.feel, Some(0.0));
         assert_eq!(

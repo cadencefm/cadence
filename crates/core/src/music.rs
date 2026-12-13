@@ -291,31 +291,51 @@ impl EndRule {
     }
 }
 
+/// Step pass condition (`1 <= turn <= every <= MAX_EVERY`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StepCondition {
-    pub turn: u8,
-    pub every: u8,
+    turn: u8,
+    every: u8,
 }
 
 impl Default for StepCondition {
     fn default() -> Self {
-        Self { turn: 1, every: 1 }
+        Self::ALWAYS
     }
 }
 
 impl StepCondition {
+    pub const MAX_EVERY: u8 = 16;
     pub const ALWAYS: Self = Self { turn: 1, every: 1 };
 
-    pub fn is_always(&self) -> bool {
-        *self == Self::ALWAYS
+    pub fn new(turn: u8, every: u8) -> Result<Self> {
+        ensure!(
+            (1..=Self::MAX_EVERY).contains(&every) && (1..=every).contains(&turn),
+            "Step condition {turn}:{every} must satisfy 1 <= turn <= every <= {}",
+            Self::MAX_EVERY
+        );
+        Ok(Self { turn, every })
     }
 
+    #[inline]
+    pub const fn turn(self) -> u8 {
+        self.turn
+    }
+
+    #[inline]
+    pub const fn every(self) -> u8 {
+        self.every
+    }
+
+    #[inline]
+    pub const fn is_always(self) -> bool {
+        self.turn == 1 && self.every == 1
+    }
+
+    #[inline]
     pub fn matches(self, pass_one_based: u64) -> bool {
-        if self.every <= 1 {
-            return true;
-        }
         let every = u64::from(self.every);
-        let turn = u64::from(self.turn.clamp(1, self.every));
+        let turn = u64::from(self.turn);
         (pass_one_based.saturating_sub(1) % every) + 1 == turn
     }
 
@@ -473,13 +493,47 @@ pub struct ChordTone {
     pub gate: NoteGate,
 }
 
+/// Unvalidated raw fields for checked [`NoteEvent::from_spec`] construction.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteEventSpec {
+    pub step: u32,
+    pub offset: f32,
+    pub pitch: Pitch,
+    pub velocity: Velocity,
+    pub gate: NoteGate,
+    pub condition: StepCondition,
+    pub probability: f32,
+    pub retrigger: u8,
+    pub chord: Vec<ChordTone>,
+}
+
+impl Default for NoteEventSpec {
+    fn default() -> Self {
+        Self {
+            step: 0,
+            offset: 0.0,
+            pitch: Pitch::degree(1),
+            velocity: Velocity::DEFAULT,
+            gate: NoteGate::DEFAULT,
+            condition: StepCondition::ALWAYS,
+            probability: 1.0,
+            retrigger: 1,
+            chord: Vec::new(),
+        }
+    }
+}
+
 /// One authored musical note event inside a `Notes` node, a `Variation` step change,
 /// or a placement exception.
+///
+/// Sub-step offset (`[0.0, 1.0)`), probability (`0.0..=1.0`), retrigger count
+/// (`1..=MAX_RETRIGGER`), pass condition, velocity, gate, and stacked chord count
+/// (`<= MAX_CHORD_TONES`) are enforced at construction and on every mutator.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoteEvent {
     pub step: u32,
     /// Sub-step position inside the 16th-note slot (`0.0 <= offset < 1.0`).
-    pub offset: f32,
+    offset: f32,
     pub pitch: Pitch,
     /// Normalized note velocity (`0.0..=1.0`, default `0.8`).
     pub velocity: Velocity,
@@ -488,10 +542,10 @@ pub struct NoteEvent {
     /// Pass condition (`turn:every`, default `StepCondition::ALWAYS`).
     pub condition: StepCondition,
     /// Deterministic trigger probability (`0.0..=1.0`, default `1.0`).
-    pub probability: f32,
+    probability: f32,
     /// Evenly spaced sub-span retriggers (`1..=8`, default `1`).
-    pub retrigger: u8,
-    pub chord: Vec<ChordTone>,
+    retrigger: u8,
+    chord: Vec<ChordTone>,
 }
 
 impl Default for NoteEvent {
@@ -511,6 +565,74 @@ impl Default for NoteEvent {
 }
 
 impl NoteEvent {
+    pub fn from_spec(spec: NoteEventSpec) -> Result<Self> {
+        Self::validate_offset(spec.offset)?;
+        spec.pitch.validate("Note")?;
+        Self::validate_probability(spec.probability)?;
+        Self::validate_retrigger(spec.retrigger)?;
+        Self::validate_chord(&spec.chord)?;
+        Ok(Self {
+            step: spec.step,
+            offset: spec.offset,
+            pitch: spec.pitch,
+            velocity: spec.velocity,
+            gate: spec.gate,
+            condition: spec.condition,
+            probability: spec.probability,
+            retrigger: spec.retrigger,
+            chord: spec.chord,
+        })
+    }
+
+    pub fn into_spec(self) -> NoteEventSpec {
+        NoteEventSpec {
+            step: self.step,
+            offset: self.offset,
+            pitch: self.pitch,
+            velocity: self.velocity,
+            gate: self.gate,
+            condition: self.condition,
+            probability: self.probability,
+            retrigger: self.retrigger,
+            chord: self.chord,
+        }
+    }
+
+    pub fn validate_offset(offset: f32) -> Result<()> {
+        ensure!(
+            offset.is_finite() && (0.0..1.0).contains(&offset),
+            "Note sub-step offset must be finite and within [0.0, 1.0)"
+        );
+        Ok(())
+    }
+
+    pub fn validate_probability(probability: f32) -> Result<()> {
+        ensure!(
+            probability.is_finite() && (0.0..=1.0).contains(&probability),
+            "Note probability must be between 0 and 1"
+        );
+        Ok(())
+    }
+
+    pub fn validate_retrigger(retrigger: u8) -> Result<()> {
+        ensure!(
+            (1..=MAX_RETRIGGER).contains(&retrigger),
+            "Note retrigger must be between 1 and {MAX_RETRIGGER}"
+        );
+        Ok(())
+    }
+
+    fn validate_chord(chord: &[ChordTone]) -> Result<()> {
+        ensure!(
+            chord.len() <= MAX_CHORD_TONES,
+            "A note event can stack at most {MAX_CHORD_TONES} extra chord voices"
+        );
+        for tone in chord {
+            tone.pitch.validate("Chord tone")?;
+        }
+        Ok(())
+    }
+
     pub fn note(step: u32, pitch: Pitch) -> Self {
         Self {
             step,
@@ -527,6 +649,93 @@ impl NoteEvent {
         Self::note(step, Pitch::Midi(midi))
     }
 
+    #[inline]
+    pub const fn offset(&self) -> f32 {
+        self.offset
+    }
+
+    #[inline]
+    pub const fn probability(&self) -> f32 {
+        self.probability
+    }
+
+    #[inline]
+    pub const fn retrigger(&self) -> u8 {
+        self.retrigger
+    }
+
+    #[inline]
+    pub fn chord(&self) -> &[ChordTone] {
+        &self.chord
+    }
+
+    #[inline]
+    pub fn chord_tones_mut(&mut self) -> &mut [ChordTone] {
+        &mut self.chord
+    }
+
+    pub fn set_offset(&mut self, offset: f32) -> Result<()> {
+        Self::validate_offset(offset)?;
+        self.offset = offset;
+        Ok(())
+    }
+
+    pub(crate) fn set_offset_clamped(&mut self, offset: f32) {
+        self.offset = if offset.is_finite() {
+            offset.clamp(0.0, 0.9999)
+        } else {
+            0.0
+        };
+    }
+
+    pub fn set_probability(&mut self, probability: f32) -> Result<()> {
+        Self::validate_probability(probability)?;
+        self.probability = probability;
+        Ok(())
+    }
+
+    pub fn set_retrigger(&mut self, retrigger: u8) -> Result<()> {
+        Self::validate_retrigger(retrigger)?;
+        self.retrigger = retrigger;
+        Ok(())
+    }
+
+    pub fn set_chord(&mut self, chord: Vec<ChordTone>) -> Result<()> {
+        Self::validate_chord(&chord)?;
+        self.chord = chord;
+        Ok(())
+    }
+
+    pub fn push_chord_tone(&mut self, tone: ChordTone) -> Result<()> {
+        ensure!(
+            self.chord.len() < MAX_CHORD_TONES,
+            "A note event can stack at most {MAX_CHORD_TONES} extra chord voices"
+        );
+        tone.pitch.validate("Chord tone")?;
+        self.chord.push(tone);
+        Ok(())
+    }
+
+    pub fn remove_chord_tone(&mut self, index: usize) -> Option<ChordTone> {
+        (index < self.chord.len()).then(|| self.chord.remove(index))
+    }
+
+    pub fn retain_chord_tones(&mut self, f: impl FnMut(&ChordTone) -> bool) {
+        self.chord.retain(f);
+    }
+
+    pub fn clear_chord(&mut self) {
+        self.chord.clear();
+    }
+
+    /// Reset conditional/probabilistic/retrigger modifiers on a materialized hit.
+    #[inline]
+    pub fn clear_triggers(&mut self) {
+        self.condition = StepCondition::ALWAYS;
+        self.probability = 1.0;
+        self.retrigger = 1;
+    }
+
     pub fn with_velocity(mut self, velocity: Velocity) -> Self {
         self.velocity = velocity;
         self
@@ -537,14 +746,14 @@ impl NoteEvent {
         self
     }
 
-    pub fn with_offset(mut self, offset: f32) -> Self {
-        self.offset = offset;
-        self
+    pub fn with_offset(mut self, offset: f32) -> Result<Self> {
+        self.set_offset(offset)?;
+        Ok(self)
     }
 
-    pub fn with_chord(mut self, chord: Vec<ChordTone>) -> Self {
-        self.chord = chord;
-        self
+    pub fn with_chord(mut self, chord: Vec<ChordTone>) -> Result<Self> {
+        self.set_chord(chord)?;
+        Ok(self)
     }
 
     pub fn with_condition(mut self, condition: StepCondition) -> Self {
@@ -552,14 +761,14 @@ impl NoteEvent {
         self
     }
 
-    pub fn with_probability(mut self, probability: f32) -> Self {
-        self.probability = probability;
-        self
+    pub fn with_probability(mut self, probability: f32) -> Result<Self> {
+        self.set_probability(probability)?;
+        Ok(self)
     }
 
-    pub fn with_retrigger(mut self, retrigger: u8) -> Self {
-        self.retrigger = retrigger;
-        self
+    pub fn with_retrigger(mut self, retrigger: u8) -> Result<Self> {
+        self.set_retrigger(retrigger)?;
+        Ok(self)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -1713,30 +1922,7 @@ pub fn parse_root_midi(input: &str) -> Option<u8> {
 }
 
 pub fn validate_note_event(event: &NoteEvent) -> Result<()> {
-    ensure!(
-        event.offset.is_finite() && (0.0..1.0).contains(&event.offset),
-        "Note sub-step offset must be finite and within [0.0, 1.0)"
-    );
     event.pitch.validate("Note")?;
-    ensure!(
-        (1..=16).contains(&event.condition.every)
-            && (1..=event.condition.every).contains(&event.condition.turn),
-        "Step condition {}:{} must satisfy 1 <= turn <= every <= 16",
-        event.condition.turn,
-        event.condition.every
-    );
-    ensure!(
-        event.probability.is_finite() && (0.0..=1.0).contains(&event.probability),
-        "Note probability must be between 0 and 1"
-    );
-    ensure!(
-        (1..=MAX_RETRIGGER).contains(&event.retrigger),
-        "Note retrigger must be between 1 and {MAX_RETRIGGER}"
-    );
-    ensure!(
-        event.chord.len() <= MAX_CHORD_TONES,
-        "A note event can stack at most {MAX_CHORD_TONES} extra chord voices"
-    );
     for tone in &event.chord {
         tone.pitch.validate("Chord tone")?;
     }
@@ -1784,39 +1970,56 @@ mod tests {
             },
         )
         .with_offset(0.5)
+        .unwrap()
         .with_velocity(Velocity::new(0.95).unwrap())
         .with_gate(NoteGate::new(2.0).unwrap())
-        .with_condition(StepCondition { turn: 2, every: 4 })
+        .with_condition(StepCondition::new(2, 4).unwrap())
         .with_probability(0.6)
+        .unwrap()
         .with_retrigger(3)
+        .unwrap()
         .with_chord(vec![ChordTone {
             pitch: Pitch::degree(7),
             velocity: Velocity::new(0.7).unwrap(),
             gate: NoteGate::new(1.5).unwrap(),
-        }]);
+        }])
+        .unwrap();
         assert!(rich.validate().is_ok());
 
+        // Constructor & mutator boundary rejections on StepCondition and NoteEvent.
+        assert!(StepCondition::new(0, 1).is_err());
+        assert!(StepCondition::new(1, 0).is_err());
+        assert!(StepCondition::new(3, 2).is_err());
+        assert!(StepCondition::new(1, StepCondition::MAX_EVERY + 1).is_err());
+        assert!(NoteEvent::degree(0, 1).with_offset(-0.01).is_err());
+        assert!(NoteEvent::degree(0, 1).with_offset(1.0).is_err());
+        assert!(NoteEvent::degree(0, 1).with_offset(f32::NAN).is_err());
+        assert!(NoteEvent::degree(0, 1).with_probability(-0.01).is_err());
+        assert!(NoteEvent::degree(0, 1).with_probability(1.2).is_err());
+        assert!(NoteEvent::degree(0, 1).with_probability(f32::NAN).is_err());
+        assert!(NoteEvent::degree(0, 1).with_retrigger(0).is_err());
+        assert!(NoteEvent::degree(0, 1).with_retrigger(9).is_err());
+        let too_many_tones = vec![
+            ChordTone {
+                pitch: Pitch::degree(3),
+                velocity: Velocity::DEFAULT,
+                gate: NoteGate::DEFAULT,
+            };
+            MAX_CHORD_TONES + 1
+        ];
+        assert!(NoteEvent::degree(0, 1).with_chord(too_many_tones).is_err());
         assert!(NoteEvent::degree(0, 1)
-            .with_offset(-0.01)
-            .validate()
+            .with_chord(vec![ChordTone {
+                pitch: Pitch::Midi(128),
+                velocity: Velocity::DEFAULT,
+                gate: NoteGate::DEFAULT,
+            }])
             .is_err());
-        assert!(NoteEvent::degree(0, 1).with_offset(1.0).validate().is_err());
-        assert!(NoteEvent::degree(0, 1)
-            .with_offset(f32::NAN)
-            .validate()
-            .is_err());
-        assert!(NoteEvent::degree(0, 1)
-            .with_probability(1.2)
-            .validate()
-            .is_err());
-        assert!(NoteEvent::degree(0, 1)
-            .with_retrigger(0)
-            .validate()
-            .is_err());
-        assert!(NoteEvent::degree(0, 1)
-            .with_retrigger(9)
-            .validate()
-            .is_err());
+        assert!(NoteEvent::from_spec(NoteEventSpec {
+            pitch: Pitch::Midi(128),
+            ..NoteEventSpec::default()
+        })
+        .is_err());
         assert!(NoteGate::new(0.01).is_err());
         assert!(NoteEvent::midi(0, 128).validate().is_err());
 
@@ -1827,7 +2030,7 @@ mod tests {
             5,
             vec![
                 NoteEvent::degree(5, 1),
-                NoteEvent::degree(5, 3).with_offset(0.5),
+                NoteEvent::degree(5, 3).with_offset(0.5).unwrap(),
             ],
         );
         assert!(!change.is_rest());

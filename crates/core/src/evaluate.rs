@@ -141,19 +141,24 @@ mod tests {
                     // Step 0: single note with 4 retriggers inside the slot.
                     NoteEvent::degree(0, 1)
                         .with_gate(NoteGate::new(0.8).unwrap())
-                        .with_retrigger(4),
+                        .with_retrigger(4)
+                        .unwrap(),
                     // Step 1: two subdivided events in one slot, first with retrigger=2.
                     NoteEvent::degree(1, 3)
                         .with_offset(0.0)
+                        .unwrap()
                         .with_gate(NoteGate::new(0.5).unwrap())
-                        .with_retrigger(2),
+                        .with_retrigger(2)
+                        .unwrap(),
                     NoteEvent::degree(1, 5)
                         .with_offset(0.5)
+                        .unwrap()
                         .with_gate(NoteGate::new(0.5).unwrap()),
                     // Step 2: chord with probability 0.5 and pass condition 2:2.
                     NoteEvent::degree(2, 1)
-                        .with_condition(StepCondition { turn: 2, every: 2 })
+                        .with_condition(StepCondition::new(2, 2).unwrap())
                         .with_probability(0.5)
+                        .unwrap()
                         .with_chord(vec![
                             ChordTone {
                                 pitch: Pitch::degree(3),
@@ -165,9 +170,10 @@ mod tests {
                                 velocity: Velocity::new(0.7).unwrap(),
                                 gate: NoteGate::new(1.0).unwrap(),
                             },
-                        ]),
+                        ])
+                        .unwrap(),
                     // Step 3: probability 0.0 never sounds.
-                    NoteEvent::degree(3, 7).with_probability(0.0),
+                    NoteEvent::degree(3, 7).with_probability(0.0).unwrap(),
                 ],
             },
         ));
@@ -178,7 +184,7 @@ mod tests {
         for (k, ev) in s0.iter().enumerate() {
             assert!((ev.offset - k as f32 * 0.25).abs() < 1e-5);
             assert!((ev.event.gate.as_f32() - 0.2).abs() < 1e-5);
-            assert_eq!(ev.event.retrigger, 1);
+            assert_eq!(ev.event.retrigger(), 1);
         }
 
         // Step 1 keeps the first event's retriggers inside [0.0, 0.5) before the 0.5 hit.
@@ -195,7 +201,7 @@ mod tests {
         let pass2 = evaluate_notes_at(&p, notes_id, 6).unwrap();
         assert_eq!(!pass2.is_empty(), expected_hit);
         if let Some(hit) = pass2.first() {
-            assert_eq!(hit.event.chord.len(), 2);
+            assert_eq!(hit.event.chord().len(), 2);
         }
 
         // Step 3 with probability 0.0 stays silent.
@@ -269,7 +275,8 @@ mod tests {
                             velocity: Velocity::new(0.8).unwrap(),
                             gate: NoteGate::new(4.0).unwrap(),
                         },
-                    ])],
+                    ])
+                    .unwrap()],
             },
         ));
         let arp_id = alloc();

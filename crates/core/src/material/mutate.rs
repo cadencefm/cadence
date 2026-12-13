@@ -7,7 +7,7 @@ use super::{
     MAX_TRANSACTION_EDITS,
 };
 use crate::mixer::{EffectDevice, OutParam, Rack, RackRef, RackSend};
-use crate::music::{StepChange, StepCondition};
+use crate::music::StepChange;
 use crate::params::{ConductorSlotParam, ParamRef};
 use crate::score::ScoreWindow;
 use anyhow::{bail, ensure, Context, Result};
@@ -468,7 +468,7 @@ impl Project {
                 stored.sort_by(|a, b| {
                     a.step
                         .cmp(&b.step)
-                        .then_with(|| a.offset.total_cmp(&b.offset))
+                        .then_with(|| a.offset().total_cmp(&b.offset()))
                 });
             }
             Edit::SetRhythm { node, step, active } => {
@@ -596,10 +596,8 @@ impl Project {
                             for eval_ev in buf.drain(..) {
                                 let mut ev = eval_ev.event;
                                 ev.step = i as u32;
-                                ev.offset = eval_ev.offset.clamp(0.0, 0.9999);
-                                ev.condition = StepCondition::ALWAYS;
-                                ev.probability = 1.0;
-                                ev.retrigger = 1;
+                                ev.set_offset_clamped(eval_ev.offset);
+                                ev.clear_triggers();
                                 events.push(ev);
                             }
                         }

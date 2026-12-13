@@ -12,7 +12,7 @@ use crate::mixer::{
     CompiledMixerTarget, EffectKind, MixerAutomation, MixerBreakpoint, MixerParamTarget,
     MixerState, OutParam, Rack, RackRef,
 };
-use crate::music::{self, EndRule, NoteEvent, StepCondition, TimeSignature};
+use crate::music::{self, EndRule, NoteEvent, TimeSignature};
 use crate::params::{
     resolve_control_for_rack, AddressClass, ControlResolveError, InstrumentParam, ParamRef,
     ValueMode,
@@ -773,7 +773,7 @@ impl Project {
                 if late < 1.0 {
                     let off = (late as f32).clamp(0.0, 0.9999);
                     out[index].offset = off;
-                    out[index].event.offset = off;
+                    out[index].event.set_offset_clamped(off);
                     out.swap(kept, index);
                     kept += 1;
                 }
@@ -802,7 +802,7 @@ impl Project {
                         if late >= 1.0 {
                             let off = ((late - 1.0) as f32).clamp(0.0, 0.9999);
                             out[index].offset = off;
-                            out[index].event.offset = off;
+                            out[index].event.set_offset_clamped(off);
                             out.swap(kept, index);
                             kept += 1;
                         }
@@ -1021,7 +1021,7 @@ pub(super) fn push_sounding_notes(sounding: Vec<Sounding<'_>>, out: &mut Vec<Sou
             gate: event.event.gate.as_f32(),
             local_exception,
         });
-        out.extend(event.event.chord.iter().map(|tone| SoundingNote {
+        out.extend(event.event.chord().iter().map(|tone| SoundingNote {
             offset: event.offset,
             midi: event.ctx.midi_of(tone.pitch),
             velocity: tone.velocity.as_f32(),
@@ -1136,10 +1136,8 @@ impl ScoreBuilder {
             .position(|lane| lane.id == origin.lane)
             .unwrap_or(usize::MAX);
         let clamped_offset = offset.clamp(0.0, 0.9999);
-        event.offset = clamped_offset;
-        event.condition = StepCondition::ALWAYS;
-        event.probability = 1.0;
-        event.retrigger = 1;
+        event.set_offset_clamped(clamped_offset);
+        event.clear_triggers();
         music::validate_note_event(&event).with_context(|| {
             format!("Resolved node {} at step {}", origin.node, origin.song_step)
         })?;
@@ -1176,8 +1174,8 @@ impl ScoreBuilder {
 
         let midi = ctx.midi_of(event.pitch);
         let mut chord = [crate::score::ResolvedChordTone::default(); crate::music::MAX_CHORD_TONES];
-        let chord_len = event.chord.len().min(crate::music::MAX_CHORD_TONES);
-        for (i, tone) in event.chord.iter().take(chord_len).enumerate() {
+        let chord_len = event.chord().len();
+        for (i, tone) in event.chord().iter().enumerate() {
             chord[i] = crate::score::ResolvedChordTone {
                 midi: ctx.midi_of(tone.pitch),
                 velocity: tone.velocity.as_f32(),
@@ -1970,6 +1968,7 @@ mod tests {
                         .with_gate(NoteGate::new(0.5).unwrap()),
                     NoteEvent::degree(1, 3)
                         .with_offset(0.75)
+                        .unwrap()
                         .with_velocity(Velocity::new(0.7).unwrap())
                         .with_gate(NoteGate::new(0.4).unwrap()),
                     NoteEvent::degree(2, 5)
@@ -1996,12 +1995,15 @@ mod tests {
                 1,
                 vec![NoteEvent::degree(1, 4)
                     .with_offset(0.8)
+                    .unwrap()
                     .with_retrigger(2)
+                    .unwrap()
                     .with_chord(vec![ChordTone {
                         pitch: Pitch::degree(6),
                         velocity: Velocity::new(0.6).unwrap(),
                         gate: NoteGate::new(0.5).unwrap(),
-                    }])],
+                    }])
+                    .unwrap()],
             ),
             // Even step 2 explicit rest -> still receives swing carry-over from odd step 1 exception.
             StepChange::rest(2),
@@ -2015,10 +2017,7 @@ mod tests {
         p.lanes.push(lane);
 
         let mut sec = Section::new(20, "Lift", 16);
-        sec.conductor.key = Some(Key {
-            root_midi: p.root_midi + 2,
-            scale: vec![0, 2, 4, 5, 7, 9, 11],
-        });
+        sec.conductor.key = Some(Key::new(p.root_midi + 2, vec![0, 2, 4, 5, 7, 9, 11]).unwrap());
         p.sections.push(sec);
         p.instances.push(SectionInstance::new(30, 20, 8));
         p.validate().unwrap();

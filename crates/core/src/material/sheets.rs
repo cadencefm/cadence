@@ -980,7 +980,7 @@ mod tests {
                 length_steps: 4,
                 events: vec![
                     // Odd step 1 with offset 0.70 + 0.45 swing = 1.15 -> carries into step 2!
-                    NoteEvent::degree(1, 1).with_offset(0.70),
+                    NoteEvent::degree(1, 1).with_offset(0.70).unwrap(),
                 ],
             },
         ));

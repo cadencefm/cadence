@@ -93,16 +93,18 @@ fn note_ev(step: u32, degree: i16, velocity: f32, gate: f32) -> NoteEvent {
 }
 
 fn chord_ev(step: u32, degrees: &[i16], velocity: f32, gate: f32) -> NoteEvent {
-    note_ev(step, degrees[0], velocity, gate).with_chord(
-        degrees[1..]
-            .iter()
-            .map(|&d| ChordTone {
-                pitch: Pitch::degree(d),
-                velocity: Velocity::clamped(velocity),
-                gate: NoteGate::clamped(gate),
-            })
-            .collect(),
-    )
+    note_ev(step, degrees[0], velocity, gate)
+        .with_chord(
+            degrees[1..]
+                .iter()
+                .map(|&d| ChordTone {
+                    pitch: Pitch::degree(d),
+                    velocity: Velocity::clamped(velocity),
+                    gate: NoteGate::clamped(gate),
+                })
+                .collect(),
+        )
+        .expect("valid chord event")
 }
 
 /// A kit hit on a fixed MIDI note (e.g. `drum_midi::BD = 36`), whatever the song key.
@@ -121,16 +123,18 @@ fn drum_ev_gate(step: u32, midi: u8, velocity: f32, gate: f32) -> NoteEvent {
 
 /// Stack multiple simultaneous drum hits on a single step (same kit).
 fn drum_chord_ev(step: u32, hits: &[(u8, f32)]) -> NoteEvent {
-    drum_ev(step, hits[0].0, hits[0].1).with_chord(
-        hits[1..]
-            .iter()
-            .map(|&(midi, velocity)| ChordTone {
-                pitch: Pitch::Midi(midi),
-                velocity: Velocity::clamped(velocity),
-                gate: NoteGate::clamped(0.75),
-            })
-            .collect(),
-    )
+    drum_ev(step, hits[0].0, hits[0].1)
+        .with_chord(
+            hits[1..]
+                .iter()
+                .map(|&(midi, velocity)| ChordTone {
+                    pitch: Pitch::Midi(midi),
+                    velocity: Velocity::clamped(velocity),
+                    gate: NoteGate::clamped(0.75),
+                })
+                .collect(),
+        )
+        .expect("valid drum chord event")
 }
 
 fn rhythm_from_str(pattern: &str) -> Vec<bool> {

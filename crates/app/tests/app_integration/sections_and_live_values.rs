@@ -90,10 +90,7 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
 
     app.author(cadence_app::ScoreEdit::SetSectionKey {
         section: sec_a,
-        key: Some(Key {
-            root_midi: 64,
-            scale: major.clone(),
-        }),
+        key: Some(Key::new(64, major.clone()).unwrap()),
     })
     .unwrap();
     app.author(cadence_app::ScoreEdit::SetSectionTempo {
@@ -118,10 +115,7 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
     let inst_b = app.document().project().instances[2].id;
     app.author(cadence_app::ScoreEdit::SetSectionKey {
         section: sec_b,
-        key: Some(Key {
-            root_midi: 67,
-            scale: major.clone(),
-        }),
+        key: Some(Key::new(67, major.clone()).unwrap()),
     })
     .unwrap();
 

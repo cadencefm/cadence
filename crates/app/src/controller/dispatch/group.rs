@@ -769,7 +769,7 @@ impl<'a> SelectionPlan<'a> {
                     dst_step,
                     new_pitch,
                     v.properties,
-                );
+                )?;
                 new_selected.insert((dst_step, resolved_midi));
             }
             edits.push(
@@ -878,7 +878,7 @@ impl<'a> SelectionPlan<'a> {
                 dst_step,
                 new_pitch,
                 v.properties,
-            );
+            )?;
             new_selected.insert((dst_step, resolved_midi));
         }
         let mut edits = Vec::with_capacity(step_buffers.len());

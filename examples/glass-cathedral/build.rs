@@ -67,16 +67,18 @@ fn note_ev(step: u32, degree: i16, velocity: f32, gate: f32) -> NoteEvent {
 }
 
 fn chord_ev(step: u32, degrees: &[i16], velocity: f32, gate: f32) -> NoteEvent {
-    note_ev(step, degrees[0], velocity, gate).with_chord(
-        degrees[1..]
-            .iter()
-            .map(|&d| ChordTone {
-                pitch: Pitch::degree(d),
-                velocity: Velocity::clamped(velocity),
-                gate: NoteGate::clamped(gate),
-            })
-            .collect(),
-    )
+    note_ev(step, degrees[0], velocity, gate)
+        .with_chord(
+            degrees[1..]
+                .iter()
+                .map(|&d| ChordTone {
+                    pitch: Pitch::degree(d),
+                    velocity: Velocity::clamped(velocity),
+                    gate: NoteGate::clamped(gate),
+                })
+                .collect(),
+        )
+        .expect("valid chord event")
 }
 
 fn single_zone_rack(zone: RackZone, panel_pins: Vec<PanelPin>) -> RackPatch {
@@ -1115,16 +1117,16 @@ pub fn build() -> Result<Project> {
             events: vec![
                 note_ev(0, 15, 0.80, 0.85),
                 note_ev(2, 19, 0.80, 0.425),
-                note_ev(2, 21, 0.80, 0.425).with_offset(0.5),
+                note_ev(2, 21, 0.80, 0.425).with_offset(0.5)?,
                 note_ev(5, 17, 0.80, 0.85),
                 note_ev(6, 16, 0.80, 0.425),
-                note_ev(6, 15, 0.80, 0.425).with_offset(0.5),
+                note_ev(6, 15, 0.80, 0.425).with_offset(0.5)?,
                 note_ev(8, 12, 0.80, 0.85),
                 note_ev(10, 14, 0.80, 0.85 / 3.0),
-                note_ev(10, 16, 0.80, 0.85 / 3.0).with_offset(1.0 / 3.0),
-                note_ev(10, 18, 0.80, 0.85 / 3.0).with_offset(2.0 / 3.0),
+                note_ev(10, 16, 0.80, 0.85 / 3.0).with_offset(1.0 / 3.0)?,
+                note_ev(10, 18, 0.80, 0.85 / 3.0).with_offset(2.0 / 3.0)?,
                 note_ev(13, 17, 0.80, 0.425),
-                note_ev(13, 19, 0.80, 0.425).with_offset(0.5),
+                note_ev(13, 19, 0.80, 0.425).with_offset(0.5)?,
             ],
         },
     );

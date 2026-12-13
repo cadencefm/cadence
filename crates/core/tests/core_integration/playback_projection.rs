@@ -210,7 +210,7 @@ fn conditional_and_rest_positions_still_have_clocks_but_literal_editor_stays_fiv
         panic!()
     };
     for ev in events {
-        ev.condition = StepCondition { turn: 3, every: 3 };
+        ev.condition = StepCondition::new(3, 3).unwrap();
     }
     assert_eq!(project.node_period(1).unwrap(), 15);
     assert!(!project.resolve_placement(1, 6).unwrap().eligible);

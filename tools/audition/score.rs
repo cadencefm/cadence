@@ -94,16 +94,20 @@ pub struct Part<'a> {
 }
 
 pub fn chord(step: u32, root: u8, upper: &[u8]) -> NoteEvent {
-    let mut note = NoteEvent::midi(step, root);
-    note.chord = upper
-        .iter()
-        .map(|&key| ChordTone {
-            pitch: Pitch::Midi(key),
-            velocity: note.velocity,
-            gate: note.gate,
-        })
-        .collect();
-    note
+    let note = NoteEvent::midi(step, root);
+    let velocity = note.velocity;
+    let gate = note.gate;
+    note.with_chord(
+        upper
+            .iter()
+            .map(|&key| ChordTone {
+                pitch: Pitch::Midi(key),
+                velocity,
+                gate,
+            })
+            .collect(),
+    )
+    .expect("valid chord event")
 }
 
 #[derive(Clone, Copy)]

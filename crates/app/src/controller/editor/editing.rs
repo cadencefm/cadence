@@ -3,7 +3,7 @@ pub(in crate::controller) mod transform;
 use super::*;
 use crate::radial::NoteSculptField;
 use cadence_core::domain::{NoteGate, Velocity};
-use cadence_core::music::{Pitch, StepCondition, MAX_CHORD_TONES};
+use cadence_core::music::{NoteEventSpec, Pitch, StepCondition, MAX_CHORD_TONES};
 
 /// Musical sub-step snap positions inside a single 16th-note step (`0`, 16th-quarters, triplets).
 pub(crate) const SUB_STEP_GRID: [f32; 6] = [0.0, 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75];
@@ -112,10 +112,10 @@ pub(crate) struct VoiceProperties {
 
 impl VoiceProperties {
     fn shares_trigger(self, event: &NoteEvent) -> bool {
-        self.offset == event.offset
+        self.offset == event.offset()
             && self.condition == event.condition
-            && self.probability == event.probability
-            && self.retrigger == event.retrigger
+            && self.probability == event.probability()
+            && self.retrigger == event.retrigger()
     }
 }
 
@@ -129,12 +129,12 @@ pub(crate) fn step_voices_sorted_in_key(
     let mut out = Vec::with_capacity(events.len() * 2);
     for (ev_idx, ev) in events.iter().enumerate() {
         let properties = VoiceProperties {
-            offset: ev.offset,
+            offset: ev.offset(),
             velocity: ev.velocity,
             gate: ev.gate,
             condition: ev.condition,
-            probability: ev.probability,
-            retrigger: ev.retrigger,
+            probability: ev.probability(),
+            retrigger: ev.retrigger(),
         };
         out.push(StepVoiceInfo {
             slot: StepVoiceSlot::Event(ev_idx),
@@ -142,7 +142,7 @@ pub(crate) fn step_voices_sorted_in_key(
             midi: ev.pitch.midi(root_midi, scale),
             properties,
         });
-        for (tone_idx, tone) in ev.chord.iter().enumerate() {
+        for (tone_idx, tone) in ev.chord().iter().enumerate() {
             out.push(StepVoiceInfo {
                 slot: StepVoiceSlot::Chord {
                     event: ev_idx,
@@ -224,10 +224,8 @@ pub(crate) fn format_voice_readout(
 /// Remove the single voice at `slot` from `events`, promoting the first chord tone if the root is removed.
 pub(crate) fn remove_voice_slot(events: &mut Vec<NoteEvent>, slot: StepVoiceSlot) {
     match slot {
-        StepVoiceSlot::Chord { event, tone }
-            if event < events.len() && tone < events[event].chord.len() =>
-        {
-            events[event].chord.remove(tone);
+        StepVoiceSlot::Chord { event, tone } if event < events.len() => {
+            events[event].remove_chord_tone(tone);
         }
         StepVoiceSlot::Event(idx) if idx < events.len() && !promote_chord(&mut events[idx]) => {
             events.remove(idx);
@@ -261,15 +259,14 @@ pub(in crate::controller) fn retain_pitches(
     event: &mut NoteEvent,
     mut keep: impl FnMut(Pitch) -> bool,
 ) -> bool {
-    event.chord.retain(|tone| keep(tone.pitch));
+    event.retain_chord_tones(|tone| keep(tone.pitch));
     keep(event.pitch) || promote_chord(event)
 }
 
 fn promote_chord(event: &mut NoteEvent) -> bool {
-    if event.chord.is_empty() {
+    let Some(promoted) = event.remove_chord_tone(0) else {
         return false;
-    }
-    let promoted = event.chord.remove(0);
+    };
     event.pitch = promoted.pitch;
     event.velocity = promoted.velocity;
     event.gate = promoted.gate;
@@ -279,7 +276,7 @@ fn promote_chord(event: &mut NoteEvent) -> bool {
 pub(crate) fn event_contains_midi(event: &NoteEvent, root: u8, scale: &[i8], midi: u8) -> bool {
     event.pitch.midi(root, scale) == midi
         || event
-            .chord
+            .chord()
             .iter()
             .any(|tone| tone.pitch.midi(root, scale) == midi)
 }
@@ -294,7 +291,7 @@ pub(crate) fn insert_voice_into_step_events(
     dst_step: usize,
     pitch: Pitch,
     properties: VoiceProperties,
-) -> u8 {
+) -> Result<u8> {
     let VoiceProperties {
         offset,
         velocity,
@@ -312,30 +309,32 @@ pub(crate) fn insert_voice_into_step_events(
         .filter(|event| properties.shares_trigger(event))
     {
         if event_contains_midi(event, root_midi, scale, midi) {
-            return midi;
+            return Ok(midi);
         }
-        if event.chord.len() < MAX_CHORD_TONES && available.is_none() {
+        if event.chord().len() < MAX_CHORD_TONES && available.is_none() {
             available = Some(event);
         }
     }
     if let Some(event) = available {
-        event.chord.push(ChordTone {
+        event.push_chord_tone(ChordTone {
             pitch,
             velocity,
             gate,
-        });
+        })?;
     } else {
-        events.push(
-            NoteEvent::note(dst_step as u32, pitch)
-                .with_offset(offset)
-                .with_velocity(velocity)
-                .with_gate(gate)
-                .with_condition(condition)
-                .with_probability(probability)
-                .with_retrigger(retrigger),
-        );
+        events.push(NoteEvent::from_spec(NoteEventSpec {
+            step: dst_step as u32,
+            offset,
+            pitch,
+            velocity,
+            gate,
+            condition,
+            probability,
+            retrigger,
+            chord: Vec::new(),
+        })?);
     }
-    midi
+    Ok(midi)
 }
 
 /// The pitch of the voice at `slot`, to change in place.
@@ -347,7 +346,7 @@ pub(in crate::controller) fn voice_pitch_mut(
         StepVoiceSlot::Event(i) => events.get_mut(i).map(|ev| &mut ev.pitch),
         StepVoiceSlot::Chord { event, tone } => events
             .get_mut(event)
-            .and_then(|ev| ev.chord.get_mut(tone))
+            .and_then(|ev| ev.chord_tones_mut().get_mut(tone))
             .map(|c| &mut c.pitch),
     }
 }
@@ -365,7 +364,7 @@ fn assign_gate(events: &mut [NoteEvent], slot: StepVoiceSlot, clamped: NoteGate)
         StepVoiceSlot::Chord { event, tone } => {
             events
                 .get_mut(event)
-                .and_then(|ev| ev.chord.get_mut(tone))
+                .and_then(|ev| ev.chord_tones_mut().get_mut(tone))
                 .context("Chord voice missing")?
                 .gate = clamped;
         }
@@ -381,7 +380,7 @@ fn assign_velocity(events: &mut [NoteEvent], slot: StepVoiceSlot, clamped: Veloc
         StepVoiceSlot::Chord { event, tone } => {
             events
                 .get_mut(event)
-                .and_then(|ev| ev.chord.get_mut(tone))
+                .and_then(|ev| ev.chord_tones_mut().get_mut(tone))
                 .context("Chord voice missing")?
                 .velocity = clamped;
         }
@@ -491,7 +490,7 @@ impl NoteTarget {
                 events
                     .get_mut(self.voice.slot.event_index())
                     .context("Event missing")?
-                    .offset = value;
+                    .set_offset(value)?;
             }
         }
         context.edits_for_notes_at_step(self.step, events)
@@ -588,7 +587,7 @@ impl NoteSculptField {
                 events
                     .get_mut(slot.event_index())
                     .context("Event missing")?
-                    .probability = value
+                    .set_probability(value)?;
             }
         }
         Ok(value)
@@ -839,14 +838,21 @@ mod tests {
         };
         let source = NoteEvent::midi(0, 60)
             .with_offset(0.5)
+            .unwrap()
             .with_probability(0.4)
-            .with_condition(StepCondition { turn: 2, every: 3 })
+            .unwrap()
+            .with_condition(StepCondition::new(2, 3).unwrap())
             .with_retrigger(2)
-            .with_chord(vec![tone]);
+            .unwrap()
+            .with_chord(vec![tone])
+            .unwrap();
         let other = NoteEvent::midi(1, 60)
             .with_offset(0.5)
+            .unwrap()
             .with_probability(0.4)
-            .with_retrigger(2);
+            .unwrap()
+            .with_retrigger(2)
+            .unwrap();
         let id = project.nodes[0].id;
         let NodeBody::Notes { events, .. } = &mut project.nodes[0].body else {
             panic!("expected motif")
@@ -882,9 +888,9 @@ mod tests {
             .unwrap();
         assert_eq!(copy.velocity, tone.velocity);
         assert_eq!(copy.gate, tone.gate);
-        assert_eq!(copy.offset, source.offset);
-        assert_eq!(copy.probability, source.probability);
-        assert_eq!(copy.retrigger, source.retrigger);
+        assert_eq!(copy.offset(), source.offset());
+        assert_eq!(copy.probability(), source.probability());
+        assert_eq!(copy.retrigger(), source.retrigger());
         assert_eq!(
             app.editor()
                 .workspace()
@@ -914,9 +920,9 @@ mod tests {
             .iter()
             .find(|e| e.condition == source.condition)
             .unwrap();
-        assert_eq!(merged.chord.len(), 1);
-        assert_eq!(merged.chord[0].velocity, tone.velocity);
-        assert_eq!(merged.chord[0].gate, tone.gate);
+        assert_eq!(merged.chord().len(), 1);
+        assert_eq!(merged.chord()[0].velocity, tone.velocity);
+        assert_eq!(merged.chord()[0].gate, tone.gate);
         app.author(crate::HistoryStep::Undo).unwrap();
         assert_eq!(
             app.editor()
@@ -965,10 +971,7 @@ mod tests {
         let g_major = named_scale("major").unwrap();
         let mut section = Section::new(sec_id, "Chorus", 16);
         section.conductor = ConductorSlots {
-            key: Some(Key {
-                root_midi: 67, // G4
-                scale: g_major.clone(),
-            }),
+            key: Some(Key::new(67, g_major.clone()).unwrap()),
             ..ConductorSlots::default()
         };
         section.items.push(Item::Play {
@@ -1115,8 +1118,8 @@ mod tests {
             NodeBody::Notes { events, .. } => &events[0],
             _ => panic!("expected Notes"),
         };
-        assert!((base_ev.probability - 1.0).abs() < 1e-6);
-        assert_eq!(base_ev.retrigger, 1);
+        assert!((base_ev.probability() - 1.0).abs() < 1e-6);
+        assert_eq!(base_ev.retrigger(), 1);
 
         // Variation carries the sparse override at step 0.
         let var_ev = match &app.document().project().node(var_id).unwrap().body {
@@ -1129,8 +1132,8 @@ mod tests {
             }
             _ => panic!("expected Variation"),
         };
-        assert!((var_ev.probability - 0.75).abs() < 1e-6);
-        assert_eq!(var_ev.retrigger, 3);
+        assert!((var_ev.probability() - 0.75).abs() < 1e-6);
+        assert_eq!(var_ev.retrigger(), 3);
     }
 
     #[test]
@@ -1171,8 +1174,8 @@ mod tests {
             .notes_at(app.editor().workspace().material_position().step())
             .unwrap();
         assert_eq!(step0.len(), 2);
-        assert!((step0[0].offset - 0.0).abs() < 1e-4);
-        assert!((step0[1].offset - 0.5).abs() < 1e-4);
+        assert!((step0[0].offset() - 0.0).abs() < 1e-4);
+        assert!((step0[1].offset() - 0.5).abs() < 1e-4);
 
         let focused_offsets = |app: &App| -> Vec<f32> {
             let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "");
@@ -1209,7 +1212,7 @@ mod tests {
                 .material_context(app.document().project())
                 .notes_at(app.editor().workspace().material_position().step())
                 .unwrap()[1]
-                .offset
+                .offset()
                 - 0.55)
                 .abs()
                 < 1e-2
@@ -1240,8 +1243,8 @@ mod tests {
             .notes_at(app.editor().workspace().material_position().step())
             .unwrap();
         assert_eq!(ev3.len(), 3);
-        assert!((ev3[1].offset - (1.0 / 3.0)).abs() < 1e-3);
-        assert!((ev3[2].offset - (2.0 / 3.0)).abs() < 1e-3);
+        assert!((ev3[1].offset() - (1.0 / 3.0)).abs() < 1e-3);
+        assert!((ev3[2].offset() - (2.0 / 3.0)).abs() < 1e-3);
         app.press_keys(["Ctrl+z"]).unwrap();
         let ev1 = app
             .editor()
@@ -1250,7 +1253,7 @@ mod tests {
             .notes_at(app.editor().workspace().material_position().step())
             .unwrap();
         assert_eq!(ev1.len(), 1);
-        assert!((ev1[0].offset - 0.0).abs() < 1e-4);
+        assert!((ev1[0].offset() - 0.0).abs() < 1e-4);
 
         // An exact fractional offset is a single undoable edit.
         app.studio(crate::StudioCommand::SetNoteSubStepOffset)
@@ -1263,7 +1266,7 @@ mod tests {
                 .material_context(app.document().project())
                 .notes_at(app.editor().workspace().material_position().step())
                 .unwrap()[0]
-                .offset
+                .offset()
                 - (2.0 / 3.0))
                 .abs()
                 < 1e-3
@@ -1275,7 +1278,7 @@ mod tests {
                 .material_context(app.document().project())
                 .notes_at(app.editor().workspace().material_position().step())
                 .unwrap()[0]
-                .offset
+                .offset()
                 - 0.0)
                 .abs()
                 < 1e-4

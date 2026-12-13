@@ -971,7 +971,10 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!(events.iter().find(|e| e.step == 0).unwrap().chord.len(), 2);
+        assert_eq!(
+            events.iter().find(|e| e.step == 0).unwrap().chord().len(),
+            2
+        );
         let revision = app.document().revision();
         apply_outcome_with_hooks(&mut app, None, &Outcome::default(), &mut hooks).unwrap();
         assert_eq!(app.document().revision(), revision);

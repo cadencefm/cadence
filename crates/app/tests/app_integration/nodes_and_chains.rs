@@ -251,7 +251,9 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         .with_velocity(Velocity::new(0.85).unwrap())
         .with_gate(NoteGate::new(0.75).unwrap())
         .with_probability(0.65)
-        .with_retrigger(3);
+        .unwrap()
+        .with_retrigger(3)
+        .unwrap();
     let base_ev2 = NoteEvent::degree(2, 5)
         .with_velocity(Velocity::new(0.70).unwrap())
         .with_gate(NoteGate::new(1.0).unwrap());
@@ -301,7 +303,9 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         .with_velocity(Velocity::new(0.85).unwrap())
         .with_gate(NoteGate::new(0.75).unwrap())
         .with_probability(0.50)
-        .with_retrigger(4);
+        .unwrap()
+        .with_retrigger(4)
+        .unwrap();
     app.author(cadence_app::MaterialEdit::SetVariationStep {
         node: var_id,
         step: 0,
@@ -340,8 +344,8 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         .unwrap();
     let var_step0 = &var_val0.notes().unwrap()[0];
     assert_eq!(var_step0.pitch, cadence_core::music::Pitch::degree(5));
-    assert!((var_step0.probability - 0.50).abs() < 1e-5);
-    assert_eq!(var_step0.retrigger, 4);
+    assert!((var_step0.probability() - 0.50).abs() < 1e-5);
+    assert_eq!(var_step0.retrigger(), 4);
     // BaseLead step 0 remains completely unchanged.
     let base_val0 = app
         .editor()
@@ -351,8 +355,8 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         .unwrap();
     let base_step0 = &base_val0.notes().unwrap()[0];
     assert_eq!(base_step0.pitch, cadence_core::music::Pitch::degree(1));
-    assert!((base_step0.probability - 0.65).abs() < 1e-5);
-    assert_eq!(base_step0.retrigger, 3);
+    assert!((base_step0.probability() - 0.65).abs() < 1e-5);
+    assert_eq!(base_step0.retrigger(), 3);
 
     // 3. DetachNode losslessly flattens Variation into an independent literal Notes node
     //    preserving all base + overridden notes, probability, and retrigger.
@@ -371,8 +375,8 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
             let ev0 = events.iter().find(|e| e.step == 0).expect("step 0");
             let ev2 = events.iter().find(|e| e.step == 2).expect("step 2");
             assert_eq!(ev0.pitch, cadence_core::music::Pitch::degree(5));
-            assert!((ev0.probability - 0.50).abs() < 1e-5);
-            assert_eq!(ev0.retrigger, 4);
+            assert!((ev0.probability() - 0.50).abs() < 1e-5);
+            assert_eq!(ev0.retrigger(), 4);
             assert_eq!(ev2.pitch, cadence_core::music::Pitch::degree(6));
         }
         other => panic!("DetachNode on Variation must flatten to literal Notes, got {other:?}"),

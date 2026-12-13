@@ -1308,7 +1308,7 @@ fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
     assert!(
         proj.nodes.iter().any(|n| matches!(
             &n.body,
-            NodeBody::Notes { events, .. } if events.iter().any(|e| e.offset > 0.0)
+            NodeBody::Notes { events, .. } if events.iter().any(|e| e.offset() > 0.0)
         )),
         "TR-909 flam should materialize a sub-step NoteEvent inside flat Notes"
     );

@@ -665,21 +665,21 @@ fn note_preview(project: &Project, event: &NoteEvent, flats: bool) -> String {
     use std::fmt::Write;
     let voices = crate::editing::step_voices_sorted(project, std::slice::from_ref(event));
     let mut note = String::new();
-    if event.offset > 0.0 {
+    if event.offset() > 0.0 {
         let _ = write!(
             note,
             "{}  ",
-            crate::editing::format_sub_step_offset(event.offset)
+            crate::editing::format_sub_step_offset(event.offset())
         );
     }
-    if !event.chord.is_empty() {
+    if !event.chord().is_empty() {
         let midi = voices.iter().map(|voice| voice.midi).collect::<Vec<_>>();
         if let Some(chord) = cadence_core::music::analyze_chord(&midi) {
             let _ = write!(note, "{} · ", chord.name_in_key(flats));
         }
     }
     let shared = event
-        .chord
+        .chord()
         .iter()
         .all(|tone| tone.velocity == event.velocity && tone.gate == event.gate);
     for (index, voice) in voices.iter().enumerate() {
@@ -701,11 +701,11 @@ fn note_preview(project: &Project, event: &NoteEvent, flats: bool) -> String {
     if !event.condition.is_always() {
         let _ = write!(note, " · pass {}", event.condition.label());
     }
-    if event.probability < 1.0 {
-        let _ = write!(note, " · {:.0}% chance", event.probability * 100.0);
+    if event.probability() < 1.0 {
+        let _ = write!(note, " · {:.0}% chance", event.probability() * 100.0);
     }
-    if event.retrigger > 1 {
-        let _ = write!(note, " · ×{} retrigger", event.retrigger);
+    if event.retrigger() > 1 {
+        let _ = write!(note, " · ×{} retrigger", event.retrigger());
     }
     note
 }
@@ -799,9 +799,12 @@ mod tests {
         project.scale = cadence_core::music::named_scale("major").unwrap();
         let note = NoteEvent::degree(0, 1)
             .with_offset(0.5)
-            .with_condition(StepCondition { turn: 2, every: 3 })
+            .unwrap()
+            .with_condition(StepCondition::new(2, 3).unwrap())
             .with_probability(0.25)
+            .unwrap()
             .with_retrigger(2)
+            .unwrap()
             .with_chord(vec![
                 ChordTone {
                     pitch: Pitch::degree(3),
@@ -813,7 +816,8 @@ mod tests {
                     velocity: Velocity::clamped(0.6),
                     gate: NoteGate::clamped(1.5),
                 },
-            ]);
+            ])
+            .unwrap();
         let text = note_preview(&project, &note, false);
         for field in [
             "+1/2",

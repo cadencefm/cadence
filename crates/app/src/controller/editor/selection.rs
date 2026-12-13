@@ -231,10 +231,7 @@ mod tests {
         lane.placements.push(Placement::new(40, 20, 0, 32));
         project.lanes.push(lane);
         let mut chorus = Section::new(50, "Chorus", 16);
-        chorus.conductor.key = Some(Key {
-            root_midi: 67,
-            scale: project.scale.clone(),
-        });
+        chorus.conductor.key = Some(Key::new(67, project.scale.clone()).unwrap());
         project.sections.push(chorus);
         project.instances.push(SectionInstance::new(60, 50, 16));
         let mut app = App::new_in_memory(project, "harmony.json".into()).unwrap();

@@ -1013,7 +1013,7 @@ impl RbsSong {
                                 tb303_step_to_event(seg_len - 1, last_303, actual_next)
                             {
                                 if is_swung {
-                                    adjusted.offset = swing_amount;
+                                    adjusted.set_offset(swing_amount)?;
                                 }
                                 slide_boundary_fix = Some(adjusted);
                             }

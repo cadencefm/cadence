@@ -221,24 +221,26 @@ fn evaluated_navigation_has_step_chord_lane_and_page_semantics() {
     let NodeBody::Notes { events, .. } = &mut p.nodes[0].body else {
         panic!()
     };
-    events[0].chord = vec![
-        ChordTone {
-            pitch: cadence_core::music::Pitch::Degree {
-                degree: 3,
-                accidental: 0,
+    events[0]
+        .set_chord(vec![
+            ChordTone {
+                pitch: cadence_core::music::Pitch::Degree {
+                    degree: 3,
+                    accidental: 0,
+                },
+                velocity: Velocity::new(0.7).unwrap(),
+                gate: NoteGate::new(1.0).unwrap(),
             },
-            velocity: Velocity::new(0.7).unwrap(),
-            gate: NoteGate::new(1.0).unwrap(),
-        },
-        ChordTone {
-            pitch: cadence_core::music::Pitch::Degree {
-                degree: 5,
-                accidental: 0,
+            ChordTone {
+                pitch: cadence_core::music::Pitch::Degree {
+                    degree: 5,
+                    accidental: 0,
+                },
+                velocity: Velocity::new(0.6).unwrap(),
+                gate: NoteGate::new(2.0).unwrap(),
             },
-            velocity: Velocity::new(0.6).unwrap(),
-            gate: NoteGate::new(2.0).unwrap(),
-        },
-    ];
+        ])
+        .unwrap();
     let mut a = app(p);
     a.view(cadence_app::ViewOp::SetArrangeView {
         view: ArrangeView::Roll,
@@ -1040,7 +1042,7 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
         .unwrap();
     assert_eq!(note_at(&app, 1).pitch, Pitch::Midi(kit_low));
     app.press_keys(["q", "c", "s"]).unwrap();
-    assert_eq!(note_at(&app, 1).chord[0].pitch, Pitch::Midi(kit_low + 1));
+    assert_eq!(note_at(&app, 1).chord()[0].pitch, Pitch::Midi(kit_low + 1));
 
     // Direct note painting writes a fixed MIDI note for a kit.
     app.pointer_drag(cadence_app::pointer::DragOp::PaintPatternNote {
@@ -1313,10 +1315,7 @@ fn a_section_can_set_its_own_key_and_harmony() {
 
     app.author(cadence_app::ScoreEdit::SetSectionKey {
         section: chorus,
-        key: Some(Key {
-            root_midi: 65,
-            scale: named_scale("major").unwrap(),
-        }),
+        key: Some(Key::new(65, named_scale("major").unwrap()).unwrap()),
     })
     .unwrap();
     assert_eq!(midi_at(&app, 0), 62, "the verse stays in D minor");
@@ -1443,10 +1442,7 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
     let chorus = app.document().project().sections[0].id;
     app.author(cadence_app::ScoreEdit::SetSectionKey {
         section: chorus,
-        key: Some(Key {
-            root_midi: 65,
-            scale: named_scale("major").unwrap(),
-        }),
+        key: Some(Key::new(65, named_scale("major").unwrap()).unwrap()),
     })
     .unwrap();
     app.view(cadence_app::ViewOp::SelectNode { node: lead_node })
@@ -1572,10 +1568,7 @@ fn a_section_is_defined_once_and_placed_as_instances() {
     let chorus = app.document().project().sections[1].id;
     app.author(cadence_app::ScoreEdit::SetSectionKey {
         section: chorus,
-        key: Some(Key {
-            root_midi: 65,
-            scale: named_scale("major").unwrap(),
-        }),
+        key: Some(Key::new(65, named_scale("major").unwrap()).unwrap()),
     })
     .unwrap();
     let midi_at = |app: &App, step: u64| {
@@ -2894,10 +2887,7 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
 
     app.author(cadence_app::ScoreEdit::SetSectionKey {
         section: sec_id,
-        key: Some(Key {
-            root_midi: 62,
-            scale: named_scale("dorian").unwrap(),
-        }),
+        key: Some(Key::new(62, named_scale("dorian").unwrap()).unwrap()),
     })
     .unwrap();
     app.author(cadence_app::ScoreEdit::SetSectionHarmony {

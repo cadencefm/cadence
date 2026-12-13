@@ -8,7 +8,7 @@ use crate::params::{
     AddressClass, ConductorSlotParam, NodeParam, ParamRef, ValueMode, VoiceSlotParam,
 };
 use crate::rack::{PanelPin, PatchCable, RackModule, RackPatch, RackZone};
-use anyhow::{bail, Result};
+use anyhow::{bail, ensure, Result};
 use std::ops::RangeInclusive;
 
 pub const MAX_DERIVED_OFFSET: u32 = 1_048_576;
@@ -299,11 +299,48 @@ impl std::str::FromStr for PhaseMode {
     }
 }
 
-/// A key: a root note and the scale built on it.
+/// A key: a validated MIDI root (`0..=127`) and a strictly ascending scale of 1 to 12
+/// pitch-class offsets starting at `0` (`0..=11`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Key {
-    pub root_midi: u8,
-    pub scale: Vec<i8>,
+    root_midi: u8,
+    scale: Vec<i8>,
+}
+
+impl Key {
+    /// Validate a root MIDI note and scale intervals against the musical key invariant.
+    pub fn validate_parts(root_midi: u8, scale: &[i8]) -> Result<()> {
+        ensure!(
+            root_midi <= 127
+                && !scale.is_empty()
+                && scale.len() <= 12
+                && scale[0] == 0
+                && scale.iter().all(|v| (0..=11).contains(v))
+                && scale.windows(2).all(|v| v[0] < v[1]),
+            "Invalid musical key/scale"
+        );
+        Ok(())
+    }
+
+    pub fn new(root_midi: u8, scale: Vec<i8>) -> Result<Self> {
+        Self::validate_parts(root_midi, &scale)?;
+        Ok(Self { root_midi, scale })
+    }
+
+    #[inline]
+    pub const fn root_midi(&self) -> u8 {
+        self.root_midi
+    }
+
+    #[inline]
+    pub fn scale(&self) -> &[i8] {
+        &self.scale
+    }
+
+    #[inline]
+    pub fn into_parts(self) -> (u8, Vec<i8>) {
+        (self.root_midi, self.scale)
+    }
 }
 
 /// Optional conductor-level context overrides carried by a [`Section`] or [`SectionInstance`].

@@ -329,14 +329,11 @@ impl ScorePlanner<'_> {
             ScoreControl::SectionKey(section) => {
                 let sec = project.section(section).context("Section missing")?;
                 let key = match &sec.conductor.key {
-                    Some(key) => Key {
-                        root_midi: key.root_midi.saturating_add_signed(sign).min(127),
-                        scale: key.scale.clone(),
-                    },
-                    None => Key {
-                        root_midi: project.root_midi,
-                        scale: project.scale.clone(),
-                    },
+                    Some(key) => Key::new(
+                        key.root_midi().saturating_add_signed(sign).min(127),
+                        key.scale().to_vec(),
+                    )?,
+                    None => Key::new(project.root_midi, project.scale.clone())?,
                 };
                 self.document
                     .apply_set_section_key(section, Some(key), Some(repeat))?

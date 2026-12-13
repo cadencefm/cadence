@@ -447,7 +447,7 @@ impl Project {
                 .and_then(|i| i.conductor.key.as_ref())
                 .or(sec.conductor.key.as_ref())
             {
-                return (key.root_midi, key.scale.as_slice());
+                return (key.root_midi(), key.scale());
             }
         }
         (self.root_midi, self.scale.as_slice())
@@ -1791,7 +1791,7 @@ impl Project {
                 .into_iter()
                 .map(|e| {
                     let mut ev = e.event;
-                    ev.offset = e.offset;
+                    ev.set_offset_clamped(e.offset);
                     ev
                 })
                 .collect();
@@ -2248,7 +2248,7 @@ impl Project {
             .into_iter()
             .map(|s| {
                 let mut ev = s.event;
-                ev.offset = s.offset;
+                ev.set_offset_clamped(s.offset);
                 ev
             })
             .collect();
@@ -2725,7 +2725,7 @@ impl Project {
     pub fn plays_degree_notes_in(&self, id: Id, scope: Option<NodeOverrideScope>) -> bool {
         let has_degree = |events: &[NoteEvent]| {
             events.iter().any(|ev| {
-                !ev.pitch.is_absolute() || ev.chord.iter().any(|t| !t.pitch.is_absolute())
+                !ev.pitch.is_absolute() || ev.chord().iter().any(|t| !t.pitch.is_absolute())
             })
         };
         self.visit_note_dag_in(
@@ -2824,7 +2824,7 @@ impl Project {
                     if let Some(ev) = events
                         .iter()
                         .filter(|e| e.step == step)
-                        .min_by(|a, b| a.offset.total_cmp(&b.offset))
+                        .min_by(|a, b| a.offset().total_cmp(&b.offset()))
                     {
                         let val = pitch_offset(ev.pitch);
                         if points.last().is_none_or(|prev| prev.value != val) {
@@ -2905,7 +2905,7 @@ impl Project {
         let moved =
             |pitch: music::Pitch| pitch.transposed(i32::from(semitones), ctx.root_midi, ctx.scale);
         event.pitch = moved(event.pitch);
-        for tone in &mut event.chord {
+        for tone in event.chord_tones_mut() {
             tone.pitch = moved(tone.pitch);
         }
     }
@@ -3008,7 +3008,7 @@ impl Project {
         let total_dynamics = lane_dynamics * pl_dynamics;
         if (total_dynamics - 1.0).abs() > 1e-6 {
             event.velocity = event.velocity.scaled(total_dynamics);
-            for tone in &mut event.chord {
+            for tone in event.chord_tones_mut() {
                 tone.velocity = tone.velocity.scaled(total_dynamics);
             }
         }
@@ -3029,7 +3029,7 @@ pub(super) fn shift_degrees(event: &mut NoteEvent, offset: i16) {
         return;
     }
     event.pitch = event.pitch.shifted_degrees(offset);
-    for tone in &mut event.chord {
+    for tone in event.chord_tones_mut() {
         tone.pitch = tone.pitch.shifted_degrees(offset);
     }
 }

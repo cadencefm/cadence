@@ -85,26 +85,28 @@ impl SelectionPlan<'_> {
         pitches: &[u8],
         velocity: f32,
         gate: f32,
-    ) -> NoteEvent {
+    ) -> Result<NoteEvent> {
         let primary_midi = pitches.first().copied().unwrap_or(60);
-        let mut ev = NoteEvent::note(
-            step,
-            self.material.pitch_for_midi_at(step as usize, primary_midi),
-        )
-        .with_offset(offset)
-        .with_velocity(Velocity::clamped(velocity.max(0.05)))
-        .with_gate(NoteGate::clamped(gate));
-        ev.chord = pitches
+        let velocity = Velocity::clamped(velocity.max(0.05));
+        let gate = NoteGate::clamped(gate);
+        let chord = pitches
             .iter()
             .skip(1)
             .take(MAX_CHORD_TONES)
             .map(|&m| ChordTone {
                 pitch: self.material.pitch_for_midi_at(step as usize, m),
-                velocity: ev.velocity,
-                gate: ev.gate,
+                velocity,
+                gate,
             })
             .collect();
-        ev
+        NoteEvent::note(
+            step,
+            self.material.pitch_for_midi_at(step as usize, primary_midi),
+        )
+        .with_velocity(velocity)
+        .with_gate(gate)
+        .with_offset(offset)?
+        .with_chord(chord)
     }
 
     fn apply_compose_petal_by_index(&self, idx: usize) -> Result<EditDecision> {
@@ -189,7 +191,7 @@ impl SelectionPlan<'_> {
             &stepped,
             anchor_vel,
             new_gate,
-        );
+        )?;
 
         let mut updated = carve_event_window(&events, write_start, write_start.saturating_add(dur));
         updated.push(new_ev);
@@ -290,8 +292,8 @@ impl SelectionPlan<'_> {
                 &sub_pitches,
                 target.velocity.as_f32(),
                 ticks_to_gate(sub_dur),
-            );
-            sub_ev.probability = target.probability;
+            )?;
+            sub_ev.set_probability(target.probability())?;
             sub_ev.condition = target.condition;
             updated.push(sub_ev);
         }
@@ -332,9 +334,10 @@ impl SelectionPlan<'_> {
             .saturating_sub(cur_start)
             .clamp(MIN_PHRASE_DUR_TICKS, total_ticks);
         let merged_gate = ticks_to_gate(merged_ticks);
-        cur.gate = NoteGate::new(merged_gate)?;
-        for tone in &mut cur.chord {
-            tone.gate = cur.gate;
+        let gate = NoteGate::new(merged_gate)?;
+        cur.gate = gate;
+        for tone in cur.chord_tones_mut() {
+            tone.gate = gate;
         }
         let cur_step = cur.step as usize;
 
@@ -399,14 +402,14 @@ impl SelectionPlan<'_> {
             let gate = events[idx].gate.as_f32();
             let mut replacement = self.build_note_event_from_midis(
                 events[idx].step,
-                events[idx].offset,
+                events[idx].offset(),
                 &next_pitches,
                 vel,
                 gate,
-            );
+            )?;
             replacement.condition = events[idx].condition;
-            replacement.probability = events[idx].probability;
-            replacement.retrigger = events[idx].retrigger;
+            replacement.set_probability(events[idx].probability())?;
+            replacement.set_retrigger(events[idx].retrigger())?;
             events[idx] = replacement;
             (next_pitches, vel)
         } else {
@@ -420,7 +423,7 @@ impl SelectionPlan<'_> {
                 &next_pitches,
                 DEFAULT_VELOCITY,
                 gate,
-            );
+            )?;
             events.push(new_ev);
             events.sort_by_key(|e| (event_start_tick(e), event_dur_ticks(e)));
             (next_pitches, DEFAULT_VELOCITY)
@@ -466,14 +469,14 @@ impl SelectionPlan<'_> {
         let gate = events[idx].gate.as_f32();
         let mut replacement = self.build_note_event_from_midis(
             events[idx].step,
-            events[idx].offset,
+            events[idx].offset(),
             &transformed,
             vel,
             gate,
-        );
+        )?;
         replacement.condition = events[idx].condition;
-        replacement.probability = events[idx].probability;
-        replacement.retrigger = events[idx].retrigger;
+        replacement.set_probability(events[idx].probability())?;
+        replacement.set_retrigger(events[idx].retrigger())?;
         events[idx] = replacement;
 
         self.write_phrase(

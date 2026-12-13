@@ -472,19 +472,20 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
     };
 
     // Sparse Notes node projects fractional sub-step events and chords.
-    let mut chord_ev = NoteEvent::midi(3, 60);
-    chord_ev.chord = vec![
-        ChordTone {
-            pitch: Pitch::Midi(64),
-            velocity: Velocity::new(0.8).unwrap(),
-            gate: NoteGate::new(0.75).unwrap(),
-        },
-        ChordTone {
-            pitch: Pitch::Midi(67),
-            velocity: Velocity::new(0.8).unwrap(),
-            gate: NoteGate::new(0.75).unwrap(),
-        },
-    ];
+    let chord_ev = NoteEvent::midi(3, 60)
+        .with_chord(vec![
+            ChordTone {
+                pitch: Pitch::Midi(64),
+                velocity: Velocity::new(0.8).unwrap(),
+                gate: NoteGate::new(0.75).unwrap(),
+            },
+            ChordTone {
+                pitch: Pitch::Midi(67),
+                velocity: Velocity::new(0.8).unwrap(),
+                gate: NoteGate::new(0.75).unwrap(),
+            },
+        ])
+        .unwrap();
     app.author(crate::MaterialEdit::CreateNode {
         name: Some("Hook".into()),
         body: NodeBody::Notes {
@@ -492,7 +493,7 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
             events: vec![
                 NoteEvent::midi(0, 60),
                 NoteEvent::midi(1, 64),
-                NoteEvent::midi(1, 67).with_offset(0.5),
+                NoteEvent::midi(1, 67).with_offset(0.5).unwrap(),
                 chord_ev,
             ],
         },

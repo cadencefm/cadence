@@ -156,8 +156,8 @@ fn fork_retains_references_and_freeze_captures_an_independent_range() {
         assert_eq!(a.len(), b.len());
         for (ea, eb) in a.iter().zip(b) {
             assert_eq!(
-                (ea.pitch, ea.offset, ea.velocity, ea.gate),
-                (eb.pitch, eb.offset, eb.velocity, eb.gate)
+                (ea.pitch, ea.offset(), ea.velocity, ea.gate),
+                (eb.pitch, eb.offset(), eb.velocity, eb.gate)
             );
         }
     }
@@ -426,8 +426,8 @@ fn repeating_event_period_includes_conditions_without_expanding_literal_storage(
         NodeBody::Notes {
             length_steps: 5,
             events: vec![
-                NoteEvent::degree(0, 1).with_condition(StepCondition { turn: 2, every: 2 }),
-                NoteEvent::degree(2, 1).with_condition(StepCondition { turn: 3, every: 3 }),
+                NoteEvent::degree(0, 1).with_condition(StepCondition::new(2, 2).unwrap()),
+                NoteEvent::degree(2, 1).with_condition(StepCondition::new(3, 3).unwrap()),
             ],
         },
     ));
@@ -493,7 +493,7 @@ fn shared_dependency_dag_is_evaluated_once_per_source_without_exponential_work()
 fn local_exceptions_reject_repeating_conditions_without_mutating_the_project() {
     let mut project = Project::demo();
     let before = project.clone();
-    let condition = StepCondition { turn: 2, every: 2 };
+    let condition = StepCondition::new(2, 2).unwrap();
     let error = project
         .apply(Edit::SetException {
             placement: 1,
@@ -526,6 +526,7 @@ fn eval_memo_keys_by_song_step_across_swing_carryover_and_shared_stack_dags() {
             length_steps: 2,
             events: vec![NoteEvent::degree(1, 1)
                 .with_offset(0.75)
+                .unwrap()
                 .with_velocity(Velocity::new(0.8).unwrap())],
         },
     ));

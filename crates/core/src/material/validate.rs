@@ -188,12 +188,14 @@ impl Project {
             super::eval::DagWalkOptions::ACTIVE_FULL_SUBGRAPH,
             |node| {
                 let non_periodic = match &node.body {
-                    NodeBody::Notes { events, .. } => events.iter().any(|ev| ev.probability < 1.0),
+                    NodeBody::Notes { events, .. } => {
+                        events.iter().any(|ev| ev.probability() < 1.0)
+                    }
                     NodeBody::Variation { base, changes } => {
                         self.node(*base).is_none()
                             || changes
                                 .iter()
-                                .any(|c| c.events.iter().any(|ev| ev.probability < 1.0))
+                                .any(|c| c.events.iter().any(|ev| ev.probability() < 1.0))
                     }
                     NodeBody::Apply { op, main, side, .. } => {
                         self.node(*main).is_none()
@@ -299,7 +301,7 @@ impl Project {
                 events,
             } => {
                 let turns = events.iter().try_fold(1u64, |turns, ev| {
-                    lcm(turns, u64::from(ev.condition.every.max(1)))
+                    lcm(turns, u64::from(ev.condition.every()))
                 })?;
                 let period = u64::from(*length_steps)
                     .checked_mul(turns)
@@ -322,7 +324,7 @@ impl Project {
                     .iter()
                     .flat_map(|c| c.events.iter())
                     .try_fold(1u64, |turns, ev| {
-                        lcm(turns, u64::from(ev.condition.every.max(1)))
+                        lcm(turns, u64::from(ev.condition.every()))
                     })?;
                 let period = base_period
                     .checked_mul(turns)
@@ -950,10 +952,6 @@ impl Project {
     }
 
     fn validate_conductor_slots(&self, conductor: &ConductorSlots, owner: &str) -> Result<()> {
-        if let Some(key) = &conductor.key {
-            valid_key(key.root_midi, &key.scale)
-                .with_context(|| format!("Conductor key of {owner}"))?;
-        }
         if let Some(harmony) = conductor.harmony {
             ensure!(
                 self.node(harmony).is_some(),
@@ -1307,16 +1305,6 @@ fn lcm(a: u64, b: u64) -> Result<u64> {
         .context("Combined node period exceeds clock range")
 }
 
-/// A key is a MIDI root and a scale of 1 to 12 strictly ascending offsets starting at 0.
 fn valid_key(root_midi: u8, scale: &[i8]) -> Result<()> {
-    ensure!(
-        root_midi <= 127
-            && !scale.is_empty()
-            && scale.len() <= 12
-            && scale[0] == 0
-            && scale.iter().all(|v| (0..=11).contains(v))
-            && scale.windows(2).all(|v| v[0] < v[1]),
-        "Invalid musical key/scale"
-    );
-    Ok(())
+    super::Key::validate_parts(root_midi, scale)
 }

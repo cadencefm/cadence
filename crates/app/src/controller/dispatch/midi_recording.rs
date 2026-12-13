@@ -4,7 +4,7 @@ use super::*;
 use crate::capture_session::MidiRecordingStep;
 use crate::document::SongEdit;
 use cadence_core::domain::{NoteGate, Velocity};
-use cadence_core::music::{note_name, ChordTone, MAX_CHORD_TONES};
+use cadence_core::music::{note_name, ChordTone};
 use std::time::Instant;
 
 fn trim_name(text: &str, max_chars: usize) -> String {
@@ -279,19 +279,18 @@ impl RecordedNote {
         if let Some(root) = events.first_mut() {
             if root.pitch == pitch {
                 root.velocity = velocity;
-            } else if let Some(tone) = root.chord.iter_mut().find(|tone| tone.pitch == pitch) {
+            } else if let Some(tone) = root
+                .chord_tones_mut()
+                .iter_mut()
+                .find(|tone| tone.pitch == pitch)
+            {
                 tone.velocity = velocity;
             } else {
-                ensure!(
-                    root.chord.len() < MAX_CHORD_TONES,
-                    "Chord is full at step {}",
-                    index + 1
-                );
-                root.chord.push(ChordTone {
+                root.push_chord_tone(ChordTone {
                     pitch,
                     velocity,
                     gate: NoteGate::DEFAULT,
-                });
+                })?;
             }
         } else {
             events.push(NoteEvent::note(u32::try_from(index)?, pitch).with_velocity(velocity));

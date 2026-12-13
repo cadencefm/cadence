@@ -1047,16 +1047,20 @@ fn dto_schemas_enforce_strict_bounds_choice_slugs_and_compact_defaults() {
         },
     )
     .with_offset(0.5)
+    .unwrap()
     .with_velocity(Velocity::new(0.95).unwrap())
     .with_gate(NoteGate::new(2.0).unwrap())
-    .with_condition(StepCondition { turn: 2, every: 4 })
+    .with_condition(StepCondition::new(2, 4).unwrap())
     .with_probability(0.6)
+    .unwrap()
     .with_retrigger(3)
+    .unwrap()
     .with_chord(vec![ChordTone {
         pitch: Pitch::degree(7),
         velocity: Velocity::new(0.7).unwrap(),
         gate: NoteGate::new(1.5).unwrap(),
-    }]);
+    }])
+    .unwrap();
     let rich_json = serde_json::to_string(&NoteEventDto::from(&rich)).unwrap();
     let rich_back: NoteEvent = serde_json::from_str::<NoteEventDto>(&rich_json)
         .unwrap()
@@ -1081,6 +1085,51 @@ fn dto_schemas_enforce_strict_bounds_choice_slugs_and_compact_defaults() {
         assert!(NoteEvent::try_from(chord).is_err());
     }
 
+    for bad_offset in [f32::NAN, f32::INFINITY, -0.01, 1.0, 1.5] {
+        let mut dto = NoteEventDto::from(&rich);
+        dto.offset = bad_offset;
+        assert!(NoteEvent::try_from(dto).is_err());
+    }
+    for bad_prob in [f32::NAN, f32::INFINITY, -0.01, 1.01] {
+        let mut dto = NoteEventDto::from(&rich);
+        dto.probability = bad_prob;
+        assert!(NoteEvent::try_from(dto).is_err());
+    }
+    for bad_retrig in [0, cadence_core::music::MAX_RETRIGGER + 1] {
+        let mut dto = NoteEventDto::from(&rich);
+        dto.retrigger = bad_retrig;
+        assert!(NoteEvent::try_from(dto).is_err());
+    }
+    for (bad_turn, bad_every) in [(0, 1), (1, 0), (3, 2), (1, StepCondition::MAX_EVERY + 1)] {
+        let mut dto = NoteEventDto::from(&rich);
+        dto.condition = cadence_formats::dto::StepConditionDto {
+            turn: bad_turn,
+            every: bad_every,
+        };
+        assert!(NoteEvent::try_from(dto).is_err());
+    }
+    {
+        let mut dto = NoteEventDto::from(&rich);
+        dto.chord = (0..=cadence_core::music::MAX_CHORD_TONES)
+            .map(|i| {
+                ChordTone {
+                    pitch: Pitch::degree(i as i16 + 2),
+                    velocity: Velocity::new(0.7).unwrap(),
+                    gate: NoteGate::new(1.0).unwrap(),
+                }
+                .into()
+            })
+            .collect();
+        assert!(NoteEvent::try_from(dto).is_err());
+    }
+    assert!(
+        cadence_core::material::Key::try_from(cadence_formats::dto::project::KeyDto {
+            root_midi: 60,
+            scale: vec![0, 5, 3],
+        })
+        .is_err()
+    );
+
     assert!(serde_json::from_str::<NoteEventDto>(r#"{"step":0,"degree":1,"extra":true}"#).is_err());
     let both_dto: NoteEventDto =
         serde_json::from_str(r#"{"step":0,"degree":1,"midi":60}"#).unwrap();
@@ -1100,7 +1149,7 @@ fn dto_schemas_enforce_strict_bounds_choice_slugs_and_compact_defaults() {
         5,
         vec![
             NoteEvent::degree(5, 1),
-            NoteEvent::degree(5, 3).with_offset(0.5),
+            NoteEvent::degree(5, 3).with_offset(0.5).unwrap(),
         ],
     );
     let change_json = serde_json::to_string(&StepChangeDto::from(&change)).unwrap();

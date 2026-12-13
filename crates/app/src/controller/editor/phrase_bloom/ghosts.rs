@@ -352,17 +352,18 @@ mod tests {
             .map(|at| {
                 let mut note = NoteEvent::degree(at, (at % 7 + 1) as i16);
                 if at % 4 == 1 {
-                    note.offset = 0.8;
+                    note.set_offset(0.8).unwrap();
                 }
                 if at == 8 {
-                    note.retrigger = 3;
+                    note.set_retrigger(3).unwrap();
                 }
                 if at == 12 {
-                    note.chord.push(cadence_core::music::ChordTone {
+                    note.push_chord_tone(cadence_core::music::ChordTone {
                         pitch: crate::Pitch::degree(5),
                         velocity: note.velocity,
                         gate: note.gate,
-                    });
+                    })
+                    .unwrap();
                 }
                 note
             })

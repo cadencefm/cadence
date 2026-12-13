@@ -1786,11 +1786,13 @@ fn group_note_handles_preserve_chord_intervals_at_limits_and_ignore_unselected_v
     use cadence_core::music::{ChordTone, NoteEvent, Pitch};
     let mut app = demo_app();
     let mut chord = NoteEvent::midi(0, 55).with_gate(NoteGate::new(2.0).unwrap());
-    chord.chord.push(ChordTone {
-        pitch: Pitch::Midi(60),
-        gate: NoteGate::new(0.5).unwrap(),
-        velocity: Velocity::new(0.3).unwrap(),
-    });
+    chord
+        .push_chord_tone(ChordTone {
+            pitch: Pitch::Midi(60),
+            gate: NoteGate::new(0.5).unwrap(),
+            velocity: Velocity::new(0.3).unwrap(),
+        })
+        .unwrap();
     let other = NoteEvent::midi(5, 62)
         .with_gate(NoteGate::new(1.5).unwrap())
         .with_velocity(Velocity::new(0.7).unwrap());
@@ -1817,7 +1819,7 @@ fn group_note_handles_preserve_chord_intervals_at_limits_and_ignore_unselected_v
             panic!("expected notes")
         };
         let root = &events[0];
-        let tone = &root.chord[0];
+        let tone = &root.chord()[0];
         [
             root.gate.as_f32(),
             tone.gate.as_f32(),

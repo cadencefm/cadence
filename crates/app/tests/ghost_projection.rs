@@ -18,6 +18,7 @@ fn note(step: u32, offset: f32, gate: f32) -> NoteEvent {
     // Each pitch identifies its original song step, even after clock reversal.
     NoteEvent::midi(step, 80 + step as u8)
         .with_offset(offset)
+        .unwrap()
         .with_gate(NoteGate::new(gate).unwrap())
 }
 

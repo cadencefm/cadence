@@ -1018,17 +1018,6 @@ impl WorkflowPlan {
                     *length_steps > 0 && end <= project.arrangement_steps() as u32,
                     "Section must fit the arrangement"
                 );
-                if let Some(key) = &conductor.key {
-                    ensure!(
-                        key.root_midi <= 127
-                            && !key.scale.is_empty()
-                            && key.scale.len() <= 12
-                            && key.scale[0] == 0
-                            && key.scale.iter().all(|v| (0..=11).contains(v))
-                            && key.scale.windows(2).all(|w| w[0] < w[1]),
-                        "Section key/scale is invalid"
-                    );
-                }
                 if let Some(harm_id) = conductor.harmony {
                     ensure!(
                         project.node_type(harm_id).ok()

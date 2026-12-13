@@ -270,7 +270,7 @@ impl Project {
                     .iter()
                     .map(|s| {
                         let mut ev = s.event.clone();
-                        ev.offset = s.offset;
+                        ev.set_offset_clamped(s.offset);
                         EvaluatedEvent {
                             offset: s.offset,
                             event: ev,
@@ -411,7 +411,7 @@ impl Project {
                                 if value.notes().is_some_and(|notes| {
                                     notes.iter().any(|n| {
                                         super::eval::in_timescale_window(
-                                            step as f64 + f64::from(n.offset),
+                                            step as f64 + f64::from(n.offset()),
                                             start,
                                             end,
                                         )
@@ -982,7 +982,8 @@ mod tests {
                             velocity: Velocity::new(0.70).unwrap(),
                             gate: NoteGate::new(4.0).unwrap(),
                         },
-                    ])],
+                    ])
+                    .unwrap()],
             },
         ));
         // Node 2: Harmony (0 degrees on steps 0..4, +2 degrees on steps 4..8).
@@ -1105,7 +1106,8 @@ mod tests {
                             velocity: Velocity::new(0.75).unwrap(),
                             gate: NoteGate::new(4.0).unwrap(),
                         },
-                    ])],
+                    ])
+                    .unwrap()],
             },
         );
         // Apply unnamed replacement + Build II instance override atomically.
@@ -2031,7 +2033,7 @@ mod tests {
                 length_steps: 4,
                 events: vec![
                     NoteEvent::degree(0, 1),
-                    NoteEvent::degree(1, 3).with_offset(0.75),
+                    NoteEvent::degree(1, 3).with_offset(0.75).unwrap(),
                 ],
             },
         ));
@@ -2084,10 +2086,8 @@ mod tests {
         p.lanes.push(lane);
 
         let mut sec = Section::new(30, "Verse", 16);
-        sec.conductor.key = Some(crate::material::Key {
-            root_midi: 65, // F4 (shifted +5 semitones from song C4)
-            scale: vec![0, 2, 4, 5, 7, 9, 11],
-        });
+        sec.conductor.key =
+            Some(crate::material::Key::new(65, vec![0, 2, 4, 5, 7, 9, 11]).unwrap());
         sec.conductor.harmony = Some(5); // +2 degrees
         p.sections.push(sec);
         p.instances.push(SectionInstance::new(40, 30, 0));

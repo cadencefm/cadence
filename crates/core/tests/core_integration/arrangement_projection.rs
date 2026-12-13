@@ -184,18 +184,20 @@ fn incoming_chord_gates_keep_true_onset_and_independent_voice_lengths() {
     let NodeBody::Notes { events, .. } = &mut project.nodes[0].body else {
         panic!()
     };
-    *events = vec![note(0, 0, 1.0).with_chord(vec![
-        ChordTone {
-            pitch: Pitch::degree(3),
-            velocity: Velocity::new(0.6).unwrap(),
-            gate: NoteGate::new(7.5).unwrap(),
-        },
-        ChordTone {
-            pitch: Pitch::degree(5),
-            velocity: Velocity::new(0.3).unwrap(),
-            gate: NoteGate::new(16.0).unwrap(),
-        },
-    ])];
+    *events = vec![note(0, 0, 1.0)
+        .with_chord(vec![
+            ChordTone {
+                pitch: Pitch::degree(3),
+                velocity: Velocity::new(0.6).unwrap(),
+                gate: NoteGate::new(7.5).unwrap(),
+            },
+            ChordTone {
+                pitch: Pitch::degree(5),
+                velocity: Velocity::new(0.3).unwrap(),
+                gate: NoteGate::new(16.0).unwrap(),
+            },
+        ])
+        .unwrap()];
     project.lanes[1].placements[0].length_steps = 16;
     let compiled = project.compile().unwrap();
     let page = arrangement_notes(&project, &compiled, &flags, request(16, 16, Some(33))).unwrap();
@@ -261,11 +263,13 @@ fn local_override_replaces_one_occurrence_and_inspection_marks_displaced_sources
         .exceptions
         .push(StepChange::events(
             27,
-            vec![note(27, 0, 12.0).with_chord(vec![ChordTone {
-                pitch: Pitch::degree(8),
-                velocity: Velocity::new(0.9).unwrap(),
-                gate: NoteGate::new(9.0).unwrap(),
-            }])],
+            vec![note(27, 0, 12.0)
+                .with_chord(vec![ChordTone {
+                    pitch: Pitch::degree(8),
+                    velocity: Velocity::new(0.9).unwrap(),
+                    gate: NoteGate::new(9.0).unwrap(),
+                }])
+                .unwrap()],
         ));
     let compiled = project.compile().unwrap();
     let key = EventKey {
@@ -319,7 +323,7 @@ fn conditions_masks_and_lane_activation_match_the_finite_scheduled_song() {
     let NodeBody::Notes { events, .. } = &mut project.nodes[0].body else {
         panic!()
     };
-    events[0].condition = StepCondition { turn: 2, every: 2 };
+    events[0].condition = StepCondition::new(2, 2).unwrap();
     project.nodes.push(Node::named(
         5,
         "Mask",
@@ -392,11 +396,13 @@ fn event_navigation_reaches_individual_chord_voices_across_silent_gaps() {
     let NodeBody::Notes { events, .. } = &mut project.nodes[0].body else {
         panic!()
     };
-    *events = vec![note(0, 0, 1.0).with_chord(vec![ChordTone {
-        pitch: Pitch::degree(5),
-        velocity: Velocity::new(0.7).unwrap(),
-        gate: NoteGate::new(1.0).unwrap(),
-    }])];
+    *events = vec![note(0, 0, 1.0)
+        .with_chord(vec![ChordTone {
+            pitch: Pitch::degree(5),
+            velocity: Velocity::new(0.7).unwrap(),
+            gate: NoteGate::new(1.0).unwrap(),
+        }])
+        .unwrap()];
     let compiled = project.compile().unwrap();
     let cursor = |song_step, tone| EventCursor {
         lane: 33,
@@ -495,15 +501,17 @@ fn dense_supported_view_and_invalid_requests_are_bounded_without_silent_truncati
     project.bars = cadence_core::domain::BarCount::new(32).unwrap();
     project.lanes.clear();
     project.racks.clear();
-    let dense = note(0, 0, 16.0).with_chord(
-        (1..=5)
-            .map(|i| ChordTone {
-                pitch: Pitch::degree(i + 1),
-                velocity: Velocity::new(0.5).unwrap(),
-                gate: NoteGate::new(16.0).unwrap(),
-            })
-            .collect(),
-    );
+    let dense = note(0, 0, 16.0)
+        .with_chord(
+            (1..=5)
+                .map(|i| ChordTone {
+                    pitch: Pitch::degree(i + 1),
+                    velocity: Velocity::new(0.5).unwrap(),
+                    gate: NoteGate::new(16.0).unwrap(),
+                })
+                .collect(),
+        )
+        .unwrap();
     project.nodes = vec![Node::named(
         1,
         "Dense",
@@ -583,12 +591,12 @@ fn sub_step_offsets_and_wide_zoom_windows_preserve_every_note() {
         NodeBody::Notes {
             length_steps: 4,
             events: vec![
-                NoteEvent::midi(0, 60).with_offset(0.0),
-                NoteEvent::midi(0, 64).with_offset(1.0 / 3.0),
-                NoteEvent::midi(0, 67).with_offset(2.0 / 3.0),
+                NoteEvent::midi(0, 60).with_offset(0.0).unwrap(),
+                NoteEvent::midi(0, 64).with_offset(1.0 / 3.0).unwrap(),
+                NoteEvent::midi(0, 67).with_offset(2.0 / 3.0).unwrap(),
                 NoteEvent::midi(1, 62),
-                NoteEvent::midi(2, 65).with_offset(0.0),
-                NoteEvent::midi(2, 69).with_offset(0.5),
+                NoteEvent::midi(2, 65).with_offset(0.0).unwrap(),
+                NoteEvent::midi(2, 69).with_offset(0.5).unwrap(),
             ],
         },
     ));
@@ -673,9 +681,9 @@ fn substep_event_keys_navigation_and_temporal_source_inspection() {
         NodeBody::Notes {
             length_steps: 4,
             events: vec![
-                NoteEvent::midi(0, 60).with_offset(0.0),
-                NoteEvent::midi(0, 64).with_offset(1.0 / 3.0),
-                NoteEvent::midi(0, 67).with_offset(2.0 / 3.0),
+                NoteEvent::midi(0, 60).with_offset(0.0).unwrap(),
+                NoteEvent::midi(0, 64).with_offset(1.0 / 3.0).unwrap(),
+                NoteEvent::midi(0, 67).with_offset(2.0 / 3.0).unwrap(),
                 NoteEvent::midi(1, 62),
             ],
         },

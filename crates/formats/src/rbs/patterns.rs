@@ -216,6 +216,7 @@ pub(super) fn drum_pattern_to_notes(
                     events.push(
                         NoteEvent::midi(step, midi)
                             .with_offset(flam_offset)
+                            .expect("clamped 909 flam offset")
                             .with_velocity(Velocity::clamped(main_vel))
                             .with_gate(NoteGate::clamped(0.5)),
                     );
@@ -256,13 +257,13 @@ fn find_303_transposition(
     let mut delta: Option<i32> = None;
     for (a, b) in base.iter().zip(cand.iter()) {
         if a.step != b.step
-            || a.offset != b.offset
+            || a.offset() != b.offset()
             || a.velocity != b.velocity
             || a.gate != b.gate
             || a.condition != b.condition
-            || a.probability != b.probability
-            || a.retrigger != b.retrigger
-            || a.chord != b.chord
+            || a.probability() != b.probability()
+            || a.retrigger() != b.retrigger()
+            || a.chord() != b.chord()
         {
             return None;
         }

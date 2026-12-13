@@ -4183,20 +4183,12 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
         body: NodeBody::Notes {
             length_steps: 16,
             events: vec![
-                cadence_core::music::NoteEvent {
-                    step: 2,
-                    pitch: cadence_core::music::Pitch::Midi(64),
-                    velocity: Velocity::new(0.8).unwrap(),
-                    gate: NoteGate::new(0.8).unwrap(),
-                    ..cadence_core::music::NoteEvent::default()
-                },
-                cadence_core::music::NoteEvent {
-                    step: 6,
-                    pitch: cadence_core::music::Pitch::Midi(67),
-                    velocity: Velocity::new(0.8).unwrap(),
-                    gate: NoteGate::new(0.8).unwrap(),
-                    ..cadence_core::music::NoteEvent::default()
-                },
+                NoteEvent::midi(2, 64)
+                    .with_velocity(Velocity::new(0.8).unwrap())
+                    .with_gate(NoteGate::new(0.8).unwrap()),
+                NoteEvent::midi(6, 67)
+                    .with_velocity(Velocity::new(0.8).unwrap())
+                    .with_gate(NoteGate::new(0.8).unwrap()),
             ],
         },
     })

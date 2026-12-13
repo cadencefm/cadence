@@ -1112,10 +1112,12 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
                     .with_gate(NoteGate::new(0.3).unwrap()),
                 NoteEvent::midi(0, 64)
                     .with_offset(1.0 / 3.0)
+                    .unwrap()
                     .with_velocity(Velocity::new(0.75).unwrap())
                     .with_gate(NoteGate::new(0.3).unwrap()),
                 NoteEvent::midi(0, 67)
                     .with_offset(2.0 / 3.0)
+                    .unwrap()
                     .with_velocity(Velocity::new(0.80).unwrap())
                     .with_gate(NoteGate::new(0.3).unwrap()),
                 NoteEvent::midi(4, 62)
@@ -1123,6 +1125,7 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
                     .with_gate(NoteGate::new(0.4).unwrap()),
                 NoteEvent::midi(4, 69)
                     .with_offset(0.5)
+                    .unwrap()
                     .with_velocity(Velocity::new(0.78).unwrap())
                     .with_gate(NoteGate::new(0.4).unwrap()),
                 NoteEvent::midi(8, 65)
@@ -1261,9 +1264,9 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
     if let NodeBody::Notes { events, .. } = &mut shifted.nodes[0].body {
         let flam = events
             .iter_mut()
-            .find(|e| e.step == 4 && (e.offset - 0.5).abs() < 1e-4)
+            .find(|e| e.step == 4 && (e.offset() - 0.5).abs() < 1e-4)
             .expect("step 4 sub-step flam");
-        flam.offset = 0.25;
+        flam.set_offset(0.25).unwrap();
     }
     let shifted_score = shifted.compile().expect("compile shifted sub-step");
     let (_, pcm_b) = render_schedule_pcm(&[(0, &shifted_score)], 0, 16, Vec::new(), sr).unwrap();

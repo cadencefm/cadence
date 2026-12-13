@@ -11,7 +11,7 @@ use cadence_core::material::{
     Edit, Launchable, NodeBody, Placement, Section, SectionInstance, ValuePoint, ValueUnit,
 };
 use cadence_core::mixer::{EffectKindTag, RackRef};
-use cadence_core::music::{NoteEvent, Pitch, StepChange};
+use cadence_core::music::{NoteEvent, StepChange};
 use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
 use cadence_core::rack::{
     DriveModule, EnvModule, FilterModule, InPort, LfoModule, LoFiModule, ModuleKind, ModuleKindTag,
@@ -446,42 +446,22 @@ fn pattern_notes_2d_box_copy_transposing_paste_chord_safe_cut_delete_duplicate_a
             length_steps: 16,
             events: vec![
                 // Step 0 triad: C4 (60), E4 (64), G4 (67)
-                NoteEvent {
-                    step: 0,
-                    pitch: Pitch::Midi(60),
-                    velocity: Velocity::new(0.80).unwrap(),
-                    gate: NoteGate::new(0.75).unwrap(),
-                    ..NoteEvent::default()
-                },
-                NoteEvent {
-                    step: 0,
-                    pitch: Pitch::Midi(64),
-                    velocity: Velocity::new(0.85).unwrap(),
-                    gate: NoteGate::new(0.75).unwrap(),
-                    ..NoteEvent::default()
-                },
-                NoteEvent {
-                    step: 0,
-                    pitch: Pitch::Midi(67),
-                    velocity: Velocity::new(0.90).unwrap(),
-                    gate: NoteGate::new(0.50).unwrap(),
-                    ..NoteEvent::default()
-                },
+                NoteEvent::midi(0, 60)
+                    .with_velocity(Velocity::new(0.80).unwrap())
+                    .with_gate(NoteGate::new(0.75).unwrap()),
+                NoteEvent::midi(0, 64)
+                    .with_velocity(Velocity::new(0.85).unwrap())
+                    .with_gate(NoteGate::new(0.75).unwrap()),
+                NoteEvent::midi(0, 67)
+                    .with_velocity(Velocity::new(0.90).unwrap())
+                    .with_gate(NoteGate::new(0.50).unwrap()),
                 // Step 2 dyad: D4 (62), F4 (65)
-                NoteEvent {
-                    step: 2,
-                    pitch: Pitch::Midi(62),
-                    velocity: Velocity::new(0.75).unwrap(),
-                    gate: NoteGate::new(1.0).unwrap(),
-                    ..NoteEvent::default()
-                },
-                NoteEvent {
-                    step: 2,
-                    pitch: Pitch::Midi(65),
-                    velocity: Velocity::new(0.88).unwrap(),
-                    gate: NoteGate::new(1.0).unwrap(),
-                    ..NoteEvent::default()
-                },
+                NoteEvent::midi(2, 62)
+                    .with_velocity(Velocity::new(0.75).unwrap())
+                    .with_gate(NoteGate::new(1.0).unwrap()),
+                NoteEvent::midi(2, 65)
+                    .with_velocity(Velocity::new(0.88).unwrap())
+                    .with_gate(NoteGate::new(1.0).unwrap()),
             ],
         },
     })
@@ -504,7 +484,7 @@ fn pattern_notes_2d_box_copy_transposing_paste_chord_safe_cut_delete_duplicate_a
             .filter(|e| e.step == step)
             .flat_map(|e| {
                 std::iter::once(e.pitch.midi(root, scale))
-                    .chain(e.chord.iter().map(|ct| ct.pitch.midi(root, scale)))
+                    .chain(e.chord().iter().map(|ct| ct.pitch.midi(root, scale)))
             })
             .collect();
         m.sort_unstable();
@@ -881,13 +861,9 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
     let mut pl_a = Placement::new(pl_a_id, notes_node, 256, 16);
     pl_a.exceptions.push(StepChange {
         step: 2,
-        events: vec![NoteEvent {
-            step: 2,
-            pitch: Pitch::Midi(72),
-            velocity: Velocity::new(0.95).unwrap(),
-            gate: NoteGate::new(0.5).unwrap(),
-            ..NoteEvent::default()
-        }],
+        events: vec![NoteEvent::midi(2, 72)
+            .with_velocity(Velocity::new(0.95).unwrap())
+            .with_gate(NoteGate::new(0.5).unwrap())],
     });
     let pl_b = Placement::new(pl_b_id, notes_node, 272, 16);
     app.author(cadence_app::MaterialEdit::Edit {

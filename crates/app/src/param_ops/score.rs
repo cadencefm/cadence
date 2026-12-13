@@ -157,10 +157,7 @@ mod tests {
     #[test]
     fn section_key_nudges_respect_the_authored_octave() {
         let mut project = Project::demo();
-        let key = Key {
-            root_midi: 84,
-            scale: project.scale.clone(),
-        };
+        let key = Key::new(84, project.scale.clone()).unwrap();
         let section = project.sections[0].id;
         project.sections[0].conductor.key = Some(key);
         let mut app = App::new_in_memory(project, PathBuf::from("key.json")).unwrap();
@@ -180,7 +177,7 @@ mod tests {
                 .key
                 .as_ref()
                 .unwrap()
-                .root_midi,
+                .root_midi(),
             85
         );
     }

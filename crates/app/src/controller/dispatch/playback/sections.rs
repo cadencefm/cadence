@@ -1109,10 +1109,7 @@ mod tests {
         let chorus_id = app.document().project().sections[0].id;
         app.author(crate::ScoreEdit::SetSectionKey {
             section: chorus_id,
-            key: Some(cadence_core::material::Key {
-                root_midi: 65,
-                scale: vec![0, 2, 4, 5, 7, 9, 11],
-            }),
+            key: Some(cadence_core::material::Key::new(65, vec![0, 2, 4, 5, 7, 9, 11]).unwrap()),
         })
         .unwrap();
 

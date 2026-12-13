@@ -129,7 +129,7 @@ impl PatternQuickTransform {
                         events.sort_by(|a, b| {
                             a.step
                                 .cmp(&b.step)
-                                .then_with(|| a.offset.total_cmp(&b.offset))
+                                .then_with(|| a.offset().total_cmp(&b.offset()))
                         });
                     }
                     Literal::Rhythm { steps } => steps.reverse(),
@@ -209,7 +209,7 @@ impl PatternQuickTransform {
 fn map_pitches(events: &mut [NoteEvent], map: impl Fn(Pitch) -> Pitch) {
     for event in events {
         event.pitch = map(event.pitch);
-        for tone in &mut event.chord {
+        for tone in event.chord_tones_mut() {
             tone.pitch = map(tone.pitch);
         }
     }
@@ -243,7 +243,7 @@ mod tests {
         for body in [
             NodeBody::Notes {
                 length_steps: 3,
-                events: vec![NoteEvent::degree(2, 1).with_offset(0.5)],
+                events: vec![NoteEvent::degree(2, 1).with_offset(0.5).unwrap()],
             },
             NodeBody::Rhythm {
                 steps: vec![true, false, true],

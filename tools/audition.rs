@@ -40,11 +40,13 @@ struct Args {
 }
 
 fn articulated(mut note: NoteEvent, velocity: f32, gate: f32) -> NoteEvent {
-    note.velocity = Velocity::clamped(velocity);
-    note.gate = NoteGate::clamped(gate);
-    for tone in &mut note.chord {
-        tone.velocity = note.velocity;
-        tone.gate = note.gate;
+    let velocity = Velocity::clamped(velocity);
+    let gate = NoteGate::clamped(gate);
+    note.velocity = velocity;
+    note.gate = gate;
+    for tone in note.chord_tones_mut() {
+        tone.velocity = velocity;
+        tone.gate = gate;
     }
     note
 }

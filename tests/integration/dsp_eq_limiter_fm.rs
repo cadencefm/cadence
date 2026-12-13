@@ -698,7 +698,7 @@ fn filter_custom_project_node_drives_rhythmic_envelope() {
             length_steps: 4,
             events: vec![
                 NoteEvent::degree(0, 1),
-                NoteEvent::degree(1, 1).with_retrigger(2),
+                NoteEvent::degree(1, 1).with_retrigger(2).unwrap(),
                 NoteEvent::degree(3, 1),
             ],
         },

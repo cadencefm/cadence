@@ -235,7 +235,7 @@ fn material_level(value: &NodeValue) -> Option<f32> {
                 .iter()
                 .flat_map(|event| {
                     std::iter::once(event.velocity.as_f32())
-                        .chain(event.chord.iter().map(|tone| tone.velocity.as_f32()))
+                        .chain(event.chord().iter().map(|tone| tone.velocity.as_f32()))
                 })
                 .fold(0.0, f32::max),
         ),
@@ -527,7 +527,7 @@ fn format_step_event_badge(
         parts.push(format!("×{event_count}"));
     }
     if probability < 0.999 {
-        parts.push(format!("?{:.0}%", probability.clamp(0.0, 1.0) * 100.0));
+        parts.push(format!("?{:.0}%", probability * 100.0));
     }
     if retrigger > 1 {
         parts.push(format!("r{retrigger}"));
@@ -550,7 +550,7 @@ fn append_sub_notes(
     for (voice, (item, view)) in sorted.iter().zip(voices).enumerate() {
         let offset = item.properties.offset;
         let repeats = if expand_retriggers {
-            item.properties.retrigger.max(1)
+            item.properties.retrigger
         } else {
             1
         };
@@ -917,7 +917,7 @@ impl crate::view::FrameProjection<'_> {
                             let primary_midi = first.pitch.midi(step_root, step_scale);
                             min_midi = min_midi.min(primary_midi);
                             max_midi = max_midi.max(primary_midi);
-                            for tone in &first.chord {
+                            for tone in first.chord() {
                                 let cmidi = tone.pitch.midi(step_root, step_scale);
                                 min_midi = min_midi.min(cmidi);
                                 max_midi = max_midi.max(cmidi);
@@ -928,7 +928,7 @@ impl crate::view::FrameProjection<'_> {
                                 min_midi = min_midi.min(emidi);
                                 max_midi = max_midi.max(emidi);
                                 chord.push((emidi, extra.velocity.as_f32(), extra.gate.as_f32()));
-                                for tone in &extra.chord {
+                                for tone in extra.chord() {
                                     let cmidi = tone.pitch.midi(step_root, step_scale);
                                     min_midi = min_midi.min(cmidi);
                                     max_midi = max_midi.max(cmidi);
@@ -946,9 +946,11 @@ impl crate::view::FrameProjection<'_> {
                             first_cond.map_or_else(String::new, |e| e.condition.label());
 
                         let event_count = events.len();
-                        let probability =
-                            events.iter().map(|e| e.probability).fold(1.0_f32, f32::min);
-                        let retrigger = events.iter().map(|e| e.retrigger).max().unwrap_or(1);
+                        let probability = events
+                            .iter()
+                            .map(NoteEvent::probability)
+                            .fold(1.0_f32, f32::min);
+                        let retrigger = events.iter().map(NoteEvent::retrigger).max().unwrap_or(1);
                         let event_badge =
                             format_step_event_badge(active, event_count, probability, retrigger);
 
@@ -972,7 +974,8 @@ impl crate::view::FrameProjection<'_> {
                             (is_placement_scope && overridden) || authored_definition;
                         has_substep_detail |= events.len() > 1
                             || events.iter().any(|event| {
-                                event.offset > 0.001 || (expand_retriggers && event.retrigger > 1)
+                                event.offset() > 0.001
+                                    || (expand_retriggers && event.retrigger() > 1)
                             });
                         append_sub_notes(
                             &mut sub_notes,
@@ -2068,7 +2071,7 @@ impl crate::view::FrameProjection<'_> {
                             lo = lo.min(m);
                             hi = hi.max(m);
                             notes.push((i, m, ev.gate.as_f32()));
-                            for ct in &ev.chord {
+                            for ct in ev.chord() {
                                 let cm = ct.pitch.midi(step_root, step_scale);
                                 lo = lo.min(cm);
                                 hi = hi.max(cm);
@@ -2591,7 +2594,7 @@ fn format_trace_node_value(
                         ev.pitch.midi(root_midi, scale),
                         prefers_flats,
                     ));
-                    for ct in ev.chord.iter().take(2) {
+                    for ct in ev.chord().iter().take(2) {
                         names.push(note_name_in_key(
                             ct.pitch.midi(root_midi, scale),
                             prefers_flats,
@@ -2955,10 +2958,10 @@ mod tests {
             NodeBody::Notes {
                 length_steps: 4,
                 events: vec![
-                    NoteEvent::degree(0, 1).with_offset(0.0),
-                    NoteEvent::degree(0, 3).with_offset(0.5),
-                    NoteEvent::degree(1, 5).with_probability(0.6),
-                    NoteEvent::degree(2, 7).with_retrigger(4),
+                    NoteEvent::degree(0, 1).with_offset(0.0).unwrap(),
+                    NoteEvent::degree(0, 3).with_offset(0.5).unwrap(),
+                    NoteEvent::degree(1, 5).with_probability(0.6).unwrap(),
+                    NoteEvent::degree(2, 7).with_retrigger(4).unwrap(),
                     NoteEvent::degree(3, 8),
                 ],
             },
@@ -3074,12 +3077,14 @@ mod tests {
                 events: vec![
                     NoteEvent::degree(0, 1)
                         .with_offset(0.0)
+                        .unwrap()
                         .with_chord(vec![ChordTone {
                             pitch: Pitch::degree(3),
                             velocity: Velocity::new(0.7).unwrap(),
                             gate: NoteGate::new(1.0).unwrap(),
-                        }]),
-                    NoteEvent::degree(0, 5).with_offset(0.5),
+                        }])
+                        .unwrap(),
+                    NoteEvent::degree(0, 5).with_offset(0.5).unwrap(),
                 ],
             },
         ));
@@ -3089,10 +3094,7 @@ mod tests {
         project.lanes.push(lane);
 
         let mut chorus = Section::new(50, "Chorus", 16);
-        chorus.conductor.key = Some(Key {
-            root_midi: 67,                     // G4
-            scale: vec![0, 2, 3, 5, 7, 8, 10], // Natural minor
-        });
+        chorus.conductor.key = Some(Key::new(67, vec![0, 2, 3, 5, 7, 8, 10]).unwrap());
         project.sections.push(chorus);
         project.instances.push(SectionInstance::new(60, 50, 16));
 

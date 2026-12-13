@@ -211,10 +211,10 @@ fn swing_and_ratchet_carry_overflowing_substeps_across_step_boundaries() {
         NodeBody::Notes {
             length_steps: 2,
             events: vec![
-                NoteEvent::degree(1, 1).with_offset(0.0),
-                NoteEvent::degree(1, 2).with_offset(0.25),
-                NoteEvent::degree(1, 3).with_offset(0.50),
-                NoteEvent::degree(1, 4).with_offset(0.75),
+                NoteEvent::degree(1, 1).with_offset(0.0).unwrap(),
+                NoteEvent::degree(1, 2).with_offset(0.25).unwrap(),
+                NoteEvent::degree(1, 3).with_offset(0.50).unwrap(),
+                NoteEvent::degree(1, 4).with_offset(0.75).unwrap(),
             ],
         },
     ));
@@ -505,18 +505,20 @@ fn validated_extreme_degree_compositions_compile_cleanly() {
 #[test]
 fn arp_held_chord_survives_intervening_short_note() {
     let mut p = Project::empty();
-    let chord = note_ev(0, 1, 4.0).with_chord(vec![
-        ChordTone {
-            pitch: Pitch::degree(3),
-            velocity: Velocity::new(0.8).unwrap(),
-            gate: NoteGate::new(4.0).unwrap(),
-        },
-        ChordTone {
-            pitch: Pitch::degree(5),
-            velocity: Velocity::new(0.8).unwrap(),
-            gate: NoteGate::new(4.0).unwrap(),
-        },
-    ]);
+    let chord = note_ev(0, 1, 4.0)
+        .with_chord(vec![
+            ChordTone {
+                pitch: Pitch::degree(3),
+                velocity: Velocity::new(0.8).unwrap(),
+                gate: NoteGate::new(4.0).unwrap(),
+            },
+            ChordTone {
+                pitch: Pitch::degree(5),
+                velocity: Velocity::new(0.8).unwrap(),
+                gate: NoteGate::new(4.0).unwrap(),
+            },
+        ])
+        .unwrap();
     // Step 0: 3-note chord held for 4 steps; Step 1: short passing note (gate=0.5); Step 2..3: rest.
     p.nodes.push(Node::named(
         1,
@@ -2706,10 +2708,7 @@ fn a_section_sets_the_key_and_harmony_for_every_lane_inside_it() {
 
     // Bar 2 is a chorus a fourth up, in major, with a harmony of its own.
     let mut chorus = Section::new(40, "Chorus", 16);
-    chorus.conductor.key = Some(Key {
-        root_midi: song_root + 5,
-        scale: major.clone(),
-    });
+    chorus.conductor.key = Some(Key::new(song_root + 5, major.clone()).unwrap());
     chorus.conductor.harmony = Some(3);
     p.apply(Edit::PutSection { section: chorus }).unwrap();
     let place = |id: Id, start_step: u32| Edit::PutInstance {
@@ -2802,22 +2801,22 @@ fn a_section_sets_the_key_and_harmony_for_every_lane_inside_it() {
     let mut bad = Section::new(42, "Bad", 16);
     bad.conductor.harmony = Some(1);
     assert!(p.clone().apply(Edit::PutSection { section: bad }).is_err());
-    let mut bad = Section::new(43, "Bad", 16);
-    bad.conductor.key = Some(Key {
-        root_midi: 60,
-        scale: vec![0, 5, 3],
-    });
-    assert!(p.clone().apply(Edit::PutSection { section: bad }).is_err());
+    // Key rejects invalid root MIDI or malformed scale intervals at construction.
+    assert!(Key::new(128, vec![0, 2, 4]).is_err());
+    assert!(Key::new(60, Vec::new()).is_err());
+    assert!(Key::new(60, (0..13).collect()).is_err());
+    assert!(Key::new(60, vec![1, 3, 5]).is_err());
+    assert!(Key::new(60, vec![0, 5, 3]).is_err());
+    assert!(Key::new(60, vec![0, 2, 2]).is_err());
+    assert!(Key::new(60, vec![0, 2, 12]).is_err());
+    assert!(Key::new(60, vec![-1, 2, 4]).is_err());
 }
 
 #[test]
 fn the_live_window_hears_section_context_like_the_song() {
     let mut p = one_lane_song(2, vec![note_ev(0, 1, 0.4), note_ev(1, 3, 0.4)]);
     let mut chorus = Section::new(40, "Chorus", 16);
-    chorus.conductor.key = Some(Key {
-        root_midi: p.root_midi + 5,
-        scale: vec![0, 2, 4, 5, 7, 9, 11],
-    });
+    chorus.conductor.key = Some(Key::new(p.root_midi + 5, vec![0, 2, 4, 5, 7, 9, 11]).unwrap());
     p.apply(Edit::PutSection { section: chorus }).unwrap();
     p.apply(Edit::PutInstance {
         instance: SectionInstance::new(1, 40, 16),
@@ -2874,11 +2873,13 @@ fn node_notes_at_is_what_the_compiler_writes_for_the_step() {
         2,
         vec![
             note_ev(0, 1, 0.4),
-            note_ev(1, 3, 0.4).with_chord(vec![ChordTone {
-                pitch: Pitch::degree(5),
-                velocity: Velocity::new(0.6).unwrap(),
-                gate: NoteGate::new(0.3).unwrap(),
-            }]),
+            note_ev(1, 3, 0.4)
+                .with_chord(vec![ChordTone {
+                    pitch: Pitch::degree(5),
+                    velocity: Velocity::new(0.6).unwrap(),
+                    gate: NoteGate::new(0.3).unwrap(),
+                }])
+                .unwrap(),
         ],
     );
     p.nodes.push(Node::named(
@@ -2919,10 +2920,7 @@ fn node_notes_at_is_what_the_compiler_writes_for_the_step() {
     p.harmony = Some(2);
     p.feel = Some(0.3);
     let mut chorus = Section::new(40, "Chorus", 16);
-    chorus.conductor.key = Some(Key {
-        root_midi: p.root_midi + 5,
-        scale: vec![0, 2, 4, 5, 7, 9, 11],
-    });
+    chorus.conductor.key = Some(Key::new(p.root_midi + 5, vec![0, 2, 4, 5, 7, 9, 11]).unwrap());
     p.sections.push(chorus);
     p.instances.push(SectionInstance::new(1, 40, 16));
     p.validate().unwrap();
@@ -4027,10 +4025,7 @@ fn pickup_and_tail_harmony_clamps_negative_section_clock_without_underflow() {
 
     // Chorus at step 16..32 in D minor (root 62) with SecHarm (+2 on 0..8, +5 on 8..16).
     let mut chorus = Section::new(40, "Chorus", 16);
-    chorus.conductor.key = Some(Key {
-        root_midi: 62,
-        scale: p.scale.clone(),
-    });
+    chorus.conductor.key = Some(Key::new(62, p.scale.clone()).unwrap());
     chorus.conductor.harmony = Some(2);
     chorus.items = vec![
         // Pickup: song steps 12..20 (ContextMode::Own by default in_section)
@@ -4647,17 +4642,19 @@ fn variation_and_placement_exceptions_share_unified_step_change() {
     let chord_ev = NoteEvent::degree(1, 5)
         .with_velocity(Velocity::new(0.9).unwrap())
         .with_gate(NoteGate::new(1.0).unwrap())
-        .with_condition(StepCondition { every: 2, turn: 2 })
+        .with_condition(StepCondition::new(2, 2).unwrap())
         .with_chord(vec![ChordTone {
             pitch: Pitch::degree(7),
             velocity: Velocity::new(0.7).unwrap(),
             gate: NoteGate::new(1.0).unwrap(),
-        }]);
+        }])
+        .unwrap();
     let passing_ev = NoteEvent::degree(1, 6)
         .with_offset(0.5)
+        .unwrap()
         .with_velocity(Velocity::new(0.6).unwrap())
         .with_gate(NoteGate::new(0.5).unwrap())
-        .with_condition(StepCondition { every: 2, turn: 2 });
+        .with_condition(StepCondition::new(2, 2).unwrap());
     p.apply_transaction(&[
         Edit::SetVariationStep {
             node: 2,
@@ -4684,9 +4681,9 @@ fn variation_and_placement_exceptions_share_unified_step_change() {
     assert_eq!(pass[4][0].pitch, Pitch::degree(1));
     assert_eq!(pass[5].len(), 2, "turn 2 of 2 emits both sub-step events");
     assert_eq!(pass[5][0].pitch, Pitch::degree(5));
-    assert_eq!(pass[5][0].chord.len(), 1);
+    assert_eq!(pass[5][0].chord().len(), 1);
     assert_eq!(pass[5][1].pitch, Pitch::degree(6));
-    assert!((pass[5][1].offset - 0.5).abs() < 1e-6);
+    assert!((pass[5][1].offset() - 0.5).abs() < 1e-6);
     assert!(pass[6].is_empty());
     assert_eq!(pass[7][0].pitch, Pitch::degree(4));
 
@@ -4792,6 +4789,7 @@ fn variation_and_placement_exceptions_share_unified_step_change() {
             NoteEvent::midi(2, 72).with_velocity(Velocity::new(0.85).unwrap()),
             NoteEvent::midi(2, 76)
                 .with_offset(0.5)
+                .unwrap()
                 .with_velocity(Velocity::new(0.65).unwrap()),
         ],
     });
@@ -4844,7 +4842,8 @@ fn transform_velocity_and_bypass_enforce_can_bypass_and_inheritance() {
                         pitch: Pitch::degree(3),
                         velocity: Velocity::new(0.6).unwrap(),
                         gate: NoteGate::new(1.0).unwrap(),
-                    }]),
+                    }])
+                    .unwrap(),
                 NoteEvent::degree(1, 2)
                     .with_velocity(Velocity::new(0.8).unwrap())
                     .with_gate(NoteGate::new(1.0).unwrap()),
@@ -5715,10 +5714,7 @@ fn conductor_vs_voice_context_modes_pickup_clamping_and_instance_removal() {
     let verse = Section::new(50, "Verse", 128);
     let mut chorus = Section::new(51, "Chorus", 128);
     chorus.conductor = ConductorSlots {
-        key: Some(Key {
-            root_midi: 65, // F major
-            scale: vec![0, 2, 4, 5, 7, 9, 11],
-        }),
+        key: Some(Key::new(65, vec![0, 2, 4, 5, 7, 9, 11]).unwrap()), // F major
         harmony: Some(2),
         tempo: Some(128.0),
         feel: Some(0.0),
@@ -5736,10 +5732,7 @@ fn conductor_vs_voice_context_modes_pickup_clamping_and_instance_removal() {
     let inst_verse = SectionInstance::new(100, 50, 0);
     let inst_chorus1 = SectionInstance::new(101, 51, 128);
     let mut inst_chorus2 = SectionInstance::new(102, 51, 256);
-    inst_chorus2.conductor.key = Some(Key {
-        root_midi: 67, // G major beats Chorus section's F major!
-        scale: vec![0, 2, 4, 5, 7, 9, 11],
-    });
+    inst_chorus2.conductor.key = Some(Key::new(67, vec![0, 2, 4, 5, 7, 9, 11]).unwrap()); // G major beats Chorus section's F major!
     inst_chorus2.conductor.tempo = Some(132.0);
     p.instances.push(inst_verse);
     p.instances.push(inst_chorus1);
@@ -6928,7 +6921,7 @@ fn is_inline_node_sample_placement_step_and_adjacent_event_substep_invariants() 
             length_steps: 4,
             events: vec![
                 note_ev(0, 1, 0.4),
-                note_ev(0, 3, 0.4).with_offset(0.5),
+                note_ev(0, 3, 0.4).with_offset(0.5).unwrap(),
                 note_ev(1, 5, 0.4),
             ],
         },
@@ -6958,7 +6951,7 @@ fn is_inline_node_sample_placement_step_and_adjacent_event_substep_invariants() 
     let sampled_odd = p.resolve_placement(30, 1).unwrap();
     let compiled_odd = score.step_events(1);
     assert_eq!(sampled_odd.events.len(), compiled_odd.len());
-    assert!((sampled_odd.events[0].offset - compiled_odd[0].offset).abs() < 1e-4);
+    assert!((sampled_odd.events[0].offset() - compiled_odd[0].offset).abs() < 1e-4);
 
     // adjacent_event forward from (step 0, sub_step = None, tone = Some(0)) visits sub_step 1 at step 0!
     let cursor = crate::arrangement_view::EventCursor {
@@ -7148,7 +7141,7 @@ fn values_shift_honors_dynamic_shift_steps_and_swing_carryover_respects_context_
         "PickupOdd",
         NodeBody::Notes {
             length_steps: 16,
-            events: vec![NoteEvent::degree(15, 1).with_offset(0.8)],
+            events: vec![NoteEvent::degree(15, 1).with_offset(0.8).unwrap()],
         },
     ));
     sp.nodes.push(Node::named(
@@ -7164,10 +7157,7 @@ fn values_shift_honors_dynamic_shift_steps_and_swing_carryover_respects_context_
     // Section 1 starts at step 16 (`16..32`) with conductor `root_midi = 67` (G4)
     // and a 1-step pickup item (`start_step: -1, length_steps: 5` -> song steps `15..20`).
     let mut sec = Section::new(1, "Chorus", 16);
-    sec.conductor.key = Some(Key {
-        root_midi: 67,
-        scale: sp.scale.clone(),
-    });
+    sec.conductor.key = Some(Key::new(67, sp.scale.clone()).unwrap());
     let mut pickup_pl = Placement::new(1, 23, -1, 5);
     pickup_pl.context = ContextMode::Own;
     sec.items.push(Item::Play {

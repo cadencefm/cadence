@@ -2703,15 +2703,15 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
         "stacked polyphonic voices share step 0 event"
     );
     assert_eq!(
-        stacked[0].chord.len(),
+        stacked[0].chord().len(),
         1,
         "painting at a different pitch on step 0 must stack an independent voice without overwriting"
     );
     assert!(
-        (stacked[0].gate.as_f32() - stacked[0].chord[0].gate.as_f32()).abs() >= 1.0,
+        (stacked[0].gate.as_f32() - stacked[0].chord()[0].gate.as_f32()).abs() >= 1.0,
         "stacked voices retain independent painted durations ({} vs {})",
         stacked[0].gate,
-        stacked[0].chord[0].gate
+        stacked[0].chord()[0].gate
     );
 
     // 2. Clear Pitch Row removes only pitch A, keeping pitch B intact; Undo restores both.
@@ -2727,7 +2727,7 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
         _ => panic!("expected Notes body"),
     };
     assert_eq!(after_row_clear.len(), 1);
-    assert!(after_row_clear[0].chord.is_empty());
+    assert!(after_row_clear[0].chord().is_empty());
     app.author(cadence_app::HistoryStep::Undo).unwrap();
 
     // 3. Right-click `+ Stage` in Material Rack strip -> opens BranchPattern 8-petal radial;
@@ -4359,7 +4359,7 @@ fn roll_note_positions(app: &App, id: u64) -> Vec<(u32, u8, u8)> {
             .flat_map(|event| {
                 let pitch = |p| app.document().project().midi_of(p);
                 std::iter::once((event.step, pitch(event.pitch), event.velocity.to_midi_u7()))
-                    .chain(event.chord.iter().map(move |tone| {
+                    .chain(event.chord().iter().map(move |tone| {
                         (event.step, pitch(tone.pitch), tone.velocity.to_midi_u7())
                     }))
             })
@@ -4563,7 +4563,8 @@ fn piano_roll_drag_preserves_the_stationary_tone_when_crossing_a_chord() {
                 pitch: Pitch::Midi(61),
                 velocity: Velocity::new(0.9).unwrap(),
                 gate: Default::default(),
-            }])],
+            }])
+            .unwrap()],
     })
     .unwrap();
     if !app.layout().zoomed() {
@@ -4612,6 +4613,7 @@ fn piano_roll_drag_and_duplicate_target_the_later_hit_of_a_repeated_pitch() {
     let hit = |offset, velocity| {
         NoteEvent::midi(1, 60)
             .with_offset(offset)
+            .unwrap()
             .with_gate(NoteGate::new(0.25).unwrap())
             .with_velocity(Velocity::new(velocity).unwrap())
     };
@@ -4656,7 +4658,7 @@ fn piano_roll_drag_and_duplicate_target_the_later_hit_of_a_repeated_pitch() {
         events
             .iter()
             .filter(|e| app.document().project().midi_of(e.pitch) == 60)
-            .map(|e| (e.step, e.offset, e.velocity.as_f32()))
+            .map(|e| (e.step, e.offset(), e.velocity.as_f32()))
             .collect::<Vec<_>>()
     };
     let drag = |app: &mut App, start: [f32; 2], distance: f32, alt: bool| {

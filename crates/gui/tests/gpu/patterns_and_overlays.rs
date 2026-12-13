@@ -64,16 +64,19 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
                         .with_gate(NoteGate::new(0.5).unwrap()),
                     NoteEvent::midi(0, 64)
                         .with_offset(0.5)
+                        .unwrap()
                         .with_velocity(Velocity::new(0.76).unwrap())
                         .with_gate(NoteGate::new(0.45).unwrap()),
                     NoteEvent::midi(4, 67)
                         .with_velocity(Velocity::new(0.84).unwrap())
                         .with_gate(NoteGate::new(0.75).unwrap())
-                        .with_probability(0.65),
+                        .with_probability(0.65)
+                        .unwrap(),
                     NoteEvent::midi(8, 72)
                         .with_velocity(Velocity::new(0.90).unwrap())
                         .with_gate(NoteGate::new(1.0).unwrap())
-                        .with_retrigger(3),
+                        .with_retrigger(3)
+                        .unwrap(),
                     NoteEvent::midi(12, 65)
                         .with_velocity(Velocity::new(0.80).unwrap())
                         .with_gate(NoteGate::new(1.0).unwrap()),
@@ -103,18 +106,20 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
             Some(7),
             None,
         ]);
-        chord_events[0].chord = vec![
-            ChordTone {
-                pitch: Pitch::degree(3),
-                velocity: Velocity::new(0.8).unwrap(),
-                gate: NoteGate::new(2.75).unwrap(),
-            },
-            ChordTone {
-                pitch: Pitch::degree(5),
-                velocity: Velocity::new(0.8).unwrap(),
-                gate: NoteGate::new(0.75).unwrap(),
-            },
-        ];
+        chord_events[0]
+            .set_chord(vec![
+                ChordTone {
+                    pitch: Pitch::degree(3),
+                    velocity: Velocity::new(0.8).unwrap(),
+                    gate: NoteGate::new(2.75).unwrap(),
+                },
+                ChordTone {
+                    pitch: Pitch::degree(5),
+                    velocity: Velocity::new(0.8).unwrap(),
+                    gate: NoteGate::new(0.75).unwrap(),
+                },
+            ])
+            .unwrap();
         app.author(cadence_app::MaterialEdit::CreateNode {
             name: Some("ChordVisual".into()),
             body: NodeBody::Notes {
@@ -364,7 +369,8 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
                         events: vec![NoteEvent::degree(0, 6)
                             .with_velocity(Velocity::new(0.92).unwrap())
                             .with_gate(NoteGate::new(1.0).unwrap())
-                            .with_probability(0.75)],
+                            .with_probability(0.75)
+                            .unwrap()],
                     },
                     StepChange {
                         step: 6,

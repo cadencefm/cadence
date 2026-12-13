@@ -398,10 +398,10 @@ impl crate::view::FrameProjection<'_> {
                                 },
                                 ev.velocity.as_f32() * 100.0,
                                 ev.gate.as_f32(),
-                                if ev.chord.is_empty() {
+                                if ev.chord().is_empty() {
                                     String::new()
                                 } else {
-                                    format!(" · +{} chord tones", ev.chord.len())
+                                    format!(" · +{} chord tones", ev.chord().len())
                                 },
                                 if events.len() > 1 {
                                     format!(" · +{} sub-events", events.len() - 1)
@@ -1271,7 +1271,7 @@ impl crate::view::FrameProjection<'_> {
                 NodeValue::Notes(notes) => {
                     for note in notes {
                         for pitch in std::iter::once(note.pitch)
-                            .chain(note.chord.iter().map(|tone| tone.pitch))
+                            .chain(note.chord().iter().map(|tone| tone.pitch))
                         {
                             let midi = pitch.midi(root, scale);
                             markers
@@ -1477,7 +1477,7 @@ impl crate::view::FrameProjection<'_> {
                     .key
                     .as_ref()
                     .map_or((project.root_midi, project.scale.as_slice()), |k| {
-                        (k.root_midi, k.scale.as_slice())
+                        (k.root_midi(), k.scale())
                     });
                 let key_label = format!(
                     "{} {}",
@@ -1677,7 +1677,7 @@ pub fn compute_placement_density_bins(
                         let mut voices = 0usize;
                         for ev in &ev_buf {
                             step_vel = step_vel.max(ev.event.velocity.as_f32());
-                            voices += 1 + ev.event.chord.len();
+                            voices += 1 + ev.event.chord().len();
                         }
                         let density =
                             (step_vel * (0.72 + 0.07 * voices.min(4) as f32)).clamp(0.0, 1.0);
@@ -1759,13 +1759,13 @@ fn build_conductor_badges(
 ) -> Vec<SectionConductorBadge> {
     let mut badges = Vec::new();
     if let Some(key) = &conductor.key {
-        let flats = cadence_core::music::key_prefers_flats(key.root_midi, &key.scale);
+        let flats = cadence_core::music::key_prefers_flats(key.root_midi(), key.scale());
         badges.push(SectionConductorBadge {
             kind: SectionConductorBadgeKind::Conductor,
             label: format!(
                 "{} {}",
-                cadence_core::music::note_name_in_key(key.root_midi, flats),
-                cadence_core::music::scale_label(&key.scale)
+                cadence_core::music::note_name_in_key(key.root_midi(), flats),
+                cadence_core::music::scale_label(key.scale())
             ),
         });
     }
@@ -1887,19 +1887,24 @@ mod tests {
                 events: vec![
                     NoteEvent::note(0, Pitch::Midi(72))
                         .with_offset(0.0)
+                        .unwrap()
                         .with_gate(NoteGate::new(0.33).unwrap()),
                     NoteEvent::note(0, Pitch::Midi(76))
                         .with_offset(1.0 / 3.0)
+                        .unwrap()
                         .with_gate(NoteGate::new(0.33).unwrap()),
                     NoteEvent::note(0, Pitch::Midi(79))
                         .with_offset(2.0 / 3.0)
+                        .unwrap()
                         .with_gate(NoteGate::new(0.33).unwrap()),
                     NoteEvent::note(1, Pitch::Midi(81)),
                     NoteEvent::note(3, Pitch::Midi(74))
                         .with_offset(0.0)
+                        .unwrap()
                         .with_gate(NoteGate::new(0.5).unwrap()),
                     NoteEvent::note(3, Pitch::Midi(77))
                         .with_offset(0.5)
+                        .unwrap()
                         .with_gate(NoteGate::new(0.5).unwrap()),
                 ],
             },
@@ -1961,12 +1966,15 @@ mod tests {
                 events: vec![
                     NoteEvent::note(0, Pitch::Midi(72))
                         .with_offset(0.0)
+                        .unwrap()
                         .with_gate(NoteGate::new(0.33).unwrap()),
                     NoteEvent::note(0, Pitch::Midi(76))
                         .with_offset(1.0 / 3.0)
+                        .unwrap()
                         .with_gate(NoteGate::new(0.33).unwrap()),
                     NoteEvent::note(0, Pitch::Midi(79))
                         .with_offset(2.0 / 3.0)
+                        .unwrap()
                         .with_gate(NoteGate::new(0.33).unwrap()),
                     NoteEvent::note(1, Pitch::Midi(81)),
                 ],
@@ -2040,10 +2048,7 @@ mod tests {
             },
         ));
         let mut sec = Section::new(sec_id, "Chorus", 32);
-        sec.conductor.key = Some(Key {
-            root_midi: 65,
-            scale: vec![0, 2, 4, 5, 7, 9, 11],
-        });
+        sec.conductor.key = Some(Key::new(65, vec![0, 2, 4, 5, 7, 9, 11]).unwrap());
         sec.conductor.harmony = Some(harm_id);
         sec.conductor.tempo = Some(128.0);
         sec.conductor.feel = Some(0.0);

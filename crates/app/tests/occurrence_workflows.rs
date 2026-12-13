@@ -47,7 +47,8 @@ fn shared_chord_two_visit_project() -> Project {
                         velocity: Velocity::new(0.70).unwrap(),
                         gate: NoteGate::new(4.0).unwrap(),
                     },
-                ])],
+                ])
+                .unwrap()],
         },
     ));
     // Node 2: Harmony (0 degrees on steps 0..4, +2 degrees on steps 4..8).

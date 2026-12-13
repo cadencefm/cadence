@@ -220,7 +220,7 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
         .iter()
         .find(|ev| ev.step == step_idx)
         .expect("recorded note event");
-    assert_eq!(recorded.chord.len(), 1);
+    assert_eq!(recorded.chord().len(), 1);
 }
 
 /// The pinned rack is the second reader in D, while Score stays on the first
@@ -269,10 +269,7 @@ fn pinned_midi_phrase(scope: MaterialEditScope) -> App {
     project.sections.push(section);
     project.instances.push(SectionInstance::new(40, 30, 0));
     let mut repeat = SectionInstance::new(41, 30, 32);
-    repeat.conductor.key = Some(Key {
-        root_midi: 62,
-        scale: project.scale.clone(),
-    });
+    repeat.conductor.key = Some(Key::new(62, project.scale.clone()).unwrap());
     project.instances.push(repeat);
     let mut app = App::new_in_memory(project, "/studio/verse.json".into()).unwrap();
     app.pointer_score(ScoreOp::OpenArrangePlacement {
@@ -675,13 +672,13 @@ fn recorded_chord_survives_midi_loss_reattack_and_reconnection_on_the_same_step(
         .authored_notes_at(node, step)
         .unwrap();
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].chord.len(), 2);
+    assert_eq!(events[0].chord().len(), 2);
     assert_eq!(
         events[0].velocity,
         cadence_core::domain::Velocity::from_midi_u7(85)
     );
     assert_eq!(
-        events[0].chord[0].velocity,
+        events[0].chord()[0].velocity,
         cadence_core::domain::Velocity::from_midi_u7(70)
     );
     assert!(app

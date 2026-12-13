@@ -6,8 +6,7 @@ use crate::editing::{
 };
 use crate::editing::{NoteEdit, RhythmChange, StepEdit, StepVoiceSlot};
 use cadence_core::domain::NoteGate;
-use cadence_core::music::MAX_RETRIGGER;
-use cadence_core::music::{ChordTone, MAX_CHORD_TONES};
+use cadence_core::music::{ChordTone, MAX_RETRIGGER};
 
 impl SelectionPlan<'_> {
     pub(super) fn delete_voice(
@@ -79,16 +78,11 @@ impl SelectionPlan<'_> {
             .with_gate(gate.map_or(NoteGate::DEFAULT, NoteGate::clamped));
         let velocity = note.velocity;
         if let Some(event) = events.first_mut() {
-            ensure!(
-                event.chord.len() < MAX_CHORD_TONES,
-                "Event already has maximum {} chord voices",
-                MAX_CHORD_TONES + 1
-            );
-            event.chord.push(ChordTone {
+            event.push_chord_tone(ChordTone {
                 pitch,
                 velocity,
                 gate: note.gate,
-            });
+            })?;
         } else {
             events.push(note);
         }
@@ -174,7 +168,7 @@ impl SelectionPlan<'_> {
                 let events = self.material.notes_at(dst_step)?;
                 if !duplicate {
                     if events.iter().any(|event| {
-                        event.offset == src_voice.properties.offset
+                        event.offset() == src_voice.properties.offset
                             && event_contains_midi(event, dst_root, dst_scale, to_midi)
                     }) {
                         return Ok(EditDecision::Unchanged);
@@ -194,7 +188,7 @@ impl SelectionPlan<'_> {
                 dst_step,
                 new_pitch,
                 src_voice.properties,
-            );
+            )?;
             dest
         };
         let voice = step_voices_sorted_in_key(dst_root, dst_scale, &dst_events)
@@ -465,10 +459,11 @@ impl SelectionPlan<'_> {
                         None
                     }
                     VoiceEdit::Retrigger(delta) => {
-                        event.retrigger = event
-                            .retrigger
+                        let next = event
+                            .retrigger()
                             .saturating_add_signed(delta)
                             .clamp(1, MAX_RETRIGGER);
+                        event.set_retrigger(next)?;
                         None
                     }
                     VoiceEdit::Offset {
@@ -476,7 +471,7 @@ impl SelectionPlan<'_> {
                         grid,
                         repeat,
                     } => {
-                        event.offset = editing::nudge_offset(event.offset, direction, grid);
+                        event.set_offset(editing::nudge_offset(event.offset(), direction, grid))?;
                         gesture(repeat)
                     }
                     VoiceEdit::Sculpt(field, edit) => {
@@ -569,11 +564,6 @@ impl SelectionPlan<'_> {
                 .copied()
                 .context("Active step has no voices")?;
             let owner_idx = highest.slot.event_index().min(events.len() - 1);
-            ensure!(
-                events[owner_idx].chord.len() < MAX_CHORD_TONES,
-                "Event already has maximum {} chord voices",
-                MAX_CHORD_TONES + 1
-            );
             let pitch = match highest.pitch {
                 Pitch::Degree { degree, .. } => Pitch::degree(degree).shifted_degrees(2),
                 fixed @ Pitch::Midi(_) => fixed.nudged(1, false),
@@ -583,10 +573,10 @@ impl SelectionPlan<'_> {
                 velocity: highest.properties.velocity,
                 gate: highest.properties.gate,
             };
-            events[owner_idx].chord.push(tone);
+            events[owner_idx].push_chord_tone(tone)?;
             let slot = StepVoiceSlot::Chord {
                 event: owner_idx,
-                tone: events[owner_idx].chord.len() - 1,
+                tone: events[owner_idx].chord().len() - 1,
             };
             let midi = tone.pitch.midi(root_midi, scale);
             (slot, midi, tone.velocity.as_f32())

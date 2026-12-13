@@ -226,8 +226,8 @@ impl Document {
             Some(k) => format!(
                 "{} key → {} {}",
                 section.name,
-                cadence_core::music::note_name(k.root_midi),
-                cadence_core::music::scale_label(&k.scale)
+                cadence_core::music::note_name(k.root_midi()),
+                cadence_core::music::scale_label(k.scale())
             ),
             None => format!("{} key → Song", section.name),
         };

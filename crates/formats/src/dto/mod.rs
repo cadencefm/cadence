@@ -15,8 +15,8 @@ use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{Boundary, EditTiming, Id, LiveTiming};
 use cadence_core::mixer::{EffectParam, OutParam, RackRef};
 use cadence_core::music::{
-    ChordTone, EndRule, NoteEvent, Pitch, StepChange, StepCondition, TimeSignature, DEFAULT_GATE,
-    DEFAULT_VELOCITY,
+    ChordTone, EndRule, NoteEvent, NoteEventSpec, Pitch, StepChange, StepCondition, TimeSignature,
+    DEFAULT_GATE, DEFAULT_VELOCITY,
 };
 use cadence_core::params::{
     ChoiceEnum, ConductorSlotParam, InstrumentParam, ModuleParam, NodeParam, ParamRef, RackParam,
@@ -183,18 +183,17 @@ impl StepConditionDto {
 impl From<StepCondition> for StepConditionDto {
     fn from(c: StepCondition) -> Self {
         Self {
-            turn: c.turn,
-            every: c.every,
+            turn: c.turn(),
+            every: c.every(),
         }
     }
 }
 
-impl From<StepConditionDto> for StepCondition {
-    fn from(dto: StepConditionDto) -> Self {
-        Self {
-            turn: dto.turn,
-            every: dto.every,
-        }
+impl TryFrom<StepConditionDto> for StepCondition {
+    type Error = anyhow::Error;
+
+    fn try_from(dto: StepConditionDto) -> Result<Self> {
+        Self::new(dto.turn, dto.every)
     }
 }
 
@@ -322,16 +321,16 @@ impl From<&NoteEvent> for NoteEventDto {
         let (degree, accidental, midi) = pitch_to_fields(event.pitch);
         Self {
             step: event.step,
-            offset: event.offset,
+            offset: event.offset(),
             degree,
             accidental,
             midi,
             velocity: event.velocity.as_f32(),
             gate: event.gate.as_f32(),
             condition: event.condition.into(),
-            probability: event.probability,
-            retrigger: event.retrigger,
-            chord: event.chord.iter().copied().map(Into::into).collect(),
+            probability: event.probability(),
+            retrigger: event.retrigger(),
+            chord: event.chord().iter().copied().map(Into::into).collect(),
         }
     }
 }
@@ -345,13 +344,13 @@ impl TryFrom<NoteEventDto> for NoteEvent {
             .into_iter()
             .map(ChordTone::try_from)
             .collect::<Result<Vec<_>>>()?;
-        Ok(Self {
+        Self::from_spec(NoteEventSpec {
             step: dto.step,
             offset: dto.offset,
             pitch: fields_to_pitch(dto.degree, dto.accidental, dto.midi)?,
             velocity: dto.velocity.try_into()?,
             gate: dto.gate.try_into()?,
-            condition: dto.condition.into(),
+            condition: dto.condition.try_into()?,
             probability: dto.probability,
             retrigger: dto.retrigger,
             chord,

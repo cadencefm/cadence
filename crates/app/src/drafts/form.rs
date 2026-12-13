@@ -508,7 +508,7 @@ pub(super) fn parse_section_key(
             )
         })?,
     };
-    Ok(Some(Key { root_midi, scale }))
+    Ok(Some(Key::new(root_midi, scale)?))
 }
 
 pub(super) fn parse_section_tempo(raw: &str) -> Result<Option<f64>> {

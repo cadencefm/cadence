@@ -528,7 +528,7 @@ mod tests {
             app.status()
         );
         let sec = app.document().project().sections.last().unwrap().clone();
-        assert_eq!(sec.conductor.key.as_ref().map(|k| k.root_midi), Some(65));
+        assert_eq!(sec.conductor.key.as_ref().map(|k| k.root_midi()), Some(65));
         assert_eq!(sec.conductor.tempo, Some(132.0));
         assert!(sec.conductor.feel.is_some_and(|f| (f - 0.15).abs() < 1e-4));
 

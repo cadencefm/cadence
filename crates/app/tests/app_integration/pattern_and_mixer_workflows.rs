@@ -139,7 +139,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
                         velocity: Velocity::new(0.8).unwrap(),
                         gate: NoteGate::new(1.0).unwrap(),
                     },
-                ])],
+                ])
+                .unwrap()],
         },
     })
     .unwrap();

@@ -223,8 +223,8 @@ impl WorkflowDraft {
                     ) {
                         extras.push(format!(
                             "{} {}",
-                            note_name(k.root_midi),
-                            scale_label(&k.scale)
+                            note_name(k.root_midi()),
+                            scale_label(k.scale())
                         ));
                     }
                     if let Some(n) = section.harmony.and_then(|id| project.node(id)) {

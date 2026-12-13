@@ -319,13 +319,13 @@ fn format_preview(project: &Project, value: &NodeValue) -> String {
         NodeValue::Notes(events) if !events.is_empty() => {
             let ev = &events[0];
             let mut label = note_name(project.midi_of(ev.pitch));
-            if !ev.chord.is_empty() {
-                label.push_str(&format!("+{}", ev.chord.len()));
+            if !ev.chord().is_empty() {
+                label.push_str(&format!("+{}", ev.chord().len()));
             }
             if events.len() > 1 {
                 label.push_str(&format!("…×{}", events.len()));
-            } else if ev.retrigger > 1 {
-                label.push_str(&format!("×{}", ev.retrigger));
+            } else if ev.retrigger() > 1 {
+                label.push_str(&format!("×{}", ev.retrigger()));
             }
             label
         }

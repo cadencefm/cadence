@@ -270,10 +270,13 @@ pub fn build_showcase_project() -> (Project, PathBuf) {
     let verse = Section::new(verse_id, "Verse", 8 * 16);
     let mut chorus = Section::new(chorus_id, "Chorus", 8 * 16);
     chorus.conductor = ConductorSlots {
-        key: Some(Key {
-            root_midi: parse_root_midi("F4").unwrap(),
-            scale: named_scale("major").unwrap(),
-        }),
+        key: Some(
+            Key::new(
+                parse_root_midi("F4").unwrap(),
+                named_scale("major").unwrap(),
+            )
+            .unwrap(),
+        ),
         harmony: Some(lift_harm_id),
         tempo: Some(128.0),
         feel: Some(0.0),

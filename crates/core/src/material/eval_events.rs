@@ -7,7 +7,7 @@ use super::{
 };
 use crate::domain::{NoteGate, Velocity};
 use crate::evaluate::EvaluatedEvent;
-use crate::music::{self, NoteEvent, StepCondition};
+use crate::music::{self, NoteEvent};
 use crate::params::NodeParam;
 use anyhow::{bail, ensure, Context, Result};
 
@@ -32,7 +32,7 @@ fn bake_carryover_key_if_changed(
     if matches!(event.pitch, music::Pitch::Degree { .. }) {
         event.pitch = music::Pitch::Midi(prev_ctx.midi_of(event.pitch));
     }
-    for tone in &mut event.chord {
+    for tone in event.chord_tones_mut() {
         if matches!(tone.pitch, music::Pitch::Degree { .. }) {
             tone.pitch = music::Pitch::Midi(prev_ctx.midi_of(tone.pitch));
         }
@@ -74,52 +74,52 @@ impl Project {
             return;
         }
         if sorted.len() > 1 {
-            sorted.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+            sorted.sort_by(|a, b| a.offset().total_cmp(&b.offset()));
         }
         let cycle = time.div_euclid(period.max(1));
         for (idx, ev) in sorted.iter().enumerate() {
             if check_condition && !ev.condition.is_always() {
-                let every = i64::from(ev.condition.every.max(1));
-                let turn = i64::from(ev.condition.turn.saturating_sub(1));
+                let every = i64::from(ev.condition.every());
+                let turn = i64::from(ev.condition.turn() - 1);
                 if cycle.rem_euclid(every) != turn {
                     continue;
                 }
             }
-            if ev.probability < 1.0
-                && (ev.probability <= 0.0
-                    || crate::evaluate::det_hash(0, source_id, time, idx as u32) >= ev.probability)
+            let prob = ev.probability();
+            if prob < 1.0
+                && (prob <= 0.0
+                    || crate::evaluate::det_hash(0, source_id, time, idx as u32) >= prob)
             {
                 continue;
             }
             let mut base = (*ev).clone();
-            base.condition = StepCondition::ALWAYS;
-            base.probability = 1.0;
-            base.retrigger = 1;
+            base.clear_triggers();
             shift_degrees(&mut base, ctx.harmony);
 
-            let n = ev.retrigger.clamp(1, music::MAX_RETRIGGER);
+            let n = ev.retrigger();
             if n <= 1 {
-                let offset = ev.offset.clamp(0.0, 0.9999);
-                base.offset = offset;
+                let offset = ev.offset();
+                base.set_offset_clamped(offset);
                 out.push(EvaluatedEvent {
                     offset,
                     event: base,
                     controls: Vec::new(),
                 });
             } else {
+                let ev_offset = ev.offset();
                 let next_offset = sorted[idx + 1..]
                     .iter()
-                    .find(|other| other.offset > ev.offset + 1e-6)
-                    .map_or(1.0_f32, |other| other.offset);
-                let span = (next_offset - ev.offset).max(1e-4);
+                    .find(|other| other.offset() > ev_offset + 1e-6)
+                    .map_or(1.0_f32, |other| other.offset());
+                let span = (next_offset - ev_offset).max(1e-4);
                 let step_span = span / f32::from(n);
                 let gate_div = f32::from(n);
                 for k in 0..n {
-                    let offset = (ev.offset + f32::from(k) * step_span).clamp(0.0, 0.9999);
+                    let offset = (ev_offset + f32::from(k) * step_span).clamp(0.0, 0.9999);
                     let mut hit = base.clone();
-                    hit.offset = offset;
+                    hit.set_offset_clamped(offset);
                     hit.gate = NoteGate::clamped(hit.gate.as_f32() / gate_div);
-                    for tone in &mut hit.chord {
+                    for tone in hit.chord_tones_mut() {
                         tone.gate = NoteGate::clamped(tone.gate.as_f32() / gate_div);
                     }
                     out.push(EvaluatedEvent {
@@ -430,7 +430,7 @@ impl Project {
                         controls: ev.controls.clone(),
                     });
                 }
-                for t in &ev.event.chord {
+                for t in ev.event.chord() {
                     if back == 0 || (ev.offset + t.gate.as_f32()) > back as f32 {
                         pitches.push(ArpTone {
                             source_step: time - back,
@@ -621,7 +621,7 @@ impl Project {
                         )?;
                         for ev in &mut out[start..] {
                             ev.event.velocity = ev.event.velocity.scaled(factor);
-                            for tone in &mut ev.event.chord {
+                            for tone in ev.event.chord_tones_mut() {
                                 tone.velocity = tone.velocity.scaled(factor);
                             }
                         }
@@ -653,7 +653,7 @@ impl Project {
                                 .clamp(0.0, 1.0);
                             ev.event.velocity =
                                 Velocity::clamped((ev.event.velocity.as_f32() * v).max(0.01));
-                            for tone in &mut ev.event.chord {
+                            for tone in ev.event.chord_tones_mut() {
                                 tone.velocity =
                                     Velocity::clamped((tone.velocity.as_f32() * v).max(0.01));
                             }
@@ -668,7 +668,7 @@ impl Project {
                                     )?
                                     .clamp(0.05, 1.0);
                                 ev.event.gate = ev.event.gate.scaled(g * 2.0);
-                                for tone in &mut ev.event.chord {
+                                for tone in ev.event.chord_tones_mut() {
                                     tone.gate = tone.gate.scaled(g * 2.0);
                                 }
                             }
@@ -752,9 +752,9 @@ impl Project {
                             .clamp(i32::from(music::MIN_DEGREE), i32::from(music::MAX_DEGREE))
                                 as i16;
                             let mut event = NoteEvent::degree(0, degree)
-                                .with_offset(offset)
                                 .with_velocity(velocity)
                                 .with_gate(gate);
+                            event.set_offset_clamped(offset);
                             shift_degrees(&mut event, ctx.harmony);
                             out.push(EvaluatedEvent {
                                 offset,
@@ -783,10 +783,10 @@ impl Project {
                                     let new_off =
                                         ((exact_src - src_start) / rate).clamp(0.0, 0.9999) as f32;
                                     ev.offset = new_off;
-                                    ev.event.offset = new_off;
+                                    ev.event.set_offset_clamped(new_off);
                                     ev.event.gate =
                                         NoteGate::clamped(ev.event.gate.as_f32() / rate as f32);
-                                    for tone in &mut ev.event.chord {
+                                    for tone in ev.event.chord_tones_mut() {
                                         tone.gate =
                                             NoteGate::clamped(tone.gate.as_f32() / rate as f32);
                                     }
@@ -824,7 +824,7 @@ impl Project {
                                     if shifted < 1.0 {
                                         let off = (shifted as f32).clamp(0.0, 0.9999);
                                         ev.offset = off;
-                                        ev.event.offset = off;
+                                        ev.event.set_offset_clamped(off);
                                         out.push(ev);
                                     }
                                 }
@@ -854,7 +854,7 @@ impl Project {
                                         if shifted >= 1.0 {
                                             let off = ((shifted - 1.0) as f32).clamp(0.0, 0.9999);
                                             ev.offset = off;
-                                            ev.event.offset = off;
+                                            ev.event.set_offset_clamped(off);
                                             bake_carryover_key_if_changed(
                                                 &prev_ctx,
                                                 ctx,
@@ -911,12 +911,12 @@ impl Project {
                                     };
                                     let mut hit = ev.event.clone();
                                     let scale = (1.0 - 0.05 * f32::from(k)).max(0.5);
-                                    hit.offset = off;
+                                    hit.set_offset_clamped(off);
                                     hit.velocity = Velocity::clamped(
                                         (hit.velocity.as_f32() * scale).max(0.05),
                                     );
                                     hit.gate = hit.gate.scaled(step_span);
-                                    for tone in &mut hit.chord {
+                                    for tone in hit.chord_tones_mut() {
                                         tone.velocity = Velocity::clamped(
                                             (tone.velocity.as_f32() * scale).max(0.05),
                                         );
@@ -993,7 +993,7 @@ impl Project {
                                     0.0
                                 };
                                 ev.offset = off;
-                                ev.event.offset = off;
+                                ev.event.set_offset_clamped(off);
                                 out.push(ev);
                             }
                         } else {
@@ -1008,7 +1008,7 @@ impl Project {
                             for mut ev in tmp.drain(..) {
                                 if ev.offset <= 1e-6 {
                                     ev.offset = 0.0;
-                                    ev.event.offset = 0.0;
+                                    ev.event.set_offset_clamped(0.0);
                                     out.push(ev);
                                 }
                             }
@@ -1024,7 +1024,7 @@ impl Project {
                                 if ev.offset > 1e-6 {
                                     let off = (1.0 - ev.offset).clamp(0.0, 0.9999);
                                     ev.offset = off;
-                                    ev.event.offset = off;
+                                    ev.event.set_offset_clamped(off);
                                     out.push(ev);
                                 }
                             }
@@ -1079,14 +1079,15 @@ impl Project {
                             depth,
                             memo,
                             |tone, off, sub_span| {
+                                let mut event = NoteEvent::note(0, tone.pitch)
+                                    .with_velocity(tone.velocity)
+                                    .with_gate(NoteGate::clamped(
+                                        (0.72 * sub_span).clamp(0.08, 2.0),
+                                    ));
+                                event.set_offset_clamped(off);
                                 out.push(EvaluatedEvent {
                                     offset: off,
-                                    event: NoteEvent::note(0, tone.pitch)
-                                        .with_offset(off)
-                                        .with_velocity(tone.velocity)
-                                        .with_gate(NoteGate::clamped(
-                                            (0.72 * sub_span).clamp(0.08, 2.0),
-                                        )),
+                                    event,
                                     controls: tone.controls.clone(),
                                 });
                             },
@@ -1148,7 +1149,7 @@ impl Project {
                         };
                         for ev in &mut out[start..] {
                             ev.event.pitch = folded(ev.event.pitch);
-                            for tone in &mut ev.event.chord {
+                            for tone in ev.event.chord_tones_mut() {
                                 tone.pitch = folded(tone.pitch);
                             }
                         }
