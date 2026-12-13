@@ -12,6 +12,7 @@ Read [`ARCHITECTURE.md`](ARCHITECTURE.md) and this file before designing, editin
 
 ### Planning and parallel ownership
 
+- **Feature freeze.** Read the temporary [ownership review](REFACTOR.md) before taking work. Limit changes to correctness, encapsulation, consolidation and verification. Defer new features, workflow changes and visual polish. Update the affected file checklist and evidence in the same change. There is no line-count target.
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/spec/`](docs/spec/lenses-and-interaction.md) describe the target contracts. [GitHub Issues](https://github.com/cadencefm/cadence/issues) tracks open implementation work, defects and cleanup. [Milestones](https://github.com/cadencefm/cadence/milestones) group agreed release requirements. Preserve unfinished work when closing verified parts.
 - Before changing a subsystem, identify the owning type, the authoritative transition or calculation, and the related issues and dependencies. Fix a missing boundary before extending behavior that relies on it. Report unresolved gaps with a concrete source location, consequence and verification criterion. Link the existing issue when one applies.
 - Parallel assignments need explicit file or API ownership. Coordinate shared type changes before migrating call sites. Integration includes testing the combined tree and exercising the user workflow. Passing an isolated crate suite alone cannot close a cross-crate item.
