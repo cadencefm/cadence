@@ -709,9 +709,9 @@ fn shipped_agent_session_routes_the_derived_phrase_to_a_reverb_return() {
             ..
         }
     ));
-    let send = &project.rack(lane.rack).unwrap().out.sends[0];
-    assert_eq!(send.amount, 0.2);
-    let room = project.rack(send.target).unwrap();
+    let send = &project.rack(lane.rack).unwrap().out().sends()[0];
+    assert_eq!(send.amount(), 0.2);
+    let room = project.rack(send.target()).unwrap();
     assert!(room.role().is_return());
     assert_eq!(room.chain[0].kind.tag(), EffectKindTag::Reverb);
 }

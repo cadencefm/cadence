@@ -923,7 +923,7 @@ fn render_stems_inner(
             if bus.role() != RackRole::Bus {
                 return false;
             }
-            out = bus.out.output;
+            out = bus.out().output();
         }
         false
     };
@@ -931,7 +931,7 @@ fn render_stems_inner(
     let mut jobs = vec![(master_score, MASTER_FILE.to_owned())];
     let mut stem_paths = Vec::new();
     for rack in project.voice_racks() {
-        if flags.rack_muted(RackRef::Rack(rack.id)) || is_ancestor_bus_muted(rack.out.output) {
+        if flags.rack_muted(RackRef::Rack(rack.id)) || is_ancestor_bus_muted(rack.out().output()) {
             continue;
         }
         let mut solo_flags = flags.clone();

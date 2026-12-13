@@ -1812,12 +1812,7 @@ impl Project {
 
     /// Resolve the terminal [`OutStrip`] for any [`RackRef`] (`Master` or user `Rack`).
     pub fn rack_out(&self, rack: RackRef) -> Option<&OutStrip> {
-        self.rack_ref(rack).map(|r| &r.out)
-    }
-
-    /// Mutably resolve the terminal [`OutStrip`] for any [`RackRef`].
-    pub fn rack_out_mut(&mut self, rack: RackRef) -> Option<&mut OutStrip> {
-        self.rack_ref_mut(rack).map(|r| &mut r.out)
+        self.rack_ref(rack).map(Rack::out)
     }
 
     /// Resolve the stereo effect chain slice for any [`RackRef`].
@@ -1969,7 +1964,7 @@ impl Project {
                     .flat_map(|i| i.overrides.iter().map(Item::id)),
             )
             .chain(self.all_effects().map(|x| x.id))
-            .chain(self.ducks.iter().map(|x| x.id))
+            .chain(self.ducks.iter().map(Duck::id))
             .chain(self.modulations.iter().map(|x| x.id))
             .max()
             .unwrap_or(0)

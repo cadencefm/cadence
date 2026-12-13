@@ -902,7 +902,7 @@ impl Catalog {
                                 "Voice · {zones}z/{mods}m → {} · {} FX",
                                 crate::workspace::mixer::label(
                                     view.playback.document().project(),
-                                    r.out.output
+                                    r.out().output()
                                 ),
                                 r.chain.len()
                             )
@@ -912,7 +912,7 @@ impl Catalog {
                             r.role().label(),
                             crate::workspace::mixer::label(
                                 view.playback.document().project(),
-                                r.out.output
+                                r.out().output()
                             ),
                             r.chain.len()
                         ),

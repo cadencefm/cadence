@@ -1184,7 +1184,7 @@ impl TileWorkspace {
                 .iter()
                 .map(|d| d.id)
                 .eq(new.chain.iter().map(|d| d.id))
-                && old.out.sends == new.out.sends
+                && old.out().sends() == new.out().sends()
             {
                 continue;
             }

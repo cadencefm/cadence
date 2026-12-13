@@ -57,8 +57,7 @@ impl PlanBuilder<'_> {
             .assets
             .materialize_sound_choice(self.io, &spec.sound, true)?;
         let id = self.ids.allocate()?;
-        let mut rack = Rack::voice(id, spec.name.clone(), patch);
-        rack.out.output = spec.output;
+        let rack = Rack::voice(id, spec.name.clone(), patch).with_output(spec.output)?;
         self.edits.push(Edit::CreateRack { rack });
         self.destination = Some(EditFocus::Visit(Visit::Rack(RackRef::Rack(id))));
         Ok(id)
@@ -310,13 +309,11 @@ impl WorkflowPlan {
             }
             WorkflowPlan::BusRack { name, role, output } => {
                 let id = builder.ids.allocate()?;
-                let mut rack = match role {
+                let rack = match role {
                     RackRole::Return => Rack::return_rack(id, name.clone()),
                     _ => Rack::bus(id, name.clone()),
-                };
-                if rack.role() == RackRole::Bus {
-                    rack.out.output = *output;
                 }
+                .with_output(*output)?;
                 builder.edits.push(Edit::CreateRack { rack });
                 builder.destination = Some(EditFocus::Visit(Visit::Rack(RackRef::Rack(id))));
                 format!("Created {} Rack {name}", role.label())
@@ -347,14 +344,14 @@ impl WorkflowPlan {
             } => {
                 let duck_id = id.map_or_else(|| builder.ids.allocate(), Ok)?;
                 builder.edits.push(Edit::PutDuck {
-                    duck: Duck {
-                        id: duck_id,
-                        name: name.clone(),
-                        source_lane: *source_lane,
-                        target: *target,
-                        depth: *depth,
-                        recovery_ms: *recovery_ms,
-                    },
+                    duck: Duck::new(
+                        duck_id,
+                        name.clone(),
+                        *source_lane,
+                        *target,
+                        *depth,
+                        *recovery_ms,
+                    )?,
                 });
                 if !graph {
                     builder.destination = Some(EditFocus::Visit(Visit::Rack(*target)));
@@ -551,7 +548,7 @@ mod tests {
         app.key(ctrl_enter).unwrap();
         assert_eq!(app.document().project().ducks.len(), ducks_before + 1);
         let duck = app.document().project().ducks.last().unwrap();
-        assert!(app.document().project().lane(duck.source_lane).is_some());
+        assert!(app.document().project().lane(duck.source_lane()).is_some());
 
         // 4. Modulation commits a Score `ParamRef::Lane` target atomically.
         let mods_before = app.document().project().modulations.len();

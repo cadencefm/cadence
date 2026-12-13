@@ -144,7 +144,7 @@ impl WorkflowDraft {
                 r.name.clone(),
                 format!(
                     "Rack ({zones}z) → {} · #{}",
-                    rack_display_name(project, r.out.output),
+                    rack_display_name(project, r.out().output()),
                     r.id
                 ),
             );

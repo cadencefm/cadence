@@ -258,7 +258,7 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
     let norm_40 = OutParam::Gain.normalize(0.40);
     let norm_90 = OutParam::Gain.normalize(0.90);
     let norm_song =
-        OutParam::Gain.normalize(app.document().project().rack(rack_id).unwrap().out.gain);
+        OutParam::Gain.normalize(app.document().project().rack(rack_id).unwrap().out().gain());
     let gain_at = |auto: &cadence_core::mixer::MixerAutomation, step: u32| {
         auto.points
             .iter()

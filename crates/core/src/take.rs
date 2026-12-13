@@ -507,8 +507,10 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
             }
             Some(prev) => {
                 let name = (prev.name != rack.name).then(|| rack.name.clone());
-                let output = (prev.out.output != rack.out.output).then_some(rack.out.output);
-                let sends = (prev.out.sends != rack.out.sends).then(|| rack.out.sends.clone());
+                let output =
+                    (prev.out().output() != rack.out().output()).then_some(rack.out().output());
+                let sends =
+                    (prev.out().sends() != rack.out().sends()).then(|| rack.out().sends().to_vec());
                 if name.is_some() || output.is_some() || sends.is_some() {
                     edits.push(Edit::UpdateRackMeta {
                         id: rack.id,
@@ -525,43 +527,43 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
                         });
                     }
                 }
-                if prev.out.gain != rack.out.gain {
+                if prev.out().gain() != rack.out().gain() {
                     edits.push(Edit::SetParam {
                         address: ParamRef::Out {
                             rack: RackRef::Rack(rack.id),
                             param: OutParam::Gain,
                         },
-                        value: rack.out.gain,
+                        value: rack.out().gain(),
                     });
                 }
-                if prev.out.pan != rack.out.pan {
+                if prev.out().pan() != rack.out().pan() {
                     edits.push(Edit::SetParam {
                         address: ParamRef::Out {
                             rack: RackRef::Rack(rack.id),
                             param: OutParam::Pan,
                         },
-                        value: rack.out.pan,
+                        value: rack.out().pan(),
                     });
                 }
             }
         }
     }
-    if before.master.out.gain != after.master.out.gain {
+    if before.master.out().gain() != after.master.out().gain() {
         edits.push(Edit::SetParam {
             address: ParamRef::Out {
                 rack: RackRef::Master,
                 param: OutParam::Gain,
             },
-            value: after.master.out.gain,
+            value: after.master.out().gain(),
         });
     }
-    if before.master.out.pan != after.master.out.pan {
+    if before.master.out().pan() != after.master.out().pan() {
         edits.push(Edit::SetParam {
             address: ParamRef::Out {
                 rack: RackRef::Master,
                 param: OutParam::Pan,
             },
-            value: after.master.out.pan,
+            value: after.master.out().pan(),
         });
     }
 
@@ -656,13 +658,13 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
         let prev_rack = before.rack_ref(rack_ref);
         if let Some(prev) = prev_rack {
             for prev_link in &prev.mod_links {
-                let keep = after_rack.mod_link(prev_link.id).is_some_and(|al| {
-                    al.from_mod == prev_link.from_mod && al.target == prev_link.target
+                let keep = after_rack.mod_link(prev_link.id()).is_some_and(|al| {
+                    al.from_mod() == prev_link.from_mod() && al.target() == prev_link.target()
                 });
                 if !keep {
                     edits.push(Edit::RemoveRackModLink {
                         rack: rack_ref,
-                        link: prev_link.id,
+                        link: prev_link.id(),
                     });
                 }
             }
@@ -722,20 +724,20 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
         }
         for link in &after_rack.mod_links {
             let prev_link = prev_rack
-                .and_then(|pr| pr.mod_link(link.id))
-                .filter(|pl| pl.from_mod == link.from_mod && pl.target == link.target);
+                .and_then(|pr| pr.mod_link(link.id()))
+                .filter(|pl| pl.from_mod() == link.from_mod() && pl.target() == link.target());
             match prev_link {
                 None => edits.push(Edit::AddRackModLink {
                     rack: rack_ref,
                     link: *link,
                 }),
-                Some(pl) if pl.amount != link.amount => {
+                Some(pl) if pl.amount() != link.amount() => {
                     edits.push(Edit::SetParam {
                         address: ParamRef::RackModLink {
                             rack: rack_ref,
-                            link: link.id,
+                            link: link.id(),
                         },
-                        value: link.amount,
+                        value: link.amount(),
                     });
                 }
                 Some(_) => {}
@@ -784,7 +786,7 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
         }
     }
     for d in &after.ducks {
-        if before.ducks.iter().find(|b| b.id == d.id) != Some(d) {
+        if before.ducks.iter().find(|b| b.id() == d.id()) != Some(d) {
             edits.push(Edit::PutDuck { duck: d.clone() });
         }
     }
@@ -798,8 +800,8 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
 
     // Removals second (in reverse dependency order: modulations before macros/targets).
     for d in &before.ducks {
-        if !after.ducks.iter().any(|a| a.id == d.id) {
-            edits.push(Edit::RemoveDuck { id: d.id });
+        if !after.ducks.iter().any(|a| a.id() == d.id()) {
+            edits.push(Edit::RemoveDuck { id: d.id() });
         }
     }
     for m in &before.modulations {
@@ -1149,7 +1151,7 @@ mod tests {
         // 1. Metadata-only change (name + output) on existing Voice Rack 0.
         let rack0_id = modified.racks[0].id;
         modified.racks[0].name = "Lead Prime".into();
-        modified.racks[0].out.output = RackRef::Master;
+        modified.racks[0].set_output(RackRef::Master).unwrap();
         // 2. Voice-patch-only change on existing Voice Rack 1.
         let rack1_id = modified.racks[1].id;
         let filter_target = crate::params::InstrumentParam::Module {

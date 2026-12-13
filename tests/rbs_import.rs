@@ -639,7 +639,7 @@ fn delay_track_5_and_compressor_track_8_automate_mid_song() {
     let (proj, _) = import_rbs_bytes(&rbs.build("DelayComp"), "DelayComp").unwrap();
     // Echo return must have unity out.gain when Echo On (Out Gain) is automated!
     let echo = proj.racks.iter().find(|r| r.name == "Echo").unwrap();
-    assert!((echo.out.gain - 1.0).abs() < 1e-6);
+    assert!((echo.out().gain() - 1.0).abs() < 1e-6);
     assert!(proj.modulations.iter().any(|m| m.name == "Echo On"));
     assert!(proj.modulations.iter().any(|m| m.name == "Echo Time"));
     assert!(proj.modulations.iter().any(|m| m.name == "Echo Feedback"));
@@ -1277,7 +1277,8 @@ fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
         proj.sections.iter().map(|s| &s.name).collect::<Vec<_>>()
     );
     assert!(
-        (proj.racks[0].out.gain - 1.0).abs() < 1e-6 && (proj.racks[1].out.gain - 1.0).abs() < 1e-6,
+        (proj.racks[0].out().gain() - 1.0).abs() < 1e-6
+            && (proj.racks[1].out().gain() - 1.0).abs() < 1e-6,
         "Both 303A & 303B must use unity out.gain = 1.0 for GainScale fade-in"
     );
 
@@ -1288,11 +1289,7 @@ fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
         .find(|r| r.role() == RackRole::Return && r.name == "Echo")
         .expect("Echo Return rack");
     assert!(
-        proj.racks[0]
-            .out
-            .sends
-            .iter()
-            .any(|s| s.target == echo_rack.id),
+        proj.racks[0].out().send(echo_rack.id).is_some(),
         "303A rack must declare standard RackSend to Echo Return"
     );
     assert!(
@@ -1364,7 +1361,8 @@ fn master_level_zero_renders_true_digital_silence() {
 
     let (proj, _) = import_rbs_bytes(&rbs.build("SilentMaster"), "SilentMaster").unwrap();
     assert_eq!(
-        proj.master.out.gain, 0.0,
+        proj.master.out().gain(),
+        0.0,
         "Master level=0 must map to exact 0.0 gain (no 0.20 floor)"
     );
     let score = proj.compile().unwrap();
@@ -1846,7 +1844,7 @@ fn mixer_channel_pans_target_channel_pan_with_zero_double_panning() {
     // Automated pan racks target ParamRef::Out(Pan) and center out.pan = 0.0.
     for c in [0usize, 2] {
         let rack = &proj.racks[c];
-        assert!(rack.out.pan.abs() < 1e-6);
+        assert!(rack.out().pan().abs() < 1e-6);
         assert!(proj.modulations.iter().any(|m| {
             m.target
                 == ParamRef::Out {
@@ -1856,8 +1854,8 @@ fn mixer_channel_pans_target_channel_pan_with_zero_double_panning() {
         }));
     }
     // Static pan racks keep initial out.pan and emit no Out Pan modulation.
-    assert!(proj.racks[1].out.pan < -0.7);
-    assert!(proj.racks[3].out.pan > 0.7);
+    assert!(proj.racks[1].out().pan() < -0.7);
+    assert!(proj.racks[3].out().pan() > 0.7);
     for c in [1usize, 3] {
         let rack_id = proj.racks[c].id;
         assert!(!proj.modulations.iter().any(|m| {
@@ -1980,29 +1978,29 @@ fn mixer_routes_synths_and_drums_through_unity_group_busses() {
     let echo = &proj.racks[6];
     assert_eq!(synths.name, "Synths");
     assert_eq!(synths.role(), RackRole::Bus);
-    assert_eq!(synths.out.output, RackRef::Master);
-    assert!((synths.out.gain - 1.0).abs() < 1e-6 && synths.out.pan.abs() < 1e-6);
+    assert_eq!(synths.out().output(), RackRef::Master);
+    assert!((synths.out().gain() - 1.0).abs() < 1e-6 && synths.out().pan().abs() < 1e-6);
     assert!(synths.chain.is_empty());
 
     assert_eq!(drums.name, "Drums");
     assert_eq!(drums.role(), RackRole::Bus);
-    assert_eq!(drums.out.output, RackRef::Master);
-    assert!((drums.out.gain - 1.0).abs() < 1e-6 && drums.out.pan.abs() < 1e-6);
+    assert_eq!(drums.out().output(), RackRef::Master);
+    assert!((drums.out().gain() - 1.0).abs() < 1e-6 && drums.out().pan().abs() < 1e-6);
     assert!(drums.chain.is_empty());
 
     assert_eq!(echo.name, "Echo");
     assert_eq!(echo.role(), RackRole::Return);
-    assert_eq!(echo.out.output, RackRef::Master);
+    assert_eq!(echo.out().output(), RackRef::Master);
     assert!(
-        (echo.out.gain - 1.0).abs() < 1e-6,
+        (echo.out().gain() - 1.0).abs() < 1e-6,
         "Echo On automation must set unity out.gain on Echo return (not on Synths bus!)"
     );
 
     // 303A/303B -> Synths; 808/909 -> Drums.
-    assert_eq!(proj.racks[0].out.output, RackRef::Rack(synths.id));
-    assert_eq!(proj.racks[1].out.output, RackRef::Rack(synths.id));
-    assert_eq!(proj.racks[2].out.output, RackRef::Rack(drums.id));
-    assert_eq!(proj.racks[3].out.output, RackRef::Rack(drums.id));
+    assert_eq!(proj.racks[0].out().output(), RackRef::Rack(synths.id));
+    assert_eq!(proj.racks[1].out().output(), RackRef::Rack(synths.id));
+    assert_eq!(proj.racks[2].out().output(), RackRef::Rack(drums.id));
+    assert_eq!(proj.racks[3].out().output(), RackRef::Rack(drums.id));
 
     // Functional audio check: muting both Bus racks silences all dry voices!
     let mut flags = LiveFlags::default();
@@ -2309,9 +2307,9 @@ fn master_level_automation_and_v42_channel_mute_unmute_render_accurately() {
 
     // 1. Master Gain automation targets Out Gain { rack: Master } and sets unity master out.gain.
     assert!(
-        (proj.master.out.gain - 1.0).abs() < 1e-6,
+        (proj.master.out().gain() - 1.0).abs() < 1e-6,
         "automated Master out.gain must be unity 1.0, got {}",
-        proj.master.out.gain
+        proj.master.out().gain()
     );
     assert!(
         proj.modulations.iter().any(|m| {
@@ -2326,7 +2324,7 @@ fn master_level_automation_and_v42_channel_mute_unmute_render_accurately() {
 
     // 2. Dynamically unmuted 303B emits Out Gain automation with unity out.gain; permanently
     //    muted 808 stays at out.gain = 0.0 with NO Out Gain automation.
-    assert!((proj.racks[1].out.gain - 1.0).abs() < 1e-6);
+    assert!((proj.racks[1].out().gain() - 1.0).abs() < 1e-6);
     assert!(proj.modulations.iter().any(|m| {
         m.target
             == ParamRef::Out {
@@ -2334,7 +2332,7 @@ fn master_level_automation_and_v42_channel_mute_unmute_render_accurately() {
                 param: OutParam::Gain,
             }
     }));
-    assert_eq!(proj.racks[2].out.gain, 0.0);
+    assert_eq!(proj.racks[2].out().gain(), 0.0);
     assert!(!proj.modulations.iter().any(|m| {
         m.target
             == ParamRef::Out {
@@ -2820,7 +2818,7 @@ fn dense_four_device_mix_with_high_q_pcf_echo_and_automated_gains_stays_unclippe
     assert!((proj.racks[2].voice_patch().unwrap().gain_db() - (-8.0)).abs() < 1e-5);
     assert!((proj.racks[3].voice_patch().unwrap().gain_db() - (-8.0)).abs() < 1e-5);
     for rack in proj.racks.iter().take(4) {
-        assert!((rack.out.gain - 1.0).abs() < 1e-6);
+        assert!((rack.out().gain() - 1.0).abs() < 1e-6);
     }
 
     let score = proj.compile().unwrap();
@@ -2904,7 +2902,7 @@ fn shipped_multi_vco_drum_kits_automate_all_zone_vcos_and_zero_static_echo_pan()
         .iter()
         .find(|r| r.name == "Echo")
         .expect("Echo rack");
-    assert_eq!(echo.out.pan, 0.0);
+    assert_eq!(echo.out().pan(), 0.0);
 
     // Every VCO in 808 LT (1), 909 SD (2), and 909 LT (2) must receive a Tune modulation lane.
     for (rack_idx, midi, min_vcos, tag) in [

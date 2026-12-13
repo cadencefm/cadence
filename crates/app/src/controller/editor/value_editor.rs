@@ -2089,7 +2089,7 @@ mod tests {
             recovery_ms: 120.0,
         })
         .unwrap();
-        let duck_id = app.document().project().ducks.last().unwrap().id;
+        let duck_id = app.document().project().ducks.last().unwrap().id();
 
         // 1. Macro dial (`Exact M1 · ... (0–100%)`): bare "60" -> 0.60.
         app.pointer_control(crate::pointer::ControlOp::OpenParamValueInput {
@@ -2140,9 +2140,9 @@ mod tests {
             .project()
             .ducks
             .iter()
-            .find(|d| d.id == duck_id)
+            .find(|d| d.id() == duck_id)
             .unwrap()
-            .depth;
+            .depth();
         assert!((depth - 0.60).abs() < 1e-6);
 
         // 4. Placement Dynamics via ParamRef::Placement: "60%" -> 0.60, "clear" -> None.

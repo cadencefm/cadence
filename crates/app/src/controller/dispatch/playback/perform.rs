@@ -517,7 +517,7 @@ mod tests {
             .parameters()
             .driven_target(address)
             .expect("the curve writes the pan");
-        let written = app.document().project().rack(rack.id).unwrap().out.pan;
+        let written = app.document().project().rack(rack.id).unwrap().out().pan();
         let revision = app.document().revision();
         let now = app.parameters().driven_now(target).unwrap().value;
 
@@ -539,7 +539,7 @@ mod tests {
             .expect("a live value");
         assert!((ridden - expected).abs() < 1e-5, "{ridden} vs {expected}");
         assert_eq!(
-            app.document().project().rack(rack.id).unwrap().out.pan,
+            app.document().project().rack(rack.id).unwrap().out().pan(),
             written
         );
         assert_eq!(app.document().revision(), revision);

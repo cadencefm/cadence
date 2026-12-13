@@ -2,7 +2,7 @@ use super::*;
 use cadence_core::material::Project;
 use cadence_core::mixer::{
     ChorusPatch, DelayPatch, DrivePatch, Duck, EffectDevice, EffectKind, EqPatch, MixerAutomation,
-    MixerBreakpoint, OutParam, Rack, RackRef, RackSend, ReverbPatch,
+    MixerBreakpoint, OutParam, Rack, RackRef, ReverbPatch,
 };
 use cadence_core::params::ValueMode;
 use cadence_core::rack::RackPatch;
@@ -75,7 +75,7 @@ fn close(actual: f32, expected: f32) {
 fn stereo_score() -> ScoreWindow {
     let mut p = Project::empty();
     p.bars = cadence_core::domain::BarCount::new(4).unwrap();
-    p.master.out.gain = 1.0;
+    p.master.set_out_gain(1.0).unwrap();
     p.racks = vec![
         Rack::voice(1, "Lead", RackPatch::default_synth()),
         Rack::voice(2, "Bass", RackPatch::default_synth()),
@@ -100,10 +100,13 @@ fn settle(mixer: &mut MixerEngine, sources: [[f32; 2]; MAX_RACKS]) -> [f32; 2] {
 #[test]
 fn voice_rack_gain_pan_bus_routing_and_master_metering() {
     let mut score = stereo_score();
-    score.rack_mut(1).unwrap().out.gain = 0.5;
-    score.rack_mut(1).unwrap().out.pan = -0.5;
-    score.rack_mut(1).unwrap().out.output = RackRef::Rack(3);
-    score.rack_mut(3).unwrap().out.gain = 0.8;
+    {
+        let rk1 = score.rack_mut(1).unwrap();
+        rk1.set_out_gain(0.5).unwrap();
+        rk1.set_out_pan(-0.5).unwrap();
+        rk1.set_output(RackRef::Rack(3)).unwrap();
+    }
+    score.rack_mut(3).unwrap().set_out_gain(0.8).unwrap();
 
     let mut mix = MixerEngine::new(&score, RATE);
     mix.update_controls(&score, 0.0, 0.0, score.bpm);
@@ -124,10 +127,7 @@ fn voice_rack_gain_pan_bus_routing_and_master_metering() {
 #[test]
 fn rack_mute_solo_and_return_wet_only_isolation() {
     let mut score = stereo_score();
-    score.rack_mut(1).unwrap().out.sends.push(RackSend {
-        target: 4,
-        amount: 0.5,
-    });
+    score.rack_mut(1).unwrap().set_send_amount(4, 0.5).unwrap();
     // Solo rack 1 -> silences rack 2
     score
         .mixer
@@ -159,14 +159,10 @@ fn rack_mute_solo_and_return_wet_only_isolation() {
 #[test]
 fn sidechain_ducking_attenuates_target_rack_and_recovers() {
     let mut score = stereo_score();
-    score.mixer.ducks.push(Duck {
-        id: 1,
-        name: "Kick Pump".into(),
-        source_lane: 7,
-        target: RackRef::Rack(2),
-        depth: 0.8,
-        recovery_ms: 80.0,
-    });
+    score
+        .mixer
+        .ducks
+        .push(Duck::new(1, "Kick Pump", 7, RackRef::Rack(2), 0.8, 80.0).unwrap());
     let mut mix = MixerEngine::new(&score, RATE);
     mix.update_controls(&score, 0.0, 0.0, score.bpm);
     let mut sources = [[0.0; 2]; MAX_RACKS];
@@ -436,10 +432,17 @@ fn prepared_effect_handoff_topological_buses_muted_return_solo_preview_and_pdc()
         ScoreRack::new(Rack::bus(10, "OuterBus")),
         ScoreRack::new(Rack::bus(11, "InnerBus")),
     ];
-    chained.rack_mut(1).unwrap().out.output = RackRef::Rack(11);
-    chained.rack_mut(11).unwrap().out.output = RackRef::Rack(10);
-    chained.rack_mut(11).unwrap().out.gain = 0.5;
-    chained.rack_mut(10).unwrap().out.gain = 0.5;
+    chained
+        .rack_mut(1)
+        .unwrap()
+        .set_output(RackRef::Rack(11))
+        .unwrap();
+    {
+        let inner = chained.rack_mut(11).unwrap();
+        inner.set_output(RackRef::Rack(10)).unwrap();
+        inner.set_out_gain(0.5).unwrap();
+    }
+    chained.rack_mut(10).unwrap().set_out_gain(0.5).unwrap();
     let mut cmix = MixerEngine::new(&chained, RATE);
     cmix.update_controls(&chained, 0.0, 0.0, chained.bpm);
     let mut sources = [[0.0; 2]; MAX_RACKS];
@@ -517,7 +520,7 @@ fn float_metering_distinguishes_hot_headroom_from_digital_clipping_and_holds_gr(
 
     // 1. Hot internal rack (+4 dBFS pre-fader) attenuated by its fader -> rack is `hot`, NOT `clipped`; Master is clean!
     let mut score = stereo_score();
-    score.rack_mut(1).unwrap().out.gain = 0.4; // attenuates +4 dBFS -> ~0.634 (-4 dBFS)
+    score.rack_mut(1).unwrap().set_out_gain(0.4).unwrap(); // attenuates +4 dBFS -> ~0.634 (-4 dBFS)
     let mut mix = MixerEngine::new(&score, RATE);
     mix.update_controls(&score, 0.0, 0.0, score.bpm);
     mix.snap_smoothers();
@@ -687,19 +690,27 @@ fn bus_to_bus_chained_routing_pdc_and_mute_solo_ancestry() {
     // Put rk4 BEFORE rk3 in `racks` to prove topological ordering does not depend on vec order!
     let mut p = Project::empty();
     p.bars = cadence_core::domain::BarCount::new(4).unwrap();
-    p.master.out.gain = 1.0;
-    let mut rk1 = Rack::voice(1, "Drum", RackPatch::default_synth());
-    rk1.out.gain = 1.0;
-    rk1.out.output = RackRef::Rack(3);
-    let mut rk2 = Rack::voice(2, "Direct", RackPatch::default_synth());
-    rk2.out.gain = 1.0;
-    rk2.out.output = RackRef::Master;
-    let mut bus_b = Rack::bus(4, "MasterSub");
-    bus_b.out.gain = 0.5;
-    bus_b.out.output = RackRef::Master;
-    let mut bus_a = Rack::bus(3, "DrumsBus");
-    bus_a.out.gain = 0.5;
-    bus_a.out.output = RackRef::Rack(4);
+    p.master.set_out_gain(1.0).unwrap();
+    let rk1 = Rack::voice(1, "Drum", RackPatch::default_synth())
+        .with_out_gain(1.0)
+        .unwrap()
+        .with_output(RackRef::Rack(3))
+        .unwrap();
+    let rk2 = Rack::voice(2, "Direct", RackPatch::default_synth())
+        .with_out_gain(1.0)
+        .unwrap()
+        .with_output(RackRef::Master)
+        .unwrap();
+    let bus_b = Rack::bus(4, "MasterSub")
+        .with_out_gain(0.5)
+        .unwrap()
+        .with_output(RackRef::Master)
+        .unwrap();
+    let bus_a = Rack::bus(3, "DrumsBus")
+        .with_out_gain(0.5)
+        .unwrap()
+        .with_output(RackRef::Rack(4))
+        .unwrap();
     p.racks = vec![rk1, rk2, bus_b, bus_a];
     p.validate().unwrap();
     let score = p.compile().unwrap();
@@ -753,7 +764,7 @@ fn bus_to_bus_chained_routing_pdc_and_mute_solo_ancestry() {
     let mut pdc_proj = p.clone();
     for id in [3u64, 4u64] {
         let bus = pdc_proj.rack_mut(id).unwrap();
-        bus.out.gain = 1.0;
+        bus.set_out_gain(1.0).unwrap();
         bus.chain.push(EffectDevice {
             id: 47 + id,
             name: format!("Lim {id}"),
@@ -889,10 +900,13 @@ fn fader_headroom_boost_out_gain_scale_and_automated_macro_sweep() {
     // 1. +6 dB boost doubles internal 32-bit float bus cleanly: Voice & Bus are `hot` (never `clipped`),
     //    Master only sets `clipped` when Master post-fader output exceeds 1.0!
     let mut score = stereo_score();
-    score.rack_mut(1).unwrap().out.gain = MAX_CHANNEL_GAIN; // +6.02 dB (2.0x)
-    score.rack_mut(1).unwrap().out.output = RackRef::Rack(3); // -> Bus 3
-    score.rack_mut(3).unwrap().out.gain = 1.0;
-    score.master.out.gain = 0.5; // brings 1.6 cleanly back to 0.8 at DAC!
+    {
+        let rk1 = score.rack_mut(1).unwrap();
+        rk1.set_out_gain(MAX_CHANNEL_GAIN).unwrap(); // +6.02 dB (2.0x)
+        rk1.set_output(RackRef::Rack(3)).unwrap(); // -> Bus 3
+    }
+    score.rack_mut(3).unwrap().set_out_gain(1.0).unwrap();
+    score.master.set_out_gain(0.5).unwrap(); // brings 1.6 cleanly back to 0.8 at DAC!
     score.validate().unwrap();
 
     let mut mix = MixerEngine::new(&score, RATE);
@@ -920,7 +934,7 @@ fn fader_headroom_boost_out_gain_scale_and_automated_macro_sweep() {
     );
 
     // Push Master to unity -> Master post-fader 1.6 > 1.0 fires `clipped`!
-    score.master.out.gain = 1.0;
+    score.master.set_out_gain(1.0).unwrap();
     mix.adopt(&score, true);
     mix.update_controls(&score, 0.0, 0.0, score.bpm);
     let out_hot = settle(&mut mix, sources);
@@ -930,7 +944,11 @@ fn fader_headroom_boost_out_gain_scale_and_automated_macro_sweep() {
     // 2. OutGainScale multiplies a boosted +3 dB rack smoothly without clamping at 1.0!
     let mut scaled_score = stereo_score();
     let boost_3db = db_to_lin(3.0);
-    scaled_score.rack_mut(1).unwrap().out.gain = boost_3db;
+    scaled_score
+        .rack_mut(1)
+        .unwrap()
+        .set_out_gain(boost_3db)
+        .unwrap();
     scaled_score.mixer.automations.push(MixerAutomation {
         target: CompiledMixerTarget::OutGainScale {
             rack: RackRef::Rack(1),
@@ -964,7 +982,7 @@ fn fader_headroom_boost_out_gain_scale_and_automated_macro_sweep() {
     //    with zero RT allocations!
     let mut proj = Project::empty();
     proj.bars = cadence_core::domain::BarCount::new(1).unwrap();
-    proj.master.out.gain = 1.0;
+    proj.master.set_out_gain(1.0).unwrap();
     proj.racks
         .push(Rack::voice(1, "Lead", RackPatch::default_synth()));
     let target_rack = 1;
@@ -1046,21 +1064,18 @@ fn aux_sends_are_post_fader_pre_strip_pan_so_opposite_panned_returns_never_cance
     // while preserving stereo spread and respecting rack fader attenuation & mute.
     let mut score = stereo_score();
     // Silence rack 2 so only rack 1 + return 4 are active.
-    score.rack_mut(2).unwrap().out.gain = 0.0;
+    score.rack_mut(2).unwrap().set_out_gain(0.0).unwrap();
     {
         let rk1 = score.rack_mut(1).unwrap();
-        rk1.out.output = RackRef::Master;
-        rk1.out.gain = 0.5;
-        rk1.out.pan = 1.0; // hard right dry
-        rk1.out.sends = vec![RackSend {
-            target: 4,
-            amount: 1.0,
-        }];
+        rk1.set_output(RackRef::Master).unwrap();
+        rk1.set_out_gain(0.5).unwrap();
+        rk1.set_out_pan(1.0).unwrap(); // hard right dry
+        rk1.set_send_amount(4, 1.0).unwrap();
     }
     {
         let ret = score.rack_mut(4).unwrap();
-        ret.out.gain = 1.0;
-        ret.out.pan = -1.0; // hard left return
+        ret.set_out_gain(1.0).unwrap();
+        ret.set_out_pan(-1.0).unwrap(); // hard left return
         ret.chain.clear();
     }
 
@@ -1078,9 +1093,12 @@ fn aux_sends_are_post_fader_pre_strip_pan_so_opposite_panned_returns_never_cance
     );
 
     // Stereo source [0.6, 0.2] into centered Return (pan 0.0) keeps full stereo L/R image!
-    score.rack_mut(4).unwrap().out.pan = 0.0;
-    score.rack_mut(1).unwrap().out.gain = 1.0;
-    score.rack_mut(1).unwrap().out.pan = 1.0;
+    score.rack_mut(4).unwrap().set_out_pan(0.0).unwrap();
+    {
+        let rk1 = score.rack_mut(1).unwrap();
+        rk1.set_out_gain(1.0).unwrap();
+        rk1.set_out_pan(1.0).unwrap();
+    }
     let mut mix_st = MixerEngine::new(&score, RATE);
     sources[0] = [0.6, 0.2];
     let mut out_st = [0.0; 2];
@@ -1149,11 +1167,11 @@ fn mixer_smoothers_settle_exactly_without_subnormal_stalls_and_cache_pan_weights
 
     for sr in [44_100u32, 48_000, 96_000, 192_000] {
         let mut score = stereo_score();
-        score.rack_mut(1).unwrap().out.pan = -0.65;
-        score.rack_mut(1).unwrap().out.sends = vec![RackSend {
-            target: 4,
-            amount: 0.75,
-        }];
+        {
+            let rk1 = score.rack_mut(1).unwrap();
+            rk1.set_out_pan(-0.65).unwrap();
+            rk1.set_send_amount(4, 0.75).unwrap();
+        }
         score.validate().unwrap();
 
         let mut mix = MixerEngine::new(&score, sr);
@@ -1178,8 +1196,11 @@ fn mixer_smoothers_settle_exactly_without_subnormal_stalls_and_cache_pan_weights
 
         // Return pan and send amount back to 0.0: smooth_step_f32 must settle to exact 0.0
         // (zero subnormal stall) and refresh cached_pan_lr back to [1.0, 1.0].
-        score.rack_mut(1).unwrap().out.pan = 0.0;
-        score.rack_mut(1).unwrap().out.sends[0].amount = 0.0;
+        {
+            let rk1 = score.rack_mut(1).unwrap();
+            rk1.set_out_pan(0.0).unwrap();
+            rk1.set_send_amount(4, 0.0).unwrap();
+        }
         mix.adopt(&score, false);
         mix.update_controls(&score, 0.0, 0.0, score.bpm);
         let settle_frames = (f64::from(sr) * 0.15) as usize;
@@ -1219,14 +1240,8 @@ fn return_send_pdc_aligns_mismatched_senders_inside_return_and_at_master_across_
             bypassed: false,
             kind: EffectKind::Limiter(LimiterPatch::default()),
         });
-        score.rack_mut(1).unwrap().out.sends = vec![RackSend {
-            target: 4,
-            amount: 1.0,
-        }];
-        score.rack_mut(2).unwrap().out.sends = vec![RackSend {
-            target: 4,
-            amount: 1.0,
-        }];
+        score.rack_mut(1).unwrap().set_send_amount(4, 1.0).unwrap();
+        score.rack_mut(2).unwrap().set_send_amount(4, 1.0).unwrap();
         // Solo Return 4 to inspect Return bus output in isolation.
         score
             .mixer
@@ -1279,15 +1294,16 @@ fn return_send_pdc_aligns_mismatched_senders_inside_return_and_at_master_across_
             bypassed: false,
             kind: EffectKind::Limiter(LimiterPatch::default()),
         });
-        full_score.rack_mut(1).unwrap().out.sends = vec![RackSend {
-            target: 4,
-            amount: 0.5,
-        }];
-        full_score.rack_mut(2).unwrap().out.output = RackRef::Rack(3);
-        full_score.rack_mut(2).unwrap().out.sends = vec![RackSend {
-            target: 4,
-            amount: 0.5,
-        }];
+        full_score
+            .rack_mut(1)
+            .unwrap()
+            .set_send_amount(4, 0.5)
+            .unwrap();
+        {
+            let rk2 = full_score.rack_mut(2).unwrap();
+            rk2.set_output(RackRef::Rack(3)).unwrap();
+            rk2.set_send_amount(4, 0.5).unwrap();
+        }
         full_score.rack_mut(4).unwrap().chain.push(EffectDevice {
             id: 503,
             name: "Ret Lim".into(),
@@ -1357,14 +1373,10 @@ fn sidechain_duck_pdc_aligns_gain_dip_with_delayed_target_across_sample_rates() 
             bypassed: false,
             kind: EffectKind::Limiter(LimiterPatch::default()),
         });
-        score.mixer.ducks.push(Duck {
-            id: 1,
-            name: "Kick Pump".into(),
-            source_lane: 7,
-            target: RackRef::Rack(2),
-            depth: 0.8,
-            recovery_ms: 80.0,
-        });
+        score
+            .mixer
+            .ducks
+            .push(Duck::new(1, "Kick Pump", 7, RackRef::Rack(2), 0.8, 80.0).unwrap());
         score.validate().unwrap();
 
         let mut mix = MixerEngine::new(&score, sr);
@@ -1431,14 +1443,10 @@ fn sidechain_duck_pdc_aligns_gain_dip_with_delayed_target_across_sample_rates() 
             bypassed: false,
             kind: EffectKind::Limiter(LimiterPatch::default()),
         });
-        master_score.mixer.ducks.push(Duck {
-            id: 2,
-            name: "Master Pump".into(),
-            source_lane: 9,
-            target: RackRef::Master,
-            depth: 0.75,
-            recovery_ms: 80.0,
-        });
+        master_score
+            .mixer
+            .ducks
+            .push(Duck::new(2, "Master Pump", 9, RackRef::Master, 0.75, 80.0).unwrap());
         master_score.validate().unwrap();
 
         let mut mmix = MixerEngine::new(&master_score, sr);
@@ -2181,8 +2189,9 @@ fn rack_level_lfo_autopan_and_env_filter_pump_run_zero_alloc_and_respect_bypass(
     use cadence_core::rack::{EnvMode, EnvModule, LfoModule, LfoShape, TriggerMode};
 
     // 1. Voice Rack (id=1) -> Bus Rack (id=2) with LFO -> Out::Pan (autopan) and Env -> Filter::Cutoff.
-    let mut voice = Rack::voice(1, "Lead", RackPatch::default_synth());
-    voice.out.output = RackRef::Rack(2);
+    let voice = Rack::voice(1, "Lead", RackPatch::default_synth())
+        .with_output(RackRef::Rack(2))
+        .unwrap();
 
     let mut bus = Rack::bus(2, "Synth Bus");
     let fx_id = 50_u64;
@@ -2210,14 +2219,17 @@ fn rack_level_lfo_autopan_and_env_filter_pump_run_zero_alloc_and_respect_bypass(
         bipolar: true,
     });
     bus.modulators.push(lfo);
-    bus.mod_links.push(RackModLink::new(
-        1,
-        1,
-        RackModTarget::Out {
-            param: OutParam::Pan,
-        },
-        0.5,
-    ));
+    bus.mod_links.push(
+        RackModLink::new(
+            1,
+            1,
+            RackModTarget::Out {
+                param: OutParam::Pan,
+            },
+            0.5,
+        )
+        .unwrap(),
+    );
 
     // Lane-triggered Hold-Decay Env opening Bus Filter Cutoff when lane 99 hits.
     let mut env = RackModulator::env(2, "Kick Pump");
@@ -2230,20 +2242,23 @@ fn rack_level_lfo_autopan_and_env_filter_pump_run_zero_alloc_and_respect_bypass(
         ..EnvModule::default()
     });
     bus.modulators.push(env);
-    bus.mod_links.push(RackModLink::new(
-        2,
-        2,
-        RackModTarget::Effect {
-            device: fx_id,
-            param: EffectParam::Cutoff,
-        },
-        0.75,
-    ));
+    bus.mod_links.push(
+        RackModLink::new(
+            2,
+            2,
+            RackModTarget::Effect {
+                device: fx_id,
+                param: EffectParam::Cutoff,
+            },
+            0.75,
+        )
+        .unwrap(),
+    );
 
     let mut score = Project::empty().compile().unwrap();
     score.racks.push(ScoreRack::new(voice));
     score.racks.push(ScoreRack::new(bus));
-    score.master.out.gain = 1.0;
+    score.master.set_out_gain(1.0).unwrap();
 
     let mut mix = MixerEngine::new(&score, RATE);
     let mut blk = [[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_RACKS];
@@ -2370,14 +2385,17 @@ fn square_lfo_pan_is_independent_of_callback_partition() {
         bipolar: true,
     });
     voice.modulators.push(lfo);
-    voice.mod_links.push(RackModLink::new(
-        1,
-        1,
-        RackModTarget::Out {
-            param: OutParam::Pan,
-        },
-        0.5,
-    ));
+    voice.mod_links.push(
+        RackModLink::new(
+            1,
+            1,
+            RackModTarget::Out {
+                param: OutParam::Pan,
+            },
+            0.5,
+        )
+        .unwrap(),
+    );
     let mut score = Project::empty().compile().unwrap();
     score.racks.push(ScoreRack::new(voice));
     let render = |frames: usize| {
@@ -2404,15 +2422,12 @@ fn square_lfo_pan_is_independent_of_callback_partition() {
 fn bus_and_return_scopes_follow_post_fader_pan_and_gain() {
     let mut score = stereo_score();
     let src = score.rack_mut(1).unwrap();
-    src.out.output = RackRef::Rack(3);
-    src.out.sends.push(RackSend {
-        target: 4,
-        amount: 0.5,
-    });
+    src.set_output(RackRef::Rack(3)).unwrap();
+    src.set_send_amount(4, 0.5).unwrap();
     let bus = score.rack_mut(3).unwrap();
-    bus.out.gain = 0.5;
-    bus.out.pan = -1.0;
-    score.rack_mut(4).unwrap().out.gain = 0.75;
+    bus.set_out_gain(0.5).unwrap();
+    bus.set_out_pan(-1.0).unwrap();
+    score.rack_mut(4).unwrap().set_out_gain(0.75).unwrap();
     let mut mixer = MixerEngine::new(&score, RATE);
     mixer.update_controls(&score, 0.0, 0.0, score.bpm);
     let input = [[[0.5; 2]; AUDIO_SUB_BLOCK_FRAMES]; 2];

@@ -150,8 +150,9 @@ pub fn build_showcase_project() -> (Project, PathBuf) {
     };
 
     let verb_ret_id = alloc();
-    let mut verb_ret = Rack::return_rack(verb_ret_id, "Verb");
-    verb_ret.out.gain = 0.35;
+    let mut verb_ret = Rack::return_rack(verb_ret_id, "Verb")
+        .with_out_gain(0.35)
+        .unwrap();
     verb_ret.chain.push(EffectDevice::reverb(alloc()));
     project.racks.push(verb_ret);
 
@@ -173,13 +174,12 @@ pub fn build_showcase_project() -> (Project, PathBuf) {
 
     for (idx, (name, patch, bus)) in extra_specs.into_iter().enumerate() {
         let rack_id = alloc();
-        let mut rack = Rack::voice(rack_id, name, patch);
-        rack.out.output = RackRef::Rack(bus);
+        let mut rack = Rack::voice(rack_id, name, patch)
+            .with_output(RackRef::Rack(bus))
+            .unwrap();
         if idx % 2 == 0 {
-            rack.out.sends.push(RackSend {
-                target: echo_return_id,
-                amount: 0.18,
-            });
+            rack.add_send(RackSend::new(echo_return_id, 0.18).unwrap())
+                .unwrap();
         }
         project.racks.push(rack);
 

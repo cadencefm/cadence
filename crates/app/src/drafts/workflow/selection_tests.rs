@@ -330,8 +330,8 @@ fn edit_sheets_retain_the_original_visit_slot_and_exact_values() {
     song.lanes[0].launch.retain(|entry| entry.node != 1);
     assert!(slot.plan(&song).is_err());
 
-    song.ducks[0].depth = 0.753456;
-    song.ducks[0].recovery_ms = 148.375;
+    song.ducks[0].set_depth(0.753456).unwrap();
+    song.ducks[0].set_recovery_ms(148.375).unwrap();
     let WorkflowPlan::Duck {
         depth, recovery_ms, ..
     } = draft(&song, WorkflowKind::EditDuck(1)).plan(&song).unwrap()
@@ -340,7 +340,7 @@ fn edit_sheets_retain_the_original_visit_slot_and_exact_values() {
     };
     assert_eq!(
         (depth, recovery_ms),
-        (song.ducks[0].depth, song.ducks[0].recovery_ms)
+        (song.ducks[0].depth(), song.ducks[0].recovery_ms())
     );
 }
 

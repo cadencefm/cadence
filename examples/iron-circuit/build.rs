@@ -33,7 +33,7 @@ use cadence_core::material::{
 };
 use cadence_core::mixer::{
     ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice,
-    EffectKind, EffectParam, EqPatch, FilterPatch, LimiterPatch, OutParam, Rack, RackRef, RackSend,
+    EffectKind, EffectParam, EqPatch, FilterPatch, LimiterPatch, OutParam, Rack, RackRef,
     ReverbPatch,
 };
 use cadence_core::music::{ChordTone, EndRule, NoteEvent, Pitch};
@@ -995,9 +995,9 @@ pub fn build() -> Result<Project> {
     let fx_master_lim = ids.next();
 
     // Nested Percussion Bus -> Rhythm Bus
-    let mut perc_grp = Rack::bus(bus_perc, "Percussion");
-    perc_grp.out.output = RackRef::Rack(bus_rhythm);
-    perc_grp.out.gain = 0.70;
+    let mut perc_grp = Rack::bus(bus_perc, "Percussion")
+        .with_output(RackRef::Rack(bus_rhythm))?
+        .with_out_gain(0.70)?;
     perc_grp.chain = vec![
         fx(
             fx_perc_comp,
@@ -1026,9 +1026,9 @@ pub fn build() -> Result<Project> {
     ];
 
     // Rhythm Bus (Percussion Bus + Fold Bass) -> Master
-    let mut rhythm_grp = Rack::bus(bus_rhythm, "Rhythm");
-    rhythm_grp.out.output = RackRef::Master;
-    rhythm_grp.out.gain = 0.74;
+    let mut rhythm_grp = Rack::bus(bus_rhythm, "Rhythm")
+        .with_output(RackRef::Master)?
+        .with_out_gain(0.74)?;
     rhythm_grp.chain = vec![
         fx(
             fx_rhythm_eq,
@@ -1057,9 +1057,9 @@ pub fn build() -> Result<Project> {
     ];
 
     // Synths Bus (Acid 303 + Electro Stab + Gate Pad) -> Master (sidechain Ducked off 808 Kick!)
-    let mut synths_grp = Rack::bus(bus_synths, "Synths");
-    synths_grp.out.output = RackRef::Master;
-    synths_grp.out.gain = 0.74;
+    let mut synths_grp = Rack::bus(bus_synths, "Synths")
+        .with_output(RackRef::Master)?
+        .with_out_gain(0.74)?;
     synths_grp.chain = vec![fx(
         fx_synths_eq,
         "Synths Pocket",
@@ -1074,8 +1074,7 @@ pub fn build() -> Result<Project> {
     )];
 
     // Return 1: Dub Tape (Delay Stereo 3/16 + analog rolloff EQ)
-    let mut dub_ret = Rack::return_rack(ret_dub, "Dub Tape");
-    dub_ret.out.gain = 0.68;
+    let mut dub_ret = Rack::return_rack(ret_dub, "Dub Tape").with_out_gain(0.68)?;
     dub_ret.chain = vec![
         fx(
             fx_dub_delay,
@@ -1102,8 +1101,7 @@ pub fn build() -> Result<Project> {
     ];
 
     // Return 2: PingPong (Delay PingPong 6/16)
-    let mut pp_ret = Rack::return_rack(ret_pp, "PingPong");
-    pp_ret.out.gain = 0.64;
+    let mut pp_ret = Rack::return_rack(ret_pp, "PingPong").with_out_gain(0.64)?;
     pp_ret.chain = vec![fx(
         fx_pp_delay,
         "PingPong 6/16",
@@ -1116,8 +1114,7 @@ pub fn build() -> Result<Project> {
     )];
 
     // Return 3: Room (Hardware Room Reverb)
-    let mut room_ret = Rack::return_rack(ret_room, "Room");
-    room_ret.out.gain = 0.52;
+    let mut room_ret = Rack::return_rack(ret_room, "Room").with_out_gain(0.52)?;
     room_ret.chain = vec![fx(
         fx_room_verb,
         "Hardware Room",
@@ -1132,9 +1129,11 @@ pub fn build() -> Result<Project> {
     )];
 
     // 808 Kit Bus receiving 808 Kick + TR-808 Voices -> Percussion Bus
-    let mut r_808_bus = Rack::bus(bus_808, "808 Kit");
-    r_808_bus.out.output = RackRef::Rack(bus_perc);
-    r_808_bus.out.gain = 0.78;
+    let mut r_808_bus = Rack::bus(bus_808, "808 Kit")
+        .with_output(RackRef::Rack(bus_perc))?
+        .with_out_gain(0.78)?
+        .with_send(ret_dub, 0.08)?
+        .with_send(ret_room, 0.14)?;
     r_808_bus.chain = vec![fx(
         fx_808_eq,
         "808 Weight",
@@ -1147,27 +1146,18 @@ pub fn build() -> Result<Project> {
             high_db: 1.0,
         }),
     )];
-    r_808_bus.out.sends = vec![
-        RackSend {
-            target: ret_dub,
-            amount: 0.08,
-        },
-        RackSend {
-            target: ret_room,
-            amount: 0.14,
-        },
-    ];
 
-    let mut r_808_kick = Rack::voice(rack_808_kick, "808 Kick", tr808_kick_rack());
-    r_808_kick.out.output = RackRef::Rack(bus_808);
+    let r_808_kick = Rack::voice(rack_808_kick, "808 Kick", tr808_kick_rack())
+        .with_output(RackRef::Rack(bus_808))?;
 
-    let mut r_808 = Rack::voice(rack_808, "TR-808", tr808_kit());
-    r_808.out.output = RackRef::Rack(bus_808);
+    let r_808 = Rack::voice(rack_808, "TR-808", tr808_kit()).with_output(RackRef::Rack(bus_808))?;
 
-    let mut r_909 = Rack::voice(rack_909, "TR-909", tr909_kit());
-    r_909.out.output = RackRef::Rack(bus_perc);
-    r_909.out.gain = 0.62;
-    r_909.out.pan = 0.04;
+    let mut r_909 = Rack::voice(rack_909, "TR-909", tr909_kit())
+        .with_output(RackRef::Rack(bus_perc))?
+        .with_out_gain(0.62)?
+        .with_out_pan(0.04)?
+        .with_send(ret_dub, 0.06)?
+        .with_send(ret_room, 0.18)?;
     r_909.chain = vec![fx(
         fx_909_eq,
         "909 Crisp",
@@ -1180,20 +1170,10 @@ pub fn build() -> Result<Project> {
             high_db: 1.6,
         }),
     )];
-    r_909.out.sends = vec![
-        RackSend {
-            target: ret_dub,
-            amount: 0.06,
-        },
-        RackSend {
-            target: ret_room,
-            amount: 0.18,
-        },
-    ];
 
-    let mut r_fold = Rack::voice(rack_fold, "Fold Bass", fold_bass_rack());
-    r_fold.out.output = RackRef::Rack(bus_rhythm);
-    r_fold.out.gain = 0.50;
+    let mut r_fold = Rack::voice(rack_fold, "Fold Bass", fold_bass_rack())
+        .with_output(RackRef::Rack(bus_rhythm))?
+        .with_out_gain(0.50)?;
     r_fold.chain = vec![
         fx(
             fx_fold_drive,
@@ -1221,9 +1201,11 @@ pub fn build() -> Result<Project> {
         ),
     ];
 
-    let mut r_303 = Rack::voice(rack_303, "Acid 303", acid_303_rack());
-    r_303.out.output = RackRef::Rack(bus_synths);
-    r_303.out.gain = 0.56;
+    let mut r_303 = Rack::voice(rack_303, "Acid 303", acid_303_rack())
+        .with_output(RackRef::Rack(bus_synths))?
+        .with_out_gain(0.56)?
+        .with_send(ret_pp, 0.16)?
+        .with_send(ret_room, 0.18)?;
     r_303.chain = vec![
         fx(
             fx_303_drive,
@@ -1250,21 +1232,13 @@ pub fn build() -> Result<Project> {
             }),
         ),
     ];
-    r_303.out.sends = vec![
-        RackSend {
-            target: ret_pp,
-            amount: 0.16,
-        },
-        RackSend {
-            target: ret_room,
-            amount: 0.18,
-        },
-    ];
 
-    let mut r_stab = Rack::voice(rack_stab, "Electro Stab", electro_stab_rack());
-    r_stab.out.output = RackRef::Rack(bus_synths);
-    r_stab.out.gain = 1.48;
-    r_stab.out.pan = 0.18;
+    let mut r_stab = Rack::voice(rack_stab, "Electro Stab", electro_stab_rack())
+        .with_output(RackRef::Rack(bus_synths))?
+        .with_out_gain(1.48)?
+        .with_out_pan(0.18)?
+        .with_send(ret_pp, 0.28)?
+        .with_send(ret_room, 0.26)?;
     r_stab.chain = vec![
         fx(
             fx_stab_chorus,
@@ -1289,21 +1263,13 @@ pub fn build() -> Result<Project> {
             }),
         ),
     ];
-    r_stab.out.sends = vec![
-        RackSend {
-            target: ret_pp,
-            amount: 0.28,
-        },
-        RackSend {
-            target: ret_room,
-            amount: 0.26,
-        },
-    ];
 
-    let mut r_pad = Rack::voice(rack_pad, "Gate Pad", gate_pad_rack());
-    r_pad.out.output = RackRef::Rack(bus_synths);
-    r_pad.out.gain = 0.96;
-    r_pad.out.pan = -0.14;
+    let mut r_pad = Rack::voice(rack_pad, "Gate Pad", gate_pad_rack())
+        .with_output(RackRef::Rack(bus_synths))?
+        .with_out_gain(0.96)?
+        .with_out_pan(-0.14)?
+        .with_send(ret_pp, 0.14)?
+        .with_send(ret_room, 0.34)?;
     r_pad.chain = vec![
         fx(
             fx_pad_filter,
@@ -1331,23 +1297,12 @@ pub fn build() -> Result<Project> {
             }),
         ),
     ];
-    r_pad.out.sends = vec![
-        RackSend {
-            target: ret_pp,
-            amount: 0.14,
-        },
-        RackSend {
-            target: ret_room,
-            amount: 0.34,
-        },
-    ];
 
     let racks = vec![
         r_808_kick, r_808, r_909, r_fold, r_303, r_stab, r_pad, r_808_bus, perc_grp, rhythm_grp,
         synths_grp, dub_ret, pp_ret, room_ret,
     ];
-    let mut master = Rack::master();
-    master.out.gain = 1.0; // Unity 0.0 dB so Master Limiter -0.8 dBFS ceiling lands exact!
+    let mut master = Rack::master().with_out_gain(1.0)?; // Unity 0.0 dB so Master Limiter -0.8 dBFS ceiling lands exact!
     master.chain = vec![
         fx(
             fx_master_tape,
@@ -2665,14 +2620,14 @@ pub fn build() -> Result<Project> {
     let sections: Vec<Section> = placed.into_iter().map(|(section, _)| section).collect();
 
     // ─── 8. Sidechain Ducking (808 Kick Lane -> Synths Bus) ───
-    let ducks = vec![Duck {
-        id: ids.next(),
-        name: "808 -> Synths".into(),
-        source_lane: lane_808_kick,
-        target: RackRef::Rack(bus_synths),
-        depth: 0.42,
-        recovery_ms: 118.0,
-    }];
+    let ducks = vec![Duck::new(
+        ids.next(),
+        "808 -> Synths",
+        lane_808_kick,
+        RackRef::Rack(bus_synths),
+        0.42,
+        118.0,
+    )?];
 
     // ─── 9. All 8 Assignable Project Macros (M1..M8) ───
     let macros = vec![

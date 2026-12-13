@@ -30,36 +30,29 @@ fn generic_device_parameters_roundtrip_units_and_reject_wrong_device_controls() 
 #[test]
 fn unified_rack_topology_and_ducks_validate_as_a_bounded_graph() {
     let master = Rack::master();
-    let mut bass = Rack::voice(1, "Bass", RackPatch::demo_bass());
-    bass.out.output = RackRef::Rack(2);
+    let bass = Rack::voice(1, "Bass", RackPatch::demo_bass())
+        .with_output(RackRef::Rack(2))
+        .unwrap();
     let music = Rack::bus(2, "Music");
     let mut racks = vec![bass, music];
-    let mut ducks = vec![Duck {
-        id: 1,
-        name: "Pump".into(),
-        source_lane: 99,
-        target: RackRef::Rack(1),
-        depth: 0.75,
-        recovery_ms: 120.0,
-    }];
+    let mut ducks = vec![Duck::new(1, "Pump", 99, RackRef::Rack(1), 0.75, 120.0).unwrap()];
     fn refs(rs: &[Rack]) -> Vec<&Rack> {
         rs.iter().collect()
     }
     validate_rack_graph(&master, &refs(&racks), &ducks).unwrap();
 
     // Bus -> Voice rejected.
-    racks[1].out.output = RackRef::Rack(1);
+    racks[1].set_output(RackRef::Rack(1)).unwrap();
     assert!(validate_rack_graph(&master, &refs(&racks), &ducks).is_err());
-    racks[1].out.output = RackRef::Master;
+    racks[1].set_output(RackRef::Master).unwrap();
 
     // Missing duck target rejected.
-    ducks[0].target = RackRef::Rack(999);
+    ducks[0].set_target(RackRef::Rack(999));
     assert!(validate_rack_graph(&master, &refs(&racks), &ducks).is_err());
-    ducks[0].target = RackRef::Rack(1);
+    ducks[0].set_target(RackRef::Rack(1));
 
-    // Non-finite duck recovery rejected.
-    ducks[0].recovery_ms = f32::INFINITY;
-    assert!(validate_rack_graph(&master, &refs(&racks), &ducks).is_err());
+    // Non-finite duck recovery rejected immediately at mutation.
+    assert!(ducks[0].set_recovery_ms(f32::INFINITY).is_err());
 }
 
 #[test]
@@ -84,10 +77,10 @@ fn bus_to_bus_routing_allows_dags_and_rejects_cycles() {
         Rack::return_rack(5, "Verb"),
     ];
     // Valid 3-deep chain: Kick -> Drums -> Bus -> Stem -> Master
-    racks[0].out.output = RackRef::Rack(2);
-    racks[1].out.output = RackRef::Rack(3);
-    racks[2].out.output = RackRef::Rack(4);
-    racks[3].out.output = RackRef::Master;
+    racks[0].set_output(RackRef::Rack(2)).unwrap();
+    racks[1].set_output(RackRef::Rack(3)).unwrap();
+    racks[2].set_output(RackRef::Rack(4)).unwrap();
+    racks[3].set_output(RackRef::Master).unwrap();
     let check = |rs: &[Rack]| {
         let refs: Vec<&Rack> = rs.iter().collect();
         validate_rack_graph(&master, &refs, &[])
@@ -102,26 +95,24 @@ fn bus_to_bus_routing_allows_dags_and_rejects_cycles() {
     );
     assert_eq!(valid_output_targets(&racks, 5), vec![RackRef::Master]);
 
-    // Self-loop rejected.
-    racks[3].out.output = RackRef::Rack(4);
-    assert!(check(&racks).is_err());
+    // Self-loop rejected immediately by Rack::set_output.
+    assert!(racks[3].set_output(RackRef::Rack(4)).is_err());
 
     // 3-node cycle Stem -> Drums -> Bus -> Stem rejected with cycle error.
-    racks[3].out.output = RackRef::Rack(2);
+    racks[3].set_output(RackRef::Rack(2)).unwrap();
     let err = check(&racks).unwrap_err().to_string();
     assert!(
         err.to_ascii_lowercase().contains("cycle"),
         "expected cycle error, got: {err}"
     );
 
-    // Bus -> Voice rejected.
-    racks[3].out.output = RackRef::Rack(1);
+    // Bus -> Voice rejected by graph validation.
+    racks[3].set_output(RackRef::Rack(1)).unwrap();
     assert!(check(&racks).is_err());
 
-    // Return -> Bus rejected.
-    racks[3].out.output = RackRef::Master;
-    racks[4].out.output = RackRef::Rack(2);
-    assert!(check(&racks).is_err());
+    // Return -> Bus rejected immediately by Rack::set_output.
+    racks[3].set_output(RackRef::Master).unwrap();
+    assert!(racks[4].set_output(RackRef::Rack(2)).is_err());
 }
 
 #[test]
@@ -237,22 +228,12 @@ fn delay_and_drive_modes_roundtrip_params_parsing_and_nudging() {
 #[test]
 fn out_strip_validates_plus_6db_headroom_and_formats_normalized_targets() {
     for gain in [0.0, 0.5, 1.0, crate::dsp::db_to_lin(6.0), MAX_CHANNEL_GAIN] {
-        OutStrip {
-            gain,
-            ..OutStrip::default()
-        }
-        .validate()
-        .unwrap();
+        OutStrip::new(gain, 0.0, RackRef::Master, Vec::new()).unwrap();
     }
     for bad in [-0.01, MAX_CHANNEL_GAIN + 0.01, f32::NAN, f32::INFINITY] {
         assert!(
-            OutStrip {
-                gain: bad,
-                ..OutStrip::default()
-            }
-            .validate()
-            .is_err(),
-            "gain={bad} must fail OutStrip::validate"
+            OutStrip::new(bad, 0.0, RackRef::Master, Vec::new()).is_err(),
+            "gain={bad} must fail OutStrip::new"
         );
     }
 
@@ -452,7 +433,8 @@ fn rack_modulators_and_links_validate_edit_prune_and_diff_cleanly() {
                     param: OutParam::Pan,
                 },
                 0.65,
-            ),
+            )
+            .unwrap(),
         })
         .unwrap();
     project
@@ -466,13 +448,14 @@ fn rack_modulators_and_links_validate_edit_prune_and_diff_cleanly() {
                     param: EffectParam::Cutoff,
                 },
                 -0.5,
-            ),
+            )
+            .unwrap(),
         })
         .unwrap();
     project
         .apply(Edit::AddRackModLink {
             rack: bus_ref,
-            link: RackModLink::new(3, 1, RackModTarget::Send { target: ret_id }, 0.25),
+            link: RackModLink::new(3, 1, RackModTarget::Send { target: ret_id }, 0.25).unwrap(),
         })
         .unwrap();
 
@@ -517,7 +500,8 @@ fn rack_modulators_and_links_validate_edit_prune_and_diff_cleanly() {
                     param: OutParam::Pan
                 },
                 0.2
-            ),
+            )
+            .unwrap(),
         })
         .is_err());
 
@@ -557,4 +541,109 @@ fn rack_modulators_and_links_validate_edit_prune_and_diff_cleanly() {
         })
         .unwrap();
     assert!(project.rack(bus_id).unwrap().mod_links.is_empty());
+}
+
+#[test]
+fn rack_out_send_mod_link_and_duck_enforce_invariants_at_construction_and_mutation() {
+    // RackSend rejects zero target, out-of-range, and non-finite amounts.
+    assert!(RackSend::new(0, 0.5).is_err());
+    for bad in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
+        assert!(RackSend::new(5, bad).is_err());
+    }
+    let mut send = RackSend::new(5, 0.4).unwrap();
+    assert!(send.set_amount(f32::NAN).is_err());
+    assert!(send.set_amount(1.2).is_err());
+    assert_eq!(send.amount(), 0.4);
+
+    // RackModLink rejects zero IDs and out-of-range or non-finite depths.
+    let target = RackModTarget::Out {
+        param: OutParam::Gain,
+    };
+    assert!(RackModLink::new(0, 1, target, 0.5).is_err());
+    assert!(RackModLink::new(1, 0, target, 0.5).is_err());
+    for bad in [-1.01, 1.01, f32::NAN, f32::NEG_INFINITY] {
+        assert!(RackModLink::new(1, 1, target, bad).is_err());
+    }
+    let mut link = RackModLink::new(1, 1, target, -0.5).unwrap();
+    assert!(link.set_amount(2.0).is_err());
+    assert_eq!(link.amount(), -0.5);
+
+    // OutStrip rejects bad gain/pan, duplicate targets, and send count above MAX_SENDS.
+    for bad_pan in [-1.01, 1.01, f32::NAN, f32::INFINITY] {
+        assert!(OutStrip::new(1.0, bad_pan, RackRef::Master, Vec::new()).is_err());
+    }
+    assert!(OutStrip::new(
+        1.0,
+        0.0,
+        RackRef::Master,
+        vec![
+            RackSend::new(5, 0.2).unwrap(),
+            RackSend::new(5, 0.4).unwrap()
+        ]
+    )
+    .is_err());
+    let too_many_sends: Vec<RackSend> = (1..=(MAX_SENDS as u64 + 1))
+        .map(|id| RackSend::new(id, 0.25).unwrap())
+        .collect();
+    assert!(OutStrip::new(1.0, 0.0, RackRef::Master, too_many_sends).is_err());
+
+    // Master and Return reject non-Master outputs and outgoing sends.
+    let mut master = Rack::master();
+    assert!(master.set_output(RackRef::Rack(1)).is_err());
+    assert!(master.add_send(RackSend::new(5, 0.3).unwrap()).is_err());
+    assert!(master.set_out_gain(-0.1).is_err());
+    assert!(master.set_out_pan(1.5).is_err());
+    let non_master_out = OutStrip::new(1.0, 0.0, RackRef::Rack(2), Vec::new()).unwrap();
+    let sending_out = OutStrip::new(
+        1.0,
+        0.0,
+        RackRef::Master,
+        vec![RackSend::new(5, 0.3).unwrap()],
+    )
+    .unwrap();
+    assert!(master.set_out(non_master_out.clone()).is_err());
+    assert!(master.set_out(sending_out.clone()).is_err());
+
+    let mut ret = Rack::return_rack(5, "Verb");
+    assert!(ret.set_output(RackRef::Rack(2)).is_err());
+    assert!(ret.add_send(RackSend::new(6, 0.3).unwrap()).is_err());
+    assert!(ret.set_out(non_master_out).is_err());
+    assert!(ret.set_out(sending_out).is_err());
+
+    // Voice and Bus reject self-routing and zero output IDs, and prune send mod links on send removal.
+    let mut bus = Rack::bus(2, "Music");
+    assert!(bus.set_output(RackRef::Rack(2)).is_err());
+    assert!(bus.set_output(RackRef::Rack(0)).is_err());
+    bus.add_send(RackSend::new(5, 0.5).unwrap()).unwrap();
+    assert!(bus.add_send(RackSend::new(5, 0.2).unwrap()).is_err());
+    bus.modulators.push(RackModulator::lfo(1, "LFO"));
+    bus.mod_links
+        .push(RackModLink::new(1, 1, RackModTarget::Send { target: 5 }, 0.4).unwrap());
+    let (removed, pruned) = bus.remove_send(5);
+    assert!(removed.is_some());
+    assert_eq!(pruned, vec![1]);
+    assert!(bus.mod_links.is_empty());
+
+    // Duck rejects zero ID, empty/control name, and out-of-range/non-finite depth and recovery.
+    assert!(Duck::new(0, "Pump", 1, RackRef::Rack(1), 0.5, 100.0).is_err());
+    assert!(Duck::new(1, "   ", 1, RackRef::Rack(1), 0.5, 100.0).is_err());
+    assert!(Duck::new(1, "Pump\n", 1, RackRef::Rack(1), 0.5, 100.0).is_err());
+    for bad_depth in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
+        assert!(Duck::new(1, "Pump", 1, RackRef::Rack(1), bad_depth, 100.0).is_err());
+    }
+    for bad_rec in [
+        DUCK_RECOVERY_MIN_MS - 1.0,
+        DUCK_RECOVERY_MAX_MS + 1.0,
+        f32::NAN,
+        f32::INFINITY,
+    ] {
+        assert!(Duck::new(1, "Pump", 1, RackRef::Rack(1), 0.5, bad_rec).is_err());
+    }
+    let mut duck = Duck::new(1, "Pump", 1, RackRef::Rack(1), 0.5, 100.0).unwrap();
+    assert!(duck.set_name("").is_err());
+    assert!(duck.set_depth(-0.2).is_err());
+    assert!(duck.set_recovery_ms(5.0).is_err());
+    assert_eq!(duck.name(), "Pump");
+    assert_eq!(duck.depth(), 0.5);
+    assert_eq!(duck.recovery_ms(), 100.0);
 }

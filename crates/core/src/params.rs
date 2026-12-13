@@ -1079,13 +1079,13 @@ impl<'a> ParamSpec<'a> {
                 match param {
                     OutParam::Gain => (
                         (0.0, MAX_CHANNEL_GAIN),
-                        def.gain,
+                        def.gain(),
                         ParamTaper::Fader,
                         "dB (-inf..+6.0 dB, e.g. 0, -3, -inf) or % (0%..200%)",
                     ),
                     OutParam::Pan => (
                         (-1.0, 1.0),
-                        def.pan,
+                        def.pan(),
                         ParamTaper::Linear,
                         "L50 / C / R50, -1..+1, or -100%..+100%",
                     ),
@@ -2935,23 +2935,23 @@ mod tests {
         let cable_id;
         {
             let rack = project.rack_mut(voice_rack_id).unwrap();
-            rack.out.sends.push(RackSend {
-                target: ret_id,
-                amount: 0.35,
-            });
+            rack.add_send(RackSend::new(ret_id, 0.35).unwrap()).unwrap();
             rack.chain.push(comp);
             mod_id = rack.next_modulator_id();
             rack.modulators.push(RackModulator::lfo(mod_id, "RackLfo"));
             link_id = rack.next_mod_link_id();
-            rack.mod_links.push(RackModLink::new(
-                link_id,
-                mod_id,
-                RackModTarget::Effect {
-                    device: fx_id,
-                    param: EffectParam::Threshold,
-                },
-                0.25,
-            ));
+            rack.mod_links.push(
+                RackModLink::new(
+                    link_id,
+                    mod_id,
+                    RackModTarget::Effect {
+                        device: fx_id,
+                        param: EffectParam::Threshold,
+                    },
+                    0.25,
+                )
+                .unwrap(),
+            );
             let patch = rack.voice_patch().unwrap();
             zone_id = patch.first_zone().id();
             module_id = patch

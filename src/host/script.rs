@@ -390,8 +390,8 @@ mod tests {
     #[test]
     fn wire_state_json_matches_disk_f32_shortest_decimals_exactly() {
         let mut project = Project::demo();
-        project.racks[0].out.gain = 0.7_f32;
-        project.racks[0].out.pan = -0.15_f32;
+        project.racks[0].set_out_gain(0.7_f32).unwrap();
+        project.racks[0].set_out_pan(-0.15_f32).unwrap();
         project.feel = Some(0.15_f32);
         project.validate().unwrap();
 
@@ -425,7 +425,7 @@ mod tests {
     #[test]
     fn script_expect_supports_opt_in_approx_matcher_while_keeping_plain_numbers_exact() {
         let mut project = Project::demo();
-        project.racks[0].out.gain = 0.7_f32;
+        project.racks[0].set_out_gain(0.7_f32).unwrap();
         let mut app = test_app(project);
 
         // Plain shortest decimal matches exactly.

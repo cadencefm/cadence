@@ -264,7 +264,7 @@ impl Parameters<'_> {
             for link in &r.mod_links {
                 push_addr(ParamRef::RackModLink {
                     rack: rref,
-                    link: link.id,
+                    link: link.id(),
                 });
             }
         }

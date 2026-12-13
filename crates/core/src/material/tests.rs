@@ -849,7 +849,7 @@ fn rack_voice_and_patchbay_edits_enforce_invariants() {
     .expect("UpdateRackMeta must succeed");
     let updated = p.rack(voice_id).unwrap();
     assert_eq!(updated.name, "Saw Renamed");
-    assert_eq!(updated.out.output, RackRef::Rack(bus_id));
+    assert_eq!(updated.out().output(), RackRef::Rack(bus_id));
     assert_eq!(updated.voice_patch().unwrap(), &original_voice);
     assert!(p
         .apply(Edit::UpdateRackMeta {
@@ -1336,7 +1336,7 @@ fn typed_rack_and_effect_edits_enforce_structural_invariants_and_round_trip() {
     );
 
     // Creating a fresh Return rack succeeds.
-    ret_rack.out.gain = 0.85;
+    ret_rack.set_out_gain(0.85).unwrap();
     p.apply(Edit::CreateRack {
         rack: ret_rack.clone(),
     })
@@ -1359,27 +1359,24 @@ fn typed_rack_and_effect_edits_enforce_structural_invariants_and_round_trip() {
         rack: Rack::bus(bus_id, "Drum Bus"),
     })
     .unwrap();
-    let prev_gain = p.rack(voice_id).unwrap().out.gain;
-    let prev_pan = p.rack(voice_id).unwrap().out.pan;
+    let prev_gain = p.rack(voice_id).unwrap().out().gain();
+    let prev_pan = p.rack(voice_id).unwrap().out().pan();
     let prev_chain = p.rack(voice_id).unwrap().chain.clone();
     p.apply(Edit::UpdateRackMeta {
         id: voice_id,
         name: Some("  Lead Bus  ".into()),
         output: Some(RackRef::Rack(bus_id)),
-        sends: Some(vec![RackSend {
-            target: ret_id,
-            amount: 0.35,
-        }]),
+        sends: Some(vec![RackSend::new(ret_id, 0.35).unwrap()]),
     })
     .expect("UpdateRackMeta must succeed");
     let updated_rack = p.rack(voice_id).unwrap();
     assert_eq!(updated_rack.name, "Lead Bus");
     assert_eq!(updated_rack.role(), RackRole::Voice);
-    assert_eq!(updated_rack.out.output, RackRef::Rack(bus_id));
-    assert_eq!(updated_rack.out.sends.len(), 1);
-    assert_eq!(updated_rack.out.sends[0].target, ret_id);
-    assert_eq!(updated_rack.out.gain, prev_gain);
-    assert_eq!(updated_rack.out.pan, prev_pan);
+    assert_eq!(updated_rack.out().output(), RackRef::Rack(bus_id));
+    assert_eq!(updated_rack.out().sends().len(), 1);
+    assert_eq!(updated_rack.out().sends()[0].target(), ret_id);
+    assert_eq!(updated_rack.out().gain(), prev_gain);
+    assert_eq!(updated_rack.out().pan(), prev_pan);
     assert_eq!(updated_rack.chain, prev_chain);
 
     assert!(
@@ -1548,9 +1545,10 @@ fn typed_rack_and_effect_edits_enforce_structural_invariants_and_round_trip() {
     // Create a brand new Return rack with a moved device + brand new device.
     let new_ret_id = after.max_id() + 1;
     let new_dly_id = new_ret_id + 1;
-    let mut new_ret = Rack::return_rack(new_ret_id, "Delay Return");
-    new_ret.out.gain = 0.72;
-    new_ret.out.pan = -0.25;
+    let mut new_ret = Rack::return_rack(new_ret_id, "Delay Return")
+        .with_out_gain(0.72)
+        .and_then(|r| r.with_out_pan(-0.25))
+        .unwrap();
     // Move comp_id from voice_id to new_ret, rename & bypass it, and put a brand new Delay ahead of it.
     let mut moved_comp = after.rack_mut(voice_id).unwrap().chain.remove(0);
     assert_eq!(moved_comp.id, comp_id);
@@ -1564,14 +1562,12 @@ fn typed_rack_and_effect_edits_enforce_structural_invariants_and_round_trip() {
     let lim_id = new_dly_id + 1;
     let rack = after.rack_mut(voice_id).unwrap();
     rack.name = "Lead Strip".into();
-    rack.out.gain = 1.25;
-    rack.out.pan = 0.4;
-    rack.out.sends.push(RackSend {
-        target: new_ret_id,
-        amount: 0.5,
-    });
-    after.master.out.gain = 0.92;
-    after.master.out.pan = -0.1;
+    rack.set_out_gain(1.25).unwrap();
+    rack.set_out_pan(0.4).unwrap();
+    rack.add_send(RackSend::new(new_ret_id, 0.5).unwrap())
+        .unwrap();
+    after.master.set_out_gain(0.92).unwrap();
+    after.master.set_out_pan(-0.1).unwrap();
     after.master.chain.insert(0, EffectDevice::limiter(lim_id));
 
     let edits = diff_project_edits(&before, &after);
@@ -3032,8 +3028,8 @@ fn a_live_value_is_heard_in_place_of_the_curve_until_it_is_released() {
     let mut without_rack = undriven.clone();
     without_rack.ducks.clear();
     for r in &mut without_rack.racks {
-        if r.out.output == crate::mixer::RackRef::Rack(4) {
-            r.out.output = crate::mixer::RackRef::Master;
+        if r.out().output() == crate::mixer::RackRef::Rack(4) {
+            r.set_output(crate::mixer::RackRef::Master).unwrap();
         }
     }
     without_rack.racks.retain(|r| r.id != 4);
@@ -6292,14 +6288,17 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
 
     // Duck.source_lane changes are neither timeline-compatible nor sound-patch-compatible.
     let mut with_duck = base.clone();
-    with_duck.ducks.push(Duck {
-        id: with_duck.max_id() + 1,
-        name: "KickDuck".into(),
-        source_lane: lane_id,
-        target: RackRef::Rack(base.racks[0].id),
-        depth: 0.5,
-        recovery_ms: 80.0,
-    });
+    with_duck.ducks.push(
+        Duck::new(
+            with_duck.max_id() + 1,
+            "KickDuck",
+            lane_id,
+            RackRef::Rack(base.racks[0].id),
+            0.5,
+            80.0,
+        )
+        .unwrap(),
+    );
     assert!(!base.timeline_compatible(&with_duck));
     assert!(!base.sound_patch_compatible(&with_duck));
 
@@ -6811,18 +6810,20 @@ fn mutate_prunes_references_across_removals_resizes_values_and_rejects_zero_ids(
     let eff_id = ret_id + 1;
     ret.chain.push(EffectDevice::reverb(eff_id));
     p.racks.push(ret);
-    p.racks[0].out.sends.push(crate::mixer::RackSend {
-        target: ret_id,
-        amount: 0.5,
-    });
-    p.ducks.push(crate::mixer::Duck {
-        id: eff_id + 1,
-        name: "DuckRet".into(),
-        source_lane: p.lanes[0].id,
-        target: crate::mixer::RackRef::Rack(ret_id),
-        depth: 0.5,
-        recovery_ms: 120.0,
-    });
+    p.racks[0]
+        .add_send(crate::mixer::RackSend::new(ret_id, 0.5).unwrap())
+        .unwrap();
+    p.ducks.push(
+        crate::mixer::Duck::new(
+            eff_id + 1,
+            "DuckRet",
+            p.lanes[0].id,
+            crate::mixer::RackRef::Rack(ret_id),
+            0.5,
+            120.0,
+        )
+        .unwrap(),
+    );
     let send_addr = ParamRef::Send {
         rack: crate::mixer::RackRef::Rack(rack_id),
         target: ret_id,
@@ -6839,11 +6840,11 @@ fn mutate_prunes_references_across_removals_resizes_values_and_rejects_zero_ids(
 
     // Removing the return rack prunes sends, ducks, effect refs, and macro bindings cleanly.
     p.apply(Edit::RemoveRack { id: ret_id }).unwrap();
-    assert!(p.racks[0].out.sends.is_empty());
+    assert!(p.racks[0].out().sends().is_empty());
     assert!(!p
         .ducks
         .iter()
-        .any(|d| d.target == crate::mixer::RackRef::Rack(ret_id)));
+        .any(|d| d.target() == crate::mixer::RackRef::Rack(ret_id)));
     assert!(p.macros[0].bindings.is_empty());
 
     // ResizeNode works on SeededValues and preserves step-0 point when truncating Values.
@@ -7007,8 +7008,9 @@ fn resolve_param_at_composes_fader_trim_and_multiplicative_out_gain_scale() {
     );
 
     let mut p = Project::empty();
-    let mut r = Rack::voice(1, "Synth", RackPatch::default_synth());
-    r.out.gain = 0.5;
+    let r = Rack::voice(1, "Synth", RackPatch::default_synth())
+        .with_out_gain(0.5)
+        .unwrap();
     p.racks.push(r);
     p.nodes.push(Node::named(
         10,

@@ -132,7 +132,7 @@ impl ControlTarget {
             }
             Self::RackOutput(rack) => {
                 let output = if let Some(direction) = direction {
-                    let current = project.rack(rack).context("Rack missing")?.out.output;
+                    let current = project.rack(rack).context("Rack missing")?.out().output();
                     let targets = cadence_core::mixer::valid_output_targets(&project.racks, rack);
                     let Some(next) = cycle(&targets, current, direction) else {
                         return Ok(ControlAdjustOutcome::Done);

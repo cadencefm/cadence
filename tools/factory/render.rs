@@ -102,7 +102,7 @@ fn verify_source(bytes: &[u8]) -> Result<()> {
     ensure!(
         project.master.chain.is_empty()
             && project.master.modulators.is_empty()
-            && project.master.out.pan == 0.0,
+            && project.master.out().pan() == 0.0,
         "Master processing or panning cannot be folded into a drum voice"
     );
     for rack in &project.racks {
@@ -113,8 +113,8 @@ fn verify_source(bytes: &[u8]) -> Result<()> {
             )
         })?;
         ensure!(
-            rack.out.output == RackRef::Master
-                && rack.out.sends.is_empty()
+            rack.out().output() == RackRef::Master
+                && rack.out().sends().is_empty()
                 && rack.modulators.is_empty(),
             "{}: routing and rack modulators cannot be embedded in a synth pad",
             rack.name

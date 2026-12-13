@@ -733,7 +733,7 @@ mod tests {
         // addresses remain valid and are retained across song updates.
         let mut trimmed = project.clone();
         let removed_lane = trimmed.lanes[2].id;
-        trimmed.ducks.retain(|d| d.source_lane != removed_lane);
+        trimmed.ducks.retain(|d| d.source_lane() != removed_lane);
         trimmed.lanes.retain(|l| l.id != removed_lane);
 
         perf.update_heard_project(&trimmed, &LiveFlags::default());

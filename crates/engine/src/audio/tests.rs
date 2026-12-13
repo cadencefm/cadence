@@ -6,7 +6,7 @@ use cadence_core::dsp::{resample_stereo, EnvMode};
 use cadence_core::material::{
     Lane, Modulation, Node, NodeBody, Placement, Project, TransformOp, ValuePoint, ValueUnit,
 };
-use cadence_core::mixer::{EffectDevice, OutParam, Rack, RackRef, RackSend};
+use cadence_core::mixer::{EffectDevice, OutParam, Rack, RackRef};
 use cadence_core::music::{ChordTone, EndRule, NoteEvent};
 use cadence_core::params::{ParamRef, RackParam, ValueMode, ZoneParam};
 use cadence_core::rack::{
@@ -36,7 +36,7 @@ fn rack_project(length_steps: u32, events: Vec<NoteEvent>, rack: RackPatch) -> P
     p.bpm = cadence_core::domain::Bpm::DEFAULT;
     p.bars = cadence_core::domain::BarCount::new(2).unwrap();
     p.end = EndRule::Loop;
-    p.master.out.gain = 1.0;
+    p.master.set_out_gain(1.0).unwrap();
     p.nodes.push(Node::named(
         1,
         "Notes",
@@ -256,10 +256,7 @@ fn polyphonic_chords_and_channel_send_delay_render_cleanly() {
     let mut ret = Rack::return_rack(2, "Echo");
     ret.chain.push(EffectDevice::delay(1));
     p.racks.push(ret);
-    p.racks[0].out.sends.push(RackSend {
-        target: 2,
-        amount: 0.0,
-    });
+    p.racks[0].set_send_amount(2, 0.0).unwrap();
     // Automate Rack 1 -> Echo return send via first-class ParamRef::Send!
     p.nodes.push(Node::named(
         2,
@@ -823,7 +820,7 @@ fn unity_master_output_has_no_hidden_tanh_attenuation() {
     p.bpm = cadence_core::domain::Bpm::DEFAULT;
     p.bars = cadence_core::domain::BarCount::new(1).unwrap();
     p.root_midi = 60;
-    p.master.out.gain = 1.0;
+    p.master.set_out_gain(1.0).unwrap();
     let hit = note(0, 1)
         .with_velocity(Velocity::MAX)
         .with_gate(NoteGate::new(4.0).unwrap());
@@ -916,7 +913,7 @@ fn multizone_rack_survives_live_edit_unclamped_gain_choke_and_filter_isolation()
     p.bpm = cadence_core::domain::Bpm::DEFAULT;
     p.bars = cadence_core::domain::BarCount::new(1).unwrap();
     p.root_midi = 60;
-    p.master.out.gain = 1.0;
+    p.master.set_out_gain(1.0).unwrap();
     p.racks.push(Rack::voice(10, "Kit", kit));
     let hit = note(0, 1)
         .with_velocity(Velocity::MAX)
@@ -1228,7 +1225,7 @@ fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
     p.bpm = cadence_core::domain::Bpm::DEFAULT;
     p.bars = cadence_core::domain::BarCount::new(2).unwrap();
     p.root_midi = 60;
-    p.master.out.gain = 1.0;
+    p.master.set_out_gain(1.0).unwrap();
     let hit = note(0, 1)
         .with_velocity(Velocity::MAX)
         .with_gate(NoteGate::new(8.0).unwrap());
@@ -1360,8 +1357,9 @@ fn render_stems_skips_voice_racks_under_muted_parent_bus() {
     let mut p = Project::empty();
     p.bpm = cadence_core::domain::Bpm::DEFAULT;
     p.bars = cadence_core::domain::BarCount::new(1).unwrap();
-    let mut rk_a = Rack::voice(1, "LeadA", RackPatch::default_synth());
-    rk_a.out.output = RackRef::Rack(10);
+    let rk_a = Rack::voice(1, "LeadA", RackPatch::default_synth())
+        .with_output(RackRef::Rack(10))
+        .unwrap();
     let rk_b = Rack::voice(2, "LeadB", RackPatch::default_synth());
     let bus = Rack::bus(10, "MutedGroup");
     p.racks = vec![rk_a, rk_b, bus];
@@ -1404,7 +1402,7 @@ fn render_report_records_float_rack_headroom_and_compressor_limiter_gr_stats() {
     let mut p = Project::empty();
     p.bpm = cadence_core::domain::Bpm::DEFAULT;
     p.bars = cadence_core::domain::BarCount::new(2).unwrap(); // 4 seconds (> 1.5s hold window) to prove session maxima never decay!
-    p.master.out.gain = 1.0;
+    p.master.set_out_gain(1.0).unwrap();
 
     let comp_id = 101_u64;
     let lim_id = 102_u64;
@@ -1414,8 +1412,9 @@ fn render_report_records_float_rack_headroom_and_compressor_limiter_gr_stats() {
         env.attack_ms = 1.0;
         env.sustain = 0.9;
     });
-    let mut hot_rk = Rack::voice(1, "HotLead", lead_rack);
-    hot_rk.out.gain = 1.0;
+    let mut hot_rk = Rack::voice(1, "HotLead", lead_rack)
+        .with_out_gain(1.0)
+        .unwrap();
     hot_rk.chain = vec![
         EffectDevice {
             id: 100,
@@ -1639,7 +1638,7 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
     p.bpm = cadence_core::domain::Bpm::DEFAULT;
     p.bars = cadence_core::domain::BarCount::new(2).unwrap();
     p.end = EndRule::Loop;
-    p.master.out.gain = 1.0;
+    p.master.set_out_gain(1.0).unwrap();
     p.nodes.push(Node::named(
         1,
         "Hit",
@@ -2277,7 +2276,7 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
     p.bpm = cadence_core::domain::Bpm::new(128.0).unwrap();
     p.bars = cadence_core::domain::BarCount::new(2).unwrap();
     p.end = EndRule::Loop;
-    p.master.out.gain = 1.0;
+    p.master.set_out_gain(1.0).unwrap();
 
     let mut smp_rack = RackPatch::default_sampler();
     edit_sampler(&mut smp_rack, |smp| {
@@ -2285,8 +2284,9 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
         smp.one_shot = true;
     });
 
-    let mut rk_synth = Rack::voice(1, "Synth", RackPatch::default_synth());
-    rk_synth.out.output = RackRef::Rack(3);
+    let mut rk_synth = Rack::voice(1, "Synth", RackPatch::default_synth())
+        .with_output(RackRef::Rack(3))
+        .unwrap();
     rk_synth.chain.push(EffectDevice {
         id: 10,
         name: "Comp".into(),
@@ -2297,12 +2297,10 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
             ..CompressorPatch::default()
         }),
     });
-    rk_synth.out.sends.push(RackSend {
-        target: 4,
-        amount: 0.35,
-    });
-    let mut rk_smp = Rack::voice(2, "Sampler", smp_rack);
-    rk_smp.out.output = RackRef::Rack(3);
+    rk_synth.set_send_amount(4, 0.35).unwrap();
+    let mut rk_smp = Rack::voice(2, "Sampler", smp_rack)
+        .with_output(RackRef::Rack(3))
+        .unwrap();
     rk_smp.chain.push(EffectDevice {
         id: 11,
         name: "RackLim".into(),
@@ -5093,7 +5091,7 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
     p.bpm = cadence_core::domain::Bpm::DEFAULT;
     p.bars = cadence_core::domain::BarCount::new(1).unwrap();
     p.end = EndRule::Loop;
-    p.master.out.gain = 1.0;
+    p.master.set_out_gain(1.0).unwrap();
 
     let pad_rack = RackPatch::single_zone(
         RackZone::from_spec(RackZoneSpec {
@@ -5121,8 +5119,9 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
     .unwrap();
     // Silence Rack 1 strip gain so Master output reflects strictly Rack 2 ("Pad"),
     // while Rack 1 still triggers every score event and its lane duck triggers.
-    let mut rk_kit = Rack::voice(1, "SharedKit", RackPatch::default_synth());
-    rk_kit.out.gain = 0.0;
+    let rk_kit = Rack::voice(1, "SharedKit", RackPatch::default_synth())
+        .with_out_gain(0.0)
+        .unwrap();
     let rk_pad = Rack::voice(2, "Pad", pad_rack);
     p.racks = vec![rk_kit, rk_pad];
 
@@ -5175,14 +5174,8 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
     pad_lane.placements.push(Placement::new(3, 3, 0, 16));
     p.lanes = vec![kick_lane, hat_lane, pad_lane];
 
-    p.ducks.push(Duck {
-        id: 1,
-        name: "KickDuckPad".into(),
-        source_lane: 1,
-        target: RackRef::Rack(2),
-        depth: 0.85,
-        recovery_ms: 80.0,
-    });
+    p.ducks
+        .push(Duck::new(1, "KickDuckPad", 1, RackRef::Rack(2), 0.85, 80.0).unwrap());
 
     let score = p.compile().unwrap();
     // Confirm both lanes compiled onto rack_idx 0 with distinct lane_id tags.
@@ -6305,7 +6298,7 @@ fn replay_starts_with_the_active_segments_controls() {
     let project = rack_project(16, all_notes(16, 1), RackPatch::default_synth());
     let current = project.compile().unwrap();
     let mut old = project.clone();
-    old.master.out.gain = 0.;
+    old.master.set_out_gain(0.).unwrap();
     let old = old.compile().unwrap();
     let (_, expected) = render_schedule_f32(&[(4, &current)], 4, 4, Vec::new(), 16000).unwrap();
     for schedule in [
@@ -6352,17 +6345,20 @@ fn replay_matches_live_playback_with_sub_steps_metered_modulation_and_a_tempo_ch
     );
     let voice = &mut project.racks[0];
     voice.modulators.push(RackModulator::env(1, "Accent"));
-    voice.mod_links.push(RackModLink::new(
-        1,
-        1,
-        RackModTarget::Out {
-            param: OutParam::Pan,
-        },
-        0.3,
-    ));
+    voice.mod_links.push(
+        RackModLink::new(
+            1,
+            1,
+            RackModTarget::Out {
+                param: OutParam::Pan,
+            },
+            0.3,
+        )
+        .unwrap(),
+    );
     let intro = project.compile().unwrap();
     project.bpm = cadence_core::domain::Bpm::new(160.).unwrap();
-    project.racks[0].out.gain = 0.7;
+    project.racks[0].set_out_gain(0.7).unwrap();
     let next = project.compile().unwrap();
     let rate = 16_000;
     let (_, expected) = render_schedule_segments_f32(

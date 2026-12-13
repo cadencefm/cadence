@@ -61,7 +61,7 @@ fn build_loud_synth_project() -> (Project, u64) {
     p.bpm = cadence_core::domain::Bpm::new(128.0).unwrap();
     p.bars = cadence_core::domain::BarCount::new(4).unwrap();
     p.end = EndRule::Loop;
-    p.master.out.gain = 1.0;
+    p.master.set_out_gain(1.0).unwrap();
     let comp_id = 900;
     p.master.chain.push(EffectDevice {
         id: comp_id,
@@ -690,7 +690,7 @@ fn cli_rejects_flag_conflicts_standalone_output_and_handles_project_rbs_batch() 
 fn shared_voice_project(master_gain: f32) -> Project {
     let mut project = Project::empty();
     project.bars = cadence_core::domain::BarCount::new(2).unwrap();
-    project.master.out.gain = master_gain;
+    project.master.set_out_gain(master_gain).unwrap();
     let mut synth = RackPatch::default_synth();
     synth.set_gain_db(12.0).unwrap();
     synth.try_edit_zone_at(0, |z| z.set_gain_db(6.0)).unwrap();

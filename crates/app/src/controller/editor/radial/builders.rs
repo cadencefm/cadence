@@ -1133,15 +1133,15 @@ impl super::Menu<'_> {
             ));
             p_idx += 1;
             if let Some(r) = self.project.rack(rid) {
-                for send in &r.out.sends {
+                for send in r.out().sends() {
                     let dst =
-                        crate::workspace::mixer::label(self.project, RackRef::Rack(send.target));
+                        crate::workspace::mixer::label(self.project, RackRef::Rack(send.target()));
                     voice_sends.push(RadialPetal::sculpt(
                         dynamic_petal_tag(p_idx),
                         format!("Send → {dst}"),
                         ParamRef::Send {
                             rack: rack_ref,
-                            target: send.target,
+                            target: send.target(),
                         },
                         Some(format!("Send → {dst}")),
                         false,
@@ -2530,7 +2530,7 @@ impl super::Menu<'_> {
             rack_obj
                 .mod_links
                 .iter()
-                .any(|l| l.from_mod == modulator && l.target == target)
+                .any(|l| l.from_mod() == modulator && l.target() == target)
         };
         let mut petals = Vec::new();
         let mut idx = 0usize;
@@ -2559,13 +2559,13 @@ impl super::Menu<'_> {
                 RackModTarget::Out { param },
             );
         }
-        for send in &rack_obj.out.sends {
-            let dst = crate::workspace::mixer::label(self.project, RackRef::Rack(send.target));
+        for send in rack_obj.out().sends() {
+            let dst = crate::workspace::mixer::label(self.project, RackRef::Rack(send.target()));
             push_target(
                 format!("Send → {dst}"),
                 "SEND".into(),
                 RackModTarget::Send {
-                    target: send.target,
+                    target: send.target(),
                 },
             );
         }
@@ -2704,22 +2704,20 @@ impl super::Menu<'_> {
         ];
 
         let mut send_petals = Vec::new();
-        if let RackRef::Rack(id) = rack {
-            if let Some(r) = self.project.rack(id) {
-                for (i, send) in r.out.sends.iter().enumerate() {
-                    let dst_name =
-                        crate::workspace::mixer::label(self.project, RackRef::Rack(send.target));
-                    send_petals.push(RadialPetal::sculpt(
-                        dynamic_petal_tag(i),
-                        format!("Send → {dst_name}"),
-                        ParamRef::Send {
-                            rack,
-                            target: send.target,
-                        },
-                        Some(format!("Send → {dst_name}")),
-                        false,
-                    ));
-                }
+        if let Some(r) = self.project.rack_ref(rack) {
+            for (i, send) in r.out().sends().iter().enumerate() {
+                let dst_name =
+                    crate::workspace::mixer::label(self.project, RackRef::Rack(send.target()));
+                send_petals.push(RadialPetal::sculpt(
+                    dynamic_petal_tag(i),
+                    format!("Send → {dst_name}"),
+                    ParamRef::Send {
+                        rack,
+                        target: send.target(),
+                    },
+                    Some(format!("Send → {dst_name}")),
+                    false,
+                ));
             }
         }
         if !send_petals.is_empty() {

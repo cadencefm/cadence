@@ -4,9 +4,9 @@ use super::{
     CompiledMixerTarget, Duck, EffectDevice, MixerAutomation, MixerParamTarget, Rack,
     RackModTarget, RackRef, RackRole, RackSend, MAX_BUS_RACKS, MAX_CHAIN_EFFECTS, MAX_DUCKS,
     MAX_EFFECT_DEVICES, MAX_MIXER_AUTOMATIONS, MAX_MIXER_NAME_LEN, MAX_RACK_MODULATORS,
-    MAX_RACK_MOD_LINKS, MAX_RETURN_RACKS, MAX_SENDS, MAX_VOICE_RACKS,
+    MAX_RACK_MOD_LINKS, MAX_RETURN_RACKS, MAX_VOICE_RACKS,
 };
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
 
 pub(super) fn validate_name(name: &str, kind: &str) -> Result<()> {
@@ -28,7 +28,7 @@ fn has_bus_cycle(racks: &[&Rack], start_id: u64, first_hop: RackRef) -> bool {
         if next_rack.role() != RackRole::Bus {
             break;
         }
-        cur = next_rack.out.output;
+        cur = next_rack.out().output();
     }
     false
 }
@@ -40,15 +40,7 @@ pub fn validate_rack_graph(master: &Rack, racks: &[&Rack], ducks: &[Duck]) -> Re
         "Master rack must have id 0 and role Master"
     );
     validate_name(&master.name, "Master rack")?;
-    ensure!(
-        master.out.output == RackRef::Master,
-        "Master rack must output to Master"
-    );
-    ensure!(
-        master.out.sends.is_empty(),
-        "Master rack cannot hold outgoing sends"
-    );
-    master.out.validate()?;
+    master.out().validate()?;
 
     let voice_count = racks.iter().filter(|r| r.role() == RackRole::Voice).count();
     let bus_count = racks.iter().filter(|r| r.role() == RackRole::Bus).count();
@@ -80,18 +72,13 @@ pub fn validate_rack_graph(master: &Rack, racks: &[&Rack], ducks: &[Duck]) -> Re
             "Only the dedicated master field may carry role Master"
         );
         validate_name(&rack.name, "Rack")?;
-        rack.out.validate()?;
+        rack.out().validate()?;
         if let Some(voice) = rack.voice_patch() {
             voice
                 .validate()
                 .with_context(|| format!("Voice Rack '{}'", rack.name))?;
         }
-        ensure!(
-            rack.role().can_send() || rack.out.sends.is_empty(),
-            "Return Rack '{}' cannot send to other racks",
-            rack.name
-        );
-        match (rack.role(), rack.out.output) {
+        match (rack.role(), rack.out().output()) {
             (_, RackRef::Master) => {}
             (RackRole::Voice, RackRef::Rack(id)) => ensure!(
                 find_rack(id).is_some_and(|r| r.role() == RackRole::Bus),
@@ -106,10 +93,7 @@ pub fn validate_rack_graph(master: &Rack, racks: &[&Rack], ducks: &[Duck]) -> Re
                     rack.name
                 );
             }
-            (RackRole::Return, RackRef::Rack(_)) => {
-                bail!("Return Racks output to Master; routing a Return to another rack is unsupported");
-            }
-            (RackRole::Master, _) => unreachable!(),
+            (RackRole::Return, RackRef::Rack(_)) | (RackRole::Master, _) => unreachable!(),
         }
     }
 
@@ -117,7 +101,7 @@ pub fn validate_rack_graph(master: &Rack, racks: &[&Rack], ducks: &[Duck]) -> Re
     for &rack in racks {
         if rack.role() == RackRole::Bus {
             ensure!(
-                !has_bus_cycle(racks, rack.id, rack.out.output),
+                !has_bus_cycle(racks, rack.id, rack.out().output()),
                 "Bus routing cycle detected involving bus '{}' (#{})",
                 rack.name,
                 rack.id
@@ -130,7 +114,7 @@ pub fn validate_rack_graph(master: &Rack, racks: &[&Rack], ducks: &[Duck]) -> Re
     validate_rack_modulators(master)?;
     for &rack in racks {
         validate_chain(&rack.chain, &mut device_ids)?;
-        validate_sends(racks, &rack.out.sends)?;
+        validate_sends(racks, rack.out().sends())?;
         validate_rack_modulators(rack)?;
     }
     ensure!(
@@ -144,10 +128,12 @@ pub fn validate_rack_graph(master: &Rack, racks: &[&Rack], ducks: &[Duck]) -> Re
     );
     let mut duck_ids = HashSet::with_capacity(ducks.len());
     for duck in ducks {
-        ensure!(duck.id > 0, "Duck ID must be nonzero");
-        duck.validate()?;
-        ensure!(duck_ids.insert(duck.id), "Duplicate duck ID {}", duck.id);
-        if let RackRef::Rack(id) = duck.target {
+        ensure!(
+            duck_ids.insert(duck.id()),
+            "Duplicate duck ID {}",
+            duck.id()
+        );
+        if let RackRef::Rack(id) = duck.target() {
             ensure!(find_rack(id).is_some(), "Duck target rack is missing");
         }
     }
@@ -218,14 +204,13 @@ pub fn validate_mixer_automations(
                 );
             }
             CompiledMixerTarget::Param(MixerParamTarget::Send { rack, target }) => {
-                let sends = match rack {
-                    RackRef::Master => None,
-                    RackRef::Rack(id) => find_rack(id).map(|r| r.out.sends.as_slice()),
+                let has_send = match rack {
+                    RackRef::Master => false,
+                    RackRef::Rack(id) => {
+                        find_rack(id).is_some_and(|r| r.out().send(target).is_some())
+                    }
                 };
-                ensure!(
-                    sends.is_some_and(|s| s.iter().any(|send| send.target == target)),
-                    "Mixer automation send is missing"
-                );
+                ensure!(has_send, "Mixer automation send is missing");
             }
             CompiledMixerTarget::Param(MixerParamTarget::RackMod {
                 rack,
@@ -304,39 +289,33 @@ fn validate_rack_modulators(rack: &Rack) -> Result<()> {
     let mut link_ids = HashSet::with_capacity(rack.mod_links.len());
     let mut seen_pairs = HashSet::with_capacity(rack.mod_links.len());
     for link in &rack.mod_links {
-        ensure!(link.id > 0, "Rack mod link ID must be nonzero");
         ensure!(
-            link_ids.insert(link.id),
+            link_ids.insert(link.id()),
             "Duplicate rack mod link ID {} on '{}'",
-            link.id,
+            link.id(),
             rack.name
         );
         ensure!(
-            mod_ids.contains(&link.from_mod),
+            mod_ids.contains(&link.from_mod()),
             "Rack mod link {} on '{}' references missing modulator {}",
-            link.id,
+            link.id(),
             rack.name,
-            link.from_mod
+            link.from_mod()
         );
         ensure!(
-            link.amount.is_finite() && (-1.0..=1.0).contains(&link.amount),
-            "Rack mod link {} depth must be finite and within -1..=1",
-            link.id
-        );
-        ensure!(
-            seen_pairs.insert((link.from_mod, link.target)),
+            seen_pairs.insert((link.from_mod(), link.target())),
             "Duplicate modulation link from modulator {} to {} on '{}'",
-            link.from_mod,
-            link.target.label(),
+            link.from_mod(),
+            link.target().label(),
             rack.name
         );
-        match link.target {
+        match link.target() {
             RackModTarget::Out { .. } => {}
             RackModTarget::Send { target } => {
                 ensure!(
-                    rack.out.sends.iter().any(|s| s.target == target),
+                    rack.out().send(target).is_some(),
                     "Rack mod link {} on '{}' targets missing send -> rack:{target}",
-                    link.id,
+                    link.id(),
                     rack.name
                 );
             }
@@ -348,13 +327,14 @@ fn validate_rack_modulators(rack: &Rack) -> Result<()> {
                     .with_context(|| {
                         format!(
                             "Rack mod link {} on '{}' targets missing effect #{device}",
-                            link.id, rack.name
+                            link.id(),
+                            rack.name
                         )
                     })?;
                 ensure!(
                     dev.supports_param(param),
                     "Rack mod link {} on '{}' targets unsupported param {} on effect '{}'",
-                    link.id,
+                    link.id(),
                     rack.name,
                     param.label(),
                     dev.name
@@ -366,22 +346,12 @@ fn validate_rack_modulators(rack: &Rack) -> Result<()> {
 }
 
 fn validate_sends(racks: &[&Rack], sends: &[RackSend]) -> Result<()> {
-    ensure!(
-        sends.len() <= MAX_SENDS,
-        "At most {MAX_SENDS} sends per rack are supported"
-    );
-    let mut targets = HashSet::with_capacity(sends.len());
     for send in sends {
-        ensure!(targets.insert(send.target), "Duplicate send destination");
         ensure!(
             racks
                 .iter()
-                .any(|r| r.id == send.target && r.role() == RackRole::Return),
+                .any(|r| r.id == send.target() && r.role() == RackRole::Return),
             "Send target must be an existing Return Rack"
-        );
-        ensure!(
-            send.amount.is_finite() && (0.0..=1.0).contains(&send.amount),
-            "Send amount must be within 0..1"
         );
     }
     Ok(())

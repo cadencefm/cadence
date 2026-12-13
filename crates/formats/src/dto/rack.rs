@@ -1366,18 +1366,17 @@ pub struct RackSendDto {
 impl From<&RackSend> for RackSendDto {
     fn from(s: &RackSend) -> Self {
         Self {
-            target: s.target,
-            amount: s.amount,
+            target: s.target(),
+            amount: s.amount(),
         }
     }
 }
 
-impl From<RackSendDto> for RackSend {
-    fn from(dto: RackSendDto) -> Self {
-        Self {
-            target: dto.target,
-            amount: dto.amount,
-        }
+impl TryFrom<RackSendDto> for RackSend {
+    type Error = anyhow::Error;
+
+    fn try_from(dto: RackSendDto) -> anyhow::Result<Self> {
+        Self::new(dto.target, dto.amount)
     }
 }
 
@@ -1492,22 +1491,19 @@ pub struct RackModLinkDto {
 impl From<RackModLink> for RackModLinkDto {
     fn from(l: RackModLink) -> Self {
         Self {
-            id: l.id,
-            from_mod: l.from_mod,
-            target: l.target.into(),
-            amount: l.amount,
+            id: l.id(),
+            from_mod: l.from_mod(),
+            target: l.target().into(),
+            amount: l.amount(),
         }
     }
 }
 
-impl From<RackModLinkDto> for RackModLink {
-    fn from(dto: RackModLinkDto) -> Self {
-        Self {
-            id: dto.id,
-            from_mod: dto.from_mod,
-            target: dto.target.into(),
-            amount: dto.amount,
-        }
+impl TryFrom<RackModLinkDto> for RackModLink {
+    type Error = anyhow::Error;
+
+    fn try_from(dto: RackModLinkDto) -> anyhow::Result<Self> {
+        Self::new(dto.id, dto.from_mod, dto.target.into(), dto.amount)
     }
 }
 
@@ -1534,22 +1530,24 @@ impl Default for OutStripDto {
 impl From<&OutStrip> for OutStripDto {
     fn from(o: &OutStrip) -> Self {
         Self {
-            gain: o.gain,
-            pan: o.pan,
-            output: o.output.into(),
-            sends: o.sends.iter().map(Into::into).collect(),
+            gain: o.gain(),
+            pan: o.pan(),
+            output: o.output().into(),
+            sends: o.sends().iter().map(Into::into).collect(),
         }
     }
 }
 
-impl From<OutStripDto> for OutStrip {
-    fn from(dto: OutStripDto) -> Self {
-        Self {
-            gain: dto.gain,
-            pan: dto.pan,
-            output: dto.output.into(),
-            sends: dto.sends.into_iter().map(Into::into).collect(),
-        }
+impl TryFrom<OutStripDto> for OutStrip {
+    type Error = anyhow::Error;
+
+    fn try_from(dto: OutStripDto) -> anyhow::Result<Self> {
+        let sends = dto
+            .sends
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Self::new(dto.gain, dto.pan, dto.output.into(), sends)
     }
 }
 
@@ -1581,7 +1579,7 @@ impl From<&Rack> for RackDto {
             chain: r.chain.iter().map(Into::into).collect(),
             modulators: r.modulators.iter().map(Into::into).collect(),
             mod_links: r.mod_links.iter().copied().map(Into::into).collect(),
-            out: (&r.out).into(),
+            out: r.out().into(),
         }
     }
 }
@@ -1609,10 +1607,14 @@ impl TryFrom<RackDto> for Rack {
                 dto.name
             ),
         };
+        rack.set_out(dto.out.try_into()?)?;
         rack.chain = dto.chain.into_iter().map(Into::into).collect();
         rack.modulators = dto.modulators.into_iter().map(Into::into).collect();
-        rack.mod_links = dto.mod_links.into_iter().map(Into::into).collect();
-        rack.out = dto.out.into();
+        rack.mod_links = dto
+            .mod_links
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<anyhow::Result<Vec<_>>>()?;
         Ok(rack)
     }
 }
@@ -1631,26 +1633,28 @@ pub struct DuckDto {
 impl From<&Duck> for DuckDto {
     fn from(d: &Duck) -> Self {
         Self {
-            id: d.id,
-            name: d.name.clone(),
-            source_lane: d.source_lane,
-            target: d.target.into(),
-            depth: d.depth,
-            recovery_ms: d.recovery_ms,
+            id: d.id(),
+            name: d.name().to_owned(),
+            source_lane: d.source_lane(),
+            target: d.target().into(),
+            depth: d.depth(),
+            recovery_ms: d.recovery_ms(),
         }
     }
 }
 
-impl From<DuckDto> for Duck {
-    fn from(dto: DuckDto) -> Self {
-        Self {
-            id: dto.id,
-            name: dto.name,
-            source_lane: dto.source_lane,
-            target: dto.target.into(),
-            depth: dto.depth,
-            recovery_ms: dto.recovery_ms,
-        }
+impl TryFrom<DuckDto> for Duck {
+    type Error = anyhow::Error;
+
+    fn try_from(dto: DuckDto) -> anyhow::Result<Self> {
+        Self::new(
+            dto.id,
+            dto.name,
+            dto.source_lane,
+            dto.target.into(),
+            dto.depth,
+            dto.recovery_ms,
+        )
     }
 }
 

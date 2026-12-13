@@ -373,7 +373,7 @@ fn lane_routes_to_rack(project: &Project, lane_id: Id, target: RackRef) -> bool 
         if rack_id == target_id {
             return true;
         }
-        match project.rack(rack_id).map(|r| r.out.output) {
+        match project.rack(rack_id).map(|r| r.out().output()) {
             Some(RackRef::Rack(next)) => rack_id = next,
             _ => break,
         }
@@ -395,10 +395,10 @@ fn send_amount_input(project: &Project, source: Option<Id>, target: Option<RefCh
     let existing = match (source, target) {
         (Some(source), Some(RefChoice::Existing(target))) => project
             .rack(source)
-            .and_then(|r| r.out.sends.iter().find(|send| send.target == target)),
+            .and_then(|r| r.out().send_amount(target)),
         _ => None,
     };
-    existing.map_or_else(|| "30%".into(), |send| percent_input(send.amount))
+    existing.map_or_else(|| "30%".into(), percent_input)
 }
 
 impl WorkflowDraft {
@@ -459,14 +459,14 @@ impl WorkflowDraft {
             WorkflowKind::Effect | WorkflowKind::Send => String::new(),
             WorkflowKind::Duck => unique_name(
                 "Duck",
-                project.ducks.iter().map(|d| d.name.as_str()),
+                project.ducks.iter().map(|d| d.name()),
                 MAX_MIXER_NAME_LEN,
             ),
             WorkflowKind::EditDuck(id) => project
                 .ducks
                 .iter()
-                .find(|d| d.id == id)
-                .map_or_else(|| "Duck".into(), |d| d.name.clone()),
+                .find(|d| d.id() == id)
+                .map_or_else(|| "Duck".into(), |d| d.name().to_string()),
             WorkflowKind::Modulation => unique_name(
                 "Mod",
                 project.modulations.iter().map(|m| m.name.as_str()),
@@ -701,7 +701,7 @@ impl WorkflowDraft {
         };
 
         let (init_duck_src, init_duck_target, init_duck_depth, init_duck_rec) = match kind {
-            WorkflowKind::EditDuck(id) => project.ducks.iter().find(|d| d.id == id).map_or_else(
+            WorkflowKind::EditDuck(id) => project.ducks.iter().find(|d| d.id() == id).map_or_else(
                 || {
                     (
                         context.lane.or_else(|| project.lanes.first().map(|l| l.id)),
@@ -712,10 +712,10 @@ impl WorkflowDraft {
                 },
                 |d| {
                     (
-                        Some(d.source_lane),
-                        d.target,
-                        percent_input(d.depth),
-                        format!("{}ms", d.recovery_ms),
+                        Some(d.source_lane()),
+                        d.target(),
+                        percent_input(d.depth()),
+                        format!("{}ms", d.recovery_ms()),
                     )
                 },
             ),
@@ -2074,7 +2074,8 @@ mod tests {
                 param: OutParam::Pan,
             },
             0.25,
-        )];
+        )
+        .unwrap()];
         for address in [
             ParamRef::RackMod {
                 rack: RackRef::Master,

@@ -5,7 +5,7 @@ use super::{
     SectionInstance, TransformOp, ValuePoint, ValueUnit, DEFAULT_PROJECT_BPM, VERSION,
 };
 use crate::domain::{NoteGate, Velocity};
-use crate::mixer::{Duck, EffectDevice, OutParam, Rack, RackRef, RackSend};
+use crate::mixer::{Duck, EffectDevice, OutParam, Rack, RackRef};
 use crate::music::{EndRule, NoteEvent, TimeSignature};
 use crate::params::{ParamRef, ValueMode};
 use crate::rack::RackPatch;
@@ -204,23 +204,27 @@ impl Project {
             ),
         ];
 
-        let mut saw = Rack::voice(1, "Saw", RackPatch::demo_lead());
-        saw.out.output = RackRef::Rack(4);
-        let mut bass_rack = Rack::voice(2, "Low voice", RackPatch::demo_bass());
-        bass_rack.out.output = RackRef::Rack(4);
+        let saw = Rack::voice(1, "Saw", RackPatch::demo_lead())
+            .with_output(RackRef::Rack(4))
+            .expect("valid demo saw output");
+        let bass_rack = Rack::voice(2, "Low voice", RackPatch::demo_bass())
+            .with_output(RackRef::Rack(4))
+            .expect("valid demo bass output");
         let kick = Rack::voice(3, "Kick", RackPatch::demo_kick());
-        let mut music = Rack::bus(4, "Music");
-        music.out.gain = 0.8;
-        music.out.sends.push(RackSend {
-            target: 5,
-            amount: 0.24,
-        });
-        let mut echo = Rack::return_rack(5, "Echo");
-        echo.out.gain = 0.25;
+        let music = Rack::bus(4, "Music")
+            .with_out_gain(0.8)
+            .and_then(|r| r.with_send(5, 0.24))
+            .expect("valid demo music bus");
+        let mut echo = Rack::return_rack(5, "Echo")
+            .with_out_gain(0.25)
+            .expect("valid demo echo gain");
         echo.chain.push(EffectDevice::delay(1));
 
         project.racks = vec![saw, bass_rack, kick, music, echo];
-        project.master.out.gain = 0.82;
+        project
+            .master
+            .set_out_gain(0.82)
+            .expect("valid demo master gain");
 
         let mut lead = Lane::new(1, "Lead", 1);
         lead.launch = vec![Launchable::new(1), Launchable::new(9)];
@@ -249,14 +253,9 @@ impl Project {
             },
             node: 7,
         });
-        project.ducks.push(Duck {
-            id: 1,
-            name: "Kick breath".into(),
-            source_lane: 3,
-            target: RackRef::Rack(4),
-            depth: 0.72,
-            recovery_ms: 170.0,
-        });
+        project.ducks.push(
+            Duck::new(1, "Kick breath", 3, RackRef::Rack(4), 0.72, 170.0).expect("valid demo duck"),
+        );
         project
     }
 }

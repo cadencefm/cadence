@@ -1562,10 +1562,9 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .project()
         .rack(extra_rack_id)
         .unwrap()
-        .out
-        .sends
-        .iter()
-        .any(|s| s.target == ret_id && (s.amount - 0.45).abs() < 1e-3));
+        .out()
+        .send_amount(ret_id)
+        .is_some_and(|amt| (amt - 0.45).abs() < 1e-3));
     app.author(cadence_app::ParamOp::AddModulation {
         name: "SendMod".into(),
         target: ParamRef::Send {
@@ -1596,8 +1595,8 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .project()
         .rack(extra_rack_id)
         .unwrap()
-        .out
-        .sends
+        .out()
+        .sends()
         .is_empty());
     assert!(!app
         .document()
@@ -1629,9 +1628,9 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .project()
         .ducks
         .iter()
-        .find(|d| d.name == "SidePump")
+        .find(|d| d.name() == "SidePump")
         .expect("SidePump duck created")
-        .id;
+        .id();
     let depth_idx = app
         .controls().rows()
         .iter()
@@ -1653,9 +1652,9 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .project()
         .ducks
         .iter()
-        .find(|d| d.id == duck_id)
+        .find(|d| d.id() == duck_id)
         .unwrap()
-        .depth;
+        .depth();
     assert!((depth_after - 0.63).abs() < 1e-3);
     app.press_keys(["Ctrl+z"]).unwrap();
     let depth_undone = app
@@ -1663,9 +1662,9 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .project()
         .ducks
         .iter()
-        .find(|d| d.id == duck_id)
+        .find(|d| d.id() == duck_id)
         .unwrap()
-        .depth;
+        .depth();
     assert!(
         (depth_undone - 0.60).abs() < 1e-3,
         "coalesced duck depth nudges must revert in ONE undo (rev before {rev_before_duck_nudge})"
@@ -1691,11 +1690,11 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .project()
         .ducks
         .iter()
-        .find(|d| d.id == duck_id)
+        .find(|d| d.id() == duck_id)
         .unwrap();
-    assert_eq!(edited_duck.name, "DeepPump");
-    assert!((edited_duck.depth - 0.80).abs() < 1e-3);
-    assert!((edited_duck.recovery_ms - 240.0).abs() < 1e-2);
+    assert_eq!(edited_duck.name(), "DeepPump");
+    assert!((edited_duck.depth() - 0.80).abs() < 1e-3);
+    assert!((edited_duck.recovery_ms() - 240.0).abs() < 1e-2);
 
     // 8. Safe Rack delete with confirmation + atomic reroute/cleanup + undo!
     app.author(cadence_app::RackOp::SetRackOutput {
@@ -1719,8 +1718,8 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
             .project()
             .rack(extra_rack_id)
             .unwrap()
-            .out
-            .output,
+            .out()
+            .output(),
         RackRef::Master,
         "child rack output must be rerouted to Master atomically"
     );
@@ -1731,8 +1730,8 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
             .project()
             .rack(extra_rack_id)
             .unwrap()
-            .out
-            .output,
+            .out()
+            .output(),
         RackRef::Rack(group_id)
     );
 
@@ -1744,7 +1743,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .project()
         .ducks
         .iter()
-        .any(|d| d.id == duck_id));
+        .any(|d| d.id() == duck_id));
     app.author(cadence_app::RackOp::DeleteRack { rack: group_id })
         .unwrap();
     assert!(app.document().project().rack(group_id).is_none());
@@ -2193,7 +2192,12 @@ fn typed_mixer_actions_delete_fx_or_macro_and_update_duck() {
     })
     .unwrap();
     assert_eq!(
-        app.document().project().rack(voice_id).unwrap().out.output,
+        app.document()
+            .project()
+            .rack(voice_id)
+            .unwrap()
+            .out()
+            .output(),
         RackRef::Rack(alt_bus_id)
     );
 
@@ -2252,7 +2256,7 @@ fn typed_mixer_actions_delete_fx_or_macro_and_update_duck() {
     })
     .unwrap();
     assert_eq!(app.document().project().ducks.len(), ducks_before + 1);
-    let duck_id = app.document().project().ducks.last().unwrap().id;
+    let duck_id = app.document().project().ducks.last().unwrap().id();
     app.author(cadence_app::RackOp::UpdateDuck {
         duck: duck_id,
         name: None,
@@ -2268,10 +2272,10 @@ fn typed_mixer_actions_delete_fx_or_macro_and_update_duck() {
         .project()
         .ducks
         .iter()
-        .find(|d| d.id == duck_id)
+        .find(|d| d.id() == duck_id)
         .unwrap();
-    assert!((updated_duck.depth - 0.85).abs() < 1e-4);
-    assert!((updated_duck.recovery_ms - 200.0).abs() < 1e-4);
+    assert!((updated_duck.depth() - 0.85).abs() < 1e-4);
+    assert!((updated_duck.recovery_ms() - 200.0).abs() < 1e-4);
 }
 
 #[test]
@@ -2545,7 +2549,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     let mut project = Project::demo();
     let r0_id = project.racks[0].id;
     let r0_ref = RackRef::Rack(r0_id);
-    project.racks[0].out.sends.clear();
+    project.racks[0].clear_sends();
 
     // Create two fresh Return Racks with NO explicit RackSend on r0.
     let ret_macro_id = project.max_id() + 1;
@@ -2641,8 +2645,8 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         .project()
         .rack(r0_id)
         .unwrap()
-        .out
-        .sends
+        .out()
+        .sends()
         .is_empty());
     app.pointer_drag(cadence_app::pointer::DragOp::SetParamNormalized {
         address: throw,
@@ -2655,8 +2659,8 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         .project()
         .rack(r0_id)
         .unwrap()
-        .out
-        .sends
+        .out()
+        .sends()
         .is_empty());
     assert_eq!(app.document().revision(), revision);
     assert_eq!(
@@ -2673,10 +2677,10 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         value: 0.01,
     })
     .unwrap();
-    let sends = &app.document().project().rack(r0_id).unwrap().out.sends;
+    let sends = app.document().project().rack(r0_id).unwrap().out().sends();
     assert_eq!(sends.len(), 1);
-    assert_eq!(sends[0].target, ret_mod_id);
-    assert!((sends[0].amount - 0.01).abs() < 1e-4);
+    assert_eq!(sends[0].target(), ret_mod_id);
+    assert!((sends[0].amount() - 0.01).abs() < 1e-4);
     assert_eq!(
         app.editor().workspace().mixer().slot(),
         cadence_app::MixerSlot::Send(0),
@@ -2712,12 +2716,10 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         .project()
         .rack(r0_id)
         .unwrap()
-        .out
-        .sends
-        .iter()
-        .find(|s| s.target == ret_macro_id)
+        .out()
+        .send(ret_macro_id)
         .expect("Macro-only send materialized");
-    assert!((materialized.amount - 0.35).abs() < 1e-4);
+    assert!((materialized.amount() - 0.35).abs() < 1e-4);
 }
 
 #[test]
@@ -2873,7 +2875,7 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
     ])
     .unwrap();
     assert_eq!(
-        app.document().project().rack(r0_id).unwrap().out.output,
+        app.document().project().rack(r0_id).unwrap().out().output(),
         RackRef::Rack(bus_id)
     );
 
@@ -2887,7 +2889,7 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
         recovery_ms: 100.0,
     })
     .unwrap();
-    let duck_id = app.document().project().ducks.last().unwrap().id;
+    let duck_id = app.document().project().ducks.last().unwrap().id();
 
     let depth_row = app
         .controls().rows()
@@ -2901,9 +2903,9 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
         .project()
         .ducks
         .iter()
-        .find(|d| d.id == duck_id)
+        .find(|d| d.id() == duck_id)
         .unwrap();
-    assert!((duck.depth - 0.72).abs() < 1e-4);
+    assert!((duck.depth() - 0.72).abs() < 1e-4);
 
     let rec_row = app
         .controls().rows()
@@ -2922,9 +2924,9 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
         .project()
         .ducks
         .iter()
-        .find(|d| d.id == duck_id)
+        .find(|d| d.id() == duck_id)
         .unwrap();
-    assert!((duck.recovery_ms - 320.0).abs() < 1e-3);
+    assert!((duck.recovery_ms() - 320.0).abs() < 1e-3);
 
     // 3. In Mixer (`4`), `Enter` on MixerSlot::Duck opens exact duck depth ValueInput, and `r` opens EditDuck!
     app.view(cadence_app::ViewOp::SelectRack { rack: r0_ref })
@@ -2935,8 +2937,8 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
         .project()
         .ducks
         .iter()
-        .filter(|d| d.target == r0_ref)
-        .position(|d| d.id == duck_id)
+        .filter(|d| d.target() == r0_ref)
+        .position(|d| d.id() == duck_id)
         .unwrap();
     app.view(cadence_app::Cursor::Mixer(cadence_app::MixerSlot::Duck(
         duck_idx,
@@ -2948,9 +2950,9 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
         .project()
         .ducks
         .iter()
-        .find(|d| d.id == duck_id)
+        .find(|d| d.id() == duck_id)
         .unwrap();
-    assert!((duck.depth - 0.55).abs() < 1e-4);
+    assert!((duck.depth() - 0.55).abs() < 1e-4);
 
     app.press_keys([
         cadence_app::KeyStep::text("rPumpEdited"),
@@ -2972,11 +2974,11 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
         .project()
         .ducks
         .iter()
-        .find(|d| d.id == duck_id)
+        .find(|d| d.id() == duck_id)
         .unwrap();
-    assert_eq!(duck.name, "PumpEdited");
-    assert!((duck.depth - 0.68).abs() < 1e-4);
-    assert!((duck.recovery_ms - 210.0).abs() < 1e-3);
+    assert_eq!(duck.name(), "PumpEdited");
+    assert!((duck.depth() - 0.68).abs() < 1e-4);
+    assert!((duck.recovery_ms() - 210.0).abs() < 1e-3);
 }
 
 #[test]

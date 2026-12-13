@@ -76,8 +76,8 @@ impl DuckField {
 
     fn read(self, duck: &Duck) -> f32 {
         match self {
-            Self::Depth => duck.depth,
-            Self::Recovery => duck.recovery_ms,
+            Self::Depth => duck.depth(),
+            Self::Recovery => duck.recovery_ms(),
         }
     }
 
@@ -90,13 +90,9 @@ impl DuckField {
 
     pub(crate) fn validate(self, value: f32) -> Result<()> {
         match self {
-            Self::Depth => ensure!((0.0..=1.0).contains(&value), "Duck depth must be 0..1"),
-            Self::Recovery => ensure!(
-                (DUCK_RECOVERY_MIN_MS..=DUCK_RECOVERY_MAX_MS).contains(&value),
-                "Duck recovery must be {DUCK_RECOVERY_MIN_MS}..{DUCK_RECOVERY_MAX_MS} ms"
-            ),
+            Self::Depth => Duck::validate_depth(value),
+            Self::Recovery => Duck::validate_recovery_ms(value),
         }
-        Ok(())
     }
 
     pub(crate) fn parse(self, text: &str) -> Result<f32> {
@@ -130,11 +126,11 @@ impl DuckField {
         };
         Control {
             group: "DUCK",
-            label: format!("{} {}", duck.name, self.label()),
+            label: format!("{} {}", duck.name(), self.label()),
             display: self.format(value),
             normalized: Some(normalized),
             target: ControlTarget::Duck {
-                id: duck.id,
+                id: duck.id(),
                 field: Some(self),
             },
             controlled: false,
@@ -144,8 +140,8 @@ impl DuckField {
     fn summary(duck: &Duck) -> String {
         format!(
             "{} / {}",
-            Self::Depth.format(duck.depth),
-            Self::Recovery.format(duck.recovery_ms)
+            Self::Depth.format(duck.depth()),
+            Self::Recovery.format(duck.recovery_ms())
         )
     }
 }
@@ -365,14 +361,14 @@ impl crate::workspace::Workspace {
             MixerSlot::Fader => {
                 let db = project.rack_out(rack_ref).map_or_else(
                     || "0.0 dB".into(),
-                    |s| cadence_core::dsp::format_gain_db(s.gain),
+                    |s| cadence_core::dsp::format_gain_db(s.gain()),
                 );
                 format!("{name} · Fader {db}")
             }
             MixerSlot::Pan => {
                 let pan = project
                     .rack_out(rack_ref)
-                    .map_or_else(|| "C".into(), |s| cadence_core::params::format_pan(s.pan));
+                    .map_or_else(|| "C".into(), |s| cadence_core::params::format_pan(s.pan()));
                 format!("{name} · Pan {pan}")
             }
             MixerSlot::Insert(idx) => {
@@ -409,7 +405,7 @@ impl crate::workspace::Workspace {
                     RackRef::Master => "DAC / WAV".into(),
                     RackRef::Rack(id) => project
                         .rack(id)
-                        .map_or_else(|| "Master".into(), |r| rack_name(r.out.output).into()),
+                        .map_or_else(|| "Master".into(), |r| rack_name(r.out().output()).into()),
                 };
                 format!("{name} · Output → {dst}")
             }
@@ -417,10 +413,10 @@ impl crate::workspace::Workspace {
                 if let Some(duck) = project
                     .ducks
                     .iter()
-                    .filter(|d| d.target == rack_ref)
+                    .filter(|d| d.target() == rack_ref)
                     .nth(idx)
                 {
-                    format!("{name} · Duck {} {}", duck.name, DuckField::summary(duck))
+                    format!("{name} · Duck {} {}", duck.name(), DuckField::summary(duck))
                 } else {
                     format!("{name} · Duck {}", idx + 1)
                 }
@@ -447,9 +443,9 @@ impl crate::workspace::Workspace {
         project
             .ducks
             .iter()
-            .filter(|d| d.target == self.selection().rack())
+            .filter(|d| d.target() == self.selection().rack())
             .nth(idx)
-            .map(|d| d.id)
+            .map(Duck::id)
     }
 }
 
@@ -703,15 +699,15 @@ impl Controls<'_> {
                 param.label(),
             ));
         }
-        for link in rack_obj.mod_links.iter().filter(|l| l.from_mod == mod_id) {
+        for link in rack_obj.mod_links.iter().filter(|l| l.from_mod() == mod_id) {
             let address = ParamRef::RackModLink {
                 rack: rack_ref,
-                link: link.id,
+                link: link.id(),
             };
             let label = crate::links_ui::format_rack_mod_target(
                 self.parameters.project(),
                 rack_ref,
-                link.target,
+                link.target(),
             );
             result.push(Control::parameter(
                 &self.parameters,
@@ -969,7 +965,7 @@ impl Controls<'_> {
 
                     // Unified terminal Out strip, stereo FX chain, routing, sends, links, and ducks
                     // shared across all Sound Rack roles (Voice, Bus, Return, Master).
-                    let out_strip = &rack_obj.out;
+                    let out_strip = rack_obj.out();
                     for &param in OutParam::ALL {
                         let address = ParamRef::Out {
                             rack: rack_ref,
@@ -1015,7 +1011,7 @@ impl Controls<'_> {
                         result.push(text(
                             "ROUTING",
                             "Output",
-                            workspace::mixer::label(self.parameters.project(), out_strip.output)
+                            workspace::mixer::label(self.parameters.project(), out_strip.output())
                                 .into(),
                             output_target,
                         ));
@@ -1058,19 +1054,19 @@ impl Controls<'_> {
                         .project()
                         .ducks
                         .iter()
-                        .filter(|d| d.target == rack_ref)
+                        .filter(|d| d.target() == rack_ref)
                     {
                         let src_name = self
                             .parameters
                             .project()
-                            .lane(d.source_lane)
+                            .lane(d.source_lane())
                             .map_or("Missing", |l| l.name.as_str());
                         result.push(text(
                             "DUCK",
-                            &format!("{} ← {src_name}", d.name),
+                            &format!("{} ← {src_name}", d.name()),
                             DuckField::summary(d),
                             ControlTarget::Duck {
-                                id: d.id,
+                                id: d.id(),
                                 field: None,
                             },
                         ));
@@ -1202,7 +1198,7 @@ impl Document {
         self.project()
             .ducks
             .iter()
-            .find(|duck| duck.id == id)
+            .find(|duck| duck.id() == id)
             .context("Duck missing")
     }
 

@@ -469,10 +469,12 @@ fn rbs_title_sanitization_out_gain_section_fade_comp_makeup_and_32_step_delay() 
     let mut song = RbsSong::default();
     song.mixer.channels[0].enabled = true;
     song.mixer.channels[1].enabled = true;
-    let mut r1 = Rack::voice(1, "TB-303 #1", RackPatch::default_synth());
-    r1.out.gain = 0.85;
-    let mut r2 = Rack::voice(2, "TB-303 #2", RackPatch::default_synth());
-    r2.out.gain = 0.85;
+    let r1 = Rack::voice(1, "TB-303 #1", RackPatch::default_synth())
+        .with_out_gain(0.85)
+        .unwrap();
+    let r2 = Rack::voice(2, "TB-303 #2", RackPatch::default_synth())
+        .with_out_gain(0.85)
+        .unwrap();
     let racks = vec![r1, r2];
     let nodes = vec![Node::named(
         11,

@@ -1154,7 +1154,7 @@ mod tests {
         proj.bpm = cadence_core::domain::Bpm::DEFAULT;
         proj.bars = cadence_core::domain::BarCount::new(2).unwrap();
         proj.time_signature = TimeSignature::new(4, 4).unwrap();
-        proj.master.out.gain = 1.0;
+        proj.master.set_out_gain(1.0).unwrap();
         proj.racks
             .push(Rack::voice(1, "Lead", RackPatch::default_synth()));
         proj.nodes.push(Node::named(

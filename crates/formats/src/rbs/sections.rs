@@ -21,7 +21,7 @@ fn bar_rack_audible(
     nodes: &[Node],
 ) -> bool {
     const AUDIBLE_GAIN_THRESHOLD: f32 = 0.015;
-    if rack.out.gain <= AUDIBLE_GAIN_THRESHOLD {
+    if rack.out().gain() <= AUDIBLE_GAIN_THRESHOLD {
         return false;
     }
     let rref = RackRef::Rack(rack.id);
@@ -49,7 +49,8 @@ fn bar_rack_audible(
     let start = (bar_idx * STEPS_PER_BAR) as u32;
     let end = start + STEPS_PER_BAR as u32;
     (start..end).any(|step| {
-        rack.out.gain * eval_value_points(*period, *mode, points, f64::from(step)).unwrap_or(1.0)
+        rack.out().gain()
+            * eval_value_points(*period, *mode, points, f64::from(step)).unwrap_or(1.0)
             > AUDIBLE_GAIN_THRESHOLD
     })
 }

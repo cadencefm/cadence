@@ -1074,7 +1074,11 @@ impl TryFrom<ProjectDto> for Project {
                 .into_iter()
                 .map(SectionInstance::try_from)
                 .collect::<Result<Vec<_>>>()?,
-            ducks: dto.ducks.into_iter().map(Into::into).collect(),
+            ducks: dto
+                .ducks
+                .into_iter()
+                .map(TryInto::try_into)
+                .collect::<Result<Vec<_>>>()?,
             modulations: dto.modulations.into_iter().map(Into::into).collect(),
             macros: dto.macros.into_iter().map(Into::into).collect(),
             groove_bank: dto.groove_bank.map(Into::into),
@@ -1904,7 +1908,13 @@ impl TryFrom<EditDto> for Edit {
                 id,
                 name,
                 output: output.map(Into::into),
-                sends: sends.map(|list| list.into_iter().map(Into::into).collect()),
+                sends: sends
+                    .map(|list| {
+                        list.into_iter()
+                            .map(TryInto::try_into)
+                            .collect::<Result<Vec<_>>>()
+                    })
+                    .transpose()?,
             },
             EditDto::UpdateRackVoice { id, voice } => Self::UpdateRackVoice {
                 id,
@@ -2107,7 +2117,7 @@ impl TryFrom<EditDto> for Edit {
             },
             EditDto::AddRackModLink { rack, link } => Self::AddRackModLink {
                 rack: rack.into(),
-                link: link.into(),
+                link: link.try_into()?,
             },
             EditDto::RemoveRackModLink { rack, link } => Self::RemoveRackModLink {
                 rack: rack.into(),
@@ -2121,7 +2131,9 @@ impl TryFrom<EditDto> for Edit {
                 modulation: modulation.into(),
             },
             EditDto::RemoveModulation { id } => Self::RemoveModulation { id },
-            EditDto::PutDuck { duck } => Self::PutDuck { duck: duck.into() },
+            EditDto::PutDuck { duck } => Self::PutDuck {
+                duck: duck.try_into()?,
+            },
             EditDto::RemoveDuck { id } => Self::RemoveDuck { id },
             EditDto::SetTempo { bpm } => Self::SetTempo { bpm },
             EditDto::SetTimeSignature { time_signature } => Self::SetTimeSignature {

@@ -2434,7 +2434,12 @@ mod tests {
         }
         app.press_keys(["Enter"]).unwrap();
         assert_eq!(
-            app.document().project().rack(lead_id).unwrap().out.output,
+            app.document()
+                .project()
+                .rack(lead_id)
+                .unwrap()
+                .out()
+                .output(),
             RackRef::Rack(alt_bus_id)
         );
 

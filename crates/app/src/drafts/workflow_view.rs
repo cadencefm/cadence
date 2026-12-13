@@ -746,11 +746,11 @@ pub(super) fn format_mod_param(project: &Project, target: ParamRef) -> String {
             if let Some(r) = project.rack_ref(rack) {
                 if let Some(l) = r.mod_link(link) {
                     let mname = r
-                        .modulator(l.from_mod)
-                        .map_or_else(|| format!("Mod #{}", l.from_mod), |m| m.name.clone());
+                        .modulator(l.from_mod())
+                        .map_or_else(|| format!("Mod #{}", l.from_mod()), |m| m.name.clone());
                     return format!(
                         "{mname} → {}",
-                        crate::links_ui::format_rack_mod_target(project, rack, l.target)
+                        crate::links_ui::format_rack_mod_target(project, rack, l.target())
                     );
                 }
             }

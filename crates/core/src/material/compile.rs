@@ -10,7 +10,7 @@ use super::{
 use crate::filter_patterns::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use crate::mixer::{
     CompiledMixerTarget, EffectKind, MixerAutomation, MixerBreakpoint, MixerParamTarget,
-    MixerState, OutParam, Rack, RackRef, RackSend,
+    MixerState, OutParam, Rack, RackRef,
 };
 use crate::music::{self, EndRule, NoteEvent, StepCondition, TimeSignature};
 use crate::params::{
@@ -1727,17 +1727,21 @@ fn apply_static_macros(
             }
             match binding.target {
                 ParamRef::Out { rack, param } => {
-                    let out = match rack {
-                        RackRef::Master => Some(&mut master.out),
+                    let target_rack = match rack {
+                        RackRef::Master => Some(&mut *master),
                         RackRef::Rack(id) => racks
                             .iter_mut()
                             .find(|r| r.rack.id == id)
-                            .map(|r| &mut r.rack.out),
+                            .map(|r| &mut r.rack),
                     };
-                    if let Some(out) = out {
+                    if let Some(target_rack) = target_rack {
                         match param {
-                            OutParam::Gain => out.gain = param.denormalize(norm),
-                            OutParam::Pan => out.pan = param.denormalize(norm),
+                            OutParam::Gain => {
+                                let _ = target_rack.set_out_gain(param.denormalize(norm));
+                            }
+                            OutParam::Pan => {
+                                let _ = target_rack.set_out_pan(param.denormalize(norm));
+                            }
                         }
                     }
                 }
@@ -1779,7 +1783,7 @@ fn apply_static_macros(
                             .map(|r| &mut r.rack),
                     };
                     if let Some(l) = target_rack.and_then(|r| r.mod_link_mut(link)) {
-                        l.amount = crate::mixer::RackModLink::denormalize_amount(norm);
+                        l.set_amount_normalized(norm);
                     }
                 }
                 ParamRef::Rack { .. }
@@ -1811,15 +1815,12 @@ fn upsert_rack_send(
     };
     let clamped = amount.clamp(0.0, 1.0);
     if let Some(sr) = racks.iter_mut().find(|r| r.rack.id == id) {
-        if let Some(send) = sr.rack.out.sends.iter_mut().find(|s| s.target == target) {
+        if sr.rack.out().send(target).is_some() {
             if overwrite_existing {
-                send.amount = clamped;
+                let _ = sr.rack.set_send_amount(target, clamped);
             }
         } else {
-            sr.rack.out.sends.push(RackSend {
-                target,
-                amount: clamped,
-            });
+            let _ = sr.rack.set_send_amount(target, clamped);
         }
     }
 }

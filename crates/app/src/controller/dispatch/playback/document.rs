@@ -405,8 +405,8 @@ impl Document {
                 project
                     .ducks
                     .iter()
-                    .find(|d| d.id == *id)
-                    .map_or_else(|| format!("#{id}"), |d| d.name.clone())
+                    .find(|d| d.id() == *id)
+                    .map_or_else(|| format!("#{id}"), |d| d.name().to_string())
             ),
             Edit::SetSectionValue {
                 section,

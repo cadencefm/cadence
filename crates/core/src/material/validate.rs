@@ -908,9 +908,9 @@ impl Project {
         // Validate sidechain ducks.
         for duck in &self.ducks {
             ensure!(
-                self.lane(duck.source_lane).is_some(),
+                self.lane(duck.source_lane()).is_some(),
                 "Duck source lane {} is missing",
-                duck.source_lane
+                duck.source_lane()
             );
         }
 

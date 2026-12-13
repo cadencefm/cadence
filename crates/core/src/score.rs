@@ -476,24 +476,19 @@ impl ScoreWindow {
     pub fn read_mixer_param(&self, target: impl Into<CompiledMixerTarget>) -> Option<f32> {
         match target.into() {
             CompiledMixerTarget::Param(MixerParamTarget::Out { rack, param }) => {
-                let out = &self.rack_ref(rack)?.out;
+                let out = self.rack_ref(rack)?.out();
                 Some(match param {
-                    OutParam::Gain => param.normalize(out.gain),
-                    OutParam::Pan => param.normalize(out.pan),
+                    OutParam::Gain => param.normalize(out.gain()),
+                    OutParam::Pan => param.normalize(out.pan()),
                 })
             }
             CompiledMixerTarget::OutGainScale { rack } => self.rack_ref(rack).map(|_| 1.0),
             CompiledMixerTarget::Param(MixerParamTarget::Send { rack, target }) => {
-                let sends = match rack {
-                    RackRef::Rack(id) => &self.rack(id)?.out.sends,
+                let out = match rack {
+                    RackRef::Rack(id) => self.rack(id)?.out(),
                     RackRef::Master => return None,
                 };
-                Some(
-                    sends
-                        .iter()
-                        .find(|s| s.target == target)
-                        .map_or(0.0, |s| s.amount.clamp(0.0, 1.0)),
-                )
+                Some(out.send_amount(target).unwrap_or(0.0))
             }
             CompiledMixerTarget::Param(MixerParamTarget::Device { device_id, param }) => {
                 self.find_device(device_id)?.1.read_normalized(param)
@@ -509,7 +504,7 @@ impl ScoreWindow {
                 .read_normalized(param),
             CompiledMixerTarget::Param(MixerParamTarget::RackModLink { rack, link }) => {
                 Some(crate::mixer::RackModLink::normalize_amount(
-                    self.rack_ref(rack)?.mod_link(link)?.amount,
+                    self.rack_ref(rack)?.mod_link(link)?.amount(),
                 ))
             }
         }
@@ -833,8 +828,7 @@ mod tests {
         assert!(score.validate().is_err());
         score.step_bpm.clear();
 
-        score.master.out.gain = f32::NAN;
-        assert!(score.validate().is_err());
+        assert!(score.master.set_out_gain(f32::NAN).is_err());
     }
 
     #[test]

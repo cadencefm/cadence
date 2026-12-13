@@ -287,14 +287,14 @@ impl crate::view::FrameProjection<'_> {
             .enumerate()
             .map(|(index, channel)| {
                 let rack = channel.rack_ref();
-                let gain = channel.out.gain;
-                let pan = channel.out.pan;
+                let gain = channel.out().gain();
+                let pan = channel.out().pan();
                 let chain = channel
                     .chain
                     .iter()
                     .map(|d| (d.name.clone(), d.bypassed))
                     .collect();
-                let output_target = (!rack.is_master()).then_some(channel.out.output);
+                let output_target = (!rack.is_master()).then_some(channel.out().output());
                 let route_name = output_target
                     .map_or("DAC / WAV output", |target| {
                         crate::workspace::mixer::label(self.playback.document().project(), target)
@@ -353,11 +353,11 @@ impl crate::view::FrameProjection<'_> {
                 let mut ducks = Vec::new();
                 let mut duck_details = Vec::new();
                 let mut duck_sources = Vec::new();
-                for d in project.ducks.iter().filter(|d| d.target == rack) {
-                    ducks.push(d.name.clone());
-                    let lane = self.playback.document().project().lane(d.source_lane);
+                for d in project.ducks.iter().filter(|d| d.target() == rack) {
+                    ducks.push(d.name().to_string());
+                    let lane = self.playback.document().project().lane(d.source_lane());
                     let src_name = lane.map_or("Missing", |l| l.name.as_str()).to_string();
-                    duck_details.push((d.depth, d.recovery_ms, src_name));
+                    duck_details.push((d.depth(), d.recovery_ms(), src_name));
                     if let Some(src_rack) = lane.map(|l| RackRef::Rack(l.rack)) {
                         if !duck_sources.contains(&src_rack) {
                             duck_sources.push(src_rack);
@@ -509,7 +509,7 @@ mod tests {
     fn mixer_view_projects_live_automated_effective_gain() {
         let mut project = Project::demo();
         let target_rack = project.racks[0].id;
-        project.racks[0].out.gain = 0.8;
+        project.racks[0].set_out_gain(0.8).unwrap();
         let pat_id = project.max_id() + 1;
         project.nodes.push(Node::named(
             pat_id,
@@ -596,7 +596,7 @@ mod tests {
 
         // r0: boosted strip (+3.5 dB = ~1.496) * OutGainScale (0.9) = ~1.347 > 1.0 (never clamped at 1.0!)
         let boost = db_to_lin(3.5);
-        project.racks[0].out.gain = boost;
+        project.racks[0].set_out_gain(boost).unwrap();
         let pat_id = project.max_id() + 1;
         project.nodes.push(Node::named(
             pat_id,

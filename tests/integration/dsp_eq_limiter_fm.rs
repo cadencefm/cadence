@@ -232,7 +232,7 @@ fn limiter_enforces_brickwall_ceiling_reports_live_gr_and_wires_fx_add_command()
     p.bpm = cadence_core::domain::Bpm::DEFAULT;
     p.bars = cadence_core::domain::BarCount::new(2).unwrap();
     p.end = EndRule::Loop;
-    p.master.out.gain = 1.0;
+    p.master.set_out_gain(1.0).unwrap();
     let rt_lim_id = 77_u64;
     p.master.chain.push(EffectDevice {
         id: rt_lim_id,
@@ -501,7 +501,7 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
         let mut p = Project::empty();
         p.bpm = cadence_core::domain::Bpm::DEFAULT;
         p.bars = cadence_core::domain::BarCount::new(1).unwrap();
-        p.master.out.gain = 0.9;
+        p.master.set_out_gain(0.9).unwrap();
         let events = (0..16u32)
             .map(|step| {
                 NoteEvent::degree(step, 1)

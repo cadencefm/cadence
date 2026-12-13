@@ -1013,8 +1013,8 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
             .project()
             .rack(app.document().project().racks[0].id)
             .unwrap()
-            .out
-            .gain,
+            .out()
+            .gain(),
     );
     assert!((gain_db - (-6.0)).abs() < 0.15, "gain_db={gain_db}");
 
@@ -1027,8 +1027,8 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
         .project()
         .rack(app.document().project().racks[0].id)
         .unwrap()
-        .out
-        .pan;
+        .out()
+        .pan();
     assert!((pan - 0.5).abs() < 1e-3, "pan={pan}");
 
     // 5. Macro Dial exact entry via unified ValueInput (`e`)!

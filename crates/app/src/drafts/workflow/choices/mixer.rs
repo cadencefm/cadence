@@ -63,7 +63,7 @@ impl WorkflowDraft {
                     format!(
                         "{} · {} sends · #{}",
                         r.role().label(),
-                        r.out.sends.len(),
+                        r.out().sends().len(),
                         r.id
                     ),
                     r.id,
@@ -79,8 +79,8 @@ impl WorkflowDraft {
                     .mixer()
                     .and_then(|m| m.send_source)
                     .and_then(|src| project.rack(src))
-                    .and_then(|sr| sr.out.sends.iter().find(|s| s.target == r.id))
-                    .map(|s| format!(" · current {:.0}%", s.amount * 100.0))
+                    .and_then(|sr| sr.out().send_amount(r.id))
+                    .map(|amt| format!(" · current {:.0}%", amt * 100.0))
                     .unwrap_or_default();
                 out.existing(
                     r.id,
@@ -113,7 +113,7 @@ impl WorkflowDraft {
                     r.name.clone(),
                     format!(
                         "Bus Rack → {} · #{}",
-                        rack_display_name(project, r.out.output),
+                        rack_display_name(project, r.out().output()),
                         r.id
                     ),
                     r.rack_ref(),

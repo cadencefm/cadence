@@ -200,7 +200,7 @@ impl workspace::Workspace {
                     self.select_rack_chain_stage(
                         project,
                         rack,
-                        RackChainFocus::Modulator(source.from_mod),
+                        RackChainFocus::Modulator(source.from_mod()),
                     );
                 }
             }

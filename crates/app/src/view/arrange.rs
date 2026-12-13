@@ -460,7 +460,7 @@ impl crate::view::FrameProjection<'_> {
                 "{} → {} → {} · voice {:+} st / {:.0}%",
                 node.display_name(),
                 rack.name,
-                crate::workspace::mixer::label(project, rack.out.output),
+                crate::workspace::mixer::label(project, rack.out().output()),
                 voice_transpose,
                 voice_dynamics * 100.0
             ),

@@ -2172,7 +2172,7 @@ mod effect_meter_tests {
         p.bpm = cadence_core::domain::Bpm::DEFAULT;
         p.bars = cadence_core::domain::BarCount::new(2).unwrap();
         p.end = EndRule::Loop;
-        p.master.out.gain = 1.0;
+        p.master.set_out_gain(1.0).unwrap();
         let comp_id = 42_u64;
         p.master.chain.push(EffectDevice {
             id: comp_id,

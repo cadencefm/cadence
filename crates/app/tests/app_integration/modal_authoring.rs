@@ -484,7 +484,7 @@ fn mixer_strip_keys_use_decibels_and_viewport_pages_without_muting() {
     .unwrap();
     assert_eq!(a.bindings().mode_name(), "STUDIO");
     let rack = a.document().project().rack_ref(first).unwrap();
-    assert!((cadence_core::dsp::lin_to_db(rack.out.gain) + 3.0).abs() < 0.05);
+    assert!((cadence_core::dsp::lin_to_db(rack.out().gain()) + 3.0).abs() < 0.05);
     assert!(!a.document().flags().rack_muted(first));
     assert_eq!(a.document().revision(), revision + 1);
     a.press_keys(["Ctrl+z"]).unwrap();
@@ -514,7 +514,7 @@ fn mixer_strip_keys_use_decibels_and_viewport_pages_without_muting() {
     assert_eq!(a.editor().workspace().selection().rack(), first);
     assert_eq!(a.document().revision(), revision);
 
-    let gain = |a: &App| a.document().project().rack_ref(first).unwrap().out.gain;
+    let gain = |a: &App| a.document().project().rack_ref(first).unwrap().out().gain();
     a.pointer_drag(cadence_app::pointer::DragOp::SetRackFader {
         rack: first,
         norm: 0.0,
@@ -537,7 +537,7 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
     let rack = RackRef::Rack(a.document().project().racks[0].id);
     a.pointer_mixer(cadence_app::pointer::MixerOp::SelectMixerRack(rack))
         .unwrap();
-    let gain = |a: &App| a.document().project().rack_ref(rack).unwrap().out.gain;
+    let gain = |a: &App| a.document().project().rack_ref(rack).unwrap().out().gain();
 
     // 1. Mixer Fader headroom up to +6.0 dB (`norm = 1.0`) and unity reset (`0`).
     assert_eq!(gain(&a), 1.0);

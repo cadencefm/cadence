@@ -638,7 +638,7 @@ mod graph_pickers {
                 "Return racks always route directly to Master"
             );
             let rack_name = r.name.clone();
-            let current_out = r.out.output;
+            let current_out = r.out().output();
             let targets =
                 cadence_core::mixer::valid_output_targets(&document.project().racks, rack);
             let items: Vec<Row<RackRef>> = targets
@@ -653,7 +653,8 @@ mod graph_pickers {
                         let gname = workspace::mixer::label(document.project(), RackRef::Rack(gid))
                             .to_string();
                         let next = document.project().rack(gid).map_or("Master".into(), |g| {
-                            workspace::mixer::label(document.project(), g.out.output).to_string()
+                            workspace::mixer::label(document.project(), g.out().output())
+                                .to_string()
                         });
                         (dest, gname, format!("Bus rack → {next}"))
                     }

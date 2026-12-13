@@ -864,7 +864,8 @@ fn midi_cc_rack_out_gain_uses_headroom_taper_live_and_level_scale_when_recording
         })
         .unwrap();
     assert!(
-        (app.document().project().rack(rack_id).unwrap().out.gain - MAX_CHANNEL_GAIN).abs() < 1e-5
+        (app.document().project().rack(rack_id).unwrap().out().gain() - MAX_CHANNEL_GAIN).abs()
+            < 1e-5
     );
     assert!(out_max.midi_feedback.iter().any(|f| matches!(
         f,
@@ -879,7 +880,9 @@ fn midi_cc_rack_out_gain_uses_headroom_taper_live_and_level_scale_when_recording
         value: 95,
     })
     .unwrap();
-    assert!((app.document().project().rack(rack_id).unwrap().out.gain - expected_mid).abs() < 1e-5);
+    assert!(
+        (app.document().project().rack(rack_id).unwrap().out().gain() - expected_mid).abs() < 1e-5
+    );
 
     // 3. Armed & playing live CC recording preserves the user's base out.gain trim, records 0..1 scale, and displays %.
     app.live(crate::LiveOp::Play { playing: true }).unwrap();
@@ -892,7 +895,7 @@ fn midi_cc_rack_out_gain_uses_headroom_taper_live_and_level_scale_when_recording
         })
         .unwrap();
     assert!(
-        (app.document().project().rack(rack_id).unwrap().out.gain - expected_mid).abs() < 1e-5,
+        (app.document().project().rack(rack_id).unwrap().out().gain() - expected_mid).abs() < 1e-5,
         "Rack Out Gain CC recording must preserve base fader trim instead of clobbering to 1.0"
     );
     assert!(out_rec.midi_feedback.iter().any(|f| matches!(

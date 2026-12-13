@@ -883,8 +883,8 @@ fn mixer_routing_reverb_controls_and_bypass_are_independent_of_node_ownership() 
     );
     assert_eq!(app.document().project().nodes, source);
     let lead = app.document().project().rack(lead_rack).unwrap();
-    assert_eq!(lead.out.output, RackRef::Rack(music_rack));
-    assert_eq!(lead.out.sends[0].amount, 0.25);
+    assert_eq!(lead.out().output(), RackRef::Rack(music_rack));
+    assert_eq!(lead.out().sends()[0].amount(), 0.25);
 }
 #[test]
 fn asset_diagnostics_and_reload_do_not_mutate_the_score() {

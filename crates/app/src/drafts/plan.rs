@@ -19,7 +19,7 @@ use cadence_core::material::{
     MAX_NODES, MAX_PLACEMENTS, MAX_SECTIONS,
 };
 use cadence_core::mixer::{
-    EffectKindTag, RackRef, RackRole, MAX_BUS_RACKS, MAX_CHAIN_EFFECTS, MAX_DUCKS,
+    EffectKindTag, RackRef, RackRole, RackSend, MAX_BUS_RACKS, MAX_CHAIN_EFFECTS, MAX_DUCKS,
     MAX_EFFECT_DEVICES, MAX_MIXER_NAME_LEN, MAX_RETURN_RACKS, MAX_SENDS, MAX_VOICE_RACKS,
 };
 use cadence_core::params::{ParamRef, VoiceSlotParam};
@@ -416,8 +416,8 @@ impl WorkflowDraft {
                 project
                     .ducks
                     .iter()
-                    .filter(|d| self.kind != EditDuck(d.id))
-                    .map(|d| d.name.as_str()),
+                    .filter(|d| self.kind != EditDuck(d.id()))
+                    .map(|d| d.name()),
                 limit,
             ),
             (DraftField::Name, Modulation | EditModulation(_)) => validate_new_name(
@@ -1114,10 +1114,7 @@ impl WorkflowPlan {
                     "{} Racks cannot send to a Return",
                     src.role().label()
                 );
-                ensure!(
-                    amount.is_finite() && (0.0..=1.0).contains(amount),
-                    "Send amount must be 0..1"
-                );
+                RackSend::validate_amount(*amount)?;
                 match target {
                     ReturnChoice::Existing(ret_id) => {
                         ensure!(
@@ -1126,9 +1123,9 @@ impl WorkflowPlan {
                                 .is_some_and(|r| r.role() == RackRole::Return),
                             "Send target must be an existing Return Rack"
                         );
-                        let already = src.out.sends.iter().any(|s| s.target == *ret_id);
+                        let already = src.out().send(*ret_id).is_some();
                         ensure!(
-                            already || src.out.sends.len() < MAX_SENDS,
+                            already || src.out().sends().len() < MAX_SENDS,
                             "Rack already has {MAX_SENDS} sends"
                         );
                     }
@@ -1148,7 +1145,7 @@ impl WorkflowPlan {
                             "Return-rack limit reached ({MAX_RETURN_RACKS})"
                         );
                         ensure!(
-                            src.out.sends.len() < MAX_SENDS,
+                            src.out().sends().len() < MAX_SENDS,
                             "Rack already has {MAX_SENDS} sends"
                         );
                     }
@@ -1164,7 +1161,7 @@ impl WorkflowPlan {
             } => {
                 if let Some(edit_id) = *id {
                     ensure!(
-                        project.ducks.iter().any(|d| d.id == edit_id),
+                        project.ducks.iter().any(|d| d.id() == edit_id),
                         "Duck no longer exists"
                     );
                 } else {
@@ -1178,8 +1175,8 @@ impl WorkflowPlan {
                     project
                         .ducks
                         .iter()
-                        .filter(|d| Some(d.id) != *id)
-                        .map(|d| d.name.as_str()),
+                        .filter(|d| Some(d.id()) != *id)
+                        .map(|d| d.name()),
                     MAX_MIXER_NAME_LEN,
                 )?;
                 ensure!(

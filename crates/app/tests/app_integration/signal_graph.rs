@@ -139,7 +139,13 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
     // 2. Route Rack output (`r`) from Signal Graph -> MusicGrp, then Undo restores original output.
     app.press_keys(["g", "e", "2"]).unwrap();
     select_graph_target(&mut app, GraphTarget::Rack(RackRef::Rack(saw_rack)));
-    let orig_saw_output = app.document().project().rack(saw_rack).unwrap().out.output;
+    let orig_saw_output = app
+        .document()
+        .project()
+        .rack(saw_rack)
+        .unwrap()
+        .out()
+        .output();
     app.press_keys(["r"]).unwrap();
     assert_eq!(app.bindings().mode_name(), "PICK");
     app.press_keys([
@@ -149,7 +155,12 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
     ])
     .unwrap();
     assert_eq!(
-        app.document().project().rack(saw_rack).unwrap().out.output,
+        app.document()
+            .project()
+            .rack(saw_rack)
+            .unwrap()
+            .out()
+            .output(),
         RackRef::Rack(grp_id)
     );
     assert!(
@@ -158,7 +169,12 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
     );
     app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
-        app.document().project().rack(saw_rack).unwrap().out.output,
+        app.document()
+            .project()
+            .rack(saw_rack)
+            .unwrap()
+            .out()
+            .output(),
         orig_saw_output
     );
 
@@ -173,7 +189,12 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
     ])
     .unwrap();
     assert_eq!(
-        app.document().project().rack(saw_rack).unwrap().out.output,
+        app.document()
+            .project()
+            .rack(saw_rack)
+            .unwrap()
+            .out()
+            .output(),
         RackRef::Rack(grp_id)
     );
     assert!(
@@ -182,7 +203,12 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
     );
     app.author(cadence_app::HistoryStep::Undo).unwrap();
     assert_eq!(
-        app.document().project().rack(saw_rack).unwrap().out.output,
+        app.document()
+            .project()
+            .rack(saw_rack)
+            .unwrap()
+            .out()
+            .output(),
         orig_saw_output
     );
 
@@ -208,11 +234,8 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
         .project()
         .rack(saw_rack)
         .unwrap()
-        .out
-        .sends
-        .iter()
-        .find(|s| s.target == ret_id)
-        .map(|s| s.amount)
+        .out()
+        .send_amount(ret_id)
         .unwrap_or(0.0);
     assert!((send_amt - 0.45).abs() < 0.01);
 
@@ -269,10 +292,9 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
             .project()
             .rack(saw_rack)
             .unwrap()
-            .out
-            .sends
-            .iter()
-            .any(|s| s.target == ret_id && s.amount > 0.40),
+            .out()
+            .send_amount(ret_id)
+            .is_some_and(|amt| amt > 0.40),
         "Unlinking a cable on an Effect node must not remove parent rack sends"
     );
     app.author(cadence_app::HistoryStep::Undo).unwrap();
@@ -296,7 +318,7 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
         "Duck workflow from gG stays in gG"
     );
     assert_eq!(app.document().project().ducks.len(), ducks_before + 1);
-    let duck_id = app.document().project().ducks.last().unwrap().id;
+    let duck_id = app.document().project().ducks.last().unwrap().id();
 
     // Saw rack has BusRoute, Return send (VerbRet), and Duck cable.
     // Pressing `X` (unlink all) removes all removable cables on Saw rack in one atomic Undo step.
@@ -313,16 +335,15 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
         .project()
         .ducks
         .iter()
-        .all(|d| d.id != duck_id));
+        .all(|d| d.id() != duck_id));
     assert!(app
         .document()
         .project()
         .rack(saw_rack)
         .unwrap()
-        .out
-        .sends
-        .iter()
-        .all(|s| s.target != ret_id));
+        .out()
+        .send(ret_id)
+        .is_none());
 
     // Single Undo restores both the Duck and the Send.
     app.author(cadence_app::HistoryStep::Undo).unwrap();
@@ -331,16 +352,15 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
         .project()
         .ducks
         .iter()
-        .any(|d| d.id == duck_id));
+        .any(|d| d.id() == duck_id));
     assert!(app
         .document()
         .project()
         .rack(saw_rack)
         .unwrap()
-        .out
-        .sends
-        .iter()
-        .any(|s| s.target == ret_id && (s.amount - 0.45).abs() < 0.01));
+        .out()
+        .send_amount(ret_id)
+        .is_some_and(|amt| (amt - 0.45).abs() < 0.01));
 }
 
 #[test]
@@ -642,13 +662,10 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
         .project()
         .rack(saw_id)
         .unwrap()
-        .out
-        .sends
-        .clone();
-    sends.push(RackSend {
-        target: echo_ret,
-        amount: 0.0,
-    });
+        .out()
+        .sends()
+        .to_vec();
+    sends.push(RackSend::new(echo_ret, 0.0).unwrap());
     app.author(cadence_app::MaterialEdit::Edit {
         edit: Edit::UpdateRackMeta {
             id: saw_id,

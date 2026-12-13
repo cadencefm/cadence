@@ -36,9 +36,9 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             .map(|r| r.id)
             .unwrap_or(ch2_id);
 
-        project.racks[0].out.gain = db_to_lin(-6.0);
-        project.racks[1].out.gain = 1.0;
-        project.racks[2].out.gain = db_to_lin(4.0);
+        project.racks[0].set_out_gain(db_to_lin(-6.0)).unwrap();
+        project.racks[1].set_out_gain(1.0).unwrap();
+        project.racks[2].set_out_gain(db_to_lin(4.0)).unwrap();
 
         let strip_comp_id = next_id;
         next_id += 1;
@@ -340,8 +340,8 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         for (idx, rack_id) in rack_ids.iter().copied().enumerate() {
             if let Some(r) = auto_proj.rack_mut(rack_id) {
                 if idx < 2 {
-                    r.out.gain = 0.90;
-                    r.out.pan = if idx == 0 { -0.25 } else { 0.30 };
+                    r.set_out_gain(0.90).unwrap();
+                    r.set_out_pan(if idx == 0 { -0.25 } else { 0.30 }).unwrap();
                 }
             }
             let pan_pat = next;
@@ -605,27 +605,28 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             .racks
             .push(Rack::return_rack(ret_id, "Hall Verb"));
         let ch0_id = route_proj.racks[0].id;
-        route_proj.racks[0].out.output = RackRef::Rack(grp_id);
-        route_proj.racks[0].out.sends.push(RackSend {
-            target: ret_id,
-            amount: 0.42,
-        });
+        route_proj.racks[0]
+            .set_output(RackRef::Rack(grp_id))
+            .unwrap();
+        route_proj.racks[0]
+            .add_send(RackSend::new(ret_id, 0.42).unwrap())
+            .unwrap();
         if let Some(r1) = route_proj.racks.get_mut(1) {
-            r1.out.output = RackRef::Rack(grp_id);
-            r1.out.sends.push(RackSend {
-                target: ret_id,
-                amount: 0.28,
-            });
+            r1.set_output(RackRef::Rack(grp_id)).unwrap();
+            r1.add_send(RackSend::new(ret_id, 0.28).unwrap()).unwrap();
         }
         let source_lane = route_proj.lanes[0].id;
-        route_proj.ducks.push(cadence_core::mixer::Duck {
-            id: duck_id,
-            name: "Pump".into(),
-            source_lane,
-            target: RackRef::Rack(grp_id),
-            depth: 0.55,
-            recovery_ms: 140.0,
-        });
+        route_proj.ducks.push(
+            cadence_core::mixer::Duck::new(
+                duck_id,
+                "Pump",
+                source_lane,
+                RackRef::Rack(grp_id),
+                0.55,
+                140.0,
+            )
+            .unwrap(),
+        );
         let mut route_app = App::new_in_memory(route_proj, route_path).unwrap();
         route_app
             .view(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(

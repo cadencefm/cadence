@@ -955,8 +955,8 @@ impl Project {
             ParamRef::Out { rack, param } => {
                 let out = self.rack_out(rack)?;
                 Some(match param {
-                    OutParam::Gain => out.gain,
-                    OutParam::Pan => out.pan,
+                    OutParam::Gain => out.gain(),
+                    OutParam::Pan => out.pan(),
                 })
             }
             ParamRef::Send { rack, target } => {
@@ -973,13 +973,7 @@ impl Project {
                 {
                     return None;
                 }
-                Some(
-                    src.out
-                        .sends
-                        .iter()
-                        .find(|s| s.target == target)
-                        .map_or(0.0, |s| s.amount),
-                )
+                Some(src.out().send_amount(target).unwrap_or(0.0))
             }
             ParamRef::Effect { device, param } => self.device(device)?.1.native_value(param),
             ParamRef::RackMod {
@@ -992,7 +986,7 @@ impl Project {
                 .kind
                 .read_native(param),
             ParamRef::RackModLink { rack, link } => {
-                Some(self.rack_ref(rack)?.mod_link(link)?.amount)
+                Some(self.rack_ref(rack)?.mod_link(link)?.amount())
             }
             ParamRef::Macro { index } => self.macro_control(index).map(|m| m.value),
             ParamRef::Node { node, param } => self.node(node)?.body.read_param(param),
@@ -1222,11 +1216,11 @@ impl Project {
                 .and_then(|r| {
                     let l = r.mod_link(link)?;
                     let mname = r
-                        .modulator(l.from_mod)
-                        .map_or_else(|| format!("Mod #{}", l.from_mod), |m| m.name.clone());
+                        .modulator(l.from_mod())
+                        .map_or_else(|| format!("Mod #{}", l.from_mod()), |m| m.name.clone());
                     Some(format!(
                         "{mname} → {}",
-                        self.format_rack_mod_target(rack, l.target)
+                        self.format_rack_mod_target(rack, l.target())
                     ))
                 })
                 .unwrap_or_else(|| format!("Link #{link}")),
@@ -1238,8 +1232,8 @@ impl Project {
             EntityRef::Duck(id) => self
                 .ducks
                 .iter()
-                .find(|d| d.id == id)
-                .map_or_else(|| format!("Duck #{id}"), |d| d.name.clone()),
+                .find(|d| d.id() == id)
+                .map_or_else(|| format!("Duck #{id}"), |d| d.name().to_owned()),
             EntityRef::Modulation(id) => self
                 .modulations
                 .iter()

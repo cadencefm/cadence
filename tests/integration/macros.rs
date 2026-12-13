@@ -146,13 +146,13 @@ fn macro_crud_inverted_bindings_undo_redo_pruning_and_roundtrip() {
     assert!((m1.bindings[1].evaluate(0.75) - 0.30).abs() < 1e-5);
 
     // Original authored project base patch & out strip remain untouched!
-    let base_pan = app.document().project().rack(saw_id).unwrap().out.pan;
+    let base_pan = app.document().project().rack(saw_id).unwrap().out().pan();
     assert!(
         base_pan.abs() < 1e-5,
         "authored rack base pan must stay untouched when macro overrides compiled ScoreWindow"
     );
     // Compiled ScoreWindow reflects the mapped macro values!
-    let compiled_pan = app.document().compiled().rack(saw_id).unwrap().out.pan;
+    let compiled_pan = app.document().compiled().rack(saw_id).unwrap().out().pan();
     let expected_pan = 0.30 * 2.0 - 1.0; // -0.40
     assert!(
         (compiled_pan - expected_pan).abs() < 1e-4,
@@ -310,7 +310,7 @@ fn static_macro_and_automated_macro_audibly_sweep_multiple_targets_including_inv
     let saw_id = project.racks[0].id;
     let saw_rack = RackRef::Rack(saw_id);
     // Keep Echo return quiet so stereo pan measurement on Saw is crystal clear.
-    project.racks[4].out.gain = 0.0;
+    project.racks[4].set_out_gain(0.0).unwrap();
 
     // Bind Macro 1 to:
     //  - Saw Filter Cutoff (zone 1, module 4): 0.08 -> 0.96 (dark -> bright)
@@ -973,15 +973,14 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
         target: ParamRef::Macro { index: 1 },
         node: energy_node,
     });
-    assert!(project.rack(saw_id).unwrap().out.sends.is_empty());
+    assert!(project.rack(saw_id).unwrap().out().sends().is_empty());
     let score_send = project.compile().unwrap();
     assert!(score_send
         .rack(saw_id)
         .unwrap()
-        .out
-        .sends
-        .iter()
-        .any(|s| s.target == echo_id));
+        .out()
+        .send(echo_id)
+        .is_some());
     let patched_send = project
         .patch_score_sound(&score_send, &LiveFlags::default())
         .unwrap();
@@ -989,10 +988,9 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
         patched_send
             .rack(saw_id)
             .unwrap()
-            .out
-            .sends
-            .iter()
-            .any(|s| s.target == echo_id),
+            .out()
+            .send(echo_id)
+            .is_some(),
         "patch_score_sound must re-synthesize missing RackSend for automated Macro sends"
     );
 

@@ -509,7 +509,7 @@ impl DurableDocument<'_> {
                     .filter(|p| p.as_play().is_some())
                     .collect();
                 let mut isolated = project.clone();
-                isolated.ducks.retain(|d| d.source_lane == lane_id);
+                isolated.ducks.retain(|d| d.source_lane() == lane_id);
                 isolated.modulations.retain(
                     |m| !matches!(m.target, ParamRef::Lane { lane: l, .. } if l != lane_id),
                 );

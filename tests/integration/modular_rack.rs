@@ -50,7 +50,7 @@ fn render_single_hit(
     p.bpm = cadence_core::domain::Bpm::DEFAULT;
     p.bars = (steps.div_ceil(16) as usize).max(1).try_into().unwrap();
     p.root_midi = 60;
-    p.master.out.gain = 1.0;
+    p.master.set_out_gain(1.0).unwrap();
     p.nodes.push(Node::named(
         1,
         "Hit",
@@ -968,7 +968,7 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
     src.title = cadence_core::domain::SongName::parse("Mini 909").unwrap();
     src.bpm = cadence_core::domain::Bpm::DEFAULT;
     src.bars = cadence_core::domain::BarCount::new(1).unwrap();
-    src.master.out.gain = 1.0;
+    src.master.set_out_gain(1.0).unwrap();
 
     let make_hat_rack = |decay_ms: f32| {
         RackPatch::single_zone(
@@ -1142,7 +1142,7 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
         let mut kit_proj = Project::empty();
         kit_proj.bpm = cadence_core::domain::Bpm::DEFAULT;
         kit_proj.bars = cadence_core::domain::BarCount::new(1).unwrap();
-        kit_proj.master.out.gain = 1.0;
+        kit_proj.master.set_out_gain(1.0).unwrap();
         // Make kit sample paths relative to `dir.path()` for clean Project validation!
         let mut patch = discovered.patch.clone();
         patch.rewrite_sampler_paths(|_, _, path| {
@@ -1213,7 +1213,7 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
         let mut p = Project::empty();
         p.bpm = cadence_core::domain::Bpm::DEFAULT;
         p.bars = cadence_core::domain::BarCount::new(1).unwrap();
-        p.master.out.gain = 1.0;
+        p.master.set_out_gain(1.0).unwrap();
         p.racks.push(Rack::voice(1, "Kit", patch));
         p.nodes.push(Node::named(
             1,

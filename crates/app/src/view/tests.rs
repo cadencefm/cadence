@@ -1186,8 +1186,8 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
         .expect("demo voice rack with Filter module");
     let r0_id = project.racks[0].id;
     let r0_ref = RackRef::Rack(r0_id);
-    project.racks[0].out.gain = 0.8;
-    project.racks[0].out.pan = 0.0;
+    project.racks[0].set_out_gain(0.8).unwrap();
+    project.racks[0].set_out_pan(0.0).unwrap();
 
     // Add a Filter effect on r0.
     let filt_id = project.max_id() + 1;
@@ -1503,7 +1503,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
         .expect("demo voice rack with Filter module");
     let r0_id = project.racks[0].id;
     let r0_ref = RackRef::Rack(r0_id);
-    project.racks[0].out.gain = 0.8;
+    project.racks[0].set_out_gain(0.8).unwrap();
 
     let filt_id = project.max_id() + 1;
     project.racks[0].chain.push(EffectDevice {
@@ -3236,7 +3236,7 @@ fn graph_and_mixer_reflect_live_rack_out_gain_and_driver_pills() {
     let mut project = Project::demo();
     let r0 = project.racks[0].id;
     let r1 = project.racks[1].id;
-    project.racks[0].out.gain = 1.0;
+    project.racks[0].set_out_gain(1.0).unwrap();
 
     // Add a direct OutGainScale modulation (0.5 => ~-6.0 dB) on r0.
     let duck_id = project.max_id() + 1;
@@ -4375,8 +4375,8 @@ fn unified_param_resolution_agrees_across_core_out_gain_modes_and_frame_view() {
 
     let mut project = Project::demo();
     let r0 = project.racks[0].id;
-    project.racks[0].out.gain = 1.0;
-    project.racks[0].out.pan = 0.0;
+    project.racks[0].set_out_gain(1.0).unwrap();
+    project.racks[0].set_out_pan(0.0).unwrap();
     let gain_addr = ParamRef::Out {
         rack: RackRef::Rack(r0),
         param: OutParam::Gain,

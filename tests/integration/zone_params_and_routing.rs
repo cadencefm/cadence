@@ -89,7 +89,7 @@ fn build_hybrid_kit_project(sample_rel: &str) -> Project {
     let mut p = Project::empty();
     p.bpm = cadence_core::domain::Bpm::DEFAULT;
     p.bars = cadence_core::domain::BarCount::new(2).unwrap();
-    p.master.out.gain = 1.0;
+    p.master.set_out_gain(1.0).unwrap();
 
     let bd_zone = RackZone::from_spec(RackZoneSpec {
         id: 1,
@@ -209,8 +209,7 @@ fn build_hybrid_kit_project(sample_rel: &str) -> Project {
     .unwrap();
 
     let kit = RackPatch::from_zones("HybridKit", vec![bd_zone, smp_zone]).unwrap();
-    let mut kit_rack = Rack::voice(10, "KIT", kit);
-    kit_rack.out.gain = 1.0;
+    let kit_rack = Rack::voice(10, "KIT", kit).with_out_gain(1.0).unwrap();
     p.racks = vec![kit_rack];
 
     // Project root is C4 (60); compute exact 1-based chromatic degrees for MIDI 36 (BD) and 48 (SMP).
@@ -1095,7 +1094,12 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
     })
     .unwrap();
     assert_eq!(
-        app.document().project().rack(sub_id).unwrap().out.output,
+        app.document()
+            .project()
+            .rack(sub_id)
+            .unwrap()
+            .out()
+            .output(),
         RackRef::Rack(master_bus_id)
     );
 
@@ -1376,12 +1380,9 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
         .project()
         .rack(src_rack)
         .unwrap()
-        .out
-        .sends
-        .iter()
-        .find(|s| s.target == ret_rack)
-        .unwrap()
-        .amount;
+        .out()
+        .send_amount(ret_rack)
+        .unwrap();
     assert!((send_val - 0.45).abs() < 1e-4);
 
     // 5. Live MIDI CC recording (`R`) on ParamRef::Send records a Modulation targeting ParamRef::Send.

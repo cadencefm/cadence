@@ -534,9 +534,9 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 let ref_vel = voice_reference_velocity(&reference_score, rack.id);
                 let post_db = zone.fold_channel_mix(
                     patch,
-                    rack.out.gain,
-                    rack.out.pan,
-                    project.master.out.gain,
+                    rack.out().gain(),
+                    rack.out().pan(),
+                    project.master.out().gain(),
                     ref_vel,
                 );
                 synth_zones.push(zone);
@@ -635,9 +635,9 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                     zone.set_choke_group(None)?;
                     post_db = zone.fold_channel_mix(
                         patch,
-                        rack.out.gain,
-                        rack.out.pan,
-                        project.master.out.gain,
+                        rack.out().gain(),
+                        rack.out().pan(),
+                        project.master.out().gain(),
                         ref_vel,
                     );
                     Ok(())

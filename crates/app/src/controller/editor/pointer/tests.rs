@@ -214,13 +214,7 @@ fn horizontal_and_vertical_zoom_bounds_frame_view_projection_and_reset() {
 fn coalesced_fader_and_param_pair_drags_collapse_into_single_undo_steps() {
     let mut app = demo_app();
     let r = RackRef::Rack(app.document().project().racks[0].id);
-    let initial_gain = app
-        .document()
-        .project()
-        .rack_ref(r)
-        .map(|r| &r.out)
-        .unwrap()
-        .gain;
+    let initial_gain = app.document().project().rack_ref(r).unwrap().out().gain();
 
     // 1. Explicit drag session: 10 fader moves -> 1 Undo
     app.begin_drag();
@@ -232,13 +226,7 @@ fn coalesced_fader_and_param_pair_drags_collapse_into_single_undo_steps() {
     assert_eq!(app.editor().input().drag().edits_committed(), 10);
     app.end_drag();
     assert!(!app.editor().input().drag().is_active());
-    let after_drag1 = app
-        .document()
-        .project()
-        .rack_ref(r)
-        .map(|r| &r.out)
-        .unwrap()
-        .gain;
+    let after_drag1 = app.document().project().rack_ref(r).unwrap().out().gain();
     assert!((after_drag1 - initial_gain).abs() > 1e-3);
 
     // 2. Second independent drag session on same fader -> separate Undo step
@@ -253,27 +241,11 @@ fn coalesced_fader_and_param_pair_drags_collapse_into_single_undo_steps() {
     // First Undo restores end of drag #1; second Undo restores original gain.
     app.author(crate::HistoryStep::Undo).unwrap();
     assert!(
-        (app.document()
-            .project()
-            .rack_ref(r)
-            .map(|r| &r.out)
-            .unwrap()
-            .gain
-            - after_drag1)
-            .abs()
-            < 1e-5
+        (app.document().project().rack_ref(r).unwrap().out().gain() - after_drag1).abs() < 1e-5
     );
     app.author(crate::HistoryStep::Undo).unwrap();
     assert!(
-        (app.document()
-            .project()
-            .rack_ref(r)
-            .map(|r| &r.out)
-            .unwrap()
-            .gain
-            - initial_gain)
-            .abs()
-            < 1e-5
+        (app.document().project().rack_ref(r).unwrap().out().gain() - initial_gain).abs() < 1e-5
     );
 
     // 3. 10 sequential SetParamPairNormalized ops (2D Bode/EQ handle drag) -> 1 Undo
@@ -905,17 +877,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         norm: 0.75,
     })
     .unwrap();
-    assert!(
-        (app.document()
-            .project()
-            .rack_ref(r)
-            .map(|r| &r.out)
-            .unwrap()
-            .pan
-            - 0.5)
-            .abs()
-            < 1e-4
-    );
+    assert!((app.document().project().rack_ref(r).unwrap().out().pan() - 0.5).abs() < 1e-4);
 
     app.pointer_mixer(MixerOp::ToggleRackMute(r)).unwrap();
     assert!(app.document().flags().rack_muted(r));

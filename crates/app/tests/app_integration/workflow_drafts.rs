@@ -723,19 +723,19 @@ fn mixer_fader_exact_entry_parses_bare_numbers_as_db_and_percent() {
     };
 
     enter_fader(&mut app, "0");
-    assert_eq!(app.document().project().master.out.gain, 1.0);
+    assert_eq!(app.document().project().master.out().gain(), 1.0);
 
     enter_fader(&mut app, "-3");
-    assert!((app.document().project().master.out.gain - db_to_lin(-3.0)).abs() < 1e-5);
+    assert!((app.document().project().master.out().gain() - db_to_lin(-3.0)).abs() < 1e-5);
 
     enter_fader(&mut app, "-inf");
-    assert_eq!(app.document().project().master.out.gain, 0.0);
+    assert_eq!(app.document().project().master.out().gain(), 0.0);
 
     enter_fader(&mut app, "50%");
-    assert!((app.document().project().master.out.gain - 0.5).abs() < 1e-6);
+    assert!((app.document().project().master.out().gain() - 0.5).abs() < 1e-6);
 
     enter_fader(&mut app, "0%");
-    assert_eq!(app.document().project().master.out.gain, 0.0);
+    assert_eq!(app.document().project().master.out().gain(), 0.0);
 }
 
 #[test]

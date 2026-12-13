@@ -1008,7 +1008,8 @@ fn gpu_renders_bus_and_master_sound_rack_chain_meter_and_controls() {
                     param: cadence_core::mixer::OutParam::Pan,
                 },
                 0.60,
-            )];
+            )
+            .unwrap()];
         }
 
         let master_eq_id = alloc();

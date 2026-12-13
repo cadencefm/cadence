@@ -4103,7 +4103,13 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
         dl_narrow.hits().find_target(bus_hit).is_some(),
         "narrow (< 460px) focused Rack stage must fold PATCH SENDS & ROUTING + Bus Out into bottom pods without dropping hit targets"
     );
-    let out_before = app.document().project().rack(rack_id).unwrap().out.output;
+    let out_before = app
+        .document()
+        .project()
+        .rack(rack_id)
+        .unwrap()
+        .out()
+        .output();
     let [bx, by] = visible_hit_point(&dl_narrow, bus_hit);
     ctrl.apply_synthetic_gesture(
         SyntheticPointerGesture::Click {
@@ -4118,7 +4124,12 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
         dl_narrow.hits(),
     );
     assert_ne!(
-        app.document().project().rack(rack_id).unwrap().out.output,
+        app.document()
+            .project()
+            .rack(rack_id)
+            .unwrap()
+            .out()
+            .output(),
         out_before,
         "single Left-Click on Bus Out control must cycle Rack output routing target immediately"
     );

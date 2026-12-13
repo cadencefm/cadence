@@ -455,13 +455,13 @@ impl RbsSong {
         let synths_bus = Rack::bus(synths_bus_id, "Synths");
         let drums_bus = Rack::bus(drums_bus_id, "Drums");
 
-        let mut echo_rack = Rack::return_rack(echo_id, "Echo");
-        echo_rack.out.gain = if init_delay[0] != 0 {
-            RBS_ECHO_RETURN_GAIN
-        } else {
-            0.0
-        };
-        echo_rack.out.pan = rbs_pan(init_delay[4]);
+        let mut echo_rack = Rack::return_rack(echo_id, "Echo")
+            .with_out_gain(if init_delay[0] != 0 {
+                RBS_ECHO_RETURN_GAIN
+            } else {
+                0.0
+            })?
+            .with_out_pan(rbs_pan(init_delay[4]))?;
         let mut delay_dev = EffectDevice::delay(delay_dev_id);
         delay_dev.kind = EffectKind::Delay(DelayPatch {
             mode: DelayMode::Stereo,
@@ -507,20 +507,21 @@ impl RbsSong {
                 2 => tr808_kit_from_params(init_808, sel_modes_808, presets, &mut notices)?,
                 _ => tr909_kit_from_params(init_909, presets, &mut notices),
             };
-            let mut rack = Rack::voice(rack_ids[c], rack_names[c], voice_patch);
-            rack.out.output = RackRef::Rack(if c < 2 { synths_bus_id } else { drums_bus_id });
-            rack.out.gain = if ch_init_en[c] != 0 {
-                (rbs_level(ch_init_lvl[c]) * rbs_channel_gain_scale(c)).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            rack.out.pan = rbs_pan(ch_init_pan[c]);
+            let mut rack = Rack::voice(rack_ids[c], rack_names[c], voice_patch)
+                .with_output(RackRef::Rack(if c < 2 {
+                    synths_bus_id
+                } else {
+                    drums_bus_id
+                }))?
+                .with_out_gain(if ch_init_en[c] != 0 {
+                    (rbs_level(ch_init_lvl[c]) * rbs_channel_gain_scale(c)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                })?
+                .with_out_pan(rbs_pan(ch_init_pan[c]))?;
             let send_amt = rbs_level(ch_init_send_u8[c]) * RBS_ECHO_SEND_SCALE;
             if send_amt > 0.0 || (self.song_mode && series_varies(&ch_send_series[c])) {
-                rack.out.sends.push(RackSend {
-                    target: echo_id,
-                    amount: send_amt,
-                });
+                rack.add_send(RackSend::new(echo_id, send_amt)?)?;
             }
 
             if let Some(first_s) = fx.first_active_dist(c) {
@@ -580,8 +581,7 @@ impl RbsSong {
 
         // Calibrate Master headroom cleanly for unity-gain Master summing (no hidden tanh clamp)
         // so full mixes stay below 0 dBFS while Master = 0 remains truly silent.
-        let mut master = Rack::master();
-        master.out.gain = rbs_master_gain(init_master_lvl);
+        let mut master = Rack::master().with_out_gain(rbs_master_gain(init_master_lvl))?;
         let mut master_comp_id: Option<u64> = None;
         if let Some(first_s) = fx.first_active_comp(1) {
             let cid = fresh();

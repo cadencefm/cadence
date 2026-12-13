@@ -260,7 +260,7 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
     };
     use cadence_core::mixer::{
         ChorusPatch, DelayMode, DelayPatch, EffectDevice, EffectKind, EffectParam, LimiterPatch,
-        OutParam, Rack, RackRef, RackSend, ReverbPatch,
+        OutParam, Rack, RackRef, ReverbPatch,
     };
     use cadence_core::music::NoteEvent;
     use cadence_core::params::{ParamRef, ValueMode};
@@ -271,13 +271,11 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
     p.bpm = cadence_core::domain::Bpm::new(124.0).unwrap();
     p.bars = cadence_core::domain::BarCount::new(2).unwrap();
     p.root_midi = 60;
-    p.master.out.gain = 0.85;
+    p.master.set_out_gain(0.85).unwrap();
 
-    let mut r_synth = Rack::voice(1, "Synth", RackPatch::default_synth());
-    r_synth.out.sends.push(RackSend {
-        target: 3,
-        amount: 0.3,
-    });
+    let mut r_synth = Rack::voice(1, "Synth", RackPatch::default_synth())
+        .with_send(3, 0.3)
+        .unwrap();
     r_synth.chain.push(EffectDevice {
         id: 10,
         name: "Chorus".into(),
@@ -290,8 +288,7 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
         }),
     });
 
-    let mut ret_fx = Rack::return_rack(3, "Space");
-    ret_fx.out.gain = 0.5;
+    let mut ret_fx = Rack::return_rack(3, "Space").with_out_gain(0.5).unwrap();
     ret_fx.chain.push(EffectDevice {
         id: 11,
         name: "Delay".into(),
@@ -319,11 +316,9 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
     if let Some(rel) = sample_rel_path {
         let mut smp_rack = RackPatch::default_sampler();
         smp_rack.rewrite_sampler_paths(|_, _, path| *path = Some(rel.into()));
-        let mut r_smp = Rack::voice(2, "Sampler", smp_rack);
-        r_smp.out.sends.push(RackSend {
-            target: 3,
-            amount: 0.25,
-        });
+        let r_smp = Rack::voice(2, "Sampler", smp_rack)
+            .with_send(3, 0.25)
+            .unwrap();
         p.racks.push(r_smp);
     }
     p.racks.push(ret_fx);
@@ -667,7 +662,7 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
         let mut p = Project::empty();
         p.bpm = cadence_core::domain::Bpm::DEFAULT;
         p.bars = cadence_core::domain::BarCount::new(1).unwrap();
-        p.master.out.gain = 1.0;
+        p.master.set_out_gain(1.0).unwrap();
         p.racks.push(Rack::voice(1, "Src", rack));
         p.nodes.push(Node::named(
             1,
@@ -852,7 +847,7 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
     p.bpm = cadence_core::domain::Bpm::DEFAULT;
     p.bars = cadence_core::domain::BarCount::new(1).unwrap();
     p.root_midi = 60;
-    p.master.out.gain = 1.0;
+    p.master.set_out_gain(1.0).unwrap();
     let events: Vec<NoteEvent> = (0..16)
         .map(|s| {
             NoteEvent::degree(s, 1)
@@ -1011,7 +1006,7 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
     p.bpm = cadence_core::domain::Bpm::DEFAULT;
     p.bars = cadence_core::domain::BarCount::new(1).unwrap();
     p.root_midi = 60;
-    p.master.out.gain = 1.0;
+    p.master.set_out_gain(1.0).unwrap();
     p.racks.push(Rack::voice(1, "SplitKit", kit));
     p.nodes.push(Node::named(
         1,
@@ -1098,7 +1093,7 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
     project.time_signature = meter_4_4;
     project.bars = cadence_core::domain::BarCount::new(6).unwrap(); // 2 bars 4/4 (32) + 2 bars 7/8 (28) + 2 bars 6/8 (24) = 84 steps
     project.root_midi = 60;
-    project.master.out.gain = 0.8;
+    project.master.set_out_gain(0.8).unwrap();
     project.racks.push(Rack::voice(
         1,
         "Lead",
@@ -1440,9 +1435,9 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
         proj.bpm = cadence_core::domain::Bpm::DEFAULT;
         proj.bars = cadence_core::domain::BarCount::new(4).unwrap();
         let mut kit_rack = Rack::voice(2, "Kit", rack);
-        kit_rack.out.gain = 0.85;
+        kit_rack.set_out_gain(0.85).unwrap();
         proj.racks.push(kit_rack);
-        proj.master.out.gain = 0.90;
+        proj.master.set_out_gain(0.90).unwrap();
         proj.nodes.push(Node::named(
             3,
             "Test",

@@ -33,7 +33,7 @@ use cadence_core::material::{
 };
 use cadence_core::mixer::{
     ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice,
-    EffectKind, EffectParam, EqPatch, FilterPatch, LimiterPatch, OutParam, Rack, RackRef, RackSend,
+    EffectKind, EffectParam, EqPatch, FilterPatch, LimiterPatch, OutParam, Rack, RackRef,
     ReverbPatch,
 };
 use cadence_core::music::{ChordTone, EndRule, NoteEvent, Pitch};
@@ -1413,8 +1413,7 @@ pub fn build() -> Result<Project> {
     let fx_bass_drive = ids.next();
 
     // Drums Bus (3 FX)
-    let mut drums_grp = Rack::bus(bus_drums, "Drums");
-    drums_grp.out.gain = 0.76;
+    let mut drums_grp = Rack::bus(bus_drums, "Drums").with_out_gain(0.76)?;
     drums_grp.chain = vec![
         fx(
             ids.next(),
@@ -1455,8 +1454,7 @@ pub fn build() -> Result<Project> {
     ];
 
     // Music Bus (3 FX: rhythmic Filter + Bus Glue Compressor + Carve EQ)
-    let mut music_grp = Rack::bus(bus_music, "Music");
-    music_grp.out.gain = 0.76;
+    let mut music_grp = Rack::bus(bus_music, "Music").with_out_gain(0.76)?;
     music_grp.chain = vec![
         fx(
             fx_music_filter,
@@ -1500,8 +1498,7 @@ pub fn build() -> Result<Project> {
     ];
 
     // Echo Return (2 FX)
-    let mut echo_ret = Rack::return_rack(ret_echo, "Echo");
-    echo_ret.out.gain = 0.84;
+    let mut echo_ret = Rack::return_rack(ret_echo, "Echo").with_out_gain(0.84)?;
     echo_ret.chain = vec![
         fx(
             fx_echo_delay,
@@ -1528,8 +1525,7 @@ pub fn build() -> Result<Project> {
     ];
 
     // Hall Return (2 FX)
-    let mut hall_ret = Rack::return_rack(ret_hall, "Hall");
-    hall_ret.out.gain = 0.96;
+    let mut hall_ret = Rack::return_rack(ret_hall, "Hall").with_out_gain(0.96)?;
     hall_ret.chain = vec![
         fx(
             fx_sky_hall,
@@ -1558,9 +1554,9 @@ pub fn build() -> Result<Project> {
     ];
 
     // r0: Club Kick (1 FX: Kick Sculpt EQ, clean headroom into Drums bus)
-    let mut kick_r = Rack::voice(rack_kick, "Club Kick", kick_rack());
-    kick_r.out.output = RackRef::Rack(bus_drums);
-    kick_r.out.gain = 0.88;
+    let mut kick_r = Rack::voice(rack_kick, "Club Kick", kick_rack())
+        .with_output(RackRef::Rack(bus_drums))?
+        .with_out_gain(0.88)?;
     kick_r.chain = vec![fx(
         ids.next(),
         "Kick Sculpt",
@@ -1575,40 +1571,24 @@ pub fn build() -> Result<Project> {
     )];
 
     // r1: EDM Kit multi-zone Voice Rack
-    let mut kit_r = Rack::voice(rack_kit, "EDM Kit", edm_kit_rack());
-    kit_r.out.output = RackRef::Rack(bus_drums);
-    kit_r.out.gain = 0.72;
-    kit_r.out.sends = vec![
-        RackSend {
-            target: ret_hall,
-            amount: 0.14,
-        },
-        RackSend {
-            target: ret_echo,
-            amount: 0.08,
-        },
-    ];
+    let kit_r = Rack::voice(rack_kit, "EDM Kit", edm_kit_rack())
+        .with_output(RackRef::Rack(bus_drums))?
+        .with_out_gain(0.72)?
+        .with_send(ret_hall, 0.14)?
+        .with_send(ret_echo, 0.08)?;
 
     // r2: Tech Perc
-    let mut perc_r = Rack::voice(rack_perc, "Tech Perc", perc_rack());
-    perc_r.out.output = RackRef::Rack(bus_drums);
-    perc_r.out.gain = 0.80;
-    perc_r.out.pan = -0.30;
-    perc_r.out.sends = vec![
-        RackSend {
-            target: ret_echo,
-            amount: 0.30,
-        },
-        RackSend {
-            target: ret_hall,
-            amount: 0.18,
-        },
-    ];
+    let perc_r = Rack::voice(rack_perc, "Tech Perc", perc_rack())
+        .with_output(RackRef::Rack(bus_drums))?
+        .with_out_gain(0.80)?
+        .with_out_pan(-0.30)?
+        .with_send(ret_echo, 0.30)?
+        .with_send(ret_hall, 0.18)?;
 
     // r3: Sub Drive Bass (2 FX, direct to Master, ducked independently!)
-    let mut bass_r = Rack::voice(rack_bass, "Sub Drive", bass_rack());
-    bass_r.out.output = RackRef::Master;
-    bass_r.out.gain = 0.58;
+    let mut bass_r = Rack::voice(rack_bass, "Sub Drive", bass_rack())
+        .with_output(RackRef::Master)?
+        .with_out_gain(0.58)?;
     bass_r.chain = vec![
         fx(
             fx_bass_drive,
@@ -1637,9 +1617,10 @@ pub fn build() -> Result<Project> {
     ];
 
     // r4: Supersaw Chords (2 FX)
-    let mut chords_r = Rack::voice(rack_chords, "Supersaw", supersaw_rack());
-    chords_r.out.output = RackRef::Rack(bus_music);
-    chords_r.out.gain = 0.72; // -2.85 dB — leaves clean pocket for octave Lead
+    let mut chords_r = Rack::voice(rack_chords, "Supersaw", supersaw_rack())
+        .with_output(RackRef::Rack(bus_music))?
+        .with_out_gain(0.72)? // -2.85 dB — leaves clean pocket for octave Lead
+        .with_send(ret_hall, 0.28)?;
     chords_r.chain = vec![
         fx(
             ids.next(),
@@ -1664,15 +1645,13 @@ pub fn build() -> Result<Project> {
             }),
         ),
     ];
-    chords_r.out.sends = vec![RackSend {
-        target: ret_hall,
-        amount: 0.28,
-    }];
 
     // r5: Anthem Lead (1 FX)
-    let mut lead_r = Rack::voice(rack_lead, "Anthem Lead", lead_rack());
-    lead_r.out.output = RackRef::Rack(bus_music);
-    lead_r.out.gain = 0.80;
+    let mut lead_r = Rack::voice(rack_lead, "Anthem Lead", lead_rack())
+        .with_output(RackRef::Rack(bus_music))?
+        .with_out_gain(0.80)?
+        .with_send(ret_echo, 0.30)?
+        .with_send(ret_hall, 0.28)?;
     lead_r.chain = vec![fx(
         ids.next(),
         "Lead Presence",
@@ -1685,53 +1664,29 @@ pub fn build() -> Result<Project> {
             high_db: 2.4,
         }),
     )];
-    lead_r.out.sends = vec![
-        RackSend {
-            target: ret_echo,
-            amount: 0.30,
-        },
-        RackSend {
-            target: ret_hall,
-            amount: 0.28,
-        },
-    ];
 
     // r6: Glass Arp (clear left stereo pocket!)
-    let mut arp_r = Rack::voice(rack_arp, "Glass Arp", arp_rack());
-    arp_r.out.output = RackRef::Rack(bus_music);
-    arp_r.out.gain = 0.82;
-    arp_r.out.pan = -0.36;
-    arp_r.out.sends = vec![
-        RackSend {
-            target: ret_echo,
-            amount: 0.42,
-        },
-        RackSend {
-            target: ret_hall,
-            amount: 0.28,
-        },
-    ];
+    let arp_r = Rack::voice(rack_arp, "Glass Arp", arp_rack())
+        .with_output(RackRef::Rack(bus_music))?
+        .with_out_gain(0.82)?
+        .with_out_pan(-0.36)?
+        .with_send(ret_echo, 0.42)?
+        .with_send(ret_hall, 0.28)?;
 
     // r7: Shimmer Bell (clear right stereo pocket!)
-    let mut bell_r = Rack::voice(rack_bell, "Shimmer Bell", bell_rack());
-    bell_r.out.output = RackRef::Rack(bus_music);
-    bell_r.out.gain = 0.84;
-    bell_r.out.pan = 0.38;
-    bell_r.out.sends = vec![
-        RackSend {
-            target: ret_echo,
-            amount: 0.46,
-        },
-        RackSend {
-            target: ret_hall,
-            amount: 0.44,
-        },
-    ];
+    let bell_r = Rack::voice(rack_bell, "Shimmer Bell", bell_rack())
+        .with_output(RackRef::Rack(bus_music))?
+        .with_out_gain(0.84)?
+        .with_out_pan(0.38)?
+        .with_send(ret_echo, 0.46)?
+        .with_send(ret_hall, 0.44)?;
 
     // r8: FX Sweep (1 FX, direct to Master, ducked independently on drops!)
-    let mut fx_sweep_r = Rack::voice(rack_fx_sweep, "FX Sweep", fx_sweep_rack());
-    fx_sweep_r.out.output = RackRef::Master;
-    fx_sweep_r.out.gain = 0.54;
+    let mut fx_sweep_r = Rack::voice(rack_fx_sweep, "FX Sweep", fx_sweep_rack())
+        .with_output(RackRef::Master)?
+        .with_out_gain(0.54)?
+        .with_send(ret_hall, 0.50)?
+        .with_send(ret_echo, 0.28)?;
     fx_sweep_r.chain = vec![fx(
         ids.next(),
         "Sweep Sculpt",
@@ -1744,24 +1699,13 @@ pub fn build() -> Result<Project> {
             high_db: 2.0,
         }),
     )];
-    fx_sweep_r.out.sends = vec![
-        RackSend {
-            target: ret_hall,
-            amount: 0.50,
-        },
-        RackSend {
-            target: ret_echo,
-            amount: 0.28,
-        },
-    ];
 
     // Master Sound Rack (3 FX: Compressor + EQ + Limiter @ -0.8 dBFS!)
     let racks = vec![
         kick_r, kit_r, perc_r, bass_r, chords_r, lead_r, arp_r, bell_r, fx_sweep_r, drums_grp,
         music_grp, echo_ret, hall_ret,
     ];
-    let mut master = Rack::master();
-    master.out.gain = 1.0;
+    let mut master = Rack::master().with_out_gain(1.0)?;
     master.chain = vec![
         fx(
             ids.next(),
@@ -3765,46 +3709,46 @@ pub fn build() -> Result<Project> {
     ];
 
     let ducks = vec![
-        Duck {
-            id: ids.next(),
-            name: "Kick -> Music".into(),
-            source_lane: lane_kick,
-            target: RackRef::Rack(bus_music),
-            depth: 0.80,
-            recovery_ms: 135.0,
-        },
-        Duck {
-            id: ids.next(),
-            name: "Kick -> Bass".into(),
-            source_lane: lane_kick,
-            target: RackRef::Rack(rack_bass),
-            depth: 0.82,
-            recovery_ms: 84.0,
-        },
-        Duck {
-            id: ids.next(),
-            name: "Kick -> Hall".into(),
-            source_lane: lane_kick,
-            target: RackRef::Rack(ret_hall),
-            depth: 0.86,
-            recovery_ms: 175.0,
-        },
-        Duck {
-            id: ids.next(),
-            name: "Build Kick -> Music".into(),
-            source_lane: lane_build_kick,
-            target: RackRef::Rack(bus_music),
-            depth: 0.50,
-            recovery_ms: 105.0,
-        },
-        Duck {
-            id: ids.next(),
-            name: "Kick -> FX Sweep".into(),
-            source_lane: lane_kick,
-            target: RackRef::Rack(rack_fx_sweep),
-            depth: 0.72,
-            recovery_ms: 110.0,
-        },
+        Duck::new(
+            ids.next(),
+            "Kick -> Music",
+            lane_kick,
+            RackRef::Rack(bus_music),
+            0.80,
+            135.0,
+        )?,
+        Duck::new(
+            ids.next(),
+            "Kick -> Bass",
+            lane_kick,
+            RackRef::Rack(rack_bass),
+            0.82,
+            84.0,
+        )?,
+        Duck::new(
+            ids.next(),
+            "Kick -> Hall",
+            lane_kick,
+            RackRef::Rack(ret_hall),
+            0.86,
+            175.0,
+        )?,
+        Duck::new(
+            ids.next(),
+            "Build Kick -> Music",
+            lane_build_kick,
+            RackRef::Rack(bus_music),
+            0.50,
+            105.0,
+        )?,
+        Duck::new(
+            ids.next(),
+            "Kick -> FX Sweep",
+            lane_kick,
+            RackRef::Rack(rack_fx_sweep),
+            0.72,
+            110.0,
+        )?,
     ];
 
     let project = Project {

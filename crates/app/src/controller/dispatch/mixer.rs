@@ -241,12 +241,12 @@ impl Document {
                     .iter()
                     .filter(|l| {
                         matches!(
-                            l.target,
+                            l.target(),
                             cadence_core::mixer::RackModTarget::Effect { device: d, .. }
                                 if d == device
                         )
                     })
-                    .map(|l| l.id)
+                    .map(|l| l.id())
                     .collect()
             })
             .unwrap_or_default();
@@ -418,8 +418,8 @@ impl Document {
         let link_ids: Vec<u16> = rack_obj
             .mod_links
             .iter()
-            .filter(|l| l.from_mod == modulator)
-            .map(|l| l.id)
+            .filter(|l| l.from_mod() == modulator)
+            .map(|l| l.id())
             .collect();
         let matches_mod = |addr: ParamRef| match addr {
             ParamRef::RackMod {
@@ -512,7 +512,6 @@ impl Document {
         target: cadence_core::mixer::RackModTarget,
         amount: f32,
     ) -> Result<SongEdit> {
-        ensure!(amount.is_finite(), "Modulation depth must be finite");
         let rack_obj = self
             .authored_project()
             .rack_ref(rack)
@@ -531,18 +530,17 @@ impl Document {
             !rack_obj
                 .mod_links
                 .iter()
-                .any(|l| l.from_mod == from_mod && l.target == target),
+                .any(|l| l.from_mod() == from_mod && l.target() == target),
             "Modulator '{mod_name}' already targets that parameter"
         );
         let link_id = rack_obj.next_mod_link_id();
-        let clamped = amount.clamp(-1.0, 1.0);
-        let link = cadence_core::mixer::RackModLink::new(link_id, from_mod, target, clamped);
+        let link = cadence_core::mixer::RackModLink::new(link_id, from_mod, target, amount)?;
         Ok(SongEdit::new(
             vec![Edit::AddRackModLink { rack, link }],
             format!(
                 "Linked {mod_name} → {} ({:+.0}%)",
                 self.authored_project().format_rack_mod_target(rack, target),
-                clamped * 100.0
+                link.amount() * 100.0
             ),
         ))
     }
@@ -603,19 +601,19 @@ impl Document {
         let child_outputs = project
             .racks
             .iter()
-            .filter(|r| r.id != id && r.out.output == RackRef::Rack(id))
+            .filter(|r| r.id != id && r.out().output() == RackRef::Rack(id))
             .count();
         let incoming_sends = project
             .racks
             .iter()
             .filter(|r| r.id != id)
-            .flat_map(|r| r.out.sends.iter())
-            .filter(|s| s.target == id)
+            .flat_map(|r| r.out().sends().iter())
+            .filter(|s| s.target() == id)
             .count();
         let duck_count = project
             .ducks
             .iter()
-            .filter(|d| d.target == RackRef::Rack(id) || lane_ids.contains(&d.source_lane))
+            .filter(|d| d.target() == RackRef::Rack(id) || lane_ids.contains(&d.source_lane()))
             .count();
         let mod_count = project
             .modulations
@@ -754,11 +752,11 @@ impl Document {
         for rack_id in touched_racks {
             if let Some(r) = self.authored_project().rack(rack_id) {
                 let sends = send_removals.get(&rack_id).map(|targets| {
-                    r.out
-                        .sends
+                    r.out()
+                        .sends()
                         .iter()
-                        .filter(|s| !targets.contains(&s.target))
-                        .cloned()
+                        .filter(|s| !targets.contains(&s.target()))
+                        .copied()
                         .collect()
                 });
                 let output = bus_resets.contains(&rack_id).then_some(RackRef::Master);
@@ -853,8 +851,8 @@ impl Document {
             if other.id == id {
                 continue;
             }
-            let routes_here = other.out.output == RackRef::Rack(id);
-            let sends_here = other.out.sends.iter().any(|s| s.target == id);
+            let routes_here = other.out().output() == RackRef::Rack(id);
+            let sends_here = other.out().send(id).is_some();
             if routes_here || sends_here {
                 if routes_here {
                     rerouted += 1;
@@ -865,19 +863,19 @@ impl Document {
                     output: routes_here.then_some(RackRef::Master),
                     sends: sends_here.then(|| {
                         other
-                            .out
-                            .sends
+                            .out()
+                            .sends()
                             .iter()
-                            .filter(|s| s.target != id)
-                            .cloned()
+                            .filter(|s| s.target() != id)
+                            .copied()
                             .collect()
                     }),
                 });
             }
         }
         for d in &project.ducks {
-            if d.target == RackRef::Rack(id) || lane_ids.contains(&d.source_lane) {
-                edits.push(Edit::RemoveDuck { id: d.id });
+            if d.target() == RackRef::Rack(id) || lane_ids.contains(&d.source_lane()) {
+                edits.push(Edit::RemoveDuck { id: d.id() });
             }
         }
         for &lane_id in &lane_ids {
@@ -953,17 +951,17 @@ pub(crate) fn push_rack_send(
     let mut sends = project
         .rack(rack)
         .context("Rack missing")?
-        .out
-        .sends
-        .clone();
+        .out()
+        .sends()
+        .to_vec();
     if let Some(amount) = amount {
-        if let Some(s) = sends.iter_mut().find(|s| s.target == target) {
-            s.amount = amount;
+        if let Some(s) = sends.iter_mut().find(|s| s.target() == target) {
+            s.set_amount(amount)?;
         } else {
-            sends.push(RackSend { target, amount });
+            sends.push(RackSend::new(target, amount)?);
         }
     } else {
-        sends.retain(|s| s.target != target);
+        sends.retain(|s| s.target() != target);
         let matches_send = |addr: ParamRef| {
             matches!(
                 addr,

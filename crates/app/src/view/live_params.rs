@@ -410,18 +410,18 @@ impl crate::view::FrameProjection<'_> {
         let rack = self.playback.document().project().rack_ref(rack_ref)?;
         rack.mod_links
             .iter()
-            .filter(|link| link.target == target)
+            .filter(|link| link.target() == target)
             .filter_map(|link| {
-                let source = rack.modulator(link.from_mod)?;
+                let source = rack.modulator(link.from_mod())?;
                 let signal = self.rack_mod_signal(rack_ref, source, query_time, cache)?;
                 let amount_addr = ParamRef::RackModLink {
                     rack: rack_ref,
-                    link: link.id,
+                    link: link.id(),
                 };
                 let amount = self
                     .evaluate_base_live_param_inner(amount_addr, query_time, cache)
                     .map(RackModLink::denormalize_amount)
-                    .unwrap_or(link.amount);
+                    .unwrap_or_else(|| link.amount());
                 let delta = signal * amount;
                 delta.is_finite().then_some(delta)
             })
@@ -438,8 +438,8 @@ impl crate::view::FrameProjection<'_> {
         };
         let mut out = Vec::new();
         for link in &rack.mod_links {
-            if link.target == target {
-                if let Some(m) = rack.modulator(link.from_mod) {
+            if link.target() == target {
+                if let Some(m) = rack.modulator(link.from_mod()) {
                     if !m.bypassed && !out.contains(&m.name) {
                         out.push(m.name.clone());
                     }
@@ -642,8 +642,8 @@ mod tests {
             param: OutParam::Pan,
         };
         rack.mod_links = vec![
-            RackModLink::new(1, 15, target, 0.2),
-            RackModLink::new(2, 3, target, 0.1),
+            RackModLink::new(1, 15, target, 0.2).unwrap(),
+            RackModLink::new(2, 3, target, 0.1).unwrap(),
         ];
         project.racks.push(rack);
         let app = App::new_in_memory(project, "modulation.json".into()).unwrap();

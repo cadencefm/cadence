@@ -21,7 +21,7 @@ use cadence_core::material::{
 use cadence_core::mixer::{
     channel_gain_to_norm, ChorusPatch, CompressorPatch, DelayPatch, DriveMode, DrivePatch,
     EffectDevice, EffectKind, EffectParam, EqPatch, LimiterPatch, OutParam, Rack, RackRef,
-    RackSend, ReverbPatch,
+    ReverbPatch,
 };
 use cadence_core::music::{ChordTone, EndRule, NoteEvent, Pitch};
 use cadence_core::params::{ParamRef, ValueMode};
@@ -752,8 +752,7 @@ pub fn build() -> Result<Project> {
 
     let dev_delay = ids.next();
     let dev_delay_eq = ids.next();
-    let mut delay_ret = Rack::return_rack(ret_delay, "Tap");
-    delay_ret.out.gain = 0.64;
+    let mut delay_ret = Rack::return_rack(ret_delay, "Tap").with_out_gain(0.64)?;
     delay_ret.chain = vec![
         fx(
             dev_delay,
@@ -780,8 +779,7 @@ pub fn build() -> Result<Project> {
     ];
 
     let dev_reverb = ids.next();
-    let mut reverb_ret = Rack::return_rack(ret_reverb, "Cathedral");
-    reverb_ret.out.gain = 0.76;
+    let mut reverb_ret = Rack::return_rack(ret_reverb, "Cathedral").with_out_gain(0.76)?;
     reverb_ret.chain = vec![
         fx(
             dev_reverb,
@@ -809,8 +807,9 @@ pub fn build() -> Result<Project> {
         ),
     ];
 
-    let mut pad_r = Rack::voice(rack_pad, "Cathedral Pad", cathedral_pad_rack());
-    pad_r.out.gain = 0.94;
+    let mut pad_r = Rack::voice(rack_pad, "Cathedral Pad", cathedral_pad_rack())
+        .with_out_gain(0.94)?
+        .with_send(ret_reverb, 0.54)?;
     pad_r.chain = vec![
         fx(
             ids.next(),
@@ -835,15 +834,13 @@ pub fn build() -> Result<Project> {
             }),
         ),
     ];
-    pad_r.out.sends = vec![RackSend {
-        target: ret_reverb,
-        amount: 0.54,
-    }];
 
     let dev_glass_eq = ids.next();
-    let mut glass_r = Rack::voice(rack_glass, "Glass Marimba", glass_marimba_rack());
-    glass_r.out.gain = 0.80;
-    glass_r.out.pan = -0.20;
+    let mut glass_r = Rack::voice(rack_glass, "Glass Marimba", glass_marimba_rack())
+        .with_out_gain(0.80)?
+        .with_out_pan(-0.20)?
+        .with_send(ret_delay, 0.44)?
+        .with_send(ret_reverb, 0.48)?;
     glass_r.chain = vec![fx(
         dev_glass_eq,
         "Glass Silk",
@@ -856,21 +853,13 @@ pub fn build() -> Result<Project> {
             high_db: -1.0,
         }),
     )];
-    glass_r.out.sends = vec![
-        RackSend {
-            target: ret_delay,
-            amount: 0.44,
-        },
-        RackSend {
-            target: ret_reverb,
-            amount: 0.48,
-        },
-    ];
 
     let dev_chime_eq = ids.next();
-    let mut chime_r = Rack::voice(rack_chime, "Crystal Chime", crystal_chime_rack());
-    chime_r.out.gain = 0.72;
-    chime_r.out.pan = 0.38;
+    let mut chime_r = Rack::voice(rack_chime, "Crystal Chime", crystal_chime_rack())
+        .with_out_gain(0.72)?
+        .with_out_pan(0.38)?
+        .with_send(ret_delay, 0.50)?
+        .with_send(ret_reverb, 0.56)?;
     chime_r.chain = vec![fx(
         dev_chime_eq,
         "Chime Silk",
@@ -883,20 +872,9 @@ pub fn build() -> Result<Project> {
             high_db: -1.2,
         }),
     )];
-    chime_r.out.sends = vec![
-        RackSend {
-            target: ret_delay,
-            amount: 0.50,
-        },
-        RackSend {
-            target: ret_reverb,
-            amount: 0.56,
-        },
-    ];
 
     let dev_cello_eq = ids.next();
-    let mut bass_r = Rack::voice(rack_bass, "Warm Cello", cello_bass_rack());
-    bass_r.out.gain = 0.84;
+    let mut bass_r = Rack::voice(rack_bass, "Warm Cello", cello_bass_rack()).with_out_gain(0.84)?;
     bass_r.chain = vec![fx(
         dev_cello_eq,
         "Cello Warm",
@@ -911,30 +889,21 @@ pub fn build() -> Result<Project> {
     )];
 
     // Micro percussion Bus collecting Soft Pulse + Micro Click with shared sends.
-    let mut micro_bus = Rack::bus(bus_micro, "Micro");
-    micro_bus.out.gain = 0.64;
-    micro_bus.out.sends = vec![
-        RackSend {
-            target: ret_delay,
-            amount: 0.25,
-        },
-        RackSend {
-            target: ret_reverb,
-            amount: 0.14,
-        },
-    ];
+    let micro_bus = Rack::bus(bus_micro, "Micro")
+        .with_out_gain(0.64)?
+        .with_send(ret_delay, 0.25)?
+        .with_send(ret_reverb, 0.14)?;
 
-    let mut thump_r = Rack::voice(rack_thump, "Soft Pulse", soft_pulse_rack());
-    thump_r.out.output = RackRef::Rack(bus_micro);
+    let thump_r = Rack::voice(rack_thump, "Soft Pulse", soft_pulse_rack())
+        .with_output(RackRef::Rack(bus_micro))?;
 
-    let mut click_r = Rack::voice(rack_click, "Micro Click", micro_click_rack());
-    click_r.out.output = RackRef::Rack(bus_micro);
+    let click_r = Rack::voice(rack_click, "Micro Click", micro_click_rack())
+        .with_output(RackRef::Rack(bus_micro))?;
 
     let racks = vec![
         pad_r, glass_r, chime_r, bass_r, thump_r, click_r, micro_bus, delay_ret, reverb_ret,
     ];
-    let mut master = Rack::master();
-    master.out.gain = 1.0;
+    let mut master = Rack::master().with_out_gain(1.0)?;
     master.chain = vec![
         fx(
             ids.next(),

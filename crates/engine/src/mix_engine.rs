@@ -876,7 +876,7 @@ struct RackModBank {
     rack: Option<RackRef>,
     mods: [RackModSlot; MAX_RACK_MODULATORS],
     mod_count: usize,
-    links: [RackModLink; MAX_RACK_MOD_LINKS],
+    links: [Option<RackModLink>; MAX_RACK_MOD_LINKS],
     link_count: usize,
     base_gain: f32,
     base_pan: f32,
@@ -889,14 +889,7 @@ impl RackModBank {
             rack: None,
             mods: [RackModSlot::empty(sr); MAX_RACK_MODULATORS],
             mod_count: 0,
-            links: [RackModLink::new(
-                0,
-                0,
-                RackModTarget::Out {
-                    param: OutParam::Gain,
-                },
-                0.0,
-            ); MAX_RACK_MOD_LINKS],
+            links: [None; MAX_RACK_MOD_LINKS],
             link_count: 0,
             base_gain: 1.0,
             base_pan: 0.0,
@@ -924,9 +917,9 @@ impl RackModBank {
 
     #[inline]
     fn targets_out_or_send(&self) -> bool {
-        self.links[..self.link_count].iter().any(|l| {
+        self.links[..self.link_count].iter().flatten().any(|l| {
             matches!(
-                l.target,
+                l.target(),
                 RackModTarget::Out { .. } | RackModTarget::Send { .. }
             )
         })
@@ -934,23 +927,23 @@ impl RackModBank {
 
     #[inline]
     fn targets_device(&self, device_id: u64) -> bool {
-        self.links[..self.link_count].iter().any(
-            |l| matches!(l.target, RackModTarget::Effect { device, .. } if device == device_id),
+        self.links[..self.link_count].iter().flatten().any(
+            |l| matches!(l.target(), RackModTarget::Effect { device, .. } if device == device_id),
         )
     }
 
     #[inline]
     fn sum_delta(&self, target: RackModTarget) -> f32 {
         let mut sum = 0.0_f32;
-        for link in &self.links[..self.link_count] {
-            if link.target != target || link.amount == 0.0 {
+        for link in self.links[..self.link_count].iter().flatten() {
+            if link.target() != target || link.amount() == 0.0 {
                 continue;
             }
             if let Some(m) = self.mods[..self.mod_count]
                 .iter()
-                .find(|m| m.id == link.from_mod && !m.bypassed)
+                .find(|m| m.id == link.from_mod() && !m.bypassed)
             {
-                let d = m.output * link.amount;
+                let d = m.output * link.amount();
                 if d.is_finite() {
                     sum += d;
                 }
@@ -1231,7 +1224,7 @@ impl MixerEngine {
                 &self.previous_racks,
                 boundary,
             ) {
-                plan.output = Some(match sr.rack.out.output {
+                plan.output = Some(match sr.rack.out().output() {
                     RackRef::Rack(id) => {
                         let target = rack_slot(id);
                         if target == slot {
@@ -1457,7 +1450,7 @@ impl MixerEngine {
             let Some(target) = self
                 .racks
                 .iter()
-                .position(|p| p.rack == Some(definition.target))
+                .position(|p| p.rack == Some(definition.target()))
             else {
                 continue;
             };
@@ -1467,11 +1460,11 @@ impl MixerEngine {
                 branch_lat[target]
             };
             let mut state = DuckState {
-                id: Some(definition.id),
-                source_lane: definition.source_lane,
+                id: Some(definition.id()),
+                source_lane: definition.source_lane(),
                 target: Some(target as u8),
-                depth: definition.depth,
-                recovery_frames: (f64::from(definition.recovery_ms) * 0.001 * self.sample_rate)
+                depth: definition.depth(),
+                recovery_frames: (f64::from(definition.recovery_ms()) * 0.001 * self.sample_rate)
                     .max(1.0),
                 pdc_delay: pdc_delay.min(u32::MAX as usize) as u32,
                 ..DuckState::default()
@@ -1500,8 +1493,8 @@ impl MixerEngine {
             if let Some(rref) = rack_ref {
                 if let Some(rack) = score.rack_ref(rref) {
                     bank.rack = Some(rref);
-                    bank.base_gain = rack.out.gain;
-                    bank.base_pan = rack.out.pan;
+                    bank.base_gain = rack.out().gain();
+                    bank.base_pan = rack.out().pan();
                     for (s_idx, send) in self.racks[slot].sends.iter().enumerate() {
                         if send.target.is_none() {
                             break;
@@ -1541,7 +1534,7 @@ impl MixerEngine {
                         bank.mod_count += 1;
                     }
                     for &link in rack.mod_links.iter().take(MAX_RACK_MOD_LINKS) {
-                        bank.links[bank.link_count] = link;
+                        bank.links[bank.link_count] = Some(link);
                         bank.link_count += 1;
                     }
                 }
@@ -1657,18 +1650,18 @@ impl MixerEngine {
         boundary: bool,
     ) -> Option<RackPlan> {
         let r = score.rack_ref(rack)?;
-        let out = &r.out;
+        let out = r.out();
         let chain = r.chain.as_slice();
-        let sends_slice = out.sends.as_slice();
+        let sends_slice = out.sends();
         let muted = score.mixer.flags.rack_muted(rack);
         let solo = score.mixer.flags.rack_solo(rack);
         let mut plan = RackPlan {
             rack: Some(rack),
             role,
-            gain: out.gain,
-            pan: out.pan,
-            target_gain: out.gain,
-            target_pan: out.pan,
+            gain: out.gain(),
+            pan: out.pan(),
+            target_gain: out.gain(),
+            target_pan: out.pan(),
             muted,
             solo,
             ..RackPlan::default()
@@ -1702,7 +1695,7 @@ impl MixerEngine {
             }
             if let Some(target) = visible_racks
                 .iter()
-                .position(|sr| sr.rack.id == send.target && sr.rack.role() == RackRole::Return)
+                .position(|sr| sr.rack.id == send.target() && sr.rack.role() == RackRole::Return)
             {
                 let target_tag = Some(target as u8);
                 let prev_amount = old_plan
@@ -1712,12 +1705,12 @@ impl MixerEngine {
                             .find(|s| s.target == target_tag)
                             .map(|s| s.amount)
                     })
-                    .unwrap_or(send.amount);
+                    .unwrap_or(send.amount());
                 plan.sends[send_count] = SendPlan {
                     target: target_tag,
-                    target_rack_id: send.target,
+                    target_rack_id: send.target(),
                     amount: prev_amount,
-                    target_amount: send.amount,
+                    target_amount: send.amount(),
                     pdc_delay: 0,
                 };
                 send_count += 1;
@@ -1812,16 +1805,16 @@ impl MixerEngine {
                 }
                 mslot.refresh_output();
             }
-            for link in &mut bank.links[..bank.link_count] {
+            for link in bank.links[..bank.link_count].iter_mut().flatten() {
                 let target = MixerParamTarget::RackModLink {
                     rack: rack_ref,
-                    link: link.id,
+                    link: link.id(),
                 };
                 if score.has_mixer_automation(target) {
                     let val = score.resolve_mixer_param(target, auto_pos);
-                    link.amount = RackModLink::denormalize_amount(val);
-                } else if let Some(ldef) = rack_def.mod_link(link.id) {
-                    link.amount = ldef.amount;
+                    link.set_amount_normalized(val);
+                } else if let Some(ldef) = rack_def.mod_link(link.id()) {
+                    *link = *ldef;
                 }
             }
         }

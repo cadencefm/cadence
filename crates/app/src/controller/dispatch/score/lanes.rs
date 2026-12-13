@@ -689,17 +689,9 @@ impl Document {
         recovery_ms: f32,
     ) -> Result<SongEdit> {
         let id = self.fresh_ids(1)?[0];
+        let duck = Duck::new(id, name, source_lane, target, depth, recovery_ms)?;
         Ok(SongEdit::new(
-            vec![Edit::PutDuck {
-                duck: Duck {
-                    id,
-                    name,
-                    source_lane,
-                    target,
-                    depth,
-                    recovery_ms,
-                },
-            }],
+            vec![Edit::PutDuck { duck }],
             "Created duck; Rack out gain remains independent".into(),
         ))
     }
@@ -781,7 +773,11 @@ impl Document {
         let lane = project.lane(id).context("Lane missing")?;
         let placements = project.placements_on(lane);
         let launch_slots = lane.launch.len();
-        let ducks = project.ducks.iter().filter(|d| d.source_lane == id).count();
+        let ducks = project
+            .ducks
+            .iter()
+            .filter(|d| d.source_lane() == id)
+            .count();
         let mut notes = Vec::new();
         if placements > 0 {
             notes.push(format!(
@@ -815,8 +811,8 @@ impl Document {
         let old_idx = project.lanes.iter().position(|l| l.id == id).unwrap_or(0);
         let mut edits = Vec::new();
         for duck in &project.ducks {
-            if duck.source_lane == id {
-                edits.push(Edit::RemoveDuck { id: duck.id });
+            if duck.source_lane() == id {
+                edits.push(Edit::RemoveDuck { id: duck.id() });
             }
         }
         edits.push(Edit::RemoveLane { id });
@@ -872,10 +868,10 @@ impl Document {
             .authored_project()
             .ducks
             .iter()
-            .find(|d| d.id == id)
+            .find(|d| d.id() == id)
             .context("Duck missing")?
-            .name
-            .clone();
+            .name()
+            .to_string();
         Ok(SongEdit::new(
             vec![Edit::RemoveDuck { id }],
             format!("Deleted duck '{name}'"),
@@ -895,7 +891,7 @@ impl Document {
             .authored_project()
             .ducks
             .iter()
-            .find(|d| d.id == duck_id)
+            .find(|d| d.id() == duck_id)
             .context("Duck missing")?
             .clone();
         if name.is_none()
@@ -907,26 +903,26 @@ impl Document {
             return Ok(None);
         }
         if let Some(new_name) = name {
-            duck.name = new_name;
+            duck.set_name(new_name)?;
         }
         if let Some(sl) = source_lane {
             ensure!(self.authored_project().lane(sl).is_some(), "Lane missing");
-            duck.source_lane = sl;
+            duck.set_source_lane(sl);
         }
         if let Some(r) = target {
             ensure!(
                 self.authored_project().rack_ref(r).is_some(),
                 "Rack missing"
             );
-            duck.target = r;
+            duck.set_target(r);
         }
         if let Some(d) = depth {
-            duck.depth = d;
+            duck.set_depth(d)?;
         }
         if let Some(r) = recovery_ms {
-            duck.recovery_ms = r;
+            duck.set_recovery_ms(r)?;
         }
-        let label = format!("Updated duck '{}'", duck.name);
+        let label = format!("Updated duck '{}'", duck.name());
         Ok(Some(SongEdit::new(vec![Edit::PutDuck { duck }], label)))
     }
 }

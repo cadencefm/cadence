@@ -3251,11 +3251,8 @@ fn arrange_form_rail_sibling_pass_fork_and_mixer_routing_gutter() {
     project.racks.push(Rack::bus(grp_id, "Synth Bus"));
     project.racks.push(Rack::return_rack(ret_id, "Plate"));
     if let Some(r0) = project.racks.first_mut() {
-        r0.out.output = RackRef::Rack(grp_id);
-        r0.out.sends.push(RackSend {
-            target: ret_id,
-            amount: 0.45,
-        });
+        r0.set_output(RackRef::Rack(grp_id)).unwrap();
+        r0.add_send(RackSend::new(ret_id, 0.45).unwrap()).unwrap();
     }
 
     let mut app = App::new_in_memory(project, "form-and-routing.json".into()).unwrap();

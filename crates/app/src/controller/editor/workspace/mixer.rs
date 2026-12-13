@@ -23,10 +23,10 @@ pub(crate) fn send_targets(project: &Project, id: Id) -> Vec<(Id, Option<f32>)> 
         return Vec::new();
     };
     let mut sends: Vec<_> = rack
-        .out
-        .sends
+        .out()
+        .sends()
         .iter()
-        .map(|s| (s.target, Some(s.amount)))
+        .map(|s| (s.target(), Some(s.amount())))
         .collect();
     let macros = project
         .macros
@@ -66,7 +66,7 @@ fn details(project: &Project, rack: RackRef) -> Vec<MixerSlot> {
             rows.push(MixerSlot::Output);
         }
     }
-    let count = project.ducks.iter().filter(|d| d.target == rack).count();
+    let count = project.ducks.iter().filter(|d| d.target() == rack).count();
     rows.extend((0..count).map(MixerSlot::Duck));
     rows
 }
@@ -159,13 +159,13 @@ impl MixerUiState {
                     before
                         .ducks
                         .iter()
-                        .filter(|d| d.target == rack)
-                        .map(|d| d.id),
+                        .filter(|d| d.target() == rack)
+                        .map(cadence_core::mixer::Duck::id),
                     after
                         .ducks
                         .iter()
-                        .filter(|d| d.target == rack)
-                        .map(|d| d.id),
+                        .filter(|d| d.target() == rack)
+                        .map(cadence_core::mixer::Duck::id),
                 );
             }
             MixerSlot::Fader | MixerSlot::Pan | MixerSlot::Output => {}

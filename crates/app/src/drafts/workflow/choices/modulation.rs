@@ -303,12 +303,12 @@ impl WorkflowDraft {
         for link in &rack_obj.mod_links {
             let target = ParamRef::RackModLink {
                 rack: rack_ref,
-                link: link.id,
+                link: link.id(),
             };
             out.item(
                 None,
                 format_mod_param(project, target),
-                format!("Modulation amount · link #{}", link.id),
+                format!("Modulation amount · link #{}", link.id()),
                 target,
             );
         }

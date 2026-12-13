@@ -369,7 +369,7 @@ fn out_trim_is_not_flattened_into_level_shape_or_ducking() {
         rack: RackRef::Rack(4),
     };
     assert!((prepared.resolve_mixer_param(target, 0.0) - 0.65).abs() < 1e-6);
-    assert!((prepared.rack(4).unwrap().out.gain - 0.3).abs() < 1e-6);
+    assert!((prepared.rack(4).unwrap().out().gain() - 0.3).abs() < 1e-6);
     assert_eq!(prepared.mixer.ducks, p.ducks);
     assert_eq!(p.modulations[0].node, 7);
 }

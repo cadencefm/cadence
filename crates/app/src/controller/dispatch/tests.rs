@@ -464,7 +464,7 @@ fn symmetric_crud_update_and_delete_actions_round_trip_with_undo() {
     assert_eq!(app.document().project().lane(lane_id).unwrap(), &orig_lane);
 
     // UpdateDuck + DeleteDuck + undo.
-    let duck_id = app.document().project().ducks[0].id;
+    let duck_id = app.document().project().ducks[0].id();
     let orig_duck = app.document().project().ducks[0].clone();
     app.author(crate::RackOp::UpdateDuck {
         duck: duck_id,
@@ -480,11 +480,11 @@ fn symmetric_crud_update_and_delete_actions_round_trip_with_undo() {
         .project()
         .ducks
         .iter()
-        .find(|d| d.id == duck_id)
+        .find(|d| d.id() == duck_id)
         .unwrap();
-    assert_eq!(duck.name, "TightPump");
-    assert!((duck.depth - 0.8).abs() < 1e-6);
-    assert!((duck.recovery_ms - 120.0).abs() < 1e-3);
+    assert_eq!(duck.name(), "TightPump");
+    assert!((duck.depth() - 0.8).abs() < 1e-6);
+    assert!((duck.recovery_ms() - 120.0).abs() < 1e-3);
     app.author(crate::RackOp::DeleteDuck { duck: duck_id })
         .unwrap();
     assert!(app
@@ -492,21 +492,21 @@ fn symmetric_crud_update_and_delete_actions_round_trip_with_undo() {
         .project()
         .ducks
         .iter()
-        .all(|d| d.id != duck_id));
+        .all(|d| d.id() != duck_id));
     app.author(crate::HistoryStep::Undo).unwrap();
     assert!(app
         .document()
         .project()
         .ducks
         .iter()
-        .any(|d| d.id == duck_id));
+        .any(|d| d.id() == duck_id));
     app.author(crate::HistoryStep::Undo).unwrap();
     assert_eq!(
         app.document()
             .project()
             .ducks
             .iter()
-            .find(|d| d.id == duck_id),
+            .find(|d| d.id() == duck_id),
         Some(&orig_duck)
     );
 

@@ -404,13 +404,13 @@ impl crate::Document {
                 }
                 chain_tail = dev_node;
             }
-            let dst = GraphTarget::Rack(rack.out.output);
+            let dst = GraphTarget::Rack(rack.out().output());
             push_edge(chain_tail, dst, GraphEdgeKind::Routing);
-            for send in &rack.out.sends {
-                if routed_sends.insert((src_ref, send.target)) {
+            for send in rack.out().sends() {
+                if routed_sends.insert((src_ref, send.target())) {
                     push_edge(
                         chain_tail,
-                        GraphTarget::Rack(RackRef::Rack(send.target)),
+                        GraphTarget::Rack(RackRef::Rack(send.target())),
                         GraphEdgeKind::Routing,
                     );
                 }
@@ -474,8 +474,8 @@ impl crate::Document {
         // 6. Sidechain Ducks (`Source Lane -> Target Rack`).
         for d in &project.ducks {
             push_edge(
-                GraphTarget::Lane(d.source_lane),
-                GraphTarget::Rack(d.target),
+                GraphTarget::Lane(d.source_lane()),
+                GraphTarget::Rack(d.target()),
                 GraphEdgeKind::Sidechain,
             );
         }
@@ -705,8 +705,8 @@ impl super::FrameProjection<'_> {
                             None => "RACK",
                         }
                         .to_string();
-                        let send_cnt = rack.map_or(0, |r| r.out.sends.len());
-                        let base_gain = rack.map_or(1.0, |r| r.out.gain);
+                        let send_cnt = rack.map_or(0, |r| r.out().sends().len());
+                        let base_gain = rack.map_or(1.0, |r| r.out().gain());
                         let (eff_gain, _, _) = self.evaluate_effective_rack_gain_at(
                             RackRef::Rack(id),
                             base_gain,
@@ -775,7 +775,7 @@ impl super::FrameProjection<'_> {
                     GraphTarget::Rack(RackRef::Master) => {
                         let (eff_gain, _, _) = self.evaluate_effective_rack_gain_at(
                             RackRef::Master,
-                            project.master.out.gain,
+                            project.master.out().gain(),
                             query_time,
                             &mut live_cache,
                         );
@@ -942,38 +942,36 @@ impl crate::param_ops::Parameters<'_> {
         };
         if let Some(rid) = rack_focus {
             if let Some(rack) = project.rack(rid) {
-                for send in &rack.out.sends {
+                for send in rack.out().sends() {
                     out.push((
                         GraphCable::Send {
                             source: rack.id,
-                            target: send.target,
-                            amount: send.amount,
+                            target: send.target(),
+                            amount: send.amount(),
                         },
                         format!(
                             "SEND {} → {}",
                             rack.name,
                             crate::workspace::mixer::label(
                                 self.project(),
-                                RackRef::Rack(send.target)
+                                RackRef::Rack(send.target())
                             )
                         ),
-                        format!("{:.0}%", send.amount * 100.0),
+                        format!("{:.0}%", send.amount() * 100.0),
                     ));
                 }
                 if rack.role() == RackRole::Return {
                     for src in &project.racks {
-                        for send in &src.out.sends {
-                            if send.target == rack.id {
-                                out.push((
-                                    GraphCable::Send {
-                                        source: src.id,
-                                        target: rack.id,
-                                        amount: send.amount,
-                                    },
-                                    format!("SEND {} → {}", src.name, rack.name),
-                                    format!("{:.0}%", send.amount * 100.0),
-                                ));
-                            }
+                        if let Some(amount) = src.out().send_amount(rack.id) {
+                            out.push((
+                                GraphCable::Send {
+                                    source: src.id,
+                                    target: rack.id,
+                                    amount,
+                                },
+                                format!("SEND {} → {}", src.name, rack.name),
+                                format!("{:.0}%", amount * 100.0),
+                            ));
                         }
                     }
                 }
@@ -997,17 +995,19 @@ impl crate::param_ops::Parameters<'_> {
         // 3. Sidechain Ducks touching this Lane or Rack.
         for d in &project.ducks {
             let hit = match target {
-                GraphTarget::Lane(lid) => d.source_lane == lid,
-                GraphTarget::Rack(r) => d.target == r,
+                GraphTarget::Lane(lid) => d.source_lane() == lid,
+                GraphTarget::Rack(r) => d.target() == r,
                 _ => false,
             };
             if hit {
-                let src_name = project.lane(d.source_lane).map_or("?", |l| l.name.as_str());
-                let dst_name = crate::workspace::mixer::label(self.project(), d.target);
+                let src_name = project
+                    .lane(d.source_lane())
+                    .map_or("?", |l| l.name.as_str());
+                let dst_name = crate::workspace::mixer::label(self.project(), d.target());
                 out.push((
-                    GraphCable::Duck(d.id),
-                    format!("DUCK {}", d.name),
-                    format!("{src_name} → {dst_name} ({:.0}%)", d.depth * 100.0),
+                    GraphCable::Duck(d.id()),
+                    format!("DUCK {}", d.name()),
+                    format!("{src_name} → {dst_name} ({:.0}%)", d.depth() * 100.0),
                 ));
             }
         }
@@ -1055,16 +1055,17 @@ impl crate::param_ops::Parameters<'_> {
         // 5. Non-Master Bus output route (editable via bus picker / resettable to Master).
         if let GraphTarget::Rack(RackRef::Rack(rid)) = target {
             if let Some(rack) = project.rack(rid) {
-                if rack.role().can_route_to_bus() && rack.out.output != RackRef::Master {
+                let output = rack.out().output();
+                if output != RackRef::Master {
                     out.push((
                         GraphCable::BusRoute {
                             rack: rack.id,
-                            output: rack.out.output,
+                            output,
                         },
                         format!(
                             "ROUTE {} → {}",
                             rack.name,
-                            crate::workspace::mixer::label(self.project(), rack.out.output)
+                            crate::workspace::mixer::label(self.project(), output)
                         ),
                         "output bus route".into(),
                     ));
@@ -1117,15 +1118,15 @@ mod tests {
         let mut proj = Project::demo();
         let r0_idx = proj.racks.iter().position(|r| r.is_voice()).unwrap();
         let r0_id = proj.racks[r0_idx].id;
-        proj.racks[r0_idx].out.gain = 0.0;
-        proj.master.out.gain = 2.0; // +6.0 dB
+        proj.racks[r0_idx].set_out_gain(0.0).unwrap();
+        proj.master.set_out_gain(2.0).unwrap(); // +6.0 dB
         let r0_patch = proj.racks[r0_idx].voice_patch().unwrap();
         let r0_zones = r0_patch.zones().len();
         let r0_mods: usize = r0_patch.zones().iter().map(|z| z.modules().len()).sum();
         let duck_info = proj
             .ducks
             .first()
-            .map(|d| (d.source_lane, d.target))
+            .map(|d| (d.source_lane(), d.target()))
             .expect("demo duck");
         let app = App::new_in_memory(proj, "graph-unit.json".into()).unwrap();
 

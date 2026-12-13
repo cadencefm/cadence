@@ -715,12 +715,11 @@ impl Project {
                     rack.name = next_name.trim().into();
                 }
                 if let Some(next_output) = output {
-                    rack.out.output = *next_output;
+                    rack.set_output(*next_output)?;
                 }
                 if let Some(next_sends) = sends {
-                    rack.out.sends = next_sends.clone();
-                    let pruned_links = rack.prune_mod_links();
-                    let remaining: Vec<Id> = next_sends.iter().map(|s| s.target).collect();
+                    let pruned_links = rack.replace_sends(next_sends.clone())?;
+                    let remaining: Vec<Id> = next_sends.iter().map(RackSend::target).collect();
                     let rack_ref = RackRef::Rack(*id);
                     self.prune_address_refs(|addr| match addr {
                         ParamRef::Send { rack, target } => {
@@ -831,14 +830,13 @@ impl Project {
                     .map(|r| r.chain.iter().map(|d| d.id).collect())
                     .unwrap_or_default();
                 remove(&mut self.racks, *id, |r| r.id, "Rack")?;
-                self.ducks.retain(|d| d.target != RackRef::Rack(*id));
+                self.ducks.retain(|d| d.target() != RackRef::Rack(*id));
                 let mut pruned_other_links: Vec<(RackRef, Vec<u16>)> = Vec::new();
                 for r in &mut self.racks {
-                    r.out.sends.retain(|s| s.target != *id);
-                    if r.out.output == RackRef::Rack(*id) {
-                        r.out.output = RackRef::Master;
+                    let (_, pruned) = r.remove_send(*id);
+                    if r.out().output() == RackRef::Rack(*id) {
+                        r.set_output(RackRef::Master)?;
                     }
-                    let pruned = r.prune_mod_links();
                     if !pruned.is_empty() {
                         pruned_other_links.push((RackRef::Rack(r.id), pruned));
                     }
@@ -865,7 +863,7 @@ impl Project {
             }
             Edit::RemoveLane { id } => {
                 remove(&mut self.lanes, *id, |p| p.id, "Lane")?;
-                self.ducks.retain(|d| d.source_lane != *id);
+                self.ducks.retain(|d| d.source_lane() != *id);
                 for rack in self
                     .racks
                     .iter_mut()
@@ -1235,9 +1233,9 @@ impl Project {
                     .rack_ref_mut(*rack)
                     .with_context(|| format!("Rack {rack} does not exist"))?;
                 ensure!(
-                    target_rack.mod_link(link.id).is_none(),
+                    target_rack.mod_link(link.id()).is_none(),
                     "Rack mod link #{} already exists on '{}'",
-                    link.id,
+                    link.id(),
                     target_rack.name
                 );
                 ensure!(
@@ -1255,7 +1253,7 @@ impl Project {
                 let pos = target_rack
                     .mod_links
                     .iter()
-                    .position(|l| l.id == *link)
+                    .position(|l| l.id() == *link)
                     .with_context(|| {
                         format!(
                             "Rack mod link #{link} does not exist on '{}'",
@@ -1274,8 +1272,8 @@ impl Project {
             Edit::RemoveModulation { id } => {
                 remove(&mut self.modulations, *id, |p| p.id, "Modulation")?
             }
-            Edit::PutDuck { duck } => upsert(&mut self.ducks, duck.clone(), |p| p.id),
-            Edit::RemoveDuck { id } => remove(&mut self.ducks, *id, |p| p.id, "Duck")?,
+            Edit::PutDuck { duck } => upsert(&mut self.ducks, duck.clone(), |p| p.id()),
+            Edit::RemoveDuck { id } => remove(&mut self.ducks, *id, |p| p.id(), "Duck")?,
             Edit::SetTempo { bpm } => self.bpm = crate::domain::Bpm::new(*bpm)?,
             Edit::SetTimeSignature { time_signature } => self.time_signature = *time_signature,
             Edit::SetKey { root_midi, scale } => {
@@ -1353,43 +1351,15 @@ impl Project {
         }
         match address {
             ParamRef::Out { rack, param } => {
-                let out = self.rack_out_mut(rack).context("Rack is missing")?;
+                let target_rack = self.rack_ref_mut(rack).context("Rack is missing")?;
                 match param {
-                    OutParam::Gain => {
-                        ensure!(
-                            value.is_finite()
-                                && (0.0..=crate::dsp::MAX_CHANNEL_GAIN).contains(&value),
-                            "Out gain must be within 0..={}",
-                            crate::dsp::MAX_CHANNEL_GAIN
-                        );
-                        out.gain = value;
-                    }
-                    OutParam::Pan => {
-                        ensure!(
-                            value.is_finite() && (-1.0..=1.0).contains(&value),
-                            "Out pan must be within -1..=1"
-                        );
-                        out.pan = value;
-                    }
+                    OutParam::Gain => target_rack.set_out_gain(value)?,
+                    OutParam::Pan => target_rack.set_out_pan(value)?,
                 }
             }
             ParamRef::Send { rack, target } => {
-                ensure!(
-                    value.is_finite() && (0.0..=1.0).contains(&value),
-                    "Send amount must be within 0..=1"
-                );
-                let RackRef::Rack(id) = rack else {
-                    bail!("Master rack cannot hold outgoing sends");
-                };
-                let src = self.rack_mut(id).context("Rack is missing")?;
-                if let Some(send) = src.out.sends.iter_mut().find(|s| s.target == target) {
-                    send.amount = value;
-                } else {
-                    src.out.sends.push(RackSend {
-                        target,
-                        amount: value,
-                    });
-                }
+                let src = self.rack_ref_mut(rack).context("Rack is missing")?;
+                src.set_send_amount(target, value)?;
             }
             ParamRef::Effect { device, param } => {
                 let target = self
@@ -1409,15 +1379,11 @@ impl Project {
                 target.kind.write_native(param, value)?;
             }
             ParamRef::RackModLink { rack, link } => {
-                ensure!(
-                    value.is_finite() && (-1.0..=1.0).contains(&value),
-                    "Rack mod link depth must be within -1..=1"
-                );
                 let target = self
                     .rack_ref_mut(rack)
                     .and_then(|r| r.mod_link_mut(link))
                     .context("Rack mod link is missing")?;
-                target.amount = value;
+                target.set_amount(value)?;
             }
             ParamRef::Macro { index } => self.set_macro_value(index, value)?,
             ParamRef::Node { node, param } => {

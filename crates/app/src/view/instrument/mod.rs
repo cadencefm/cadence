@@ -791,8 +791,11 @@ impl crate::view::FrameProjection<'_> {
         let output_label = if rack_ref.is_master() {
             "DAC / WAV".to_string()
         } else {
-            crate::workspace::mixer::label(self.playback.document().project(), rack_obj.out.output)
-                .to_string()
+            crate::workspace::mixer::label(
+                self.playback.document().project(),
+                rack_obj.out().output(),
+            )
+            .to_string()
         };
         let muted = self.playback.document().flags().rack_muted(rack_ref);
         let solo = self.playback.document().flags().rack_solo(rack_ref);
@@ -872,11 +875,11 @@ impl crate::view::FrameProjection<'_> {
                 let links: Vec<RackModLinkView> = rack_obj
                     .mod_links
                     .iter()
-                    .filter(|l| l.from_mod == m.id)
+                    .filter(|l| l.from_mod() == m.id)
                     .filter_map(|l| {
                         let link_addr = ParamRef::RackModLink {
                             rack: rack_ref,
-                            link: l.id,
+                            link: l.id(),
                         };
                         let mut amount_control = all_mod_controls
                             .iter()
@@ -884,11 +887,11 @@ impl crate::view::FrameProjection<'_> {
                             .clone();
                         amount_control.label = "Depth".into();
                         Some(RackModLinkView {
-                            link_id: l.id,
+                            link_id: l.id(),
                             target_label: crate::links_ui::format_rack_mod_target(
                                 self.playback.document().project(),
                                 rack_ref,
-                                l.target,
+                                l.target(),
                             ),
                             amount_control,
                         })
@@ -951,10 +954,8 @@ impl crate::view::FrameProjection<'_> {
                 .racks
                 .iter()
                 .filter(|r| {
-                    r.out.output == rack_ref
-                        || rack_ref
-                            .id()
-                            .is_some_and(|tid| r.out.sends.iter().any(|s| s.target == tid))
+                    r.out().output() == rack_ref
+                        || rack_ref.id().is_some_and(|tid| r.out().send(tid).is_some())
                 })
                 .map(|r| (r.name.clone(), r.role()))
                 .collect();
@@ -1393,16 +1394,9 @@ mod tests {
             .racks
             .push(cadence_core::mixer::Rack::return_rack(ret_id, "Hall"));
         let voice_id = project.racks.iter().find(|r| r.is_voice()).unwrap().id;
-        project.rack_mut(voice_id).unwrap().out.output = RackRef::Rack(bus_id);
-        project
-            .rack_mut(voice_id)
-            .unwrap()
-            .out
-            .sends
-            .push(cadence_core::mixer::RackSend {
-                target: ret_id,
-                amount: 0.35,
-            });
+        let voice = project.rack_mut(voice_id).unwrap();
+        voice.set_output(RackRef::Rack(bus_id)).unwrap();
+        voice.set_send_amount(ret_id, 0.35).unwrap();
 
         let mut app = App::new_in_memory(project, "rack-roles.json".into()).unwrap();
         let snap = AudioSnapshot::default();

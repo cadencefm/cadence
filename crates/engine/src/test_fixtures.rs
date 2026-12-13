@@ -10,7 +10,7 @@ use cadence_core::material::{
 use cadence_core::mixer::{
     ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice,
     EffectKind, EffectKindTag, EffectParam, EqPatch, FilterPatch, LimiterPatch, LiveFlags,
-    OutParam, Rack, RackRef, RackSend, ReverbPatch,
+    OutParam, Rack, RackRef, ReverbPatch,
 };
 use cadence_core::music::{ChordTone, EndRule, NoteEvent};
 use cadence_core::params::{ParamRef, RackParam, ValueMode};
@@ -374,7 +374,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
     p.bars = cadence_core::domain::BarCount::new(4).unwrap();
     p.root_midi = 48;
     p.end = EndRule::Loop;
-    p.master.out.gain = 0.85;
+    p.master.set_out_gain(0.85).unwrap();
 
     let sample_frames = (sample_rate as usize / 8).max(1024);
     let sample = synthetic_stereo_sample(sample_frames, sample_rate);
@@ -383,13 +383,13 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
     // Voice:  1 (KickKit), 2 (Bass), 3 (Air), 4 (Sampler), 5 (MutedFX)
     // Bus:    30 (DrumsBus -> Master), 31 (MusicBus -> DrumsBus)
     // Return: 40 (DelayRet -> Master), 41 (VerbRet -> Master)
-    let mut rk_kick = Rack::voice(1, "KickKit", kit_rack());
-    rk_kick.out.output = RackRef::Rack(30);
-    rk_kick.out.gain = 0.8;
-    rk_kick.out.sends.push(RackSend {
-        target: 40,
-        amount: 0.25,
-    });
+    let mut rk_kick = Rack::voice(1, "KickKit", kit_rack())
+        .with_output(RackRef::Rack(30))
+        .unwrap()
+        .with_out_gain(0.8)
+        .unwrap()
+        .with_send(40, 0.25)
+        .unwrap();
     rk_kick.chain.push(EffectDevice {
         id: 101,
         name: "KickComp".into(),
@@ -404,10 +404,13 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         }),
     });
 
-    let mut rk_bass = Rack::voice(2, "Bass", mono_acid_bass_rack());
-    rk_bass.out.output = RackRef::Rack(30);
-    rk_bass.out.gain = 0.72;
-    rk_bass.out.pan = -0.15;
+    let mut rk_bass = Rack::voice(2, "Bass", mono_acid_bass_rack())
+        .with_output(RackRef::Rack(30))
+        .unwrap()
+        .with_out_gain(0.72)
+        .unwrap()
+        .with_out_pan(-0.15)
+        .unwrap();
     rk_bass.chain.push(EffectDevice {
         id: 102,
         name: "BassDrive".into(),
@@ -447,10 +450,13 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         }),
     });
 
-    let mut rk_air = Rack::voice(3, "Air", poly_air_rack());
-    rk_air.out.output = RackRef::Rack(31);
-    rk_air.out.gain = 0.7;
-    rk_air.out.pan = 0.2;
+    let mut rk_air = Rack::voice(3, "Air", poly_air_rack())
+        .with_output(RackRef::Rack(31))
+        .unwrap()
+        .with_out_gain(0.7)
+        .unwrap()
+        .with_out_pan(0.2)
+        .unwrap();
     rk_air.chain.push(EffectDevice {
         id: 105,
         name: "AirChorus".into(),
@@ -479,17 +485,19 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         }),
     });
 
-    let mut rk_sampler = Rack::voice(4, "Sampler", sampler_resonator_rack(sample_frames));
-    rk_sampler.out.output = RackRef::Rack(31);
-    rk_sampler.out.gain = 0.68;
-    rk_sampler.out.sends.push(RackSend {
-        target: 41,
-        amount: 0.35,
-    });
+    let rk_sampler = Rack::voice(4, "Sampler", sampler_resonator_rack(sample_frames))
+        .with_output(RackRef::Rack(31))
+        .unwrap()
+        .with_out_gain(0.68)
+        .unwrap()
+        .with_send(41, 0.35)
+        .unwrap();
 
-    let mut rk_muted = Rack::voice(5, "MutedFX", RackPatch::default_synth());
-    rk_muted.out.output = RackRef::Master;
-    rk_muted.out.gain = 0.75;
+    let mut rk_muted = Rack::voice(5, "MutedFX", RackPatch::default_synth())
+        .with_output(RackRef::Master)
+        .unwrap()
+        .with_out_gain(0.75)
+        .unwrap();
     rk_muted.chain.push(EffectDevice {
         id: 107,
         name: "MutedDelay".into(),
@@ -515,9 +523,11 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         }),
     });
 
-    let mut bus_drums = Rack::bus(30, "DrumsBus");
-    bus_drums.out.output = RackRef::Master;
-    bus_drums.out.gain = 0.88;
+    let mut bus_drums = Rack::bus(30, "DrumsBus")
+        .with_output(RackRef::Master)
+        .unwrap()
+        .with_out_gain(0.88)
+        .unwrap();
     bus_drums.chain.push(EffectDevice {
         id: 109,
         name: "DrumsComp".into(),
@@ -533,13 +543,13 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
     });
 
     // Chained bus: MusicBus -> DrumsBus -> Master!
-    let mut bus_music = Rack::bus(31, "MusicBus");
-    bus_music.out.output = RackRef::Rack(30);
-    bus_music.out.gain = 0.85;
-    bus_music.out.sends.push(RackSend {
-        target: 41,
-        amount: 0.25,
-    });
+    let mut bus_music = Rack::bus(31, "MusicBus")
+        .with_output(RackRef::Rack(30))
+        .unwrap()
+        .with_out_gain(0.85)
+        .unwrap()
+        .with_send(41, 0.25)
+        .unwrap();
     bus_music.chain.push(EffectDevice {
         id: 110,
         name: "MusicEq".into(),
@@ -554,8 +564,9 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         }),
     });
 
-    let mut ret_delay = Rack::return_rack(40, "DelayRet");
-    ret_delay.out.gain = 0.5;
+    let mut ret_delay = Rack::return_rack(40, "DelayRet")
+        .with_out_gain(0.5)
+        .unwrap();
     ret_delay.chain.push(EffectDevice {
         id: 111,
         name: "RetDelay".into(),
@@ -568,8 +579,9 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         }),
     });
 
-    let mut ret_verb = Rack::return_rack(41, "VerbRet");
-    ret_verb.out.gain = 0.45;
+    let mut ret_verb = Rack::return_rack(41, "VerbRet")
+        .with_out_gain(0.45)
+        .unwrap();
     ret_verb.chain.push(EffectDevice {
         id: 112,
         name: "RetVerb".into(),
@@ -844,14 +856,8 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
     p.lanes = vec![lane_kick, lane_bass, lane_air, lane_sampler, lane_muted];
 
     // Sidechain duck from Kick Lane (1) ducking MusicBus (id=31).
-    p.ducks.push(Duck {
-        id: 1,
-        name: "KickDuckMusic".into(),
-        source_lane: 1,
-        target: RackRef::Rack(31),
-        depth: 0.6,
-        recovery_ms: 140.0,
-    });
+    p.ducks
+        .push(Duck::new(1, "KickDuckMusic", 1, RackRef::Rack(31), 0.6, 140.0).unwrap());
 
     // Continuous modulation lanes actively moving across BOTH silent and active bars.
     p.modulations = vec![

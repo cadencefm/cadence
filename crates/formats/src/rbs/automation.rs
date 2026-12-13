@@ -609,7 +609,7 @@ impl RbsSong {
                 compress_points(&master_map, ValueMode::Ramp, total_steps, None),
                 true,
             ) {
-                master.out.gain = 1.0;
+                let _ = master.set_out_gain(1.0);
             }
         }
 
@@ -677,7 +677,7 @@ impl RbsSong {
                 pts,
                 true,
             ) {
-                racks[c].out.gain = 1.0;
+                let _ = racks[c].set_out_gain(1.0);
             }
         }
 
@@ -699,7 +699,7 @@ impl RbsSong {
             compress_points(&del_en_map, ValueMode::Hold, total_steps, None),
             true,
         ) {
-            racks[echo_vec_idx].out.gain = 1.0;
+            let _ = racks[echo_vec_idx].set_out_gain(1.0);
         }
 
         let del_steps_raw =
@@ -757,7 +757,7 @@ impl RbsSong {
             compress_points(&del_pan_map, ValueMode::Ramp, total_steps, None),
             true,
         ) {
-            racks[echo_vec_idx].out.pan = 0.0;
+            let _ = racks[echo_vec_idx].set_out_pan(0.0);
         }
 
         // 3. TB-303 A & B live knob automation driven directly from `TB303_CONTROLS`.
@@ -811,7 +811,7 @@ impl RbsSong {
                 compress_points(&pan_map, ValueMode::Ramp, total_steps, None),
                 true,
             ) {
-                racks[c].out.pan = 0.0;
+                let _ = racks[c].set_out_pan(0.0);
             }
 
             let snd_map: BTreeMap<u32, f32> = ch_send_series[c]

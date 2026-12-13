@@ -399,8 +399,8 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
         .project()
         .rack(bass_rack_id)
         .unwrap()
-        .out
-        .gain;
+        .out()
+        .gain();
 
     // Bind explicit MIDI CC & PitchBend mappings across Rack Module, Effect, OutGain, OutPan, and MasterGain.
     // On `Project::demo()`, rack 0 ("Saw") has Filter module #4 in zone #1.
@@ -632,8 +632,8 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
             .project()
             .rack(bass_rack_id)
             .unwrap()
-            .out
-            .gain
+            .out()
+            .gain()
             - orig_bass_gain)
             .abs()
             < 1e-6
@@ -651,8 +651,8 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
             .project()
             .rack(bass_rack_id)
             .unwrap()
-            .out
-            .gain
+            .out()
+            .gain()
             - orig_bass_gain)
             .abs()
             < 1e-6,
@@ -756,7 +756,7 @@ fn channel_pan_modulation_audibly_shifts_stereo_left_to_right_and_projects_to_mi
     let mut project = Project::demo();
     // Mute Echo send so stereo measurement isolates Saw's direct out pan cleanly.
     if let Some(music) = project.rack_mut(4) {
-        music.out.sends.clear();
+        music.clear_sends();
     }
     let saw_rack = RackRef::Rack(1);
     let node_id = project.max_id() + 1;
@@ -1072,7 +1072,7 @@ fn midi_cc_overdub_preserves_channel_strip_gain_trim() {
     let rack_ref = RackRef::Rack(rack_id);
     let node_id = overdub_proj.max_id() + 1;
     let mod_id = overdub_proj.max_id() + 2;
-    overdub_proj.racks[0].out.gain = 0.5;
+    overdub_proj.racks[0].set_out_gain(0.5).unwrap();
     overdub_proj.nodes.push(Node::named(
         node_id,
         "GainMod",
@@ -1136,8 +1136,8 @@ fn midi_cc_overdub_preserves_channel_strip_gain_trim() {
             .project()
             .rack(rack_id)
             .unwrap()
-            .out
-            .gain
+            .out()
+            .gain()
             - 0.5)
             .abs()
             < 1e-4,
@@ -1503,14 +1503,14 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         ..cadence_core::config::UserConfig::default()
     })
     .unwrap();
-    let before_master = app.document().project().master.out.gain;
+    let before_master = app.document().project().master.out().gain();
     app.hardware(MidiMessage::Control {
         channel: 0,
         controller: cc,
         value: 64,
     })
     .unwrap();
-    let after_master = app.document().project().master.out.gain;
+    let after_master = app.document().project().master.out().gain();
     assert!(
         (after_master - before_master).abs() > 0.1 && after_master > 0.05 && after_master < before_master,
         "standard_cc Master Gain CC=64 must lower Master out gain cleanly (before={before_master}, after={after_master})"
