@@ -254,7 +254,7 @@ impl OverlayStack {
             Some(ActiveOverlay::Settings) => self.settings.follow_cursor(),
             Some(ActiveOverlay::SongProperties(sheet)) => sheet.scroll_offset = None,
             Some(ActiveOverlay::FileHub(hub)) => hub.scroll_offset = None,
-            Some(ActiveOverlay::Palette(palette)) => palette.list.scroll_offset = None,
+            Some(ActiveOverlay::Palette(palette)) => palette.reset_scroll(),
             _ => {}
         }
     }

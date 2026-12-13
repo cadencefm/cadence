@@ -183,7 +183,7 @@ impl HintList {
                     OpenLeader(crate::RadialLeader::Transport),
                     "transport / rec pie",
                 );
-                self.command(TogglePlay, "stop & save");
+                self.command(Chord::PlayOrStopPreview, "stop & save");
                 self.command(Chord::BrowseSamples, "browse samples");
             }
             NormalScope::Sample => {

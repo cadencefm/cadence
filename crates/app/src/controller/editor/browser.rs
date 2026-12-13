@@ -624,7 +624,7 @@ impl App {
                     return self.activate_browser_action(BrowserAction::Load)
                 }
                 FilterListKeyOutcome::ToggleTransport => {
-                    return self.apply(Request::PlayOrStopPreview)
+                    return self.apply(StudioCommand::PlayOrStopPreview)
                 }
                 FilterListKeyOutcome::Unhandled => {}
                 _ => return Ok(Outcome::default()),

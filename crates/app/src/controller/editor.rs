@@ -9,7 +9,6 @@ pub(crate) mod groove_browser;
 pub(crate) mod input;
 mod macros;
 pub(crate) mod navigation;
-pub(crate) mod palette;
 pub mod phrase_bloom;
 pub(crate) mod picker;
 pub mod pointer;
@@ -468,11 +467,53 @@ impl App {
     pub(crate) fn has_preview_browser(&self) -> bool {
         self.editor.overlays.is_preview_browser()
     }
+    pub(crate) fn open_palette(&mut self, query: String) {
+        let palette = commands::open_palette(self, query);
+        self.clear_status();
+        self.editor.overlays.open_palette(Box::new(palette));
+    }
+
+    pub fn palette_view(&self) -> Option<PaletteView> {
+        self.overlays().palette().map(palette::PaletteState::view)
+    }
+
+    pub(super) fn select_palette_row(&mut self, row: usize, activate: bool) -> Result<Outcome> {
+        self.update_palette(|p| p.select(row, activate))
+    }
+
+    pub(super) fn handle_palette(&mut self, key: KeyEvent) -> Result<Outcome> {
+        self.update_palette(|p| p.handle_key(key))
+    }
+
+    fn update_palette(
+        &mut self,
+        update: impl FnOnce(&mut palette::PaletteState) -> palette::Selection,
+    ) -> Result<Outcome> {
+        let Some(state) = self.editor.overlays.palette_mut() else {
+            return Ok(Outcome::default());
+        };
+        use palette::Selection;
+        let result = update(state);
+        if matches!(result, Selection::Continue) {
+            return Ok(Outcome::default());
+        }
+        self.editor.overlays.take_palette();
+        match result {
+            Selection::Run(command) => return self.apply(command),
+            Selection::Cancel => self.set_status("Action Palette closed"),
+            Selection::NoMatch(query) if !query.is_empty() => {
+                self.set_status(format!("No matching action for '{query}'"))
+            }
+            _ => {}
+        }
+        Ok(Outcome::default())
+    }
+
     pub fn command_line(&self) -> Option<&str> {
         self.editor
             .overlays
             .palette()
-            .map(|p| p.list.query.as_str())
+            .map(palette::PaletteState::query)
     }
     pub fn authoring_view(&self) -> Option<DraftView> {
         self.editor

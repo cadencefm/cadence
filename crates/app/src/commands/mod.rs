@@ -1,11 +1,15 @@
-//! Declarative command intents, generic scoped binding engine, and unified `COMMANDS` catalog.
+//! Declarative command intents, generic scoped binding engine, and command catalog.
 //!
 //! Single point of truth for modeless Bimanual Left-Hand Cluster + Mouse dispatch, Full CUA
 //! shortcuts, key-repeat gating, follow-suspension semantics, `?` Help entries, and Action Palette.
 
+mod available;
 mod bindings;
 pub(crate) mod browser;
 mod catalog;
+mod inserts;
+pub(crate) mod palette;
+pub(crate) use inserts::Insert;
 pub(crate) mod dialog;
 mod help;
 pub(crate) mod performance;
@@ -24,10 +28,13 @@ pub(crate) use bindings::{
     CHORD_BINDINGS, CONFIRM_BINDINGS, FILE_HUB_EXPORT_BINDINGS, FILE_HUB_SAVE_BINDINGS,
     HELP_BINDINGS, INSPECT_BINDINGS, NORMAL_BINDINGS, PROPERTY_BINDINGS, SETTINGS_BINDINGS,
 };
-pub use catalog::StudioCommand;
-pub(crate) use catalog::COMMANDS;
+pub use catalog::{Replacement, StudioCommand};
 
 use crate::{App, KeyCode, KeyEvent, KeyModifiers, Workspace};
+
+pub(crate) fn open_palette(app: &App, query: String) -> palette::PaletteState {
+    palette::PaletteState::new(available::Catalog::entries(app), query)
+}
 
 /// Musical transport intents shared by the palette and the marking menus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -407,7 +414,6 @@ pub(crate) enum NormalVerb {
     GoBack,
 
     // ── Transport ──
-    TogglePlay,
     PlayFromTarget,
 }
 

@@ -200,21 +200,7 @@ impl SheetOp {
                     Ok(Outcome::default())
                 }
             }
-            ActiveOverlay::Palette(_) => {
-                if !app
-                    .editor
-                    .overlays
-                    .palette_mut()
-                    .is_some_and(|state| state.list.select_row(row, state.len()))
-                {
-                    return Ok(Outcome::default());
-                }
-                if activate {
-                    app.activate_palette_selection()
-                } else {
-                    Ok(Outcome::default())
-                }
-            }
+            ActiveOverlay::Palette(_) => app.select_palette_row(row, activate),
             ActiveOverlay::Browser(_) => app.select_browser_row(row, accept_preview),
             ActiveOverlay::PresetBrowser(_) | ActiveOverlay::GrooveBrowser(_) => {
                 if !app.editor.overlays.select_preview_row(row) {

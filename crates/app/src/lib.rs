@@ -66,7 +66,7 @@ pub(crate) use controller::{
     dispatch::recording,
     editor::{
         arrangement, browser, clipboard, editing, file_hub, groove_browser, input, navigation,
-        palette, picker, preset_browser, sample_deck, song_props, value_editor, workspace, zones,
+        picker, preset_browser, sample_deck, song_props, value_editor, workspace, zones,
     },
     hardware::{capture_session, devices, midi, preferences},
 };
@@ -82,7 +82,8 @@ pub use bounce::{BounceRequest, BounceScope, BounceTarget};
 pub use browser::{BrowserAction, BrowserEntryView, BrowserView};
 pub use capture_session::MidiState;
 pub use capture_session::{CapturedAudio, RecordingState, RecordingWrite};
-pub use commands::{StudioCommand, TransportCommand};
+use commands::palette;
+pub use commands::{Replacement, StudioCommand, TransportCommand};
 pub use controls::{Control, ControlTarget, DuckField};
 pub use devices::{
     format_buffer_latency, format_sample_rate, AudioDeckRow, AudioDevicesState, DevicesTab,

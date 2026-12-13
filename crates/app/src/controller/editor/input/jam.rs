@@ -62,7 +62,7 @@ impl App {
         };
         match verb {
             JamVerb::Leave => self.apply(SessionCommand::jam(false)),
-            JamVerb::Play => self.apply(Request::PlayOrStopPreview),
+            JamVerb::Play => self.apply(StudioCommand::PlayOrStopPreview),
             JamVerb::CancelQueued => self.apply(Action::CancelPending { all: false }),
             JamVerb::ToggleLoop => self.apply(Action::ToggleLoop),
             JamVerb::Fire => self.apply(Request::FireFromJam),

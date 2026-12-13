@@ -156,6 +156,7 @@ impl ShortcutHint for TransportCommand {
 }
 
 impl ShortcutHint for StudioCommand {
+    const ROUTES: bool = true;
     fn lookup(self, index: &ShortcutIndex) -> Option<String> {
         let (direct, radial) = index.routes(self);
         direct.or_else(|| radial.map(str::to_owned))
@@ -305,7 +306,7 @@ impl ShortcutIndex {
         use super::performance::JamVerb as Jam;
         if self.context == ChordContext::Jam {
             let command = match verb {
-                NormalVerb::TogglePlay => Jam::Play,
+                NormalVerb::Studio(StudioCommand::PlayOrStopPreview) => Jam::Play,
                 NormalVerb::Studio(StudioCommand::ToggleLoop) => Jam::ToggleLoop,
                 NormalVerb::Studio(StudioCommand::OpenHelp) => Jam::Help,
                 NormalVerb::Studio(StudioCommand::OpenPalette) => Jam::Palette,
@@ -373,18 +374,7 @@ impl ShortcutIndex {
             target if target == self.save_as => self.chord(Op::OpenSaveAs),
             _ => self.key(N::Studio(op)).or_else(|| self.chord(op)),
         };
-        let path = self.path(RadialCommand::Studio(op)).or_else(|| {
-            self.radial.iter().find_map(|(command, path)| {
-                use RadialCommand as R;
-                let matches = match (op, command) {
-                    (Op::Sample(action), R::Sample { command, .. }) => action == *command,
-                    (Op::FreezeNode, R::FreezeNode { .. }) => true,
-                    (Op::GoDevices(tab), R::SetDevicesTab(active)) => tab == *active,
-                    _ => false,
-                };
-                matches.then_some(path.as_str())
-            })
-        });
+        let path = self.path(RadialCommand::Studio(op));
         (direct, path)
     }
 

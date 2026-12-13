@@ -256,6 +256,8 @@ A binding maps an input gesture to a semantic action. The binding resolver also 
 
 Commands shared by shortcuts, the palette and radial menus have one identity. A context-sensitive operation such as Save As resolves the same destination for its shortcut and its execution. A menu entry can supply a captured subject and a label. The operation determines its consequences, including whether the menu should warn about destructive effects. Typed host actions and hardware controls enter the same subsystem operation when they request the same change.
 
+Interactive surfaces project current values and available commands. Selection follows the command and its subject across refreshes. If the target or meaning changes during a gesture, cancel that gesture. Submit the resolved intent to its owner. A later change of focus cannot redirect it.
+
 The active overlay owns its input. Only its top frame can accept, cancel or dismiss that interaction. A result can return only to the exact frame that requested it, even if the user opens an identical sheet in the meantime. Closing a frame restores the suspended context, including any eligible preview. An audition or a held note releases its original destination even if focus has moved.
 
 A tile can retain its ID while changing subject or lens. Navigation retires the previous hover. Redrawing under a stationary pointer cannot reclaim keyboard focus. A held marking gesture belongs to one opening of one ring. Hover updates preserve that identity. Entering a child, returning to a parent or reopening an identical menu invalidates the old release.

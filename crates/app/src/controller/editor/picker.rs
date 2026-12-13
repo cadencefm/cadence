@@ -1,7 +1,6 @@
 //! Pickers: a list over the working deck that filters as you type after `/`,
 //! chooses with a digit or Enter, and auditions with `A`.
 use super::links_ui::LinkMenuAction;
-use super::verbs::Replace;
 use super::*;
 use crate::layout::TileId;
 use crate::preview_browser::{FilterListKeyOutcome, FilterPicker};
@@ -37,7 +36,7 @@ fn quick_digit_choose_hint(count: usize, separator: &str) -> String {
 pub(crate) enum Purpose {
     Replace {
         placement: Id,
-        what: Replace,
+        what: Replacement,
     },
     ReplaceLaneRack {
         lane: Id,
@@ -343,9 +342,9 @@ impl Picker {
 impl App {
     /// Items for a replace picker. Nodes are listed by their relation to `current`:
     /// the current one, then what derives from it, then what it is made of, then the rest.
-    fn replace_picker_items(&self, what: Replace, current: Id) -> Vec<(Id, String, String)> {
+    fn replace_picker_items(&self, what: Replacement, current: Id) -> Vec<(Id, String, String)> {
         match what {
-            Replace::Node => {
+            Replacement::Node => {
                 let project = self.project();
                 let counts = project.pointer_counts();
                 let current_name = project
@@ -375,7 +374,7 @@ impl App {
                 ranked.sort_by_key(|(rank, _)| *rank);
                 ranked.into_iter().map(|(_, item)| item).collect()
             }
-            Replace::Rack => self
+            Replacement::Rack => self
                 .project()
                 .racks
                 .iter()
@@ -389,7 +388,7 @@ impl App {
         }
     }
 
-    pub(crate) fn open_replace(&mut self, placement: Id, what: Replace) -> Result<Outcome> {
+    pub(crate) fn open_replace(&mut self, placement: Id, what: Replacement) -> Result<Outcome> {
         let (lane, p) = self.placement(placement).context("Placement missing")?;
         let bar = self
             .project()
@@ -398,8 +397,8 @@ impl App {
             .bar
             + 1;
         let (title, current) = match what {
-            Replace::Node => (format!("REPLACE NODE · {} · bar {bar}", lane.name), p.node),
-            Replace::Rack => (
+            Replacement::Node => (format!("REPLACE NODE · {} · bar {bar}", lane.name), p.node),
+            Replacement::Rack => (
                 format!("REPLACE SOUND · {} · bar {bar}", lane.name),
                 lane.rack,
             ),
@@ -422,7 +421,7 @@ impl App {
         let lane = self.lane(lane_id).context("Lane missing")?;
         let lane_name = lane.name.clone();
         let current = lane.rack;
-        let items = self.replace_picker_items(Replace::Rack, current);
+        let items = self.replace_picker_items(Replacement::Rack, current);
         let cursor = items
             .iter()
             .position(|(id, _, _)| *id == current)
@@ -2096,14 +2095,14 @@ impl App {
         let id = picker.choice(None)?;
         let (node, rack) = match picker.purpose {
             Purpose::Replace {
-                what: Replace::Node,
+                what: Replacement::Node,
                 ..
             }
             | Purpose::LaunchCycle
             | Purpose::FilterEnvSource { .. }
             | Purpose::PlaceExistingOnLane { .. } => (id, None),
             Purpose::Replace {
-                what: Replace::Rack,
+                what: Replacement::Rack,
                 placement,
             } => (self.placement(placement)?.1.node, Some(id)),
             Purpose::ReplaceLaneRack { lane } => {
@@ -2584,7 +2583,10 @@ impl App {
                 let edit = *edits
                     .get(chosen as usize)
                     .context("Sample operation missing")?;
-                SampleCommand::Process(edit).on_module(self, target)?
+                self.apply(StudioCommand::Sample {
+                    target,
+                    command: SampleCommand::Process(edit),
+                })?
             }
             Purpose::MoveEffectToRack { device_id } => {
                 let target = if chosen == 0 {

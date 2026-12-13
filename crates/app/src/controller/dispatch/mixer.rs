@@ -84,22 +84,6 @@ impl BypassTarget {
     }
 }
 
-/// Shared descriptions keep the same searchable vocabulary on both insert menus.
-pub(crate) fn effect_description(kind: EffectKindTag) -> &'static str {
-    match kind {
-        EffectKindTag::Eq => {
-            "3-band parametric equalizer with high-pass filter and sweepable mid Q"
-        }
-        EffectKindTag::Filter => "Resonant SVF / Acid 303 filter with rhythmic envelope",
-        EffectKindTag::Compressor => "Feed-forward bus compressor with gain reduction metering",
-        EffectKindTag::Limiter => "Lookahead brickwall peak limiter",
-        EffectKindTag::Drive => "Waveshaper distortion, saturation and overdrive with tone filter",
-        EffectKindTag::Delay => "Tempo-synced ping-pong stereo delay",
-        EffectKindTag::Chorus => "Modulated stereo BBD-style chorus widener",
-        EffectKindTag::Reverb => "Algorithmic stereo reverb with coprime FDN delays",
-    }
-}
-
 impl App {
     pub(super) fn apply_create_rack(
         &mut self,

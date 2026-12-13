@@ -71,7 +71,7 @@ impl App {
                 StudioCommand::OpenFileHub(crate::FileHubTab::Quick),
             ),
             RadialPetal::action('s', "Sample Browser", StudioCommand::BrowseSamples),
-            RadialPetal::action('r', "Song Properties", StudioCommand::OpenSongProperties),
+            RadialPetal::action('r', "Song Properties", StudioCommand::SONG_PROPERTIES),
             RadialPetal::action('c', "Settings", StudioCommand::OpenSettings),
             RadialPetal::action('d', "Links & Modulation", RadialCommand::OpenLinksMenu),
             RadialPetal::action('q', "Help Guide", StudioCommand::OpenHelp),

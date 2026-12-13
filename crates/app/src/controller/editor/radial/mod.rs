@@ -11,8 +11,8 @@ use crate::layout::{DeckKind, TileId};
 use crate::StudioCommand;
 use crate::{ArrangeView, ChainSite, SampleCommand, StageChoice};
 use cadence_core::material::Id;
-use cadence_core::mixer::{EffectKindTag, RackRef};
-use cadence_core::params::{EntityRef, ParamRef, ValueMode};
+use cadence_core::mixer::RackRef;
+use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::rack::ModuleKindTag;
 
 /// Hard maximum capsule petals rendered on any single radial ring.
@@ -308,8 +308,6 @@ pub enum PatternQuickTransform {
 pub enum RadialCommand {
     Studio(StudioCommand),
     // ── Shared Entity Verbs ──
-    RenameEntity(EntityRef),
-    DeleteEntity(EntityRef),
     ToggleBypass(crate::BypassTarget),
     ToggleMute(crate::MixTarget),
     ToggleSolo(crate::MixTarget),
@@ -336,9 +334,6 @@ pub enum RadialCommand {
     OwnSectionBlock {
         placement_id: Id,
         start_step: u32,
-    },
-    RevertSectionBlock {
-        placement_id: Id,
     },
     ClearPlacementExceptions {
         placement_id: Id,
@@ -375,10 +370,6 @@ pub enum RadialCommand {
     AuditionLane {
         lane_id: Id,
     },
-    OpenRack {
-        rack: RackRef,
-    },
-    ToggleFoldSharedLanes,
 
     // ── Arrange Section ──
     EditSection {
@@ -399,10 +390,6 @@ pub enum RadialCommand {
         node_id: Id,
         step: usize,
         mode: QuantizeMode,
-    },
-    /// Open a Material node in the Pattern Lens from Bank / Material radial.
-    OpenMaterialInPattern {
-        node_id: Id,
     },
     /// Place a Material node onto the currently selected Arrange lane at cursor bar.
     PlaceMaterialOnSelectedLane {
@@ -470,9 +457,6 @@ pub enum RadialCommand {
     AssignValueToParam {
         node_id: Id,
     },
-    FreezeNode {
-        node_id: Id,
-    },
     InspectNode {
         node_id: Id,
     },
@@ -488,9 +472,6 @@ pub enum RadialCommand {
         zone_id: u16,
         module_id: u16,
     },
-    OpenPresetBrowser {
-        rack_id: Id,
-    },
     AuditionRack {
         rack_id: Id,
     },
@@ -505,9 +486,6 @@ pub enum RadialCommand {
     },
 
     // ── Effect ──
-    OpenGrooveBrowser {
-        device_id: Id,
-    },
     ForkGroove {
         device_id: Id,
     },
@@ -519,10 +497,6 @@ pub enum RadialCommand {
         device_id: Id,
     },
     ShowModLinks,
-    AddEffect {
-        rack: RackRef,
-        kind: EffectKindTag,
-    },
     AddRackModulator {
         rack: RackRef,
         kind: cadence_core::mixer::RackModKindTag,
@@ -551,12 +525,6 @@ pub enum RadialCommand {
     },
     ClearRackMeters {
         rack: RackRef,
-    },
-
-    // ── Sample Deck ──
-    Sample {
-        target: cadence_core::rack::ModuleSampleKey,
-        command: SampleCommand,
     },
 
     // ── Bank ──
@@ -625,9 +593,6 @@ pub enum RadialCommand {
     SetDevicesTab(crate::DevicesTab),
     TogglePhraseBloom,
     TogglePatternEditScope,
-    OpenSectionDetail {
-        instance_id: Id,
-    },
     FinishStaging(StageChoice),
     SetValueInterpolation(Option<ValueMode>),
 
@@ -712,8 +677,7 @@ impl RadialCommand {
     pub(crate) fn is_destructive(&self) -> bool {
         matches!(
             self,
-            Self::DeleteEntity(_)
-                | Self::ClearPlacementExceptions { .. }
+            Self::ClearPlacementExceptions { .. }
                 | Self::ClearPattern { .. }
                 | Self::ClearPatternPitchRow { .. }
                 | Self::ClearMacro { .. }
@@ -721,16 +685,16 @@ impl RadialCommand {
                 | Self::DeleteValuePoint { .. }
                 | Self::UnlinkAllModulations { .. }
                 | Self::UnwrapChainStage { .. }
-                | Self::Sample {
-                    command: SampleCommand::ClearSlices,
-                    ..
-                }
                 | Self::FinishStaging(StageChoice::Discard)
                 | Self::Studio(
-                    StudioCommand::AudioPanic
+                    StudioCommand::DeleteEntity(_)
+                        | StudioCommand::AudioPanic
                         | StudioCommand::DiscardTake
                         | StudioCommand::DeleteNode
-                        | StudioCommand::Sample(SampleCommand::ClearSlices)
+                        | StudioCommand::Sample {
+                            command: SampleCommand::ClearSlices,
+                            ..
+                        }
                 )
         )
     }

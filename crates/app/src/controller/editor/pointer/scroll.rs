@@ -262,7 +262,7 @@ impl App {
             }
             ActiveOverlay::Palette(_) => {
                 if let Some(state) = self.editor.overlays.palette_mut() {
-                    state.list.step_scroll(delta, state.len());
+                    state.scroll(delta);
                 }
             }
             ActiveOverlay::Properties(_) => {

@@ -24,23 +24,8 @@ impl WorkflowDraft {
     }
 
     pub(super) fn effect_kinds(&self, _project: &Project, out: &mut Rows<'_, EffectKindTag>) {
-        use EffectKindTag::*;
-        for (key, kind) in [
-            ('e', Eq),
-            ('f', Filter),
-            ('c', Compressor),
-            ('l', Limiter),
-            ('d', Drive),
-            ('t', Delay),
-            ('h', Chorus),
-            ('r', Reverb),
-        ] {
-            out.shortcut(
-                key,
-                kind.label(),
-                crate::controller::dispatch::effect_description(kind),
-                kind,
-            );
+        for (key, insert) in crate::commands::Insert::sheet() {
+            out.shortcut(key, insert.kind.label(), insert.description, insert.kind);
         }
     }
 

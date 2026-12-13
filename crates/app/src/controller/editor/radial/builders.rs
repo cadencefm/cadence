@@ -11,22 +11,11 @@ use crate::StudioCommand;
 use crate::{App, ControlTarget, Detail, DevicesTab, EditScope, MixerSlot, RackTab, SampleEditOp};
 use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
 use cadence_core::material::{Id, Node, NodeBody, NodeType, ValueUnit};
-use cadence_core::mixer::{EffectKind, EffectKindTag, OutParam, RackRef, RackRole};
+use cadence_core::mixer::{EffectKind, OutParam, RackRef, RackRole};
 use cadence_core::params::{
     ConductorSlotParam, EntityRef, InstrumentParam, ParamRef, ValueMode, VoiceSlotParam,
 };
 use cadence_core::rack::{ModuleKindTag, ModuleParam, RackParam, ZoneParam};
-
-const EFFECT_PETALS: [(char, EffectKindTag); EffectKindTag::ALL.len()] = [
-    ('e', EffectKindTag::Eq),
-    ('f', EffectKindTag::Filter),
-    ('c', EffectKindTag::Compressor),
-    ('d', EffectKindTag::Drive),
-    ('w', EffectKindTag::Chorus),
-    ('t', EffectKindTag::Delay),
-    ('r', EffectKindTag::Reverb),
-    ('s', EffectKindTag::Limiter),
-];
 
 const fn module_kind_tag_char(kind: ModuleKindTag) -> char {
     match kind {
@@ -69,13 +58,12 @@ fn add_rack_modulator_petals(rack: RackRef) -> Vec<RadialPetal> {
 }
 
 fn add_effect_petals(rack: RackRef) -> Vec<RadialPetal> {
-    EFFECT_PETALS
-        .into_iter()
+    crate::commands::Insert::radial()
         .map(|(key, kind)| {
             RadialPetal::action_with_badge(
                 key,
                 kind.label(),
-                RadialCommand::AddEffect { rack, kind },
+                StudioCommand::AddEffect { rack, kind },
                 Some(kind.short_tag().into()),
             )
         })
@@ -994,7 +982,7 @@ impl App {
                 petals.push(RadialPetal::action_with_badge(
                     'v',
                     "Revert Shared",
-                    RadialCommand::RevertSectionBlock { placement_id },
+                    StudioCommand::RevertSectionBlock(placement_id),
                     Some("§ SYNC".into()),
                 ));
             }
@@ -1064,7 +1052,7 @@ impl App {
         petals.push(RadialPetal::action(
             'x',
             "Delete Placement",
-            RadialCommand::DeleteEntity(EntityRef::Placement(placement_id)),
+            StudioCommand::DeleteEntity(EntityRef::Placement(placement_id)),
         ));
 
         RadialRing::new(
@@ -1170,9 +1158,7 @@ impl App {
             petals.push(RadialPetal::action_with_badge(
                 'e',
                 "Sound Rack",
-                RadialCommand::OpenRack {
-                    rack: RackRef::Rack(rid),
-                },
+                StudioCommand::OpenRack(RackRef::Rack(rid)),
                 rack_name.clone(),
             ));
         }
@@ -1195,18 +1181,18 @@ impl App {
             RadialPetal::action(
                 'r',
                 "Rename Lane",
-                RadialCommand::RenameEntity(EntityRef::Lane(lane_id)),
+                StudioCommand::RenameEntity(EntityRef::Lane(lane_id)),
             ),
             RadialPetal::action(
                 'f',
                 "Fold Shared Lanes",
-                RadialCommand::ToggleFoldSharedLanes,
+                StudioCommand::ToggleFoldSharedLanes,
             ),
             self.reset_zoom_petal('z', DeckKind::Arrange),
             RadialPetal::action(
                 'x',
                 "Delete Lane",
-                RadialCommand::DeleteEntity(EntityRef::Lane(lane_id)),
+                StudioCommand::DeleteEntity(EntityRef::Lane(lane_id)),
             ),
         ];
         petals.push(RadialPetal::subring(
@@ -1283,7 +1269,7 @@ impl App {
             RadialPetal::action_with_badge(
                 'w',
                 "Conductor Orbit",
-                RadialCommand::OpenSectionDetail { instance_id },
+                StudioCommand::OpenSection(instance_id),
                 Some("STAGE".into()),
             ),
             RadialPetal::subring('s', "Song Conductor", "SONG · CONDUCTOR", song_conductor),
@@ -1300,7 +1286,7 @@ impl App {
             RadialPetal::action(
                 'x',
                 "Delete Section",
-                RadialCommand::DeleteEntity(EntityRef::Section(section_id)),
+                StudioCommand::DeleteEntity(EntityRef::Section(section_id)),
             ),
         ]);
 
@@ -1655,7 +1641,7 @@ impl App {
                 tools_sub.push(RadialPetal::action(
                     'x',
                     "Delete Pattern",
-                    RadialCommand::DeleteEntity(EntityRef::Node(node_id)),
+                    StudioCommand::DeleteEntity(EntityRef::Node(node_id)),
                 ));
             }
             transform_petals.push(RadialPetal::action_with_badge(
@@ -1856,7 +1842,7 @@ impl App {
             node_tools.push(RadialPetal::action_with_badge(
                 'e',
                 "Freeze to Literal",
-                RadialCommand::FreezeNode { node_id },
+                StudioCommand::FreezeNode(node_id),
                 Some("BAKE".into()),
             ));
         }
@@ -1864,7 +1850,7 @@ impl App {
         node_tools.push(RadialPetal::action(
             'x',
             "Delete Pattern",
-            RadialCommand::DeleteEntity(EntityRef::Node(node_id)),
+            StudioCommand::DeleteEntity(EntityRef::Node(node_id)),
         ));
         if node_ty == Some(NodeType::Notes) {
             petals.push(RadialPetal::action(
@@ -1903,7 +1889,7 @@ impl App {
         petals.push(RadialPetal::action_with_badge(
             'e',
             "Open Material",
-            RadialCommand::OpenMaterialInPattern { node_id },
+            StudioCommand::OpenNode(node_id),
             Some("EDIT".into()),
         ));
         if node_ty == Some(NodeType::Notes) {
@@ -1948,12 +1934,12 @@ impl App {
         petals.push(RadialPetal::action(
             'r',
             "Rename",
-            RadialCommand::RenameEntity(EntityRef::Node(node_id)),
+            StudioCommand::RenameEntity(EntityRef::Node(node_id)),
         ));
         petals.push(RadialPetal::action(
             'x',
             "Delete Material",
-            RadialCommand::DeleteEntity(EntityRef::Node(node_id)),
+            StudioCommand::DeleteEntity(EntityRef::Node(node_id)),
         ));
 
         RadialRing::new(format!("MATERIAL · {name}"), subtitle, petals)
@@ -2101,7 +2087,7 @@ impl App {
             RadialPetal::action(
                 'r',
                 "Rename Module",
-                RadialCommand::RenameEntity(EntityRef::Module {
+                StudioCommand::RenameEntity(EntityRef::Module {
                     rack: rack_id,
                     zone: zone_id,
                     module: module_id,
@@ -2110,7 +2096,7 @@ impl App {
             RadialPetal::action(
                 'e',
                 "Preset Browser",
-                RadialCommand::OpenPresetBrowser { rack_id },
+                StudioCommand::BrowsePresets(Some(rack_id)),
             ),
             RadialPetal::action_with_badge(
                 'w',
@@ -2154,7 +2140,7 @@ impl App {
             petals.push(RadialPetal::action(
                 'x',
                 "Delete Module",
-                RadialCommand::DeleteEntity(EntityRef::Module {
+                StudioCommand::DeleteEntity(EntityRef::Module {
                     rack: rack_id,
                     zone: zone_id,
                     module: module_id,
@@ -2201,7 +2187,7 @@ impl App {
             RadialPetal::action(
                 'x',
                 "Cut Cable",
-                RadialCommand::DeleteEntity(EntityRef::Cable {
+                StudioCommand::DeleteEntity(EntityRef::Cable {
                     rack: rack_id,
                     zone: zone_id,
                     cable: cable_id,
@@ -2260,7 +2246,7 @@ impl App {
             RadialPetal::action(
                 'r',
                 "Rename Zone",
-                RadialCommand::RenameEntity(EntityRef::Zone {
+                StudioCommand::RenameEntity(EntityRef::Zone {
                     rack: rack_id,
                     zone: zone_id,
                 }),
@@ -2268,7 +2254,7 @@ impl App {
             RadialPetal::action(
                 'e',
                 "Preset Browser",
-                RadialCommand::OpenPresetBrowser { rack_id },
+                StudioCommand::BrowsePresets(Some(rack_id)),
             ),
             RadialPetal::action_with_badge(
                 'w',
@@ -2287,7 +2273,7 @@ impl App {
             RadialPetal::action(
                 'x',
                 "Delete Rack",
-                RadialCommand::DeleteEntity(EntityRef::Rack(RackRef::Rack(rack_id))),
+                StudioCommand::DeleteEntity(EntityRef::Rack(RackRef::Rack(rack_id))),
             ),
         ];
 
@@ -2353,7 +2339,7 @@ impl App {
             petals.push(RadialPetal::action(
                 'x',
                 "Delete Zone",
-                RadialCommand::DeleteEntity(EntityRef::Zone {
+                StudioCommand::DeleteEntity(EntityRef::Zone {
                     rack: rack_id,
                     zone: zone_id,
                 }),
@@ -2423,7 +2409,7 @@ impl App {
             petals.push(RadialPetal::action_with_badge(
                 'g',
                 "Groove Browser",
-                RadialCommand::OpenGrooveBrowser { device_id },
+                StudioCommand::BrowseFilterGrooves(Some(device_id)),
                 Some("GROOVE".into()),
             ));
         }
@@ -2474,7 +2460,7 @@ impl App {
         petals.push(RadialPetal::action(
             'x',
             "Delete Effect",
-            RadialCommand::DeleteEntity(EntityRef::Effect(device_id)),
+            StudioCommand::DeleteEntity(EntityRef::Effect(device_id)),
         ));
 
         RadialRing::new(format!("EFFECT · {dev_name}"), Some(rack_name), petals)
@@ -2611,7 +2597,7 @@ impl App {
         petals.push(RadialPetal::action(
             'r',
             "Rename Modulator",
-            RadialCommand::RenameEntity(EntityRef::RackMod { rack, modulator }),
+            StudioCommand::RenameEntity(EntityRef::RackMod { rack, modulator }),
         ));
         let trig_label = m
             .trigger_lane
@@ -2626,7 +2612,7 @@ impl App {
         petals.push(RadialPetal::action(
             'x',
             "Delete Modulator",
-            RadialCommand::DeleteEntity(EntityRef::RackMod { rack, modulator }),
+            StudioCommand::DeleteEntity(EntityRef::RackMod { rack, modulator }),
         ));
         RadialRing::new(
             format!("{} · {}", m.kind.label(), m.name),
@@ -2745,7 +2731,7 @@ impl App {
         bus_petals.push(RadialPetal::action_with_badge(
             'e',
             "Open Sound Rack",
-            RadialCommand::OpenRack { rack },
+            StudioCommand::OpenRack(rack),
             Some("RACK".into()),
         ));
         bus_petals.push(RadialPetal::action(
@@ -2775,7 +2761,7 @@ impl App {
             petals.push(RadialPetal::action(
                 'x',
                 "Delete Rack",
-                RadialCommand::DeleteEntity(EntityRef::Rack(RackRef::Rack(id))),
+                StudioCommand::DeleteEntity(EntityRef::Rack(RackRef::Rack(id))),
             ));
         }
 
@@ -2817,7 +2803,7 @@ impl App {
             RadialPetal::action_with_badge(
                 tag,
                 label,
-                RadialCommand::Sample { target, command },
+                StudioCommand::Sample { target, command },
                 badge,
             )
         };
@@ -3100,7 +3086,7 @@ impl App {
             RadialPetal::action(
                 'r',
                 "Rename Macro",
-                RadialCommand::RenameEntity(EntityRef::Macro(index)),
+                StudioCommand::RenameEntity(EntityRef::Macro(index)),
             ),
             RadialPetal::action_with_badge(
                 't',

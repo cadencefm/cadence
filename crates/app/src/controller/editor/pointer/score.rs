@@ -251,9 +251,9 @@ impl ScoreOp {
                 false,
                 false,
             ),
-            Self::OpenPlacementReplacePicker { placement_id } => {
-                app.open_replace(placement_id, crate::verbs::Replace::Node)
-            }
+            Self::OpenPlacementReplacePicker { placement_id } => app.apply(
+                StudioCommand::ReplacePlacement(placement_id, Replacement::Node),
+            ),
             Self::OpenPlacementLocalSteps { placement_id } => app.apply(Action::OpenLocalScope {
                 placement: Some(placement_id),
             }),

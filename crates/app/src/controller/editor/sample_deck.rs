@@ -9,7 +9,6 @@ use crate::layout::{Deck, DeckKind, Target};
 use cadence_core::dsp::{
     default_zero_snap_radius, detect_grid_slices, detect_transient_slices, snap_to_zero_crossing,
 };
-use cadence_core::rack::ModuleSampleKey;
 use cadence_core::rack::{module_sample_key, ModuleParam, SampleLoopMode, SamplerModule};
 use cadence_core::sampler::{SampleSlice, MAX_SAMPLE_SLICES};
 
@@ -24,45 +23,6 @@ pub enum SampleCommand {
     Process(SampleEditOp),
     BuildKit,
     WriteMetadata,
-}
-
-impl SampleCommand {
-    pub(crate) fn on_selection(self, app: &mut App) -> Result<Outcome> {
-        let (rack, zone, module) = app
-            .resolve_sample_deck_target()
-            .context("No Sampler Rack in project")?;
-        if matches!(self, Self::DetectHits | Self::Grid | Self::Process(_)) {
-            app.open_sample_deck_for(rack, zone, module)?;
-        }
-        self.on_module(app, module_sample_key(rack, zone, module))
-    }
-
-    pub(crate) fn on_module(self, app: &mut App, target: ModuleSampleKey) -> Result<Outcome> {
-        let ModuleSampleKey {
-            rack_id: rack,
-            zone_id: zone,
-            module_id: module,
-        } = target;
-        match self {
-            Self::Audition => app.apply(AuditionRequest::Slice(module_sample_key(
-                rack, zone, module,
-            ))),
-            Self::DetectHits => app.auto_slice_transients(rack, zone, module),
-            Self::Grid => app.auto_slice_grid(rack, zone, module),
-            Self::RenameSlice(index) => app.begin_rename_sample_slice(rack, zone, module, index),
-            Self::ClearSlices => app.clear_sample_slices(rack, zone, module),
-            Self::Process(edit) => app.apply(Action::ProcessSample {
-                rack,
-                zone,
-                module,
-                edit,
-            }),
-            Self::BuildKit => app.open_slice_to_kit_picker(rack, zone, module),
-            Self::WriteMetadata => {
-                app.apply(Action::WriteSampleRiffMetadata { rack, zone, module })
-            }
-        }
-    }
 }
 
 pub(crate) const MIN_REGION_FRAMES: usize = 16;

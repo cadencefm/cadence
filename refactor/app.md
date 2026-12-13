@@ -50,7 +50,7 @@ The [facade](../crates/app/src/controller.rs#L9) retains injected I/O, assets an
 
 ## Typed actions
 
-**Dispatch boundary from 61c7be39.** Codex started by making command implementations inaccessible to their former callers. [App::apply](../crates/app/src/controller/dispatch/mod.rs#L197) accepts a closed command whose contents can be constructed from a public action or an internal request. Only the dispatch subtree can execute [Studio commands](../crates/app/src/controller/dispatch/studio.rs), [radial commands](../crates/app/src/controller/dispatch/menu.rs), [document writes](../crates/app/src/controller/dispatch/playback/document.rs#L785), [history](../crates/app/src/controller/dispatch/playback/document.rs#L1705) or [headless advance](../crates/app/src/controller/dispatch/playback/perform.rs#L560). The editor owns post-edit selection. Receipt of a device observation remains distinct from a request to change playback.
+**Dispatch boundary from 61c7be39.** Codex started by making command implementations inaccessible to their former callers. [App::apply](../crates/app/src/controller/dispatch/mod.rs#L201) accepts a closed command whose contents can be constructed from a public action or an internal request. Only the dispatch subtree can execute [Studio commands](../crates/app/src/controller/dispatch/studio.rs), [radial commands](../crates/app/src/controller/dispatch/menu.rs), [document writes](../crates/app/src/controller/dispatch/playback/document.rs#L785), [history](../crates/app/src/controller/dispatch/playback/document.rs#L1705) or [headless advance](../crates/app/src/controller/dispatch/playback/perform.rs#L560). The editor owns post-edit selection. Receipt of a device observation remains distinct from a request to change playback.
 
 **Combined verification from 61c7be39.** Both strict Clippy configurations, formatting, the release build and 1,827 workspace tests passed. The projection timing case passed separately. Debug engine passed 140, minimal CLI passed 12, release audio passed 11 and both selected Metal suites passed. Inspected a dark live stage and light mixer radial. In the release editor, keyboard, palette and typed Undo all kept a tempo edit when removing a staged mute. Pointer, key and typed Discard dismissed review without publishing the mute. Unstaging preserved the Reese trial. Playback queued Bass and Motion at step 16 and landed both at bar 5. Palette and socket Drive patches matched. An unknown kind left the revision unchanged. The clean project and flags matched after Undo and Stop.
 
@@ -62,7 +62,7 @@ The [facade](../crates/app/src/controller.rs#L9) retains injected I/O, assets an
 - [Catalog setters](../crates/app/src/controller/dispatch/playback.rs#L273) and [take publication](../crates/app/src/controller/dispatch/playback/perform/take_files.rs#L34) retain direct session entry points. Restrict unverified replacement to the relevant constructor or typed request. Preserve path and revision authority through file confirmation, native results and publication. Verify that a failed replacement cannot invalidate the active bank or take.
 
 
-Keep serialization at the host. Codex from 2ba2a728 consolidated preview routing in [the exhaustive dispatch](../crates/app/src/controller/dispatch/mod.rs#L298). The shared [authored operation](../crates/app/src/controller/dispatch/playback/document/preview.rs#L118) also covers direct commits, history, browser acceptance, sample landing and automatic growth. [Rejection](../crates/app/src/preview_browser.rs#L304) preserves the trial and its decoded media. [Rewind](../crates/app/src/live_session/clock.rs#L61) keeps the next take free of the trial. **Open** — split the remaining broad command surface by actual owners. Review edits created before commit outside typed dispatch, particularly [parameter plans](../crates/app/src/controller/dispatch/playback/document.rs#L1350) that inspect sampler controls. Verify rejected plans cannot copy a control from a temporary voice or publish a stale selection.
+Keep serialization at the host. Codex from 2ba2a728 consolidated preview routing in [the exhaustive dispatch](../crates/app/src/controller/dispatch/mod.rs#L302). The shared [authored operation](../crates/app/src/controller/dispatch/playback/document/preview.rs#L118) also covers direct commits, history, browser acceptance, sample landing and automatic growth. [Rejection](../crates/app/src/preview_browser.rs#L304) preserves the trial and its decoded media. [Rewind](../crates/app/src/live_session/clock.rs#L61) keeps the next take free of the trial. **Open** — split the remaining broad command surface by actual owners. Review edits created before commit outside typed dispatch, particularly [parameter plans](../crates/app/src/controller/dispatch/playback/document.rs#L1350) that inspect sampler controls. Verify rejected plans cannot copy a control from a temporary voice or publish a stale selection.
 - [ ] [`src/action.rs`](../crates/app/src/action.rs)
 - [ ] [`src/controller/dispatch/macros.rs`](../crates/app/src/controller/dispatch/macros.rs)
 - [ ] [`src/controller/dispatch/material.rs`](../crates/app/src/controller/dispatch/material.rs)
@@ -217,8 +217,13 @@ Control focus resolves a typed target. The descriptor and edit owner decide supp
 
 ## Bindings and command projections
 
+**Catalog review from 03e60457.** Codex replaced the separate palette action enum and execution match. The [command catalog](../crates/app/src/commands/available.rs#L101) binds typed subjects and asks the [shortcut owner](../crates/app/src/commands/shortcuts.rs#L365) for a route. [Search and selection](../crates/app/src/commands/palette.rs#L125) return the chosen command to the [editor](../crates/app/src/controller/editor.rs#L488). [Insert metadata](../crates/app/src/commands/inserts.rs) covers each domain effect and supplies the three presentation orders and mnemonics. The workspace passed 1,827 tests, the timing test passed separately and both Clippy configurations, formatting, 140 engine, 12 minimal CLI and 11 release audio checks passed. Keep [live projection](bindings.md#live-projection-and-stable-identity) open. Compare the focused and hovered target when presenting a key path and verify each subject when external edits change focus.
+
 Verify every context in the [interaction matrix](bindings.md). One resolution supplies effective keys and hints. Palette, Help, radial builders and feedback only present available verbs. Follow each displayed command through activation and rejection. Retain intentional context and wire scope differences. Check aliases, transient layers and key-up after focus changes. Trace [keyboard targets and focus effects](bindings.md#target-selection-and-focus-transfer) through Workspace and pointer routing.
 
+- [ ] [`src/commands/available.rs`](../crates/app/src/commands/available.rs)
+- [ ] [`src/commands/inserts.rs`](../crates/app/src/commands/inserts.rs)
+- [ ] [`src/commands/palette.rs`](../crates/app/src/commands/palette.rs)
 - [ ] [`src/commands/bindings.rs`](../crates/app/src/commands/bindings.rs)
 - [ ] [`src/commands/browser.rs`](../crates/app/src/commands/browser.rs)
 - [ ] [`src/commands/catalog.rs`](../crates/app/src/commands/catalog.rs)
@@ -244,7 +249,6 @@ Verify every context in the [interaction matrix](bindings.md). One resolution su
 - [ ] [`src/keys.rs`](../crates/app/src/keys.rs)
 - [ ] [`src/verbs.rs`](../crates/app/src/verbs.rs)
 - [ ] [`src/hints.rs`](../crates/app/src/hints.rs)
-- [ ] [`src/controller/editor/palette.rs`](../crates/app/src/controller/editor/palette.rs)
 - [ ] [`src/controller/editor/radial/builders.rs`](../crates/app/src/controller/editor/radial/builders.rs)
 - [ ] [`src/controller/editor/radial/exec.rs`](../crates/app/src/controller/editor/radial/exec.rs)
 - [ ] [`src/controller/editor/radial/leaders.rs`](../crates/app/src/controller/editor/radial/leaders.rs)

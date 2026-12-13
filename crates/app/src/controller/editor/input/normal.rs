@@ -327,7 +327,7 @@ impl App {
         modifiers: KeyModifiers,
     ) -> Option<Result<Outcome>> {
         match verb {
-            NormalVerb::Studio(command) => Some(self.apply(Request::Studio(command))),
+            NormalVerb::Studio(command) => Some(self.apply(command)),
             NormalVerb::OpenSearch => {
                 let origin = self.navigation();
                 self.show_deck(layout::Deck::song(layout::DeckKind::Bank));
@@ -357,7 +357,6 @@ impl App {
                 None
             }
 
-            NormalVerb::TogglePlay => Some(self.apply(Request::PlayOrStopPreview)),
             NormalVerb::PlayFromTarget => {
                 let result = self.play_from_hovered_or_selected_target();
                 self.normalize_focus();
@@ -618,7 +617,7 @@ impl App {
                 param: EffectParam::EnvPattern,
             } = address
             {
-                return Some(self.open_groove_browser_for(device));
+                return Some(self.apply(StudioCommand::BrowseFilterGrooves(Some(device))));
             }
             return Some(self.begin_param_value_input(address, String::new()));
         }
@@ -902,14 +901,14 @@ impl App {
                 if derive {
                     Some(self.begin_authoring(Draft::derive(self.selected_node())))
                 } else {
-                    Some(self.apply(Request::Studio(StudioCommand::ForkNode)))
+                    Some(self.apply(StudioCommand::ForkNode))
                 }
             }
             NormalScope::Bank if self.bank_target_is_material() => {
                 if derive {
                     Some(self.begin_authoring(Draft::derive(self.selected_node())))
                 } else {
-                    Some(self.apply(Request::Studio(StudioCommand::ForkNode)))
+                    Some(self.apply(StudioCommand::ForkNode))
                 }
             }
             NormalScope::DetailRackZones => {

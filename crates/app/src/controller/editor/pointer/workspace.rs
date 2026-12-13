@@ -43,7 +43,7 @@ pub enum WorkspaceOp {
 impl WorkspaceOp {
     pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
         match self {
-            Self::TogglePlay => app.apply(Request::PlayOrStopPreview),
+            Self::TogglePlay => app.apply(StudioCommand::PlayOrStopPreview),
             Self::ClearClips => app.apply(Action::ClearMeters { rack: None }),
             Self::CycleFollow => app.apply(Action::ToggleFollow),
             Self::FocusTile(tile_id) => {

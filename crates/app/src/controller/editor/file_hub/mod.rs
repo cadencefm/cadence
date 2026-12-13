@@ -1417,7 +1417,10 @@ mod tests {
         assert_eq!(app.filter_grooves().preset(1).name, "01 Acid Gate");
         assert_eq!(app.session().audio_score().mixer.filter_grooves.len(), 2);
 
-        app.open_groove_browser().unwrap();
+        app.apply(crate::StudioCommand::BrowseFilterGrooves(
+            app.active_filter_device(),
+        ))
+        .unwrap();
         let gb = app.groove_browser_view().expect("GrooveBrowser open");
         assert_eq!(gb.bank_source, "acid_house.grooves.json");
         assert_eq!(gb.total_count, 2);

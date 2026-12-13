@@ -145,6 +145,32 @@ impl AuditionRequest {
     }
 }
 
+/// The meaning of the transport toggle at the current observation.
+#[derive(Clone, Copy)]
+pub(crate) enum PlaybackToggle {
+    Play,
+    Pause,
+    StopPreview,
+}
+
+impl PlaybackToggle {
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::Play => "Play Song",
+            Self::Pause => "Pause Playback",
+            Self::StopPreview => "Stop Preview",
+        }
+    }
+
+    pub(in crate::controller::dispatch) fn execute(self, app: &mut App) -> Result<Outcome> {
+        match self {
+            Self::Play => app.apply_play(true),
+            Self::Pause => app.apply_play(false),
+            Self::StopPreview => Ok(app.stop_preview_audition()),
+        }
+    }
+}
+
 impl App {
     /// Observe a full live [`cadence_core::runtime::AudioSnapshot`]: transport position
     /// advancement, pending landing, take recording, Follow, audition completion, and
@@ -214,15 +240,14 @@ impl App {
         }
     }
 
-    /// `Space` handler: when stopped with an active preview audition, stops the preview cleanly
-    /// instead of launching song playback; otherwise toggles transport play/pause normally.
-    pub(in crate::controller::dispatch) fn toggle_play_or_stop_preview(
-        &mut self,
-    ) -> Result<Outcome> {
-        if !self.live().playing && self.has_preview_audition() {
-            return Ok(self.stop_preview_audition());
+    pub(crate) fn playback_toggle(&self) -> PlaybackToggle {
+        if self.live().playing {
+            PlaybackToggle::Pause
+        } else if self.has_preview_audition() {
+            PlaybackToggle::StopPreview
+        } else {
+            PlaybackToggle::Play
         }
-        self.apply_play(!self.live().playing)
     }
 
     fn install_preview_state(

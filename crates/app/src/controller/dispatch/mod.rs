@@ -18,7 +18,7 @@ pub(crate) mod zones;
 
 use cadence_core::rack::ModuleSampleKey;
 pub(crate) use material::{push_modulation, TimingChange, TimingField};
-pub(crate) use mixer::{effect_description, push_rack_send};
+pub(crate) use mixer::push_rack_send;
 pub(crate) use rack::ExplicitPreset;
 pub(crate) use sample::{RegionChange, SliceGesture};
 
@@ -49,7 +49,6 @@ pub(crate) enum Request {
     Timing(TimingChange),
     KeepSelectedTake,
     TogglePlay,
-    PlayOrStopPreview,
     ReviewStage,
     FireFromJam,
     BankSection(usize),
@@ -113,6 +112,12 @@ impl From<TimingChange> for SessionCommand {
     }
 }
 
+impl From<StudioCommand> for SessionCommand {
+    fn from(command: StudioCommand) -> Self {
+        Self(Request::Studio(command))
+    }
+}
+
 impl From<TransportCommand> for SessionCommand {
     fn from(command: TransportCommand) -> Self {
         Self(Request::Studio(StudioCommand::Transport(command)))
@@ -145,7 +150,6 @@ impl SessionCommand {
             Request::Timing(change) => change.execute(app),
             Request::KeepSelectedTake => app.keep_take_selection(),
             Request::TogglePlay => app.apply_play(!app.live().playing),
-            Request::PlayOrStopPreview => app.toggle_play_or_stop_preview(),
             Request::ReviewStage => app.toggle_stage_key(),
             Request::FireFromJam => app.fire_from_jam(),
             Request::BankSection(slot) => app.trigger_bank_section_key(slot),

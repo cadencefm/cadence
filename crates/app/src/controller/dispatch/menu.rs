@@ -15,8 +15,6 @@ impl RadialCommand {
         match self {
             RadialCommand::Studio(command) => command.execute(app),
             // ── Shared Entity Verbs ──
-            RadialCommand::RenameEntity(entity) => app.begin_rename_entity(entity),
-            RadialCommand::DeleteEntity(entity) => app.request_delete_entity(entity),
             RadialCommand::ToggleBypass(target) => app.apply(target.toggle()),
             RadialCommand::ToggleMute(target) => {
                 app.apply(target.toggle(crate::live_session::MixFlag::Mute))
@@ -75,11 +73,6 @@ impl RadialCommand {
                     placement: Some(placement_id),
                 })
             }
-            RadialCommand::RevertSectionBlock { placement_id } => {
-                app.apply(Action::RevertSectionBlock {
-                    placement: placement_id,
-                })
-            }
             RadialCommand::ClearPlacementExceptions { placement_id } => {
                 app.clear_all_placement_exceptions(placement_id)
             }
@@ -108,11 +101,6 @@ impl RadialCommand {
                 app.open_place_existing_on_lane_picker(lane_id, app.arrange_ui().step)
             }
             RadialCommand::AuditionLane { lane_id } => app.apply(AuditionRequest::Lane(lane_id)),
-            RadialCommand::OpenRack { rack } => {
-                app.open_rack(rack)?;
-                Ok(Outcome::default())
-            }
-            RadialCommand::ToggleFoldSharedLanes => app.toggle_fold_shared_lanes(),
 
             // ── Arrange Section ──
             RadialCommand::EditSection { section_id } => {
@@ -130,11 +118,6 @@ impl RadialCommand {
                 step,
                 mode,
             } => app.quantize_pattern_notes(node_id, step, mode),
-            RadialCommand::OpenMaterialInPattern { node_id } => {
-                app.select_node(node_id)?;
-                app.show_workspace(Workspace::Pattern);
-                Ok(Outcome::default())
-            }
             RadialCommand::PlaceMaterialOnSelectedLane { node_id } => {
                 let lane_id = app
                     .selected_lane()
@@ -225,7 +208,6 @@ impl RadialCommand {
                 ctx.node = Some(node_id);
                 app.begin_workflow_with_context(WorkflowKind::Modulation, ctx)
             }
-            RadialCommand::FreezeNode { node_id } => app.begin_freeze(node_id),
             RadialCommand::InspectNode { node_id } => {
                 app.choose_node(Some(node_id));
                 app.open_card_overlay(OverlayCard::Inspect, 0);
@@ -248,10 +230,6 @@ impl RadialCommand {
                 zone_id,
                 module_id,
             } => Self::toggle_pin_module(app, rack_id, zone_id, module_id),
-            RadialCommand::OpenPresetBrowser { rack_id } => {
-                app.set_selected_rack(RackRef::Rack(rack_id));
-                app.open_preset_browser()
-            }
             RadialCommand::AuditionRack { rack_id } => app.apply(AuditionRequest::Rack(rack_id)),
             RadialCommand::RackAddZone { rack_id } => app.open_rack_add_zone_picker(rack_id),
 
@@ -259,9 +237,6 @@ impl RadialCommand {
             RadialCommand::RouteRack { rack_id } => app.open_graph_route_rack_picker(rack_id),
 
             // ── Effect ──
-            RadialCommand::OpenGrooveBrowser { device_id } => {
-                app.open_groove_browser_for(device_id)
-            }
             RadialCommand::ForkGroove { device_id } => app.fork_filter_groove_to_pattern(device_id),
             RadialCommand::MoveEffect { device_id, delta } => {
                 app.reorder_effect_in_rack(device_id, delta)
@@ -270,7 +245,6 @@ impl RadialCommand {
                 app.open_move_effect_rack_picker(device_id)
             }
             RadialCommand::ShowModLinks => app.open_focused_links_menu(),
-            RadialCommand::AddEffect { rack, kind } => app.apply(Action::AddEffect { rack, kind }),
             RadialCommand::AddRackModulator { rack, kind } => app.apply(Action::RackAddModulator {
                 rack,
                 kind,
@@ -317,9 +291,6 @@ impl RadialCommand {
             RadialCommand::ClearRackMeters { rack } => {
                 app.apply(Action::ClearMeters { rack: Some(rack) })
             }
-
-            // ── Sample Deck ──
-            RadialCommand::Sample { target, command } => command.on_module(app, target),
 
             // ── Bank ──
             RadialCommand::BankOpenPattern { lane_idx, slot_idx } => {
@@ -448,10 +419,6 @@ impl RadialCommand {
                 }),
                 None => Ok(Outcome::default()),
             },
-            RadialCommand::OpenSectionDetail { instance_id } => {
-                app.open_section_detail(instance_id, true);
-                Ok(Outcome::default())
-            }
             RadialCommand::FinishStaging(choice) => app.apply(Action::FinishStaging { choice }),
             RadialCommand::SetValueInterpolation(mode) => {
                 let id = app.selected_node().context("Select a value source")?;

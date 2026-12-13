@@ -169,7 +169,12 @@ pub(crate) const NORMAL_BINDINGS: &[ScopedBinding<NormalSpec, NormalVerb>] = &[
     sbind(SHIFT, ch('x'), NormalVerb::DeleteContainer, false),
     sbind(GLOBAL, ch('c'), NormalVerb::ComposeOrCreate, false),
     sbind(GLOBAL, KeyCode::Enter, NormalVerb::ActivateOrOpen, false),
-    sbind(GLOBAL, ch(' '), NormalVerb::TogglePlay, false),
+    sbind(
+        GLOBAL,
+        ch(' '),
+        NormalVerb::Studio(StudioCommand::PlayOrStopPreview),
+        false,
+    ),
     sbind(SHIFT, ch(' '), NormalVerb::PlayFromTarget, false),
     sbind(
         GLOBAL,
@@ -462,7 +467,7 @@ pub(crate) const CHORD_BINDINGS: &[ScopedBinding<ChordSpec, StudioCommand>] = &[
         ChordMod::CtrlAny,
         ChordScope::Workspace,
         ch('i'),
-        StudioCommand::OpenSongProperties,
+        StudioCommand::SONG_PROPERTIES,
         false,
     ),
     cbind(

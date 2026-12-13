@@ -66,7 +66,15 @@ Keep each row open until every applicable verb and submode has evidence. Expand 
 - [ ] MIDI Learn, profile versus user assignments, live recording, held inputs, feedback and reconnect. Distinguish deliberate multi-action mappings from accidental double dispatch.
 - [ ] Script, CLI, ctl, MCP, typed actions and example key sequences. Preserve intentional differences such as finite scripted presses and held physical notes.
 
+## Live projection and stable identity
+
+Deferred by agreement. Preserve selection by typed command and subject while labels, availability, membership and values reflect the current session. A held gesture whose target or meaning changes must cancel. An unrelated change or clock tick must not invalidate it. At submission, distinguish a resolved intent from a later lookup against a mutable selection. Explore what the existing subject and gesture identities can enforce at the owner before adding any downstream checks.
+
+Codex reproduced the hazard during the catalog review from 03e60457. Start a short rack audition and open the Palette during playback of the note. Leave the [Stop Preview row](../crates/app/src/commands/available.rs#L258) selected until the sound finishes. Its label still says Stop Preview. Accepting it invokes the [current playback toggle](../crates/app/src/controller/dispatch/playback/preview.rs#L243) and can start the song. Verify that idle rows refresh in place, removal never transfers activation to a neighbor and a held press cannot start the song after the preview ends. Exercise take arming, MIDI capture and a changed rack or visit while the surface remains open.
+
 ## Evidence
+
+**Catalog review from 03e60457.** Keyboard, pointer, radial and socket inserted matching Drive patches on Saw. In the Mixer the Palette showed the working Q → F → D route. While a preview was sounding, immediate acceptance of Stop Preview left the transport stopped. The expiry case above remains open.
 
 **From 1bfff087.** The [keyboard switch resolver](../crates/app/src/controller/editor/input/normal.rs#L460) and pointer controls submit typed subjects to [one mix operation](../crates/app/src/controller/dispatch/mixer.rs#L20). Verified a staged Bass mute by keyboard followed by unmute with the corresponding Score pointer target. The case difference for preset audition remains reproducible. The lower-case key left the preview idle while the shifted key played it. Check availability and display with the entire browser binding matrix.
 

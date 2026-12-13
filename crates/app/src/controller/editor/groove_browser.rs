@@ -179,16 +179,15 @@ impl App {
     }
 
     /// Open the Filter Groove Browser for the active/focused Filter effect.
-    pub(crate) fn open_groove_browser(&mut self) -> Result<Outcome> {
-        let Some(device_id) = self.active_filter_device() else {
+    pub(in crate::controller) fn browse_filter_grooves(
+        &mut self,
+        device: Option<Id>,
+    ) -> Result<Outcome> {
+        let Some(device_id) = device else {
             self.set_status(FILTER_REQUIRED);
             return Ok(Outcome::default());
         };
-        self.open_groove_browser_for(device_id)
-    }
 
-    /// Open the Filter Groove Browser targeting a specific `Filter` device ID.
-    pub(crate) fn open_groove_browser_for(&mut self, device_id: Id) -> Result<Outcome> {
         let mut out = self.cancel_active_preview_browser()?;
         let Some((owner, dev)) = self.effect(device_id) else {
             self.set_status("Filter effect is missing");
@@ -296,7 +295,9 @@ impl App {
                 return Ok(Outcome::default());
             }
             FilterListKeyOutcome::PreviewChanged => return self.preview_browser_selection(),
-            FilterListKeyOutcome::ToggleTransport => return self.apply(Request::PlayOrStopPreview),
+            FilterListKeyOutcome::ToggleTransport => {
+                return self.apply(StudioCommand::PlayOrStopPreview)
+            }
             FilterListKeyOutcome::CommitBrowser => {
                 return self.activate_browser_action(BrowserAction::Load)
             }

@@ -15,6 +15,39 @@ use cadence_core::sampler::{
     SampleMetadata, SampleSlice, MAX_SAMPLE_FILE_BYTES,
 };
 
+impl SampleCommand {
+    pub(super) fn execute(self, app: &mut App, target: ModuleSampleKey) -> Result<Outcome> {
+        let ModuleSampleKey {
+            rack_id: rack,
+            zone_id: zone,
+            module_id: module,
+        } = target;
+        if matches!(self, Self::DetectHits | Self::Grid | Self::Process(_))
+            && (!app.sample_deck_focused()
+                || app.focused_sample_target() != Some((rack, zone, module)))
+        {
+            app.open_sample_deck_for(rack, zone, module)?;
+        }
+        match self {
+            Self::Audition => app.apply(AuditionRequest::Slice(target)),
+            Self::DetectHits => app.auto_slice_transients(rack, zone, module),
+            Self::Grid => app.auto_slice_grid(rack, zone, module),
+            Self::RenameSlice(index) => app.begin_rename_sample_slice(rack, zone, module, index),
+            Self::ClearSlices => app.clear_sample_slices(rack, zone, module),
+            Self::Process(edit) => app.apply(Action::ProcessSample {
+                rack,
+                zone,
+                module,
+                edit,
+            }),
+            Self::BuildKit => app.open_slice_to_kit_picker(rack, zone, module),
+            Self::WriteMetadata => {
+                app.apply(Action::WriteSampleRiffMetadata { rack, zone, module })
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct RegionChange {
     pub sample_start: Option<usize>,

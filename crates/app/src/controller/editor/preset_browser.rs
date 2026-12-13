@@ -341,9 +341,12 @@ fn build_preset_browser_entries(
 
 impl App {
     /// Open the unified Sound Rack Preset Browser for the focused/selected Voice Rack.
-    pub(crate) fn open_preset_browser(&mut self) -> Result<Outcome> {
+    pub(in crate::controller) fn open_preset_browser_for(
+        &mut self,
+        target: Option<Id>,
+    ) -> Result<Outcome> {
         let mut out = self.cancel_active_preview_browser()?;
-        let Some(rack_id) = self.active_voice_rack_id() else {
+        let Some(rack_id) = target else {
             self.set_status("Select a Voice Rack before browsing presets");
             return Ok(out);
         };
@@ -355,6 +358,7 @@ impl App {
             .context("Selected Rack has no voice stage")?;
         let rack_name = rack.name.clone();
         let original_patch = voice.clone();
+        self.set_selected_rack(crate::RackRef::Rack(rack_id));
         let session = ProjectPreview::capture(
             self.document(),
             OriginalPresetState {
@@ -424,7 +428,9 @@ impl App {
                 return Ok(Outcome::default());
             }
             FilterListKeyOutcome::PreviewChanged => return self.preview_browser_selection(),
-            FilterListKeyOutcome::ToggleTransport => return self.apply(Request::PlayOrStopPreview),
+            FilterListKeyOutcome::ToggleTransport => {
+                return self.apply(StudioCommand::PlayOrStopPreview)
+            }
             FilterListKeyOutcome::CommitBrowser => {
                 return self.activate_browser_action(BrowserAction::Load)
             }

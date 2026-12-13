@@ -123,7 +123,7 @@ impl App {
                 if repeat && !binding.repeatable {
                     return Ok(Outcome::default());
                 }
-                return self.apply(Request::Studio(binding.verb));
+                return self.apply(binding.verb);
             }
         }
 

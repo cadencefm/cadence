@@ -8,11 +8,11 @@ This is a temporary working record for the checkout at [682e5f9e](https://github
 
 ## Coverage
 
-The baseline included 517 Rust files. The current inventory includes 545. Each list also includes relevant manifests and supporting inputs. A file can participate in several workflows. Review the complete file in its home list and reference that entry from other work.
+The baseline included 517 Rust files. The current inventory includes 547. Each list also includes relevant manifests and supporting inputs. A file can participate in several workflows. Review the complete file in its home list and reference that entry from other work.
 
 | File list | Current Rust files | Decisions to follow across owners |
 | --- | ---: | --- |
-| [App](refactor/app.md) | 248 | Authored versus audible state, input routing, workspace, edits, capture, catalogs and projections |
+| [App](refactor/app.md) | 250 | Authored versus audible state, input routing, workspace, edits, capture, catalogs and projections |
 | [Core](refactor/core.md) | 79 | Valid domain values, musical time, graph evaluation, parameter precedence, DSP and storage primitives |
 | [Formats](refactor/formats.md) | 31 | Bounded conversion, validation, references, resource roots and lossless persistence |
 | [Engine](refactor/engine.md) | 33 | Real-time publication, voice lifetime, routing, recording, devices and offline equivalence |
@@ -104,6 +104,8 @@ Partial work on the review branch. These checks leave the containing files open.
 - The [scrolled Mixer capture](crates/gui/tests/gpu/mixer_and_metering.rs#L222) previously showed an Effect. Verify actual Mixer focus, selected strip, scroll and viewport dimensions before comparing dark and light frames. The [compressor peak label](crates/gui/src/decks/effect/mod.rs#L373) can still truncate at 1440 × 860. Leave text fit for the shared geometry review.
 
 ## Design questions after the freeze
+
+- [ ] **Live projection and stable identity.** Revisit the [interaction lifetime case](refactor/bindings.md#live-projection-and-stable-identity) across commands, pickers, drags and device controls. Keep it separate from the active authority review.
 
 Preserve these questions with their related product work before retiring the ledger. They do not expand the ownership review.
 

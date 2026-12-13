@@ -117,3 +117,40 @@ impl ProvenanceAction {
         })
     }
 }
+
+/// Always-editing search fields consume printable input before workspace shortcuts.
+pub(crate) enum SearchKey {
+    Move(isize),
+    Accept,
+    Cancel,
+    Clear,
+    Backspace,
+    Type(char),
+}
+
+impl SearchKey {
+    pub(crate) fn resolve(key: KeyEvent) -> Option<Self> {
+        if key.kind == KeyEventKind::Release || key.modifiers.contains(KeyModifiers::ALT) {
+            return None;
+        }
+        if key.code == CANCEL {
+            return Some(Self::Cancel);
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            return match key.code {
+                super::CLEAR_TEXT => Some(Self::Clear),
+                KeyCode::Char('n') => Some(Self::Move(1)),
+                KeyCode::Char('p') => Some(Self::Move(-1)),
+                _ => None,
+            };
+        }
+        match key.code {
+            NEXT | ADVANCE => Some(Self::Move(1)),
+            PREVIOUS | BACK => Some(Self::Move(-1)),
+            ACCEPT if key.kind == KeyEventKind::Press => Some(Self::Accept),
+            KeyCode::Backspace => Some(Self::Backspace),
+            KeyCode::Char(c) if !c.is_control() => Some(Self::Type(c)),
+            _ => None,
+        }
+    }
+}

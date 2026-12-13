@@ -16,7 +16,99 @@ impl StudioCommand {
             PasteInPlace => return app.paste_in_place(),
             SelectAllContext => return app.select_all_context(),
             OpenSaveAs => return app.save_as_command().execute(app),
-            OpenSongProperties => app.open_song_properties(SongPropRow::Title, false),
+            PlayOrStopPreview => return app.playback_toggle().execute(app),
+            SongProperties { row, edit } => app.open_song_properties(row, edit),
+            BrowsePresets(rack) => return app.open_preset_browser_for(rack),
+            SavePreset => app.open_save_preset_flow(),
+            BrowseFilterGrooves(device) => return app.browse_filter_grooves(device),
+            RenameEntity(entity) => return app.begin_rename_entity(entity),
+            DeleteEntity(entity) => return app.request_delete_entity(entity),
+            KeepLiveValue { target, flatten } => {
+                return app.apply(Action::KeepLiveValue {
+                    target: target.context("No active live value to keep")?,
+                    flatten,
+                })
+            }
+            KeepAllLiveValues { flatten } => {
+                return app.apply(Action::KeepAllLiveValues { flatten })
+            }
+            ReleaseLiveValues => return app.apply(Action::ReleaseLiveValues),
+            SetSectionConductor(Some(section), slot) => {
+                return app
+                    .begin_param_value_input(ParamRef::Section { section, slot }, String::new())
+            }
+            SetSectionConductor(None, slot) => return app.open_section_conductor_slot_picker(slot),
+            SetSongTimeSignature => {
+                return app.begin_song_time_signature_value_input(String::new())
+            }
+            SetSectionTimeSignature(section) => {
+                return app.begin_section_time_signature_value_input(section, String::new())
+            }
+            SetNoteSubStepOffset => return app.begin_note_offset_value_input(),
+            PinValue(scope) => return app.open_pin_value_picker(scope),
+            SetPlacementContext(placement) => return app.open_placement_context_picker(placement),
+            AddEffect { rack, kind } => return app.apply(Action::AddEffect { rack, kind }),
+            OpenDefaultScale => app.open_settings_row(SettingsCoreRow::DefaultScale),
+            CycleTopBarMeter => app.cycle_top_bar_meter(1),
+            ToggleArrangeLaneMeters => {
+                app.set_arrange_lane_meters_visible(!app.config().show_arrange_lane_meters)
+            }
+            JumpSection(section) => return app.apply(Action::JumpSection { section, at: None }),
+            LoopSection(section) => {
+                let placed = app
+                    .next_instance_of(section)
+                    .context("Section is not placed")?;
+                app.move_score_cursor(None, placed.start_step);
+                return app.apply(TransportCommand::LoopSection);
+            }
+            PlaceSection {
+                section,
+                start_step,
+            } => {
+                return app.apply(Action::PlaceSection {
+                    section,
+                    start_step,
+                })
+            }
+            UnplaceSection(instance) => return app.apply(Action::UnplaceSection { instance }),
+            CaptureSection { section, at_step } => {
+                return app.apply(Action::CaptureSection { section, at_step })
+            }
+            DetachSection { section, at_step } => {
+                return app.apply(Action::DetachSection {
+                    section,
+                    at_step: Some(at_step),
+                })
+            }
+            OwnSectionBlock(id) => {
+                return app.apply(Action::OwnSectionBlock {
+                    placement: Some(id),
+                })
+            }
+            RevertSectionBlock(placement) => {
+                return app.apply(Action::RevertSectionBlock { placement })
+            }
+            SilenceLaneAtCursor => return app.silence_lane_at_cursor(),
+            ToggleFoldSharedLanes => return app.toggle_fold_shared_lanes(),
+            ExtractRhythm(node) => {
+                return app.apply(Action::ExtractRhythm {
+                    source: node.context("Select a Notes node to extract rhythm from")?,
+                    name: None,
+                })
+            }
+            ExtractContour(node) => {
+                return app.apply(Action::ExtractContour {
+                    source: node.context("Select a Notes node to extract contour from")?,
+                    name: None,
+                })
+            }
+            OpenSection(id) => app.open_section_detail(id, true),
+            OpenNode(node) => return app.apply(Action::SelectNode { node }),
+            OpenRack(rack) => return app.apply(Action::SelectRack { rack }),
+            OpenEffect(device) => return app.apply(Action::SelectEffect { device }),
+            OpenLane(lane) => return app.open_lane_in_score(lane),
+            InspectLane(lane) => return app.apply(Action::SelectLane { lane }),
+            ReplacePlacement(id, what) => return app.open_replace(id, what),
             SaveActive if app.devices_focused() => {
                 app.save_config()?;
             }
@@ -60,7 +152,7 @@ impl StudioCommand {
                 app.reload_presets_with_status();
             }
             BrowseSamples => return app.browse_samples(),
-            Sample(command) => return command.on_selection(app),
+            Sample { target, command } => return command.execute(app, target),
             Transport(command) => return command.execute(app),
             ToggleForm => {
                 if app.layout().find_kind(DeckKind::Arrange).is_none() {
@@ -125,9 +217,7 @@ impl StudioCommand {
                     name: None,
                 })
             }
-            FreezeNode => {
-                return app.begin_freeze(app.selected_node().context("Select a node to freeze")?)
-            }
+            FreezeNode(node) => return app.begin_freeze(node),
             DeleteNode => {
                 return app.request_delete_entity(EntityRef::Node(
                     app.selected_node().context("Select a node to delete")?,

@@ -360,6 +360,15 @@ impl App {
         self.set_status(format!("Effect '{name}'"));
         Ok(())
     }
+    pub(in crate::controller) fn open_lane_in_score(&mut self, lane: Id) -> Result<Outcome> {
+        self.lane(lane).context("Lane missing")?;
+        self.push_back();
+        self.select_lane(Some(lane));
+        self.go_to_deck(self.workspace_deck(Workspace::Arrange))?;
+        self.select_at_cursor();
+        Ok(Outcome::default())
+    }
+
     pub fn open_lane(&mut self, id: Id) -> Result<()> {
         let (lane_name, rack_id, rack_name, first_node) = {
             let lane = self.lane(id).context("Lane missing")?;
@@ -461,11 +470,11 @@ impl App {
     }
 
     pub fn open_preset_browser_view(&mut self) -> Result<Outcome> {
-        self.open_preset_browser()
+        self.apply(StudioCommand::BrowsePresets(self.active_voice_rack_id()))
     }
 
     pub fn open_groove_browser_view(&mut self, device: Id) -> Result<Outcome> {
-        self.open_groove_browser_for(device)
+        self.apply(StudioCommand::BrowseFilterGrooves(Some(device)))
     }
 
     pub fn open_palette_view(&mut self, query: impl Into<String>) {
@@ -702,7 +711,7 @@ impl App {
                     device,
                     param: EffectParam::EnvPattern,
                 }) => {
-                    return self.open_groove_browser_for(device);
+                    return self.apply(StudioCommand::BrowseFilterGrooves(Some(device)));
                 }
                 ControlTarget::Param(address) => {
                     return self.begin_param_value_input(address, String::new());

@@ -15,13 +15,6 @@ impl App {
     }
 }
 
-/// What the replace picker swaps on a placement or lane.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Replace {
-    Node,
-    Rack,
-}
-
 impl App {
     /// Unified entity-addressed deletion SPOT across radial menus, command palette, and shortcuts.
     /// Entities with downstream dependencies route through confirmation overlays; leaf entities
@@ -445,13 +438,13 @@ impl App {
     pub(super) fn replace_on_placement(
         &mut self,
         id: Id,
-        what: Replace,
+        what: Replacement,
         with: Id,
     ) -> Result<Outcome> {
         let (lane, placement) = self.placement(id).context("Placement missing")?;
         let lane_id = lane.id;
         match what {
-            Replace::Node => {
+            Replacement::Node => {
                 if placement.node == with {
                     self.set_status("Already playing that");
                     return Ok(Outcome::default());
@@ -467,7 +460,7 @@ impl App {
                 self.sync_view();
                 Ok(out)
             }
-            Replace::Rack => self.replace_lane_rack(lane_id, with),
+            Replacement::Rack => self.replace_lane_rack(lane_id, with),
         }
     }
 

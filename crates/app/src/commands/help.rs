@@ -59,7 +59,7 @@ impl ShortcutIndex {
         let sample = key(N::Studio(C::GoDeck(DeckKind::Sample)));
         let target = key(N::OpenTargetPie);
         let go = key(N::OpenLeader(crate::RadialLeader::Go));
-        let play = key(N::TogglePlay);
+        let play = key(N::Studio(C::PlayOrStopPreview));
         let play_from = key(N::PlayFromTarget);
         let transport_pie = key(N::OpenLeader(crate::RadialLeader::Transport));
         let layout = key(N::OpenLeader(crate::RadialLeader::Window));
@@ -106,7 +106,7 @@ impl ShortcutIndex {
             C::OpenFileHub(crate::FileHubTab::Export),
             C::CreateNode,
             C::NewProject,
-            C::OpenSongProperties,
+            C::SONG_PROPERTIES,
             C::OpenSettings,
             C::ToggleJam,
             C::Quit,
@@ -238,7 +238,7 @@ impl ShortcutIndex {
                 "Quick Open · Browse · Save (Bundle/Preset/MIDI/Take) · Import · Export WAV/Stems"),
             row(FilesCli, "SONG PROPS",
                 format!("{} · {} · Click cycle/edit · {}/{} adjust · Alt-Click/{} reset · {} undo",
-                    chord(C::OpenSongProperties), path(C::OpenSongProperties.into()), property(PropertyVerb::Adjust(-1)),
+                    chord(C::SONG_PROPERTIES), path(C::SONG_PROPERTIES.into()), property(PropertyVerb::Adjust(-1)),
                     property(PropertyVerb::Adjust(1)), property(PropertyVerb::ResetRow), modal(ChordContext::SongProperties, C::Undo)),
                 "Edit title, tempo, time signature, key, scale, harmony, feel, length, end rule and live timing."),
             row(FilesCli, "SETTINGS",
